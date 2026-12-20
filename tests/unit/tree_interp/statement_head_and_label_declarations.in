@@ -1,0 +1,79 @@
+// Declarations at the head of a statement and after a label.
+//  - #2594: attributes and `alignas` may open the declaration of a `for`,
+//    range-`for`, `if`, `switch` or `while` head;
+//  - #2745: the init-statement of a `switch` may declare several names,
+//    like the one of an `if`;
+//  - #838: after a `goto` label a pointer or reference declaration is a
+//    declaration, a label may stand before any declaration, and the last
+//    thing in a block may be a label (C++23 [stmt.label]/1).
+#include <initializer_list>
+struct P { int x; int y; };
+int f(int c, int x, int a, int b, int t, int u) { return c ? x ? a : b : t * u; }
+template <class T> T through_labels(T y) {
+    goto l;
+l:  T* q = &y;
+m:  T& r = *q;
+n:  T* a[1] = {&r};
+    return **a;
+}
+
+int main() {
+    int s = 0;
+    for ([[maybe_unused]] int j = 0; j < 4; ++j) s += j;
+    if (s != 6) return 50;
+    for (alignas(8) int i = 0, j = 4; i < j; ++i) s += i;
+    if (s != 12) return 51;
+    int v[2] = {40, 2};
+    s = 0;
+    for ([[maybe_unused]] int x : v) s += x;
+    for ([[maybe_unused]] alignas(8) const auto& x : {1, 2}) s += x;
+    if (s != 45) return 52;
+    P ps[1] = {{40, 2}};
+    for ([[maybe_unused]] const auto& [a, b] : ps) s += a * b;
+    if (s != 125) return 53;
+    if (alignas(4) int m = 6) s = m;
+    if ([[maybe_unused]] int m = 1; m) s += m;
+    if (int a = 1; [[maybe_unused]] int b = a) s += b;
+    if (s != 8) return 54;
+    int n = 2;
+    while (alignas(8) int m = n) { --n; s += m; }
+    if (s != 11) return 55;
+    switch ([[maybe_unused]] int m = 3; m) { case 3: s = 1; }
+    if constexpr ([[maybe_unused]] constexpr int k = 3) s += k;
+    if (s != 4) return 56;
+    int cap[2] = {1, 41};                       // a lambda still opens a head
+    for (int i = [&] { return 0; }(); i < 2; ++i) s += cap[i];
+    for ([&] { ++s; }(); s < 47; ) return 57;
+    if (s != 47) return 58;
+
+    switch (int a = 40, b = 2; a + b) { case 42: s = a - b; break; default: return 59; }
+    if (s != 38) return 60;
+    switch (int a(40), *p = &a, &r{*p}; r) { case 40: *p = 1; s = a; break; default: return 61; }
+    if (s != 1) return 62;
+
+    int y = 41;
+    goto ptr;
+    y = 0;
+ptr: int* q = &y;
+    ++*q;
+ref: int& r = y;
+one:
+two: const int* cq = q;
+    if (r != 42 || *cq != 42) return 63;
+    switch (1) { case 1: in: int* w = &y; --*w; }
+    if (y != 41) return 64;
+    int rounds = 0;
+again: static int calls = 0;
+    ++calls;
+bind: auto [a, b] = ps[0];
+type: struct L { int v; };
+alias: using T = int;
+attr: [[maybe_unused]] T z = 3;
+    if (++rounds < 3) goto again;
+    if (calls != 3 || a + b != 42 || L{z}.v != 3) return 65;
+    if (f(0, 1, 2, 3, 6, 7) != 42) return 66;   // `:` of a nested conditional
+    if (through_labels(5) != 5) return 67;
+    { goto last; return 68; last: }
+    { goto after; return 69; after: ; }
+    return 42;
+}

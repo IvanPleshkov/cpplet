@@ -53,6 +53,39 @@ struct InitThenCondDecl {
     bool is_constexpr = false;
 };
 
+// `( init-statement expression )` — the header of an `if` or a `switch`
+// with a C++17 init-statement and an expression condition. The
+// init-statement is one header statement, or the run of VarDecls one
+// declaration with several declarators was split into (every one but the
+// last is marked `declaration_continues`).
+inline bool is_init_then_expr(const Node& g) {
+    if (g.kind != NodeKind::ParenGroup || g.children.size() < 2) return false;
+    if (!g.children.back() || !is_expr_kind(g.children.back()->kind)) return false;
+    for (std::size_t j = 0; j + 1 < g.children.size(); ++j) {
+        const Node* s = g.children[j].get();
+        if (!is_header_stmt(s)) return false;
+        while (s->kind == NodeKind::DeclModifierList && !s->children.empty())
+            s = s->children.back().get();
+        if (s->declaration_continues != (j + 2 < g.children.size())) return false;
+    }
+    return true;
+}
+
+// Append the two slots of such a header: the init-statement (a run of
+// VarDecls stands in a Block, like a structured binding) and the condition.
+inline void take_init_then_expr(Node& g, Node& stmt) {
+    auto& hc = g.children;
+    if (hc.size() == 2) {
+        stmt.children.push_back(take_init_statement(std::move(hc[0])));
+    } else {
+        auto init = fresh(NodeKind::Block, *hc[0], *hc[hc.size() - 2]);
+        for (std::size_t j = 0; j + 1 < hc.size(); ++j)
+            init->children.push_back(std::move(hc[j]));
+        stmt.children.push_back(std::move(init));
+    }
+    stmt.children.push_back(std::move(hc.back()));
+}
+
 inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
     if (g.kind != NodeKind::ParenGroup) return false;
     std::vector<std::size_t> alive;

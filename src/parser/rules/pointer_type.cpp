@@ -314,7 +314,7 @@ public:
                     else if (is_punct(prev, PunctuatorId::ScopeResolution))
                         ok = false;
                     else if (left_punct_pins_expression_operand(prev)
-                             && !left_colon_closes_switch_label(p, i))
+                             && !colon_closes_label(p, index_alive_offset(p, i, -1)))
                         ok = false;
                     else if (is_builtin_cast_head(prev)) ok = false;
                 }
@@ -759,7 +759,7 @@ public:
                 // `default` label, after which a declaration is
                 // exactly what is expected.
                 if (left_punct_pins_expression_operand(prev)
-                    && !left_colon_closes_switch_label(p, i)) return {};
+                    && !colon_closes_label(p, index_alive_offset(p, i, -1))) return {};
                 // Pending C-style cast left of `Name * Name` — the
                 // ParenGroup carries a pure-builtin type spec
                 // (`(double) q * y`), so the `*` is multiplication

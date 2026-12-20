@@ -385,7 +385,7 @@ public:
                 // closing a `case` / `default` label ends a statement,
                 // so `default: T& r = n;` really is a declaration.
                 if (left_punct_pins_expression_operand(prev)
-                    && !left_colon_closes_switch_label(p, i)) return {};
+                    && !colon_closes_label(p, index_alive_offset(p, i, -1))) return {};
             }
         }
 

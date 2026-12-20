@@ -733,6 +733,47 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
 }
 
 // Close the top frame and merge into the parent frame as a group node.
+bool opens_statement_head(const std::vector<NodePtr>& sibs) {
+    std::size_t k = sibs.size();
+    while (k > 0 && !sibs[k - 1]) --k;
+    const Node* n = k > 0 ? sibs[k - 1].get() : nullptr;
+    return n && n->kind == NodeKind::TokenKw
+        && (n->keyword_id == KeywordId::For || n->keyword_id == KeywordId::If
+            || n->keyword_id == KeywordId::While
+            || n->keyword_id == KeywordId::Switch
+            || n->keyword_id == KeywordId::Constexpr);
+}
+
+// `for ([[maybe_unused]] int j = 0; …)`, `for (alignas(8) auto& x : v)`,
+// `if (int a = f(); [[maybe_unused]] int b = a)`: an attribute-specifier-seq
+// opening a declaration of a statement head (#2594). Nothing downstream
+// reads one on a block variable (`alignas-spec` drops it from a plain local
+// too), and every rule that takes a head matches the declaration at the
+// start of its slot, so it goes before any of them looks. No expression
+// begins with `[[` ([dcl.attr.grammar]/7) or `alignas`.
+void drop_header_specifiers(std::vector<NodePtr>& cs) {
+    std::size_t out = 0;
+    bool slot_start = true;
+    for (std::size_t k = 0; k < cs.size(); ++k) {
+        const Node* c = cs[k].get();
+        if (!c) continue;
+        if (slot_start) {
+            if (c->kind == NodeKind::BracketGroup && c->children.size() == 1
+                && c->children[0]
+                && c->children[0]->kind == NodeKind::BracketGroup) continue;
+            if (rules::is_kw(c, KeywordId::Alignas) && k + 1 < cs.size()
+                && cs[k + 1] && cs[k + 1]->kind == NodeKind::ParenGroup) {
+                ++k;
+                continue;
+            }
+        }
+        slot_start = rules::is_punct(c, PunctuatorId::Semicolon);
+        if (out != k) cs[out] = std::move(cs[k]);
+        ++out;
+    }
+    cs.resize(out);
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -746,6 +787,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
     }
     auto group = rules::fresh(kind, *top.opener, closer);
     if (kind == NodeKind::ClassBody) group->keyword_id = class_kw;
+    if (kind == NodeKind::ParenGroup && opens_statement_head(stack.back().children)) {
+        drop_header_specifiers(top.children);
+    }
     for (auto& c : top.children) group->children.push_back(std::move(c));
     // Left-context disambiguation for ParenGroup: when the `(` was
     // immediately preceded by a function-declarator shape

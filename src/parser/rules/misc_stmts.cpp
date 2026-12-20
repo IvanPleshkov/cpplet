@@ -57,7 +57,21 @@ public:
         const Node* body = peek(p, i, 2);
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
-        if (!body) return {};
+        // A label needs no statement after it (C++23, [stmt.label]/1): one
+        // closing its block, or standing before a declaration other than
+        // a plain variable, becomes a label on an empty statement. The
+        // declaration stays a child of the Block, where the passes that
+        // read the declarations of a block look for it (#838).
+        const bool alone = !body || (!is_stmt_kind(body->kind)
+            && (is_declaration_statement(*body)
+                || body->kind == NodeKind::StructuredBindingDecl));
+        if (alone) {
+            if (!colon_closes_label(p, index_alive_offset(p, i, 1))) return {};
+            auto rep = fresh(NodeKind::LabelStmt, *label, *colon);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(fresh(NodeKind::EmptyStmt, *colon, *colon));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         const bool empty_body = is_punct(body, PunctuatorId::Semicolon);
         if (!empty_body && !is_stmt_kind(body->kind)) return {};
         auto rep = fresh(NodeKind::LabelStmt, *label, *body);

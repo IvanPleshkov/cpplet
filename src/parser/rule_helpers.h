@@ -3054,8 +3054,11 @@ inline bool colon_closes_label(const Node& p, std::size_t colon) {
         || is_punct(before, PunctuatorId::Semicolon)
         || is_punct(before, PunctuatorId::LeftBrace)
         || is_punct(before, PunctuatorId::RightBrace)
-        || is_punct(before, PunctuatorId::Colon)
-        || is_stmt_kind(before->kind);
+        // Another label — not the `:` of an enclosing ternary.
+        || (is_punct(before, PunctuatorId::Colon)
+            && colon_closes_label(p, index_alive_offset(p, colon, -2)))
+        || is_stmt_kind(before->kind) || is_declaration_statement(*before)
+        || before->kind == NodeKind::StructuredBindingDecl;
 }
 
 // #2499 — does the Block at alive index `b` of `p` close a STATEMENT —

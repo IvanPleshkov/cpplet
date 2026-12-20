@@ -29,10 +29,7 @@ public:
 
         // C++17 init-statement: `switch (init-stmt; cond) { … }`.
         // Mirrors the if-stmt branch.
-        const bool init_form = (cond->kind == NodeKind::ParenGroup
-            && cond->children.size() == 2
-            && is_header_stmt(cond->children[0].get())
-            && is_expr_kind(cond->children[1]->kind));
+        const bool init_form = is_init_then_expr(*cond);
         const bool plain_form = (cond->kind == NodeKind::ParenExpr
             && cond->children.size() == 1);
         // Condition-with-declaration: `switch (T name = expr) { … }`
@@ -102,8 +99,7 @@ public:
             rep->children.push_back(
                 take_init_then_cond_decl(*init_decl_group, init_decl));
         } else if (init_form) {
-            rep->children.push_back(take_init_statement(std::move(p.children[index_alive_offset(p, i, 1)]->children[0])));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
+            take_init_then_expr(*p.children[index_alive_offset(p, i, 1)], *rep);
         } else if (decl_form) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
             // and stand it in the condition slot — the same synthetic
