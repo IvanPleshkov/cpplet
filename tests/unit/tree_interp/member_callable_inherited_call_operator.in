@@ -1,0 +1,44 @@
+// A data member called by its bare name, `f(a)`, whose class INHERITS
+// operator(): the member's base subobject is `this` of the call
+// ([over.call.object], [class.member.lookup]). The call went out with no
+// receiver and its first argument in the slot of `this`.
+struct Pad { long p = 9; };
+struct A1 { int k = 10; int operator()(int x) const { return x + k; } };
+struct V3 : Pad, A1 {};
+struct V4 : Pad, virtual A1 {};
+template<class F> struct H {
+    F f;
+    int go(int a) { return f(a); }
+    int go2(int a) { return this->f(a); }
+};
+struct HB : H<V3> {
+    int go3(int a) { return f(a); }
+    int go4(int a) { return HB::f(a); }
+};
+struct HR { V4& r; int go(int a) { return r(a); } };
+V3 gv;
+V4& gr = *new V4;
+int via_global(int a) { return gr(a); }
+int main() {
+    V3 v;
+    if (v(5) != 15) return 50;
+    H<V3> h;
+    if (h.go2(5) != 15) return 51;
+    if (h.go(5) != 15) return 52;
+    H<V4> w;
+    if (w.go2(5) != 15) return 53;
+    if (w.go(5) != 15) return 54;
+    HB b;
+    if (b.go3(5) != 15) return 55;
+    if (b.go4(6) != 16) return 56;
+    V4 v4;
+    HR r{v4};
+    if (r.go(5) != 15) return 57;
+    if (gv(5) != 15) return 58;
+    if (via_global(5) != 15) return 59;
+    H<V3&> hr{v};
+    if (hr.go(5) != 15) return 60;
+    auto l = [v](int a) { return v(a); };
+    if (l(5) != 15) return 61;
+    return 42;
+}

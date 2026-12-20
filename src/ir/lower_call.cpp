@@ -4483,6 +4483,24 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
             }
+            // The pinned `operator()` of an object is its class's own or
+            // one it inherits ([class.member.lookup]): `lower_call_args`
+            // takes the base subobject for `this`. Comparing the two
+            // classes for identity sent the inherited one out with no
+            // receiver, its first argument in the slot of `this`.
+            auto object_has_target = [&](TypePtr object) {
+                if (!object || object->kind != TypeKind::Struct
+                    || !object->class_def) {
+                    return false;
+                }
+                if (object->class_def == target->owning_class) return true;
+                std::vector<std::size_t> base_path;
+                bool base_ambig = false;
+                return path_to_subobject(object->class_def,
+                                         target->owning_class, base_path,
+                                         base_ambig)
+                    && !base_ambig;
+            };
             // Callable class FIELD called from a method body:
             // `pred_(x)` where `pred_` is a field of the enclosing
             // class whose type carries `operator()`. The semantic
@@ -4518,9 +4536,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         f_val_type = f_val_type->pointee;
                     }
                 }
-                if (f_val_type
-                    && f_val_type->kind == TypeKind::Struct
-                    && f_val_type->class_def == target->owning_class) {
+                if (object_has_target(f_val_type)) {
                     auto this_vr = make_node(IrKind::VarRef, n);
                     this_vr->var_ref = this_var_;
                     this_vr->type = this_var_->type;
@@ -4585,8 +4601,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         && fv->pointee) {
                         fv = fv->pointee;
                     }
-                    if (fv && fv->kind == TypeKind::Struct
-                        && fv->class_def == target->owning_class) {
+                    if (object_has_target(fv)) {
                         auto this_addr = make_node(IrKind::UnaryOp, n);
                         this_addr->un_op = UnOp::AddrOf;
                         this_addr->type = module_->types.pointer_to(fv);
@@ -4628,8 +4643,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         && fv->pointee) {
                         fv = fv->pointee;
                     }
-                    if (fv && fv->kind == TypeKind::Struct
-                        && fv->class_def == target->owning_class) {
+                    if (object_has_target(fv)) {
                         auto this_addr = make_node(IrKind::UnaryOp, n);
                         this_addr->un_op = UnOp::AddrOf;
                         this_addr->type = module_->types.pointer_to(fv);
@@ -4844,9 +4858,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     && recv_type->pointee) {
                     recv_type = recv_type->pointee;
                 }
-                if (recv_type
-                    && recv_type->kind == TypeKind::Struct
-                    && recv_type->class_def == target->owning_class) {
+                if (object_has_target(recv_type)) {
                     IrNodePtr recv_ref;
                     if (recv_var) {
                         auto vr = make_node(IrKind::VarRef, n);
