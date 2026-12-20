@@ -1,0 +1,41 @@
+// The elements of a container run their own destructor when their class has a
+// base: `struct Obj : Base { M m; }` destroys `m` (it ran `~Base` alone).
+#include <deque>
+#include <memory>
+#include <vector>
+int d = 0;
+struct M { M() = default; M(const M&) {} ~M() { ++d; } };
+struct Base { int q = 0; };
+struct Obj : Base { M m; };
+struct BD { ~BD() { d += 10; } };
+struct Obj2 : BD { M m; };
+
+int main() {
+    { std::vector<Obj> v(2); }
+    if (d != 2) return 50;
+    d = 0;
+    {
+        std::vector<Obj2> v(2);
+        v.pop_back();
+        if (d != 11) return 51;
+        v.clear();
+        if (d != 22) return 52;
+        v.emplace_back();
+        v.erase(v.begin());
+        if (d != 33) return 53;
+    }
+    if (d != 33) return 54;
+    d = 0;
+    { std::deque<Obj2> q; q.emplace_back(); }
+    if (d != 11) return 55;
+    d = 0;
+    {
+        std::allocator<Obj2> a;
+        Obj2* p = a.allocate(1);
+        std::construct_at(p);
+        std::destroy_at(p);
+        a.deallocate(p, 1);
+    }
+    if (d != 11) return 56;
+    return 42;
+}

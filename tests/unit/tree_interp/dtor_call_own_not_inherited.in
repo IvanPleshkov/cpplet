@@ -1,0 +1,73 @@
+// `p->~X()` on a class with bases runs the destructor of the class itself
+// ([expr.prim.id.dtor]), not one it inherits: the implicit destructor of
+// `struct O1 : Base { M m; }` still destroys `m`.
+#include <new>
+int lg[16], k = 0;
+void l(int x) { lg[k++] = x; }
+int take() {
+    int r = 0;
+    for (int i = 0; i < k; i++) r = r * 10 + lg[i];
+    k = 0;
+    return r;
+}
+struct M { ~M() { l(1); } };
+struct Base { int q = 0; };
+struct BD { ~BD() { l(2); } };
+struct VD { virtual ~VD() { l(3); } };
+struct O1 : Base { M m; };
+struct O2 : BD { M m; };
+struct O3 : VD { M m; };
+struct O4 : BD {};
+struct O5 : Base {};
+struct O6 : Base, BD { M m; };
+struct O7 : O2 { M n; ~O7() { l(4); } };
+template<class A> struct O8 : BD { A a; };
+using AL = O8<M>;
+// The template parameter below is spelled like this base.
+struct Y { ~Y() { l(5); } };
+struct O9 : Y { M m; };
+
+template<class Y> void kill(Y* p) { p->~Y(); }
+template<class X> void kill_ref(X& r) { r.~X(); }
+
+template<class X> int go() {
+    alignas(X) unsigned char b[sizeof(X)];
+    X* p = ::new (static_cast<void*>(b)) X;
+    kill(p);
+    const int r = take();
+    p = ::new (static_cast<void*>(b)) X;
+    kill_ref(*p);
+    return r == take() ? r : -1;
+}
+
+int main() {
+    if (go<O1>() != 1) return 50;
+    if (go<O2>() != 12) return 51;
+    if (go<O3>() != 13) return 52;
+    if (go<O4>() != 2) return 53;
+    if (go<O5>() != 0) return 54;
+    if (go<O6>() != 12) return 55;
+    if (go<O7>() != 4112) return 56;
+    if (go<AL>() != 12) return 57;
+    if (go<O8<O2>>() != 122) return 58;
+    if (go<O9>() != 15) return 59;
+
+    // Outside a template, through an alias and the injected-class-name.
+    alignas(AL) unsigned char c[sizeof(AL)];
+    AL* q = ::new (static_cast<void*>(c)) AL;
+    q->~AL();
+    if (take() != 12) return 60;
+    q = ::new (static_cast<void*>(c)) AL;
+    q->~O8();
+    if (take() != 12) return 61;
+
+    // Through the base, a virtual destructor still dispatches.
+    alignas(O3) unsigned char e[sizeof(O3)];
+    VD* v = ::new (static_cast<void*>(e)) O3;
+    v->~VD();
+    if (take() != 13) return 62;
+    v = ::new (static_cast<void*>(e)) O3;
+    kill(v);
+    if (take() != 13) return 63;
+    return 42;
+}

@@ -5468,6 +5468,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // `~` only has to denote the receiver's type, so on a
             // miss dispatch to the receiver class's own destructor
             // entry directly.
+            // `cls->methods` lists inherited entries first, so it is
+            // `find_dtor` that answers, not the first destructor there;
+            // and a template parameter spelled like a base (`p->~T()`
+            // with `T` = `struct Obj : ::T`) finds the base's by name.
+            if (is_dtor_call && method_ast.kind == NodeKind::NameRef
+                && (!method || method->owning_class != cls)) {
+                method = find_dtor(cls);
+                ambiguous = false;
+            }
             if (!method && is_dtor_call) {
                 for (Function* m : cls->methods) {
                     if (m && m->is_destructor) { method = m; break; }
