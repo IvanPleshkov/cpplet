@@ -140,7 +140,14 @@ public:
             bool ok_prev =
                 is_punct(prev, PunctuatorId::Semicolon)
                 || (prev->kind == NodeKind::TokenPunct && is_assign_punct(prev->punct_id))
-                || (is_punct(prev, PunctuatorId::Comma) && !comma_is_decl_sep)
+                || (is_punct(prev, PunctuatorId::Comma)
+                    && (!comma_is_decl_sep
+                        // `f(1), W{2};` — an expression statement; also
+                        // the list form of `T& r{x}, s{y};`, which the
+                        // scope builder reads back as a declaration.
+                        || (block_is_function_body
+                            && comma_in_expression_statement(
+                                   p, index_alive_offset(p, i, -1)))))
                 || is_punct(prev, PunctuatorId::LeftBrace)
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_kw(prev, KeywordId::Return)

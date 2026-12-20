@@ -3226,6 +3226,23 @@ inline bool type_starts_statement(const Node& p, std::size_t t) {
             && colon_closes_label(p, index_alive_offset(p, t, -back)));
 }
 
+// Does the `,` at raw index `comma` separate operands of an EXPRESSION
+// statement: is every item back to the statement's start a folded
+// expression? A declaration has its type in front of the first declarator
+// (`W a{1}, b{2};`), so its first item never starts the statement.
+inline bool comma_in_expression_statement(const Node& p, std::size_t comma) {
+    for (long off = 1; ; off += 2) {
+        const std::size_t idx = index_alive_offset(p, comma, -off);
+        if (idx == static_cast<std::size_t>(-1)) return false;
+        const Node* item = p.children[idx].get();
+        if (!item || !is_expr_kind(item->kind)) return false;
+        if (type_starts_statement(p, idx)) return true;
+        if (!is_punct(peek(p, comma, -(off + 1)), PunctuatorId::Comma)) {
+            return false;
+        }
+    }
+}
+
 // True when `n` was declared as a VARIABLE by an earlier sibling of
 // this statement Block. `Name * Name` is the classic parse ambiguity
 // the standard resolves by LOOKUP — a declaration iff the head names a

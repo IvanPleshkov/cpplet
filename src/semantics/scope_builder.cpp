@@ -1071,25 +1071,46 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
     decl->children[2] = std::move(params);
 }
 
-// The name that must be a type for an expression statement whose first item
-// is `first` to be a declaration: the `T` of `T(D)`, under its `[n]`,
-// `(params)`, `(init)` and `= init`. Null when it opens none.
-const Node* declaration_type_name(const Node* first) {
+// How an expression statement may open a declaration, by its first item.
+struct DeclarationOpening {
+    enum Form {
+        None,
+        Call,        // `T(D) …`
+        Reference,   // `T & D{…}`, `T && D{…}`
+    };
+    Form form = None;
+    const Node* type = nullptr;     // the name that must be a type
+};
+
+DeclarationOpening declaration_opening(const Node* first) {
+    using O = DeclarationOpening;
     if (first && first->kind == NodeKind::BinaryOp
-        && first->punct_id == PunctuatorId::Assign
-        && first->children.size() == 2) {
-        first = first->children[0].get();
+        && first->children.size() == 2 && first->children[0]
+        && first->children[1]) {
+        const Node* l = first->children[0].get();
+        const Node* r = first->children[1].get();
+        if ((first->punct_id == PunctuatorId::Amp
+             || first->punct_id == PunctuatorId::LogicalAnd)
+            && is_name_node(l) && r->kind == NodeKind::CallExpr
+            && r->children.size() == 2 && r->children[0] && r->children[1]
+            && r->children[0]->kind == NodeKind::NameRef
+            && r->children[1]->kind == NodeKind::InitList) {
+            return {O::Reference, l};
+        }
+        if (first->punct_id == PunctuatorId::Assign) first = l;
     }
+    // `T(D)` under its `[n]`, `(params)` and `(init)`.
     while (first && !is_declaring_call(first)) {
         const bool postfix = first->children.size() == 2
             && (first->kind == NodeKind::SubscriptExpr
                 || (first->kind == NodeKind::CallExpr && first->children[1]
                     && (first->children[1]->kind == NodeKind::ArgList
                         || first->children[1]->kind == NodeKind::InitList)));
-        if (!postfix) return nullptr;
+        if (!postfix) return {};
         first = first->children[0].get();
     }
-    return first ? first->children[0].get() : nullptr;
+    if (!first) return {};
+    return {O::Call, first->children[0].get()};
 }
 
 // Read `whole`, an expression that opens a declaration, into the
@@ -1107,21 +1128,34 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
     }
     items.push_back(std::move(whole));
 
-    const Node* const named = declaration_type_name(items.back().get());
-    if (!named) return false;
-    const NodePtr base = deep_copy(*named);
+    const DeclarationOpening opening = declaration_opening(items.back().get());
+    if (opening.form == DeclarationOpening::None) return false;
+    const NodePtr base = deep_copy(*opening.type);
     for (std::size_t k = items.size(); k-- > 0;) {
         const bool first = k + 1 == items.size();
         NodePtr e = std::move(items[k]);
+        NodePtr type = deep_copy(*base);
         ReadDeclarator rd;
-        if (e->kind == NodeKind::BinaryOp && e->punct_id == PunctuatorId::Assign
-            && e->children.size() == 2) {
-            rd.init = std::move(e->children[1]);
-            NodePtr lhs = std::move(e->children[0]);
-            e = std::move(lhs);
+        bool opens = false;
+        if (first && opening.form == DeclarationOpening::Reference) {
+            auto ref = node_at(NodeKind::ReferenceType, *e);
+            ref->punct_id = e->punct_id;
+            ref->children.push_back(std::move(type));
+            type = std::move(ref);
+            NodePtr d = std::move(e->children[1]);
+            e = std::move(d);
+        } else {
+            opens = first;
+            if (e->kind == NodeKind::BinaryOp
+                && e->punct_id == PunctuatorId::Assign
+                && e->children.size() == 2) {
+                rd.init = std::move(e->children[1]);
+                NodePtr lhs = std::move(e->children[0]);
+                e = std::move(lhs);
+            }
         }
-        if (!read_declarator(st, current, std::move(e), deep_copy(*base),
-                             first, rd)) return false;
+        if (!read_declarator(st, current, std::move(e), std::move(type),
+                             opens, rd)) return false;
         NodePtr decl;
         if (rd.type->kind == NodeKind::FunctionType) {
             // `T (f)(U);` declares a function.
@@ -1142,11 +1176,12 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
     return true;
 }
 
-// #2747 / #3132 — [stmt.ambig]/1: a statement that can be a declaration IS
-// one. `S(s);`, `S (*p), t;`, `S (s)(42);` and `S(a)[2] = {…};` declare when
-// `S` names a type, and are expressions when it names a function or an
-// object. The parser has no lookup, so it folds them all as expressions (for
-// a builtin type, which no expression can call, its own rules decide). Here the name is looked up as of the
+// #2747 / #3132 / #2460 — [stmt.ambig]/1: a statement that can be a
+// declaration IS one. `S(s);`, `S (*p), t;`, `S (s)(42);`, `S(a)[2] = {…};`
+// and `S& r{s};` declare when `S` names a type, and are expressions when it
+// names a function or an object. The parser has no lookup, so it folds them
+// all as expressions (for a builtin type, which no expression can call or
+// AND, its own rules decide). Here the name is looked up as of the
 // statement; if it finds only types and every part of the expression reads
 // as a declarator, the statement is rewritten into the declarations the
 // parser builds without the parentheses, one per declarator. In a class the
@@ -1160,18 +1195,23 @@ void reread_call_as_declaration(SymbolTable& st, const Node& parent,
         return;
     }
     const Node* first = stmt->children[0].get();
+    const bool listed = first && first->kind == NodeKind::CommaExpr;
     while (first && first->kind == NodeKind::CommaExpr
            && !first->children.empty()) {
         first = first->children[0].get();
     }
-    const Node* const named = declaration_type_name(first);
-    if (!named) return;
+    const DeclarationOpening opening = declaration_opening(first);
+    if (opening.form == DeclarationOpening::None) return;
+    // The init-statement of an `if` / `switch` / `for` holds one node.
+    if (listed && parent.kind != NodeKind::Root
+        && parent.kind != NodeKind::NamespaceBody
+        && parent.kind != NodeKind::Block) return;
     if (!g_call_rereads) return;
     if (!g_call_rereads->complete && stands_in_class(current)) {
         g_call_rereads->pending.push_back({&parent, stmt, current});
         return;
     }
-    if (!names_a_type_only(st, *named, current)) return;
+    if (!names_a_type_only(st, *opening.type, current)) return;
 
     // Try on a copy; the rewrite itself then MOVES the operands, so a node
     // the first walk bound to a scope keeps its identity.
@@ -6223,6 +6263,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 Scope* if_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, if_scope);
+                reread_call_as_declaration(st, node, 0, if_scope);
                 for (std::size_t j = 0; j < node.children.size(); ++j) {
                     if (!node.children[j]) continue;
                     if (j == 0 && node.children[j]->kind == NodeKind::Block) {
@@ -6256,6 +6297,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 Scope* hdr_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, hdr_scope);
+                reread_call_as_declaration(st, node, 0, hdr_scope);
                 // A Block in slot 0 is the parser's wrapper of a
                 // structured binding init-statement (#2720): its names
                 // belong to the header scope, as in the IfStmt case.
@@ -6297,6 +6339,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // and the cond / iter / body NameRef lookups never
             // see the for-init locals (`int i = 0, j = 10;
             // for (; i < 3; ++i, ++j)`).
+            reread_call_as_declaration(st, node, 0, for_scope);
             if (node.children[0]
                 && node.children[0]->kind == NodeKind::Block) {
                 st.bind_node_scope(node.children[0].get(), for_scope);

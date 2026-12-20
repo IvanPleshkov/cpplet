@@ -255,19 +255,21 @@ public:
             // ([dcl.init.list]/3.10), the pointer-type twin's #600 arm.
             // A definite type cannot be the left operand of `&`, so the
             // brace is enough. A name can (`flags & Mask{3}`,
-            // `ok && Run{1}.go();`), so it is a declarator only where a
-            // statement starts and the braces end the declarator — and,
-            // as for `a * b;` (#533), not when the Block declared the
-            // name as a variable.
+            // `ok && Run{1}.go();`), so it is a declarator only at
+            // namespace or class scope, where no expression statement
+            // exists, or behind a decl-specifier keyword, and only where
+            // the braces end the declarator. Everywhere else the
+            // statement `ar & W{42};` needs lookup: it stays an
+            // expression here, and scope_builder's
+            // `reread_call_as_declaration` makes it a declaration when
+            // `ar` names a type.
             if (!is_expr_kind(t->kind)) {
                 right_ok = true;
             } else if (is_declaration_container(p)
                        && type_starts_statement(p, i)
-                       && !(p.kind == NodeKind::ParenGroup
-                            && peek_prev_alive(p, i))
-                       && !(t->kind == NodeKind::NameRef
-                            && p.kind == NodeKind::Block
-                            && declared_as_variable_earlier(p, i, *t))) {
+                       && ((p.kind != NodeKind::Block
+                            && p.kind != NodeKind::ParenGroup)
+                           || is_declarator_specifier_kw(peek(p, i, -1)))) {
                 const Node* after = peek(p, i, 4);
                 right_ok = is_punct(after, PunctuatorId::Semicolon)
                     || is_punct(after, PunctuatorId::Comma);

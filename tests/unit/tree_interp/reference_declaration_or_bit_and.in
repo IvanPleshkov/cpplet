@@ -1,0 +1,93 @@
+// Repairs 9801d44d: in a block `ar & W{42};` is an expression when `ar` is
+// a variable, wherever it is declared, and `T& r{x};` a declaration when `T`
+// names a type ([stmt.ambig]/1).
+struct W { int v; };
+struct Ar { int s = 0; };
+Ar& operator&(Ar& a, W w) { a.s += w.v; return a; }
+Ar& operator&&(Ar& a, W w) { a.s += 10 * w.v; return a; }
+struct T { int v; };
+namespace n { struct T { int v; }; }
+template <class U> struct V { U v; };
+
+Ar global;
+void parameter(Ar& ar) { ar & W{1}; ar && W{1}; }
+struct Holder {
+    Ar member;
+    void run() { member & W{1}; T & W{2}; }
+    Ar T;
+};
+struct Archived {
+    int x = 2, y = 40;
+    template <class A> void serialize(A& ar, unsigned) { ar & W{x}; ar & W{y}; }
+};
+void substatements(Ar& a, int c) {
+    if (c) a & W{1}; else a & W{100};
+    for (int i = 0; i < 2; ++i) a & W{1};
+    switch (c) { case 1: a & W{1}; }
+    label: a & W{1};
+    for (a & W{1}; c < 1;) return;
+    if (a & W{1}; c) a & W{1}, a & W{1};
+}
+int hides(Ar T) { auto l = [&] { T & W{42}; }; l(); return T.s; }
+
+template <class U> int of_parameter(U& u) {
+    using Alias = U;
+    U& a{u};
+    Alias& b{a};
+    U&& c{U{4}};
+    return b.v + c.v;
+}
+struct Member {
+    T z{42};
+    int run() { T& a{z}; return a.v; }
+    int of_member_type() { Later y{5}; Later& a{y}; return a.w; }
+    struct Later { int w; };
+};
+int constructed = 0;
+struct C { C(int k) { constructed += k; } };
+void call(int k) { constructed += k; }
+
+int main() {
+    Ar a;
+    parameter(a);
+    if (a.s != 11) return 50;
+    global & W{42};
+    if (global.s != 42) return 51;
+    Holder h; h.run();
+    if (h.member.s != 1 || h.T.s != 2) return 52;
+    Ar s; Archived{}.serialize(s, 0);
+    if (s.s != 42) return 53;
+    Ar b; substatements(b, 1);
+    if (b.s != 9) return 54;
+    auto l = [&] { b & W{1}; };
+    l();
+    { b & W{1}; }
+    if (b.s != 11) return 55;
+    if (hides({}) != 42) return 56;
+
+    T x{40}, y{2};
+    T& r{x};
+    T&& m{T{3}};
+    r.v = 41;
+    if (x.v + m.v != 44) return 57;
+    ::T& g{x};
+    V<int> vi{6};
+    V<int>& vr{vi};
+    n::T nt{7};
+    n::T& nr{nt};
+    if (&g != &x || vr.v + nr.v != 13) return 58;
+    T& p{x}, *q{&y}, &c = x, d{y};
+    if (&p != &c || q->v + d.v != 4) return 59;
+    static T& st{x};
+    if (&st != &x) return 60;
+    if (of_parameter(y) != 6) return 61;
+    if (Member{}.run() != 42 || Member{}.of_member_type() != 5) return 62;
+    auto k = [&] { T& e{x}; return e.v; };
+    if (k() != 41) return 63;
+    for (T& e{x}; e.v != 41;) return 64;
+    if (T& e{x}; e.v != 41) return 65;
+    switch (T& e{x}; e.v) { case 41: break; default: return 66; }
+    call(1), C{2}, C{3}, call(4);
+    if (constructed != 10) return 67;
+    return 42;
+}

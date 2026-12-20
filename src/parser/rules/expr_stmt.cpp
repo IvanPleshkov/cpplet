@@ -95,6 +95,21 @@ public:
                 break;
             }
         }
+        // Nor the last operand of a comma list one of whose items still
+        // waits for its braces: `f(1), W{2}, h(3);` — brace-construct-expr
+        // folds `W{2}` once the items before it are expressions, and
+        // `comma-stmt` then takes the whole list.
+        for (long off = -1; is_punct(peek(p, i, off), PunctuatorId::Comma); ) {
+            const Node* item = peek(p, i, off - 1);
+            if (!item) break;
+            if (item->kind == NodeKind::Block) {
+                const Node* head = peek(p, i, off - 2);
+                if (head && is_expr_kind(head->kind)) return {};
+                break;
+            }
+            if (!is_expr_kind(item->kind)) break;
+            off -= 2;
+        }
         // Don't claim an `Expr ;` whose preceding live sibling is a
         // binary-op punctuator (`+`, `-`, `*`, …). The current Expr
         // is the right operand of a not-yet-folded binary-op chain;
