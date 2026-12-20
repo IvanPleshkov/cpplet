@@ -49,6 +49,11 @@ std::vector<std::string_view> param_names(const Node& tpl) {
     return out;
 }
 
+// A definition's body: a Block, or the TryStmt of a function-try-block.
+bool is_function_body(const Node& n) {
+    return n.kind == NodeKind::Block || n.kind == NodeKind::TryStmt;
+}
+
 // A child slot addressed as (list, index) rather than as a reference:
 // replacing a node in a `ChildList` has to go through erase/insert so
 // its per-kind shadow index stays in step with the new node's kind.
@@ -783,7 +788,7 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     Node& def = *mem.children[1];
     if (def.kind != NodeKind::FuncDef) return false;
     if (def.children.size() < 4 || !def.children[1] || !def.children[3]) return false;
-    if (def.children[3]->kind != NodeKind::Block) return false;
+    if (!is_function_body(*def.children[3])) return false;
     Node& qn = *def.children[1];
     // Leg (b) is always two components (`C<T>` / `N::C<T>` fold into a
     // single TemplateId); leg (a) spells a namespace inline, so
@@ -870,7 +875,7 @@ const Node* specialization_func_def(const Node& wrapped) {
     }
     if (!fn || fn->kind != NodeKind::FuncDef) return nullptr;
     if (fn->children.size() < 4 || !fn->children[1] || !fn->children[3]
-        || fn->children[3]->kind != NodeKind::Block) {
+        || !is_function_body(*fn->children[3])) {
         return nullptr;
     }
     return fn;
@@ -1403,11 +1408,14 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     Node& def = **slot;
 
     if (def.kind == NodeKind::OutOfLineDtorDef) {
-        // (Qualifier, NameRef, Block) — see `build_spliced_dtor_def`.
-        if (def.children.size() != 3) return false;
+        // (Qualifier, NameRef, body, [NoexceptSpec]) — see
+        // `build_spliced_dtor_def`, which carries the specification.
+        if (def.children.size() != 3
+            && !(def.children.size() == 4 && def.children[3]
+                 && def.children[3]->kind == NodeKind::NoexceptSpec)) return false;
         if (!def.children[0] || !def.children[1] || !def.children[2]) return false;
         if (def.children[1]->kind != NodeKind::NameRef) return false;
-        if (def.children[2]->kind != NodeKind::Block) return false;
+        if (!is_function_body(*def.children[2])) return false;
         std::vector<QualComp> comps;
         if (!flatten_qualifier(*def.children[0], comps)) return false;
         Owner owner;
@@ -1438,10 +1446,10 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         // (Name, ParamList, [MemInitList], Block) — the optional
         // mem-initializer list moves the body slot.
         if (!def.children.back()
-            || def.children.back()->kind != NodeKind::Block) return false;
+            || !is_function_body(*def.children.back())) return false;
     } else {
         if (def.children.size() < 4 || !def.children[3]) return false;
-        if (def.children[3]->kind != NodeKind::Block) return false;
+        if (!is_function_body(*def.children[3])) return false;
     }
 
     Node& qn = *def.children[lay.name_idx];
@@ -1776,7 +1784,7 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (def.kind != NodeKind::FuncDef) return false;
     if (def.children.size() < 4) return false;
     if (!def.children[1] || !def.children[3]) return false;
-    if (def.children[3]->kind != NodeKind::Block) return false;
+    if (!is_function_body(*def.children[3])) return false;
     const Node& qn = *def.children[1];
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
     if (!qn.children[0] || !qn.children[1]) return false;

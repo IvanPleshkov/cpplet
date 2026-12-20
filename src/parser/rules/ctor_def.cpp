@@ -248,7 +248,12 @@ public:
         // TokenPunct (`=`): the folded `R::R() = default;` head also
         // occupies one sibling, and what follows it is the `= default`
         // tail rather than a body. #1053.
+        // NoexceptExpr: `R::R() noexcept(cond) {}` — the folded head
+        // again, with the specification the noexcept-operator rule has
+        // folded too (`absorb_exception_spec` reads its operand back as
+        // the condition). #3205.
         return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr
+            || k == NodeKind::NoexceptExpr
             || k == NodeKind::Block || k == NodeKind::MemInitList
             || k == NodeKind::TryStmt || k == NodeKind::TokenKw
             || k == NodeKind::TokenPunct;

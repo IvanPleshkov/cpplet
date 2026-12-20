@@ -3171,8 +3171,11 @@ void Lowerer::report_unbound_out_of_line(const Node& def,
 void Lowerer::collect_out_of_line_destructor(const Node& n) {
     if (n.children.size() < 3) return;
     const Node* class_n = n.children[0].get();
-    const Node* body = n.children.back().get();
-    if (!class_n || !body || body->kind != NodeKind::Block) return;
+    // The body is children[2] — a written `noexcept(cond)` FOLLOWS it
+    // (#3205) — and a function-try-block is a body too.
+    const Node* body = n.children[2].get();
+    if (!class_n || !body
+        || (body->kind != NodeKind::Block && body->kind != NodeKind::TryStmt)) return;
     // #931 — prefer the scope link, exactly as
     // `collect_out_of_line_constructor` does, and for the same
     // reason. `class_for_qualifier` needs either a Type-pinned
@@ -3226,7 +3229,9 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     if (!name_n || name_n->kind != NodeKind::QualifiedName) return;
     if (name_n->children.size() < 2) return;
     if (!params_n || params_n->kind != NodeKind::ParamList) return;
-    if (!body || body->kind != NodeKind::Block) return;
+    // `S::S() try : a(1) { … } catch (…) { … }` carries a TryStmt here.
+    if (!body
+        || (body->kind != NodeKind::Block && body->kind != NodeKind::TryStmt)) return;
     const Node* class_n = name_n->children[name_n->children.size() - 2].get();
     if (!class_n) return;
     // scope_builder nested this definition's Function scope directly

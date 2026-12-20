@@ -1,0 +1,64 @@
+// #3205's siblings: an out-of-line constructor whose head the parser has
+// folded to a call (`Y::Y()`) with a `noexcept(cond)` the noexcept-operator
+// rule has folded too, and out-of-line member definitions whose body is a
+// function-try-block.
+int cnt = 0;
+
+struct Y {
+    int a = 1;
+    Y() noexcept(false);
+    Y(int) noexcept(true);
+    Y(Y*) noexcept(sizeof(int) == 8);
+    Y(Y&&) noexcept(false);
+    Y(const Y&) noexcept(false);
+    int f() const noexcept(false);
+};
+Y::Y() noexcept(false) { cnt++; }
+Y::Y(int v) noexcept(true) : a(v) { cnt += 10; }
+Y::Y(Y* p) noexcept(sizeof(int) == 8) { a = p->a; cnt += 100; }
+Y::Y(Y&& o) noexcept(false) : a(o.a) { cnt += 1000; }
+inline Y::Y(const Y& o) noexcept(false) : a(o.a) { cnt += 10000; }
+int Y::f() const noexcept(false) { return a; }
+
+struct I { int a; I() noexcept(sizeof(int) == 4); };
+I::I() noexcept(sizeof(int) == 4) : a(3) { cnt++; }
+static_assert(noexcept(I()) && !noexcept(Y()));
+
+struct X { int a; X(); X(int); };
+X::X() try : a(4) { cnt++; } catch (...) { cnt += 1000; }
+X::X(int b) try : a(b) { cnt++; throw 1; } catch (int) { cnt += 10; }
+
+template <class T> struct Z {
+    T a;
+    Z() noexcept(false);
+    Z(T);
+    T f();
+    template <class U> int h(U);
+    int s();
+};
+template <class T> Z<T>::Z() noexcept(false) : a(4) { cnt++; }
+template <class T> Z<T>::Z(T b) try : a(b) { cnt++; throw 1; } catch (int) { cnt += 10; }
+template <class T> T Z<T>::f() try { throw 1; } catch (int) { return 5; }
+template <class T> template <class U> int Z<T>::h(U u) try { throw u; } catch (U e) { return e + 1; }
+template <> int Z<int>::s() try { throw 1; } catch (int) { return 6; }
+
+int main() {
+    {
+        Y a; Y b(7); Y c(&b); Y d(static_cast<Y&&>(c)); Y e(d);
+        if (cnt != 11111) return 50;
+        if (e.f() != 7 || a.f() != 1) return 51;
+    }
+    cnt = 0;
+    { I i; if (i.a != 3 || cnt != 1) return 52; }
+    cnt = 0;
+    { X x; if (x.a != 4 || cnt != 1) return 53; }
+    cnt = 0;
+    try { X x(3); } catch (int) { cnt += 100; }
+    if (cnt != 111) return 54;
+    cnt = 0;
+    { Z<int> z; if (z.a != 4 || cnt != 1) return 55; if (z.f() != 5) return 56; if (z.h(2) != 3) return 57; if (z.s() != 6) return 58; }
+    cnt = 0;
+    try { Z<int> z(3); } catch (int) { cnt += 100; }
+    if (cnt != 111) return 59;
+    return 42;
+}

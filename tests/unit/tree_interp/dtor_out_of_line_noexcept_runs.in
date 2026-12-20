@@ -1,0 +1,115 @@
+// #3205 — an out-of-line destructor that writes `noexcept(cond)` runs: the
+// parser keeps the condition after the body, and the body was looked for in
+// the last child. The same for a function-try-block body.
+int cnt = 0;
+struct L { ~L() { cnt += 5; } };
+
+// the issue's shape, next to one without a specifier
+struct X { int a; ~X() noexcept(false); };
+X::~X() noexcept(false) { cnt++; }
+struct W { int a; ~W(); };
+W::~W() { cnt += 10; }
+
+// a body with its own scopes
+struct S { int a; ~S() noexcept(noexcept(1 + 1) && false); };
+S::~S() noexcept(noexcept(1 + 1) && false) {
+    L l;
+    int q = a;
+    { int r = q; cnt += r; }
+    auto lam = [&] { return q; };
+    cnt += lam();
+}
+
+// in class, the same scopes
+struct I {
+    int a;
+    ~I() noexcept(false) {
+        int q = a;
+        try { int z = q; throw z; } catch (int e) { cnt += e; }
+    }
+};
+
+// nested classes in a namespace
+namespace n {
+struct O {
+    struct N { int a; ~N() noexcept(false); };
+    ~O() noexcept(false);
+    N i{1};
+};
+}
+n::O::N::~N() noexcept(false) { cnt++; }
+n::O::~O() noexcept(false) { cnt += 10; }
+
+// virtual, and the derived one exits by an exception
+struct B { virtual ~B() noexcept(false); };
+struct D : B { ~D() noexcept(false) override; };
+B::~B() noexcept(false) { cnt++; }
+D::~D() noexcept(false) { cnt += 10; if (cnt == 10) throw 5; }
+
+// class templates: the condition is the instance's
+template <class T> struct C { T a; ~C() noexcept(sizeof(T) == 4); };
+template <class T> C<T>::~C() noexcept(sizeof(T) == 4) {
+    cnt++;
+    if (sizeof(T) != 4) throw 1;
+}
+namespace n {
+template <class A, class Z> struct T2 {
+    A a;
+    struct In { Z b; ~In() noexcept(noexcept(Z())); };
+    ~T2() noexcept(false);
+    In i{};
+};
+}
+template <class T, class U> n::T2<T, U>::~T2() noexcept(false) {
+    L l;
+    T q = a;
+    cnt += q;
+    try { throw q; } catch (T e) { cnt += 100 * e; }
+}
+template <class T, class U> n::T2<T, U>::In::~In() noexcept(noexcept(U())) {
+    U k = b;
+    cnt += 1000 + k;
+}
+
+// function-try-block bodies
+struct F { int a; ~F(); };
+F::~F() try { cnt += a; } catch (...) { cnt += 100; }
+template <class T> struct FT { T a; ~FT(); };
+template <class T> FT<T>::~FT() try { cnt += a; } catch (...) { cnt += 100; }
+
+// defaulted after the first declaration
+struct DF { X m; ~DF() noexcept(false); };
+DF::~DF() noexcept(false) = default;
+
+int main() {
+    { X x{1}; W w{1}; }
+    if (cnt != 11) return 50;
+    cnt = 0;
+    { S s{7}; }
+    if (cnt != 19) return 51;
+    cnt = 0;
+    { I i{7}; }
+    if (cnt != 7) return 52;
+    cnt = 0;
+    { n::O o; }
+    if (cnt != 11) return 53;
+    cnt = 0;
+    B* p = new D;
+    try { delete p; } catch (int e) { cnt += 100 * e; }
+    if (cnt != 511) return 54;
+    cnt = 0;
+    { C<int> x{3}; }
+    if (cnt != 1) return 55;
+    try { C<char> c{1}; } catch (int) { cnt += 10; }
+    if (cnt != 12) return 56;
+    cnt = 0;
+    { n::T2<int, long> x; x.a = 2; }
+    if (cnt != 1207) return 57;
+    cnt = 0;
+    { F f{3}; FT<int> g{4}; }
+    if (cnt != 7) return 58;
+    cnt = 0;
+    { DF d{{1}}; }
+    if (cnt != 1) return 59;
+    return 42;
+}

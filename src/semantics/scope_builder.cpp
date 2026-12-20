@@ -2153,13 +2153,17 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                 p->location = pd->start_loc;
             }
         }
-        // Body block — last child. A ctor function-try-block
+        // Body block — last child of a constructor, children[1] of a
+        // destructor, whose written `noexcept(cond)` follows the body
+        // (#3205). A ctor function-try-block
         // (`W(int v) try : m(v) {} catch (...) {}`) puts a TryStmt in
         // the body slot instead, exactly as the FuncDef form does;
         // recurse so the try-body's Block and each CatchClause get
         // their own scopes, or the handler param stays unresolved.
         // #568 stage D.
-        const Node& body = *cd.children.back();
+        const std::size_t body_idx =
+            is_dtor && cd.children.size() > 1 ? 1 : cd.children.size() - 1;
+        const Node& body = *cd.children[body_idx];
         if (body.kind == NodeKind::Block) {
             Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
             st.bind_node_scope(&body, block_scope);
@@ -5767,12 +5771,17 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             Scope* func_scope =
                 st.make_scope(ScopeKind::Function, owner ? owner : current, &node);
             st.bind_node_scope(&node, func_scope);
-            if (!node.children.empty()) {
-                const Node& body = *node.children.back();
+            // The body is children[2]: a written `noexcept(cond)` follows
+            // it (#3205). A function-try-block is a TryStmt, visited as
+            // `register_func_def` visits one.
+            if (node.children.size() >= 3 && node.children[2]) {
+                const Node& body = *node.children[2];
                 if (body.kind == NodeKind::Block) {
                     Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
                     st.bind_node_scope(&body, block_scope);
                     visit_children(st, body, block_scope);
+                } else if (body.kind == NodeKind::TryStmt) {
+                    visit(st, body, func_scope);
                 }
             }
             return;
