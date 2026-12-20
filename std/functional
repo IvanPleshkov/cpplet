@@ -197,9 +197,18 @@ public:
     F f;
     __fn_holder(const F& fn) : f(fn) {}
     // [func.wrap.func.inv]/1: INVOKE<R>(f, std::forward<Args>(args)...),
-    // `Args` being exactly the parameter types the user wrote.
+    // `Args` being exactly the parameter types the user wrote. Every
+    // form but the pointers to member is the call itself, spelled here:
+    // one holder is instantiated per callable, and the INVOKE templates
+    // would be instantiated again for each of them.
     R invoke(Args... args) override {
-        return std::invoke_r<R>(f, static_cast<Args&&>(args)...);
+        if constexpr (is_member_pointer_v<F>) {
+            return std::invoke_r<R>(f, static_cast<Args&&>(args)...);
+        } else if constexpr (is_void_v<R>) {
+            static_cast<void>(f(static_cast<Args&&>(args)...));
+        } else {
+            return f(static_cast<Args&&>(args)...);
+        }
     }
     __fn_base<R, Args...>* clone() const override { return new __fn_holder<R, F, Args...>(f); }
 };
