@@ -63,6 +63,11 @@ public:
             if (!global_scope_qualifier) return {};
         }
 
+        // `f(new (int)(a)...)` — the parenthesised type-id and the
+        // initializer folded as a cast or a call; `new-expr` takes them,
+        // and the new-expression is the pattern (#2814).
+        if (is_kw(sep, KeywordId::New)) return {};
+
         // Left-context guard #2: a PARENTHESISED pattern whose left
         // neighbour is an expression is the ARGUMENT LIST of a call,
         // not a pattern — `f(g(ts)...)`, `f(obj.m(ts)...)`. `paren-expr`

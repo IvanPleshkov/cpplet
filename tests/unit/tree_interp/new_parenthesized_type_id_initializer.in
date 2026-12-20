@@ -1,0 +1,46 @@
+// #2814: `new ( type-id ) ( expression-list )` allocates the type in the
+// first parentheses, initialised from the second ([expr.new]/1).
+// #754: `std::tuple_size<decltype(t)>::value` in an expression.
+#include <tuple>
+struct P { int x, y; P(int a, int b) : x(a), y(b) {} };
+namespace n { template <class T> struct Box { T v; Box(T t) : v(t) {} }; }
+template <class... T> int count(T... p) {
+    int s = (0 + ... + *p);
+    (delete p, ...);
+    return s;
+}
+template <class... A> int spread(A... a) { return count(new (int)(a)...); }
+template <class T> T through(T x) {
+    T* p = new (T)(x);
+    T r = *p;
+    delete p;
+    return r;
+}
+
+int main() {
+    int* p = new (int)(42);
+    if (*p != 42) return 50;
+    delete p;
+    p = new (int)(7);                           // an assignment
+    if (*p != 7) return 51;
+    delete p;
+    P* q = new (P)(40, 2);
+    if (q->x != 40 || q->y != 2) return 52;
+    delete q;
+    n::Box<int>* b = new (n::Box<int>)(9);
+    if (b->v != 9) return 53;
+    delete b;
+    int** pp = new (int*)(nullptr);
+    if (*pp != nullptr) return 54;
+    delete pp;
+    if (spread(1, 2, 3) != 6) return 55;
+    if (through(8) != 8) return 56;
+    alignas(P) char buf[sizeof(P)];
+    P* at = new (buf) P(1, 2);                  // still a placement
+    if (at->y != 2 || static_cast<void*>(at) != buf) return 57;
+
+    std::tuple<int, char, int> t{1, (char)2, 3};
+    if (std::tuple_size<decltype(t)>::value != 3) return 58;
+    if ((int)std::tuple_size<decltype(t)>::value + std::get<0>(t) != 4) return 59;
+    return 42;
+}
