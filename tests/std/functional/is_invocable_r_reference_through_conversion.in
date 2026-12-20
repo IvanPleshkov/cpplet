@@ -1,0 +1,68 @@
+// [dcl.init.ref]/4-5 for INVOKE<R> with a reference `R`: the lvalue a
+// conversion function returns binds directly — from a class prvalue, a
+// glvalue, a specialisation, a base that is one — and so do a similar
+// pointer and a base class; anything else dangles.
+#include <functional>
+#include <string>
+int g = 5;
+std::reference_wrapper<int> rw = g;
+struct CI { int* p; operator int&() const { return *p; } };
+CI gci{&g};
+int x = 3;
+int* px = &x;
+int*& gp() { return px; }
+struct B { int b = 1; };
+struct D : B {} gd;
+template<class T> struct Bt { T t{}; };
+struct Dt : Bt<int> {} gdt;
+template<class T> struct Wr { operator T&() const; };
+struct DW : Wr<int> {};
+struct Dr { operator D&() const; };
+struct Xv { operator int&&() const; };
+struct Ctt { template<class T> operator T&() const; };
+struct Cv { template<class T> operator T() const; };
+class Priv { operator int&() const; };
+template<class T> class PrivT { operator T&() const; };
+struct Ncv { operator int&(); };
+using RW = std::reference_wrapper<int>;
+using PC = const int* const;
+template<class To, class From> constexpr bool rv = std::is_invocable_r_v<To, From (*)()>;
+int main() {
+    std::function<const int&()> a = []() -> CI& { return gci; };
+    if (&a() != &g) return 50;
+    std::function<const int&()> b = []() -> const std::reference_wrapper<int>& { return rw; };
+    if (&b() != &g) return 51;
+    std::function<int&()> c = []() -> auto& { return rw; };
+    if (&c() != &g) return 52;
+    std::function<int&()> d = []() { return rw; };
+    if (&d() != &g) return 53;
+    std::function<const int* const&()> e = gp;
+    if (&e() != &px) return 54;
+    std::function<const Bt<int>&()> f = []() -> Dt& { return gdt; };
+    if (&f() != &gdt) return 55;
+    std::function<const B&()> h = []() -> D& { return gd; };
+    if (&h() != &gd) return 56;
+
+    using std::is_convertible_v;
+    if (!is_convertible_v<RW, int&> || !is_convertible_v<RW&, int&>
+        || !is_convertible_v<const RW&, int&>) return 57;
+    if (!is_convertible_v<DW&, int&> || !is_convertible_v<DW&, const int&>) return 58;
+    if (!is_convertible_v<Dr&, B&>) return 59;
+    if (is_convertible_v<Wr<int>, long&> || is_convertible_v<Wr<const int>, int&>) return 60;
+    if (is_convertible_v<Priv, int&> || is_convertible_v<PrivT<int>, int&>) return 61;
+    if (is_convertible_v<const Ncv&, int&> || !is_convertible_v<Ncv&, int&>) return 62;
+    if (is_convertible_v<int*&, const int*&>) return 63;
+
+    if (rv<const long&, RW&>) return 64;
+    if (!rv<const int&, Xv&> || !rv<int&&, Xv&>) return 65;
+    if (!rv<const int&, Ctt&> || rv<const int&, Cv&>) return 66;
+    if (!rv<const B&, Dr&> || !rv<int&, DW>) return 67;
+    if (!rv<PC&, int*&> || !rv<PC&, const int*&> || !rv<int* const&, int*&>) return 68;
+    if (rv<PC&, int*> || rv<const int*&, int*&>) return 69;
+    if (!rv<const int* const* const&, int**&>
+        || !rv<const int* const* const&, const int**&>) return 70;
+    if (rv<const void* const&, int*&> || rv<const B* const&, D*&>) return 71;
+    if (!rv<const B* const&, B*&>) return 72;
+    if (rv<const std::string&, const char*&> || !rv<const std::string&, std::string&>) return 73;
+    return 42;
+}

@@ -634,6 +634,8 @@ struct CallOperatorPick {
     struct Conversion {
         NodePtr type;
         bool nothrow = false;
+        // A conversion function template: `type` is its pattern.
+        bool is_template = false;
     };
     std::vector<Conversion> conversions;
 };
@@ -644,6 +646,12 @@ CallOperatorPick pick_call_operator_of_type(
 // `declval<T>()` as an expression of type and value category `type`
 // names (a `static_cast<T&&>`), for a question asked of types alone.
 NodePtr declval_expression(const Node& type);
+
+// `derived_to_base_convertible` over the CONCRETE base graph: `base` is
+// an instance (`Wr<int>` of `struct DW : Wr<int>`), which
+// `Declaration::bases` records as its primary.
+bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
+                               SymbolTable& st);
 
 // The direct bases of class `cd` with every base written as a
 // template-id mapped to its INSTANCE (`Declaration::bases` records the

@@ -25307,21 +25307,23 @@ CallOperatorPick pick_call_operator_of_type(
                 }
                 named.push_back(kv.first);
                 for (const Declaration* d : kv.second) {
-                    if (!d || d->kind != DeclKind::Function || d->is_template
-                        || d->is_explicit || !d->ast_node || decl_is_deleted(d)
+                    const Node* conversion = function_of(d);
+                    if (!d || d->kind != DeclKind::Function
+                        || d->is_explicit || !conversion || decl_is_deleted(d)
                         || d->access == Declaration::Access::Private
                         || d->access == Declaration::Access::Protected
-                        || d->ast_node->children.empty()
-                        || !d->ast_node->children[0]
+                        || conversion->children.empty()
+                        || !conversion->children[0]
                         || (object_known
                             && object_param_rank(*d, object_arg) == kRankIncompat)) {
                         continue;
                     }
                     bool undecided = false;
-                    const bool nothrow = function_is_nothrow(
-                        *d->ast_node, st, d->owning_scope, &undecided);
-                    out.conversions.push_back({deep_copy(*d->ast_node->children[0]),
-                                               nothrow && !undecided});
+                    const bool nothrow = !d->is_template
+                        && function_is_nothrow(*conversion, st, d->owning_scope,
+                                               &undecided);
+                    out.conversions.push_back({deep_copy(*conversion->children[0]),
+                                               nothrow && !undecided, d->is_template});
                 }
             }
             const auto bases = concrete_member_bases(todo[i], st, registry);
@@ -26085,6 +26087,36 @@ static bool class_has_unfolded_operator_member(const Declaration& cls) {
     return false;
 }
 
+// See overload.h.
+bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
+                               SymbolTable& st) {
+    std::vector<std::vector<const Declaration*>> subobjects;
+    bool accessible_path = false;
+    auto visit = [&](auto& self, const Declaration* c,
+                     const std::vector<const Declaration*>& chain,
+                     bool accessible) -> void {
+        if (!c || chain.size() > 16 || subobjects.size() > 16) return;
+        if (c == base) {
+            if (std::find(subobjects.begin(), subobjects.end(), chain) == subobjects.end()) {
+                subobjects.push_back(chain);
+            }
+            accessible_path = accessible_path || accessible;
+            return;
+        }
+        const auto bases = concrete_member_bases(c, st, st.instance_registry());
+        const auto facts = semantics::base_specifier_facts(c);
+        for (std::size_t i = 0; i < bases.size(); ++i) {
+            std::vector<const Declaration*> next;
+            if (i >= facts.size() || !facts[i].is_virtual) next = chain;
+            next.push_back(bases[i]);
+            self(self, bases[i], next,
+                 accessible && (i >= facts.size() || facts[i].is_public));
+        }
+    };
+    visit(visit, cls, {cls}, true);
+    return subobjects.size() == 1 && accessible_path;
+}
+
 bool user_conversion_exists(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -26141,16 +26173,27 @@ bool user_conversion_exists(const Node& from_type,
                         conversion_names.insert(kv.first);
                 }
             }
-            for (const Declaration* base : cls->bases) pending.push_back(base);
+            // The INSTANCE of a base written as a template-id: its
+            // primary's `operator T&` names no type.
+            for (const Declaration* base :
+                 concrete_member_bases(cls, st, st.instance_registry())) {
+                pending.push_back(base);
+            }
         }
         for (std::string_view name : conversion_names) {
             std::vector<Declaration*> candidates;
             class_own_member_set(&cs, name, candidates);
             if (candidates.empty()) {
-                bool ambiguous = false, undecided = false;
-                collect_class_base_members(from_cls, name, candidates,
-                                           ambiguous, &undecided);
-                if (ambiguous || undecided) continue;
+                std::vector<MemberSubobject> found;
+                if (find_member_subobjects(from_cls, name, st, found)) {
+                    if (found.size() != 1) continue;
+                    candidates = *found[0].members;
+                } else {
+                    bool ambiguous = false, undecided = false;
+                    collect_class_base_members(from_cls, name, candidates,
+                                               ambiguous, &undecided);
+                    if (ambiguous || undecided) continue;
+                }
             }
             for (const Declaration* d : candidates) {
                 if (!d || d->kind != DeclKind::Function) continue;
@@ -26273,7 +26316,19 @@ bool user_conversion_exists(const Node& from_type,
                                         st, from_scope, &cs,
                                         /*allow_udc=*/false,
                                         refbind::Category::Unknown);
-                    if (r == kRankIncompat || r > kRankCvAdjust) continue;
+                    if (r == kRankIncompat || r > kRankCvAdjust) {
+                        // [dcl.init.ref]/5.1.2: reference-compatible is
+                        // also a base of the class returned (`operator
+                        // D&()` binds a `B&`).
+                        const Declaration* rc = class_instance_for_type(
+                            strip_cv_ref(*rt), st, &cs, st.instance_registry());
+                        const Declaration* tc = class_instance_for_type(
+                            strip_cv_ref(to_type), st, scope, st.instance_registry());
+                        if (r == kRankIncompat || !rc || !tc || rc == tc
+                            || !concrete_base_convertible(rc, tc, st)) {
+                            continue;
+                        }
+                    }
                     // #2172 — the band is not the binding: a returned
                     // `int*&` does not bind `const int*&`.
                     {
@@ -26343,7 +26398,8 @@ bool user_conversion_exists(const Node& from_type,
             const Scope* owner_scope = winner->owning_scope;
             const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
             if (owner && owner != from_cls
-                && !semantics::derived_to_base_convertible(from_cls, owner)) return false;
+                && !semantics::derived_to_base_convertible(from_cls, owner)
+                && !concrete_base_convertible(from_cls, owner, st)) return false;
             if (selected_conversion) *selected_conversion = winner;
             if (second_standard_rank) *second_standard_rank = chosen->tail;
             if (selected_result) *selected_result = std::move(chosen->result);

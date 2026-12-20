@@ -5548,7 +5548,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 Invocable best = Invocable::No;
                 std::size_t viable = 0;
                 for (const CallOperatorPick::Conversion& to : pick.conversions) {
-                    const Node* fn = function_behind(to.type.get());
+                    const Node* fn = to.is_template ? nullptr
+                                                    : function_behind(to.type.get());
                     if (!fn) continue;
                     const Invocable v = calls(*fn, 1);
                     if (v == Invocable::No) {
@@ -5739,10 +5740,101 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const bool u_is_glvalue = u
             && u->kind == NodeKind::ReferenceType
             && !u->children.empty();
-        // [dcl.init.ref]/5.1.2, /5.3.2: a conversion function of `U` to a
-        // reference-compatible lvalue (or xvalue, for `T&&`) binds `T` to
-        // what it returns — reference_wrapper<int> to `const int&`.
-        if (refd && classify(*u, st, scope).kind == ClassFlavour::ClassOrStruct) {
+        // Is `T`'s referent reference-compatible with a glvalue whose type
+        // is written `other` ([dcl.init.ref]/4: "pointer to other"
+        // converts to "pointer to referent"), so that it binds directly?
+        // Similar pointer types are (`int*` and `const int* const`,
+        // CWG 2352). Null where the two spellings prove neither answer:
+        // "binds to a temporary" makes a program ill-formed, so it is
+        // claimed only for types read and told apart.
+        auto compatible = [&](const Node* other_q) -> std::optional<bool> {
+            const Node* other = other_q
+                ? unwrap_type(peel_type_alias(other_q)) : nullptr;
+            if (!refd || !other) return std::nullopt;
+            auto class_of = [&](const Node& n) {
+                const Declaration* d = class_decl_for_type(
+                    n, st, scope, st.instance_registry());
+                return d ? d : resolve_type_name(n, st, nullptr);
+            };
+            auto derives = [&](auto& self, const Declaration* c,
+                               const Declaration* base, int depth) -> bool {
+                if (!c || depth > 32) return false;
+                if (c == base) return true;
+                for (const Declaration* next :
+                     concrete_member_bases(c, st, st.instance_registry())) {
+                    if (self(self, next, base, depth + 1)) return true;
+                }
+                return false;
+            };
+            const Node* a = refd;
+            const Node* b = other;
+            for (int level = 0; level < 16; ++level) {
+                if (types_equal(*a, *b)
+                    || same_canonical_type(*a, *b, st.target_info())) {
+                    break;
+                }
+                if (a->kind == NodeKind::BuiltinType && b->kind == NodeKind::BuiltinType) {
+                    const bool same = a->keyword_id == b->keyword_id
+                        && builtin_identity_modifiers(a->keyword_id, a->type_modifiers)
+                            == builtin_identity_modifiers(b->keyword_id, b->type_modifiers);
+                    if (!same) return false;
+                    break;
+                }
+                const bool a_pointer = a->kind == NodeKind::PointerType;
+                const bool b_pointer = b->kind == NodeKind::PointerType;
+                if (a_pointer && b_pointer && !a->children.empty()
+                    && !b->children.empty()) {
+                    a = unwrap_type(peel_type_alias(a->children[0].get()));
+                    b = unwrap_type(peel_type_alias(b->children[0].get()));
+                    if (!a || !b) return std::nullopt;
+                    continue;
+                }
+                const Declaration* ac = classify(*a, st, scope).decl;
+                const Declaration* bc = classify(*b, st, scope).decl;
+                if (ac && bc) {
+                    const Declaration* ad = class_of(*a);
+                    const Declaration* bd = class_of(*b);
+                    if (!ad || !bd) return std::nullopt;
+                    if (ad == bd) break;
+                    // Derived to base is a conversion of the outermost
+                    // level alone.
+                    if (!level && derives(derives, bd, ad, 0)) break;
+                    // Two specialisations of one template not told apart
+                    // by their declarations.
+                    if (ac == bc && (ad->template_decl_node || bd->template_decl_node)) {
+                        return std::nullopt;
+                    }
+                    return false;
+                }
+                // Two arrays or member pointers: their bounds, classes and
+                // cv are the qualification conversion's to compare.
+                if (a->kind == b->kind
+                    && (a->kind == NodeKind::ArrayType
+                        || a->kind == NodeKind::MemberPointerType)) {
+                    break;
+                }
+                // Two kinds of type are never reference-related.
+                auto read = [](const Node& n, const Declaration* cls) {
+                    return cls || n.kind == NodeKind::BuiltinType
+                        || n.kind == NodeKind::PointerType
+                        || n.kind == NodeKind::ArrayType
+                        || n.kind == NodeKind::MemberPointerType
+                        || n.kind == NodeKind::FunctionType;
+                };
+                if (a->kind != b->kind && read(*a, ac) && read(*b, bc)) return false;
+                return std::nullopt;
+            }
+            // One bottom type: the cv of every level decides.
+            const QualConv qc = qualification_convertible(other_q, refd_q, st);
+            return qc != QualConv::No;
+        };
+        // [dcl.init.ref]/5.1.2, /5.3.2: a conversion function of `U`, a
+        // class or a reference to one, to a reference-compatible lvalue
+        // (or xvalue, for `T&&`) binds `T` to what it returns —
+        // reference_wrapper<int> to `const int&`.
+        const Node* u_object = u_is_glvalue ? peel_type_alias(u->children[0].get()) : u;
+        if (refd && u_object
+            && classify(*u_object, st, scope).kind == ClassFlavour::ClassOrStruct) {
             // No member has an empty name: the pick lists the conversion
             // functions.
             const CallOperatorPick pick =
@@ -5756,36 +5848,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     || (rvalue_ref && r->punct_id != PunctuatorId::LogicalAnd)) {
                     continue;
                 }
-                const Node* rr = unwrap_type(peel_type_alias(r->children[0].get()));
-                if (!rr) continue;
-                const Declaration* xd = resolve_type_name(*refd, st, nullptr);
-                const Declaration* yd = resolve_type_name(*rr, st, nullptr);
-                if (xd && yd ? xd == yd || is_derived_from(yd, xd)
-                             : types_equal(*refd, *rr)) {
+                // `template<class X> operator X&()` deduces the referent.
+                if (c.is_template || compatible(r->children[0].get()).value_or(true)) {
                     return make_bool_lit(false, call);
                 }
             }
         }
         if (!u_is_glvalue) return make_bool_lit(true, call);
-        const Node* uref =
-            unwrap_type(peel_type_alias(u->children[0].get()));
-        if (!refd || !uref) return make_bool_lit(true, call);
-        const Declaration* rd = resolve_type_name(*refd, st, nullptr);
-        const Declaration* ud = resolve_type_name(*uref, st, nullptr);
-        if (rd && ud) {
-            return make_bool_lit(rd != ud && !is_derived_from(ud, rd), call);
-        }
-        if (refd->kind == NodeKind::BuiltinType
-            && uref->kind == NodeKind::BuiltinType) {
-            return make_bool_lit(
-                refd->keyword_id != uref->keyword_id
-                || builtin_identity_modifiers(refd->keyword_id,
-                                              refd->type_modifiers)
-                       != builtin_identity_modifiers(uref->keyword_id,
-                                                     uref->type_modifiers),
-                call);
-        }
-        return make_bool_lit(!types_equal(*refd, *uref), call);
+        return make_bool_lit(!compatible(u->children[0].get()).value_or(true), call);
     }
     // [meta.rel] layout compat / pointer-interconvertible — true when
     // the two type names resolve to the same Declaration. Approximate
@@ -5921,6 +5991,23 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // To was a reference and From was not: whatever `to` names
         // below is BOUND, never copy-initialised by a constructor.
         bool to_ref_single = false;
+        // A base written as a template-id whose instance is not filed yet
+        // is still its primary: "no conversion function" waits for a
+        // later fold, bounded by the last one.
+        auto base_awaits_instance = [&](const Declaration* cls) {
+            if (t_final_fold) return false;
+            auto waits = [&](auto& self, const Declaration* c, int depth) -> bool {
+                if (!c || depth > 16) return false;
+                for (const Declaration* b :
+                     concrete_member_bases(c, st, st.instance_registry())) {
+                    if (b && (b->template_decl_node || self(self, b, depth + 1))) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            return waits(waits, cls, 0);
+        };
         // A non-const lvalue reference To: only an lvalue binds it
         // directly -- from a CLASS source also the lvalue a conversion
         // function returns ([dcl.init.ref]/5.1.2).
@@ -5929,16 +6016,30 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 ? t_ref->children[0].get() : nullptr;
             const Node* fu = f ? peel_type_alias_global(unwrap_type(peel_type_alias_global(f))) : nullptr;
             if (!tq || !fu) return make_bool_lit(false, call);
-            const Declaration* fcls = resolve_type_name(*fu, st, nullptr);
+            // A specialisation (`reference_wrapper<int>`) is its INSTANCE:
+            // the primary's `operator T&` names no type yet.
+            const Declaration* fcls =
+                class_decl_for_type(*fu, st, scope, st.instance_registry());
+            if (!fcls) fcls = resolve_type_name(*fu, st, nullptr);
+            if (!fcls && fu->kind == NodeKind::TemplateId) return NodePtr();
             if (!fcls || fcls->kind != DeclKind::Type || !fcls->ast_node
                 || fcls->ast_node->kind != NodeKind::ClassDecl) {
                 return make_bool_lit(false, call);
             }
             const Declaration* selected = nullptr;
+            bool undecided = false;
             const bool value = user_conversion_exists(*fu, fcls, *tq, nullptr, st, scope,
                                           src_lvalue, src_const,
                                           /*to_lvalue_ref=*/true,
-                                          /*allow_explicit=*/false, &selected);
+                                          /*allow_explicit=*/false, &selected,
+                                          false, nullptr, nullptr, nullptr, &undecided);
+            if (undecided || (!value && base_awaits_instance(fcls))) return NodePtr();
+            // Checked in a context unrelated to both types ([meta.rel]/5).
+            if (value && selected
+                && (selected->access == Declaration::Access::Private
+                    || selected->access == Declaration::Access::Protected)) {
+                return make_bool_lit(false, call);
+            }
             return selected_nothrow(value, selected);
         };
         if (from && to) {
@@ -6000,7 +6101,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                             && !(fcv & ~tcv);
             ref_temp_ok = to_rvalue || tcv == kCvConst;
             if (!ref_direct_ok && !ref_temp_ok) {
-                return make_bool_lit(false, call);
+                // Only the lvalue a conversion function returns is left:
+                // `const reference_wrapper<int>&` to `int&`.
+                return class_lvalue_ref_bind(
+                    unwrap_type(peel_type_alias_global(fq)), to);
             }
             // #2966 — two ARRAY referents are reference-compatible
             // ([dcl.init.ref]/4) iff "pointer to From's referent" →
@@ -6020,6 +6124,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     return make_bool_lit(qc == QualConv::Yes && ref_direct_ok,
                                          call);
                 }
+            }
+            // Two pointer referents: similar ones are reference-related,
+            // and bind directly or not at all.
+            if (peeled_kind(fq) == NodeKind::PointerType
+                && peeled_kind(tq) == NodeKind::PointerType) {
+                const QualConv qc = qualification_convertible(fq, tq, st);
+                if (qc == QualConv::Yes) return make_bool_lit(ref_direct_ok, call);
+                if (qc == QualConv::No && !ref_temp_ok) return make_bool_lit(false, call);
             }
             from = peel_type_alias_global(unwrap_type(peel_type_alias_global(fq)));
             to = peel_type_alias_global(unwrap_type(peel_type_alias_global(tq)));
@@ -6188,6 +6300,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     || selected->access == Declaration::Access::Protected)) {
                 value = false;
             }
+            if (!value && !undecided && fd && base_awaits_instance(fd)) undecided = true;
             return undecided ? nullptr : selected_nothrow(value, selected);
         };
         if (!fd || !td) {
@@ -6287,7 +6400,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // constraints lean on, so a private or diamond-duplicated base
         // answering `true` here made those concepts accept types no
         // conversion exists for (#403).
-        if (derived_to_base_convertible(fd, td)) {
+        if (derived_to_base_convertible(fd, td)
+            || concrete_base_convertible(fd, td, st)) {
             // By value, the slice is a copy-initialisation of the base
             // from the ORIGINAL source expression — the base's copy /
             // move constructor pick decides (a deleted or explicit
