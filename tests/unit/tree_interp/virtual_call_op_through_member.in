@@ -1,0 +1,39 @@
+// A virtual `operator()` called on a data member, a captured reference or
+// a namespace-scope reference dispatches on the dynamic type of the object
+// ([class.virtual]/2, [over.call.object]) — the call through a reference
+// DATA member used to run the static class's operator.
+struct V {
+    virtual int other() const { return 0; }
+    virtual int operator()(int x) const { return x; }
+    virtual ~V() {}
+};
+struct D : V { int operator()(int x) const override { return 2 * x; } };
+struct E : D { int operator()(int x) const override { return 3 * x; } };
+struct R { V& v; int g(int a) { return v(a); } int q(int a) const { return R::v(a); } };
+struct S : R { S(V& x) : R{x} {} int h(int a) { return v(a); } };
+struct P { V* p; int g(int a) { return (*p)(a); } };
+struct Own { V v; int g(int a) { return v(a); } };      // complete object: V's
+struct Qual { V& v; int g(int a) { return v.V::operator()(a); } };  // no dispatch
+template<class T> struct TR { T& v; int g(int a) { return v(a); } };
+D gd;
+V& gr = gd;
+int via_global() { return gr(21); }
+int main() {
+    D d;
+    E e;
+    if (R{d}.g(21) != 42) return 50;
+    if (R{e}.g(14) != 42) return 51;
+    const R cr{d};
+    if (cr.q(21) != 42) return 52;
+    if (S(d).h(21) != 42) return 53;
+    if (P{&d}.g(21) != 42) return 54;
+    if (Own{}.g(21) != 21) return 55;
+    if (Qual{d}.g(21) != 21) return 56;
+    if (TR<V>{e}.g(14) != 42) return 57;
+    if (via_global() != 42) return 58;
+    V& l = d;
+    if (l(21) != 42) return 59;
+    auto lam = [&l] { return l(21); };
+    if (lam() != 42) return 60;
+    return 42;
+}
