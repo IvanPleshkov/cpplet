@@ -15440,9 +15440,39 @@
                   (MemInit
                     (NameRef second)
                     (ArgList)))
+                (RequiresClause
+                  (ParenExpr
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef is_default_constructible_v)
+                        (TemplateArgList
+                          (NameRef T1)))
+                      (TemplateId
+                        (NameRef is_default_constructible_v)
+                        (TemplateArgList
+                          (NameRef T2))))))
                 (Block)))
             (DeclModifierList
               (TokenKw constexpr)
+              (TokenKw explicit)
+              (ParenExpr
+                (BinaryOp ||
+                  (UnaryOp !
+                    (TemplateId
+                      (NameRef is_convertible_v)
+                      (TemplateArgList
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef T1)))
+                        (NameRef T1))))
+                  (UnaryOp !
+                    (TemplateId
+                      (NameRef is_convertible_v)
+                      (TemplateArgList
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef T2)))
+                        (NameRef T2))))))
               (CtorDef
                 (NameRef pair)
                 (ParamList
@@ -15465,15 +15495,56 @@
                     (NameRef second)
                     (ArgList
                       (NameRef y))))
+                (RequiresClause
+                  (ParenExpr
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef is_copy_constructible_v)
+                        (TemplateArgList
+                          (NameRef T1)))
+                      (TemplateId
+                        (NameRef is_copy_constructible_v)
+                        (TemplateArgList
+                          (NameRef T2))))))
                 (Block)))
             (TemplateDecl
               (TemplateParamList
                 (TemplateTypeParam class
-                  (NameRef U1))
+                  (NameRef U1)
+                  (NameRef T1))
                 (TemplateTypeParam class
-                  (NameRef U2)))
+                  (NameRef U2)
+                  (NameRef T2)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T1)
+                        (NameRef U1)))
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T2)
+                        (NameRef U2))))))
               (DeclModifierList
                 (TokenKw constexpr)
+                (TokenKw explicit)
+                (ParenExpr
+                  (BinaryOp ||
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (NameRef U1)
+                          (NameRef T1))))
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (NameRef U2)
+                          (NameRef T2))))))
                 (CtorDef
                   (NameRef pair)
                   (ParamList
@@ -15507,8 +15578,109 @@
                   (NameRef U1))
                 (TemplateTypeParam class
                   (NameRef U2)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T1)
+                        (ReferenceType
+                          (NameRef U1))))
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T2)
+                        (ReferenceType
+                          (NameRef U2)))))))
               (DeclModifierList
                 (TokenKw constexpr)
+                (TokenKw explicit)
+                (ParenExpr
+                  (BinaryOp ||
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (NameRef U1))
+                          (NameRef T1))))
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (NameRef U2))
+                          (NameRef T2))))))
+                (CtorDef
+                  (NameRef pair)
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (TemplateId
+                          (NameRef pair)
+                          (TemplateArgList
+                            (NameRef U1)
+                            (NameRef U2))))
+                      (NameRef p)))
+                  (MemInitList
+                    (MemInit
+                      (NameRef first)
+                      (ArgList
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef first))))
+                    (MemInit
+                      (NameRef second)
+                      (ArgList
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef second)))))
+                  (Block))))
+            (TemplateDecl
+              (TemplateParamList
+                (TemplateTypeParam class
+                  (NameRef U1))
+                (TemplateTypeParam class
+                  (NameRef U2)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T1)
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef U1)))))
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T2)
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef U2))))))))
+              (DeclModifierList
+                (TokenKw constexpr)
+                (TokenKw explicit)
+                (ParenExpr
+                  (BinaryOp ||
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef U1)))
+                          (NameRef T1))))
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef U2)))
+                          (NameRef T2))))))
                 (CtorDef
                   (NameRef pair)
                   (ParamList
@@ -15541,8 +15713,36 @@
                   (NameRef U1))
                 (TemplateTypeParam class
                   (NameRef U2)))
+              (RequiresClause
+                (ParenExpr
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T1)
+                        (NameRef U1)))
+                    (TemplateId
+                      (NameRef is_constructible_v)
+                      (TemplateArgList
+                        (NameRef T2)
+                        (NameRef U2))))))
               (DeclModifierList
                 (TokenKw constexpr)
+                (TokenKw explicit)
+                (ParenExpr
+                  (BinaryOp ||
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (NameRef U1)
+                          (NameRef T1))))
+                    (UnaryOp !
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (NameRef U2)
+                          (NameRef T2))))))
                 (CtorDef
                   (NameRef pair)
                   (ParamList
