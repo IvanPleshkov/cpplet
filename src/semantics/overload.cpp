@@ -25581,7 +25581,7 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         return v->keyword_id != KeywordId::Auto;
     case NodeKind::MemberPointerType:
         // A raw `pm(args)` is ill-formed, but std/concepts spells
-        // `std::invocable` as that raw call instead of INVOKE (#780), where
+        // `std::invocable` as that raw call instead of INVOKE, where
         // a member pointer IS invocable — so "unknown", not a decided
         // "ill-formed" that would flip `invocable<int (S::*)(), S&>`.
         return false;

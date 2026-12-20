@@ -2045,10 +2045,10 @@ template<class F, class R> concept __cpo_fn_arg =
 // `__cpo_comp` hand the callable through unchanged for the identity
 // projection. They call the callables directly, as every std::
 // algorithm here does: `invoke` differs from a call only for a
-// member pointer, and member-pointer projections are #2008 / #780
-// (`std::invoke` has no member-pointer leg yet, and its
-// `invoke_result_t` return type is untyped for a function object —
-// #781 / #2009 — where the direct call is not).
+// member pointer, and member-pointer projections are #2008
+// (`std::invoke` takes one since #780; these adaptors do not go through
+// it yet — its `invoke_result_t` return type is untyped for some
+// function objects, #781 / #2009, where the direct call is not).
 template<class Pred, class Proj>
 struct __cpo_projected_pred {
     Pred pred;

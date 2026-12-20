@@ -8737,10 +8737,10 @@ private:
                     } else {
                         if (ir::holds_alternative<MemberPtr>(reg_.payload))
                             // `f(args...)` with `f` a pointer to member is
-                            // ill-formed; std::invoke's [func.invoke] arms
-                            // for one are #780's (std/functional).
+                            // ill-formed ([expr.call]/1); INVOKE is
+                            // std::invoke's, which spells `(t.*f)(…)`.
                             boom("a pointer to member called as a function "
-                                 "(std::invoke of a member pointer: #780)");
+                                 "(std::invoke calls one on an object)");
                         auto* fp = ir::get_if<Function*>(&reg_.payload);
                         if (!fp || !*fp) boom("indirect call through null fn-ptr");
                         callee = *fp;
