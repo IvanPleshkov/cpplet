@@ -1,0 +1,26 @@
+// [except.handle]: the implicit rethrow at the end of a handler of a constructor's or destructor's
+// function-try-block happens after the handler's own locals are destroyed. A guard in the handler still
+// sees the exception caught (uncaught_exceptions() == 0), and a local whose destructor throws replaces it.
+#include <exception>
+int seen = -1, alive = 0;
+struct G { G() { ++alive; } ~G() { --alive; seen = std::uncaught_exceptions(); } };
+struct T { int id; T(int i) : id(i) { ++alive; } ~T() noexcept(false) { --alive; throw id; } };
+struct DG { ~DG() noexcept(false) try { throw 1; } catch (int) { G g; } };
+struct DT { ~DT() noexcept(false) try { throw 1; } catch (int) { T t(5); } };
+struct CG { G m; CG() try : m() { throw 2; } catch (int) { G g; } };
+struct CT { CT() try { throw 2; } catch (int) { T t(6); } };
+struct Nested { ~Nested() noexcept(false) try { throw 3; } catch (int) { G a; { G b; } if (seen != 0) throw 99; } };
+template<class F> int caught(F f) { try { f(); } catch (int e) { return e; } return 0; }
+int main() {
+    if (caught([] { DG x; }) != 1) return 50;
+    if (seen != 0) return 51;
+    if (caught([] { DT x; }) != 5) return 52;
+    seen = -1;
+    if (caught([] { CG x; }) != 2) return 53;
+    if (seen != 0) return 54;
+    if (caught([] { CT x; }) != 6) return 55;
+    if (caught([] { Nested x; }) != 3) return 56;
+    if (alive != 0) return 57;
+    if (std::uncaught_exceptions() != 0) return 58;
+    return 42;
+}

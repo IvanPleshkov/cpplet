@@ -8554,7 +8554,14 @@ void Lowerer::append_member_destruction_to_dtors() {
                 IrNode* h = function_try->children[k].get();
                 if (h && h->kind == IrKind::Catch && !h->children.empty()
                     && h->children[0] && h->children[0]->kind == IrKind::Block)
-                    h->children[0]->children.push_back(make_node(IrKind::Throw, *src));
+                {
+                    // The rethrow follows the handler's block: its locals
+                    // are destroyed before the exception is in flight again.
+                    auto outer = make_node(IrKind::Block, *src);
+                    outer->children.push_back(std::move(h->children[0]));
+                    outer->children.push_back(make_node(IrKind::Throw, *src));
+                    h->children[0] = std::move(outer);
+                }
             }
             fn->body = std::move(function_try->children[0]);
         }

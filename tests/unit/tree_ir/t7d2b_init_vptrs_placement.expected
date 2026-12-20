@@ -184,6 +184,7 @@
                             (VarRef this))))))))))
           (Catch
             (Block
+              (Block)
               (Throw)))))))
   (Function Del::Del
     (Returns (Void))

@@ -225,8 +225,13 @@ void Lowerer::lower_bodies() {
                 if (handler->children.empty() || !handler->children[0]
                     || handler->children[0]->kind != IrKind::Block) continue;
                 auto rethrow = make_node(IrKind::Throw, *ctor_try_ast);
-                handler->children[0]->children.push_back(
-                    std::move(rethrow));
+                // After the handler's block, so that its locals are destroyed
+                // before the exception is in flight again (as in the
+                // destructor twin, append_member_destruction_to_dtors).
+                auto outer = make_node(IrKind::Block, *ctor_try_ast);
+                outer->children.push_back(std::move(handler->children[0]));
+                outer->children.push_back(std::move(rethrow));
+                handler->children[0] = std::move(outer);
             }
             // Everything downstream (contract clauses, the
             // interpreter's activation frame) expects a Block body.
