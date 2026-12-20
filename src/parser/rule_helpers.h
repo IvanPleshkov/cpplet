@@ -2867,6 +2867,64 @@ inline bool type_starts_statement(const Node& p, std::size_t t) {
             && colon_closes_label(p, index_alive_offset(p, t, -back)));
 }
 
+// True when `n` was declared as a VARIABLE by an earlier sibling of
+// this statement Block. `Name * Name` is the classic parse ambiguity
+// the standard resolves by LOOKUP — a declaration iff the head names a
+// type — and the parser has no scope info. It does, however, have the
+// one piece of evidence that matters most in practice: a variable
+// declared earlier IN THE SAME BLOCK is a sibling we can see.
+//
+// Two shapes, because the earlier statement may or may not have folded
+// yet when we run (rules fire priority-first inside one pass, and
+// pointer-type sits at 87, well ahead of var-decl):
+//   - folded:   `VarDecl(Type, NameRef(n), …)`
+//   - unfolded: a live `NameRef(n)` whose previous live sibling is a
+//               type-shaped node, i.e. `n` sits in a declarator slot.
+// A name used in TYPE position (`T a;`) never matches either shape, so
+// a genuine `T * p, q;` declaration is untouched. #533.
+//
+// #1860 — a head that elaborated-type-spec folded out of `struct W` /
+// `class W` / `union W` (the class-key it leaves in `keyword_id`, #1825)
+// is a type whatever the Block declared before it: the lookup of an
+// elaborated-type-specifier ignores every non-type name
+// ([basic.lookup.elab]/1), so in `int W = 1; struct W* p = nullptr;`
+// the variable `W` cannot make `W * p` a multiplication.
+inline bool declared_as_variable_earlier(const Node& p, std::size_t i,
+                                         const Node& head) {
+    // #3072 — `enum E` as well (its NameRef carries no class-key, only
+    // the `is_elaborated_type` mark): `int E = 1; enum E* ep = &e;`.
+    if (head.kind == NodeKind::NameRef
+        && (head.keyword_id == KeywordId::Struct
+            || head.keyword_id == KeywordId::Class
+            || head.keyword_id == KeywordId::Union
+            || head.is_elaborated_type)) {
+        return false;
+    }
+    const std::string_view n = head.text;
+    if (n.empty()) return false;
+    const Node* prev_live = nullptr;
+    bool in_typedef = false;
+    for (std::size_t j = 0; j < i; ++j) {
+        const Node* c = p.children[j].get();
+        if (!c) continue;
+        if (is_kw(c, KeywordId::Typedef)) in_typedef = true;
+        if (is_punct(c, PunctuatorId::Semicolon)) in_typedef = false;
+        if (c->kind == NodeKind::VarDecl
+            && c->children.size() >= 2
+            && c->children[1]
+            && c->children[1]->kind == NodeKind::NameRef
+            && c->children[1]->text == n) {
+            return true;
+        }
+        if (!in_typedef && c->kind == NodeKind::NameRef && c->text == n
+            && prev_live && is_type_kind(prev_live->kind)) {
+            return true;
+        }
+        prev_live = c;
+    }
+    return false;
+}
+
 // Is the slot at `i` of a CLASS body inside a member's initializer —
 // after the `=` of a default member initializer or a static member's
 // initializer, in a bit-field width, or in a template argument list —

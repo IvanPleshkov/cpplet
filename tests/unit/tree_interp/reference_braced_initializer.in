@@ -1,0 +1,79 @@
+// #2460 — a reference declared with a braced initializer ([dcl.init.list]/3.10):
+// `int& r{x};` is a declaration at block, namespace, class and
+// init-statement scope; `a & M{1}` after it stays a bitwise AND.
+struct P { long a = 0; };
+struct D : P { long d = 9; };
+struct T { int v; };
+struct M { int v; M operator&(M o) const { return M{v & o.v}; } };
+struct Run { int* p; bool go() const { *p += 1; return true; } };
+namespace n { struct S { int v; }; }
+
+int gx = 1;
+int& gr{gx};
+T gt{1};
+const T& gct{gt};
+T& gtr{gt};
+M gm = M{43} & M{42};
+
+struct H { T s{1}; T& r{s}; const T& c{s}; };
+
+template<class U> int tmpl(U v) { U& r{v}; const U& c{v}; r = 42; return c; }
+
+int call(M a, int b) { return a.v + b; }
+void shortcut(bool ok, int* p) { ok && Run{p}.go(); }
+
+int main() {
+    int x = 3;
+    int& r{x};
+    r = 4;
+    if (x != 4) return 50;
+    const int& t{42};
+    if (t != 42) return 51;
+    int&& rr{7};
+    if (rr != 7) return 52;
+    D d; d.a = 1;
+    const P& cr{d};
+    if (&cr != static_cast<P*>(&d) || cr.a != 1) return 53;
+    auto& ar{x}; const auto& car{x}; auto&& far{x};
+    ar = 5;
+    if (car != 5 || &far != &x) return 54;
+    gr = 6;
+    if (gx != 6) return 55;
+    gtr.v = 7;
+    if (gct.v != 7) return 56;
+    T ct{1};
+    T& cl{ct};
+    T&& cx{T{9}};
+    cl.v = 8;
+    if (ct.v != 8 || cx.v != 9) return 57;
+    n::S ns{3};
+    n::S& nr{ns};
+    const n::S& ncr{ns};
+    nr.v = 4;
+    if (ncr.v != 4) return 58;
+    static int st = 1;
+    static const int& sr{st};
+    st = 2;
+    if (sr != 2) return 59;
+    H h;
+    h.r.v = 10;
+    if (h.c.v != 10) return 60;
+    if (tmpl(1) != 42) return 61;
+    if (T& ir{ct}; ir.v != 8) return 62;
+    for (T& ir{ct}; ir.v == 8;) { ir.v = 9; }
+    if (ct.v != 9) return 63;
+    // The expression readings next door.
+    M a{43};
+    M b = a & M{42};
+    if (b.v != 42 || gm.v != 42) return 64;
+    if (call(a & M{40}, 2) != 42) return 65;
+    M arr[2] = {a & M{40}, a & M{2}};
+    if (arr[0].v + arr[1].v != 42) return 66;
+    int count = 0;
+    shortcut(true, &count);
+    shortcut(false, &count);
+    bool ok = true;
+    ok && Run{&count}.go();
+    if (count != 2) return 67;
+    return 42;
+}

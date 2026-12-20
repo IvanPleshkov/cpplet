@@ -249,6 +249,29 @@ public:
             }
         } else if (term && term->kind == NodeKind::AttributeList) {
             right_ok = true;
+        } else if (term && (term->kind == NodeKind::Block
+                            || term->kind == NodeKind::InitList)) {
+            // #2460 — a braced initializer: `int& r{x};`, `T&& r{T{}};`
+            // ([dcl.init.list]/3.10), the pointer-type twin's #600 arm.
+            // A definite type cannot be the left operand of `&`, so the
+            // brace is enough. A name can (`flags & Mask{3}`,
+            // `ok && Run{1}.go();`), so it is a declarator only where a
+            // statement starts and the braces end the declarator — and,
+            // as for `a * b;` (#533), not when the Block declared the
+            // name as a variable.
+            if (!is_expr_kind(t->kind)) {
+                right_ok = true;
+            } else if (is_declaration_container(p)
+                       && type_starts_statement(p, i)
+                       && !(p.kind == NodeKind::ParenGroup
+                            && peek_prev_alive(p, i))
+                       && !(t->kind == NodeKind::NameRef
+                            && p.kind == NodeKind::Block
+                            && declared_as_variable_earlier(p, i, *t))) {
+                const Node* after = peek(p, i, 4);
+                right_ok = is_punct(after, PunctuatorId::Semicolon)
+                    || is_punct(after, PunctuatorId::Comma);
+            }
         } else if (term && term->kind == NodeKind::ParenGroup) {
             // `int& f(…)` — reference return type of a function
             // declarator. Mirror pointer-type's treatment. Inside an
