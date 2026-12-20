@@ -12,6 +12,9 @@ struct Match { NodePtr node; std::size_t consumed; };
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
     if (!at_member_decl_start(p, i)) return std::nullopt;
+    // #974 — `void set(int), reset();`: a later declarator, not a
+    // constructor.
+    if (is_punct(peek(p, i, -1), PunctuatorId::Comma)) return std::nullopt;
     const Node* n = peek(p, i);
     const Node* pg = peek(p, i, 1);
     if (!n || n->kind != NodeKind::NameRef) return std::nullopt;

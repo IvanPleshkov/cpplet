@@ -2,6 +2,7 @@
 #include "parser/rule_helpers.h"
 
 #include <optional>
+#include <vector>
 
 using namespace rules;
 
@@ -27,7 +28,9 @@ struct Match {
     std::size_t consumed;
 };
 
-std::optional<Match> try_match(Node& p, std::size_t i) {
+// `list` admits a `,` after the declarator — `void set(int), reset();`
+// ([dcl.decl.general]/1); the caller splits the list there.
+std::optional<Match> try_match(Node& p, std::size_t i, bool list) {
     const Node* t = peek(p, i);
     const Node* n = peek(p, i, 1);
     const Node* pg = peek(p, i, 2);
@@ -162,9 +165,14 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
     }
     const Node* term = p.children[after_pg].get();
-    if (!is_punct(term, PunctuatorId::Semicolon)) return std::nullopt;
+    const bool continues = list && trailing_ret_idx == SIZE_MAX
+                           && is_punct(term, PunctuatorId::Comma);
+    if (!continues && !is_punct(term, PunctuatorId::Semicolon)) {
+        return std::nullopt;
+    }
 
     auto rep = fresh(NodeKind::FuncDecl, *t, *term);
+    rep->declaration_continues = continues;
     if (is_const) rep->keyword_id = KeywordId::Const;
     rep->is_volatile_method = is_volatile;
     rep->punct_id = ref_qualifier;
@@ -196,6 +204,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     return Match{std::move(rep), after_pg + 1 - i};
 }
 
+std::optional<Match> try_match(Node& p, std::size_t i) {
+    return try_match(p, i, false);
+}
+
 }  // namespace func_decl_logic
 
 // ============================================================================
@@ -224,10 +236,21 @@ public:
                     || (pg->children[0]->kind != NodeKind::ParamList
                         && !can_compose_late_type(p, pg->children[0].get())))) return {};
         }
-        if (auto m = func_decl_logic::try_match(p, i)) {
-            return {m->consumed, std::move(m->node)};
+        // A later declarator of the list gets the declaration's base type
+        // and specifiers back in front of it, as `multi-decl` does.
+        auto m = func_decl_logic::try_match(p, i, type_starts_statement(p, i));
+        if (!m) return {};
+        RuleResult r;
+        r.consumed = m->consumed;
+        r.replacement = std::move(m->node);
+        if (r.replacement->declaration_continues) {
+            emit_multi_decl_tail(
+                r, p, i, i + r.consumed - 1,
+                clone_leading_decl_modifiers(p, i),
+                deep_copy(*peel_declarator_layers(
+                    r.replacement->children[0].get())));
         }
-        return {};
+        return r;
     }
 };
 

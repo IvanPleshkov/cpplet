@@ -553,6 +553,9 @@ public:
         if (comma_continues_declaration(p, i)
             && !(callee->kind == NodeKind::NameRef
                  && is_intrinsic_callee_name(callee->text))) return {};
+        // The base type a list splitter put in front of the next
+        // declarator is no callee: `T x = 1, (*q)[2] = p;`.
+        if (type_continues_declaration(p, i)) return {};
         if (!tail) return {};
         // #2733 — the FIRST declarator of the same list when the
         // declaration's type is a bare name: `T (*p)() = one, x = 2;`

@@ -292,6 +292,22 @@ public:
             && comma_continues_declaration(p, i)) {
             return {};
         }
+        // #2555 — and the FIRST declarator of such a list: `Type Name =
+        // init ,` is a declaration whatever comes after the comma. When a
+        // later declarator needs more than one firing (`int *p = &a, **q
+        // = &p;`), multi-decl declined while `**q` was still raw, and the
+        // assignment folded here took the declaration's `=` away.
+        if (o->punct_id == PunctuatorId::Assign
+            && l->kind == NodeKind::NameRef
+            && is_punct(peek(p, i, 3), PunctuatorId::Comma)
+            && is_declaration_container(p)) {
+            const std::size_t ti = index_alive_offset(p, i, -1);
+            if (ti != static_cast<std::size_t>(-1)
+                && is_type_kind(p.children[ti]->kind)
+                && type_starts_statement(p, ti)) {
+                return {};
+            }
+        }
 
         // CB-147 — left-associativity guard for arithmetic /
         // shift / bitwise / logical same-precedence chains

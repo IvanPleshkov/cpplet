@@ -36,16 +36,19 @@ namespace {
 //  * the type is one no expression can spell as a callee — a builtin
 //    or cv-qualified type, or a composed pointer / reference type —
 //    so `f(x);` / `N::f(x);` / `f<T>(x);` stay calls (a name that
-//    denotes a type needs lookup, which the parser has not got);
-//    `auto` is left alone (`auto(x)` is a C++23 decay-copy);
+//    denotes a type needs lookup, which the parser has not got) unless
+//    an earlier declarator of the same list proves the type
+//    (`S a, (b);`, `type_continues_declaration`); `auto` is left alone
+//    alike (`auto(x)` is a C++23 decay-copy);
 //  * the type starts the statement (`type_starts_statement`), so
 //    `x = int(y), z;` / `return int(y);` keep their functional cast;
 //  * the group holds a declarator silhouette (`is_folded_declarator`
 //    under any number of redundant parentheses);
 //  * what follows can only continue a declaration: `;`, `=`, `,`, a
-//    braced initializer, or (bare name only) an array bound. A `(`
-//    after the group (`int (f)(int);`, `int (x)(5);`) is left to the
-//    rules that read function declarators.
+//    braced initializer, or (bare name only) an array bound, a
+//    parenthesised initializer (`int (x)(5);`) or a parameter clause
+//    (`int (f)(int);`) — `int(x)(5)` is no expression either, a value of
+//    such a type cannot be called.
 // Splice every `ParenExpr` layer out of a declarator silhouette the
 // caller has validated (one child per layer, a NameRef at the bottom).
 NodePtr strip_parens(NodePtr d) {
@@ -68,6 +71,10 @@ class ParenDeclaratorRule : public Rule {
 public:
     std::string_view name() const override { return "paren-declarator"; }
     bool accepts_first_kind(NodeKind k) const override {
+        return is_unambiguous_type(k) || k == NodeKind::NameRef
+            || k == NodeKind::QualifiedName || k == NodeKind::TemplateId;
+    }
+    static bool is_unambiguous_type(NodeKind k) {
         return k == NodeKind::BuiltinType || k == NodeKind::QualifiedType
             || k == NodeKind::PointerType || k == NodeKind::ReferenceType;
     }
@@ -84,8 +91,10 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !accepts_first_kind(t->kind)) return {};
-        if (t->kind == NodeKind::BuiltinType
-            && t->keyword_id == KeywordId::Auto) {
+        if ((!is_unambiguous_type(t->kind)
+             || (t->kind == NodeKind::BuiltinType
+                 && t->keyword_id == KeywordId::Auto))
+            && !type_continues_declaration(p, i)) {
             return {};
         }
         const Node* g = peek(p, i, 1);
@@ -180,8 +189,10 @@ public:
             || is_punct(after, PunctuatorId::Comma)
             || after->kind == NodeKind::InitList
             || after->kind == NodeKind::Block
-            || (after->kind == NodeKind::BracketGroup && only_name_in_paren
-                && !mp_cls);
+            || ((after->kind == NodeKind::BracketGroup
+                 || after->kind == NodeKind::ParenExpr
+                 || after->kind == NodeKind::ParenGroup)
+                && only_name_in_paren && !mp_cls);
         if (!continues) return {};
 
         const std::size_t gi = index_alive_offset(p, i, 1);

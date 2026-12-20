@@ -2,6 +2,7 @@
 
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "parser/rule.h"
 
 #include <cstddef>
 
@@ -2697,6 +2698,257 @@ inline void rebuild_declarator(const Node& base, NodePtr decl,
     }
     out_type = std::move(type);
     out_name = std::move(cur);
+}
+
+// Peel the layers a DECLARATOR contributed off an already-folded type,
+// so the declarators that follow in the list get the DECLARATION's
+// base type. `int *p, q;` reaches this rule as `PointerType(int) p , q`
+// — `pointer-type` (93) runs well ahead of us (276) — but the standard
+// says `q` is a plain `int`. Same for `int a[2], b;` (`array-type`
+// already folded `ArrayType(int,2)`) and `int &r = x, y;`. #489.
+//
+// #2781 — a cv-qualifier on a POINTER belongs to the declarator too:
+// `int *const p, q;` arrives as `QualifiedType(const, PointerType(int))`,
+// and `q` is still a plain `int`. Only a QualifiedType wrapping a
+// PointerType is peeled — `const int *p` is `PointerType(QualifiedType
+// (int))`, whose inner `const` is the decl-specifier's and stays.
+// #2806 — the ptr-operator's cv-qualifier-SEQ is the declarator's as a
+// whole: `int *const volatile p, q;` arrives as `QualifiedType(volatile,
+// QualifiedType(const, PointerType(int)))`, so a QualifiedType is peeled
+// when its chain of QualifiedTypes ends at the PointerType.
+inline bool qualifies_pointer(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t && (t->kind == NodeKind::PointerType
+                 || t->kind == NodeKind::MemberPointerType);
+}
+
+inline const Node* peel_declarator_layers(const Node* t) {
+    while (t && !t->children.empty() && t->children[0]
+           && (t->kind == NodeKind::PointerType
+               || t->kind == NodeKind::ReferenceType
+               || t->kind == NodeKind::ArrayType
+               || t->kind == NodeKind::FunctionType
+               // #3093 — `int S::*dx, y;`: the `S::*` is the leading
+               // declarator's ptr-operator ([dcl.mptr]/1), `y` an int.
+               || t->kind == NodeKind::MemberPointerType
+               || (t->kind == NodeKind::QualifiedType
+                   && qualifies_pointer(t)))) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+// An init-declarator past the first comma whose expression reading has
+// already folded: nothing to its left is a type there, so the expression
+// rules run first. Every part of `declarator initializer(opt) ;`
+// ([dcl.decl.general]/1) can be inside the one node:
+//
+//   *p = &q      BinaryOp(=, UnaryOp(*, p), …)
+//   *p(&q)       UnaryOp(*, CallExpr(p, ArgList))        #2807
+//   &r{q}        UnaryOp(&, CallExpr(r, InitList))
+//   (b) = 2      BinaryOp(=, ParenExpr(b), 2)            #2747
+//   b[2]{1, 2}   CallExpr(SubscriptExpr(b, 2), InitList)
+//   g()          CallExpr(g, ArgList())   — a function declarator
+//   … ;          ExprStmt(any of the above)
+//
+// The call is the declarator's direct initializer: postfix binds tighter
+// than a ptr-operator, so it sits below every `*` / `&`. Parentheses
+// around a declarator do not alter its type ([dcl.meaning.general]/5).
+// `(*p)(x)` is refused — there the call is a function declarator's
+// parameter list, the fn-pointer rules' business.
+struct LaterDeclarator {
+    bool matched = false;
+    bool wrapped = false;   // swallowed by expr-stmt, with its `;`
+    bool assigned = false;  // carries `= init`
+    bool direct = false;    // carries `(init)` / `{init}`
+    bool plain = false;     // a bare name and nothing else
+};
+
+inline LaterDeclarator match_later_declarator(const Node* n) {
+    LaterDeclarator m;
+    if (!n) return m;
+    if (n->kind == NodeKind::ExprStmt && n->children.size() == 1
+        && n->children[0]) {
+        m.wrapped = true;
+        n = n->children[0].get();
+    }
+    if (n->kind == NodeKind::BinaryOp && n->punct_id == PunctuatorId::Assign
+        && n->children.size() == 2 && n->children[0] && n->children[1]) {
+        m.assigned = true;
+        n = n->children[0].get();
+    }
+    m.plain = !m.wrapped && !m.assigned && n->kind == NodeKind::NameRef;
+    bool paren_args = false;
+    while (n) {
+        switch (n->kind) {
+            case NodeKind::NameRef:
+                m.matched = true;
+                return m;
+            case NodeKind::ParenExpr:
+                if (n->children.size() != 1) return m;
+                break;
+            case NodeKind::UnaryOp:
+                if ((n->punct_id != PunctuatorId::Star
+                     && n->punct_id != PunctuatorId::Amp)
+                    || n->children.size() != 1 || paren_args) return m;
+                break;
+            case NodeKind::SubscriptExpr:
+                if (n->children.size() != 2 || !n->children[1]
+                    || paren_args) return m;
+                break;
+            case NodeKind::CallExpr: {
+                if (m.assigned || m.direct || n->children.size() != 2
+                    || !n->children[1]) return m;
+                const NodeKind args = n->children[1]->kind;
+                if (args != NodeKind::ArgList && args != NodeKind::InitList) {
+                    return m;
+                }
+                m.direct = true;
+                paren_args = args == NodeKind::ArgList;
+                break;
+            }
+            default:
+                return m;
+        }
+        n = n->children[0].get();
+    }
+    return m;
+}
+
+// Take such a node apart over the declaration's `base` type: `type` and
+// `name` as `rebuild_declarator` gives them, and in `rest` the raw run
+// that followed the declarator-id (`= init`, `(args)`, `{init}`, the
+// swallowed `;`) — the `Type Name …` stream `var-decl`, `func-decl` and
+// `multi-decl` read. Precondition: `match_later_declarator` matched it.
+// `skip_outer_star` drops the outermost `*`: in `S::*pm` it belongs to
+// the pointer-to-member operator the caller has put into `base`.
+inline void rebuild_later_declarator(const Node& base, NodePtr node,
+                                     NodePtr& type, NodePtr& name,
+                                     std::vector<NodePtr>& rest,
+                                     bool skip_outer_star = false) {
+    NodePtr semi;
+    if (node->kind == NodeKind::ExprStmt) {
+        semi = fresh(NodeKind::TokenPunct, *node, *node);
+        semi->punct_id = PunctuatorId::Semicolon;
+        hoist_child(node, 0);
+    }
+    if (node->kind == NodeKind::BinaryOp) {
+        auto eq = fresh(NodeKind::TokenPunct, *node, *node);
+        eq->punct_id = PunctuatorId::Assign;
+        rest.push_back(std::move(eq));
+        rest.push_back(std::move(node->children[1]));
+        hoist_child(node, 0);
+    }
+    // Splice the parentheses and the direct-initializer call out of the
+    // chain; what is left is the `is_folded_declarator` silhouette.
+    for (NodePtr* slot = &node; (*slot)->kind != NodeKind::NameRef;) {
+        Node& cur = **slot;
+        if (cur.kind == NodeKind::ParenExpr) {
+            hoist_child(*slot, 0);
+            continue;
+        }
+        if (cur.kind == NodeKind::CallExpr) {
+            NodePtr args = std::move(cur.children[1]);
+            if (args->kind == NodeKind::ArgList) {
+                // The shapes `paren-expr` / `arg-list` leave after a
+                // `Type Name`: one expression, or a list. An empty list
+                // is a function declarator's parameter clause.
+                const bool one = args->children.size() == 1;
+                auto parens = fresh(one ? NodeKind::ParenExpr
+                                        : NodeKind::ParenGroup, *args, *args);
+                if (one) {
+                    parens->children.push_back(std::move(args->children[0]));
+                } else if (!args->children.empty()) {
+                    parens->children.push_back(std::move(args));
+                } else {
+                    parens->is_pack = true;
+                }
+                args = std::move(parens);
+            }
+            rest.push_back(std::move(args));
+            hoist_child(*slot, 0);
+            continue;
+        }
+        if (skip_outer_star && cur.kind == NodeKind::UnaryOp) {
+            skip_outer_star = false;
+            hoist_child(*slot, 0);
+            continue;
+        }
+        slot = &cur.children[0];
+    }
+    if (semi) rest.push_back(std::move(semi));
+    rebuild_declarator(base, std::move(node), type, name);
+}
+
+// Assemble the `trailing` / `trailing_extra` stream a multi-declarator
+// split must push back into the parent: the cloned modifiers, then the
+// declaration's base type, so the next declarator reads as
+// `[mods] Type …` again.
+//
+// #2733 — the declarator right after our comma may already have
+// folded as an EXPRESSION: nothing stood to its left to stop
+// `unary-prefix` / `subscript-expr` from claiming `*z` or `b[3]`, and
+// when our own initialiser took an extra pass to fold, `binary-op` and
+// `expr-stmt` may have gone on to claim `*z = nullptr ;` whole. The
+// base type we re-emit cannot reach it any more (no rule reads
+// `Type UnaryOp(*, z)`), so claim that node too and hand back the
+// declarator rebuilt — `PointerType(int) z [= init] [;]` — the same
+// rebuild `multi-decl` performs on its own post-comma silhouette.
+// `comma` is the separator, already inside `r.consumed`.
+inline void emit_multi_decl_tail(RuleResult& r, Node& p, std::size_t i,
+                                 std::size_t comma, std::vector<NodePtr> mods,
+                                 NodePtr base_type) {
+    NodePtr name;
+    std::vector<NodePtr> rest;
+    const std::size_t at = index_alive_offset(p, comma, 1);
+    if (at != static_cast<std::size_t>(-1)) {
+        const LaterDeclarator d = match_later_declarator(p.children[at].get());
+        // A parenthesised head keeps its raw suffix: `(*q)(int)` and
+        // `(*q)[3]` are read once the base type stands in front of them.
+        if (d.matched && !d.plain
+            && p.children[at]->kind != NodeKind::ParenExpr) {
+            NodePtr rebuilt;
+            rebuild_later_declarator(*base_type, std::move(p.children[at]),
+                                     rebuilt, name, rest);
+            base_type = std::move(rebuilt);
+            r.consumed = at + 1 - i;
+        }
+    }
+    if (mods.empty()) {
+        r.trailing = std::move(base_type);
+    } else {
+        r.trailing = std::move(mods.front());
+        for (std::size_t k = 1; k < mods.size(); ++k) {
+            r.trailing_extra.push_back(std::move(mods[k]));
+        }
+        r.trailing_extra.push_back(std::move(base_type));
+    }
+    if (name) r.trailing_extra.push_back(std::move(name));
+    for (auto& n : rest) r.trailing_extra.push_back(std::move(n));
+}
+
+// Does the type at `t` stand after a declarator the list splitters have
+// already taken — `VarDecl` / `FuncDecl` marked `declaration_continues`,
+// their re-emitted specifiers in between? Then it is that declaration's
+// base type, and what follows it is a declarator: proof the first
+// declarator of a list cannot give when the type is a bare name
+// (`T (*p)[2] = &a, (*q)[2] = p;` — `T(*q)` alone may be a call).
+inline bool type_continues_declaration(const Node& p, std::size_t t) {
+    if (t == static_cast<std::size_t>(-1)) return false;
+    long back = 1;
+    const Node* b = peek(p, t, -back);
+    while (is_declarator_specifier_kw(b) || is_kw(b, KeywordId::Typedef)) {
+        b = peek(p, t, -++back);
+    }
+    while (b && (b->kind == NodeKind::DeclModifierList
+                 || b->kind == NodeKind::TypedefDecl)
+           && !b->children.empty()) {
+        b = b->children.back().get();
+    }
+    return b && b->declaration_continues
+        && (b->kind == NodeKind::VarDecl || b->kind == NodeKind::FuncDecl);
 }
 
 // #2646 — the slot right of a declaration's type, when the declarator

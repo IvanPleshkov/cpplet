@@ -1,0 +1,110 @@
+// #2807 #2555 #2747 #974 — every declarator of an init-declarator-list
+// ([dcl.decl.general]/1) carries its own ptr-operators, parentheses,
+// array bound, parameter clause and initializer, in any position.
+#include <initializer_list>
+struct S { int m; int f() { return 40; } };
+struct V { int v; V(int a, int b) : v(a + b) {} };
+enum E : unsigned { A = 1, B = 2 };
+template<class T, class U> struct Pair { T a; U b; };
+typedef int T;
+typedef int (*F1)(int), (*F2)();
+typedef int AI, *PA, (PI);
+
+int one() { return 40; }
+int id(int x) { return x; }
+E arr_e[2] = {A, A};
+
+int gq = 42, *gp(&gq), &gr(gq), *const gcp(&gq), (gz) = 2, (ga)[2] = {3, 4};
+int (*gpa)[2] = &ga, gn = 5;
+int (gx), (gy);
+
+struct Members {
+    int a, *p{nullptr}, b{3}, (c), (d)[2], (e) = 39;
+    void set(int), reset();
+    int v = 0;
+    virtual int both() const { return 1; }
+};
+void Members::set(int x) { v = x; }
+void Members::reset() { v = 42; }
+
+template<class U> int tmpl(U x) {
+    U a = x, *p(&a), &r(a), &&m(5), (z) = 1;
+    r = 40;
+    return *p + m - 4 + z;
+}
+
+int main() {
+    // A ptr-operator with a parenthesised or braced initializer.
+    int q = 42, *p(&q), *const cp(&q), &r(q), **pp(&p), &rb{q}, *pb{&q}, &&m(5);
+    if (*p != 42 || *cp != 42 || &r != &q || **pp != 42) return 50;
+    if (&rb != &q || pb != &q || m != 5) return 51;
+    if (*gp != 42 || &gr != &gq || *gcp != 42 || gz != 2 || ga[1] != 4) return 52;
+    if ((*gpa)[0] != 3 || gn != 5) return 53;
+    gx = 40; gy = 2;
+    if (gx + gy != 42) return 54;
+    S s{2}, *sp(&s), &sr(s);
+    if (sp->m != 2 || &sr != &s) return 55;
+    V va(1, 1), vb(40, 2), *vp(&vb);
+    if (va.v != 2 || vp->v != 42) return 56;
+    Pair<int, int> pa = {40, 2}, *pq(&pa), pr{1, 2};
+    if (pq->a + pr.b != 42) return 57;
+    const int ca = 40, *cpa(&ca), cb(2);
+    if (*cpa + cb != 42) return 58;
+    static int sa = 40, *spa(&sa);
+    if (*spa != 40) return 59;
+    // Parenthesised declarator-ids past the comma.
+    int b = 1, c[2]{40, 1}, (d)(0), (*e) = &b, (z[2]) = {1, 2};
+    if (*e != 1 || c[0] != 40 || d != 0 || z[1] != 2) return 60;
+    int k = b + 1, (y) = 38, (w);
+    w = 2;
+    if (k + y + w != 42) return 61;
+    // A first declarator that is a pointer / reference to an array or a
+    // function, over a class, enum or typedef name.
+    E (*ea)[2] = &arr_e, ez = A;
+    ez = B; (*ea)[1] = B;
+    if (arr_e[1] != B || ez != B) return 62;
+    E& (*fpp)(E&) = nullptr, ew = A;
+    if (fpp || ew != A) return 63;
+    int (&&rr)() = one, x2 = 2;
+    if (rr() + x2 != 42) return 64;
+    int (*fp)() = one, **zz = nullptr;
+    if (zz || fp() != 40) return 65;
+    T ta[2] = {1, 2};
+    T (*tp)[2] = &ta, (*tq)[2] = tp, tx = 40;
+    if ((*tq)[1] + tx != 42) return 66;
+    T (*tf)(int) = id, (*tg)(int) = id, ty = 2;
+    if (tg(40) + ty != 42 || tf(1) != 1) return 67;
+    int S::*ma(&S::m), S::*mb(&S::m), (S::*mf)() = &S::f;
+    if (s.*mb + (s.*mf)() != 42 || ma != mb) return 68;
+    int *n1 = &b, **n2 = &n1, ***n3 = &n2;
+    if (***n3 != 1) return 69;
+    int t3 = b < k ? 40 : 1, *pt(&t3);
+    if (*pt != 40) return 70;
+    // Function declarators in the list.
+    int dummy = 0, one(), id(int);
+    if (one() + id(2) + dummy != 42) return 71;
+    Members mem;
+    mem.set(7);
+    if (mem.v != 7) return 72;
+    mem.reset();
+    if (mem.v != 42 || mem.p || mem.b + mem.e != 42) return 73;
+    if (tmpl(1) != 42) return 74;
+    F1 f1 = id; AI ai = 41; PA pai = &ai; PI pi = 1;
+    if (f1(*pai) + pi != 42) return 75;
+    // Init-statements.
+    if (int a = 40, *ip(&a); *ip != 40) return 76;
+    int total = 0;
+    for (int i = 0, n(3), *ip(&total); i < n; ++i) *ip += 14;
+    if (total != 42) return 77;
+    // The comma expressions next door.
+    int u = 6, v = 7, o = 0;
+    o = u, v * (u);
+    if (o != 6) return 78;
+    int* po = &o;
+    o = 2, id(*po);
+    *po = 3, id(1);
+    if (o != 3) return 79;
+    u = v, *(&v) = 38;
+    if (u + v != 45) return 80;
+    return 42;
+}

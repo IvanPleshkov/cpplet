@@ -480,16 +480,6 @@ public:
                            || term->kind == NodeKind::Block
                            || term->kind == NodeKind::AttributeList
                            || term->kind == NodeKind::TryStmt)) return {};
-            // The multi-declarator rules retain the original base type
-            // for the following declarator. Do not hand them a derived
-            // pointer-to-function type as that base (`int (*p)(), n`).
-            if (!param_context && is_punct(term, PunctuatorId::Assign)) {
-                for (std::size_t k = indices[count] + 1; k < p.children.size(); ++k) {
-                    const Node* n = p.children[k].get();
-                    if (is_punct(n, PunctuatorId::Semicolon)) break;
-                    if (is_punct(n, PunctuatorId::Comma)) return {};
-                }
-            }
         }
         auto type = derive(*base, d, alias_type_id);
         if (!type) return {};

@@ -7,46 +7,6 @@ using namespace rules;
 
 namespace {
 
-// Peel the layers a DECLARATOR contributed off an already-folded type,
-// so the declarators that follow in the list get the DECLARATION's
-// base type. `int *p, q;` reaches this rule as `PointerType(int) p , q`
-// — `pointer-type` (93) runs well ahead of us (276) — but the standard
-// says `q` is a plain `int`. Same for `int a[2], b;` (`array-type`
-// already folded `ArrayType(int,2)`) and `int &r = x, y;`. #489.
-//
-// #2781 — a cv-qualifier on a POINTER belongs to the declarator too:
-// `int *const p, q;` arrives as `QualifiedType(const, PointerType(int))`,
-// and `q` is still a plain `int`. Only a QualifiedType wrapping a
-// PointerType is peeled — `const int *p` is `PointerType(QualifiedType
-// (int))`, whose inner `const` is the decl-specifier's and stays.
-// #2806 — the ptr-operator's cv-qualifier-SEQ is the declarator's as a
-// whole: `int *const volatile p, q;` arrives as `QualifiedType(volatile,
-// QualifiedType(const, PointerType(int)))`, so a QualifiedType is peeled
-// when its chain of QualifiedTypes ends at the PointerType.
-bool qualifies_pointer(const Node* t) {
-    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-        t = t->children[0].get();
-    }
-    return t && (t->kind == NodeKind::PointerType
-                 || t->kind == NodeKind::MemberPointerType);
-}
-
-const Node* peel_declarator_layers(const Node* t) {
-    while (t && !t->children.empty() && t->children[0]
-           && (t->kind == NodeKind::PointerType
-               || t->kind == NodeKind::ReferenceType
-               || t->kind == NodeKind::ArrayType
-               || t->kind == NodeKind::FunctionType
-               // #3093 — `int S::*dx, y;`: the `S::*` is the leading
-               // declarator's ptr-operator ([dcl.mptr]/1), `y` an int.
-               || t->kind == NodeKind::MemberPointerType
-               || (t->kind == NodeKind::QualifiedType
-                   && qualifies_pointer(t)))) {
-        t = t->children[0].get();
-    }
-    return t;
-}
-
 // The head of a PARENTHESISED declarator — the `(*fp)` of
 // `(*fp)(void)`, the `(*ap)` / `(&ra)` of `(*ap)[3]` — always reaches
 // us lifted to `ParenExpr(UnaryOp(*|&, NameRef))`. #567.
@@ -66,35 +26,6 @@ bool is_paren_declarator_head(const Node* d) {
         inner = inner->children[0].get();
     }
     return inner && inner->kind == NodeKind::NameRef;
-}
-
-// Peel a `subscript-expr` chain back down to the declarator head:
-// `(*ap)[3][4]` folds left-associatively to
-// `SubscriptExpr(SubscriptExpr(ParenExpr, 3), 4)`.
-const Node* peel_subscripts(const Node* d) {
-    while (d && d->kind == NodeKind::SubscriptExpr
-           && d->children.size() == 2 && d->children[0] && d->children[1]) {
-        d = d->children[0].get();
-    }
-    return d;
-}
-
-// Re-wrap a peeled subscript chain as the raw `ParenExpr [3] [4] …`
-// sibling run `array-pointer-decl` matches on, outermost dimension
-// LAST (source order). Consumes `decl`.
-void unfold_subscripts(NodePtr decl, std::vector<NodePtr>& out) {
-    std::vector<NodePtr> dims;  // innermost-first == source order
-    while (decl->kind == NodeKind::SubscriptExpr) {
-        NodePtr inner = std::move(decl->children[0]);
-        auto bg = fresh(NodeKind::BracketGroup, *decl, *decl);
-        bg->children.push_back(std::move(decl->children[1]));
-        dims.push_back(std::move(bg));
-        decl = std::move(inner);
-    }
-    out.push_back(std::move(decl));
-    for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
-        out.push_back(std::move(*it));
-    }
 }
 
 // `Type Name1 [= Init1] , Name2 [= Init2] , ... ;` — multi-declarator
@@ -227,40 +158,28 @@ public:
         const Node* next_name = peek(p, comma_idx, 1);
         if (!next_name) return {};
 
-        // The LAST declarator in the list can additionally have been
-        // swallowed whole by `expr-stmt` (355). It only fires on
-        // `Expr ;`, so this happens exactly when the trailing
-        // declarator is final — and only when some earlier declarator
-        // needed an extra pass to fold, letting expr-stmt run first:
-        // `int n, **pp, *np;` takes two `unary-prefix` firings to build
-        // `**pp`, and in that gap `*np ;` becomes `ExprStmt(UnaryOp)`.
-        // Unwrap it and re-emit the `;` expr-stmt consumed, so
-        // `var-decl` still sees a terminated declaration. #489.
-        auto is_direct_init = [](const Node* n) {
-            return n && n->kind == NodeKind::CallExpr && n->children.size() == 2
-                && n->children[0] && n->children[0]->kind == NodeKind::NameRef
-                && n->children[1] && (n->children[1]->kind == NodeKind::ArgList
-                                     || n->children[1]->kind == NodeKind::InitList);
-        };
-        bool next_was_expr_stmt = false;
-        if (decl_scope
-            && next_name->kind == NodeKind::ExprStmt
-            && next_name->children.size() == 1
-            && next_name->children[0]
-            && (is_folded_declarator(next_name->children[0].get())
-                || is_direct_init(next_name->children[0].get()))) {
-            next_was_expr_stmt = true;
-            next_name = next_name->children[0].get();
-        }
-
-        const bool next_is_direct_init = decl_scope && is_direct_init(next_name);
-        const bool next_is_folded_declarator =
-            decl_scope
-            && (next_name->kind == NodeKind::UnaryOp
-                || next_name->kind == NodeKind::SubscriptExpr
-                || (next_was_expr_stmt
-                    && next_name->kind == NodeKind::NameRef))
-            && is_folded_declarator(next_name);
+        // A declarator past the first comma that the expression rules
+        // reached first — `*p`, `b[3]`, `c(2)`, `*p(&q)`, `&r{q}`,
+        // `(b) = 2` — and, for the last one, `expr-stmt` after them
+        // (#489: `int n, **pp, *np;` takes two `unary-prefix` firings to
+        // build `**pp`, and in that gap `*np ;` becomes an ExprStmt).
+        // `match_later_declarator` (rule_helpers.h) owns the silhouette.
+        const LaterDeclarator later =
+            decl_scope ? match_later_declarator(next_name) : LaterDeclarator{};
+        // `(b) [2]`, `(d) (5)`, `(e) {1}` with the suffix still raw: once
+        // the base type stands in front, `paren-declarator` unwraps the
+        // name ([dcl.meaning.general]/5). A `(*p)` head stays with the
+        // paren-declarator arms below.
+        const Node* after_next = peek(p, comma_idx, 2);
+        const bool next_is_paren_name =
+            later.matched && next_name->kind == NodeKind::ParenExpr
+            && next_name->children[0]->kind == NodeKind::NameRef
+            && after_next
+            && (after_next->kind == NodeKind::BracketGroup
+                || after_next->kind == NodeKind::ParenGroup
+                || after_next->kind == NodeKind::ParenExpr
+                || after_next->kind == NodeKind::InitList
+                || after_next->kind == NodeKind::Block);
         // A PARENTHESISED declarator — `(*fp)(void)`, `(*ap)[3]`,
         // `(&ra)[3]`. The rules that own these shapes,
         // `func-pointer-decl` (261) and `array-pointer-decl` (270),
@@ -270,28 +189,13 @@ public:
         // So unlike the `*p` / `b[3]` silhouettes above we do not
         // rebuild the type here.
         //
-        // Two arrival shapes. The fn-ptr one is intact — `ParenExpr`
-        // followed by its `(params)` ParenGroup — because `func-call`
-        // recognises the declaration to its left and defers
-        // (`comma_continues_declaration`, rule_helpers.h). The array
-        // one usually is too since #2646 (`subscript-expr` asks the
-        // same question), but it can still arrive folded as
-        // `SubscriptExpr(ParenExpr, 3)` — `subscript-expr` (184) runs
-        // ahead of us with only a `,` to its left. We unfold that back
-        // into the raw `ParenExpr [3]` run; `subscript-expr` will not
-        // re-fold it, having a Type-shaped sibling to its left by
-        // then. #567.
-        const Node* paren_head =
-            (next_name->kind == NodeKind::SubscriptExpr)
-                ? peel_subscripts(next_name)
-                : next_name;
-        const bool paren_head_ok =
-            decl_scope && !next_was_expr_stmt
-            && is_paren_declarator_head(paren_head);
-        // An INTACT `ParenExpr` needs its trailing group as the witness
-        // that tells a declarator from a plain parenthesised
-        // dereference (`(*fp)(void)` vs `(*q)`); the subscript-folded
-        // form already carries its dimensions and needs no witness.
+        // It arrives intact — `ParenExpr` followed by its `(params)` /
+        // `[N]` — because `func-call` and `subscript-expr` recognise the
+        // declaration to its left and defer (`comma_continues_declaration`,
+        // rule_helpers.h). An `(*ap)[3]` that did fold to
+        // `SubscriptExpr(ParenExpr, 3)` is a `later` declarator. #567.
+        // The trailing group is the witness that tells `(*fp)(void)`
+        // from a parenthesised `(*q)`, which needs no other rule.
         bool next_is_paren_declarator = false;
         // The pointer-to-member-function spelling, `(A::*p)(…)`, never
         // lifts to a ParenExpr (paren-expr wants ONE expression child),
@@ -300,20 +204,16 @@ public:
         // declarator once the base type sits in front of it. Same
         // witness as the intact fn-ptr form: its `(params)` group. #2646.
         bool member_form = false;
-        if (decl_scope && !next_was_expr_stmt
+        if (decl_scope
             && match_member_ptr_declarator(*next_name, &member_form)) {
             const Node* trailer = peek(p, comma_idx, 2);
             next_is_paren_declarator =
                 trailer && trailer->kind == NodeKind::ParenGroup;
-        } else if (paren_head_ok) {
-            if (next_name->kind == NodeKind::SubscriptExpr) {
-                next_is_paren_declarator = true;
-            } else {
-                const Node* trailer = peek(p, comma_idx, 2);
-                next_is_paren_declarator =
-                    trailer && (trailer->kind == NodeKind::ParenGroup
-                                || trailer->kind == NodeKind::BracketGroup);
-            }
+        } else if (decl_scope && is_paren_declarator_head(next_name)) {
+            const Node* trailer = peek(p, comma_idx, 2);
+            next_is_paren_declarator =
+                trailer && (trailer->kind == NodeKind::ParenGroup
+                            || trailer->kind == NodeKind::BracketGroup);
         }
         // #2781 — a post-comma declarator whose ptr-operator carries a
         // cv-qualifier: `int q = 42, *const p = &q;`. `unary-prefix`
@@ -326,12 +226,15 @@ public:
         // may meanwhile have folded as an expression — there is no
         // type to its left either — so the tail is a NameRef, a
         // #489 folded declarator (`*const *p`), an `=` BinaryOp over
-        // one of those (`*const p = &q, …`), or any of these swallowed
-        // by `expr-stmt` when it is the last declarator.
+        // one of those (`*const p = &q, …`), a call for a parenthesised
+        // initializer (`*const p(&q)`, #2807), or any of these swallowed
+        // by `expr-stmt` when it is the last declarator. `&&` never folds
+        // as a prefix operator either (`int a = 1, &&r = 2;`).
         std::vector<std::size_t> cv_run;  // raw indices, source order
         std::size_t cv_tail_idx = SIZE_MAX;
-        if (decl_scope && is_punct(next_name, PunctuatorId::Star)) {
-            bool saw_cv = false;
+        if (decl_scope && (is_punct(next_name, PunctuatorId::Star)
+                           || is_punct(next_name, PunctuatorId::LogicalAnd))) {
+            bool saw_raw_op = false;
             for (long off = 1;; ++off) {
                 const std::size_t at = index_alive_offset(p, comma_idx, off);
                 if (at == static_cast<std::size_t>(-1)) {
@@ -343,23 +246,13 @@ public:
                     cv_run.push_back(at);
                     continue;
                 }
-                if (is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)) {
-                    saw_cv = true;
+                if (is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)
+                    || is_punct(n, PunctuatorId::LogicalAnd)) {
+                    saw_raw_op = true;
                     cv_run.push_back(at);
                     continue;
                 }
-                const Node* tail = n;
-                if (tail->kind == NodeKind::ExprStmt
-                    && tail->children.size() == 1 && tail->children[0]) {
-                    tail = tail->children[0].get();
-                }
-                if (tail->kind == NodeKind::BinaryOp
-                    && tail->punct_id == PunctuatorId::Assign
-                    && tail->children.size() == 2
-                    && tail->children[0] && tail->children[1]) {
-                    tail = tail->children[0].get();
-                }
-                if (saw_cv && is_folded_declarator(tail)) {
+                if (saw_raw_op && match_later_declarator(n).matched) {
                     cv_tail_idx = at;
                 } else {
                     cv_run.clear();
@@ -381,39 +274,25 @@ public:
         std::size_t mp_cls_idx = SIZE_MAX;   // the class-name
         std::size_t mp_star_idx = SIZE_MAX;  // a raw member `*`, if any
         std::size_t mp_tail_idx = SIZE_MAX;  // declarator [= init] [;]
-        if (decl_scope && !next_was_expr_stmt
+        if (decl_scope
             && (next_name->kind == NodeKind::NameRef
                 || next_name->kind == NodeKind::QualifiedName
                 || next_name->kind == NodeKind::TemplateId)
             && is_punct(peek(p, comma_idx, 2), PunctuatorId::ScopeResolution)) {
-            // Strip what can sit on top of the declarator: the
-            // `expr-stmt` of a final declarator, an `=` initializer.
-            auto core_of = [](const Node* n) {
-                if (n && n->kind == NodeKind::ExprStmt
-                    && n->children.size() == 1 && n->children[0]) {
-                    n = n->children[0].get();
-                }
-                if (n && n->kind == NodeKind::BinaryOp
-                    && n->punct_id == PunctuatorId::Assign
-                    && n->children.size() == 2
-                    && n->children[0] && n->children[1]) {
-                    n = n->children[0].get();
-                }
-                return n;
-            };
             const Node* after_sep = peek(p, comma_idx, 3);
             if (is_punct(after_sep, PunctuatorId::Star)) {
-                const Node* tail = core_of(peek(p, comma_idx, 4));
-                if (tail && is_folded_declarator(tail)) {
+                if (match_later_declarator(peek(p, comma_idx, 4)).matched) {
                     mp_star_idx = index_alive_offset(p, comma_idx, 3);
                     mp_tail_idx = index_alive_offset(p, comma_idx, 4);
                 }
-            } else {
-                const Node* core = core_of(after_sep);
-                if (core && core->kind == NodeKind::UnaryOp
-                    && core->punct_id == PunctuatorId::Star
-                    && core->children.size() == 1
-                    && is_folded_declarator(core->children[0].get())) {
+            } else if (match_later_declarator(after_sep).matched) {
+                // The member `*` folded as a unary: it must be the
+                // outermost operator of the declarator.
+                const Node* core = after_sep;
+                if (core->kind == NodeKind::ExprStmt) core = core->children[0].get();
+                if (core->kind == NodeKind::BinaryOp) core = core->children[0].get();
+                if (core->kind == NodeKind::UnaryOp
+                    && core->punct_id == PunctuatorId::Star) {
                     mp_tail_idx = index_alive_offset(p, comma_idx, 3);
                 }
             }
@@ -425,9 +304,8 @@ public:
         if (next_name->kind != NodeKind::NameRef
             && mp_tail_idx == SIZE_MAX
             && cv_tail_idx == SIZE_MAX
-            && !next_is_folded_declarator
+            && !later.matched
             && !next_is_paren_declarator
-            && !next_is_direct_init
             && !(p.kind == NodeKind::ClassBody
                  && is_punct(next_name, PunctuatorId::Colon))) return {};
 
@@ -439,8 +317,7 @@ public:
         // already scanned past this position — so collect the
         // dimensions here and fold them in the same firing. #489.
         std::vector<std::size_t> next_dims;
-        if (decl_scope && !next_was_expr_stmt
-            && next_name->kind == NodeKind::NameRef) {
+        if (decl_scope && next_name->kind == NodeKind::NameRef) {
             for (long off = 2;; ++off) {
                 const std::size_t at = index_alive_offset(p, comma_idx, off);
                 if (at == static_cast<std::size_t>(-1)) break;
@@ -575,51 +452,18 @@ public:
         const Node* base_type = peel_declarator_layers(vd->children[0].get());
         NodePtr cloned;
         NodePtr rebuilt_name;
-        NodePtr rebuilt_semi;
         std::vector<NodePtr> unfolded;
         std::size_t last_idx = comma_idx;
-        if (next_is_folded_declarator) {
-            const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
-            NodePtr decl_node = std::move(p.children[decl_idx]);
-            if (next_was_expr_stmt) {
-                // Re-emit the `;` expr-stmt swallowed along with the
-                // declarator, so the rebuilt declaration terminates.
-                rebuilt_semi = fresh(NodeKind::TokenPunct, *decl_node,
-                                     *decl_node);
-                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                hoist_child(decl_node, 0);
-            }
-            rebuild_declarator(*base_type, std::move(decl_node),
-                               cloned, rebuilt_name);
-            last_idx = decl_idx;
-        } else if (mp_tail_idx != SIZE_MAX) {
+        if (mp_tail_idx != SIZE_MAX) {
             // #3093 — `S::*` over the base, then the declarator it
-            // applies to; `= init` and a swallowed `;` handed back raw,
-            // as the cv-qualified pointer path below does.
-            NodePtr tail = std::move(p.children[mp_tail_idx]);
-            if (tail->kind == NodeKind::ExprStmt) {
-                rebuilt_semi = fresh(NodeKind::TokenPunct, *tail, *tail);
-                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                hoist_child(tail, 0);
-            }
-            if (tail->kind == NodeKind::BinaryOp) {
-                auto eq = fresh(NodeKind::TokenPunct, *tail, *tail);
-                eq->punct_id = PunctuatorId::Assign;
-                NodePtr init = std::move(tail->children[1]);
-                hoist_child(tail, 0);
-                unfolded.push_back(std::move(eq));
-                unfolded.push_back(std::move(init));
-            }
-            if (mp_star_idx == SIZE_MAX) {
-                // The member `*` folded as a unary: its operand is the
-                // rest of the declarator.
-                hoist_child(tail, 0);
-            }
+            // applies to.
             auto mpt = fresh(NodeKind::MemberPointerType, *base_type,
                              *p.children[mp_cls_idx]);
             mpt->children.push_back(deep_copy(*base_type));
             mpt->children.push_back(std::move(p.children[mp_cls_idx]));
-            rebuild_declarator(*mpt, std::move(tail), cloned, rebuilt_name);
+            rebuild_later_declarator(*mpt, std::move(p.children[mp_tail_idx]),
+                                     cloned, rebuilt_name, unfolded,
+                                     /*skip_outer_star=*/mp_star_idx == SIZE_MAX);
             last_idx = mp_tail_idx;
         } else if (cv_tail_idx != SIZE_MAX) {
             // #2781 — wrap the base left to right, the nesting
@@ -631,52 +475,26 @@ public:
             for (std::size_t at : cv_run) {
                 const Node& tok = *p.children[at];
                 const bool star = is_punct(&tok, PunctuatorId::Star);
-                auto wrap = fresh(star ? NodeKind::PointerType
-                                       : NodeKind::QualifiedType,
+                const bool rref = is_punct(&tok, PunctuatorId::LogicalAnd);
+                auto wrap = fresh(star   ? NodeKind::PointerType
+                                  : rref ? NodeKind::ReferenceType
+                                         : NodeKind::QualifiedType,
                                   *ty, tok);
-                if (!star) wrap->keyword_id = tok.keyword_id;
+                if (rref) wrap->punct_id = PunctuatorId::LogicalAnd;
+                else if (!star) wrap->keyword_id = tok.keyword_id;
                 wrap->children.push_back(std::move(ty));
                 ty = std::move(wrap);
             }
-            NodePtr tail = std::move(p.children[cv_tail_idx]);
-            if (tail->kind == NodeKind::ExprStmt) {
-                rebuilt_semi = fresh(NodeKind::TokenPunct, *tail, *tail);
-                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                hoist_child(tail, 0);
-            }
-            NodePtr init;
-            if (tail->kind == NodeKind::BinaryOp) {
-                // Hand `Name = Init` back raw, the shape `var-decl` and
-                // this rule take after a type.
-                auto eq = fresh(NodeKind::TokenPunct, *tail, *tail);
-                eq->punct_id = PunctuatorId::Assign;
-                init = std::move(tail->children[1]);
-                hoist_child(tail, 0);
-                unfolded.push_back(std::move(eq));
-                unfolded.push_back(std::move(init));
-            }
-            rebuild_declarator(*ty, std::move(tail), cloned, rebuilt_name);
+            rebuild_later_declarator(*ty, std::move(p.children[cv_tail_idx]),
+                                     cloned, rebuilt_name, unfolded);
             last_idx = cv_tail_idx;
-        } else if (next_is_direct_init) {
-            // The later declarator can fold as a call before its shared
-            // declaration type is replayed, especially inside if-init.
-            const std::size_t at = index_alive_offset(p, comma_idx, 1);
-            NodePtr call = std::move(p.children[at]);
-            if (next_was_expr_stmt) {
-                rebuilt_semi = fresh(NodeKind::TokenPunct, *call, *call);
-                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                hoist_child(call, 0);
-            }
-            cloned = deep_copy(*base_type);
-            rebuilt_name = std::move(call->children[0]);
-            if (call->children[1]->kind == NodeKind::InitList) {
-                unfolded.push_back(std::move(call->children[1]));
-            } else {
-                auto parens = fresh(NodeKind::ParenGroup, *call, *call);
-                parens->children.push_back(std::move(call->children[1]));
-                unfolded.push_back(std::move(parens));
-            }
-            last_idx = at;
+        } else if (later.matched && !later.plain && !next_is_paren_declarator
+                   && !next_is_paren_name) {
+            const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
+            rebuild_later_declarator(*base_type,
+                                     std::move(p.children[decl_idx]), cloned,
+                                     rebuilt_name, unfolded);
+            last_idx = decl_idx;
         } else if (!next_dims.empty()) {
             // Wrap the base from the RIGHTMOST dimension inward — the
             // same nesting `array-type` produces for `int m[3][4]`.
@@ -694,14 +512,6 @@ public:
             rebuilt_name =
                 std::move(p.children[index_alive_offset(p, comma_idx, 1)]);
             last_idx = next_dims.back();
-        } else if (next_is_paren_declarator
-                   && next_name->kind == NodeKind::SubscriptExpr) {
-            // `(*ap)[3]` came in folded; hand the raw `ParenExpr [3]`
-            // run back to `array-pointer-decl`. #567.
-            cloned = deep_copy(*base_type);
-            const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
-            unfold_subscripts(std::move(p.children[decl_idx]), unfolded);
-            last_idx = decl_idx;
         } else {
             cloned = deep_copy(*base_type);
         }
@@ -743,7 +553,6 @@ public:
         // Same for an unfolded parenthesised declarator: `Type
         // ParenExpr [3] …`, the shape `array-pointer-decl` matches.
         for (auto& n : unfolded) r.trailing_extra.push_back(std::move(n));
-        if (rebuilt_semi) r.trailing_extra.push_back(std::move(rebuilt_semi));
         return r;
     }
 };
