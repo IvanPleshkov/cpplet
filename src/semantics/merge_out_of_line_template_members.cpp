@@ -1744,12 +1744,41 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             inner = c.get();
         }
         if (!inner || (inner->kind != NodeKind::FuncDef
-                       && inner->kind != NodeKind::VarDecl)) {
+                       && inner->kind != NodeKind::VarDecl
+                       && inner->kind != NodeKind::OutOfLineDtorDef)) {
             return false;
         }
         defp = inner;
     }
     const Node& def = *defp;
+    // A specialized DESTRUCTOR (`template <> C<char>::~C() { … }`), parsed
+    // as `OutOfLineDtorDef(TemplateId, NameRef, Block)`: its name must be
+    // the class template's own. `splice_member_specialization` replaces
+    // the instance's destructor with it.
+    if (def.kind == NodeKind::OutOfLineDtorDef) {
+        if (def.children.size() < 3 || !def.children[0] || !def.children[1]
+            || !def.children[2]
+            || def.children[0]->kind != NodeKind::TemplateId
+            || def.children[0]->children.empty()
+            || !def.children[0]->children[0]
+            || def.children[1]->kind != NodeKind::NameRef
+            || !is_function_body(*def.children[2])) {
+            return false;
+        }
+        // `C<char>` or `ns::C<char>`: the template's own name is the
+        // head's last component.
+        const Node* head = def.children[0]->children[0].get();
+        if (head->kind == NodeKind::QualifiedName && !head->children.empty()) {
+            head = head->children.back().get();
+        }
+        if (!head || head->kind != NodeKind::NameRef
+            || head->text != def.children[1]->text) {
+            return false;
+        }
+        out.qualifier = def.children[0].get();
+        out.def = &def;
+        return true;
+    }
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {
         const Node& name = *def.children[0];
@@ -1929,6 +1958,64 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
             tbody->children.begin() + static_cast<std::ptrdiff_t>(at),
             std::move(copy));
         return result;
+    }
+    if (def.kind == NodeKind::OutOfLineDtorDef) {
+        // The specialized destructor replaces the instance's one (its
+        // bodiless declaration, or the primary's definition merged into
+        // it), keeping the declaration's own name node and the modifiers
+        // around it (`virtual ~C();`).
+        Node* dbody = class_body_of(class_decl);
+        if (!dbody) return nullptr;
+        Slot dt;
+        std::size_t found = 0;
+        for (std::size_t i = 0; i < dbody->children.size(); ++i) {
+            ChildList* list = &dbody->children;
+            std::size_t idx = i;
+            Node* d = dbody->children[i].get();
+            while (d && d->kind == NodeKind::DeclModifierList) {
+                Node* next = nullptr;
+                for (std::size_t k = 0; k < d->children.size(); ++k) {
+                    Node* c = d->children[k].get();
+                    if (!c || c->kind == NodeKind::TokenKw) continue;
+                    next = c;
+                    list = &d->children;
+                    idx = k;
+                }
+                d = next;
+            }
+            if (!d || (d->kind != NodeKind::DtorDecl
+                       && d->kind != NodeKind::DtorDef)) {
+                continue;
+            }
+            if (d->is_deleted || d->children.empty() || !d->children[0]) {
+                return nullptr;
+            }
+            dt = Slot{list, idx};
+            ++found;
+        }
+        if (found != 1) return nullptr;
+        NodePtr copy = deep_copy(def);
+        auto rep = std::make_unique<Node>();
+        rep->kind = NodeKind::DtorDef;
+        rep->start_loc = def.start_loc;
+        rep->end_loc = def.end_loc;
+        rep->tu_index = def.tu_index;
+        rep->is_noexcept = def.is_noexcept;
+        rep->children.push_back(deep_copy(*dt.node()->children[0]));
+        rep->children.push_back(std::move(copy->children[2]));
+        for (std::size_t k = 3; k < copy->children.size(); ++k) {
+            if (copy->children[k]
+                && copy->children[k]->kind == NodeKind::NoexceptSpec) {
+                rep->children.push_back(std::move(copy->children[k]));
+                break;
+            }
+        }
+        Node* spliced = rep.get();
+        ChildList& dlist = *dt.list;
+        auto dpos =
+            dlist.erase(dlist.begin() + static_cast<std::ptrdiff_t>(dt.idx));
+        dlist.insert(dpos, std::move(rep));
+        return spliced;
     }
     if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return nullptr;
     if (!def.children[1]) return nullptr;
