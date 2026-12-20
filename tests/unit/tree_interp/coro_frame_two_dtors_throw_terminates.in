@@ -1,0 +1,21 @@
+// #3212 — [except.terminate]/(1.4): the first local's destructor exits by an
+// exception at the end of the body; while it unwinds, the second's does too.
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() noexcept(false) { if (h) h.destroy(); }
+};
+struct Z { int v; ~Z() noexcept(false) { throw v; } };
+Gen two() { Z a(1); Z b(2); co_yield 1; }
+int main() {
+    try { Gen g = two(); g.h.resume(); g.h.resume(); } catch (int) { return 50; }
+    return 51;
+}

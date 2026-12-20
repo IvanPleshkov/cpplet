@@ -1,0 +1,96 @@
+// #3212 — the destructor of a coroutine-frame local that exits by an
+// exception has ended the object: nothing destroys it again, and the frame's
+// other objects are destroyed under the exception.
+#include <coroutine>
+int lg[64], k = 0, fired = 0, made = 0, dead = 0;
+struct D {
+    int id;
+    D(int i) : id(i) { ++made; }
+    D(const D& o) : id(o.id) { ++made; }
+    ~D() { ++dead; lg[k++] = id; }
+};
+struct T {
+    int id;
+    T(int i) : id(i) { ++made; }
+    T(const T& o) : id(o.id) { ++made; }
+    ~T() noexcept(false) {
+        ++dead;
+        lg[k++] = id;
+        if (id >= 90 && !fired) { fired = 1; throw id; }
+    }
+};
+int caught = 0;   // what unhandled_exception saw
+struct Gen {
+    struct promise_type {
+        D p{70};
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() { caught++; throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() noexcept(false) { if (h) h.destroy(); }
+};
+bool same(const int* e, int n) {
+    bool ok = k == n && made == dead;
+    for (int i = 0; ok && i < n; i++) ok = lg[i] == e[i];
+    k = fired = made = dead = 0;
+    return ok;
+}
+// The same for a frame `destroy()` destroyed: an exception out of it leaves
+// the promise to the implementation (cpplet destroys it, clang leaks it).
+bool same_locals(const int* e, int n) {
+    bool ok = k == n || (k == n + 1 && lg[n] == 70);
+    for (int i = 0; ok && i < n; i++) ok = lg[i] == e[i];
+    k = fired = made = dead = 0;
+    return ok;
+}
+// resumes to the end; the exception that reached the resumer, or 0
+template <class F> int drive(F f, int n) {
+    int r = 0;
+    Gen g = f();
+    try { while (n-- > 0) g.h.resume(); } catch (int e) { r = e; }
+    if (r && !g.h.done()) return -1;
+    return r;
+}
+// destroyed while suspended: the exception out of `destroy()`
+template <class F> int drop(F f) {
+    try { Gen g = f(); g.h.resume(); } catch (int e) { return e; }
+    return 0;
+}
+
+Gen block() { D a{1}; co_yield 1; { D b{2}; T t{99}; co_yield 2; D c{3}; } co_yield 3; }
+Gen array() { D a{1}; { T t[3] = {T(10), T(91), T(12)}; co_yield 1; } co_yield 2; }
+struct M { D d; T t; D e; M() : d(5), t(95), e(6) {} };
+Gen member() { D a{1}; { M m; co_yield 1; } co_yield 2; }
+Gen loop() {
+    for (int i = 0; i < 3; i++) { D b{i}; T t{i == 1 ? 90 : 20 + i}; co_yield i; if (i == 2) break; }
+}
+Gen ret() { D a{1}; T t{97}; co_yield 1; co_return; }
+Gen held() { D a{1}; T t{98}; D c{3}; co_yield 1; }
+Gen held_array() { D a{1}; T t[2] = {T(92), T(13)}; co_yield 1; }
+Gen plain() { D a{1}; { D b{2}; T t{96}; } co_yield 1; }   // not in the frame
+
+int main() {
+    if (drive(block, 3) != 99) return 50;
+    { int e[] = {3, 99, 2, 1, 70}; if (!same(e, 5)) return 51; }
+    if (drive(array, 2) != 91) return 52;
+    { int e[] = {12, 91, 10, 1, 70}; if (!same(e, 5)) return 53; }
+    if (drive(member, 2) != 95) return 54;
+    { int e[] = {6, 95, 5, 1, 70}; if (!same(e, 5)) return 55; }
+    if (drive(loop, 3) != 90) return 56;
+    { int e[] = {20, 0, 90, 1, 70}; if (!same(e, 5)) return 57; }
+    if (drive(ret, 2) != 97) return 58;
+    { int e[] = {97, 1, 70}; if (!same(e, 3)) return 59; }
+    if (drive(plain, 1) != 96) return 60;
+    { int e[] = {96, 2, 1, 70}; if (!same(e, 4)) return 61; }
+    if (caught != 6) return 62;
+
+    if (drop(held) != 98) return 63;
+    { int e[] = {3, 98, 1}; if (!same_locals(e, 3)) return 64; }
+    if (drop(held_array) != 92) return 65;
+    { int e[] = {13, 92, 1}; if (!same_locals(e, 3)) return 66; }
+    return 42;
+}

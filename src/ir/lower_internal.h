@@ -2218,6 +2218,7 @@ private:
     static std::size_t array_flat_len(TypePtr t);
 
     IrNodePtr lower_expr_stmt(const Node& n);
+    IrNodePtr lower_spilled_local_end(const Node& place_n, const Node& n);
 
     IrNodePtr lower_throw(const Node& n);
 

@@ -1469,6 +1469,8 @@ struct NodePayload {
     // the IR lowering (`lower_stmt`) destroys the object living there; a
     // local that stayed a plain local (its child still a `NameRef`) is
     // destroyed by its own scope, so the statement lowers to nothing.
+    // With several children (the promise and the parameter copies, as the
+    // coroutine state dies) each ends in turn, one scope's cleanup (#3212).
     bool ends_spilled_local = false;
     // Set on a static data member's `VarDecl` that
     // merge_out_of_line_template_members.cpp moved INTO its class from an

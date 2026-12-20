@@ -1164,6 +1164,14 @@
                   (IntConst 3)))
               (Block
                 (ExprStmt
+                  (Assign
+                    (FieldAccess __CoroFrame_foo.state
+                      (UnaryOp Deref
+                        (LValueToRValue
+                          (VarRef __frame))))
+                    (UnaryOp Neg
+                      (IntConst 1))))
+                (ExprStmt
                   (Call ~promise_type
                     (UnaryOp AddrOf
                       (FieldAccess __CoroFrame_foo.promise

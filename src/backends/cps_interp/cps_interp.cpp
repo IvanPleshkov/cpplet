@@ -1345,17 +1345,33 @@ private:
     // too. The caller sets the state after (done, in both callers).
     void coro_unwind(const CoroFrame& fr,
                      long long state = coroutine_frame::kStateUnwind) {
-        std::vector<Value> rargs;
-        const Function* rf = coro_resume_fn(fr, rargs);
-        if (!rf) return;
-        set_coro_state(fr, state);
         Value fp;
         fp.payload = fr.at;
+        auto enter = [&](Machine& sub) {
+            std::vector<Value> rargs;
+            const Function* rf = coro_resume_fn(fr, rargs);
+            if (!rf) return false;
+            set_coro_state(fr, state);
+            sub.coro_current_frame_ = coro_current_frame_;
+            sub.coro_current_frame_.push_back(fp);
+            Value ignored;
+            return sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
+        };
         Machine sub(*this, Nested{});
-        sub.coro_current_frame_ = coro_current_frame_;
-        sub.coro_current_frame_.push_back(fp);
-        Value ignored;
-        (void)sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
+        if (!enter(sub)) return;
+        // #3212 — a destructor exited by an exception. While the body's own
+        // exception unwinds (`kStateUnwind`) that is std::terminate
+        // ([except.terminate]/(1.4)). Out of `destroy()` the exception goes
+        // on to its caller, and the objects not destroyed yet are destroyed
+        // under it ([except.ctor]/2): each clears its flag before its
+        // destructor runs, so entering again finds the rest — unless the
+        // promise and the parameter copies were reached (the state reads
+        // done), which are one cleanup. A second exception terminates.
+        if (state == coroutine_frame::kStateUnwind)
+            terminate_after_throw(sub.uw_.thrown_type);
+        if (Machine rest(*this, Nested{}); coro_state(fr) == state && enter(rest))
+            terminate_after_throw(rest.uw_.thrown_type);
+        set_coro_done(fr);
         propagate_nested_throw(sub);
     }
     // A pointer to the frame's field `i` (`this` of its promise).

@@ -2914,13 +2914,21 @@ std::vector<std::string_view> add_liveness_flags(
             auto f = flag_of.find(member);
             if (f == flag_of.end()) continue;
             NodePtr store = flag_store(f->second, v, *c);
+            // Raised after the construction, cleared BEFORE the
+            // destruction: a destructor that exits by an exception has
+            // ended its object's lifetime ([basic.life]/1), so the unwind
+            // entry must not destroy it again (#3212).
+            const bool ends = v == 0;
             if (n.kind == NodeKind::Block) {
-                n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                n.children.insert(n.children.begin()
+                                      + static_cast<std::ptrdiff_t>(ends ? i : i + 1),
                                   std::move(store));
+                ++i;
             } else {
                 auto block = make_block(*c);
+                if (ends) block->children.push_back(std::move(store));
                 block->children.push_back(std::move(c));
-                block->children.push_back(std::move(store));
+                if (!ends) block->children.push_back(std::move(store));
                 c = std::move(block);
             }
         }
@@ -3455,18 +3463,20 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
     // /13: the copies' lifetime ends right after the promise's), which
     // end when the state is destroyed: by `destroy()` (#2688) and when
     // control flows off the end of the coroutine (#2992, /11).
+    // One statement: an exception out of one destructor leaves the others
+    // to run under it (#3212).
     auto state_objects_end = [&]() {
         auto blk = make_block(src);
+        auto end = make_node(NodeKind::ExprStmt, src);
+        end->ends_spilled_local = true;
         auto end_member = [&](std::string_view member) {
-            auto end = make_node(NodeKind::ExprStmt, src);
-            end->ends_spilled_local = true;
             end->children.push_back(
                 make_arrow_access(frame_ref(frame_param, src), member, src));
-            blk->children.push_back(std::move(end));
         };
         end_member("promise");
         for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
             end_member(*it);
+        blk->children.push_back(std::move(end));
         return blk;
     };
 
@@ -3523,9 +3533,12 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
             clear->punct_id = PunctuatorId::Assign;
             clear->children.push_back(make_arrow_access(frame_ref(frame_param, src), flag, src));
             clear->children.push_back(make_state_value(0, src));
+            // Cleared first, as at a scope's end (`add_liveness_flags`):
+            // the entry is entered again for the rest when a destructor
+            // exits by an exception (`Machine::coro_unwind`, #3212).
             auto then = make_block(src);
-            then->children.push_back(std::move(end));
             then->children.push_back(make_expr_stmt(std::move(clear), src));
+            then->children.push_back(std::move(end));
             auto if_alive = make_node(NodeKind::IfStmt, src);
             if_alive->children.push_back(std::move(alive));
             if_alive->children.push_back(std::move(then));
@@ -3534,7 +3547,17 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         {
             auto if_destroy = make_node(NodeKind::IfStmt, src);
             if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
-            if_destroy->children.push_back(state_objects_end());
+            // `__frame->state = -1;` first: the entry is not entered again
+            // once the state's own objects are being destroyed (#3212).
+            auto done = make_node(NodeKind::BinaryOp, src);
+            done->punct_id = PunctuatorId::Assign;
+            done->children.push_back(
+                make_arrow_access(frame_ref(frame_param, src), "state", src));
+            done->children.push_back(make_state_value(-1, src));
+            auto objects = state_objects_end();
+            objects->children.insert(objects->children.begin(),
+                                     make_expr_stmt(std::move(done), src));
+            if_destroy->children.push_back(std::move(objects));
             body->children.push_back(std::move(if_destroy));
         }
         body->children.push_back(make_return_stmt(nullptr, src));

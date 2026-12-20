@@ -4440,6 +4440,42 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     return out;
 }
 
+// The end of the lifetime of the coroutine-frame object `place_n`
+// (`__frame->member`), written down by the statement `n` (ast.h
+// `ends_spilled_local`).
+IrNodePtr Lowerer::lower_spilled_local_end(const Node& place_n, const Node& n) {
+    if (place_n.kind != NodeKind::MemberAccess) return make_node(IrKind::Block, n);
+    IrNodePtr place = lower_expr(place_n);
+    // #2614 — an array member: its elements, last first ([stmt.dcl]/3,
+    // as `emit_local_dtor_call` destroys an array local).
+    if (place && place->type && place->type->kind == TypeKind::Array) {
+        if (!array_element_needs_dtor_call(place->type))
+            return make_node(IrKind::Block, n);
+        auto seq = make_node(IrKind::Block, n);
+        emit_array_dtor_calls(*seq, *place, place->type, n, nullptr, 0);
+        // A scope's cleanup, as the array local's own would be: one
+        // element's destructor exiting by an exception leaves the rest
+        // to be destroyed under it ([except.ctor]/2, #3212).
+        seq->cleanup = std::move(seq->children);
+        seq->children.clear();
+        return seq;
+    }
+    if (!place || !place->type || place->type->kind != TypeKind::Struct
+        || !place->type->class_def)
+        return make_node(IrKind::Block, n);
+    Class* cls = place->type->class_def;
+    Function* dtor = find_dtor(cls);
+    if (!dtor) return make_node(IrKind::Block, n);
+    TypePtr t = place->type;
+    bool first = true;
+    auto lv = [&]() -> IrNodePtr {
+        if (first) { first = false; return std::move(place); }
+        return lower_expr(place_n);
+    };
+    IrNodePtr d = build_complete_destruction(cls, t, dtor, lv, n);
+    return d ? std::move(d) : make_node(IrKind::Block, n);
+}
+
 IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     // `throw expr;` parses as ExprStmt(ThrowExpr(expr)). At
     // statement position we lower directly to IrKind::Throw so
@@ -4469,34 +4505,17 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     // have; a reference member destroys nothing, and a local that stayed
     // a plain local (`NameRef`) is destroyed by its own scope.
     if (n.ends_spilled_local) {
-        if (n.children.size() != 1 || !n.children[0]
-            || n.children[0]->kind != NodeKind::MemberAccess)
-            return make_node(IrKind::Block, n);
-        const Node& place_n = *n.children[0];
-        IrNodePtr place = lower_expr(place_n);
-        // #2614 — an array member: its elements, last first ([stmt.dcl]/3,
-        // as `emit_local_dtor_call` destroys an array local).
-        if (place && place->type && place->type->kind == TypeKind::Array) {
-            if (!array_element_needs_dtor_call(place->type))
-                return make_node(IrKind::Block, n);
-            auto seq = make_node(IrKind::Block, n);
-            emit_array_dtor_calls(*seq, *place, place->type, n, nullptr, 0);
-            return seq;
+        // Several objects (a coroutine state's own: the promise, then the
+        // parameter copies) are one scope's cleanup: an exception out of
+        // one destructor leaves the rest to run ([except.ctor]/2, #3212).
+        if (n.children.size() > 1) {
+            auto all = make_node(IrKind::Block, n);
+            for (const auto& c : n.children)
+                if (c) all->cleanup.push_back(lower_spilled_local_end(*c, n));
+            return all;
         }
-        if (!place || !place->type || place->type->kind != TypeKind::Struct
-            || !place->type->class_def)
-            return make_node(IrKind::Block, n);
-        Class* cls = place->type->class_def;
-        Function* dtor = find_dtor(cls);
-        if (!dtor) return make_node(IrKind::Block, n);
-        TypePtr t = place->type;
-        bool first = true;
-        auto lv = [&]() -> IrNodePtr {
-            if (first) { first = false; return std::move(place); }
-            return lower_expr(place_n);
-        };
-        IrNodePtr d = build_complete_destruction(cls, t, dtor, lv, n);
-        return d ? std::move(d) : make_node(IrKind::Block, n);
+        if (n.children.empty() || !n.children[0]) return make_node(IrKind::Block, n);
+        return lower_spilled_local_end(*n.children[0], n);
     }
     // Full-expression temp destruction (#460 follow-up): class-typed
     // prvalues materialised inside a bare expression statement
