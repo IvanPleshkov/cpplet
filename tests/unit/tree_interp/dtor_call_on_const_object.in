@@ -1,0 +1,28 @@
+// [class.dtor]/5 — a destructor can be invoked for a const, volatile or
+// const volatile object: its object parameter binds every cv.
+#include <new>
+int dead = 0;
+struct U { int k = 1; ~U() { dead += k; } };
+struct W { ~W() { dead += 100; } void f() {} };
+template<class Y> void d(Y* p) { p->~Y(); }
+template<class Y> void dref(const Y& r) { r.~Y(); }
+int main() {
+    alignas(U) unsigned char b[sizeof(U)];
+    const U* u = ::new (b) U;
+    d(u);
+    if (dead != 1) return 50;
+    u = ::new (b) U;
+    u->~U();
+    if (dead != 2) return 51;
+    const volatile U* cv = ::new (b) U;
+    cv->~U();
+    if (dead != 3) return 52;
+    u = ::new (b) U;
+    dref(*u);
+    if (dead != 4) return 53;
+    alignas(W) unsigned char c[sizeof(W)];
+    const W* w = ::new (c) W;
+    w->~W();
+    if (dead != 104) return 54;
+    return 42;
+}

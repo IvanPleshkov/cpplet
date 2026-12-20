@@ -13894,6 +13894,13 @@ bool member_receiver_is_const(const Node& e) {
 int object_param_rank(const Declaration& d, const ObjectArg& obj) {
     if (d.is_static_member) return kNoObjectIcs;
     if (d.kind != DeclKind::Function) return kNoObjectIcs;
+    // [class.dtor]/5 — a destructor can be invoked for a const, volatile
+    // or const volatile object, of either value category: its object
+    // parameter binds them all (`const U* u; u->~U();`).
+    if (d.ast_node && (d.ast_node->kind == NodeKind::DtorDef
+                       || d.ast_node->kind == NodeKind::DtorDecl)) {
+        return kRankExact;
+    }
     if (obj.is_const && !d.is_const_method) return kRankIncompat;
     const bool method_volatile = d.ast_node && d.ast_node->is_volatile_method;
     if (obj.is_volatile && !method_volatile) return kRankIncompat;
