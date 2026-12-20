@@ -1737,6 +1737,36 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         return fd && fd->ast_back && fd->ast_back->is_deleted;
     };
 
+    // [class.base.init]/9 — a VARIANT member (one sharing union storage:
+    // a member of an anonymous union, or of the union itself) that no
+    // mem-initializer designates is not initialised at all (/9.2), and
+    // its default member initializer is used only while no other member
+    // of the same union is designated (/9.1): `union { D u; int i; };
+    // U() : i(0) {}` runs no `D()`.
+    auto designated_member = [&](std::size_t k) {
+        const Node* m = find_meminit_for(cls->fields[k].name);
+        std::string nb_buf;
+        return m && m->children[0]
+            && m->children[0]->kind == NodeKind::NameRef
+            && !names_direct_base(meminit_target_name(*m, nb_buf));
+    };
+    auto variant_member_uninitialised = [&](std::size_t fi) {
+        if (fi >= cls->field_union_rep.size() || cls->field_union_rep[fi] < 0) {
+            return false;
+        }
+        if (fi >= cls->field_init_ast.size() || !cls->field_init_ast[fi]) {
+            return true;
+        }
+        for (std::size_t k = 0; k < cls->fields.size(); ++k) {
+            if (k == fi || k >= cls->field_union_rep.size()
+                || cls->field_union_rep[k] != cls->field_union_rep[fi]
+                || (k < cls->field_origin.size() && cls->field_origin[k] != cls)) {
+                continue;
+            }
+            if (designated_member(k)) return true;
+        }
+        return false;
+    };
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
@@ -1759,6 +1789,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 mi = nullptr;
             }
         }
+        if (!mi && variant_member_uninitialised(fi)) continue;
         if (!mi) {
             // #787 — [class.base.init]/9: the default member
             // initializer is used exactly when the mem-initializer
