@@ -1,0 +1,35 @@
+// #1327 — [map.modifiers]: `insert(hint, value)` inserts through an lvalue,
+// an rvalue and a convertible pair, returns the element's position, keeps
+// an equivalent key's element, and moves a move-only mapped value. It was
+// missing, and the call silently inserted nothing.
+#include <map>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <utility>
+using M = std::map<int, int>;
+struct N {};
+int main() {
+    M m;
+    const std::pair<const int, int> v(5, 50);
+    auto it = m.insert(m.end(), v);
+    if (m.size() != 1 || it->first != 5 || it->second != 50) return 50;
+    it = m.insert(m.end(), std::pair<const int, int>(9, 90));
+    if (m.size() != 2 || it->second != 90) return 51;
+    it = m.insert(it, std::pair<short, char>(7, 'x'));   // a middle hint
+    if (m.size() != 3 || it->first != 7 || it->second != 'x') return 52;
+    it = m.insert(m.begin(), std::make_pair(5, 1));      // equivalent key
+    if (m.size() != 3 || it->second != 50) return 53;
+    it = m.insert(m.cend(), {1, 10});                     // a wrong hint
+    if (it != m.begin() || it->second != 10) return 54;
+    int keys = 0;
+    for (const auto& e : m) keys = keys * 10 + e.first;
+    if (keys != 1579) return 55;
+    std::map<int, std::unique_ptr<int>> u;
+    std::map<int, std::unique_ptr<int>>::iterator j = u.insert(u.begin(), std::make_pair(2, std::make_unique<int>(6)));
+    if (u.size() != 1 || *j->second != 6) return 56;
+    std::map<std::string, int> s;
+    auto k = s.insert(s.end(), std::pair<const char*, int>("key", 3));
+    if (k->first != "key" || s.at("key") != 3) return 57;
+    return 42;
+}
