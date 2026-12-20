@@ -1,0 +1,121 @@
+// #769, #2556, #2979 — [span.cons]: every constructor with its
+// constraints, for a dynamic and a static extent and for const elements.
+#include <array>
+#include <deque>
+#include <list>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct Base { int b; };
+struct Derived : Base { int d; };
+enum E : unsigned { A = 1, B = 2 };
+
+template<class S, class... Args> inline constexpr bool ctor = std::is_constructible_v<S, Args...>;
+template<class From, class To> inline constexpr bool implicit = std::is_convertible_v<From, To>;
+using Dyn = std::span<int>;
+using CDyn = std::span<const int>;
+using S3 = std::span<int, 3>;
+using CS3 = std::span<const int, 3>;
+using V = std::vector<int>;
+
+// Default: only for a dynamic or a zero extent.
+static_assert(ctor<Dyn> && ctor<std::span<int, 0>> && !ctor<S3>);
+// Built-in arrays: the size must match a static extent; const is added, never dropped.
+static_assert(ctor<Dyn, int(&)[3]> && ctor<CDyn, int(&)[3]> && ctor<CDyn, const int(&)[3]>);
+static_assert(ctor<S3, int(&)[3]> && ctor<CS3, int(&)[3]> && !ctor<S3, int(&)[4]>);
+static_assert(implicit<int(&)[3], Dyn> && implicit<int(&)[3], S3>);
+// std::array.
+static_assert(ctor<Dyn, std::array<int, 3>&> && ctor<CDyn, const std::array<int, 3>&>);
+static_assert(ctor<S3, std::array<int, 3>&> && !ctor<S3, std::array<int, 4>&>);
+static_assert(!ctor<Dyn, const std::array<int, 3>&> && !ctor<std::span<Base>, std::array<Derived, 3>&>);
+static_assert(implicit<std::array<int, 3>&, S3>);
+// Ranges: explicit for a static extent; an rvalue that owns its elements
+// only for const elements; no conversion of the element type.
+static_assert(ctor<Dyn, V&> && ctor<CDyn, V&> && ctor<CDyn, const V&> && ctor<CDyn, V>);
+static_assert(!ctor<Dyn, const V&> && !ctor<Dyn, V> && !ctor<std::span<long>, V&>);
+static_assert(implicit<V&, Dyn> && ctor<S3, V&> && !implicit<V&, S3>);
+static_assert(!ctor<std::span<Base>, std::vector<Derived>&>);
+static_assert(!ctor<Dyn, std::list<int>&> && !ctor<Dyn, std::deque<int>&> && !ctor<Dyn, int>);
+static_assert(ctor<std::span<const char>, std::string_view> && !ctor<std::span<char>, std::string_view>);
+// Iterators.
+static_assert(ctor<Dyn, int*, int> && ctor<Dyn, int*, int*> && !ctor<Dyn, const int*, int>);
+static_assert(ctor<CDyn, int*, int*> && !ctor<std::span<Base>, Derived*, int>);
+static_assert(!ctor<Dyn, std::list<int>::iterator, int>);
+// Another span: explicit only from a dynamic extent to a static one.
+static_assert(implicit<Dyn, CDyn> && !ctor<Dyn, CDyn> && implicit<S3, Dyn> && implicit<S3, CS3>);
+static_assert(ctor<S3, Dyn> && !implicit<Dyn, S3> && !ctor<S3, std::span<int, 4>>);
+static_assert(!ctor<std::span<Base>, std::span<Derived>>);
+// noexcept, copyability.
+static_assert(std::is_nothrow_constructible_v<Dyn, int(&)[3]>);
+static_assert(std::is_nothrow_constructible_v<CDyn, std::array<int, 3>&>);
+static_assert(std::is_nothrow_constructible_v<CDyn, Dyn>);
+static_assert(std::is_nothrow_copy_constructible_v<Dyn> && std::is_nothrow_move_constructible_v<Dyn>);
+static_assert(std::is_trivially_copyable_v<Dyn>);
+// [span.syn]: borrowed, and a view.
+static_assert(std::ranges::enable_borrowed_range<Dyn> && std::ranges::enable_view<S3>);
+
+int total(std::span<const int> s) { int t = 0; for (int x : s) t += x; return t; }
+
+int main() {
+    int raw[3] = {5, 6, 7};
+    std::span<const int> c(raw);                                  // #2979
+    if (c.size() != 3 || c.data() != raw || total(c) != 18) return 50;
+    std::span<const int, 3> c3(raw);
+    if (c3.size() != 3 || c3[2] != 7) return 51;
+    const int craw[2] = {1, 2};
+    std::span<const int> cc(craw);
+    if (cc.size() != 2 || cc.data() != craw) return 52;
+
+    std::vector<E> v{A, B};                                       // #2556
+    std::span<E> s(v);
+    s[0] = B;
+    if (v[0] != B || s.size() != 2 || s.data() != v.data()) return 53;
+
+    V w{1, 2, 3};
+    const V& cw = w;
+    if (total(w) != 6 || total(cw) != 6 || total(V{4, 5}) != 9) return 54;
+    std::span<int, 3> w3(w);
+    w3[1] = 20;
+    if (w[1] != 20 || w3.size() != 3) return 55;
+    std::span<int> sub = w;
+    if (sub.data() != w.data() || sub.size() != 3) return 56;
+
+    std::array<int, 3> a{7, 8, 9};
+    const std::array<int, 3> ca{1, 1, 1};
+    std::span<int> sa(a);
+    std::span<const int> sca(a), scb(ca);
+    std::span<int, 3> sa3(a);
+    sa[0] = 70;
+    if (sca[0] != 70 || sa3[0] != 70 || total(a) != 87 || total(ca) != 3 || scb.data() != ca.data()) return 57;
+
+    std::string str = "abc";
+    std::span<char> sc(str);
+    sc[0] = 'z';
+    if (str != "zbc") return 58;
+    std::span<const char> sv(std::string_view("hello"));
+    if (sv.size() != 5 || sv[4] != 'o') return 59;
+
+    std::span<int> it(raw + 1, 2), it2(raw, raw + 3), it3(w.begin(), w.end());
+    if (it.size() != 2 || it[0] != 6 || it2.size() != 3 || it3.size() != 3 || it3.data() != w.data()) return 61;
+    std::span<int, 2> its(raw, 2);
+    if (its.size() != 2) return 62;
+
+    std::span<const int> from_dyn = it2;
+    std::span<int> from_static = sa3;
+    std::span<int, 3> to_static(it2);
+    std::span<const int, 3> cs3 = sa3;
+    if (from_dyn.data() != raw || from_dyn.size() != 3) return 63;
+    if (from_static.data() != a.data() || to_static.data() != raw || cs3[1] != 8) return 64;
+
+    auto f2 = it2.first<2>();
+    auto l2 = it2.last<2>();
+    if (f2.size() != 2 || f2[1] != 6 || l2[0] != 6 || l2[1] != 7) return 65;
+
+    std::span<int> empty;
+    if (!empty.empty() || empty.data() != nullptr) return 66;
+    return 42;
+}
