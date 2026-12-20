@@ -1,0 +1,36 @@
+// std::make_shared / allocate_shared destroy an object whose class has a base
+// and an implicit destructor: its members, then the base.
+#include <memory>
+#include <string>
+int d = 0;
+struct M { ~M() { ++d; } };
+struct Base { int q = 0; };
+struct Obj : Base { M m; };
+struct BD { int q = 0; ~BD() { d += 10; } };
+struct Obj2 : BD { M m; };
+struct Shared : Base, std::enable_shared_from_this<Shared> { M m; };
+template<class A> struct Tpl : BD { A a; };
+struct V { ~V() { d += 100; } };
+struct L : virtual V { ~L() { d += 1000; } };
+struct Deep : L { std::string s = "a string that does not fit in the small buffer"; M m; };
+
+int main() {
+    { auto p = std::make_shared<Obj>(); }
+    if (d != 1) return 50;
+    d = 0;
+    { auto p = std::make_shared<Obj2>(); }
+    if (d != 11) return 51;
+    d = 0;
+    { auto p = std::make_shared<Shared>(); }
+    if (d != 1) return 52;
+    d = 0;
+    { auto p = std::make_shared<Tpl<M>>(); std::weak_ptr<Tpl<M>> w = p; p.reset(); if (d != 11) return 53; }
+    if (d != 11) return 54;
+    d = 0;
+    { auto p = std::allocate_shared<Obj2>(std::allocator<Obj2>()); }
+    if (d != 11) return 55;
+    d = 0;
+    { auto p = std::make_shared<Deep>(); }
+    if (d != 1101) return 56;
+    return 42;
+}

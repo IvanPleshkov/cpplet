@@ -1,7 +1,7 @@
 // issue #326: the last weak_ptr outliving all shared_ptrs must tear
-// the control block down the same way shared_ptr::_release does —
-// for the combined (make_shared) block that means running the
-// deferred ~T exactly once (plain `delete ctrl_` used to skip it).
+// the control block down the same way shared_ptr::_release does, and
+// ~T runs exactly once, at strong-zero, for the combined (make_shared)
+// block too (#778: it used to wait for the last weak_ptr).
 // The combined half additionally depends on #460 (return elision
 // must not run the returned local's dtor, or make_shared hands back
 // an already-released shared_ptr).
@@ -33,8 +33,7 @@ int main() {
     // Weak death frees the control block; ~Probe must not run again.
     if (dtors != 1) return 6;
 
-    // Combined (make_shared) path: the deferred ~Probe fires when
-    // the LAST weak_ptr dies, exactly once.
+    // Combined (make_shared) path: the same timing.
     dtors = 0;
     {
         std::weak_ptr<Probe> w;
@@ -46,9 +45,8 @@ int main() {
         }
         if (!w.expired()) return 9;
         if (w.lock()) return 10;
-        // Combined block defers ~Probe past strong-zero while a
-        // weak_ptr is alive (documented departure from spec timing).
-        if (dtors != 0) return 11;
+        // ~Probe ran at strong-zero; the weak_ptr keeps only the memory.
+        if (dtors != 1) return 11;
     }
     if (dtors != 1) return 12;
     return 0;

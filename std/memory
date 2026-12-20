@@ -833,15 +833,14 @@ struct __sp_ctrl {
     //     teardown is `delete object` at strong-zero + `delete ctrl`
     //     at weak-zero.
     // 1 = combined alloc (ctrl + obj live in one `__sp_block<T>`
-    //     allocation, with __sp_ctrl as the prefix). `object` stays
-    //     null and the whole block is deleted at weak-zero, which is
-    //     what runs T's dtor (slightly delays per-strong destruction
-    //     relative to spec but no double-destroy).
+    //     allocation, with __sp_ctrl as the prefix): `~T` runs on the
+    //     object inside the block at strong-zero, and the block's memory
+    //     is freed at weak-zero (#778).
     // Informational: both paths dispatch through `deleter`.
     int combined;
     // The object as originally allocated, i.e. what `delete` must be
     // handed — NOT shared_ptr::ptr_, which an aliasing ctor may have
-    // aimed at a subobject. Null for a combined block.
+    // aimed at a subobject. Null once the object is destroyed.
     void* object;
     // Owned by the control block; freed alongside it.
     __sp_deleter* deleter;
@@ -858,6 +857,9 @@ struct __sp_block {
     int combined;
     void* object;
     __sp_deleter* deleter;
+    // Its lifetime ends at strong-zero while the block's memory stays for
+    // the weak_ptrs, so the block is never `delete`d (which would run `~T`
+    // again): see `__sp_block_deleter` (#778).
     T obj;
     // #2118 — the object is constructed ONCE, in place, from the
     // forwarded arguments ([util.smartptr.shared.create]/7:
@@ -866,10 +868,14 @@ struct __sp_block {
     template<class... A>
     explicit __sp_block(A&&... a)
         : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr),
-          obj(static_cast<A&&>(a)...) {}
+          obj(static_cast<A&&>(a)...) {
+        object = const_cast<remove_cv_t<T>*>(__builtin_addressof(obj));
+    }
     // The `_for_overwrite` forms: `obj` DEFAULT-initialised.
     explicit __sp_block(__sp_default_init_t)
-        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr) {}
+        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr) {
+        object = const_cast<remove_cv_t<T>*>(__builtin_addressof(obj));
+    }
 };
 
 // Separate-allocation teardown: `U` is the static type the pointer
@@ -880,12 +886,18 @@ struct __sp_obj_deleter : __sp_deleter {
     void __free_ctrl(void* ctrl) override { delete static_cast<__sp_ctrl*>(ctrl); }
 };
 
-// Combined-allocation teardown: the object is a member of the block,
-// so the single `delete` of the block runs ~T.
+// Combined-allocation teardown: the object is a member of the block, so
+// it is destroyed in place, and the block's memory — its other members are
+// trivial — is released without running a destructor ([basic.life]/5).
 template<class T>
 struct __sp_block_deleter : __sp_deleter {
-    void __destroy_object(void* obj) override { (void)obj; }
-    void __free_ctrl(void* ctrl) override { delete static_cast<__sp_block<T>*>(ctrl); }
+    void __destroy_object(void* obj) override { destroy_at(static_cast<remove_cv_t<T>*>(obj)); }
+    void __free_ctrl(void* ctrl) override {
+        if constexpr (alignof(__sp_block<T>) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+            ::operator delete(ctrl, align_val_t(alignof(__sp_block<T>)));
+        else
+            ::operator delete(ctrl);
+    }
 };
 
 // weak -> 0: hand the control allocation back to its own deleter,
@@ -1032,24 +1044,19 @@ public:
     }
     ~shared_ptr() { _release(); }
 
+    // [util.smartptr.shared.assign]/1-4: `shared_ptr(r).swap(*this)` — the
+    // old object goes LAST, because its destructor may destroy `r` itself
+    // (`head = head->next`) or reach `*this` again.
     shared_ptr& operator=(const shared_ptr& r) noexcept {
-        if (this == &r) return *this;
-        _release();
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
-        if (ctrl_) ++ctrl_->strong;
+        shared_ptr tmp(r);
+        tmp.swap(*this);
         return *this;
     }
     shared_ptr& operator=(shared_ptr&& r) noexcept {
-        if (this == &r) return *this;
-        _release();
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
-        r.ptr_ = nullptr;
-        r.ctrl_ = nullptr;
+        shared_ptr tmp(static_cast<shared_ptr&&>(r));
+        tmp.swap(*this);
         return *this;
     }
-    // [util.smartptr.shared.assign]/1-4: `shared_ptr(r).swap(*this)`.
     template<class Y>
     requires (is_convertible_v<Y*, T*>)
     shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
@@ -1073,24 +1080,15 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/reset
+    // [util.smartptr.shared.mod]/2-3: `shared_ptr().swap(*this)` and
+    // `shared_ptr(p).swap(*this)`.
     void reset() noexcept {
-        _release();
-        ptr_ = nullptr;
-        ctrl_ = nullptr;
+        shared_ptr tmp;
+        tmp.swap(*this);
     }
     void reset(T* p) {
-        _release();
-        ptr_ = p;
-        if (p) {
-            ctrl_ = new __sp_ctrl;
-            ctrl_->strong = 1;
-            ctrl_->weak = 1;
-            ctrl_->combined = 0;
-            ctrl_->object = static_cast<void*>(p);
-            ctrl_->deleter = new __sp_obj_deleter<T>();
-        } else {
-            ctrl_ = nullptr;
-        }
+        shared_ptr tmp(p);
+        tmp.swap(*this);
     }
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/swap
     void swap(shared_ptr& r) noexcept {
@@ -1132,8 +1130,8 @@ private:
             // deleter — `object` is the whole original allocation, so
             // this is right even when `ptr_` aims at a subobject and
             // even when this instance's T is not the allocated type.
-            // A combined block has object==null; its ~T runs with the
-            // block delete below (once, per __sp_block_deleter).
+            // [util.smartptr.shared.dest]: this happens when the last
+            // OWNER goes, whether or not a weak_ptr still observes (#778).
             if (ctrl_->deleter && ctrl_->object) {
                 ctrl_->deleter->__destroy_object(ctrl_->object);
                 ctrl_->object = nullptr;
@@ -1155,14 +1153,14 @@ private:
 // `__sp_block<T>*` via `void*` for the combined delete.
 //
 // The block's constructor builds T in place from the user's args — one
-// construction, matched by the one destruction the block delete runs.
+// construction, matched by the one destruction at strong-zero.
 template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
-    // No separate object allocation: ~T runs with the block delete.
+    // No separate object allocation: T is a member of the block.
     __sp_block<T>* block = new __sp_block<T>(static_cast<Args&&>(args)...);
     block->deleter = new __sp_block_deleter<T>();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
-    r.__adopt(&block->obj, c);
+    r.__adopt(__builtin_addressof(block->obj), c);
     return r;
 }
 // Array form `make_shared<T>(n)` — needs `unique_ptr<T[]>`-style
@@ -1179,7 +1177,7 @@ template<class T> shared_ptr<T> make_shared_for_overwrite() {
     block->deleter = new __sp_block_deleter<T>();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
-    r.__adopt(&block->obj, c);
+    r.__adopt(__builtin_addressof(block->obj), c);
     return r;
 }
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/allocate_shared
@@ -1195,7 +1193,7 @@ template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A&
     block->deleter = new __sp_block_deleter<T>();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
-    r.__adopt(&block->obj, c);
+    r.__adopt(__builtin_addressof(block->obj), c);
     return r;
 }
 template<class T, class A> shared_ptr<T> allocate_shared(const A& a, size_t n) { throw 0; }
@@ -1205,7 +1203,7 @@ template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& 
     block->deleter = new __sp_block_deleter<T>();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
-    r.__adopt(&block->obj, c);
+    r.__adopt(__builtin_addressof(block->obj), c);
     return r;
 }
 

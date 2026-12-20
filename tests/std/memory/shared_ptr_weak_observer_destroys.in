@@ -1,0 +1,156 @@
+// #778: the object is destroyed when the last OWNER goes, whether or not a
+// weak_ptr still observes the control block ([util.smartptr.shared.dest]);
+// the block's memory stays until the last weak_ptr goes, and does not
+// destroy the object a second time.
+#include <memory>
+#include <stdexcept>
+#include <utility>
+
+int made = 0, dead = 0;
+struct T {
+    int v;
+    T() : v(1) { ++made; }
+    explicit T(int x) : v(x) { ++made; }
+    T(const T&) = delete;
+    ~T() { ++dead; }
+};
+struct Base { virtual ~Base() { ++dead; } int b = 3; };
+struct Der : Base { T t{4}; };
+struct Self { std::weak_ptr<Self> me; static int seen;
+              ~Self() { if (me.expired() && !me.lock()) ++seen; } };
+int Self::seen = 0;
+struct Node { int v; std::shared_ptr<Node> next; ~Node() { ++dead; } };
+struct Reenter { ~Reenter(); };
+std::shared_ptr<Reenter> global;
+int reentered = 0;
+Reenter::~Reenter() { ++reentered; if (global) reentered += 10; global.reset(); }
+struct Thrower { T t; Thrower() { throw std::runtime_error("no"); } };
+struct alignas(64) Wide { double d = 1.5; char c = 'w'; ~Wide() { ++dead; } };
+
+int main() {
+    {
+        auto a = std::make_shared<T>(7);
+        std::weak_ptr<T> w = a;
+        if (made != 1 || dead != 0 || a->v != 7) return 50;
+        a.reset();
+        if (dead != 1) return 51;
+        if (!w.expired() || w.lock() || w.use_count() != 0) return 52;
+    }
+    if (made != 1 || dead != 1) return 53;
+
+    {   // two owners, two observers; the destructor instead of reset()
+        std::weak_ptr<T> w1, w2;
+        {
+            auto a = std::make_shared<T>();
+            auto b = a;
+            w1 = a;
+            w2 = w1;
+            a.reset();
+            if (dead != 1 || b.use_count() != 1 || w1.expired()) return 54;
+            if (w1.lock().get() != b.get()) return 55;
+        }
+        if (dead != 2 || !w2.expired()) return 56;
+        w1.reset();
+        if (dead != 2) return 57;
+    }
+    if (made != 2 || dead != 2) return 58;
+
+    {   // assignment releases the old object at once
+        auto a = std::make_shared<T>(1);
+        std::weak_ptr<T> w = a;
+        a = std::make_shared<T>(2);
+        if (dead != 3 || !w.expired() || a->v != 2) return 59;
+        w = a;
+        a = nullptr;
+        if (dead != 4) return 60;
+    }
+
+    {   // an aliasing owner and a converted one keep the whole object
+        made = dead = 0;
+        auto d = std::make_shared<Der>();
+        std::weak_ptr<Der> w = d;
+        std::shared_ptr<T> part(d, &d->t);
+        std::shared_ptr<Base> base = d;
+        d.reset();
+        if (dead != 0 || part->v != 4 || base->b != 3) return 61;
+        base.reset();
+        if (dead != 0) return 62;
+        part.reset();
+        if (dead != 2 || made != 1 || !w.expired()) return 63;   // ~T and ~Base
+    }
+    if (dead != 2) return 64;
+
+    {   // an object that observes itself
+        auto s = std::make_shared<Self>();
+        s->me = s;
+        s.reset();
+        if (Self::seen != 1) return 65;
+    }
+    if (Self::seen != 1) return 66;
+
+    {   // a separately allocated object, as before
+        made = dead = 0;
+        std::shared_ptr<T> p(new T(5));
+        std::weak_ptr<T> w = p;
+        p.reset();
+        if (dead != 1) return 67;
+    }
+    if (dead != 1) return 68;
+
+    {   // a throwing constructor: its members are destroyed, nothing else
+        made = dead = 0;
+        int caught = 0;
+        try { auto t = std::make_shared<Thrower>(); } catch (const std::runtime_error&) { ++caught; }
+        if (caught != 1 || made != 1 || dead != 1) return 69;
+    }
+
+    {   // const, scalar, over-aligned; the _for_overwrite and allocate_shared forms
+        made = dead = 0;
+        auto c = std::make_shared<const T>(8);
+        std::weak_ptr<const T> wc = c;
+        auto o = std::make_shared_for_overwrite<T>();
+        auto al = std::allocate_shared<T>(std::allocator<T>(), 9);
+        std::weak_ptr<T> wo = o, wa = al;
+        if (c->v != 8 || o->v != 1 || al->v != 9 || made != 3) return 70;
+        c.reset(); o.reset(); al.reset();
+        if (dead != 3) return 71;
+        auto i = std::make_shared<int>(6);
+        auto z = std::make_shared<int>();
+        if (*i != 6 || *z != 0) return 72;
+        auto wide = std::make_shared<Wide>();
+        if (wide->d != 1.5 || wide->c != 'w'
+            || reinterpret_cast<unsigned long>(wide.get()) % alignof(Wide) != 0) return 73;
+        std::weak_ptr<Wide> ww = wide;
+        wide.reset();
+        if (dead != 4) return 81;
+    }
+    if (dead != 4) return 74;
+
+    {   // the source of an assignment may live inside the object it releases
+        made = dead = 0;
+        auto h = std::make_shared<Node>();
+        h->v = 1;
+        h->next = std::make_shared<Node>();
+        h->next->v = 2;
+        h->next->next = std::make_shared<Node>();
+        h->next->next->v = 3;
+        h = h->next;
+        if (h->v != 2 || dead != 1 || h.use_count() != 1) return 75;
+        h = std::move(h->next);
+        if (h->v != 3 || dead != 2 || h.use_count() != 1) return 76;
+        auto& self = h;
+        h = self;
+        h = std::move(self);
+        if (!h || h->v != 3 || dead != 2 || h.use_count() != 1) return 77;
+    }
+    if (dead != 3) return 78;
+
+    // the destructor sees an owner that is already empty, and may reset it
+    global = std::make_shared<Reenter>();
+    global.reset();
+    if (reentered != 1) return 79;
+    global = std::shared_ptr<Reenter>(new Reenter);
+    global.reset(new Reenter);
+    if (reentered != 13 || global) return 80;
+    return 42;
+}
