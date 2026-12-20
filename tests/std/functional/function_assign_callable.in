@@ -1,0 +1,30 @@
+// #780 — `f = c` wraps a closure or a class object whose `operator()` is
+// a template, declared `auto` or not: the body of `invoke` born with the
+// late `operator=` instance names its INVOKE form's class and calls it.
+#include <functional>
+using namespace std;
+struct Gen { template<class T> int operator()(T x) { return x + 1; } };
+struct Gen2 { template<class T> auto operator()(T x) { return x + 1; } };
+int h(function<int(int)> f) { return f(41); }
+int main() {
+    Gen gen;
+    function<int(int)> f;
+    f = gen;
+    if (f(1) != 2) return 50;
+    f = [](int x) { return x + 2; };
+    if (f(1) != 3) return 51;
+    auto named = [](int x) { return x + 3; };
+    f = named;
+    if (f(1) != 4) return 52;
+    Gen2 gen2;
+    f = gen2;
+    if (f(1) != 2) return 53;
+    auto generic = [](auto x) { return x + 5; };
+    f = generic;
+    if (f(1) != 6) return 54;
+    function<int(int)> g = generic;
+    if (g(1) != 6) return 55;
+    if (h([](auto x) { return x + 1; }) != 42) return 56;
+    if (std::invoke(generic, 2) != 7) return 57;
+    return 42;
+}

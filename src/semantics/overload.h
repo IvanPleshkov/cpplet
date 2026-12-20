@@ -596,6 +596,42 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     const SubstitutionMap* mapping = nullptr,
     const SubstitutionPackMap* packs = nullptr);
 
+// #2872 — the `operator()` the call `declval<Object>()(declval<Args>()
+// ...)` selects ([over.call.object]), asked over TYPES alone by the
+// `__is_invocable` / `__is_nothrow_invocable` builtins: the class's own
+// function call operators (or, when it declares none, its bases'),
+// ranked by the one picker with the implied object argument's cv and
+// value category. Nothing is instantiated. `op` names another member
+// operator of the object instead (`operator*` with no argument).
+struct CallOperatorPick {
+    enum Kind : unsigned char {
+        None,       // no viable / no single best / a deleted or
+                    // non-public winner: the call is ill-formed
+        NoOperator, // neither the class nor a base declares one
+        Winner,
+        Undecided,  // the class (or a fact the ranking read) waits
+    };
+    Kind kind = None;
+    // Winner only. The parameter types the conversions go to, the
+    // deduced template arguments substituted; null where the parameter
+    // is a pack (its argument was deduced from) or an ellipsis. One
+    // entry per argument.
+    std::vector<NodePtr> params;
+    bool nothrow = false;
+    bool nothrow_undecided = false;
+    // Without a winner: the types the non-explicit conversion functions
+    // usable on the object return — one to a pointer or reference to
+    // function is a surrogate call function ([over.call.object]/2).
+    std::vector<NodePtr> conversions;
+};
+CallOperatorPick pick_call_operator_of_type(
+        const Node& object_type, const std::vector<const Node*>& arg_types,
+        SymbolTable& st, const Scope* scope,
+        std::string_view op = "operator()");
+// `declval<T>()` as an expression of type and value category `type`
+// names (a `static_cast<T&&>`), for a question asked of types alone.
+NodePtr declval_expression(const Node& type);
+
 // The direct bases of class `cd` with every base written as a
 // template-id mapped to its INSTANCE (`Declaration::bases` records the
 // primary template for one, the CB-211 approximation). A base whose

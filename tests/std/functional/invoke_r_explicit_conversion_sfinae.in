@@ -1,0 +1,22 @@
+// #3117, #2872 — [func.invoke]/2-3: `std::invoke_r<R>` takes part only
+// when `is_invocable_r_v<R, F, Args...>` is true, and INVOKE<R> converts
+// the result to `R` IMPLICITLY ([func.require]/2): a type constructible
+// only through an `explicit` constructor removes the candidate.
+#include <functional>
+struct E {
+    explicit E(int v) : v(v) {}
+    int v;
+};
+struct I {
+    I(int v) : v(v) {}
+    int v;
+};
+int f() { return 42; }
+static_assert(!std::is_invocable_r_v<E, int (&)()>);
+static_assert(std::is_invocable_r_v<I, int (&)()>);
+static_assert(!std::is_invocable_r_v<int*, int (&)()>);
+static_assert(std::is_invocable_r_v<void, int (&)()>);
+int main() {
+    I i = std::invoke_r<I>(f);
+    return i.v;
+}

@@ -3180,7 +3180,6 @@ Function* Lowerer::instantiate_member_template_late(
     // constant rather than a flag because nothing can reach it
     // without a compiler bug.
     constexpr int kMaxLateInstanceRounds = 8;
-    std::size_t walked_upto = pre_inst_entries;
     // #856 — remember where the registry stood before the loop, so
     // the CB-190 FuncDef-collection gate below can tell whether the
     // loop actually minted anything (see the comment there).
@@ -3228,8 +3227,12 @@ Function* Lowerer::instantiate_member_template_late(
             /*final_pass=*/false);
         semantics::evaluate_if_constexpr_in_registry_tail(
             reg_, st_, pre_inst_entries);
+        // Over the whole late tail every round as well: a callee whose
+        // class was named only by this round's fold
+        // (`call<form_v<F, Args...>>::template run<R>(…)` with a
+        // closure `F`, #780) is in a body an earlier round walked.
         resolve_overloads_in_new_instances(st_, reg_, diag_,
-                                            walked_upto);
+                                            pre_inst_entries);
         // #1606 R1 — the third completion step the phase-time path
         // gives every instance: `auto` deduction (run_pipeline's
         // `resolve_auto_types*` hops walk the whole registry; these
@@ -3243,10 +3246,6 @@ Function* Lowerer::instantiate_member_template_late(
         // call of it (`(*heap)()`) was untyped.
         resolve_auto_types_in_registry_tail(st_, reg_, pre_inst_entries);
         const std::size_t after_resolve = reg_.entries().size();
-        // The walk's own index loop ran to the registry's end, so
-        // everything below `after_resolve` is resolved; the next
-        // round only has to look past it.
-        walked_upto = after_resolve;
         // The pipeline's own fixpoint test (#2124): a round that filed
         // nothing anywhere — sweep, drain or resolve — and left no
         // object-call request behind. An entry the drain filed this

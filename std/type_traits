@@ -260,23 +260,6 @@ template<class From, class To> constexpr bool is_nothrow_convertible_v = is_noth
 template<class T> struct type_identity { using type = T; };
 template<class T> using type_identity_t = typename type_identity<T>::type;
 
-// https://en.cppreference.com/w/cpp/types/is_invocable
-// Stays `false_type` for every instantiation. The SFINAE-via-
-// void_t<invoke_result_t<F, Args...>> primary/partial-spec pair
-// (which works in libstdc++ once CB-152 landed) doesn't drop the
-// partial spec on ill-formed call exprs — every call instantiates,
-// so the trait would report `true` for non-callable types too.
-// False-negative is the safer error mode for concept checks
-// downstream.
-template<class Fn, class... Args> struct is_invocable : false_type {};
-template<class R, class Fn, class... Args> struct is_invocable_r : false_type {};
-template<class Fn, class... Args> struct is_nothrow_invocable : false_type {};
-template<class R, class Fn, class... Args> struct is_nothrow_invocable_r : false_type {};
-template<class Fn, class... Args> constexpr bool is_invocable_v = is_invocable<Fn, Args...>::value;
-template<class R, class Fn, class... Args> constexpr bool is_invocable_r_v = is_invocable_r<R, Fn, Args...>::value;
-template<class Fn, class... Args> constexpr bool is_nothrow_invocable_v = is_nothrow_invocable<Fn, Args...>::value;
-template<class R, class Fn, class... Args> constexpr bool is_nothrow_invocable_r_v = is_nothrow_invocable_r<R, Fn, Args...>::value;
-
 // Type modifications
 // https://en.cppreference.com/w/cpp/types/remove_cv
 template<class T> struct remove_const { using type = T; };
@@ -516,13 +499,6 @@ template<class... T> using common_type_t = typename common_type<T...>::type;
 template<class T> struct underlying_type { using type = __underlying_type(T); };
 template<class T> using underlying_type_t = typename underlying_type<T>::type;
 
-// https://en.cppreference.com/w/cpp/types/result_of
-// Canonical form unblocked by CB-152 (decltype on a call expr
-// inside a template body now lowers).
-template<class Fn, class... Args> struct invoke_result {
-    using type = decltype(declval<Fn>()(declval<Args>()...));
-};
-template<class Fn, class... Args> using invoke_result_t = typename invoke_result<Fn, Args...>::type;
 // https://en.cppreference.com/w/cpp/types/unwrap_reference
 //
 // #799 — THE one home for the unwrap_reference family. <functional>
@@ -598,6 +574,134 @@ template<class B> constexpr bool negation_v = negation<B>::value;
 
 // https://en.cppreference.com/w/cpp/utility/declval
 template<class T> add_rvalue_reference_t<T> declval() noexcept;
+
+// https://en.cppreference.com/w/cpp/types/is_invocable
+// [meta.rel]: INVOKE(declval<Fn>(), declval<Args>()...) ([func.require])
+// is well-formed (and, `nothrow`, known not to throw) when treated as an
+// unevaluated operand: GCC's builtins of the same meaning.
+template<class Fn, class... Args> struct is_invocable : bool_constant<__is_invocable(Fn, Args...)> {};
+template<class Fn, class... Args> struct is_nothrow_invocable : bool_constant<__is_nothrow_invocable(Fn, Args...)> {};
+template<class Fn, class... Args> constexpr bool is_invocable_v = __is_invocable(Fn, Args...);
+template<class Fn, class... Args> constexpr bool is_nothrow_invocable_v = __is_nothrow_invocable(Fn, Args...);
+
+// The seven forms of INVOKE(f, t1, t2, ..., tN), [func.require]/1:
+//   0     f(t1, t2, ..., tN)
+//   1-3   t1.*f, t1.get().*f, (*t1).*f                 (pointer to data member)
+//   4-6   (t1.*f)(t2, ..., tN) and so on               (pointer to member function)
+// and -1 for an ill-formed one.
+template<class T> class reference_wrapper;
+namespace __invoke_detail {
+template<class T> struct is_ref_wrapper : false_type {};
+template<class T> struct is_ref_wrapper<reference_wrapper<T>> : true_type {};
+template<bool Ok, class F, class... Args>
+struct form : integral_constant<int, Ok ? 0 : -1> {};
+template<class M, class C, class T1, class... Args>
+struct form<true, M C::*, T1, Args...>
+    : integral_constant<int, (is_function_v<M> ? 4 : 1)
+        + (is_same_v<C, remove_cvref_t<T1>> || is_base_of_v<C, remove_cvref_t<T1>> ? 0
+           : is_ref_wrapper<remove_cvref_t<T1>>::value ? 1 : 2)> {};
+template<class Fn, class... Args>
+inline constexpr int form_v = form<__is_invocable(Fn, Args...), remove_cvref_t<Fn>, Args...>::value;
+
+template<int Form, class Fn, class... Args> struct result {};
+template<class Fn, class... Args> struct result<0, Fn, Args...> {
+    using type = decltype(declval<Fn>()(declval<Args>()...));
+};
+template<class Fn, class T1> struct result<1, Fn, T1> {
+    using type = decltype(declval<T1>().*declval<Fn>());
+};
+template<class Fn, class T1> struct result<2, Fn, T1> {
+    using type = decltype(declval<T1>().get().*declval<Fn>());
+};
+template<class Fn, class T1> struct result<3, Fn, T1> {
+    using type = decltype((*declval<T1>()).*declval<Fn>());
+};
+template<class Fn, class T1, class... Args> struct result<4, Fn, T1, Args...> {
+    using type = decltype((declval<T1>().*declval<Fn>())(declval<Args>()...));
+};
+template<class Fn, class T1, class... Args> struct result<5, Fn, T1, Args...> {
+    using type = decltype((declval<T1>().get().*declval<Fn>())(declval<Args>()...));
+};
+template<class Fn, class T1, class... Args> struct result<6, Fn, T1, Args...> {
+    using type = decltype(((*declval<T1>()).*declval<Fn>())(declval<Args>()...));
+};
+
+// INVOKE itself, its value returned as `R`. The one implementation:
+// std::invoke, invoke_r, mem_fn and std::function go through it.
+template<int Form> struct call {
+    template<class R, class Fn, class... Args>
+    static constexpr R run(Fn&& f, Args&&... args) {
+        return static_cast<Fn&&>(f)(static_cast<Args&&>(args)...);
+    }
+};
+template<> struct call<1> {
+    template<class R, class Fn, class T1>
+    static constexpr R run(Fn&& f, T1&& t1) { return static_cast<T1&&>(t1).*f; }
+};
+template<> struct call<2> {
+    template<class R, class Fn, class T1>
+    static constexpr R run(Fn&& f, T1&& t1) { return t1.get().*f; }
+};
+template<> struct call<3> {
+    template<class R, class Fn, class T1>
+    static constexpr R run(Fn&& f, T1&& t1) { return (*static_cast<T1&&>(t1)).*f; }
+};
+template<> struct call<4> {
+    template<class R, class Fn, class T1, class... Args>
+    static constexpr R run(Fn&& f, T1&& t1, Args&&... args) {
+        return (static_cast<T1&&>(t1).*f)(static_cast<Args&&>(args)...);
+    }
+};
+template<> struct call<5> {
+    template<class R, class Fn, class T1, class... Args>
+    static constexpr R run(Fn&& f, T1&& t1, Args&&... args) {
+        return (t1.get().*f)(static_cast<Args&&>(args)...);
+    }
+};
+template<> struct call<6> {
+    template<class R, class Fn, class T1, class... Args>
+    static constexpr R run(Fn&& f, T1&& t1, Args&&... args) {
+        return ((*static_cast<T1&&>(t1)).*f)(static_cast<Args&&>(args)...);
+    }
+};
+}  // namespace __invoke_detail
+
+// https://en.cppreference.com/w/cpp/types/result_of
+// [meta.trans.other]: the member `type` exists only when the INVOKE
+// expression is well-formed.
+template<class Fn, class... Args> struct invoke_result
+    : __invoke_detail::result<__invoke_detail::form_v<Fn, Args...>, Fn, Args...> {};
+template<class Fn, class... Args> using invoke_result_t = typename invoke_result<Fn, Args...>::type;
+
+// INVOKE<R> ([func.require]/2): discarded for a cv `void` `R`, otherwise
+// implicitly converted to `R` — a result of `R`'s own type (a prvalue)
+// initialises it without a conversion ([dcl.init.general]/16.6.1) — and
+// never bound to a temporary.
+namespace __invoke_detail {
+template<bool Dangles, bool Nothrow, class From, class To>
+struct converts : bool_constant<is_same_v<remove_cv_t<From>, remove_cv_t<To>>
+    || is_convertible_v<From, To>> {};
+template<class From, class To> struct converts<false, true, From, To>
+    : bool_constant<is_same_v<remove_cv_t<From>, remove_cv_t<To>>
+        || is_nothrow_convertible_v<From, To>> {};
+template<bool Nothrow, class From, class To> struct converts<true, Nothrow, From, To> : false_type {};
+
+template<bool Ok, bool Nothrow, class R, class Fn, class... Args>
+struct result_converts : false_type {};
+template<bool Nothrow, class R, class Fn, class... Args>
+struct result_converts<true, Nothrow, R, Fn, Args...>
+    : bool_constant<is_void_v<R> || converts<
+          reference_converts_from_temporary_v<R, invoke_result_t<Fn, Args...>>,
+          Nothrow, invoke_result_t<Fn, Args...>, R>::value> {};
+}  // namespace __invoke_detail
+template<class R, class Fn, class... Args> struct is_invocable_r
+    : bool_constant<__invoke_detail::result_converts<
+          __is_invocable(Fn, Args...), false, R, Fn, Args...>::value> {};
+template<class R, class Fn, class... Args> struct is_nothrow_invocable_r
+    : bool_constant<__invoke_detail::result_converts<
+          __is_nothrow_invocable(Fn, Args...), true, R, Fn, Args...>::value> {};
+template<class R, class Fn, class... Args> constexpr bool is_invocable_r_v = is_invocable_r<R, Fn, Args...>::value;
+template<class R, class Fn, class... Args> constexpr bool is_nothrow_invocable_r_v = is_nothrow_invocable_r<R, Fn, Args...>::value;
 
 // `_v` aliases that route directly to the cpplet structural intrinsic
 // when one exists. Skipping the class-template `<T>::value` indirection

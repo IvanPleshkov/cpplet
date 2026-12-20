@@ -1,0 +1,54 @@
+// #2872 — [meta.rel], [meta.trans.other], [func.require]/2:
+// invoke_result, is_invocable_r and is_nothrow_invocable_r.
+#include <type_traits>
+int f() noexcept { return 1; }
+long g(int) { return 1; }
+void h(int) noexcept {}
+struct S { int operator()() const noexcept { return 1; } };
+struct C { int a = 1; const long b = 2; int f() const { return 7; } int& r(int) noexcept { return a; } };
+struct D : C {};
+struct N {};
+struct X { X(int); };
+struct EX { explicit EX(int); };
+struct NM { NM() = default; NM(NM&&) = delete; };
+NM mk();
+template<class T, class U> constexpr bool same = std::is_same_v<T, U>;
+static_assert(std::is_invocable_v<S>);
+static_assert(std::is_nothrow_invocable_v<decltype(&f)>);
+static_assert(std::is_nothrow_invocable_r_v<long, S>);
+static_assert(same<std::invoke_result_t<S>, int>);
+static_assert(same<std::invoke_result_t<decltype(&g), int>, long>);
+static_assert(same<std::invoke_result_t<int C::*, C&>, int&>);
+static_assert(same<std::invoke_result_t<int C::*, C>, int&&>);
+static_assert(same<std::invoke_result_t<int C::*, const C*>, const int&>);
+static_assert(same<std::invoke_result_t<const long C::*, D&>, const long&>);
+static_assert(same<std::invoke_result_t<int (C::*)() const, D&>, int>);
+static_assert(same<std::invoke_result_t<int& (C::*)(int), C*, char>, int&>);
+static_assert(std::is_nothrow_invocable_v<int& (C::*)(int) noexcept, C*, char>);
+static_assert(!std::is_invocable_v<int C::*, N>);
+static_assert(std::is_invocable_r_v<void, decltype(&g), int>);
+static_assert(!std::is_invocable_r_v<int, decltype(&h), int>);
+static_assert(std::is_invocable_r_v<void, decltype(&h), int>);
+static_assert(std::is_nothrow_invocable_r_v<void, decltype(&h), int>);
+static_assert(std::is_invocable_r_v<X, decltype(&f)>);
+static_assert(!std::is_nothrow_invocable_r_v<X, decltype(&f)>);
+static_assert(!std::is_invocable_r_v<EX, decltype(&f)>);
+static_assert(std::is_invocable_r_v<NM, decltype(&mk)>);
+static_assert(!std::is_invocable_r_v<N, decltype(&f)>);
+static_assert(!std::is_invocable_r_v<int, S, int>);
+static_assert(std::is_invocable<S>{});
+template<class F, class... A> auto sf(int) -> std::invoke_result_t<F, A...>;
+static_assert(same<decltype(sf<S>(0)), int>);
+int main() {
+  auto c = []() noexcept { return 3; };
+  static_assert(std::is_nothrow_invocable_v<decltype(c)>);
+  static_assert(same<std::invoke_result_t<decltype(c)>, int>);
+  auto d = [](auto x) { return x; };
+  static_assert(std::is_invocable_v<decltype(d), long>);
+  static_assert(!std::is_invocable_v<decltype(d)>);
+  static_assert(same<std::invoke_result_t<decltype(d), long>, long>);
+  if (!std::is_invocable_v<S>) return 50;
+  if (!std::is_nothrow_invocable_v<decltype(&f)>) return 51;
+  if (!std::is_nothrow_invocable_r_v<long, S>) return 52;
+  return 42;
+}

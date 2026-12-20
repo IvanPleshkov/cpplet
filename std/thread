@@ -127,8 +127,8 @@ void sleep_for(const chrono::duration<Rep, Period>&) { throw 0; }
 // free function with the same signature). The standard's optional
 // `is_invocable_v<F, stop_token, Args...>` SFINAE branch (which
 // would let a non-stop-aware F run without the leading token) is
-// narrowed for now — `is_invocable` itself is still a stub, and
-// `jthread`'s stop-aware contract is the common case anyway.
+// narrowed for now — `jthread`'s stop-aware contract is the common
+// case.
 class jthread {
 public:
     using id = thread::id;

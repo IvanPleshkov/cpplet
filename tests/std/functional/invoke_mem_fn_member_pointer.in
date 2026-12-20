@@ -1,0 +1,74 @@
+// #780 — [func.invoke], [func.memfn], [func.wrap.func.inv]: INVOKE of a
+// pointer to member through std::invoke, invoke_r, mem_fn and function —
+// the object direct, derived, by reference_wrapper, by pointer and by
+// smart pointer; the result keeps its value category and its noexcept.
+#include <functional>
+#include <memory>
+struct S { int v = 4; int twice() const { return v * 2; } int add(int n) { v += n; return v; } int lr() & { return 1; } int lr() && { return 2; } };
+struct D : S { int w = 9; };
+struct X { int n; X(int k) : n(k) {} };
+struct MO { std::unique_ptr<int> p; int take(std::unique_ptr<int> q) { return *q; } };
+int addf(int a, int b) { return a + b; }
+void vf(int& r) { r = 5; }
+int main() {
+    auto f = std::mem_fn(&S::twice);
+    S s;
+    const S cs;
+    D d;
+    if (f(s) != 8) return 50;
+    if (f(&s) != 8) return 51;
+    if (f(cs) != 8) return 52;
+    if (f(d) != 8) return 53;
+    if (f(std::ref(s)) != 8) return 54;
+    if (f(S{}) != 8) return 55;
+    auto g = std::mem_fn(&S::v);
+    if (g(s) != 4) return 56;
+    g(s) = 6;
+    if (s.v != 6) return 57;
+    g(&s) = 7;
+    if (s.v != 7) return 58;
+    g(std::ref(s)) = 8;
+    if (s.v != 8) return 59;
+    auto h = std::mem_fn(&S::add);
+    if (h(s, 2) != 10) return 60;
+    if (h(&s, 2) != 12) return 61;
+    if (std::invoke(&S::twice, s) != 24) return 62;
+    if (std::invoke(&S::v, s) != 12) return 63;
+    if (std::invoke(&S::add, s, 1) != 13) return 64;
+    std::invoke(&S::v, s) = 1;
+    if (s.v != 1) return 65;
+    if (std::invoke(addf, 2, 3) != 5) return 66;
+    if (std::invoke(&addf, 2, 3) != 5) return 67;
+    if (std::invoke([](int x) { return x + 1; }, 2) != 3) return 68;
+    int r = 0;
+    std::invoke(vf, r);
+    if (r != 5) return 69;
+    auto up = std::make_unique<S>();
+    if (std::invoke(&S::twice, up) != 8) return 70;
+    if (std::invoke(&S::v, up) != 4) return 71;
+    if (std::invoke(&D::w, d) != 9) return 72;
+    if (std::invoke_r<long>(&S::twice, s) != 2L) return 73;
+    if (std::invoke_r<X>(&S::v, s).n != 1) return 74;
+    std::invoke_r<void>(&S::add, s, 4);
+    if (s.v != 5) return 75;
+    std::function<int(S&)> df = &S::v;
+    if (df(s) != 5) return 76;
+    std::function<int(const S&)> mf = &S::twice;
+    if (mf(s) != 10) return 77;
+    std::function<int(S*, int)> pf = &S::add;
+    if (pf(&s, 1) != 6) return 78;
+    MO mo;
+    if (std::invoke(&MO::take, mo, std::make_unique<int>(3)) != 3) return 79;
+    int (S::*l)() & = &S::lr;
+    int (S::*rr)() && = &S::lr;
+    if (std::invoke(l, s) != 1) return 80;
+    if (std::invoke(rr, S{}) != 2) return 81;
+    static_assert(std::is_same_v<decltype(std::invoke(&S::v, s)), int&>);
+    static_assert(std::is_same_v<decltype(std::invoke(&S::v, S{})), int&&>);
+    static_assert(std::is_same_v<decltype(g(cs)), const int&>);
+    static_assert(noexcept(std::invoke(&S::v, s)));
+    static_assert(!noexcept(std::invoke(&S::twice, s)));
+    static_assert(noexcept(std::mem_fn(&S::v)));
+    static_assert(!std::is_invocable_v<decltype(f), int>);
+    return 42;
+}

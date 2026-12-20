@@ -1,0 +1,70 @@
+// #2872 / #780 — [func.require]/1.1-1.6: is_invocable over pointers to
+// data members and member functions, the object given directly (or
+// derived), through std::reference_wrapper, and through `*`.
+#include <functional>
+#include <type_traits>
+template<class T> struct uptr { T* p; T& operator*() const noexcept { return *p; } };
+template<class T> struct tptr { T* p; T& operator*() const { return *p; } };
+struct N {};
+struct S { int v; const int cv = 1; int c() const; int m(int); int lq() &; int clq() const &; int rq() &&; int vq() volatile; int ne() noexcept; void va(int, ...); int* ptr; };
+struct D : S {};
+class Pd : S {};
+struct L : S {}; struct R2 : S {}; struct Am : L, R2 {};
+struct V1 : virtual S {}; struct V2 : virtual S {}; struct Vb : V1, V2 {};
+template<class F, class... A> constexpr bool ok = std::is_invocable_v<F, A...>;
+template<class F, class... A> constexpr bool nt = std::is_nothrow_invocable_v<F, A...>;
+using DM = int S::*;
+static_assert(ok<DM, S>);
+static_assert(ok<DM, S&>);
+static_assert(ok<DM&, const S&>);
+static_assert(ok<DM const&, S*>);
+static_assert(ok<DM, const S*>);
+static_assert(ok<DM, D&>);
+static_assert(ok<DM, D*>);
+static_assert(!ok<DM>);
+static_assert(!ok<DM, S, int>);
+static_assert(!ok<DM, N>);
+static_assert(!ok<DM, int>);
+static_assert(!ok<DM, N*>);
+static_assert(!ok<DM, Pd&>);
+static_assert(!ok<DM, Am&>);
+static_assert(ok<DM, Vb&>);
+static_assert(ok<DM, std::reference_wrapper<S>>);
+static_assert(ok<DM, std::reference_wrapper<const D>&>);
+static_assert(ok<DM, uptr<S>>);
+static_assert(ok<DM, const uptr<D>&>);
+static_assert(!ok<DM, uptr<N>>);
+static_assert(!ok<DM, std::reference_wrapper<N>>);
+static_assert(!ok<DM, S**>);
+static_assert(ok<int (S::*)() const, const S&>);
+static_assert(!ok<int (S::*)(), const S&>);
+static_assert(ok<int (S::*)(int), S&, char>);
+static_assert(!ok<int (S::*)(int), S&, N>);
+static_assert(!ok<int (S::*)(int), S&>);
+static_assert(!ok<int (S::*)(int), S&, int, int>);
+static_assert(ok<int (S::*)() &, S&>);
+static_assert(!ok<int (S::*)() &, S>);
+static_assert(ok<int (S::*)() const &, S>);
+static_assert(ok<int (S::*)() &&, S>);
+static_assert(!ok<int (S::*)() &&, S&>);
+static_assert(!ok<int (S::*)() &&, S*>);
+static_assert(ok<int (S::*)() &, S*>);
+static_assert(ok<int (S::*)() volatile, S&>);
+static_assert(!ok<int (S::*)(), volatile S&>);
+static_assert(ok<int (S::*)() volatile, volatile S&>);
+static_assert(ok<void (S::*)(int, ...), S&, int, N>);
+static_assert(ok<int (S::*)() const, std::reference_wrapper<const S>>);
+static_assert(!ok<int (S::*)(), std::reference_wrapper<const S>>);
+static_assert(!ok<int (S::*)(), const S*>);
+static_assert(ok<int (S::*)(), const uptr<S>&>);
+static_assert(nt<DM, S&>);
+static_assert(nt<DM, S*>);
+static_assert(nt<DM, uptr<S>&>);
+static_assert(!nt<DM, tptr<S>&>);
+static_assert(nt<DM, std::reference_wrapper<S>>);
+static_assert(nt<int (S::*)() noexcept, S&>);
+static_assert(!nt<int (S::*)(), S&>);
+static_assert(nt<int (S::*)() noexcept, uptr<S>>);
+static_assert(!nt<int (S::*)() noexcept, tptr<S>>);
+static_assert(ok<int (S::*)() noexcept, D>);
+int main() { return 42; }

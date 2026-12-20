@@ -1,0 +1,34 @@
+// #2872 — [func.wrap.func.con]/5-7, /24: `function(F)` and
+// `operator=(F&&)` take part only when `F` is Lvalue-Callable for
+// `R(Args...)`, so overloads on function types are told apart.
+#include <functional>
+#include <string>
+#include <type_traits>
+using namespace std;
+struct S { int v = 5; int get() const { return v; } };
+int plain(int x) { return x; }
+long over(function<int(int)>) { return 1; }
+long over(function<int(S&)>) { return 2; }
+using FI = function<int(int)>;
+static_assert(is_constructible_v<FI, int(*)(int)> && !is_constructible_v<FI, int(*)(int, int)> && !is_constructible_v<FI, int>);
+static_assert(!is_convertible_v<int*, FI> && is_assignable_v<FI&, int(&)(int)> && !is_assignable_v<FI&, int>);
+static_assert(is_constructible_v<function<void(S*)>, int S::*> && !is_constructible_v<function<void(int*)>, int S::*>);
+static_assert(is_constructible_v<function<long(int)>, FI> && !is_constructible_v<function<string(int)>, FI>);
+static_assert(is_constructible_v<FI, const FI&> && is_constructible_v<FI, FI> && is_constructible_v<FI, nullptr_t>);
+int main() {
+    if (over([](int x) { return x; }) != 1) return 50;
+    if (over([](S& s) { return s.v; }) != 2) return 51;
+    if (over(&S::get) != 2) return 52;
+    FI f = plain; if (f(3) != 3) return 53;
+    f = &plain; if (f(4) != 4) return 54;
+    function<long(int)> g = f; if (g(7) != 7) return 55;
+    f = nullptr; if (f) return 56;
+    function<int(const S&)> h = &S::v; S s; if (h(s) != 5) return 57;
+    h = &S::get; if (h(s) != 5) return 58;
+    function<int(const S*)> k = &S::get; if (k(&s) != 5) return 59;
+    auto gen = [](auto x) { return x + 1; }; f = gen; if (f(1) != 2) return 60;
+    int cap = 10; f = [&cap](int x) mutable { return cap += x; }; if (f(2) != 12 || cap != 12) return 61;
+    function<void()> w = [] {}; w();
+    function<void(int)> dis = plain; dis(1);
+    return 42;
+}

@@ -1,0 +1,36 @@
+// #2872 — [meta.rel]: is_nothrow_invocable asks that the call AND the
+// argument conversions do not throw.
+#include <type_traits>
+int f() noexcept { return 1; }
+int g(int) { return 1; }
+struct S { int operator()() const noexcept { return 1; } int operator()(int) const { return 1; } };
+struct O { int operator()() noexcept { return 1; } long operator()() const { return 1; } };
+struct Q { int operator()() & noexcept { return 1; } int operator()() && { return 1; } };
+struct T { template<class U> int operator()(U) const noexcept(sizeof(U) == 1) { return 1; } };
+struct Cv { operator int() const { return 1; } };
+struct Cn { operator int() const noexcept { return 1; } };
+struct TI { int operator()(int) const noexcept { return 1; } };
+template<class F, class... A> constexpr bool nt = std::is_nothrow_invocable_v<F, A...> && std::is_nothrow_invocable<F, A...>::value;
+static_assert(nt<int(*)() noexcept>);
+static_assert(!nt<int(*)(int), int>);
+static_assert(nt<int(&)() noexcept>);
+static_assert(!nt<int(&)(int), int>);
+static_assert(nt<S>);
+static_assert(!nt<S, int>);
+static_assert(nt<O>);
+static_assert(!nt<const O>);
+static_assert(nt<Q&>);
+static_assert(!nt<Q>);
+static_assert(nt<T, char>);
+static_assert(!nt<T, int>);
+static_assert(nt<TI, int>);
+static_assert(nt<TI, Cn>);
+static_assert(!nt<TI, Cv>);
+int main() {
+  auto l = []() noexcept { return 3; }; auto m = [](int) { return 3; };
+  static_assert(nt<decltype(l)>);
+  static_assert(!nt<decltype(m), int>);
+  static_assert(nt<decltype(l)&>);
+  static_assert(!nt<decltype(m)&, int>);
+  return 42;
+}

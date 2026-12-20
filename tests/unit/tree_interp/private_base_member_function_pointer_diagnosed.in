@@ -1,3 +1,5 @@
-#include <functional>
-#include <memory>
-struct S{int get(){return 42;}};struct D:private S{};int main(){D d;std::function<int(D*)>f=&S::get;return f(&d);}
+// The receiver of `p->*f` converts to the member's class through an
+// accessible base only ([expr.mptr.oper]/3), in an instantiated body too.
+struct S{int get(){return 42;}};struct D:private S{};
+template<class F, class T> int call(F f, T* p) { return (p->*f)(); }
+int main(){D d;return call(&S::get, &d);}

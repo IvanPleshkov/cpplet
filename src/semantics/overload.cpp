@@ -25071,6 +25071,161 @@ static bool closure_call_provably_not_viable(SymbolTable& st,
     return true;
 }
 
+// #2872 — an expression `declval<T>()` stands for, as the ranker reads
+// it: `static_cast<T&&>(…)`, so `T&` is an lvalue and `T` / `T&&` an
+// xvalue ([declval]). The cast's operand is never read.
+NodePtr declval_expression(const Node& type) {
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::NamedCast;
+    cast->keyword_id = KeywordId::StaticCast;
+    if (type.kind == NodeKind::ReferenceType) {
+        cast->children.push_back(deep_copy(type));
+    } else {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = PunctuatorId::LogicalAnd;
+        ref->children.push_back(deep_copy(type));
+        cast->children.push_back(std::move(ref));
+    }
+    auto operand = std::make_unique<Node>();
+    operand->kind = NodeKind::NullPtrLit;
+    cast->children.push_back(std::move(operand));
+    return cast;
+}
+
+// #2872 — see overload.h.
+CallOperatorPick pick_call_operator_of_type(
+        const Node& object_type, const std::vector<const Node*>& arg_types,
+        SymbolTable& st, const Scope* scope, std::string_view op) {
+    CallOperatorPick out;
+    const InstanceRegistry* registry = st.instance_registry();
+    const NodePtr object = declval_expression(object_type);
+    const Node& core = strip_cv_ref(*object->children[0]);
+    const Declaration* cls = class_instance_for_type(core, st, scope, registry);
+    if (!cls || cls->is_template || cls->template_decl_node) {
+        out.kind = CallOperatorPick::Undecided;
+        return out;
+    }
+    // [class.member.lookup]: a declaration in the class hides its bases'.
+    std::vector<const Declaration*> ops;
+    std::vector<const Declaration*> level{cls};
+    for (int depth = 0; ops.empty() && !level.empty() && depth < 64; ++depth) {
+        std::vector<const Declaration*> next;
+        for (const Declaration* c : level) {
+            const Scope* cs = c ? class_scope_of(*c) : nullptr;
+            if (!cs) {
+                out.kind = CallOperatorPick::Undecided;
+                return out;
+            }
+            if (const auto* hit = cs->find_direct(op)) {
+                ops.insert(ops.end(), hit->begin(), hit->end());
+            }
+            for (const Declaration* b : concrete_member_bases(c, st, registry)) {
+                next.push_back(b);
+            }
+        }
+        level = std::move(next);
+    }
+    UnevaluatedOperandScope unevaluated(const_cast<Scope*>(scope));
+    ObjectArg object_arg;
+    const bool object_known =
+        expression_object_arg(*object, scope, object_arg, &st);
+    auto collect_conversions = [&]() {
+        std::vector<const Declaration*> todo{cls};
+        for (std::size_t i = 0; i < todo.size() && i < 64; ++i) {
+            const Scope* cs = class_scope_of(*todo[i]);
+            if (!cs) continue;
+            for (const auto& kv : cs->by_name) {
+                if (kv.first.rfind("operator ", 0) != 0) continue;
+                for (const Declaration* d : kv.second) {
+                    if (!d || d->kind != DeclKind::Function || d->is_template
+                        || d->is_explicit || !d->ast_node
+                        || d->ast_node->children.empty()
+                        || !d->ast_node->children[0]
+                        || (object_known
+                            && object_param_rank(*d, object_arg) == kRankIncompat)) {
+                        continue;
+                    }
+                    out.conversions.push_back(deep_copy(*d->ast_node->children[0]));
+                }
+            }
+            for (const Declaration* b : concrete_member_bases(todo[i], st, registry)) {
+                if (b) todo.push_back(b);
+            }
+        }
+    };
+    if (ops.empty()) {
+        out.kind = CallOperatorPick::NoOperator;
+        collect_conversions();
+        return out;
+    }
+    std::vector<NodePtr> owned;
+    std::vector<const Node*> args;
+    for (const Node* t : arg_types) {
+        owned.push_back(declval_expression(*t));
+        args.push_back(owned.back().get());
+    }
+    PickProbe probe;
+    const PickResult pick = pick_best(ops, args, st, scope, nullptr, registry,
+                                      &probe, object_known ? &object_arg : nullptr);
+    const Declaration* winner = pick.concrete ? pick.concrete : pick.template_decl;
+    if (!winner) {
+        out.kind = probe.undecided ? CallOperatorPick::Undecided
+                                   : CallOperatorPick::None;
+        if (!probe.ambiguous) collect_conversions();
+        return out;
+    }
+    if (decl_is_deleted(winner)
+        || winner->access == Declaration::Access::Private
+        || winner->access == Declaration::Access::Protected) {
+        return out;
+    }
+    // The picker ranks the object parameter between viable candidates;
+    // a lone one that cannot take the object at all is not viable
+    // ([over.match.funcs.general]/4-5).
+    const Node* fn = winner->ast_node;
+    if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+    if (!fn) {
+        out.kind = CallOperatorPick::Undecided;
+        return out;
+    }
+    if (object_known && !ast_helpers::has_explicit_object_parameter(*fn)
+        && object_param_rank(*winner, object_arg) == kRankIncompat) {
+        return out;
+    }
+    out.kind = CallOperatorPick::Winner;
+    const Node* params = nullptr;
+    for (const auto& c : fn->children) {
+        if (c && c->kind == NodeKind::ParamList) { params = c.get(); break; }
+    }
+    const std::size_t first =
+        ast_helpers::has_explicit_object_parameter(*fn) ? 1 : 0;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* p = params && i + first < params->children.size()
+            ? params->children[i + first].get() : nullptr;
+        if (!p || p->kind != NodeKind::ParamDecl || p->is_pack
+            || p->children.empty() || !p->children[0]) {
+            break;
+        }
+        if (pick.concrete) {
+            out.params.push_back(deep_copy(*p->children[0]));
+            continue;
+        }
+        SubstitutionResult sub = substitute(*p->children[0], pick.template_mapping,
+                                            pick.template_pack_mapping,
+                                            st.target_info());
+        out.params.push_back(sub.ok && sub.tree
+                                     && !tree_has_dependent_name_ref(*sub.tree)
+                                 ? std::move(sub.tree) : nullptr);
+    }
+    out.params.resize(args.size());
+    out.nothrow = function_is_nothrow(
+        *fn, st, winner->owning_scope, &out.nothrow_undecided,
+        pick.concrete ? nullptr : &pick.template_mapping,
+        pick.concrete ? nullptr : &pick.template_pack_mapping);
+    return out;
+}
+
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument
 // list makes a non-callable object callable. A callee that is a NAME
 // counts only when it names a variable (a function name or an overload
