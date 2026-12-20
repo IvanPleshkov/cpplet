@@ -1,0 +1,32 @@
+// #780 — an alias `D_t<T> = typename D<T>::type` whose `type` is INHERITED
+// by `D` from a class template specialisation names that member's type
+// ([temp.res], [class.member.lookup]): a function declared `D_t<T>` is
+// typed. It stayed untyped, because only a member the class itself
+// declares was requested.
+template<class T> T&& dv() noexcept;
+struct S { int v = 4; int twice() const { return v * 2; } };
+template<class T> struct B { using type = int; };
+template<class T> struct B<T*> { using type = long; };
+template<class T> struct D : B<T> {};
+template<class T> using D_t = typename D<T>::type;
+template<class T> D_t<T> f(T) { return 8; }
+template<class T> D_t<T*> g(T) { return 8; }
+template<int K, class F, class... A> struct res {};
+template<class F, class A, class... R> struct res<4, F, A, R...> {
+    using type = decltype((dv<A>().*dv<F>())(dv<R>()...));
+};
+template<class F, class... A> struct ir : res<4, F, A...> {};
+template<class F, class... A> using ir_t = typename ir<F, A...>::type;
+template<class F, class A> ir_t<F, A> call(F p, A&& a) { return (a.*p)(); }
+int main() {
+    S s;
+    if (f(8) != 8) return 50;
+    if (f(s) != 8) return 51;
+    if (f(&S::v) != 8) return 52;
+    static_assert(__is_same(decltype(f(8)), int));
+    static_assert(__is_same(decltype(f(&s)), long));
+    static_assert(__is_same(decltype(g(8)), long));
+    if (call(&S::twice, s) != 8) return 53;
+    static_assert(__is_same(decltype(call(&S::twice, s)), int));
+    return 42;
+}

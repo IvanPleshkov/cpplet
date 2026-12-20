@@ -3820,12 +3820,36 @@ bool type_names_specialisation_member(const Node& type) {
     return false;
 }
 
+// `struct D : B<…>` — a direct base written as a template-id.
+bool has_template_id_base(const Node& cls) {
+    for (const auto& c : cls.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpecList) {
+            if (has_template_id_base(*c)) return true;
+            continue;
+        }
+        if (c->kind != NodeKind::BaseSpec) continue;
+        for (const auto& t : c->children) {
+            if (t && (t->kind == NodeKind::TemplateId
+                      || (t->kind == NodeKind::QualifiedName && !t->children.empty()
+                          && t->children.back()
+                          && t->children.back()->kind == NodeKind::TemplateId))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // True when the class template the template-id `qualifier` names —
 // its primary or any of its specialisations — declares member `member`
 // as a type that is itself a member of another specialisation: the
 // chained trait `nth<I, Ts...>::type = typename nth<I - 1, …>::type`.
 // A member written as a plain type (`remove_cv<const T>::type = T`) is
-// not.
+// not. #780 — and a class that declares no such member but derives from
+// a class template specialisation INHERITS it (`template<class F, class...
+// A> struct invoke_result : result<…> {};`): only the instance's own base
+// supplies the member, so the class is needed complete too.
 bool member_type_is_chained(const Node& qualifier, const Node& member,
                             const SymbolTable& st) {
     if (member.kind != NodeKind::NameRef || qualifier.children.empty()
@@ -3844,6 +3868,7 @@ bool member_type_is_chained(const Node& qualifier, const Node& member,
             decl = template_wrapped_decl(*decl);
         }
         if (!decl || decl->kind != NodeKind::ClassDecl) return false;
+        bool declares = false;
         for (const auto& body : decl->children) {
             if (!body || body->kind != NodeKind::ClassBody) continue;
             for (const auto& m : body->children) {
@@ -3860,13 +3885,13 @@ bool member_type_is_chained(const Node& qualifier, const Node& member,
                     type = m->children[0].get();
                 }
                 if (name && type && name->kind == NodeKind::NameRef
-                    && name->text == member.text
-                    && type_names_specialisation_member(*type)) {
-                    return true;
+                    && name->text == member.text) {
+                    declares = true;
+                    if (type_names_specialisation_member(*type)) return true;
                 }
             }
         }
-        return false;
+        return !declares && has_template_id_base(*decl);
     };
     if (declares_chained(primary->ast_node)) return true;
     for (const Declaration* spec : st.specializations_of(primary)) {
