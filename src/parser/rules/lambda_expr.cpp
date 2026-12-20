@@ -105,6 +105,8 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (before && is_expr_kind(before->kind)) return {};
+            // `auto [a, b]{e};` — a structured binding (#2554).
+            if (is_binding_identifier_list(p, i)) return {};
             // …nor an array-new bound: `new int[n]{1,2,3}` (#687).
             // `[n]` reads exactly like a by-value capture list and
             // `{1,2,3}` like a body, so without this the whole

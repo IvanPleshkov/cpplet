@@ -1,0 +1,69 @@
+// #2554, #2674, #2726: every spelling of a structured binding declares its
+// names: one identifier or several, any cv-qualifiers on either side of
+// `auto`, and an initializer written `= e`, `{e}` or `(e)`.
+#include <initializer_list>
+struct One { int a; };
+struct P { int x; int y; };
+struct Pair3 { P p; int z; };
+P make(int x, int y) { return P{x, y}; }
+template <class T> int first(T q) { auto [a] = q; return a; }
+template <class T> int both(T& q) { const volatile auto& [a, b](q); return a * 10 + b; }
+
+int main() {
+    One s{42};
+    auto [m] = s;                               // one name
+    const auto [cm] = s;
+    auto& [rm] = s;
+    rm = 7;
+    if (m != 42 || cm != 42 || s.a != 7) return 50;
+    int arr[1] = {5};
+    auto& [e] = arr;
+    e = 6;
+    if (arr[0] != 6) return 51;
+    auto [bm]{s};                               // initializer forms
+    auto [dm](s);
+    auto&& [fm]{One{9}};
+    if (bm != 7 || dm != 7 || fm != 9) return 52;
+    P p{40, 2};
+    auto [t, u](p);
+    auto& [rt, ru](p);
+    rt = 41;
+    if (t != 40 || u != 2 || p.x != 41) return 53;
+    auto [mx, my](make(3, 4));
+    if (mx != 3 || my != 4) return 54;
+
+    volatile auto& [va, vb] = p;                // cv-qualifiers
+    va = 1;
+    if (p.x != 1 || vb != 2) return 55;
+    const volatile auto& [cva, cvb] = p;
+    auto volatile& [ava, avb] = p;
+    auto const volatile& [acva, acvb]{p};
+    ava = 8;
+    if (cva != 8 || acva != 8 || cvb + avb + acvb != 6) return 56;
+    volatile auto [copy, copy2] = p;
+    copy = 0;
+    if (p.x != 8 || copy2 != 2) return 57;
+
+    if (first(One{11}) != 11) return 58;
+    if (both(p) != 82) return 59;
+
+    int sum = 0;                                // a braced-init-list range
+    for (auto [w, k] : {P{1, 2}, P{0, 40}}) sum += w * 100 + k;
+    if (sum != 142) return 60;
+    for (const auto& [w, k] : {P{1, 2}, P{3, 4}}) sum += w * k;
+    if (sum != 156) return 61;
+    One ones[2] = {{20}, {22}};
+    int total = 0;
+    for (auto [v] : ones) total += v;
+    if (total != 42) return 62;
+    if (auto [i] = s; i == 7) total += i;
+    if (total != 49) return 63;
+
+    int idx[2] = {1, 2};                        // and none of these is one
+    auto l = [idx](int i) { return idx[i]; };
+    auto n = new int[1]{42};
+    int res = l(1) + n[0];
+    delete[] n;
+    if (res != 44) return 64;
+    return 42;
+}

@@ -109,6 +109,8 @@ public:
                             || p.kind == NodeKind::ClassBody
                             || p.kind == NodeKind::Block
                             || p.kind == NodeKind::TemplateArgList));
+        // `auto [m] = s;` — a structured binding with one name (#2554).
+        if (anon && is_cv_auto_type(t)) return {};
         // Pre-template-id-fold template-arg context check: if the
         // slot immediately before the NameRef is the `<` token of
         // a pending template-arg list, the inner NameRef is

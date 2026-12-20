@@ -39,6 +39,10 @@ bool is_lambda_declarator_paren(const Node& p, std::size_t i) {
         before = peek(p, i, back);
     }
     if (!before || before->kind != NodeKind::BracketGroup) return false;
+    // `auto [a, b](e);` — a structured binding's initializer (#2554).
+    if (is_binding_identifier_list(p, index_alive_offset(p, i, back))) {
+        return false;
+    }
     const Node* head = peek(p, i, back - 1);
     if (is_kw(head, KeywordId::Delete)) return false;
     if (head && is_expr_kind(head->kind)) return false;          // subscript

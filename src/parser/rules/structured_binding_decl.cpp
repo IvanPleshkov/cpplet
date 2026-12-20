@@ -5,17 +5,17 @@ using namespace rules;
 
 namespace {
 
-// Apply one type-keyword to the (primary, modifiers) accumulator.
-// `[const]? auto [&|&&]? [name1, name2, ...] = init ;` — C++17
-// structured binding. Each name in the bracket list becomes a
+// `cv auto [&|&&]? [name1, name2, ...] initializer ;` — C++17
+// structured binding; the initializer is `= e`, `{e}` or `(e)`. Each name in the bracket list becomes a
 // Variable Declaration whose type is computed at scope-build time
 // from the initializer's source type (array element type for
 // `T[N]`, field type for aggregate classes).
 //
-// Type-prefix matches all four variants:
+// Type-prefix matches:
 //   - `auto`            → BuiltinType auto
-//   - `const auto`      → QualifiedType{const, auto} (when folded) or
-//                         raw `[const, BuiltinType]` sequence
+//   - `const auto`, `volatile auto`, `auto const`, … →
+//                         QualifiedType{const, QualifiedType{volatile,
+//                         auto}}, from folded or raw qualifiers
 //   - `auto&`           → ReferenceType wrapper synthesised here
 //   - `auto&&`          → ReferenceType wrapper synthesised here
 //                         (we don't yet model lvalue-vs-rvalue
@@ -28,17 +28,19 @@ class StructuredBindingDeclRule : public Rule {
 public:
     std::string_view name() const override { return "structured-binding-decl"; }
     bool accepts_first_kind(NodeKind k) const override {
-        // Leading token before the BracketGroup is one of: `const` kw,
+        // Leading token before the BracketGroup is one of: a cv keyword,
         // BuiltinType (auto), or QualifiedType (already-folded `const auto`).
         return k == NodeKind::TokenKw
             || k == NodeKind::BuiltinType
             || k == NodeKind::QualifiedType;
     }
     bool accepts_second_kind(NodeKind k) const override {
-        // After leading `const`: BuiltinType (`auto`).
+        // After a leading cv keyword: the type, or another keyword.
         // After leading `auto`: TokenPunct (`&`/`&&`) or BracketGroup (`[...]`).
         // After leading QualifiedType: same as auto's tail.
         return k == NodeKind::BuiltinType
+            || k == NodeKind::QualifiedType
+            || k == NodeKind::TokenKw
             || k == NodeKind::TokenPunct
             || k == NodeKind::BracketGroup;
     }
@@ -47,49 +49,41 @@ public:
     // ([stmt.pre]/1, [dcl.pre]/1, #2720). `apply` admits it only as the
     // FIRST live child of the group — the init-statement position.
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
-    // Window: `[const]? auto [&|&&]? [...] = init ;` — at most 7 slots
-    // ahead of the leading token.
-    std::size_t lookforward() const override { return 7; }
+    // Window: `const volatile auto [&|&&]? [...] = init ;` — 8 slots
+    // with every qualifier raw.
+    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        // Recognise leading const + auto in any folded / raw form.
+        // The decl-specifier-seq: `auto` with cv-qualifiers on either
+        // side, folded into QualifiedType layers or still raw keywords.
         // `cur` is an alive-offset relative to `i` — tombstones between
         // the relevant siblings are stepped over by the 3-arg peek.
         std::size_t cur = 0;
         bool has_const = false;
+        bool has_volatile = false;
         const Node* auto_node = nullptr;
 
         const Node* first = peek(p, i, 0);
         if (!first) return {};
         if (p.kind == NodeKind::ParenGroup && peek_prev_alive(p, i))
             return {};
-        if (first->kind == NodeKind::TokenKw
-            && first->keyword_id == KeywordId::Const) {
-            has_const = true;
-            ++cur;
-            const Node* second = peek(p, i, cur);
-            if (!second) return {};
-            if (second->kind == NodeKind::BuiltinType
-                && second->keyword_id == KeywordId::Auto) {
-                auto_node = second;
-                ++cur;
+        for (;; ++cur) {
+            const Node* n = peek(p, i, cur);
+            if (is_kw(n, KeywordId::Const)) {
+                has_const = true;
+            } else if (is_kw(n, KeywordId::Volatile)) {
+                has_volatile = true;
+            } else if (!auto_node && is_cv_auto_type(n)) {
+                for (; n->kind == NodeKind::QualifiedType;
+                     n = n->children[0].get()) {
+                    if (n->keyword_id == KeywordId::Const) has_const = true;
+                    if (n->keyword_id == KeywordId::Volatile) has_volatile = true;
+                }
+                auto_node = n;
             } else {
-                return {};
+                break;
             }
-        } else if (first->kind == NodeKind::BuiltinType
-                   && first->keyword_id == KeywordId::Auto) {
-            auto_node = first;
-            ++cur;
-        } else if (first->kind == NodeKind::QualifiedType
-                   && first->keyword_id == KeywordId::Const
-                   && !first->children.empty()
-                   && first->children[0]->kind == NodeKind::BuiltinType
-                   && first->children[0]->keyword_id == KeywordId::Auto) {
-            has_const = true;
-            auto_node = first->children[0].get();
-            ++cur;
-        } else {
-            return {};
         }
+        if (!auto_node) return {};
 
         // Optional ref qualifier: `&` (lvalue) or `&&` (rvalue). The
         // WHICH is kept, not just the whether: the synthesised
@@ -113,11 +107,20 @@ public:
         const Node* bg = peek(p, i, cur);
         if (!bg || bg->kind != NodeKind::BracketGroup) return {};
         ++cur;
-        const Node* eq = peek(p, i, cur);
-        if (!is_punct(eq, PunctuatorId::Assign)) return {};
-        ++cur;
+        // The initializer: `= e`, `{ e }` or `( e )`, one expression in
+        // every form ([dcl.pre]/6).
         const Node* init = peek(p, i, cur);
-        if (!init || !is_expr_kind(init->kind)) return {};
+        const bool assigned = is_punct(init, PunctuatorId::Assign);
+        if (assigned) init = peek(p, i, ++cur);
+        if (!init) return {};
+        if (assigned) {
+            if (!is_expr_kind(init->kind)) return {};
+        } else if ((init->kind != NodeKind::InitList
+                    && init->kind != NodeKind::ParenExpr)
+                   || init->children.size() != 1
+                   || !is_expr_kind(init->children[0]->kind)) {
+            return {};
+        }
         const std::size_t init_idx = index_alive_offset(p, i, cur);
         ++cur;
         const Node* semi = peek(p, i, cur);
@@ -168,10 +171,11 @@ public:
         type_node->keyword_id = KeywordId::Auto;
         type_node->start_loc = auto_node->start_loc;
         type_node->end_loc = auto_node->end_loc;
-        if (has_const) {
+        for (KeywordId cv : {KeywordId::Volatile, KeywordId::Const}) {
+            if (!(cv == KeywordId::Const ? has_const : has_volatile)) continue;
             auto qt = std::make_unique<Node>();
             qt->kind = NodeKind::QualifiedType;
-            qt->keyword_id = KeywordId::Const;
+            qt->keyword_id = cv;
             qt->start_loc = auto_node->start_loc;
             qt->end_loc = auto_node->end_loc;
             qt->children.push_back(std::move(type_node));
@@ -218,7 +222,9 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[bg_idx]));
         }
-        rep->children.push_back(std::move(p.children[init_idx])); // Init
+        rep->children.push_back(
+            assigned ? std::move(p.children[init_idx])
+                     : std::move(p.children[init_idx]->children[0]));
         return {end_idx + 1 - i, std::move(rep)};
     }
 };

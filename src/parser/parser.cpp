@@ -678,6 +678,17 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
     std::size_t head_idx = 0;
     const Node* head = live_before(idx, head_idx);
     if (!head) return true;                  // introducer opens the frame
+    // `auto [a, b](e);` / `const auto& [a, b](e);` — the identifier list of
+    // a structured binding, and its parenthesised initializer (#2554).
+    {
+        std::size_t k = head_idx;
+        const Node* t = head;
+        if (rules::is_punct(t, PunctuatorId::Amp)
+            || rules::is_punct(t, PunctuatorId::LogicalAnd)) t = live_before(k, k);
+        while (rules::is_kw(t, KeywordId::Const)
+               || rules::is_kw(t, KeywordId::Volatile)) t = live_before(k, k);
+        if (rules::is_kw(t, KeywordId::Auto)) return false;
+    }
     switch (head->kind) {
         // An operand before the brackets makes them a subscript, and
         // the trailing parens a call through the indexed value.

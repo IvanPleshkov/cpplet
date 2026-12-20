@@ -2929,6 +2929,37 @@ inline void emit_multi_decl_tail(RuleResult& r, Node& p, std::size_t i,
     for (auto& n : rest) r.trailing_extra.push_back(std::move(n));
 }
 
+// Is this type the `auto` placeholder, cv-qualified or not?
+inline bool is_cv_auto_type(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t && t->kind == NodeKind::BuiltinType
+        && t->keyword_id == KeywordId::Auto;
+}
+
+// Is the BracketGroup at `i` the identifier list of a structured binding
+// ([dcl.pre]/6: `cv auto ref-qualifier(opt) [ … ]`)? `auto` before a
+// bracket is nothing else: an array of `auto` is ill-formed and neither a
+// subscript nor a lambda can follow a type. So the rules that read a
+// BracketGroup as an array bound (`array-type`), a capture list
+// (`lambda-expr`) or leave the braces after it alone (`init-list`) ask
+// this first.
+inline bool is_binding_identifier_list(const Node& p, std::size_t i) {
+    const Node* bg = i == static_cast<std::size_t>(-1) ? nullptr : peek(p, i);
+    if (!bg || bg->kind != NodeKind::BracketGroup) return false;
+    long back = 1;
+    if (is_punct(peek(p, i, -back), PunctuatorId::Amp)
+        || is_punct(peek(p, i, -back), PunctuatorId::LogicalAnd)) ++back;
+    while (is_kw(peek(p, i, -back), KeywordId::Const)
+           || is_kw(peek(p, i, -back), KeywordId::Volatile)) ++back;
+    const Node* t = peek(p, i, -back);
+    if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return is_cv_auto_type(t);
+}
+
 // Does the type at `t` stand after a declarator the list splitters have
 // already taken — `VarDecl` / `FuncDecl` marked `declaration_continues`,
 // their re-emitted specifiers in between? Then it is that declaration's

@@ -82,6 +82,9 @@ public:
                 && is_assign_punct(prev->punct_id)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
             else if (is_kw(prev, KeywordId::Return)) ok = true;
+            // `auto [a, b]{e};` ([dcl.pre]/6) — #2554.
+            else if (is_binding_identifier_list(
+                         p, index_alive_offset(p, i, -1))) ok = true;
             // Range-for header: `for (T v : {1, 2, 3})`. The header
             // ParenGroup holds `[Type, NameRef, :, Block]`; the Block
             // is the range initialiser, which per [stmt.ranged]/1 is
@@ -95,6 +98,10 @@ public:
                 const Node* prev3 = peek(p, i, -3);
                 if (prev2 && prev2->kind == NodeKind::NameRef
                     && prev3 && is_type_kind(prev3->kind)) {
+                    ok = true;
+                } else if (is_binding_identifier_list(
+                               p, index_alive_offset(p, i, -2))) {
+                    // `for (auto [w, k] : {P{1, 2}, …})` (#2726).
                     ok = true;
                 }
             }
