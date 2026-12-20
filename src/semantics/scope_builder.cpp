@@ -655,6 +655,15 @@ bool is_declarator_shape(const Node* n) {
     return false;
 }
 
+// `T<A>(D)` with a name `A` can also be two comparisons, and the parser keeps
+// both readings. The call among them, or `n` itself.
+const Node* template_call_reading(const Node* n) {
+    if (!n || n->kind != NodeKind::Ambiguous || n->children.empty()) return n;
+    const Node* call = n->children[0].get();
+    return is_call_node(call)
+            && call->children[0]->kind == NodeKind::TemplateId ? call : n;
+}
+
 // Is `n` the `T(D)` that opens a declaration, as far as the syntax goes?
 bool is_declaring_call(const Node* n) {
     if (!is_call_node(n)) return false;
@@ -740,6 +749,120 @@ bool is_name_node(const Node* n) {
                  || n->kind == NodeKind::TemplateId);
 }
 
+bool target_mentions_dependent(const Node& n, const Scope* from);
+
+// Does a using-declaration in the body of `cls` name a VALUE `name` of a
+// scope it spells: `using T::S;`, `using Ts::S...;`? Without `typename` a
+// member of a dependent scope is no type ([temp.res.general]/5). `using T::T;`
+// names constructors and introduces no name ([class.qual]/2). A list
+// `using T::a, T::b;` is still loose tokens, like `using typename T::S;`.
+bool using_names_value(const Declaration& cls, std::string_view name) {
+    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return false;
+    auto names = [&](const Node* n) {
+        if (n && n->kind == NodeKind::PackExpansion && !n->children.empty()) {
+            n = n->children[0].get();
+        }
+        if (n && n->kind == NodeKind::UsingDecl
+            && n->keyword_id != KeywordId::Enum && !n->children.empty()) {
+            n = n->children[0].get();
+        }
+        if (!n || n->kind != NodeKind::QualifiedName || n->children.size() < 2) {
+            return false;
+        }
+        const Node* leaf = n->children.back().get();
+        const Node* scope = n->children[n->children.size() - 2].get();
+        if (scope && scope->kind == NodeKind::TemplateId
+            && !scope->children.empty()) scope = scope->children[0].get();
+        return leaf && leaf->kind == NodeKind::NameRef && leaf->text == name
+            && !(scope && scope->kind == NodeKind::NameRef
+                 && scope->text == name);
+    };
+    for (const auto& body : cls.ast_node->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        bool in_list = false;                      // after a loose `using`
+        for (const auto& m : body->children) {
+            if (!m) continue;
+            if (m->kind == NodeKind::TokenKw) {
+                in_list = m->keyword_id == KeywordId::Using;
+            } else if (m->kind == NodeKind::TokenPunct) {
+                if (m->punct_id != PunctuatorId::Comma) in_list = false;
+            } else if ((in_list || m->kind == NodeKind::UsingDecl
+                        || m->kind == NodeKind::PackExpansion)
+                       && names(m.get())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// May the class `cls` have a member `name` that no scope holds while
+// `build_scopes` runs? A using-declaration can name one, and so can a base
+// that is a specialization: it is not instantiated yet, so only the members
+// its primary template spells are known. A DEPENDENT base of the class the
+// name is written in is not searched at all ([temp.dep.type]/10,
+// [temp.dep]/3); with `instantiated`, `cls` is the template of such a
+// specialization, and its dependent bases are classes by then.
+bool may_have_unknown_member(SymbolTable& st, const Declaration& cls,
+                             std::string_view name, bool instantiated,
+                             int depth = 0) {
+    if (depth > 16 || using_names_value(cls, name)) return true;
+    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return false;
+    // `Declaration::bases` has one slot per BaseSpec, null = unknown.
+    std::size_t slot = 0;
+    auto base_may = [&](const Node& spec) {
+        const Declaration* base =
+            slot < cls.bases.size() ? cls.bases[slot] : nullptr;
+        ++slot;
+        if (!spec.children.empty()
+            && target_mentions_dependent(*spec.children[0],
+                                         cls.introduced_scope)) {
+            return instantiated;
+        }
+        if (!base) return true;
+        const bool specialization =
+            scope_pred::is_template_params(base->introduced_scope);
+        if (specialization && !st.specializations_of(base).empty()) return true;
+        return may_have_unknown_member(st, *base, name, specialization,
+                                       depth + 1);
+    };
+    for (const auto& c : cls.ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec && base_may(*c)) return true;
+        if (c->kind != NodeKind::BaseSpecList) continue;
+        for (const auto& b : c->children) {
+            if (!b) continue;
+            if (b->kind == NodeKind::BaseSpec ? base_may(*b) : instantiated) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Lookup of `name` from `from` found the type `found`. May a class between
+// the two hide it with a member that is not known yet?
+bool unknown_member_may_hide(SymbolTable& st, std::string_view name,
+                             const Declaration& found, const Scope* from) {
+    for (const Scope* s = from; s;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        const auto* direct = s->find_direct(name);
+        if (direct && std::find(direct->begin(), direct->end(), &found)
+                          != direct->end()) return false;
+        if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        // The injected-class-name of the class or of a base of it.
+        if (is_derived_from(s->owning_decl, &found)) return false;
+        if (may_have_unknown_member(st, *s->owning_decl, name, false)) {
+            return true;
+        }
+        // A type member of a base.
+        if (found.owning_scope && found.owning_scope->owning_decl
+            && is_derived_from(s->owning_decl,
+                               found.owning_scope->owning_decl)) return false;
+    }
+    return false;
+}
+
 // Does lookup find only TYPES for the name a declaration would start with?
 bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
     // `std::vector<int>` is a TemplateId over the qualified name.
@@ -793,7 +916,10 @@ bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
             && res.candidates[0]->ast_node
             && res.candidates[0]->ast_node->kind
                    == NodeKind::TemplateTemplateParam) return true;
-        return !res.is_ambiguous && res.is_type_only();
+        if (res.is_ambiguous || !res.is_type_only()) return false;
+        return req.path.size() != 1 || is_global_qualified_name(t)
+            || !unknown_member_may_hide(st, req.path[0], *res.candidates[0],
+                                        req.from_scope);
     };
     if (!type_only()) return false;
     Scope* site = nullptr;
@@ -958,6 +1084,10 @@ bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
                      bool opens, ReadDeclarator& out) {
     bool may_init = !out.init;
     while (d) {
+        if (opens && template_call_reading(d.get()) != d.get()) {
+            NodePtr call = std::move(d->children[0]);
+            d = std::move(call);
+        }
         if (d->kind == NodeKind::NameRef) {
             if (opens) return false;
             out.type = std::move(type);
@@ -1192,7 +1322,8 @@ DeclarationOpening declaration_opening(const NodePtr& item) {
         if (assigned) first = l;
     }
     // `T(D)` under its `[n]`, `(params)` and `(init)`.
-    while (first && !is_declaring_call(first)) {
+    while ((first = template_call_reading(first))
+           && !is_declaring_call(first)) {
         const bool postfix = first->children.size() == 2
             && (first->kind == NodeKind::SubscriptExpr
                 || (first->kind == NodeKind::CallExpr && first->children[1]
@@ -1283,7 +1414,9 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
 // statement; if it finds only types and every part of the expression reads
 // as a declarator, the statement is rewritten into the declarations the
 // parser builds without the parentheses, one per declarator. In a class the
-// answer waits for the end of `build_scopes` (`stands_in_class`). Outside `build_scopes` there is nothing to decide:
+// answer waits for the end of `build_scopes` (`stands_in_class`), and a class
+// that may have an unknown member of that name keeps the expression
+// (`unknown_member_may_hide`). Outside `build_scopes` there is nothing to decide:
 // an instance is a copy of a pattern that was read already, and it is walked
 // before its own later members are registered.
 void reread_call_as_declaration(SymbolTable& st, const Node& parent,
@@ -1601,6 +1734,9 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
             // Each synthesized forward declaration was inserted AT `i`
             // and already visited; skip past them to the declaration.
             i += node.children.size() - before;
+        } else if (i == 1 && node.kind == NodeKind::LabelStmt) {
+            // `lbl: T& r{x};` declares in the block of the label.
+            reread_call_as_declaration(st, node, i, current);
         }
         visit(st, *node.children[i], current);
     }

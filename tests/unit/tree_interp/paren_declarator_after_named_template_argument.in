@@ -1,0 +1,61 @@
+// `V<S> (w);` declares `w` when `V` is a class template; with a NAME as the
+// argument it can also be read `(V < S) > (w)`, and so it is when `V` and `S`
+// are variables. Also: a declaration under a label, `lbl: S& r{x};`.
+int calls = 0;
+template<class T> struct V { T v; V() : v{} {} V(T a) : v(a) {} };
+template<class A, class B> struct P { A a{}; B b{}; };
+template<int N> struct X { int v = N; };
+struct S { int a = 7; };
+struct U { int a = 8; };
+namespace n { template<class T> struct W { T v{}; }; }
+
+template<class T> int in_function() { V<T> (w); w.v = 3; return w.v; }
+template<int N> int in_value() { X<N> (w); return w.v; }
+template<class T> struct InClass { int f() { V<T> (w); w.v = 4; return w.v; } };
+template<class T> void call(T k) { calls += k.a; }
+struct Hides { int V = 3; int f() { int S = 1, w = 0; V<S> (w); return V<S> (w); } };
+
+int main() {
+    V<S> (w);
+    if (w.v.a != 7) return 50;
+    V<S> (a)[2];
+    if (sizeof a != 2 * sizeof w || a[1].v.a != 7) return 51;
+    V<S> (*p) = &w, z;
+    if (p != &w || z.v.a != 7) return 52;
+    S s;
+    s.a = 9;
+    V<S> (c)(s);
+    if (c.v.a != 9) return 53;
+    P<S, U> (two);
+    if (two.a.a != 7 || two.b.a != 8) return 54;
+    n::W<S> (q);
+    if (q.v.a != 7) return 55;
+    V<V<S>> (deep);
+    if (deep.v.v.a != 7) return 56;
+    const int k = 5;
+    X<k> (x);
+    if (x.v != 5) return 57;
+    if (in_function<int>() != 3) return 58;
+    if (in_value<6>() != 6) return 59;
+    if (InClass<int>().f() != 4) return 60;
+    auto l = []<class T>(T) { V<T> (y); y.v = 2; return y.v; };
+    if (l(1) != 2) return 61;
+    // a function template, and variables: expressions
+    call<S> (s);
+    call<S>(s), call<S>(s);
+    if (calls != 27) return 62;
+    int lo = 1, hi = 2, r = 0;
+    lo<hi> (r);
+    if (r != 0 || !(lo<hi> (r))) return 63;
+    if (Hides().f() != 0) return 64;
+    // labels
+    int rounds = 0;
+again:
+    S& ref{s};
+    ref.a += 1;
+    if (rounds++ < 1) goto again;
+    if (s.a != 11) return 65;
+one: two_labels: S (fresh);
+    if (fresh.a != 7) return 66;
+    return 42;
+}

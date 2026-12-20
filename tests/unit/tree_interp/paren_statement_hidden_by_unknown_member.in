@@ -1,0 +1,82 @@
+// `S(y);` in a member body, where an outer TYPE `S` exists: a declaration of
+// `y`, unless a class around the statement has a member `S`. While the scopes
+// are built that member may be unknown: a using-declaration can name one of a
+// template parameter, and a base can be a specialization that is not
+// instantiated yet. Then the statement stays the call it always was.
+int g = 0;
+struct S { int v = 5; S() {} S(int) {} };
+struct B { void S(int k) { g += k; } };
+struct Two : B { int k = 0; };
+
+// using-declarations of a dependent scope
+template<class T> struct Before : T { using T::S; int y = 1; void r() { S(y); } };
+template<class T> struct After : T { int y = 1; void r() { S(y); } using T::S; };
+template<class... T> struct Pack : T... { using T::S...; void r() { int y = 1; S(y); } };
+template<class T> struct List : T { using T::S, T::k; int y = 1; void r() { S(y); } };
+template<class T> struct OutOfLine : T { using T::S; int y = 1; void r(); };
+template<class T> void OutOfLine<T>::r() { S(y); }
+template<class T> struct InLambda : T {
+    using T::S; int y = 1;
+    void r() { auto l = [this] { S(y); }; l(); }
+};
+template<class T> struct Outer {
+    struct Inner : T { using T::S; int y = 1; void r() { S(y); } };
+};
+
+// a base that is a specialization
+template<class T> struct Derives : T {};
+template<class T> struct Special {};
+template<> struct Special<int> { void S(int k) { g += k; } };
+template<class T> struct Special<T*> { void S(int k) { g += k; } };
+using Alias = Derives<B>;
+struct FromSpec : Derives<B> { int y = 1; void r() { S(y); } };
+struct FromExplicit : Special<int> { int y = 1; void r() { S(y); } };
+struct FromPartial : Special<int*> { int y = 1; void r() { S(y); } };
+struct FromAlias : Alias { int y = 1; void r() { S(y); } };
+struct Deeper : FromSpec { int y = 1; void q() { S(y); } };
+template<class T> struct Full {};
+template<> struct Full<int> : B { int y = 1; void r() { S(y); } };
+
+// ...and the statements that do declare
+struct Empty { void f() {} Empty() {} Empty(int) {} };
+// A dependent base of the class itself is not searched ([temp.dep]/3).
+template<class T> struct DependentBase : T { int r() { S (y); return y.v; } };
+template<class T> struct OtherName : T { using T::f; int r() { S (y); return y.v; } };
+// `using T::T;` inherits constructors and names nothing else.
+template<class T> struct Inheriting : T { using T::T; int r() { S (y); return y.v; } };
+template<class T> struct Plain { int q = 0; };
+struct PlainBase : Empty, Plain<int> { int r() { S (y); return y.v; } };
+template<class T> struct LocalWins : T {
+    using T::S;
+    int r() { struct S { int v = 9; }; S (y); return y.v; }
+};
+struct Named { int v = 6; };
+struct HasNamed : Named { int r() { Named (y); return y.v; } };
+
+template<class C> int run() { g = 0; C c; c.r(); return g; }
+
+int main() {
+    if (run<Before<B>>() != 1) return 50;
+    if (run<After<B>>() != 1) return 51;
+    if (run<Pack<B>>() != 1) return 52;
+    if (run<List<Two>>() != 1) return 53;
+    if (run<OutOfLine<B>>() != 1) return 54;
+    if (run<InLambda<B>>() != 1) return 55;
+    if (run<Outer<B>::Inner>() != 1) return 56;
+    if (run<FromSpec>() != 1) return 57;
+    if (run<FromExplicit>() != 1) return 58;
+    if (run<FromPartial>() != 1) return 59;
+    if (run<FromAlias>() != 1) return 60;
+    g = 0;
+    Deeper d;
+    d.q();
+    if (g != 1) return 61;
+    if (run<Full<int>>() != 1) return 62;
+    if (DependentBase<Empty>().r() != 5) return 63;
+    if (OtherName<Empty>().r() != 5) return 64;
+    if (Inheriting<Empty>(1).r() != 5) return 65;
+    if (PlainBase().r() != 5) return 66;
+    if (LocalWins<B>().r() != 9) return 67;
+    if (HasNamed().r() != 6) return 68;
+    return 42;
+}
