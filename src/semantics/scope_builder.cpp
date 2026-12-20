@@ -773,7 +773,8 @@ bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
             const auto it = names.find(req.path[0]);
             if (it == names.end() || it->second.empty()) continue;
             const Node* p = it->second.front()->ast_node;
-            return p && p->kind == NodeKind::TemplateTypeParam;
+            return p && (p->kind == NodeKind::TemplateTypeParam
+                         || p->kind == NodeKind::TemplateTemplateParam);
         }
     }
     req.from_scope = current;
@@ -787,6 +788,11 @@ bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
     apply_global_qualifier(st, t, req);
     auto type_only = [&] {
         const LookupResult res = lookup_visible_at(st, req, t.tu_order);
+        if (res.candidates.size() == 1
+            && res.candidates[0]->kind == DeclKind::TemplateParam
+            && res.candidates[0]->ast_node
+            && res.candidates[0]->ast_node->kind
+                   == NodeKind::TemplateTemplateParam) return true;
         return !res.is_ambiguous && res.is_type_only();
     };
     if (!type_only()) return false;
@@ -1077,13 +1083,92 @@ struct DeclarationOpening {
         None,
         Call,        // `T(D) …`
         Reference,   // `T & D{…}`, `T && D{…}`
+        List,        // `T < A & (B) > D …`, a template argument list
     };
     Form form = None;
     const Node* type = nullptr;     // the name that must be a type
 };
 
-DeclarationOpening declaration_opening(const Node* first) {
+// An operator looser than `<` / `>`: the one a template argument
+// `E&(E)`, `1 && 2` is folded with when its list reads as comparisons.
+bool is_looser_than_relational(const Node* n) {
+    if (!n || n->kind != NodeKind::BinaryOp || n->children.size() != 2) {
+        return false;
+    }
+    switch (n->punct_id) {
+        case PunctuatorId::Amp: case PunctuatorId::Pipe:
+        case PunctuatorId::Caret: case PunctuatorId::LogicalAnd:
+        case PunctuatorId::LogicalOr: case PunctuatorId::Equal:
+        case PunctuatorId::NotEqual:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The two ends of `T < A & (B) > D`, folded `(T < A) & ((B) > D)`: the
+// `<` node at the end of the left spine and the `>` node at the end of the
+// right one. A call `D(x)` may be folded around the `>` node.
+struct ComparedList {
+    NodePtr* less = nullptr;
+    NodePtr* greater = nullptr;
+    NodePtr* call = nullptr;       // may be null
+};
+
+bool find_compared_list(NodePtr& e, ComparedList& out) {
+    if (!is_looser_than_relational(e.get())) return false;
+    auto relational = [](const Node* n, PunctuatorId op) {
+        return n && n->kind == NodeKind::BinaryOp && n->punct_id == op
+            && n->children.size() == 2 && n->children[0] && n->children[1];
+    };
+    NodePtr* l = &e;
+    while (is_looser_than_relational(l->get())) l = &(*l)->children[0];
+    NodePtr* r = &e;
+    while (is_looser_than_relational(r->get())) r = &(*r)->children[1];
+    if (is_call_node(r->get())) {
+        out.call = r;
+        r = &(*r)->children[0];
+    }
+    if (!relational(l->get(), PunctuatorId::Less)
+        || !relational(r->get(), PunctuatorId::Greater)) return false;
+    const NodeKind head = (*l)->children[0]->kind;
+    if (head != NodeKind::NameRef && head != NodeKind::QualifiedName) {
+        return false;
+    }
+    out.less = l;
+    out.greater = r;
+    return true;
+}
+
+// Split `T < A & (B) > D` into the type `T<A & (B)>`, returned, and the
+// declarator `D`, left in `e`.
+NodePtr read_compared_list(NodePtr& e) {
+    ComparedList at;
+    if (!find_compared_list(e, at)) return nullptr;
+    auto id = node_at(NodeKind::TemplateId, **at.less);
+    id->children.push_back(std::move((*at.less)->children[0]));
+    NodePtr left = std::move((*at.less)->children[1]);
+    NodePtr right = std::move((*at.greater)->children[0]);
+    NodePtr declarator = std::move((*at.greater)->children[1]);
+    if (at.call) {
+        NodePtr call = std::move(*at.call);
+        call->children[0] = std::move(declarator);
+        declarator = std::move(call);
+        *at.call = std::move(right);
+    } else {
+        *at.greater = std::move(right);
+    }
+    *at.less = std::move(left);
+    auto list = node_at(NodeKind::TemplateArgList, *e);
+    list->children.push_back(std::move(e));
+    id->children.push_back(std::move(list));
+    e = std::move(declarator);
+    return id;
+}
+
+DeclarationOpening declaration_opening(const NodePtr& item) {
     using O = DeclarationOpening;
+    const Node* first = item.get();
     if (first && first->kind == NodeKind::BinaryOp
         && first->children.size() == 2 && first->children[0]
         && first->children[1]) {
@@ -1097,7 +1182,14 @@ DeclarationOpening declaration_opening(const Node* first) {
             && r->children[1]->kind == NodeKind::InitList) {
             return {O::Reference, l};
         }
-        if (first->punct_id == PunctuatorId::Assign) first = l;
+        const bool assigned = first->punct_id == PunctuatorId::Assign;
+        ComparedList list;
+        if (find_compared_list(const_cast<NodePtr&>(
+                                   assigned ? first->children[0] : item),
+                               list)) {
+            return {O::List, (*list.less)->children[0].get()};
+        }
+        if (assigned) first = l;
     }
     // `T(D)` under its `[n]`, `(params)` and `(init)`.
     while (first && !is_declaring_call(first)) {
@@ -1128,9 +1220,9 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
     }
     items.push_back(std::move(whole));
 
-    const DeclarationOpening opening = declaration_opening(items.back().get());
+    const DeclarationOpening opening = declaration_opening(items.back());
     if (opening.form == DeclarationOpening::None) return false;
-    const NodePtr base = deep_copy(*opening.type);
+    NodePtr base = deep_copy(*opening.type);
     for (std::size_t k = items.size(); k-- > 0;) {
         const bool first = k + 1 == items.size();
         NodePtr e = std::move(items[k]);
@@ -1152,6 +1244,12 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
                 rd.init = std::move(e->children[1]);
                 NodePtr lhs = std::move(e->children[0]);
                 e = std::move(lhs);
+            }
+            if (first && opening.form == DeclarationOpening::List) {
+                base = read_compared_list(e);
+                if (!base) return false;
+                type = deep_copy(*base);
+                opens = false;
             }
         }
         if (!read_declarator(st, current, std::move(e), std::move(type),
@@ -1176,12 +1274,12 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
     return true;
 }
 
-// #2747 / #3132 / #2460 — [stmt.ambig]/1: a statement that can be a
-// declaration IS one. `S(s);`, `S (*p), t;`, `S (s)(42);`, `S(a)[2] = {…};`
-// and `S& r{s};` declare when `S` names a type, and are expressions when it
-// names a function or an object. The parser has no lookup, so it folds them
-// all as expressions (for a builtin type, which no expression can call or
-// AND, its own rules decide). Here the name is looked up as of the
+// #2747 / #3132 / #2460 / #2555 — [stmt.ambig]/1: a statement that can be a
+// declaration IS one. `S(s);`, `S (*p), t;`, `S (s)(42);`, `S(a)[2] = {…};`,
+// `S& r{s};` and `S<E&(E)> f;` declare when `S` names a type, and are
+// expressions when it names a function or an object. The parser has no
+// lookup, so it folds them all as expressions (for a builtin type, which no
+// expression can call or AND, its own rules decide). Here the name is looked up as of the
 // statement; if it finds only types and every part of the expression reads
 // as a declarator, the statement is rewritten into the declarations the
 // parser builds without the parentheses, one per declarator. In a class the
@@ -1194,13 +1292,13 @@ void reread_call_as_declaration(SymbolTable& st, const Node& parent,
     if (!stmt || stmt->kind != NodeKind::ExprStmt || stmt->children.size() != 1) {
         return;
     }
-    const Node* first = stmt->children[0].get();
-    const bool listed = first && first->kind == NodeKind::CommaExpr;
-    while (first && first->kind == NodeKind::CommaExpr
-           && !first->children.empty()) {
-        first = first->children[0].get();
+    const NodePtr* first = &stmt->children[0];
+    const bool listed = *first && (*first)->kind == NodeKind::CommaExpr;
+    while (*first && (*first)->kind == NodeKind::CommaExpr
+           && !(*first)->children.empty()) {
+        first = &(*first)->children[0];
     }
-    const DeclarationOpening opening = declaration_opening(first);
+    const DeclarationOpening opening = declaration_opening(*first);
     if (opening.form == DeclarationOpening::None) return;
     // The init-statement of an `if` / `switch` / `for` holds one node.
     if (listed && parent.kind != NodeKind::Root

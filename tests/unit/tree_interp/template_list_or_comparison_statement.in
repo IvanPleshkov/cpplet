@@ -1,0 +1,98 @@
+// Repairs bc4a4b79: `a < b & (c) > d;` in a block is a comparison when `a`
+// is a variable; `F<E&(E)> f;` and `X<1 && 2> x;` declare when the name in
+// front of `<` is a template. `F<E&(E)> g(x);` at namespace scope defines `g`.
+struct E {};
+E object;
+E& identity(E) { return object; }
+template <class T> struct F {
+    int v;
+    F(int k = 2) : v(k) {}
+};
+template <class T> struct Fn;
+template <class R, class... A> struct Fn<R(A...)> {
+    R (*p)(A...) = nullptr;
+    Fn() {}
+    Fn(R (*q)(A...)) : p(q) {}
+};
+template <int V> struct X { int v = V; };
+struct D { int v; operator int() const { return v; } };
+
+int calls = 0;
+struct L { int v; };
+L operator<(L a, int) { ++calls; return a; }
+L operator>(int, L b) { ++calls; return b; }
+L operator&(L a, L) { ++calls; return a; }
+
+extern Fn<E&(E)> declared;
+Fn<E&(E)> declared(identity);
+Fn<E&(E)> defined(identity);
+namespace n {
+    Fn<E&(E)> inner(identity);
+    F<E&(E)> function(E) { return 5; }
+}
+struct Member {
+    static Fn<E&(E)> made(int);
+    F<E&(E)> value(E) { return 6; }
+    int G = 1;
+    int run() {
+        int b = 2, c = 3, d = 0;
+        G < b & (c) > d;
+        F<E&(E)> f(7);
+        return f.v + d;
+    }
+    int hidden() {
+        int b = 2, c = 3, d = 1;
+        Later < b & (c) > d;
+        return d;
+    }
+    int Later = 1;
+};
+template <class T> struct Later {};
+Fn<E&(E)> Member::made(int) { return identity; }
+
+template <class U, int N, template <class> class TT> int in_template() {
+    F<U&(U)> f(3);
+    X<N && 2> x;
+    TT<U&(U)> t(4);
+    return f.v + x.v + t.v;
+}
+
+int main() {
+    int a = 1, b = 2, c = 3, d = 0;
+    a < b & (c) > d;
+    a < b && (c) > d;
+    a < b && (c) > d, d = 4;
+    { a < b & (c) > d; }
+    auto l = [&] { a < b & (c) > d; return d; };
+    if (l() != 4) return 50;
+    a < b & (c) > D{1};
+    L p{1}, q{2};
+    p < b & (c) > q;
+    if (calls != 3) return 51;
+    for (a < b & (c) > d; d != 4;) return 52;
+    Member m;
+    if (m.run() != 7 || m.hidden() != 1) return 53;
+
+    F<E&(E)> f1;
+    F<E&&(E)> f2, f3;
+    F<E&(E, E)> f4(3), f5{4}, *f6 = &f4;
+    if (f1.v + f2.v + f3.v + f5.v + f6->v != 13) return 54;
+    static F<E&(E)> f7(5);
+    const F<E&(E)> f8;
+    if (f7.v + f8.v != 7) return 55;
+    if (F<E&(E)> f9; f9.v != 2) return 56;
+    Fn<E&(E)> g1(identity), g2{g1}, g3 = g2;
+    if (g2.p != identity || g3.p != identity) return 57;
+
+    if (declared.p != identity || defined.p != identity) return 58;
+    if (n::inner.p != identity || n::function(E{}).v != 5) return 59;
+    if (Member::made(1).p != identity || m.value(E{}).v != 6) return 60;
+
+    X<1 && 2> x1;
+    X<2 == 2 && 3 != 4> x2, x3;
+    X<5 & 7> x4{};
+    X<1 | 2> *x5 = new X<3>;
+    if (x1.v + x2.v + x3.v + x4.v + x5->v != 11) return 61;
+    if (in_template<E, 1, F>() != 8) return 62;
+    return 42;
+}

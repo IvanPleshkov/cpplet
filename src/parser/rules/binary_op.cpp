@@ -28,24 +28,13 @@ bool is_pure_builtin_type_spec(const Node& n) {
     return false;
 }
 
-// #2555 — is the whole list between `<` and `>` one function type with a
-// ptr-operator, `E&(E)` / `n::E*(A, B)`? Read as an expression, the
-// statement `F < E & (E) > f;` compares twice, combines the results and
-// discards them; a type-id is what a template argument written like that
-// is ([temp.arg]/3), so the declaration is taken in a block too.
-bool holds_function_type_silhouette(const Node& p, std::size_t lt,
-                                    std::size_t close) {
-    const Node* ret = peek(p, lt, 1);
-    const Node* op = peek(p, lt, 2);
-    const Node* params = peek(p, lt, 3);
-    return index_alive_offset(p, lt, 4) == close
-        && ret && (ret->kind == NodeKind::NameRef
-                   || ret->kind == NodeKind::QualifiedName)
-        && (is_punct(op, PunctuatorId::Amp)
-            || is_punct(op, PunctuatorId::Star)
-            || is_punct(op, PunctuatorId::LogicalAnd))
-        && params && (params->kind == NodeKind::ParenGroup
-                      || params->kind == NodeKind::ParenExpr);
+// Is there a `...` between the `<` and its `>`? `tuple<Types&&...> f(…)`:
+// no rule folds such a list yet, whichever way it is read.
+bool holds_pack_expansion(const Node& p, std::size_t lt, std::size_t close) {
+    for (std::size_t k = lt + 1; k < close; ++k) {
+        if (is_punct(p.children[k].get(), PunctuatorId::Ellipsis)) return true;
+    }
+    return false;
 }
 
 // #2986 — does the `<` at raw index `lt` open the template-argument
@@ -59,13 +48,15 @@ bool holds_function_type_silhouette(const Node& p, std::size_t lt,
 // parser cannot tell a class template `X` from a variable `a`, so the
 // silhouette is taken only where the comparison reading is impossible:
 //  * at namespace and class scope, where no expression statement
-//    exists, after any declaration terminator (`;` `,` `=` `{…}`);
-//  * in a block, only before `=`: `a < b && c > d = 5;` would assign to
-//    the prvalue of `&&`, which is ill-formed, while `a < b && f(5) > d;`,
+//    exists, after any declaration terminator (`;` `,` `=` `{…}`, and
+//    `(…)`: `F<E&(E)> g(rf);`, a variable or a function);
+//  * in a block, only behind a decl-specifier keyword or before `=`:
+//    `a < b && c > d = 5;` would assign to the prvalue of `&&`, which is
+//    ill-formed, while `a < b && f(5) > d;`,
 //    `a < b ? x : y > d, e;` and `a < b && c > D{};` (a functional cast)
-//    are valid expression statements and stay comparisons — so the
-//    block-scope `X<1 && 2> x;` / `x{}` / `x, y;` is left unfolded.
-//    The exception is `F<E&(E)> f;` (`holds_function_type_silhouette`).
+//    are valid expression statements and stay comparisons. When `X`
+//    names a template, scope_builder's `reread_call_as_declaration`
+//    turns `X<1 && 2> x;` / `F<E&(E)> f(c), g;` back into declarations.
 // Not in a ParenGroup: a `for` condition (`i < n && j > k;`) follows a
 // `;` too. A nested list (`X<Y<1 && 2>> x;`) is not covered: its inner
 // head starts nothing.
@@ -92,16 +83,22 @@ bool opens_declaration_template_list(const Node& p, std::size_t lt) {
     if (name_idx == static_cast<std::size_t>(-1)) return false;
     const Node* name = p.children[name_idx].get();
     const Node* term = peek(p, name_idx, 1);
-    if (!name || name->kind != NodeKind::NameRef || !term) return false;
-    if (p.kind == NodeKind::Block && !is_punct(term, PunctuatorId::Assign)
-        && !holds_function_type_silhouette(p, lt, m.close_idx)) {
-        return false;
+    if (!name || !term || (name->kind != NodeKind::NameRef
+                           && (name->kind != NodeKind::QualifiedName
+                               || p.kind == NodeKind::Block))) return false;
+    const bool specified =
+        is_declarator_specifier_kw(peek(p, head_idx, -1));
+    if (p.kind == NodeKind::Block && !specified) {
+        return is_punct(term, PunctuatorId::Assign);
     }
     return (is_punct(term, PunctuatorId::Semicolon)
             || is_punct(term, PunctuatorId::Assign)
             || is_punct(term, PunctuatorId::Comma)
             || term->kind == NodeKind::InitList
-            || term->kind == NodeKind::Block);
+            || term->kind == NodeKind::Block
+            || ((term->kind == NodeKind::ParenGroup
+                 || term->kind == NodeKind::ParenExpr)
+                && !holds_pack_expansion(p, lt, m.close_idx)));
 }
 
 // #2986 — is the NameRef at raw index `i` (followed by `=`) a declarator
