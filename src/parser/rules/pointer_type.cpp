@@ -394,7 +394,8 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        if (name && name->kind == NodeKind::OperatorName) {
+        if ((name && name->kind == NodeKind::OperatorName)
+            || declares_parenthesised_operator(p, i, name)) {
             // `Vec* operator+` — accept OperatorName in the name slot.
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));

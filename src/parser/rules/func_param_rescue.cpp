@@ -283,6 +283,32 @@ public:
                 }
             }
         }
+        // #968 — `int h(void (T));` of a class member, and
+        // `int h(void (T)) {…}`: a parameter of function type, adjusted
+        // to a pointer ([dcl.fct]/5).
+        if (!ctor_shape && !guide_shape && is_function_param_paren_expr(pe)
+            && (p.kind == NodeKind::ClassBody
+                || (peek(p, i, 1)
+                    && peek(p, i, 1)->kind == NodeKind::Block))) {
+            const Node& call = *inner.children[0];
+            const Node& of = *inner.children[1]->children[0];
+            auto own = fresh(NodeKind::ParamList, of, of);
+            auto one = fresh(NodeKind::ParamDecl, of, of);
+            one->children.push_back(deep_copy(of));
+            own->children.push_back(std::move(one));
+            auto fn = fresh(NodeKind::FunctionType, inner, inner);
+            fn->children.push_back(deep_copy(call));
+            fn->children.push_back(std::move(own));
+            auto ptr = fresh(NodeKind::PointerType, inner, inner);
+            ptr->children.push_back(std::move(fn));
+            auto pd = fresh(NodeKind::ParamDecl, inner, inner);
+            pd->children.push_back(std::move(ptr));
+            auto pl = fresh(NodeKind::ParamList, inner, inner);
+            pl->children.push_back(std::move(pd));
+            auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+            pg->children.push_back(std::move(pl));
+            return {1, std::move(pg)};
+        }
         // `&` / `*` / `&&` (rvalue / forwarding reference). The
         // `&&` case is rare in non-template params but common in
         // function templates whose param-type slot starts with a

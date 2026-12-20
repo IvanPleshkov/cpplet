@@ -1,0 +1,55 @@
+// The last shapes of #2747 and #968: `V (operator+)(V a, V b) {…}` defines
+// the operator, and `int h(void (T));` in a class and `int h(void (T)) {…}`
+// are functions taking a function ([dcl.meaning]/6, [dcl.ambig.res]/3).
+struct V {
+    int v;
+    V (operator-)(V b) const { return V{v - b.v}; }
+    V& (operator=)(int k) { v = k; return *this; }
+    const V* (operator->)() const { return this; }
+};
+V (operator+)(V a, V b);
+V& (operator+=)(V& a, V b) { a.v += b.v; return a; }
+V (operator+)(V a, V b) { return V{a.v + b.v}; }
+inline bool (operator!)(V a) { return a.v == 0; }
+namespace n {
+    struct W { int w; };
+    W (operator*)(W a, W b) { return W{a.w * b.w}; }
+}
+template <class T> T (operator^)(T a, T b) { return T{a.v ^ b.v}; }
+
+struct T { int w; };
+int seen = 0;
+void see(T t) { seen = t.w; }
+int width(T t) { return t.w; }
+int defined(void (T)) { return 3; }
+int declared(void (T), int);
+struct M {
+    int h(void (T));
+    static int s(int (T));
+    int in_class(void (T)) const { return 5; }
+    virtual int pure(void (n::W)) = 0;
+    template <class U> int generic(int (U));
+};
+int M::h(void (*f)(T)) { f(T{7}); return seen; }
+int M::s(int (*f)(T)) { return f(T{8}); }
+template <class U> int M::generic(int (*f)(U)) { return f(U{9}); }
+struct Derived : M { int pure(void (*)(n::W)) override { return 6; } };
+int declared(void (*f)(T), int k) { f(T{k}); return seen; }
+
+int main() {
+    V a{40}, b{2};
+    if ((a + b).v != 42) return 50;
+    if ((a - b).v != 38) return 51;
+    a += b;
+    if (a.v != 42 || !a) return 52;
+    a = 5;
+    if (a->v != 5) return 53;
+    if ((n::W{6} * n::W{7}).w != 42) return 54;
+    if ((V{6} ^ V{3}).v != 5) return 55;
+    if (defined(see) != 3) return 56;
+    if (declared(see, 11) != 11) return 57;
+    Derived d;
+    if (d.h(see) != 7 || M::s(width) != 8 || d.in_class(see) != 5) return 58;
+    if (d.pure(nullptr) != 6 || d.generic(width) != 9) return 59;
+    return 42;
+}

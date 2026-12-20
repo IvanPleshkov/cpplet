@@ -2152,6 +2152,27 @@ inline bool is_array_declarator_paren_expr(const Node* pe) {
         && u->children[0]->kind == NodeKind::NameRef;
 }
 
+// #968 — the THIRD one: the unnamed parameter of function type in
+// `int h(void (T));` reads as the functional cast `void(T)`,
+// `ParenExpr(CallExpr(BuiltinType, ArgList(T)))`. Only the position proves
+// the parameter: a class member has no parenthesised initializer and a
+// variable no body. Elsewhere scope_builder asks lookup about `T`
+// (`reread_cast_as_function_parameter`).
+inline bool is_function_param_paren_expr(const Node* pe) {
+    if (!pe || pe->kind != NodeKind::ParenExpr || pe->children.size() != 1
+        || !pe->children[0]) return false;
+    const Node& call = *pe->children[0];
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0] || !call.children[1]
+        || call.children[0]->kind != NodeKind::BuiltinType
+        || call.children[1]->kind != NodeKind::ArgList
+        || call.children[1]->children.size() != 1) return false;
+    const Node* t = call.children[1]->children[0].get();
+    return t && (t->kind == NodeKind::NameRef
+                 || t->kind == NodeKind::QualifiedName
+                 || t->kind == NodeKind::TemplateId);
+}
+
 // Build a ParamList from a ParenGroup that the call-side has confirmed
 // to be in a function-head context. Handles the three shapes accepted
 // by `is_func_param_paren`:
@@ -3224,6 +3245,21 @@ inline bool type_starts_statement(const Node& p, std::size_t t) {
         // ends a statement just as a `;` does.
         || (is_punct(b, PunctuatorId::Colon)
             && colon_closes_label(p, index_alive_offset(p, t, -back)));
+}
+
+// #2747 — is the slot after the ptr-operator of the type at `t` a
+// parenthesised operator-function-id, `V& (operator+=)(…)`? Its tokens may
+// still be unfolded. Only where a declaration starts and no expression can:
+// `a & (operator+)(b, c)` is a bitwise AND.
+inline bool declares_parenthesised_operator(const Node& p, std::size_t t,
+                                            const Node* name) {
+    if (!name || name->kind != NodeKind::ParenGroup || name->children.empty()
+        || (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody
+            && p.kind != NodeKind::ClassBody)) return false;
+    const Node* id = name->children[0].get();
+    return (is_kw(id, KeywordId::Operator)
+            || (id && id->kind == NodeKind::OperatorName))
+        && type_starts_statement(p, t);
 }
 
 // Does the `,` at raw index `comma` separate operands of an EXPRESSION

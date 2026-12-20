@@ -81,7 +81,22 @@ public:
                           && tail->kind != NodeKind::ParenExpr
                           && !is_punct(tail, PunctuatorId::LeftParen)))
                 return {};
-            if (!explicit_call_pin(p, i)) return {};
+            if (!explicit_call_pin(p, i)) {
+                // #2747 — `V (operator+)(V a, V b) {…}` at namespace or
+                // class scope, where only a declaration can stand: the
+                // parentheses around the declarator-id go.
+                const Node* type = peek_prev_alive(p, i);
+                if ((p.kind == NodeKind::Root
+                     || p.kind == NodeKind::NamespaceBody
+                     || p.kind == NodeKind::ClassBody)
+                    && tail->kind == NodeKind::ParenGroup && type
+                    && (is_type_kind(type->kind)
+                        || type->kind == NodeKind::NameRef
+                        || type->kind == NodeKind::QualifiedName)) {
+                    return {1, std::move(p.children[i]->children[0]), {}, {}};
+                }
+                return {};
+            }
             auto nr = fresh(NodeKind::NameRef, *g->children[0], *g->children[0]);
             nr->text = sp;
             auto rep = fresh(NodeKind::ParenExpr, *g, *g);

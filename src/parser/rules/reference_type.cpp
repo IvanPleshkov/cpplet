@@ -36,7 +36,8 @@ public:
             && !is_punct(amp, PunctuatorId::LogicalAnd)) return {};
         // `Vec& operator=` — accept OperatorName in the name slot
         // before falling through to the regular NameRef matching.
-        if (name && name->kind == NodeKind::OperatorName) {
+        if ((name && name->kind == NodeKind::OperatorName)
+            || declares_parenthesised_operator(p, i, name)) {
             auto rep = fresh(NodeKind::ReferenceType, *t, *amp); rep->punct_id = amp->punct_id;
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
