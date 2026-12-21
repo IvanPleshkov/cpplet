@@ -1,0 +1,74 @@
+// #3284 follow-up — the type of `co_await E` comes from the promise the
+// user's `coroutine_traits` specialisation names ([dcl.fct.def.coroutine]/3)
+// also in a coroutine whose frame is made after overload resolution: an
+// out-of-line member, static or not, and a function template's instance.
+#include <coroutine>
+char log_[256];
+int n_ = 0;
+void ev(char c) { log_[n_++] = c; }
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+void t(int) { ev('i'); }
+void t(long) { ev('L'); }
+template <class T> struct A {
+  bool await_ready() { return true; }
+  void await_suspend(std::coroutine_handle<>) {}
+  T await_resume() { return 1; }
+};
+struct P1;
+struct P2;
+struct R { using promise_type = P1; };
+struct P1 {
+  R get_return_object() { return {}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  void unhandled_exception() {}
+  void return_void() {}
+  A<int> await_transform(int) { return {}; }
+};
+struct P2 {
+  R get_return_object() { return {}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  void unhandled_exception() {}
+  void return_void() {}
+  A<long> await_transform(int) { return {}; }
+};
+struct Q {
+  R in(long);
+  R other(int);
+  static R st(long);
+  static R st_other(char);
+};
+template <> struct std::coroutine_traits<R, long> { using promise_type = P2; };
+template <> struct std::coroutine_traits<R, Q&, long> { using promise_type = P2; };
+template <> struct std::coroutine_traits<R, Q&, char> { using promise_type = P2; };
+R Q::in(long) { t(co_await 1); auto x = co_await 1; t(x); }
+R Q::other(int) { t(co_await 1); auto x = co_await 1; t(x); }
+R Q::st(long) { t(co_await 1); auto x = co_await 1; t(x); }
+R Q::st_other(char) { t(co_await 1); auto x = co_await 1; t(x); }
+template <class T> R gen(T) { t(co_await 1); auto x = co_await 1; t(x); co_return; }
+R plain(long) { t(co_await 1); auto x = co_await 1; t(x); }
+int main() {
+  Q q;
+  q.in(1);
+  if (!logged("LL")) return 50;
+  q.other(1);
+  if (!logged("ii")) return 51;
+  Q::st(1);
+  if (!logged("LL")) return 52;
+  Q::st_other('c');   // no implicit object: `coroutine_traits<R, char>`
+  if (!logged("ii")) return 53;
+  gen(1L);
+  if (!logged("LL")) return 54;
+  gen(1);
+  if (!logged("ii")) return 55;
+  plain(1);
+  if (!logged("LL")) return 56;
+  return 42;
+}

@@ -575,6 +575,9 @@ inline bool is_const_qualified_expr_shape(
             // Both node kinds keep the target type in `children[0]`.
             return !e.children.empty()
                 && is_const_qualified_type(e.children[0].get(), reduce);
+        case NodeKind::CoAwaitExpr:
+            return e.resolved_decl
+                && is_const_qualified_type(decl_return_slot(*e.resolved_decl), reduce);
         case NodeKind::CallExpr: {
             // Read the const off the callee's declared return type,
             // the same pin `is_lvalue_expr_shape` uses for the
@@ -972,6 +975,13 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // as it does in the const half.
             return !e.children.empty() && e.children[0]
                 && is_lvalue_expr_shape(*e.children[0], proof);
+        case NodeKind::CoAwaitExpr: {
+            // [expr.await]/5: the call of the awaiter's `await_resume`,
+            // which `resolve_overloads` pins on the node.
+            const Node* rt = e.resolved_decl ? decl_return_slot(*e.resolved_decl) : nullptr;
+            return is_lvalue_ref_type(rt) || decltype_names_lvalue_ref(rt)
+                || return_type_category(rt) == OpCallCategory::LValue;
+        }
         case NodeKind::CallExpr: {
             // The call node itself is usually pinned; when it is not,
             // fall back to the callee child, and through a member-access
@@ -1296,6 +1306,8 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
         case NodeKind::ParenExpr:
             return !e.children.empty() && e.children[0]
                 && is_rvalue_expr_shape_proven(*e.children[0]);
+        case NodeKind::CoAwaitExpr:
+            return e.resolved_decl && rvalue_type(decl_return_slot(*e.resolved_decl));
         case NodeKind::CallExpr: {
             // #2789 — through a call's RESULT: its function type's return.
             if (const Node* via = nullptr; call_through_call_result(e, via)) {

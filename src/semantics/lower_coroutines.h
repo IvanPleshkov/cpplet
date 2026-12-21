@@ -116,6 +116,16 @@ void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag);
 // overloads of a coroutine `f()` would collide on `__CoroFrame_f`.
 void synth_coroutine_frames(SymbolTable& st, Node& root);
 
+// The type of `co_await E` (`co`, written in scope `at`) while names and
+// overloads are being resolved, before `lower_coroutines` gives it a value
+// expression: what `await_resume` of its awaiter returns, the awaiter found
+// as the pass finds it ([expr.await]/3: `await_transform` of the enclosing
+// coroutine's promise, then a member `operator co_await`). Null when any
+// step is not decided, and inside the pass. `resume`, when given, receives
+// the `await_resume` called, or null when it is a template or overloaded.
+NodePtr awaited_value_type(SymbolTable& st, const Node& co, const Scope* at,
+                           const Declaration** resume = nullptr);
+
 // #3249, #3287 — when a user specialisation of `std::coroutine_traits`
 // provably matches the signature `<R, P1, …, Pn>` of a coroutine (P1 of a
 // non-static member function the type of its implicit object parameter),

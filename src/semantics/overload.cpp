@@ -21,6 +21,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_coroutines.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/object_class.h"
 #include "semantics/ref_binding.h"
@@ -21492,6 +21493,17 @@ void walk(SymbolTable& st,
         const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
+    } else if (node.kind == NodeKind::CoAwaitExpr) {
+        // #3284 — the `await_resume` whose value the expression is: its
+        // declared return type is the expression's value category
+        // (value_category.h).
+        if (!node.resolved_decl) {
+            const Declaration* resume = nullptr;
+            if (awaited_value_type(st, node, here, &resume) && resume) {
+                node.resolved_decl = const_cast<Declaration*>(resume);
+                ++resolve_overloads_change_count;
+            }
+        }
     } else if (node.kind == NodeKind::VarDecl) {
         reopen_range_for_auto_slot(node);
         // CB-170 — seed member-template ctor instances into the

@@ -17,6 +17,7 @@
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/lower_coroutines.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope_builder.h"
@@ -8708,6 +8709,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 return infer_type(*expr.children[0], st, scope, registry);
             }
             return nullptr;
+        case NodeKind::CoAwaitExpr:
+            return awaited_value_type(st, expr, scope);
         case NodeKind::NamedCast:
         case NodeKind::CastExpr: {
             // `static_cast<T>(x)` / `(T)x` — the expression's TYPE is

@@ -1,0 +1,167 @@
+// #3284 follow-up — [expr.await]/5: `co_await E` has the type and the value
+// category of its awaiter's `await_resume()` call, and overload resolution,
+// operators, `auto`, range-for and deduction see it: through the promise's
+// `await_transform`, a member or a free `operator co_await`, in a member of a
+// class template, a function template's instance and a lambda.
+#include <coroutine>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+using std::coroutine_handle;
+template <class P> struct Task {
+  struct promise_type : P {
+    Task get_return_object() { return {coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { ev("unh"); }
+    void return_void() {}
+  };
+  coroutine_handle<promise_type> h;
+};
+struct Plain {};
+using R = Task<Plain>;
+template <class C> void run(C c) {
+  while (!c.h.done()) { ev("."); c.h.resume(); }
+  c.h.destroy();
+}
+struct S {
+  int v;
+  S(int x) : v(x) { ev("+S", v); }
+  S(const S& o) : v(o.v) { ev("cS", v); }
+  S(S&& o) : v(o.v) { o.v = 0; ev("mS", v); }
+  ~S() { ev("~S", v); }
+  S operator+(int k) const { return S(v + k); }
+  bool operator==(const S& o) const { return v == o.v; }
+};
+template <class T> struct A {   // yields a `T`, a reference included
+  T v;
+  bool await_ready() { return false; }
+  void await_suspend(coroutine_handle<>) {}
+  T await_resume() { return static_cast<T>(v); }
+};
+struct AX : A<S> { S&& await_resume() { return std::move(v); } };
+struct AN {                     // names its reference through an alias
+  using reference = S&;
+  S* p;
+  bool await_ready() { return false; }
+  void await_suspend(coroutine_handle<>) {}
+  reference await_resume() { return *p; }
+};
+void ov(int) { ev("int"); }
+void ov(long) { ev("long"); }
+void ov(const std::string& s) { ev("str", static_cast<int>(s.size())); }
+void take(S&&) { ev("rr"); }
+void take(const S&) { ev("cl"); }
+template <class T> void fw(T&&) {
+  ev(std::is_lvalue_reference_v<T> ? "L" : "V");
+  if (std::is_const_v<std::remove_reference_t<T>>) ev("c");
+}
+
+R overloads() {
+  ov(co_await A<int>{1});
+  ov(co_await A<long>{1});
+  ov(co_await A<std::string>{"abc"} + "de");
+  auto s = co_await A<std::string>{"ab"};
+  if (s == "ab") ov(s + s);
+  auto k = co_await A<int>{2};
+  ov(k + 1L);
+}
+R objects() {
+  auto s = co_await A<S>{S(1)};
+  take(s + 4);
+  if (s == co_await A<S>{S(1)}) ev("eq");
+}
+R categories() {
+  S l(3);
+  AX x{{S(5)}};
+  AN n{&l};
+  take(co_await x);
+  fw(co_await x);
+  fw(co_await n);
+  fw((co_await A<const S&>{l}));
+  take(co_await A<S&>{l});
+  auto& r = co_await n;
+  r.v = 7;
+  (co_await n).v += 1;
+  auto moved = co_await x;
+  ev("l", l.v);
+  ev("x", x.v.v);
+}
+struct Counter {                // a range whose iterator is a class
+  int n;
+  struct It {
+    int i;
+    int operator*() const { return i; }
+    It& operator++() { ++i; return *this; }
+    bool operator!=(const It& o) const { return i != o.i; }
+  };
+  It begin() const { return {0}; }
+  It end() const { return {n}; }
+  ~Counter() { ev("~C"); }
+};
+struct AC {
+  bool await_ready() { return false; }
+  void await_suspend(coroutine_handle<>) {}
+  Counter await_resume() { return Counter{2}; }
+};
+R ranges() {
+  for (int v : co_await AC{}) { ev("v", v); co_await std::suspend_always{}; }
+  for (auto v : co_await A<std::vector<long>>{std::vector<long>{4, 5}}) ov(v);
+}
+struct OM { A<long> operator co_await() const { return {1}; } };
+struct OF {};
+A<std::string> operator co_await(OF) { return {"f"}; }
+struct Mapped { A<std::string> await_transform(int k) { return {std::string(k, 'x')}; } };
+R operators() {
+  ov(co_await OM{});
+  auto s = co_await OF{};
+  ov(s + "g");
+}
+Task<Mapped> transformed() {
+  ov(co_await 2);
+  auto s = co_await 3;
+  ov(s + "z");
+}
+template <class T> struct Box {
+  T base;
+  R member(T v) { auto x = co_await A<T>{v}; ov(x + base); }
+};
+template <class T> R generic(T v) { auto x = co_await A<T>{v}; ov(x + x); }
+int main() {
+  run(overloads());
+  if (!logged(". int . long . str5 . str4 . long ")) return 50;
+  run(objects());
+  if (!logged("+S1 . cS1 ~S1 +S5 rr ~S5 +S1 . cS1 ~S1 ~S1 eq ~S1 ")) return 51;
+  run(categories());
+  if (!logged("+S3 +S5 . rr . V . L . L c . cl . . . mS5 l8 x0 ~S5 ~S0 ~S8 ")) return 52;
+  run(ranges());
+  if (!logged(". v0 . v1 . ~C . long long ")) return 53;
+  run(operators());
+  if (!logged(". long . str2 ")) return 54;
+  run(transformed());
+  if (!logged(". str2 . str4 ")) return 55;
+  { Box<int> a{1}; run(a.member(2)); Box<std::string> b{"p"}; run(b.member("q")); }
+  if (!logged(". int . str2 ")) return 56;
+  { run(generic(1)); run(generic(1L)); run(generic(std::string("ww"))); }
+  if (!logged(". int . long . str4 ")) return 57;
+  { auto l = [](int k) -> R { auto s = co_await A<std::string>{"lam"}; if (s == "lam") ov(s + "b"); ov(k); }; run(l(1)); }
+  if (!logged(". str4 int ")) return 58;
+  return 42;
+}

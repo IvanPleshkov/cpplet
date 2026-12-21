@@ -2225,7 +2225,8 @@ NodePtr store_branch_flag(SymbolTable& st, NodePtr cond, Declaration* frame_decl
 }
 
 // Defined with the reference-temporary split.
-NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at);
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at,
+                     const Declaration** resume = nullptr);
 
 // Each `co_await` in `e` becomes an lvalue of the type it yields; false when
 // that type of one is not known.
@@ -3344,7 +3345,8 @@ std::vector<Declaration*> binding_decls(Scope* root, const Node& sbd) {
 }
 
 // Defined with `split_reference_temporary`.
-NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at);
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at,
+                     const Declaration** resume);
 NodePtr awaited_prvalue_type(SymbolTable& st, const Node& init, const Scope* at);
 
 // The type of an initializer at the split: `infer_operand_type`, else —
@@ -3788,7 +3790,8 @@ bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const No
 // steps: the one non-template `await_transform`, the operand's own type, a
 // selected `operator co_await`. `at` is the scope the names in it are read
 // from.
-NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at) {
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at,
+                     const Declaration** resume) {
     if (co.kind == NodeKind::ParenExpr && co.children.size() == 1 && co.children[0])
         return awaited_type(st, *co.children[0], at);
     if (co.kind != NodeKind::CoAwaitExpr || co.children.empty() || !co.children[0])
@@ -3833,6 +3836,11 @@ NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at) {
         t = std::move(inner);
     }
     if (!t || type_has_auto_placeholder(*t)) return nullptr;
+    if (resume) {
+        const auto fns = class_functions(st, class_named_by(st, strip_ref_cv(t.get()), at),
+                                         "await_resume");
+        *resume = fns.size() == 1 && !fns[0]->is_template ? fns[0] : nullptr;
+    }
     return call_on(std::move(t), "await_resume", {});
 }
 
@@ -7407,9 +7415,11 @@ NodePtr traits_promise_name(const std::vector<const Node*>& sig, const Node& src
 // `std::coroutine_traits<R, P1, …, Pn>::promise_type` for the coroutine
 // `fd` — a member of the class at the end of its owner path when `member`
 // and it has an implicit object parameter — when a user specialisation
-// matches its signature, else null.
+// matches its signature, else null. `matches` tells a specialisation whose
+// class cannot be named yet from none.
 NodePtr traits_promise_type(SymbolTable& st, const Node& fd, const Node& return_type,
-                            bool member) {
+                            bool member, bool* matches) {
+    if (matches) *matches = false;
     if (traits_specialisations.empty()) return nullptr;
     NodePtr object;
     if (member && !ast_helpers::has_explicit_object_parameter(fd)) {
@@ -7423,6 +7433,7 @@ NodePtr traits_promise_type(SymbolTable& st, const Node& fd, const Node& return_
     for (const TraitsSpecialisation& spec : traits_specialisations)
         if (traits_specialisation_matches(spec, sig)) matched = true;
     if (!matched) return nullptr;
+    if (matches) *matches = true;
     NodePtr name = traits_promise_name(sig, return_type);
     if (traits_before_scopes) return name;
     // No pass resolves the name any more.
@@ -7573,7 +7584,7 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
     // R::promise_type promise;  (#3249: or the trait's, see above)
     NodePtr promise_t;
     if (!traits_specialisations.empty()) {
-        promise_t = traits_promise_type(st, fd, return_type, !owner_class.empty());
+        promise_t = traits_promise_type(st, fd, return_type, !owner_class.empty(), nullptr);
         if (promise_t) traits_promise_fns[&fd] = deep_copy(*promise_t);
     }
     if (!promise_t) promise_t = make_promise_type_ref(return_type);
@@ -7896,6 +7907,69 @@ void synth_coroutine_frames(SymbolTable& st, Node& root) {
     traits_before_scopes = true;
     synth_walk(st, root, {});
     traits_before_scopes = false;
+}
+
+// True when the function `fd`, whose scope is `fn`, is a member of a class
+// that is neither static nor a friend defined there.
+static bool has_enclosing_object(const Node& fd, const Scope& fn) {
+    const Scope* cls = fn.parent;
+    if (!cls || cls->kind != ScopeKind::Class || !cls->owning_decl) return false;
+    for (const Declaration* d : cls->owning_decl->hidden_friends)
+        if (d && d->ast_node == &fd) return false;
+    const Declaration* m = nullptr;
+    if (fd.children.size() > 1 && fd.children[1]
+        && fd.children[1]->kind == NodeKind::QualifiedName) {
+        m = fd.children[1]->resolved_decl;
+        if (!m && !fd.children[1]->children.empty() && fd.children[1]->children.back())
+            m = out_of_line_member_of(fd, *cls, fd.children[1]->children.back()->text);
+    } else if (auto* hits = cls->find_direct(coroutine_name_of(fd))) {
+        for (const Declaration* d : *hits)
+            if (d->ast_node == &fd) m = d;
+    }
+    return !m || !static_member_fn(*m);
+}
+
+NodePtr awaited_value_type(SymbolTable& st, const Node& co, const Scope* at,
+                           const Declaration** resume) {
+    // The pass itself asks through `awaited_type`.
+    if (coro_promise_cls || !at) return nullptr;
+    const Scope* fn = at;
+    while (fn && fn->kind != ScopeKind::Function) fn = fn->parent;
+    const Node* fd = fn ? fn->ast_node : nullptr;
+    if (!fd || fd->kind != NodeKind::FuncDef || fd->children.empty() || !fd->children[0])
+        return nullptr;
+    NodePtr promise_type = promise_type_via_traits(*fd);
+    // An instance and an out-of-line member get their frame, and the
+    // trait's promise with it, only after resolution.
+    if (!promise_type && !traits_specialisations.empty()) {
+        // In a template the parameter types that choose it are not known.
+        for (const Scope* s = fn->parent; s; s = s->parent)
+            if (s->kind == ScopeKind::TemplateParams
+                || (s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->is_template))
+                return nullptr;
+        bool matches = false;
+        promise_type = traits_promise_type(st, *fd, *fd->children[0],
+                                           has_enclosing_object(*fd, *fn), &matches);
+        if (!promise_type && matches) return nullptr;
+    }
+    if (!promise_type) {
+        const Node* r = fd->children[0].get();
+        while (r->kind == NodeKind::QualifiedType && !r->children.empty() && r->children[0])
+            r = r->children[0].get();
+        promise_type = make_node(NodeKind::QualifiedName, co);
+        promise_type->children.push_back(deep_copy(*r));
+        promise_type->children.push_back(make_name_ref(st.intern("promise_type"), co));
+    }
+    const Declaration* promise =
+        resolve_promise_class(st, const_cast<Scope*>(fn), *promise_type);
+    if (!promise || promise->is_template || promise->is_dependent) return nullptr;
+    const Scope* outer = coro_user_body_scope;
+    coro_promise_cls = promise;
+    coro_user_body_scope = at;
+    NodePtr t = awaited_type(st, co, at, resume);
+    coro_promise_cls = nullptr;
+    coro_user_body_scope = outer;
+    return t;
 }
 
 NodePtr promise_type_via_traits(const Node& fd) {
