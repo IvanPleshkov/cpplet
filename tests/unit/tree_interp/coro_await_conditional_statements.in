@@ -1,0 +1,37 @@
+// #3245 — a `co_await` under `&&` / `||` / `?:` in a `co_return` operand,
+// a `do` / `for` exit test, a `switch` condition, a nested `?:` and an
+// assignment runs only when its operand is evaluated (clang 18: 42).
+// `trace`: 1 await_ready, 2 await_suspend, 3 await_resume.
+#include <coroutine>
+struct Task {
+  struct promise_type {
+    int val = -1;
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int v) { val = v; }
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+long long trace = 0;
+void ev(int d) { trace = trace * 10 + d; }
+struct Aw { int v; bool await_ready() { ev(1); return false; } void await_suspend(std::coroutine_handle<>) { ev(2); } int await_resume() { ev(3); return v; } };
+bool no() { return false; }
+bool yes() { return true; }
+int run(Task t) { while (!t.h.done()) t.h.resume(); int v = t.h.promise().val; t.h.destroy(); return v; }
+Task r1() { co_return no() && co_await Aw{1} == 1 ? 10 : 20; }
+Task r2() { int n = 0; do { ++n; } while (n < 2 || co_await Aw{0} != 0); co_return n; }
+Task r3() { int s = 0; for (int i = 0; i < 4 && (i < 2 || co_await Aw{i} > 2); ++i) s += i; co_return s; }
+Task r4() { switch (yes() ? 1 : co_await Aw{2}) { case 1: co_return 7; default: co_return 8; } }
+Task r5() { int k = yes() ? (no() ? co_await Aw{5} : 6) : co_await Aw{7}; co_return k; }
+Task r6() { int a = 3; a = a > 2 || co_await Aw{1}; co_return a; }
+int main() {
+  trace = 0; if (run(r1()) != 20 || trace != 0) return 50;
+  trace = 0; if (run(r2()) != 2 || trace != 123) return 51;
+  trace = 0; if (run(r3()) != 1 || trace != 123) return 52;
+  trace = 0; if (run(r4()) != 7 || trace != 0) return 53;
+  trace = 0; if (run(r5()) != 6 || trace != 0) return 54;
+  trace = 0; if (run(r6()) != 1 || trace != 0) return 55;
+  return 42;
+}
