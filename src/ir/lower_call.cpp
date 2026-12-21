@@ -4962,7 +4962,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
            && cv_core->children.size() == 1 && cv_core->children[0]) {
         cv_core = cv_core->children[0].get();
     }
-    TypePtr cv_target;
+    TypePtr cv_target = nullptr;
     if (cv_core != &callee) {
         cv_target = lower_type(*cv_core);
         if (cv_target && cv_target->kind == TypeKind::Struct
