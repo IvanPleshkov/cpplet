@@ -1,0 +1,72 @@
+// #3223 — an inherited constructor has the default arguments of the base
+// constructor it names: a mem-initializer `B2(a)` reaching `using
+// B1::B1;` over `B1(int a, D x = D(7))` passes `D(7)`, as `B2 b(1);` does.
+// And [over.match.best.general]/2.7: otherwise equal, a constructor of the
+// derived class itself (written or implicit) beats an inherited one whose
+// parameters have the same types for every argument — so the defaults
+// that now make `C(int = 4)` viable for `E e;` never displace `E()`.
+int n = 0;
+int which = 0;
+struct D {
+    int id;
+    D(int i) : id(i) { n = n * 10 + i; }
+    D(const D& o) : id(o.id) { n = n * 10 + 8; }
+    ~D() { n = n * 10 + id; }
+};
+struct B1 { D d; B1(int a, D x = D(7)) : d(a) {} };
+struct B2 : B1 { using B1::B1; };
+struct B3 : B2 { B3(int a) : B2(a) {} };
+struct B4 : B2 { B4() : B2(2, D(3)) {} };
+// two levels of inheriting constructors
+struct B5 : B2 { using B2::B2; };
+struct B6 : B5 { B6() : B5(4) {} };
+// scalar defaults through an inherited constructor
+struct S1 { int a, b; S1(int x, int y = 40) : a(x), b(y) {} };
+struct S2 : S1 { using S1::S1; };
+struct S3 : S2 { S3() : S2(2) {} };
+// /2.7 — the derived class's own constructors against inherited ones
+struct C { C(int a = 4) : v(a) { which = 1; } C(const C& o) : v(o.v + 100) { which = 2; } int v; };
+struct E : C { using C::C; };
+struct G : C { using C::C; G() : C(7) { which = 3; } };
+struct H : C { using C::C; H(int a, int = 0) : C(a * 2) { which = 5; } };
+struct P1 { P1(int a, int b = 0) : v(a + b) { which = 6; } int v; };
+struct Q1 : P1 { using P1::P1; Q1(int a) : P1(a, 100) { which = 7; } };
+struct Q2 : P1 { using P1::P1; Q2(long a) : P1(int(a), 100) { which = 8; } };
+int main() {
+    { B3 b(1); }
+    if (n != 7171) return 50;
+    n = 0;
+    { B2 b(1); }
+    if (n != 7171) return 51;
+    n = 0;
+    { B4 b; }
+    if (n != 3232) return 52;
+    n = 0;
+    { B6 b; }
+    if (n != 7474) return 53;
+    S3 s;
+    if (s.a + s.b != 42) return 54;
+    S2 s2(1);
+    if (s2.a + s2.b != 41) return 55;
+    E e;                                   // E's implicit E(), which calls C(4)
+    if (e.v != 4 || which != 1) return 56;
+    E e2{};
+    if (e2.v != 4) return 57;
+    E e3(9);
+    if (e3.v != 9) return 58;
+    E ec(e);                               // E's implicit copy, then C(const C&)
+    if (ec.v != 104 || which != 2) return 59;
+    G g;
+    if (g.v != 7 || which != 3) return 60;
+    H h(3);                                // H(int, int = 0) over C(int = 4)
+    if (h.v != 6 || which != 5) return 61;
+    Q1 q(1);                               // Q1(int) over P1(int, int = 0)
+    if (q.v != 101 || which != 7) return 62;
+    Q1 q2(1, 2);
+    if (q2.v != 3 || which != 6) return 63;
+    Q2 q3(1);                              // the inherited exact match beats Q2(long)
+    if (q3.v != 1 || which != 6) return 64;
+    Q2 q4(1L);
+    if (q4.v != 101 || which != 8) return 65;
+    return 42;
+}

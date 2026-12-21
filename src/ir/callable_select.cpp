@@ -73,7 +73,20 @@ const Node* param_decl_in(const Node* ast, std::size_t index);
 const Node* default_of(const Node* pd);
 const Node* own_default_arg(const Function& ctor, std::size_t index) {
     const Node* own = default_of(param_decl_in(ctor.ast_back, index));
-    return own ? own : default_of(param_decl_in(ctor.out_of_line_definition, index));
+    if (!own) own = default_of(param_decl_in(ctor.out_of_line_definition, index));
+    // #3223 — an INHERITED constructor (the `using B::B;` forwarder,
+    // #2927) has the parameters of the base constructor it names, and
+    // its default arguments ([namespace.udecl]/1, [over.match.funcs]/9:
+    // lookup finds the base constructor itself). The forwarder's own
+    // `ast_back` is the derived class's anchor, which spells none, so
+    // `B3(int a) : B2(a) {}` over `B1(int, D x = D(7))` found no viable
+    // `B2(int)` and dropped the mem-initializer.
+    for (const Function* from = ctor.inherited_from; !own && from;
+         from = from->inherited_from) {
+        own = default_of(param_decl_in(from->ast_back, index));
+        if (!own) own = default_of(param_decl_in(from->out_of_line_definition, index));
+    }
+    return own;
 }
 }
 
@@ -2914,11 +2927,33 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         }
         const bool standard_orderings =
             !special_ctor_may_be_missing(cls, arg_types);
+        // #3223 r2 — [over.match.best.general]/2.7: otherwise equal, a
+        // constructor of `cls` itself (a written or implicit one) beats a
+        // constructor inherited from a base (`using B::B;`,
+        // `Function::inherited_from`) when, for every argument, the
+        // corresponding parameters of the two have the same type. Once an
+        // inherited constructor's default arguments count (#3223), `D(int)`
+        // ties `B(int, int = 0)` for `D d(1)` and `E`'s implicit `E()`
+        // ties `C(int = 4)` for `E e;` — both decided here, nothing else.
+        auto own_beats_inherited = [&](const Scored& a, const Scored& b) {
+            if (a.fn->inherited_from || !b.fn->inherited_from) return false;
+            if (a.per_arg != b.per_arg) return false;
+            for (std::size_t i = 0; i < arg_types.size(); ++i) {
+                const std::size_t p = i + 1;    // params[0] is `this`
+                if (p >= a.fn->params.size() || p >= b.fn->params.size()
+                    || !a.fn->params[p] || !b.fn->params[p]
+                    || !a.fn->params[p]->type
+                    || a.fn->params[p]->type != b.fn->params[p]->type)
+                    return false;
+            }
+            return true;
+        };
         const Scored* winner = nullptr;
         for (const Scored* a : tied) {
             bool beats_all = true;
             for (const Scored* b : tied) {
                 if (a == b) continue;
+                if (own_beats_inherited(*a, *b)) continue;
                 if (a->per_arg != b->per_arg
                     || !udc_ref_binding_better(ti, *a->fn, *b->fn, arg_types,
                                                arg_is_const, veto,
