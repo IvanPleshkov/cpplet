@@ -2224,6 +2224,58 @@ NodePtr store_branch_flag(SymbolTable& st, NodePtr cond, Declaration* frame_decl
     return make_expr_stmt(std::move(assign), src);
 }
 
+// Defined with the reference-temporary split.
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at);
+
+// Each `co_await` in `e` becomes an lvalue of the type it yields; false when
+// that type of one is not known.
+bool replace_awaits_by_type(SymbolTable& st, NodePtr& e) {
+    if (!e || !body_has_co(*e)) return true;
+    if (e->kind == NodeKind::CoAwaitExpr) {
+        NodePtr t = awaited_type(st, *e, coro_user_body_scope);
+        if (!t) return false;
+        const Node* bare = t.get();
+        while (bare->kind == NodeKind::ReferenceType && !bare->children.empty())
+            bare = bare->children[0].get();
+        auto value = make_node(NodeKind::NamedCast, *e);
+        value->text = st.intern("static_cast");
+        value->keyword_id = KeywordId::StaticCast;
+        value->children.push_back(make_lvalue_ref_type(*bare, *e));
+        value->children.push_back(make_name_ref(st.intern("__cpplet_awaited"), *e));
+        e = std::move(value);
+        return true;
+    }
+    for (NodePtr& c : e->children)
+        if (!replace_awaits_by_type(st, c)) return false;
+    return true;
+}
+
+// The type of the condition `e` of a `switch`, when it is known before its
+// suspensions are hoisted and is an integer or enumeration type; null
+// otherwise (a class with a conversion function included).
+const Node* switch_value_type(SymbolTable& st, const Node& e, NodePtr& holder) {
+    NodePtr typed = deep_copy(e);
+    if (!replace_awaits_by_type(st, typed)) return nullptr;
+    holder = infer_operand_type(*typed, st);
+    const Node* t = holder ? strip_ref_cv_alias(holder.get()) : nullptr;
+    if (!t) return nullptr;
+    if (t->kind == NodeKind::BuiltinType)
+        return t->keyword_id == KeywordId::Auto || t->keyword_id == KeywordId::Void ? nullptr : t;
+    return names_enum(t) ? t : nullptr;
+}
+
+// `__frame-><fld> = <cond>;`, the condition of a `switch` in a frame member
+// of its type `type`.
+NodePtr store_switch_value(SymbolTable& st, NodePtr cond, const Node& type,
+                           Declaration* frame_decl, std::string_view fld, const Node& src) {
+    if (!add_awaiter_field(st, coro_frame_body_for_spill, &type, fld, src)) return nullptr;
+    auto assign = make_node(NodeKind::BinaryOp, src);
+    assign->punct_id = PunctuatorId::Assign;
+    assign->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
+    assign->children.push_back(std::move(cond));
+    return make_expr_stmt(std::move(assign), src);
+}
+
 // Hoist the suspend protocol of every `co_await` / `co_yield` in the
 // expression at `slot` into `pre`, in evaluation order, and leave each
 // one's `await_resume()` call where it was. A suspend point evaluated
@@ -2423,15 +2475,26 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                 // An `if` condition (a flattened loop's exit test
                 // included) is a full-expression: its awaiters end
                 // before the branch, so the branch reads the condition
-                // from a frame flag stored ahead of their ends.
-                if (c.kind == NodeKind::IfStmt) coro_awaiter_ends = &awaiter_ends;
+                // from a frame flag stored ahead of their ends. So is the
+                // condition of a `switch`, stored as the value it is; one
+                // whose type is not known here keeps its awaiters unended.
+                NodePtr holder;
+                const Node* switch_type =
+                    c.kind == NodeKind::SwitchStmt && body_has_co(*c.children[0])
+                        ? switch_value_type(st, *c.children[0], holder) : nullptr;
+                if (c.kind == NodeKind::IfStmt || switch_type)
+                    coro_awaiter_ends = &awaiter_ends;
                 hoist_suspends(st, c.children[0], frame_decl, pre);
                 coro_awaiter_ends = nullptr;
                 if (!awaiter_ends.empty()) {
                     const int k = ++flatten_label_counter;
                     std::string_view fld = st.intern("__sc_" + std::to_string(k));
-                    if (NodePtr store = store_branch_flag(st, std::move(c.children[0]),
-                                                          frame_decl, fld, c)) {
+                    NodePtr store =
+                        switch_type
+                            ? store_switch_value(st, std::move(c.children[0]), *switch_type,
+                                                 frame_decl, fld, c)
+                            : store_branch_flag(st, std::move(c.children[0]), frame_decl, fld, c);
+                    if (store) {
                         pre.push_back(std::move(store));
                         c.children[0] = make_arrow_access(frame_ref(frame_decl, c), fld, c);
                     }

@@ -1,0 +1,121 @@
+// #3284 — [stmt.select.general]/4, [class.temporary]/4: the condition of a
+// `switch` is a full-expression, so the awaiters of its `co_await`s end once
+// its value is known, before the statement selected runs: for an integer or
+// an enumeration, alone or in an expression, in a loop, in a template, left
+// by `co_return` or `throw`, or destroyed while suspended in the condition.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+using std::coroutine_handle;
+struct R {
+  struct promise_type {
+    R get_return_object() { return {coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { ev("unh"); }
+    void return_void() {}
+  };
+  coroutine_handle<promise_type> h;
+};
+template <class T> struct A {
+  T v;
+  bool await_ready() { return false; }
+  void await_suspend(coroutine_handle<>) {}
+  T await_resume() { return v; }
+  ~A() { ev("~A"); }
+};
+struct L { int k; ~L() { ev("~L", k); } };
+enum class E { a, b = 3 };
+enum U : unsigned char { u1 = 1, u9 = 200 };
+struct P { E e; long l; };
+int twice(int x) { return 2 * x; }
+
+R exits(int n) {
+  L l{n};
+  switch (co_await A<int>{n}) {
+    case 1: ev("one"); co_await A<int>{5}; break;
+    case 2: { L m{8}; co_return; }
+    case 3: throw 1;
+    default: ev("def");
+  }
+  ev("end");
+}
+R enums(int n) {
+  switch (co_await A<E>{n == 1 ? E::a : E::b}) { case E::a: ev("a"); break; case E::b: ev("b"); }
+  switch (co_await A<U>{n == 1 ? u9 : u1}) { case u9: ev("u9"); break; default: ev("d"); }
+  switch ((co_await A<P>{{n == 1 ? E::a : E::b, 5}}).e) { case E::a: ev("a"); break; default: ev("d"); }
+}
+R loop(int n) {
+  for (int i = 0; i < 3; ++i) {
+    switch (co_await A<const long long>{n + i}) { case 1: ev("c"); continue; case 3: ev("t"); break; }
+    ev("x");
+  }
+}
+R expressions(int n) {
+  switch (twice(co_await A<int>{n})) { case 2: ev("t2"); break; case 4: ev("t4"); }
+  switch (co_await A<char>{static_cast<char>(n)} * 1000000 + 1) { case 1000001: ev("p"); break; default: ev("q"); }
+  switch (n > 1 ? co_await A<int>{n} : 7) { case 7: ev("s"); break; case 2: ev("two"); }
+  int i = 0;
+  switch (i = co_await A<int>{n}) { case 1: ev("i", i); break; default: ev("j", i); }
+}
+template <class T> R generic(T n) {
+  switch (co_await A<T>{n}) { case T(1): ev("g"); break; default: ev("h"); }
+}
+R nested(int n) {
+  try {
+    switch (co_await A<int>{n}) {
+      case 1:
+        try {
+          switch (co_await A<int>{n}) { case 1: throw 1; }
+        } catch (int) { ev("in"); }
+        break;
+      case 2: throw 2;
+    }
+  } catch (int) { ev("out"); }
+}
+void run(R r) {
+  while (!r.h.done()) { ev("."); r.h.resume(); }
+  r.h.destroy();
+}
+void drop(R r) { r.h.destroy(); }
+int main() {
+  run(exits(1));
+  if (!logged(". ~A one . ~A end ~L1 ")) return 50;
+  run(exits(2));
+  if (!logged(". ~A ~L8 ~L2 ")) return 51;
+  run(exits(3));
+  if (!logged(". ~A ~L3 unh ")) return 52;
+  run(exits(4));
+  if (!logged(". ~A def end ~L4 ")) return 53;
+  drop(exits(1));
+  if (!logged("~A ~L1 ")) return 54;
+  run(enums(1));
+  if (!logged(". ~A a . ~A u9 . ~A a ")) return 55;
+  run(enums(2));
+  if (!logged(". ~A b . ~A d . ~A d ")) return 56;
+  run(loop(1));
+  if (!logged(". ~A c . ~A x . ~A t x ")) return 57;
+  run(expressions(1));
+  if (!logged(". ~A t2 . ~A p s . ~A i1 ")) return 58;
+  run(expressions(2));
+  if (!logged(". ~A t4 . ~A q . ~A two . ~A j2 ")) return 59;
+  { run(generic(1)); run(generic('x')); }
+  if (!logged(". ~A g . ~A h ")) return 60;
+  { run(nested(1)); run(nested(2)); drop(nested(1)); }
+  if (!logged(". ~A . ~A in . ~A out ~A ")) return 61;
+  return 42;
+}
