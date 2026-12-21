@@ -1,0 +1,39 @@
+// #3229 / #2811 — once the head of `a * b, …;` is a value (a parameter),
+// nothing in the statement declares: `fn(2)` with `fn` a TYPE is a
+// functional cast and `fz()` is a call. A qualified head that is a static
+// data member of function-pointer type, `S::h(*p)() = 42;`, is a call too.
+// A head that is a type keeps declaring, a function among its declarators.
+int n = 0;
+struct K { int v; };
+K operator*(K a, K b) { ++n; return {a.v * b.v}; }
+struct fn { fn(int x) { n += x * 10; } };
+int fz() { n += 100; return 0; }
+void f1(K a, K b) { a * b, fn(2); }        // 1 + 20
+void f2(K a, K b) { a * b, fz(); }         // 1 + 100
+void f3(K a, K b) { a * b, b, fn(1), fz(); }  // 1 + 10 + 100
+
+int g = 0;
+int& get() { return g; }
+using Fn = int& (*)();
+Fn hf(int) { return get; }
+struct S { static Fn (*h)(int); };
+Fn (*S::h)(int) = hf;
+
+K made{7};
+K* make() { return &made; }
+
+int main() {
+  f1(K{6}, K{3});
+  if (n != 21) return 50;
+  f2(K{6}, K{3});
+  if (n != 122) return 51;
+  f3(K{6}, K{3});
+  if (n != 233) return 52;
+  int v = 3, *p = &v;
+  { S::h(*p)() = 42; }
+  if (g != 42) return 53;
+  // the type head: a pointer and a block-scope function declaration
+  K *kp = nullptr, *make();
+  if (kp || make()->v != 7) return 54;
+  return 42;
+}

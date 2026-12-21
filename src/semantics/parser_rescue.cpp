@@ -474,9 +474,6 @@ NodePtr braced_product_from_decl(Node& vd) {
 // it the direct-initialised `VarDecl(a, fn, ParenExpr(2))` (several
 // arguments: `ParenGroup(ArgList(…))`); with `fn` a function or a value
 // that is the call `fn(2)`.
-bool is_known_value_or_function(const ValueScopes& scopes,
-                                std::string_view name);
-
 bool is_comma_continuation(const Node& n, std::string_view head,
                            const ValueScopes& scopes) {
     if (n.kind != NodeKind::VarDecl || n.is_pack
@@ -490,18 +487,43 @@ bool is_comma_continuation(const Node& n, std::string_view head,
         return false;
     }
     if (n.children.size() == 2) return is_known_value(scopes, nm->text);
+    // The head is a value, so nothing in this statement declares: the
+    // parenthesised operand is a call or, for a type `fn`, a functional
+    // cast (`a * b, fn(2);` constructs a temporary).
     const Node* init = n.children[2].get();
-    const bool call_args = init
+    return init
         && (init->kind == NodeKind::ParenExpr
             || (init->kind == NodeKind::ParenGroup
                 && init->children.size() == 1 && init->children[0]
                 && init->children[0]->kind == NodeKind::ArgList));
-    return call_args && is_known_value_or_function(scopes, nm->text);
+}
+
+// `a * b, fz();`: the empty parentheses make the replayed declarator a
+// function declaration, `FuncDecl(NameRef a, NameRef fz, ParamList)`;
+// with the head a value it is the call `fz()`.
+bool is_empty_call_continuation(const Node& n, std::string_view head) {
+    return n.kind == NodeKind::FuncDecl && n.children.size() == 3
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && n.children[0]->text == head && n.children[1]
+        && n.children[1]->kind == NodeKind::NameRef && n.children[2]
+        && n.children[2]->kind == NodeKind::ParamList
+        && n.children[2]->children.empty()
+        && n.keyword_id == KeywordId::Invalid && !n.is_volatile_method
+        && n.punct_id == PunctuatorId::Invalid && !n.is_noexcept
+        && !n.is_defaulted && !n.is_deleted && !n.is_pure_virtual
+        && !n.is_final;
 }
 
 // The operand a continuation accepted above stands for: the name, or
 // the call `fn(args)` of its parenthesised initializer.
 NodePtr comma_continuation_operand(Node& n) {
+    if (n.kind == NodeKind::FuncDecl) {
+        auto call = make_node(NodeKind::CallExpr, *n.children[1]);
+        auto args = make_node(NodeKind::ArgList, *n.children[2]);
+        call->children.push_back(std::move(n.children[1]));
+        call->children.push_back(std::move(args));
+        return call;
+    }
     if (n.children.size() == 2) return std::move(n.children[1]);
     Node& init = *n.children[2];
     NodePtr args;
@@ -528,7 +550,8 @@ void absorb_comma_continuations(ChildList& children, std::size_t i,
     std::size_t j = i + 1;
     for (; j < children.size(); ++j) {
         Node* n = children[j].get();
-        if (!n || !is_comma_continuation(*n, head, scopes)) break;
+        if (!n || (!is_comma_continuation(*n, head, scopes)
+                   && !is_empty_call_continuation(*n, head))) break;
         tail.push_back(comma_continuation_operand(*n));
     }
     if (tail.empty()) return;
@@ -634,14 +657,21 @@ std::string_view declared_function_name(const Node& n) {
     return n.children[1]->text;
 }
 
-// Every name a FuncDef / FuncDecl in the translation unit introduces,
-// a member function's included (#2811).
-void collect_function_names(const Node& n, TypeNames& out) {
+// Every name a FuncDef / FuncDecl or a VarDecl in the translation unit
+// introduces, members included (#2811): a function, or a variable that a
+// call can go through — a static data member of function-pointer type,
+// `static Fn (*h)(int);`. A parameter is not counted.
+void collect_value_names(const Node& n, TypeNames& out) {
     if (std::string_view fn = declared_function_name(n); !fn.empty()) {
         out.insert(fn);
     }
+    if (n.kind == NodeKind::VarDecl) {
+        if (std::string_view v = declared_value_name(n); !v.empty()) {
+            out.insert(v);
+        }
+    }
     for (const auto& c : n.children) {
-        if (c) collect_function_names(*c, out);
+        if (c) collect_value_names(*c, out);
     }
 }
 
@@ -659,8 +689,8 @@ bool is_known_value_or_function(const ValueScopes& scopes,
 // #2811 — `N::h(*p)() = 42;`, `S::h(*p)() = 42;`: a head qualified by a
 // namespace or a class, `QualifiedName(N, h)`, whose last component is a
 // plain name. Its frame is gone by the time a block uses it, so the
-// evidence is TU-wide instead (`FunctionNames`): the last component is
-// declared as a function somewhere and as a type nowhere.
+// evidence is TU-wide instead (`collect_value_names`): the last component
+// is declared as a function or a variable somewhere and as a type nowhere.
 bool qualified_function_head(const Node& head) {
     return head.kind == NodeKind::QualifiedName && head.children.size() >= 2
         && head.children.back()
@@ -883,7 +913,7 @@ void mark_deduced_function_instantiations(Node& node) {
 }
 
 void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
-                     const TypeNames& types, const TypeNames& functions) {
+                     const TypeNames& types, const TypeNames& values) {
     // A function's name belongs to the ENCLOSING scope, so it is
     // recorded before a FuncDef opens its own frame (#2750).
     if (std::string_view fn = declared_function_name(node);
@@ -925,7 +955,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
             const bool qualified = head && qualified_function_head(*head);
             if (qualified) head = head->children.back().get();
             if (head && !types.count(head->text)
-                && (qualified ? functions.count(head->text) != 0
+                && (qualified ? values.count(head->text) != 0
                               : is_known_value_or_function(scopes,
                                                            head->text))) {
                 const std::string_view name = qualified ? std::string_view{}
@@ -942,7 +972,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
         walk_decl_stmts(*c,
                         node.kind == NodeKind::ParenGroup ? parent
                                                           : node.kind,
-                        scopes, types, functions);
+                        scopes, types, values);
     }
 
     if (frame) scopes.pop_back();
@@ -957,9 +987,9 @@ void parser_rescue(Node& root) {
     TypeNames types;
     collect_type_names(root, types);
     ValueScopes scopes;
-    TypeNames functions;
-    collect_function_names(root, functions);
-    walk_decl_stmts(root, NodeKind::Root, scopes, types, functions);
+    TypeNames values;
+    collect_value_names(root, values);
+    walk_decl_stmts(root, NodeKind::Root, scopes, types, values);
 }
 
 }  // namespace semantics
