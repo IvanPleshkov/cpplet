@@ -1,0 +1,32 @@
+// #3235 — a layout asked for while classes are still being laid out
+// (an `alignas(T)` member of a class template, evaluated before any
+// vtable exists) must not freeze the layout of a class with a virtual
+// base: `sizeof(VB)` stays 32 on LP64 program-wide, and an object of
+// that size fits the buffer `Blk<VB>` provides.
+#include <new>
+struct B { int b = 1; virtual ~B() {} };
+struct VB : virtual B { int w = 11; };
+template<class T> struct Blk { alignas(T) unsigned char st[sizeof(T)]; };
+// the same through a plain base, a member and a deeper hierarchy
+struct P { virtual int f() { return 1; } int p = 2; };
+struct Q : P { int q = 3; };
+struct HasP { P m; int z = 4; };
+struct V2 : virtual Q { int w2 = 5; };
+template<class T> struct Al { alignas(T) char c; };
+int main() {
+    Blk<VB> k;
+    Al<Q> a1; Al<HasP> a2; Al<V2> a3; Al<P> a4;
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    if (sizeof(VB) != sizeof(k.st)) return 50;
+    if (sizeof(k) < sizeof(VB)) return 51;
+    VB* p = new (k.st) VB;
+    if (p->w != 11 || p->b != 1) return 52;
+    p->~VB();
+    if (sizeof(Q) != sizeof(void*) + 2 * sizeof(int)) return 53;
+    if (sizeof(HasP) != 2 * sizeof(void*) + sizeof(void*)) return 54;
+    V2 v;
+    if (v.w2 != 5 || v.q != 3 || v.p != 2 || v.f() != 1) return 55;
+    if (alignof(V2) != alignof(void*)) return 56;
+    if (sizeof(VB) != (sizeof(void*) == 8 ? 32 : 16)) return 57;
+    return 42;
+}

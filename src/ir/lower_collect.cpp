@@ -1221,12 +1221,24 @@ bool Lowerer::matches_override(Function* base, Function* derived) {
 // correct; dispatch through later bases would need multi-vtable +
 // this-pointer adjustment and sits with Phase 5e.
 void Lowerer::build_vtables() {
+    // #3235 — a layout asked for BEFORE this pass (an `alignas(T)` or a
+    // `sizeof` evaluated while classes are flattened, `flatten_for_layout`)
+    // saw every class without its vtable, so a class with virtual
+    // functions was laid out as a non-dynamic one. Its own cached layout
+    // notices the change (`Class::Layout::dynamic` is part of its key),
+    // but the layout of a class built on it — a derived class, a class
+    // with a member of its type — does not: `struct VB : virtual B` kept
+    // a 4-byte `B` part and was 16 bytes instead of 32. When a class
+    // whose layout was computed gains its vtable here, every cached
+    // layout of the module is dropped and recomputed on its next use.
+    bool layout_went_stale = false;
     for (Class* cls : bases_first_order(module_->classes)) {
         if (!cls) continue;
         // CB-183.d — idempotency: skip classes whose vtable was
         // already built (re-run from `try_instantiate_ctor_template`
         // for newly-collected class instances must not append again).
         if (!cls->vtable.empty()) continue;
+
         // Append each direct base's vtable, deduping by Function*
         // identity so a virtual base reached through multiple
         // inheritance paths contributes its entries exactly once.
@@ -1269,7 +1281,12 @@ void Lowerer::build_vtables() {
                     static_cast<int>(cls->vtable.size() - 1);
             }
         }
+        if (!cls->vtable.empty() && cls->layout.valid && !cls->layout.dynamic)
+            layout_went_stale = true;
     }
+    if (layout_went_stale)
+        for (const auto& c : module_->classes)
+            if (c) c->layout.valid = false;
 }
 
 namespace {
