@@ -993,8 +993,13 @@ NodePtr rewrite_co_return(SymbolTable& st, Node& cr, Declaration* frame_decl,
         block->children.push_back(make_method_call_stmt(
             promise_ref(frame_decl, cr), "return_void", {}, cr));
     } else {
-        // `co_return E;`
+        // `co_return E;`; a comma expression is the one argument, not two.
         std::vector<NodePtr> args;
+        if (cr.children[0]->kind == NodeKind::CommaExpr) {
+            auto paren = make_node(NodeKind::ParenExpr, cr);
+            paren->children.push_back(std::move(cr.children[0]));
+            cr.children[0] = std::move(paren);
+        }
         args.push_back(std::move(cr.children[0]));
         block->children.push_back(make_expr_stmt(make_call(
             make_member_access(promise_ref(frame_decl, cr),
