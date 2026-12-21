@@ -1,0 +1,10 @@
+// #1886: `signed int` IS `int` for the ambiguity check: an `unsigned` argument converts equally
+// well to `signed int` and `long`, and an `int` to `signed long` and `signed char`.
+int f(signed int) { return 1; }
+int f(long) { return 2; }
+int g(signed long) { return 1; }
+int g(signed char) { return 2; }
+int main() {
+    unsigned u = 1;
+    return f(u) + g(1);
+}

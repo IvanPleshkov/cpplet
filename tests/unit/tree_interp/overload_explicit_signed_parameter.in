@@ -1,0 +1,12 @@
+// #1886, the valid twins: promotions and exact matches over parameters spelled with `signed`.
+int f(signed int) { return 1; }
+int f(long) { return 2; }
+int f(signed short) { return 3; }
+int main() {
+    short s = 1;
+    if (f(1) != 1) return 50;
+    if (f(s) != 3) return 51;
+    if (f((char)1) != 1) return 52;
+    if (f(1L) != 2) return 53;
+    return 42;
+}

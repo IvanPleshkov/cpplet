@@ -1,0 +1,20 @@
+// #1388: an lvalue cannot bind the only converting constructor `Box(M&&)` ([over.ics.ref]/3):
+// a returned reference parameter, a returned namespace-scope variable, a returned conditional
+// of two lvalues and a by-value argument are all refused.
+struct M {};
+struct Box {
+    int k;
+    Box(M&&) : k(42) {}
+};
+M g;
+int h(Box b) { return b.k; }
+Box ret(M& m) { return m; }
+Box ns() { return g; }
+Box cond(bool b) {
+    M m, n;
+    return b ? m : n;
+}
+int main() {
+    M m;
+    return h(m) + ret(m).k + ns().k + cond(true).k;
+}

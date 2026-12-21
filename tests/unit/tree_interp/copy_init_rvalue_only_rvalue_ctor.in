@@ -1,0 +1,21 @@
+// #1388, the valid twins: an rvalue and an implicitly movable local bind `Box(M&&)`.
+#include <utility>
+struct M {};
+struct Box {
+    int k;
+    Box(M&&) : k(42) {}
+};
+int h(Box b) { return b.k; }
+Box moved(M& m) { return std::move(m); }
+Box local() {
+    M m;
+    return m;
+}
+int main() {
+    M m;
+    if (h(M{}) != 42) return 50;
+    if (moved(m).k != 42) return 51;
+    if (local().k != 42) return 52;
+    if (h(std::move(m)) != 42) return 53;
+    return 42;
+}
