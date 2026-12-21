@@ -2520,6 +2520,74 @@ bool is_prvalue_init(const Node& e) {
            == value_category::OpCallCategory::PRValue;
 }
 
+// #2490 — how class `cls` (with its bases) converts to another type
+// through a conversion function ([class.conv.fct]): `Value` when it
+// declares one and every one it declares returns a non-reference (the
+// result is a prvalue a reference binds as a materialised temporary,
+// [dcl.init.ref]/5.3.2 and /5.4.1), `None` when it declares none, and
+// `Unknown` when one returns a reference (`operator A&()` binds the
+// reference directly, /5.1.2) or the class cannot be walked.
+enum class ConversionFunctions { None, Value, Unknown };
+ConversionFunctions conversion_functions_of(SymbolTable& st, const Declaration* cls,
+                                            int depth = 0) {
+    if (!cls || depth > 16) return ConversionFunctions::Unknown;
+    const Scope* s = class_member_scope(st, cls);
+    if (!s) return ConversionFunctions::Unknown;
+    ConversionFunctions out = ConversionFunctions::None;
+    for (const auto& kv : s->by_name) {
+        // A conversion function is filed as `operator <target>` (with
+        // the space; `operator new` / `delete` / `co_await` aside) — the
+        // target spelled by `spell_conversion_target`, `&` included.
+        const std::string_view k = kv.first;
+        if (k.substr(0, 9) != "operator " || k == "operator new" || k == "operator new[]"
+            || k == "operator delete" || k == "operator delete[]"
+            || k == "operator co_await")
+            continue;
+        if (k.find('&') != std::string_view::npos) return ConversionFunctions::Unknown;
+        out = ConversionFunctions::Value;
+    }
+    for (const Declaration* b : cls->bases) {
+        const ConversionFunctions bc = conversion_functions_of(st, b, depth + 1);
+        if (bc == ConversionFunctions::Unknown) return bc;
+        if (bc == ConversionFunctions::Value) out = bc;
+    }
+    return out;
+}
+
+// #2490 — does binding a reference to `to` from an expression of type
+// `from` materialise a temporary of `to` through a conversion FUNCTION?
+// `from` names a class whose conversion functions all return values, and
+// `to` is either a non-class type (`Cv cv; const int& r = cv;`) or a
+// class `from` does not derive from (`B b; const A& r = b;` with `B::
+// operator A()`), [dcl.init.ref]/5.3.2 and /5.4.1. A class pair related
+// by derivation binds directly, and anything this cannot prove answers
+// false (the declaration is then left alone).
+bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const Node* to,
+                                     const Scope* at) {
+    auto class_of = [&](const Node* t) -> const Declaration* {
+        if (!t || names_enum(t)
+            || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+                && t->kind != NodeKind::QualifiedName))
+            return nullptr;
+        const Declaration* d = class_decl_for_type(*t, st, at, st.instance_registry());
+        return d && d->kind == DeclKind::Type && d->ast_node
+                       && d->ast_node->kind == NodeKind::ClassDecl
+                   ? d
+                   : nullptr;
+    };
+    if (!from || !to) return false;
+    const Declaration* from_cls = class_of(from);
+    if (!from_cls || conversion_functions_of(st, from_cls) != ConversionFunctions::Value)
+        return false;
+    const bool to_scalar = (to->kind == NodeKind::BuiltinType
+                            && to->keyword_id != KeywordId::Auto
+                            && to->keyword_id != KeywordId::Void)
+                           || to->kind == NodeKind::PointerType || names_enum(to);
+    if (to_scalar) return true;
+    const Declaration* to_cls = class_of(to);
+    return to_cls && !is_derived_from(from_cls, to_cls);
+}
+
 // #2490 — a reference local bound to a temporary (`const int& r = f();`,
 // `auto&& c = mk(3);`) extends the temporary's lifetime to its own
 // ([class.temporary]/6), across every suspend point in its scope. The
@@ -2546,6 +2614,8 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         return t;
     };
     NodePtr t;
+    Declaration* x = find_decl_for_vardecl(func_scope, &vd);
+    const Scope* at = x && x->owning_scope ? x->owning_scope : func_scope;
     NodePtr to = strip(deep_copy(*vd.children[0]->children[0]));
     const bool to_auto = to && to->kind == NodeKind::BuiltinType
                          && to->keyword_id == KeywordId::Auto;
@@ -2566,7 +2636,14 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         const bool to_non_class = to && !to_auto
             && (to->kind == NodeKind::BuiltinType || to->kind == NodeKind::PointerType
                 || names_enum(to.get()));
-        t = (non_class || to_non_class) && !to_auto ? std::move(to) : std::move(p);
+        // A class prvalue bound to a reference to a class it does not
+        // derive from (`A&& r = B{7};` with `B::operator A()`) binds the
+        // conversion function's result, a temporary of the referenced
+        // class ([dcl.init.ref]/5.3.2).
+        const bool converted = !to_auto && !non_class && !to_non_class
+            && binds_converted_class_temporary(st, p.get(), to.get(), at);
+        t = (non_class || to_non_class || converted) && !to_auto ? std::move(to)
+                                                                  : std::move(p);
     } else if (vd.children[2]->kind == NodeKind::StringLit && to && !to_auto
                && (to->kind == NodeKind::NameRef || to->kind == NodeKind::TemplateId
                    || to->kind == NodeKind::QualifiedName)
@@ -2579,13 +2656,22 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         // [dcl.init.ref]/5.4.2 — an lvalue of ANOTHER arithmetic type
         // (`const long& r = k;` with `int k`), or of an enumeration
         // (`const int& r = e;`): the reference binds a temporary of the
-        // referenced type, copy-initialised from it.
+        // referenced type, copy-initialised from it. So does an lvalue of
+        // a class converted by its conversion function (`const int& r =
+        // cv;`, `const A& r = b;`, /5.3.2), and an array bound to a
+        // reference to a pointer (`const int* const& p = arr;`: the
+        // array-to-pointer conversion's prvalue, /5.4.2).
         NodePtr from = strip(operand_or_declared_type(*vd.children[2], st));
         auto arith = [](const Node* b) {
             return b && b->kind == NodeKind::BuiltinType && b->keyword_id != KeywordId::Auto
                    && b->keyword_id != KeywordId::Void;
         };
-        if (arith(to.get())
+        if (to && !to_auto
+            && (binds_converted_class_temporary(st, from.get(), to.get(), at)
+                || (from && from->kind == NodeKind::ArrayType
+                    && to->kind == NodeKind::PointerType)))
+            t = std::move(to);
+        else if (arith(to.get())
             && ((arith(from.get())
                  && (from->keyword_id != to->keyword_id
                      || builtin_identity_modifiers(from->keyword_id, from->type_modifiers)
@@ -2594,7 +2680,6 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
             t = std::move(to);
     }
     if (!t) return nullptr;
-    Declaration* x = find_decl_for_vardecl(func_scope, &vd);
     if (!x || x->is_static_local || !x->owning_scope) return nullptr;
     if (!t || t->kind == NodeKind::ArrayType || t->kind == NodeKind::ReferenceType
         || (t->kind == NodeKind::BuiltinType

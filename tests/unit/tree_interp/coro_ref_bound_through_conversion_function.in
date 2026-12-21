@@ -1,0 +1,66 @@
+// #2490 — a coroutine's reference local bound through a conversion
+// function to a temporary keeps that temporary in the frame across a
+// suspend point ([class.temporary]/6, [dcl.init.ref]/5.3.2, /5.4); a
+// reference that binds directly (a base of the initializer's class, an
+// `operator A&()` result) still aliases the original object.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+int ctors = 0, copies = 0, dtors = 0, seen = -1;
+struct A {
+    int v;
+    A(int x) : v(x) { ++ctors; }
+    A(const A& o) : v(o.v) { ++copies; }
+    ~A() { ++dtors; v = -99; }
+};
+struct B { int w; operator A() const { return A{w}; } };
+struct Cv { int k; operator int() const { return k; } };
+struct Base { int b; };
+struct Derived : Base { operator int() const { return 1000; } };
+struct Holder { A a{30}; operator A&() { return a; } };
+
+Gen g(int m) {
+    B b{5};
+    if (m == 0) { const A& r = b; co_yield 1; seen = r.v; }
+    else if (m == 1) { A&& r = B{7}; co_yield 1; seen = r.v; }
+    else if (m == 2) { Cv cv{8}; const int& r = cv; cv.k = 0; co_yield 1; seen = r; }
+    else if (m == 3) { const long& r = Cv{9}; co_yield 1; seen = (int)r; }
+    else if (m == 4) {
+        int arr[3] = {1, 2, 3};
+        const int* const& p = arr;
+        co_yield 1;
+        seen = p[2] * 4;
+    }
+    else if (m == 5) { Derived d; d.b = 13; const Base& r = d; d.b = 14; co_yield 1; seen = r.b; }
+    else { Holder h; A& r = h; co_yield 1; h.a.v = 15; seen = r.v; }
+}
+
+int main() {
+    for (int m = 0; m < 7; ++m) {
+        ctors = copies = dtors = 0;
+        seen = -1;
+        Gen t = g(m);
+        t.h.resume();
+        const int d_at_suspend = dtors;
+        t.h.resume();
+        if (d_at_suspend != 0) return 50 + m * 10;
+        const int want[] = {5, 7, 8, 9, 12, 14, 15};
+        if (seen != want[m]) return 51 + m * 10;
+        if (copies != 0) return 52 + m * 10;
+        if (m < 2 && (ctors != 1 || dtors != 1)) return 53 + m * 10;
+        if (m == 6 && (ctors != 1 || dtors != 1)) return 54 + m * 10;
+        t.h.destroy();
+    }
+    return 42;
+}
