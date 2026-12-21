@@ -446,13 +446,26 @@ public:
         const bool less_value_operand = is_punct(left, PunctuatorId::Less)
             && tail_is_paren_expr && tail->children.size() == 1
             && never_a_parameter(tail->children[0].get());
+        // #3215 — `bool c = ca < int(cb) > 0;`: the `<` is a less-than
+        // (`comparison_by_operand_after_angle`), so `int(cb)` is its
+        // operand, a functional cast.
+        bool less_comparison = false;
+        if (is_punct(left, PunctuatorId::Less)) {
+            const std::size_t lt = index_alive_offset(p, i, -1);
+            const angle::Match m = angle::match_forward(
+                p, lt, angle::kFwdExpressionAngle);
+            less_comparison = m.matched && !m.split_close
+                && comparison_by_operand_after_angle(
+                       p, index_alive_offset(p, lt, -1), m.close_idx);
+        }
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
                 || is_binary_infix_punct(peek(p, i, -1))
                 || is_infix_star_amp(peek(p, i, -1))
                 || unmatched_less
                 || unmatched_greater
-                || less_value_operand)) {
+                || less_value_operand
+                || less_comparison)) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup

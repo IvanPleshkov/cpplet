@@ -2218,6 +2218,15 @@ public:
         if (!is_punct(term, PunctuatorId::Greater)
             && !is_punct(term, PunctuatorId::RightShift)
             && !is_punct(term, PunctuatorId::Comma)) return {};
+        // #3215 — `bool c = ca < int(cb) > 0;`: the span is a comparison
+        // chain (see `comparison_by_operand_after_angle`), and `int(cb)`
+        // is a functional cast, not a function type.
+        if (is_punct(term, PunctuatorId::Greater)
+            && is_punct(peek(p, i, -1), PunctuatorId::Less)) {
+            const std::size_t lt = index_alive_offset(p, i, -1);
+            if (comparison_by_operand_after_angle(
+                    p, index_alive_offset(p, lt, -1), term_index)) return {};
+        }
         // A trailing `,` alone does NOT pin a template-arg-list — a
         // multi-declarator list has commas too, and `T a(g), b(g);`
         // (args that are NameRefs, so the paren passes for a param

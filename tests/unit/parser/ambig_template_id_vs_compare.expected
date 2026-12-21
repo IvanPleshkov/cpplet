@@ -55,14 +55,13 @@
               (NameRef a)
               (NameRef b)))
           (NameRef c)))
-      (BuiltinType auto)
-      (NameRef r4)
-      (TokenPunct =)
       (VarDecl
-        (TemplateId
-          (NameRef a)
-          (TemplateArgList
-            (NameRef b)))
-        (NameRef c))
+        (BuiltinType auto)
+        (NameRef r4)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef a)
+            (NameRef b))
+          (NameRef c)))
       (ReturnStmt
         (IntegerLit 0)))))

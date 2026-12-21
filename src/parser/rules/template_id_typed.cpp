@@ -906,7 +906,17 @@ public:
         // `<` and `>` are both comparisons. A type argument
         // (`x.f<int> d`) has no comparison reading either way and
         // keeps the template-id.
-        if (!has_unambig_type && !empty_args && after
+        //
+        // #3215 — the same operand settles it in an expression-only
+        // slot: right after an initializer's or an assignment's `=`, or
+        // after `return` / `case` / `co_return` / `co_yield`, or in a
+        // for-header's condition / increment that the operand ends,
+        // `x < y > z` and `ca < int(cb) > 0` cannot be a template-id
+        // followed by an operand (no operator joins them, and no
+        // declaration starts there), so `<` and `>` are comparisons — whatever the
+        // arguments look like: `int(cb)` is also a functional cast, and
+        // an argument that is only a type leaves no valid reading.
+        const bool operand_after = !empty_args && after
             && nm->kind == NodeKind::NameRef
             && (after->kind == NodeKind::NameRef
                 || after->kind == NodeKind::QualifiedName
@@ -916,10 +926,18 @@ public:
                 || after->kind == NodeKind::StringLit
                 || after->kind == NodeKind::BoolLit
                 || after->kind == NodeKind::NullPtrLit
-                || after->kind == NodeKind::ThisExpr)) {
+                || after->kind == NodeKind::ThisExpr);
+        if (operand_after) {
             const Node* before = i > 0 ? peek(p, i, -1) : nullptr;
-            if (is_punct(before, PunctuatorId::Dot)
-                || is_punct(before, PunctuatorId::Arrow)) {
+            if (!has_unambig_type
+                && (is_punct(before, PunctuatorId::Dot)
+                    || is_punct(before, PunctuatorId::Arrow))) {
+                return {};
+            }
+            // A `>>` closer splits: its second `>` follows the list,
+            // not `after` (`template<class A = alloc<T>> vec(…)`).
+            if (is_punct(peek(p, gt_idx), PunctuatorId::Greater)
+                && comparison_by_operand_after_angle(p, i, gt_idx)) {
                 return {};
             }
         }

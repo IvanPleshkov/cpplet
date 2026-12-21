@@ -1,0 +1,69 @@
+// #3215 — in an expression-only slot (an initializer's or an
+// assignment's `=`, `return`), `x < y > z` followed by a bare operand is
+// a chain of comparisons, never a template-id: `bool r = x < y > z;`,
+// `bool r2 = x < y++ > z;`, `bool c = ca < int(cb) > 0;` (where `int(cb)`
+// is a functional cast). A for-header's condition and increment, and an
+// `if` condition after an init-statement, are such slots too when the
+// operand ends the segment: `for (…; i < y > z; …)` — a condition
+// declares only with an initializer. A variable template and a class template keep
+// their template-ids, and so does an alias-declaration's `=`, which opens
+// a type-id: `using P = B<int> H::*;`.
+template <class T> constexpr int vt = 3;
+template <int N> struct A { static constexpr int v = N; };
+template <class T> struct B { T t; };
+struct H { B<int> m; };
+using P = B<int> H::*;
+constexpr int ca = 1, cb = 2;
+int chain_ret(int x, int y, int z) { return x < y > z; }
+int main() {
+  int x = 1, y = 3, z = 0;
+  bool r1 = x < y > z;                  // (1 < 3) > 0
+  if (!r1) return 50;
+  bool r2 = x < y++ > z;
+  if (!r2 || y != 4) return 51;
+  bool r3 = ca < int(cb) > 0;
+  if (!r3) return 52;
+  int p = 1, q = 2, r = 0;
+  bool cmp = p < q > r;
+  if (!cmp) return 53;
+  int w = 5;
+  bool k2 = p < q > ++w;                // true > 6 is false
+  if (k2 || w != 6) return 54;
+  int k = 7;
+  k = x < y > z;
+  if (k != 1) return 55;
+  if (chain_ret(3, 1, 0) != 0) return 56;   // (3 < 1) > 0
+  // the template neighbours
+  int v1 = vt<int> * 2;
+  if (v1 != 6) return 57;
+  int v2 = A<4>::v + vt<char>;
+  if (v2 != 7) return 58;
+  B<int> b{9};
+  int v3 = B<int>{4}.t + b.t;
+  if (v3 != 13) return 59;
+  bool r4 = (x < y > z);
+  if (!r4) return 60;
+  P pm = &H::m;
+  H h{{11}};
+  if ((h.*pm).t != 11) return 61;
+  // the for-header and if-init slots (y = 4, z = 0)
+  int n = 0;
+  for (int i = 0; i < y > z; ++i) ++n;          // i < 4
+  if (n != 4) return 62;
+  int m = 0, j = 0;
+  for (j = 0; j < y > z; ++j) ++m;
+  if (m != 4) return 63;
+  int c = 0, d = 0;
+  for (int i = 0; i < 3; i < y > z) { ++i; ++c; }
+  for (int i = 0; i < 3; d = i < y > z) ++i;
+  if (c != 3 || d != 1) return 64;
+  int wi = 0;
+  if (int t = 2; t < y > z) wi = 1;
+  if (wi != 1) return 65;
+  int s = 0;
+  for (int i = 0; i < vt<int>; ++i) s += A<2>::v;
+  if (s != 6) return 66;
+  for (; A<1>::v < vt<int> && s < 9;) ++s;
+  if (s != 9) return 67;
+  return 42;
+}

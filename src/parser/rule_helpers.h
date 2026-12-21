@@ -3228,6 +3228,63 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     return paren_group_may_start_cast(before);
 }
 
+// #3215 — `bool r = x < y > z;`, `bool c = ca < int(cb) > 0;`: a
+// `<`…`>` span that follows a name in an EXPRESSION-ONLY slot (right
+// after an initializer's or an assignment's `=`, or after `return`,
+// `case`, `co_return`, `co_yield`) and is closed by a `>` with a bare
+// operand after it (a name, a literal, `this`) is no template-argument
+// list: a template-id followed by an operand is neither an expression
+// nor, in that slot, a declaration. `head` is the raw index of the name
+// in front of the `<`, `close` the raw index of the `>`.
+//
+// A for-header's condition and increment are such a slot too, as long
+// as the operand ENDS the segment: `for (…; i < y > z; …)`. A condition
+// may declare, but only WITH an initializer (`A<B> x = f()`), and the
+// increment never declares. A `;` inside a ParenGroup proves the group
+// is a for-header (or an `if` / `switch` with an init-statement, whose
+// condition follows the same rule); so does a folded statement.
+inline bool comparison_by_operand_after_angle(const Node& p,
+                                              std::size_t head,
+                                              std::size_t close) {
+    const Node* after = peek(p, close, 1);
+    if (!after) return false;
+    switch (after->kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+        case NodeKind::IntegerLit: case NodeKind::FloatLit:
+        case NodeKind::CharLit: case NodeKind::StringLit:
+        case NodeKind::BoolLit: case NodeKind::NullPtrLit:
+        case NodeKind::ThisExpr:
+            break;
+        default:
+            return false;
+    }
+    if (head == 0 || head == static_cast<std::size_t>(-1)) return false;
+    const Node* before = peek(p, head, -1);
+    if (is_punct(before, PunctuatorId::Assign)) {
+        // An alias-declaration's or a type parameter's `=` opens a
+        // TYPE-id, where a template-id may be followed by a name:
+        // `using P = A<int> C::*;`, `template <class T = A<int> C::*>`.
+        const Node* name = peek(p, head, -2);
+        const Node* intro = peek(p, head, -3);
+        return !(name && name->kind == NodeKind::NameRef
+                 && (is_kw(intro, KeywordId::Using)
+                     || is_kw(intro, KeywordId::Class)
+                     || is_kw(intro, KeywordId::Typename)));
+    }
+    // The segment opens after a `;`, or after the init-statement that
+    // a rule has already folded together with its `;` (a VarDecl, an
+    // ExprStmt).
+    if (p.kind == NodeKind::ParenGroup && before
+        && (is_punct(before, PunctuatorId::Semicolon)
+            || is_stmt_kind(before->kind))) {
+        const Node* end = peek(p, close, 2);
+        return !end || is_punct(end, PunctuatorId::Semicolon);
+    }
+    return is_kw(before, KeywordId::Return) || is_kw(before, KeywordId::Case)
+        || is_kw(before, KeywordId::CoReturn)
+        || is_kw(before, KeywordId::CoYield);
+}
+
 // Does the type-shaped node at `t` START a statement — past any
 // decl-specifier keywords and `typedef` — so that a parenthesised
 // declarator after it is a declaration by [stmt.ambig]? A container
