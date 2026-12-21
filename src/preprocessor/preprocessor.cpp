@@ -40,7 +40,8 @@ Preprocessor::Preprocessor(VirtualFileSystem& file_system,
                            HeaderTokenCache* header_cache)
     : file_system_(file_system),
       diagnostics_(diagnostics),
-      cpp_standard_(cpp_standard) {
+      cpp_standard_(cpp_standard),
+      plain_char_is_signed_(target.info.is_signed(target::IntKind::Char)) {
     if (header_cache != nullptr) {
         header_cache_ = header_cache;
     } else if (const char* env = std::getenv("CPPLET_HEADER_CACHE");
@@ -738,6 +739,7 @@ bool Preprocessor::evaluate_directive_expression() {
             diagnostics_.error(expr_location, std::string(message));
         };
 
+    callbacks.plain_char_is_signed = plain_char_is_signed_;
     ExpressionEvaluator evaluator(std::move(callbacks));
     return evaluator.evaluate(expression_tokens);
 }
@@ -1429,6 +1431,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
                     std::string_view message) {
                     diagnostics_.error(loc, std::string(message));
                 };
+            cb.plain_char_is_signed = plain_char_is_signed_;
             ExpressionEvaluator ev(std::move(cb));
             const std::int64_t v = ev.evaluate_int(inner);
             limit_val = v < 0 ? std::int64_t{0} : v;

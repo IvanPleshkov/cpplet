@@ -311,6 +311,9 @@ private:
     VirtualFileSystem& file_system_;
     Diagnostics& diagnostics_;
     CppStandard cpp_standard_;
+    // The target's plain `char` signedness, for `#if`'s character
+    // literals (`ExpressionEvaluator::Callbacks::plain_char_is_signed`).
+    bool plain_char_is_signed_ = true;
 
     // `all_sources_` is append-only: every loaded file lives until the
     // Preprocessor is destroyed, so string_views into spliced-source buffers

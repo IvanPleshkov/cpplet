@@ -1,0 +1,55 @@
+// #3269 — `#if` reads a single-character literal's octal / hex escape
+// by its value ([lex.ccon]/3, [cpp.cond]/12), and an ordinary literal
+// has the value of a `char` of the target: `'\xff'` is -1 where `char`
+// is signed (x86_64, i386) and 255 where it is not (aarch64).
+int main() {
+    const bool sgn = (char)-1 < 0;
+#if '\x41' != 65
+    return 50;
+#endif
+#if '\101' != 65
+    return 51;
+#endif
+#if '\x7f' != 127
+    return 52;
+#endif
+#if '\xff' < 0
+    if (!sgn) return 53;
+#else
+    if (sgn) return 54;
+#endif
+#if '\377' < 0
+    if (!sgn) return 55;
+#else
+    if (sgn) return 56;
+#endif
+#if '\x80' == -128
+    if (!sgn) return 57;
+#elif '\x80' == 128
+    if (sgn) return 58;
+#else
+    return 59;
+#endif
+#if '\0' != 0 || '\7' != 7 || '\12' != 10 || '\x0' != 0 || '\x00041' != 65
+    return 60;
+#endif
+#if 'A' != 65 || '\n' != 10 || '\\' != 92 || '\'' != 39 || '\x61' != 'a'
+    return 61;
+#endif
+#if u8'\x41' != 65 || u8'\101' != 65 || u8'\xff' != 255
+    return 62;
+#endif
+#if u'\x41' != 65 || u'\xffff' != 65535 || U'\101' != 65 || U'\x10FFFF' != 0x10FFFF
+    return 63;
+#endif
+#if L'\x41' != 65 || L'\101' != 65 || L'\xff' != 255
+    return 64;
+#endif
+#if 'ab' != 'a' * 256 + 'b'
+    return 65;
+#endif
+    // The expression side agrees with `#if`.
+    if ('\xff' != (char)-1) return 66;
+    if ('\x41' != 65 || '\101' != 65) return 67;
+    return 42;
+}

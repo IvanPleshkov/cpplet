@@ -64,6 +64,12 @@ public:
         // the caller still gets a verdict. Optional — an unset callback
         // means the error is dropped.
         std::function<void(std::string_view message)> report_error;
+        // Whether a plain `char` is signed on the compilation's target
+        // (x86_64, i386: yes; aarch64: no). An ordinary single-character
+        // literal in `#if` has the value of that `char` widened to the
+        // evaluator's integer type ([cpp.cond]/12, [lex.ccon]/3): `'\xff'`
+        // is -1 where `char` is signed and 255 where it is not.
+        bool plain_char_is_signed = true;
     };
 
     explicit ExpressionEvaluator(Callbacks callbacks);
@@ -121,7 +127,7 @@ private:
     // Non-static: a malformed literal (`018`, `1.5`) reports through
     // `report_error`.
     PpValue parse_pp_number(std::string_view lexeme) const;
-    static PpValue parse_character_literal(std::string_view lexeme);
+    PpValue parse_character_literal(std::string_view lexeme) const;
 
     Callbacks callbacks_;
     std::vector<PreprocessingToken> prepared_tokens_;

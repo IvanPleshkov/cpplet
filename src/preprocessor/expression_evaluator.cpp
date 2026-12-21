@@ -690,7 +690,7 @@ PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) const {
     return PpValue{static_cast<std::int64_t>(value), is_unsigned};
 }
 
-PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) {
+PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) const {
     std::size_t i = 0;
     while (i < lexeme.size() && lexeme[i] != '\'') ++i;
     if (i < lexeme.size()) ++i;
@@ -766,10 +766,49 @@ PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) {
             return PpValue{static_cast<std::int64_t>(
                                static_cast<std::int32_t>(packed)), false};
         }
+        // One c-char: the value of that `char` ([lex.ccon]/3), widened
+        // with the target's signedness — `'\x41'` and `'\101'` are 65,
+        // `'\xff'` is -1 where a plain `char` is signed and 255 where it
+        // is not (aarch64). The reading below took the letter after the
+        // backslash for a numeric escape (`'\x41'` was 'x', 120).
+        if (plain && count == 1) {
+            const std::uint8_t byte = static_cast<std::uint8_t>(packed);
+            return PpValue{callbacks_.plain_char_is_signed
+                               ? static_cast<std::int64_t>(
+                                     static_cast<std::int8_t>(byte))
+                               : static_cast<std::int64_t>(byte),
+                           false};
+        }
     }
 
     std::int64_t r;
     const char c = lexeme[i];
+    if (c == '\\' && i + 1 < lexeme.size()
+        && ((lexeme[i + 1] >= '0' && lexeme[i + 1] <= '7')
+            || lexeme[i + 1] == 'x')) {
+        // A numeric escape of a PREFIXED literal (`u8'\x41'`, `L'\101'`):
+        // its value, read in the escape's base. These character types are
+        // unsigned or wide enough, so no sign extension applies here.
+        std::uint64_t v = 0;
+        std::size_t j = i + 1;
+        if (lexeme[j] == 'x') {
+            ++j;
+            for (; j < lexeme.size(); ++j) {
+                const char h = lexeme[j];
+                int d = -1;
+                if (h >= '0' && h <= '9') d = h - '0';
+                else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
+                else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
+                if (d < 0) break;
+                v = v * 16 + static_cast<std::uint64_t>(d);
+            }
+        } else {
+            for (int k = 0; k < 3 && j < lexeme.size()
+                            && lexeme[j] >= '0' && lexeme[j] <= '7'; ++k, ++j)
+                v = v * 8 + static_cast<std::uint64_t>(lexeme[j] - '0');
+        }
+        return PpValue{static_cast<std::int64_t>(v), false};
+    }
     if (c == '\\' && i + 1 < lexeme.size()) {
         const char next = lexeme[i + 1];
         switch (next) {
