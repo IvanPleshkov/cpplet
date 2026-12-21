@@ -1,0 +1,30 @@
+// A partial specialisation whose argument names a class matches only
+// that class ([temp.class.spec.match]): `X<T, ::D>` does not match
+// `X<int, a::D>`, even though both arguments are written `D` (the
+// primary's default `U = D` in namespace `a` is `a::D`). Before this,
+// partial-specialisation matching compared the two names by their text,
+// and `a::X<int>` was built from `X<T, ::D>`. g++ and clang++
+// return 42.
+struct D { };
+namespace a {
+struct D { };
+namespace b { struct D { }; }
+template<class T, class U = D> struct X { static int id() { return 1; } };
+template<class T> struct X<T, ::D> { static int id() { return 2; } };
+template<class T> struct X<T, b::D> { static int id() { return 3; } };
+template<class T, class U> struct P { static int id() { return 1; } };
+template<class T> struct P<T, D> { static int id() { return 4; } };
+using GD = ::D;
+template<class T> struct P<T, GD> { static int id() { return 5; } };
+}
+int main() {
+    if (a::X<int>::id() != 1) return 50;
+    if (a::X<int, ::D>::id() != 2) return 51;
+    if (a::X<int, a::D>::id() != 1) return 52;
+    if (a::X<int, a::b::D>::id() != 3) return 53;
+    if (a::P<int, a::D>::id() != 4) return 54;
+    if (a::P<int, ::D>::id() != 5) return 55;
+    if (a::P<int, a::GD>::id() != 5) return 56;
+    if (a::P<int, int>::id() != 1) return 57;
+    return 42;
+}

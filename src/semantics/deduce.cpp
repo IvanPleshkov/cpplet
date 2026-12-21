@@ -12420,6 +12420,36 @@ bool deduce_pattern(const Node& pattern,
         && denotes_arithmetic(pattern) && denotes_arithmetic(arg)) {
         return true;
     }
+    // #1561 (wave d20) — two names spelled alike may name DIFFERENT
+    // classes: `template<class T> struct X<T, ::D>` against the request
+    // `X<int, D>` whose filled default `D` is `a::D` (the template's
+    // own namespace). `types_equal` below compares the written text
+    // (`D` = `D`), so `a::X<int>` was built from that partial
+    // specialisation. Both pinned and not the same declaration (the
+    // CB-131 check above): when their registry keys — the identity
+    // spelling, aliases peeled, namespace-qualified at an argument
+    // position — are both spellable and differ, they are different
+    // types ([temp.type]/1). Partial-specialisation matching and
+    // partial ordering only, the exact-identity legs.
+    if (strict_partial_spec
+        && (pattern.kind == NodeKind::NameRef
+            || pattern.kind == NodeKind::QualifiedName)
+        && (arg.kind == NodeKind::NameRef
+            || arg.kind == NodeKind::QualifiedName)
+        && pinned_leaf_decl(pattern) && pinned_leaf_decl(arg)) {
+        std::string ps, as;
+        auto spelled = [](const std::string& x) {
+            return !x.empty() && x.find("<expr>") == std::string::npos
+                && x.find(canonical::kAliasDepthExceeded) == std::string::npos;
+        };
+        if (canonical::spell(pattern, canonical::registry_key(ti), ps,
+                             canonical::Pos::Arg)
+            && canonical::spell(arg, canonical::registry_key(ti), as,
+                                canonical::Pos::Arg)
+            && spelled(ps) && spelled(as) && ps != as) {
+            return false;
+        }
+    }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }
