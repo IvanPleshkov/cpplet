@@ -4889,7 +4889,10 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // An out-of-line definition is not in the class body: its frame
     // class and resume function go at the body's end.
     if (!before && !out_of_line) return nullptr;
-    const bool is_static = fn_decl.is_static_member;
+    // A friend defined in the class has no implicit object either.
+    const bool is_static = fn_decl.is_static_member
+        || std::find(cls->hidden_friends.begin(), cls->hidden_friends.end(), &fn_decl)
+               != cls->hidden_friends.end();
     NodePtr frame = build_frame_class(st, fd, frame_class_name, *fd.children[0],
                                       is_static ? std::string_view{} : cls->name);
     if (!is_static) {
@@ -5037,6 +5040,27 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         if (auto* hits = func_scope->parent->find_direct(fn_name)) {
             for (Declaration* d : *hits) {
                 if (d->ast_node == &fd) { fn_decl = d; break; }
+            }
+        }
+    }
+    // #1305 — a friend defined in its class (a hidden friend): its scope
+    // is the class's, its Declaration the enclosing namespace's, where
+    // ordinary lookup does not see it (scope_builder), so the class
+    // lists it (`hidden_friends`). No resolution pass walked it, so its
+    // promise type is named here.
+    bool hidden_friend = false;
+    if (!fn_decl && !fn_name.empty() && func_scope->parent->kind == ScopeKind::Class
+        && func_scope->parent->owning_decl) {
+        for (Declaration* d : func_scope->parent->owning_decl->hidden_friends)
+            if (d && d->ast_node == &fd && d->kind == DeclKind::Function) fn_decl = d;
+        hidden_friend = fn_decl != nullptr;
+        if (hidden_friend && fd.children[3] && body_has_co(*fd.children[3])) {
+            fn_decl->is_coroutine = true;
+            if (!fn_decl->promise_type_node && fd.children[0]) {
+                auto qn = make_node(NodeKind::QualifiedName, *fd.children[0]);
+                qn->children.push_back(deep_copy(*fd.children[0]));
+                qn->children.push_back(make_name_ref(st.intern("promise_type"), *fd.children[0]));
+                fn_decl->promise_type_node = std::move(qn);
             }
         }
     }
@@ -5390,7 +5414,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
             && pm->children[1]->text == "promise"
             && promise_takes_parameter_copies(st, fd, *fn_decl, func_scope,
                                               *pm->children[0],
-                                              !owner_class.empty(),
+                                              !owner_class.empty() && !hidden_friend,
                                               promise_ctor_this)) {
             pm->is_init_assign = true;
             promise_ctor_type = pm->children[0].get();
@@ -5399,7 +5423,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     fd.children[3] = build_ramp_body(st, fd, func_scope,
                                        frame_class_name, resume_fn_name,
                                        !owner_class.empty()
-                                           && !fn_decl->is_static_member,
+                                           && !fn_decl->is_static_member && !hidden_friend,
                                        promise_ctor_type, promise_ctor_this);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
@@ -5591,6 +5615,10 @@ void lower_class_instance_member_coroutines(SymbolTable& st, Diagnostics& diag) 
             Declaration* d = nullptr;
             if (auto* hits = fs->parent->find_direct(coroutine_name_of(*f)))
                 for (Declaration* h : *hits)
+                    if (h && h->kind == DeclKind::Function && h->ast_node == f) d = h;
+            // A friend defined in the class (`process_funcdef`).
+            if (!d && fs->parent->owning_decl)
+                for (Declaration* h : fs->parent->owning_decl->hidden_friends)
                     if (h && h->kind == DeclKind::Function && h->ast_node == f) d = h;
             if (!d) continue;
             d->is_coroutine = true;
@@ -5968,12 +5996,19 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         // ([class.static.mfct]/2): its frame has no `__this` and its
         // resume fn is static too, so `__cpplet_coro_resume` passes no
         // receiver (cps_interp.cpp `coro_resume_fn`).
+        //
+        // A FRIEND defined in the class is no member at all: it has no
+        // implicit object either, so its frame and resume fn are made
+        // as a static member's (the resume fn stays a member of the
+        // class, whose scope the friend's body is in, [class.friend]/7).
         Node* fdef = c.get();
         bool is_static = false;
         if (c->kind == NodeKind::DeclModifierList && !c->children.empty()
             && c->children.back() && c->children.back()->kind == NodeKind::FuncDef) {
             for (const NodePtr& m : c->children)
-                if (m && m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Static)
+                if (m && m->kind == NodeKind::TokenKw
+                    && (m->keyword_id == KeywordId::Static
+                        || (m->keyword_id == KeywordId::Friend && !owner_class.empty())))
                     is_static = true;
             fdef = c->children.back().get();
         }

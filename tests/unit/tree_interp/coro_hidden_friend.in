@@ -1,0 +1,81 @@
+// A coroutine defined as a friend in its class (a hidden friend, found
+// by argument-dependent lookup) runs through a frame class and resume
+// function of its own, as a static member coroutine does — in a class
+// and in a class template's instances: it used to reach the
+// interpreter with its `co_yield` unlowered.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+
+class Outer {
+    int m = 3;
+public:
+    // Reads a private member; a local lives across the suspend.
+    friend Gen fr(Outer& o, int k) {
+        long loc = o.m + k;
+        co_yield loc;
+        o.m = 9;
+        co_yield loc * 2 + o.m;
+    }
+    int get() const { return m; }
+    // A static member coroutine of the same class beside it.
+    static Gen st(int k) { co_yield (long)k + 50; }
+};
+
+namespace ns {
+    struct In {
+        long v;
+        friend Gen walk(const In& a, const In& b) { co_yield a.v + b.v; }
+    };
+}
+
+// In a class template: each instance's friend is its own coroutine.
+template <class T> struct W {
+    T v;
+    friend Gen wf(W& w, T k) { co_yield (long)(w.v + k); co_yield (long)sizeof(T); }
+};
+
+int main() {
+    Outer o;
+    {
+        Gen g = fr(o, 4);
+        if (g.next() != 7) return 50;
+        if (o.get() != 3) return 51;
+        if (g.next() != 23 || o.get() != 9) return 52;
+        if (g.next() != -1) return 53;
+        g.h.destroy();
+    }
+    {
+        Gen s = Outer::st(1);
+        if (s.next() != 51) return 54;
+        s.h.destroy();
+    }
+    {
+        ns::In a{10}, b{20};
+        Gen w = walk(a, b);
+        if (w.next() != 30) return 55;
+        w.h.destroy();
+    }
+    {
+        W<int> wi{4};
+        W<long> wl{6};
+        Gen a = wf(wi, 1), b = wf(wl, 2L);
+        if (a.next() != 5 || b.next() != 8) return 56;
+        if (a.next() != (long)sizeof(int) || b.next() != (long)sizeof(long)) return 57;
+        a.h.destroy();
+        b.h.destroy();
+    }
+    return 42;
+}
