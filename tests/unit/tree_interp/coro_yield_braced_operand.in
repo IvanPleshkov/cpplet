@@ -1,0 +1,73 @@
+// #2436 — `co_yield` takes a braced-init-list ([expr.yield]/1): the list
+// initializes `yield_value`'s parameter as a call argument would, so an
+// `initializer_list` overload wins for a non-empty list ([over.ics.rank]/3.1).
+#include <coroutine>
+#include <initializer_list>
+
+struct D { int a, b; };
+
+struct G {
+    struct promise_type {
+        D cur{-1, -1};
+        G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(D d) { cur = d; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+struct L {
+    struct promise_type {
+        int sum = -1, ds = 0;
+        L get_return_object() { return L{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(D d) { ++ds; sum = d.a * 100 + d.b; return {}; }
+        std::suspend_always yield_value(std::initializer_list<long> l) {
+            sum = 0;
+            for (long x : l) sum += (int)x;
+            return {};
+        }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+G g(bool m) {
+    co_yield D{1, 2};
+    co_yield {3, 4};
+    if (m) co_yield {5, 6};
+    co_yield {};
+}
+
+L l() {
+    co_yield {3, 4};
+    co_yield {7L, 8L, 9L};
+    co_yield D{1, 2};
+}
+
+int main() {
+    G x = g(true);
+    auto& p = x.h.promise();
+    x.h.resume(); if (p.cur.a != 1 || p.cur.b != 2) return 50;
+    x.h.resume(); if (p.cur.a != 3 || p.cur.b != 4) return 51;
+    x.h.resume(); if (p.cur.a != 5 || p.cur.b != 6) return 52;
+    x.h.resume(); if (p.cur.a != 0 || p.cur.b != 0) return 53;
+    x.h.resume(); if (!x.h.done()) return 54;
+    x.h.destroy();
+    G y = g(false);
+    y.h.resume(); y.h.resume(); y.h.resume();
+    if (y.h.promise().cur.a != 0 || y.h.done()) return 55;
+    y.h.destroy();
+    L z = l();
+    auto& q = z.h.promise();
+    z.h.resume(); if (q.sum != 7 || q.ds != 0) return 56;
+    z.h.resume(); if (q.sum != 24 || q.ds != 0) return 57;
+    z.h.resume(); if (q.sum != 102 || q.ds != 1) return 58;
+    z.h.destroy();
+    return 42;
+}
