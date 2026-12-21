@@ -1,0 +1,55 @@
+// A coroutine's by-value parameter declared `const` is copied into the
+// coroutine state like any other ([dcl.fct.def.coroutine]/13): the copy is
+// direct-initialised from an xvalue of the parameter — a `const S` has no
+// move constructor that binds `const S&&`, so its copy constructor runs —
+// and the body reads it across suspensions; `const` only forbids
+// modifying it.
+#include <coroutine>
+struct R {
+  struct promise_type {
+    R get_return_object() { return R{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+int seen = 0, copies = 0, moves = 0, dtors = 0;
+struct S {
+  int v;
+  S(int v) : v(v) {}
+  S(const S& o) : v(o.v) { ++copies; }
+  S(S&& o) : v(o.v) { ++moves; }
+  ~S() { ++dtors; }
+};
+R f(const int k) { co_await std::suspend_always{}; seen += k; }
+R g(const int) { seen += 1; co_return; }
+R h(int* const p) { co_await std::suspend_always{}; seen += *p; }
+R c(const S s, S t) { co_await std::suspend_always{}; seen += s.v * 10 + t.v; }
+struct M { int base = 100; R m(const long d) const { co_await std::suspend_always{}; seen += static_cast<int>(base + d); } };
+void run(R r) { while (!r.h.done()) r.h.resume(); r.h.destroy(); }
+int main() {
+  run(f(5));
+  if (seen != 5) return 50;
+  run(g(7));
+  int v = 3;
+  run(h(&v));
+  if (seen != 9) return 51;
+  seen = 0;
+  {
+    S a{4};
+    run(c(a, S{2}));
+    if (seen != 42) return 52;
+    if (copies != 2 || moves != 1) return 53;   // a → s and s → its frame copy (const S&&) copy; t → its frame copy moves
+  }
+  if (dtors != 5) return 54;                    // s, t, both frame copies, a
+  seen = 0;
+  M mm;
+  run(mm.m(5));
+  if (seen != 105) return 55;
+  auto l = [](const int q) -> R { co_await std::suspend_always{}; seen += q; };
+  run(l(8));
+  if (seen != 113) return 56;
+  return 42;
+}

@@ -1826,7 +1826,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         out->children.push_back(
             materialize_if_class_prvalue(lower_expr(*n.children[0]),
                                          *n.children[0]));
-        check_constexpr_mutation(out->children.back().get(), n);
+        // A desugared INITIALIZATION spelled `=` (`is_init_assign`, see
+        // the tail) modifies nothing: the coroutine's copy of a `const int
+        // k` parameter is a `const int` member initialised from it
+        // ([dcl.fct.def.coroutine]/13).
+        if (!n.is_init_assign) check_constexpr_mutation(out->children.back().get(), n);
         // #1050 — the class this assignment assigns to, and the RHS's
         // value category, for the funnel's assignment leg at the tail.
         Class* assign_cls = nullptr;
