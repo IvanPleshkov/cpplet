@@ -5994,6 +5994,203 @@ bool body_has_co(const Node& body) {
     return false;
 }
 
+// #3249 — [dcl.fct.def.coroutine]/4: the promise type is
+// `std::coroutine_traits<R, P1, …, Pn>::promise_type`, which the primary
+// template (std/coroutine) collapses to `R::promise_type`. A coroutine is
+// spelled through the trait only when a user SPECIALISATION of it provably
+// matches its signature `<R, P1, …, Pn>` (`traits_specialisation_matches`);
+// every other coroutine keeps `R::promise_type`, exactly as before — routing
+// an unmatched one through the primary (`typename R::promise_type`) gave
+// its frame a promise the rest of the lowering did not agree with. Decided
+// by `synth_coroutine_frames` for its own walk only: a frame built after
+// scopes (an instance's, an out-of-line definition's) is never spelled
+// through the trait, because nothing would instantiate it there.
+// `traits_promise_fns` keeps the trait spelling of each function whose
+// frame was, for `promise_type_via_traits` (asked after the walk, when the
+// specialisations are no longer collected).
+struct TraitsSpecialisation {
+    const Node* args = nullptr;                // its TemplateArgList
+    std::vector<std::string_view> params;      // its template parameters' names
+    std::vector<bool> param_is_pack;
+};
+std::vector<TraitsSpecialisation> traits_specialisations;
+std::unordered_map<const Node*, NodePtr> traits_promise_fns;
+
+bool names_coroutine_traits(const Node& n) {
+    const Node* h = &n;
+    if (h->kind == NodeKind::QualifiedName && !h->children.empty()) h = h->children.back().get();
+    return h && h->kind == NodeKind::NameRef && h->text == "coroutine_traits";
+}
+
+// The TemplateArgList of a ClassDecl named `coroutine_traits<…>` (an
+// explicit or partial specialisation; the primary is named plainly).
+const Node* traits_specialisation_args(const Node& cd) {
+    if (cd.kind != NodeKind::ClassDecl || cd.children.empty() || !cd.children[0]
+        || cd.children[0]->kind != NodeKind::TemplateId || cd.children[0]->children.size() < 2
+        || !cd.children[0]->children[0] || !names_coroutine_traits(*cd.children[0]->children[0])
+        || !cd.children[0]->children[1]
+        || cd.children[0]->children[1]->kind != NodeKind::TemplateArgList)
+        return nullptr;
+    return cd.children[0]->children[1].get();
+}
+
+// Every specialisation of `coroutine_traits` in `n`, with the template
+// parameters of the declaration that introduces it.
+void collect_traits_specialisations(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::FuncDef: case NodeKind::CtorDef: case NodeKind::DtorDef:
+        case NodeKind::Block:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children.back()) {
+        if (const Node* args = traits_specialisation_args(*n.children.back())) {
+            TraitsSpecialisation spec;
+            spec.args = args;
+            for (const NodePtr& c : n.children) {
+                if (!c || c->kind != NodeKind::TemplateParamList) continue;
+                for (const NodePtr& tp : c->children) {
+                    const Node* nm = nullptr;
+                    if (tp)
+                        for (const NodePtr& x : tp->children)
+                            if (x && x->kind == NodeKind::NameRef) nm = x.get();
+                    spec.params.push_back(nm ? nm->text : std::string_view{});
+                    spec.param_is_pack.push_back(tp && tp->is_pack);
+                }
+            }
+            traits_specialisations.push_back(std::move(spec));
+            return;
+        }
+    }
+    if (const Node* args = traits_specialisation_args(n)) {
+        TraitsSpecialisation spec;
+        spec.args = args;
+        traits_specialisations.push_back(std::move(spec));
+        return;
+    }
+    for (const NodePtr& c : n.children)
+        if (c) collect_traits_specialisations(*c);
+}
+
+// The type a parameter contributes to the trait's arguments: its declared
+// type, or null when it cannot be spelled as written — a pack, an array or
+// function parameter the adjustment of [dcl.fct]/5 would rewrite, and a
+// top-level cv-qualified one, which g++ drops from the trait's argument
+// (`int`) and clang keeps (`const int`), so neither reading is a proof.
+const Node* trait_param_type(const Node& p) {
+    if (p.kind != NodeKind::ParamDecl || p.is_pack || p.children.empty() || !p.children[0])
+        return nullptr;
+    const Node* t = p.children[0].get();
+    if (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType
+        || t->kind == NodeKind::FunctionType)
+        return nullptr;
+    return t;
+}
+
+// `<R, P1, …, Pn>` of `fd`, a function with no implicit object parameter;
+// false when a parameter cannot be spelled (`trait_param_type`).
+bool trait_signature(const Node& fd, const Node& return_type, std::vector<const Node*>& out) {
+    if (fd.children.size() < 3 || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList)
+        return false;
+    out.push_back(&return_type);
+    const auto& ps = fd.children[2]->children;
+    for (const NodePtr& p : ps) {
+        if (!p) return false;
+        // `R f(void)` has no parameter.
+        if (ps.size() == 1 && p->kind == NodeKind::ParamDecl && p->children.size() == 1
+            && p->children[0] && p->children[0]->kind == NodeKind::BuiltinType
+            && p->children[0]->keyword_id == KeywordId::Void)
+            break;
+        const Node* t = trait_param_type(*p);
+        if (!t) return false;
+        out.push_back(t);
+    }
+    return true;
+}
+
+// Does `spec` provably match `sig`? Each argument of the specialisation
+// is the signature's type spelled the same (`types_equal`), where any of
+// its template parameters standing alone as a type — at the top or inside
+// another type, `Task<T>` — binds the signature's type in that position,
+// the same one wherever it recurs, and a trailing pack expansion of a
+// parameter pack takes the rest. Anything else (another spelling of the
+// same type, a pack inside a type) is no proof, and the coroutine keeps
+// `R::promise_type`.
+bool traits_specialisation_matches(const TraitsSpecialisation& spec,
+                                   const std::vector<const Node*>& sig) {
+    auto param_index = [&](const Node& a) -> int {
+        if (a.kind != NodeKind::NameRef || !a.children.empty()) return -1;
+        for (std::size_t i = 0; i < spec.params.size(); ++i)
+            if (!spec.params[i].empty() && spec.params[i] == a.text) return static_cast<int>(i);
+        return -1;
+    };
+    std::function<bool(const Node&)> names_param = [&](const Node& a) {
+        if (param_index(a) >= 0 || a.kind == NodeKind::PackExpansion) return true;
+        for (const NodePtr& c : a.children)
+            if (c && names_param(*c)) return true;
+        return false;
+    };
+    std::unordered_map<std::string_view, const Node*> bound;
+    std::function<bool(const Node&, const Node&)> unify = [&](const Node& a, const Node& t) {
+        const int pi = param_index(a);
+        if (pi >= 0) {
+            if (spec.param_is_pack[static_cast<std::size_t>(pi)]) return false;
+            auto [it, fresh] = bound.emplace(a.text, &t);
+            return fresh || types_equal(*it->second, t);
+        }
+        if (!names_param(a)) return types_equal(a, t);
+        if (a.kind == NodeKind::PackExpansion || a.kind != t.kind
+            || a.keyword_id != t.keyword_id || a.punct_id != t.punct_id || a.text != t.text
+            || a.type_modifiers != t.type_modifiers || a.children.size() != t.children.size())
+            return false;
+        for (std::size_t i = 0; i < a.children.size(); ++i)
+            if (!a.children[i] || !t.children[i] || !unify(*a.children[i], *t.children[i]))
+                return false;
+        return true;
+    };
+    std::size_t i = 0;
+    const auto& args = spec.args->children;
+    for (std::size_t k = 0; k < args.size(); ++k) {
+        const Node* a = args[k].get();
+        if (!a) return false;
+        if (a->kind == NodeKind::PackExpansion) {
+            const int pi = a->children.size() == 1 && a->children[0]
+                               ? param_index(*a->children[0]) : -1;
+            return pi >= 0 && spec.param_is_pack[static_cast<std::size_t>(pi)]
+                   && k + 1 == args.size();
+        }
+        if (i >= sig.size() || !unify(*a, *sig[i])) return false;
+        ++i;
+    }
+    return i == sig.size();
+}
+
+// `std::coroutine_traits<R, P1, …, Pn>::promise_type` for the function
+// `fd` with no implicit object parameter when a user specialisation
+// matches its signature, else null.
+NodePtr traits_promise_type(const Node& fd, const Node& return_type) {
+    std::vector<const Node*> sig;
+    if (traits_specialisations.empty() || !trait_signature(fd, return_type, sig)) return nullptr;
+    bool matched = false;
+    for (const TraitsSpecialisation& spec : traits_specialisations)
+        if (traits_specialisation_matches(spec, sig)) matched = true;
+    if (!matched) return nullptr;
+    auto args = make_node(NodeKind::TemplateArgList, return_type);
+    for (const Node* t : sig) args->children.push_back(deep_copy(*t));
+    auto head = make_node(NodeKind::QualifiedName, return_type);
+    head->children.push_back(make_name_ref("std", return_type));
+    head->children.push_back(make_name_ref("coroutine_traits", return_type));
+    auto tid = make_node(NodeKind::TemplateId, return_type);
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(std::move(args));
+    auto qn = make_node(NodeKind::QualifiedName, return_type);
+    qn->children.push_back(std::move(tid));
+    qn->children.push_back(make_name_ref("promise_type", return_type));
+    return qn;
+}
+
 // Build the AST shape `R::promise_type` — used as the type slot of
 // the synthesised `promise` field. `return_type` is deep-copied so
 // the field type's lifetime is independent of the FuncDef's return
@@ -6069,9 +6266,14 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
     int_t->end_loc = src.end_loc;
     body->children.push_back(make_field(std::move(int_t), "state"));
 
-    // R::promise_type promise;
-    body->children.push_back(
-        make_field(make_promise_type_ref(return_type), "promise"));
+    // R::promise_type promise;  (#3249: or the trait's, see above)
+    NodePtr promise_t;
+    if (!traits_specialisations.empty() && owner_class.empty()) {
+        promise_t = traits_promise_type(fd, return_type);
+        if (promise_t) traits_promise_fns[&fd] = deep_copy(*promise_t);
+    }
+    if (!promise_t) promise_t = make_promise_type_ref(return_type);
+    body->children.push_back(make_field(std::move(promise_t), "promise"));
 
     // <Owner>* __this;  (member coroutines only)
     if (!owner_class.empty()) {
@@ -6375,6 +6577,15 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
 void synth_coroutine_frames(SymbolTable& st, Node& root) {
     synth_key_of.clear();
     synth_keys_used.clear();
+    traits_promise_fns.clear();
     name_unnamed_coroutine_params(st, root);
+    traits_specialisations.clear();
+    collect_traits_specialisations(root);
     synth_walk(st, root, {});
+    traits_specialisations.clear();
+}
+
+NodePtr promise_type_via_traits(const Node& fd) {
+    auto it = traits_promise_fns.find(&fd);
+    return it == traits_promise_fns.end() ? nullptr : deep_copy(*it->second);
 }

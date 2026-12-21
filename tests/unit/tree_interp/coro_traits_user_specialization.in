@@ -1,0 +1,55 @@
+// #3249 — [dcl.fct.def.coroutine]/4: the promise type is
+// `std::coroutine_traits<R, P1, …, Pn>::promise_type`, so a user
+// specialisation of the trait chooses it: an explicit one keyed on the
+// parameter types, a partial one, one for a return type with no nested
+// `promise_type`, and a static member; an unspecialised signature keeps
+// `R::promise_type`.
+#include <coroutine>
+int which = 0;
+struct R {
+  int got = 0;
+  struct promise_type {                     // only for the unspecialised signatures
+    R get_return_object() { which = 1; return R{1}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+template <int N> struct Alt {
+  int last = 0;
+  R get_return_object() { which = N; return R{N}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  std::suspend_never yield_value(int v) { last = v; which = N * 10 + v; return {}; }
+  void return_void() {}
+  void unhandled_exception() {}
+};
+struct Bare { int got = 0; };
+struct BareP {
+  Bare get_return_object() { which = 7; return Bare{7}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  void return_void() {}
+  void unhandled_exception() {}
+};
+template<> struct std::coroutine_traits<R, int> { using promise_type = Alt<2>; };
+template<class... A> struct std::coroutine_traits<R, short, A...> { using promise_type = Alt<3>; };
+template<> struct std::coroutine_traits<Bare, int> { using promise_type = BareP; };
+template<> struct std::coroutine_traits<R, long> { using promise_type = Alt<4>; };
+R f(int) { co_return; }
+R g() { co_return; }
+R h(short, long) { co_return; }
+R y(long) { co_yield 5; }
+Bare b(int) { co_return; }
+struct S { static R sm(int k) { co_return; } };
+int main() {
+  if (f(1).got != 2 || which != 2) return 50;   // the explicit specialisation
+  if (g().got != 1 || which != 1) return 51;    // unspecialised: R::promise_type
+  if (h(1, 2).got != 3 || which != 3) return 52; // the partial specialisation
+  y(9);
+  if (which != 45) return 53;                   // yield_value of Alt<4>
+  if (b(0).got != 7 || which != 7) return 54;   // no nested promise_type in Bare
+  if (S::sm(3).got != 2 || which != 2) return 55; // a static member: no object parameter
+  return 42;
+}

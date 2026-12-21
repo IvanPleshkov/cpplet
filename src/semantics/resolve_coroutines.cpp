@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_coroutines.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -141,6 +142,9 @@ void walk_scope(SymbolTable& st, Scope* s, Diagnostics& diag) {
             const Node& fd = *d->ast_node;
 
             // (a) promise type, idempotent.
+            // #3249 — the frame's promise type is the trait's.
+            if (!d->promise_type_node)
+                if (NodePtr via = promise_type_via_traits(fd)) d->promise_type_node = std::move(via);
             if (!d->promise_type_node && !fd.children.empty()) {
                 const Node* rt = unwrap_return_type(fd.children[0].get());
                 const Declaration* cls = class_decl_for_type(rt, st,

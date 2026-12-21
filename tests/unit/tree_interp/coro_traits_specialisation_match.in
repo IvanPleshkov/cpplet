@@ -1,0 +1,61 @@
+// #3249 — a coroutine's promise type is
+// `std::coroutine_traits<R, P1, …, Pn>::promise_type`; a user specialisation
+// decides it only for the signatures it MATCHES. A specialisation for an
+// unrelated, unused signature leaves every other coroutine on
+// `R::promise_type` — a class template's nested promise, an alias to a
+// namespace-scope class template, a member coroutine — and a partial
+// specialisation over `Box<T>` or with a repeated parameter `<P, T, T>`
+// picks only the signatures it matches.
+#include <coroutine>
+int which = 0;
+template <class T> struct Task { struct promise_type { T v{};
+  Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+  std::suspend_always initial_suspend() { return {}; }
+  std::suspend_always final_suspend() noexcept { return {}; }
+  void return_value(T x) { v = x; } void unhandled_exception() {} };
+  std::coroutine_handle<promise_type> h; };
+namespace detail { template <class T> struct Promise; }
+template <class T> struct ATask { using promise_type = detail::Promise<T>; std::coroutine_handle<promise_type> h; };
+namespace detail {
+template <class T> struct Promise { T v{};
+  ATask<T> get_return_object() { return ATask<T>{std::coroutine_handle<Promise>::from_promise(*this)}; }
+  std::suspend_always initial_suspend() { return {}; }
+  std::suspend_always final_suspend() noexcept { return {}; }
+  void return_value(T x) { v = x; } void unhandled_exception() {} };
+}
+template <class T> struct Box { int got = 0;
+  struct promise_type {                      // only for the unmatched signatures
+    Box get_return_object() { which = 1; return Box{1}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {} void unhandled_exception() {} }; };
+template <class B, int N> struct Alt {
+  B get_return_object() { which = N; return B{N}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  void return_void() {} void unhandled_exception() {} };
+struct Pair { int got = 0; using promise_type = Alt<Pair, 1>; };
+struct Other {};
+template <> struct std::coroutine_traits<Other, double> { struct promise_type {}; };   // never used
+template <class T> struct std::coroutine_traits<Box<T>, int> { using promise_type = Alt<Box<T>, 5>; };
+template <class T> struct std::coroutine_traits<Pair, T, T> { using promise_type = Alt<Pair, 6>; };
+Task<int> a() { co_return 5; }
+ATask<int> c() { co_return 9; }
+struct M { Task<long> m() { co_return 7; } };
+Box<long> bx(int) { co_return; }
+Box<long> by(long) { co_return; }
+Pair p(int, int) { co_return; }
+Pair q(int, long) { co_return; }
+int main() {
+  Task<int> t = a(); t.h.resume(); int v = t.h.promise().v; t.h.destroy();
+  if (v != 5) return 50;                         // the nested promise of Task<int>
+  ATask<int> u = c(); u.h.resume(); int w = u.h.promise().v; u.h.destroy();
+  if (w != 9) return 51;                         // an alias to detail::Promise<int>
+  M mm; auto x = mm.m(); x.h.resume(); long y = x.h.promise().v; x.h.destroy();
+  if (y != 7) return 52;                         // a member coroutine
+  if (bx(0).got != 5 || which != 5) return 53;   // <Box<T>, int> with T = long
+  if (by(0).got != 1 || which != 1) return 54;   // <Box<long>, long>: unmatched
+  if (p(1, 2).got != 6 || which != 6) return 55; // <Pair, T, T> with T = int
+  if (q(1, 2).got != 1 || which != 1) return 56; // <Pair, int, long>: unmatched
+  return 42;
+}
