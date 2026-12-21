@@ -1884,6 +1884,38 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // reads a field of a pointer (`FieldAccess parent is not a struct
     // value`). Kept in one variable so every arm below can say so.
     const bool by_value_class = !class_passed_by_address(cls);
+    // The object of such a class built by the constructor `pick_copy_or_move_
+    // ctor` names when that is neither its copy nor its move constructor
+    // (a template instance, a `B(D&&)`): in a temporary, handed back as that
+    // temporary's VALUE. `materialise`: `raw` is a prvalue of `from`, a class
+    // derived from `cls`, bound as an xvalue ([conv.rval]). `peeled`: the
+    // reference type a peel took off `raw`, which decides its category.
+    const auto build_by_value = [&](bool materialise, TypePtr from,
+                                    TypePtr peeled) -> OwnedValue {
+        if (materialise) raw = make_materialize(std::move(raw), from, src);
+        IrNodePtr built = copy_or_move_into_slot(
+            raw, target, src, static_cast<int>(ArgShape::Glvalue),
+            /*reg=*/false, tr.what, peeled, cat,
+            /*into=*/nullptr, report_deleted, copy_init, const_xvalue_cat);
+        if (built && built->var_ref
+            && (built->kind == IrKind::Construct
+                || built->kind == IrKind::Materialize)) {
+            Variable* tmp = built->var_ref;
+            OwnedValue made(std::move(built), target, tmp,
+                            OwnDecision::Constructed, policy, kind);
+            return OwnedValue(made.as_value(*this, src), target, nullptr,
+                              OwnDecision::Declined, policy, kind);
+        }
+        if (built && built->kind != IrKind::Placeholder) {
+            return OwnedValue(std::move(built), target, nullptr,
+                              OwnDecision::Declined, policy, kind);
+        }
+        if (!built) {
+            built = placeholder(src, "copy through a constructor template: no value");
+        }
+        return OwnedValue(std::move(built), target, nullptr,
+                          OwnDecision::Refused, policy, kind);
+    };
     if (by_value_class && !class_has_deleted_copy_or_move_ctor(cls)) {
         // Trivial copy, trivial destructor: the bitwise `Value` copy IS
         // the semantics and the consumer's slot is its own object.
@@ -1968,38 +2000,8 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
             }
             if (pick && !ctor_is_own_copy_or_move(pick, cls)
                 && !callable_select::is_deleted_function(pick)) {
-                if (shape0 == ArgShape::Prvalue) {
-                    raw = make_materialize(std::move(raw), rt, src);
-                }
-                {
-                    IrNodePtr built = copy_or_move_into_slot(
-                        raw, target, src,
-                        static_cast<int>(ArgShape::Glvalue),
-                        /*reg=*/false, tr.what, /*peeled_ref_t=*/nullptr,
-                        cat, /*into=*/nullptr, report_deleted, copy_init,
-                        const_xvalue_cat);
-                    if (built && built->kind == IrKind::Placeholder) {
-                        return OwnedValue(std::move(built), target, nullptr,
-                                          OwnDecision::Refused, policy, kind);
-                    }
-                    if (built && built->var_ref
-                        && (built->kind == IrKind::Construct
-                            || built->kind == IrKind::Materialize)) {
-                        Variable* tmp = built->var_ref;
-                        OwnedValue made(std::move(built), target, tmp,
-                                        OwnDecision::Constructed, policy,
-                                        kind);
-                        return OwnedValue(made.as_value(*this, src), target,
-                                          nullptr, OwnDecision::Declined,
-                                          policy, kind);
-                    }
-                    if (built) raw = std::move(built);
-                    if (!raw) {
-                        return OwnedValue(placeholder(src, "copy through a constructor template: no value"),
-                                          target, nullptr,
-                                          OwnDecision::Refused, policy, kind);
-                    }
-                }
+                return build_by_value(shape0 == ArgShape::Prvalue, rt,
+                                      /*peeled=*/nullptr);
             }
         }
         Variable* slot = nullptr;
@@ -2237,6 +2239,16 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                          : ": no callable move constructor");
                 return OwnedValue(placeholder(src, reason), target, nullptr,
                                   OwnDecision::Refused, policy, kind);
+            }
+            // #3194 — the constructor selected is another one: `template
+            // <class U> T(U&)` binds a non-const lvalue better than the
+            // deleted `T(const T&)`, so the object is built by it, as for
+            // a class with no deleted constructor (#2995 above). Not for a
+            // prvalue of a derived class: the pick reads that xvalue as an
+            // lvalue against `T(U&)`, where only `T(T&&)` is viable.
+            if (shape == ArgShape::Glvalue && !derived_prvalue && pick
+                && !ctor_is_own_copy_or_move(pick, cls)) {
+                return build_by_value(/*materialise=*/false, vt, peeled_ref_t);
             }
         }
         return OwnedValue(std::move(raw), target, nullptr,

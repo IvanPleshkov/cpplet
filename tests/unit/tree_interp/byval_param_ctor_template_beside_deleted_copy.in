@@ -1,0 +1,32 @@
+// #3194 -- `template<class U> T(U&)` binds a non-const lvalue better than the
+// deleted `T(const T&)` ([over.match.best]).
+#include <utility>
+struct T { int v; explicit T(int x) : v(x) {} T(const T&) = delete; T(T&&) = default; template<class U> T(U& u) : v(u.v + 10) {} };
+int take(T t) { return t.v; }
+struct A { T t; };
+struct B { int k; T t; };
+struct F { int v; explicit F(int x) : v(x) {} F(const F&) = delete; F(F&&) = default; template<class U> F(U&& u) : v(u.v + 10) {} };
+int takef(F t) { return t.v; }
+T mk() { return T(7); }
+T ret(T& r) { return r; }
+struct M { T t; M(T& r) : t(r) {} };
+int main() {
+  T t(1);
+  if (take(t) != 11) return 50;
+  A a{t}; if (a.t.v != 11) return 51;
+  T b = t; if (b.v != 11) return 52;
+  T c(t); T d{t}; if (c.v != 11 || d.v != 11) return 53;
+  if (take(T(3)) != 3 || take(mk()) != 7) return 54;
+  if (take(std::move(t)) != 1) return 55;
+  if (ret(t).v != 11) return 56;
+  B q{5, t}; if (q.t.v != 11 || q.k != 5) return 57;
+  auto l = [t]() { return t.v; }; if (l() != 11) return 58;
+  T arr[2] = {t, T(4)}; if (arr[0].v != 11 || arr[1].v != 4) return 59;
+  M m(t); if (m.t.v != 11) return 60;
+  T* p = new T(t); if (p->v != 11) return 61; delete p;
+  T& r = t; if (take(r) != 11) return 62;
+  if (take(static_cast<T&&>(t)) != 1) return 63;
+  auto f = [&](T x) { return x.v; }; if (f(t) != 11) return 64;
+  F g(1); if (takef(g) != 11 || takef(F(3)) != 3) return 65;
+  return 42;
+}
