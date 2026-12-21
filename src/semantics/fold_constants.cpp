@@ -174,6 +174,12 @@ struct EvalCtx {
     // the parameter's type, then each local declared so far (declaring
     // ParamDecl / VarDecl node, value; the latest declaration last).
     const std::vector<std::pair<const Node*, FoldedValue>>* params = nullptr;
+    // #2711 — the object a constexpr MEMBER function being folded was
+    // called on (`lv.size()`): a proven constant aggregate, the type and
+    // initializer `constant_subobject` gives. Its non-static data members
+    // are what the body's unqualified member names read. Null elsewhere.
+    const Node* this_type = nullptr;
+    const Node* this_init = nullptr;
 };
 
 // #2945 — set while a noexcept condition is evaluated
@@ -1064,6 +1070,8 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
     return true;
 }
 
+ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name);
+
 ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx) {
     if (depth > kMaxNameFoldDepth) return {};
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
@@ -1132,7 +1140,14 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
     }
     if (expr.kind != NodeKind::MemberAccess || expr.punct_id == PunctuatorId::Arrow
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
-    const auto object = constant_subobject(*expr.children[0], depth + 1, ctx);
+    return member_subobject(constant_subobject(*expr.children[0], depth + 1, ctx),
+                            expr.children[1]->text);
+}
+
+// The non-static data member `name` of the proven constant aggregate
+// `object` (#2711: also the implicit `this->name` of a constexpr member
+// function called on such an object).
+ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name) {
     if (!object.type || !object.init || object.init->kind != NodeKind::InitList
         || volatile_object_type(object.type)) return {};
     const Node* type = object.type;
@@ -1162,7 +1177,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
         // Any preceding compound element needs its own braces: otherwise
         // this clause can belong to a subobject through brace elision.
         if (!nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList) return {};
-        if (f->name == expr.children[1]->text) {
+        if (f->name == name) {
             if (f->is_mutable_member || volatile_object_type(ft)) return {};
             return {ft, clause};
         }
@@ -1635,7 +1650,8 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
 // built-in-looking operator the resolver pinned to an operator function.
 FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                                const std::vector<const Node*>& args, int depth,
-                               const EvalCtx& ctx) {
+                               const EvalCtx& ctx, const Node* this_type = nullptr,
+                               const Node* this_init = nullptr) {
     const target::TargetInfo& ti = *ctx.ti;
     // #1840 — a result of ENUMERATION type (`constexpr Fl operator|(Fl,
     // Fl)`) is held as the enumeration's value, the way an enumeration
@@ -1698,6 +1714,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     }
     EvalCtx fresh(ti);
     fresh.leg = ctx.leg;
+    fresh.this_type = this_type;
+    fresh.this_init = this_init;
     if (one_return) {
         if (!bound.empty()) fresh.params = &bound;
         return returned(eval(*body->children[0]->children[0], depth + 1, fresh));
@@ -1980,6 +1998,26 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (expr.kind == NodeKind::NameRef && ctx.params) {
                 if (const FoldedValue* v = frame_value(*ctx.params, expr)) return *v;
             }
+            // #2711 — inside a constexpr member function folded for a
+            // constant object, an unqualified name of a non-static data
+            // member reads that object's member ([class.mfct.non.static]/2).
+            if (expr.kind == NodeKind::NameRef && ctx.this_type && ctx.this_init
+                && (!expr.resolved_decl
+                    || (expr.resolved_decl->kind == DeclKind::Variable
+                        && !expr.resolved_decl->is_static_member))) {
+                const ConstantSubobject member =
+                    member_subobject({ctx.this_type, ctx.this_init}, expr.text);
+                if (member.type && member.init) {
+                    const Node* type = nttp_param_builtin(*member.type);
+                    if (!type || !int_kind_of(*type)) return {};
+                    // The clause belongs to the object's initializer, not
+                    // to this frame: read it with no parameters bound.
+                    EvalCtx outer(*ctx.ti);
+                    outer.leg = ctx.leg;
+                    outer.sizeof_query = ctx.sizeof_query;
+                    return read_integral_constant(*type, *member.init, depth + 1, outer);
+                }
+            }
             // An earlier enumerator of the list being folded (EvalCtx).
             if (expr.kind == NodeKind::NameRef && ctx.siblings
                 && ctx.sibling_vals && !expr.text.empty()) {
@@ -2186,6 +2224,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // The declared return type the result converts to; none
                 // for a lambda that deduces it.
                 const Node* ret_type = nullptr;
+                // #2711 — `([] { return 3; })()`: the parenthesized callee
+                // names the same function or closure.
+                while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
+                       && callee->children[0])
+                    callee = callee->children[0].get();
                 if (callee->kind == NodeKind::LambdaExpr) {
                     // #2945 — an immediately-invoked lambda with no
                     // capture (`noexcept([] { return true; }())`): its
@@ -2216,6 +2259,33 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     if (!d && callee->kind == NodeKind::QualifiedName
                         && !callee->children.empty() && callee->children.back())
                         d = callee->children.back()->resolved_decl;
+                    // #2711 — a constexpr MEMBER function called on a
+                    // constant aggregate (`constexpr L lv{3}; lv.size()`):
+                    // its body reads the object's members. Only `.` on an
+                    // object `constant_subobject` proves, only where call
+                    // arguments fold (a VALUE question), and only a
+                    // non-static member function defined in its class.
+                    if (callee->kind == NodeKind::MemberAccess) {
+                        if (!g_fold_call_arguments || callee->punct_id == PunctuatorId::Arrow
+                            || callee->children.size() != 2 || !callee->children[0]
+                            || !callee->children[1]) return {};
+                        d = callee->children[1]->resolved_decl;
+                        if (!d || d->kind != DeclKind::Function || d->is_static_member
+                            || (!d->is_constexpr && !d->is_consteval) || d->is_template
+                            || !d->ast_node || d->ast_node->kind != NodeKind::FuncDef
+                            || d->ast_node->children.empty() || !d->ast_node->children[0]
+                            || depth >= kMaxNameFoldDepth || args.kind != NodeKind::ArgList)
+                            return {};
+                        const ConstantSubobject object =
+                            constant_subobject(*callee->children[0], depth + 1, ctx);
+                        if (!object.type || !object.init
+                            || object.init->kind != NodeKind::InitList) return {};
+                        std::vector<const Node*> arg_nodes;
+                        for (const auto& a : args.children) arg_nodes.push_back(a.get());
+                        return eval_function_body(d->ast_node, d->ast_node->children[0].get(),
+                                                  arg_nodes, depth, ctx, object.type,
+                                                  object.init);
+                    }
                     if (!d || (!d->is_constexpr && !d->is_consteval) || d->is_template
                         || !d->ast_node || depth >= kMaxNameFoldDepth
                         || args.kind != NodeKind::ArgList
