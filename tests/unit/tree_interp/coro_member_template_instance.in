@@ -1,0 +1,85 @@
+// #1419 — a coroutine that is the instance of a member function TEMPLATE
+// runs: a generic lambda (in a function and in a member of a class
+// template), a member function template of a class and of a class
+// template, a static one, two overloads, and two instances of each.
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    long cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(long v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+long trace = 0;
+void ev(int d) { trace = trace * 10 + d; }
+struct Aw { int v; bool await_ready() { ev(1); return false; } void await_suspend(std::coroutine_handle<>) { ev(2); } int await_resume() { ev(3); return v; } };
+struct Lc { int k; Lc(int k) : k(k) {} ~Lc() { ev(k); } };
+// The first yield of `g`, then the second (-1 when there is none).
+long take(Gen g) { g.h.resume(); long v = g.h.promise().cur; g.h.destroy(); return v; }
+long take2(Gen g) { g.h.resume(); g.h.resume(); long v = g.h.done() ? -1 : g.h.promise().cur; g.h.destroy(); return v; }
+
+struct P {
+  long base = 100;
+  template<class T> Gen mt(T x) { co_yield (long)x + base; }
+  template<class T> static Gen st(T x) { co_yield (long)x * 2; }
+  template<class T> Gen ov(T x) { co_yield (long)x + 1; }
+  template<class T> Gen ov(T x, T y) { co_yield (long)x + y; }
+  template<class T> Gen aw(T x) { Lc a{4}; int v = co_await Aw{(int)x}; Lc b{5}; co_yield v + sizeof(T); }
+};
+template<class U> struct R {
+  U b;
+  template<class T> Gen mt(T x) { co_yield (long)x + b; }
+};
+template<class T> struct Q {
+  T base;
+  long run(T k) { auto l = [this](auto x) -> Gen { co_yield (long)(x + base); }; return take(l(k)); }
+};
+struct S { int m = 30; template<class T> Gen om(T x); };
+template<class T> Gen S::om(T x) { co_yield (long)x + m; }        // defined out of line
+template<class U> struct O { struct I { U z; template<class T> Gen nm(T x) { co_yield (long)x + z; } }; };
+class Pr { template<class T> Gen hid(T x) { co_yield (long)x * 3; } public: long pub() { return take(hid(5)); } };
+// Declared and defined out of line, never called: it must compile (a call
+// is #2884's).
+namespace ns { template<class T> Gen tq(T k); }
+template<class T> Gen ns::tq(T k) { co_yield (long)k + 5; }
+
+int main() {
+  int off = 7;
+  auto gl = [](auto x) -> Gen { co_yield (long)x + 1; };
+  if (take(gl(4)) != 5) return 50;
+  if (take(gl(40000L)) != 40001) return 51;                         // a second instance
+  int seen = 0;
+  auto cap = [off, &seen](auto x) -> Gen { seen = 9; co_yield (long)x + off; };
+  if (take(cap(1)) != 8 || seen != 9) return 52;                   // by copy and by reference
+  P p;
+  if (take(p.mt(6)) != 106) return 53;
+  if (take(p.mt('a')) != 197) return 54;
+  if (take(P::st(21)) != 42) return 55;
+  if (take(p.ov(1)) != 2) return 56;
+  if (take(p.ov(3, 4)) != 7) return 57;
+  trace = 0;
+  if (take2(p.aw((short)3)) != 5) return 58;                       // 3 + sizeof(short)
+  if (trace != 12354) return 59;                                    // ready, suspend, resume, ~b, ~a
+  R<int> r{3};
+  if (take(r.mt(6)) != 9) return 60;
+  if (take(r.mt(2.5)) != 5) return 61;
+  Q<int> q{10};
+  if (q.run(2) != 12) return 62;
+  S s;
+  if (take(s.om(2)) != 32) return 63;
+  O<int>::I i{8};
+  if (take(i.nm(1)) != 9) return 64;
+  auto tl = []<class T>(T x) -> Gen { co_yield (long)x - 1; };
+  if (take(tl(10)) != 9) return 65;
+  auto fw = [](auto&& x) -> Gen { co_yield (long)x + 2; };
+  int k = 5;
+  if (take(fw(k)) != 7 || take(fw(1)) != 3) return 66;
+  Pr pr;
+  if (pr.pub() != 15) return 67;
+  return 42;
+}

@@ -4232,6 +4232,14 @@ std::string coro_synth_key(std::string_view owner_class,
 // keyed on: its NameRef's text, or `operator()` for a call operator — a
 // coroutine lambda's closure (#738). Empty for any other name (an
 // out-of-line `A::f`, another operator): such a coroutine is not lowered.
+// A static member function — or the instance of a static member function
+// TEMPLATE (#1419), whose Declaration the instantiator does not stamp
+// `static`: the primary's is (ir/lower_collect.cpp reads it the same way).
+bool static_member_fn(const Declaration& d) {
+    return d.is_static_member
+           || (d.specialization_of && d.specialization_of->is_static_member);
+}
+
 std::string_view coroutine_name_of(const Node& fd) {
     if (fd.children.size() < 2 || !fd.children[1]) return {};
     const Node& name = *fd.children[1];
@@ -4708,7 +4716,7 @@ bool promise_takes_parameter_copies(SymbolTable& st, const Node& fd,
     const bool explicit_object = !params.children.empty() && params.children[0]
         && params.children[0]->kind == NodeKind::ParamDecl
         && params.children[0]->keyword_id == KeywordId::This;
-    if (member_coro && !fn_decl.is_static_member && !explicit_object) {
+    if (member_coro && !static_member_fn(fn_decl) && !explicit_object) {
         Declaration* owner = func_scope->parent ? func_scope->parent->owning_decl
                                                 : nullptr;
         if (!owner) return false;
@@ -5020,7 +5028,8 @@ bool in_class_instance(const Scope* s) {
 Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
                                          const Declaration& fn_decl, Scope* owner,
                                          std::string_view frame_class_name,
-                                         std::string_view resume_fn_name) {
+                                         std::string_view resume_fn_name,
+                                         bool template_instance = false) {
     if (!owner || owner->kind != ScopeKind::Class || !owner->owning_decl) return nullptr;
     const Declaration* cls = owner->owning_decl;
     if (cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl)
@@ -5031,7 +5040,13 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // Or the closure of a lambda in a template instance, which
     // instantiation made after scopes were built (instantiate.cpp
     // `synthesize_for_lambda`).
-    const bool out_of_line = fd.children[1] && fd.children[1]->kind == NodeKind::QualifiedName;
+    // #1419 — or the instance of a member function TEMPLATE (`P::mt<int>`,
+    // a generic lambda's `operator()<int>`): the registry holds it, not the
+    // class body, so its frame class and resume function go at the body's
+    // end like an out-of-line definition's.
+    const bool out_of_line =
+        template_instance
+        || (fd.children[1] && fd.children[1]->kind == NodeKind::QualifiedName);
     if (!in_class_instance(owner) && !out_of_line && !is_closure_class_decl(*cls->ast_node))
         return nullptr;
     Node* body = nullptr;
@@ -5052,7 +5067,7 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // class and resume function go at the body's end.
     if (!before && !out_of_line) return nullptr;
     // A friend defined in the class has no implicit object either.
-    const bool is_static = fn_decl.is_static_member
+    const bool is_static = static_member_fn(fn_decl)
         || std::find(cls->hidden_friends.begin(), cls->hidden_friends.end(), &fn_decl)
                != cls->hidden_friends.end();
     NodePtr frame = build_frame_class(st, fd, frame_class_name, *fd.children[0],
@@ -5179,12 +5194,17 @@ const Declaration* out_of_line_member_of(const Node& fd, const Scope& cls,
 // instead of the key `coro_synth_key` derives from the function's name
 // (#738: two overloaded function templates can have instances of one
 // name, `over<int>`).
+//
+// `member_template_instance` (#1419) is the Declaration of an instance of
+// a member function template (`lower_coroutine_template_instances`): the
+// registry's, which no name lookup in the class finds.
 void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
-                     std::string_view given_key = {}) {
+                     std::string_view given_key = {},
+                     Declaration* member_template_instance = nullptr) {
     if (fd.children.size() < 4) return;
     Scope* func_scope = st.scope_for(&fd);
     if (!func_scope || !func_scope->parent) return;
-    Declaration* fn_decl = nullptr;
+    Declaration* fn_decl = member_template_instance;
     std::string_view fn_name = coroutine_name_of(fd);
     // #1305 — an out-of-line member definition (`Gen Outer::f() { … }`):
     // its scope is the class's (scope_builder), and its frame class and
@@ -5198,7 +5218,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                              && (func_scope->parent->kind == ScopeKind::Class
                                  || func_scope->parent->kind == ScopeKind::Namespace);
     if (out_of_line) fn_name = fd.children[1]->children.back()->text;
-    if (!fn_name.empty()) {
+    if (!fn_name.empty() && !fn_decl) {
         if (auto* hits = func_scope->parent->find_direct(fn_name)) {
             for (Declaration* d : *hits) {
                 if (d->ast_node == &fd) { fn_decl = d; break; }
@@ -5247,6 +5267,11 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         }
     }
     if (!fn_decl || !fn_decl->is_coroutine) return;
+    // #1419 — a function TEMPLATE defined out of line (`template<class T>
+    // Gen ns::tq(T k) { … }`) is a pattern whose scope is the namespace's,
+    // not the template parameters': only its instances are lowered
+    // (`lower_coroutine_template_instances`).
+    if (fn_decl->is_template && !member_template_instance) return;
     // A member of a class TEMPLATE, or of a class nested in one, is a
     // pattern: only its instances' members are lowered
     // (`lower_class_instance_member_coroutines`).
@@ -5275,7 +5300,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // class-template instance before scopes were built, so one already
     // in the class is another overload's: the second takes the first
     // free `_2`, `_3` … suffix.
-    else if ((out_of_line || in_class_instance(func_scope->parent)) && given_key.empty()) {
+    else if ((out_of_line || member_template_instance || in_class_instance(func_scope->parent))
+             && given_key.empty()) {
         const std::string base_key = synth_key;
         for (int n = 2; func_scope->parent->find_direct(st.intern("__CoroFrame_" + synth_key))
                         || synth_keys_used.count(synth_key);
@@ -5296,7 +5322,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                                             frame_class_name, resume_fn_name);
     if (!resume_decl)
         resume_decl = synth_instance_member_frame(st, fd, *fn_decl, func_scope->parent,
-                                                  frame_class_name, resume_fn_name);
+                                                  frame_class_name, resume_fn_name,
+                                                  member_template_instance != nullptr);
     if (!resume_decl) {
         DiagnosticLocation loc;
         loc.line = fd.start_loc.line;
@@ -5589,7 +5616,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     fd.children[3] = build_ramp_body(st, fd, func_scope,
                                        frame_class_name, resume_fn_name,
                                        !owner_class.empty()
-                                           && !fn_decl->is_static_member && !hidden_friend,
+                                           && !static_member_fn(*fn_decl) && !hidden_friend,
                                        promise_ctor_type, promise_ctor_this);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
@@ -5654,16 +5681,32 @@ void lower_coroutine_template_instances(SymbolTable& st, Node& root,
             continue;
         Node& fd = *inst->tree;
         Declaration* fn_decl = inst->decl;
-        if (fd.kind != NodeKind::FuncDef || fd.children.size() < 4
-            || !fd.children[1] || fd.children[1]->kind != NodeKind::NameRef)
+        if (fd.kind != NodeKind::FuncDef || fd.children.size() < 4 || !fd.children[1]
+            || coroutine_name_of(fd).empty())
             continue;
-        if (fn_decl->kind != DeclKind::Function || !fn_decl->is_coroutine
-            || fn_decl->ast_node != &fd)
-            continue;
+        if (fn_decl->kind != DeclKind::Function || fn_decl->ast_node != &fd) continue;
         Scope* func_scope = st.scope_for(&fd);
         if (!func_scope || !func_scope->parent) continue;
         Scope* parent_scope = func_scope->parent;
-        if (parent_scope->kind == ScopeKind::Class) continue;
+        // #1419 — the instance of a member function TEMPLATE (`P::mt<int>`,
+        // `R<int>::mt<int>`, a generic lambda's `operator()<int>`): its
+        // frame class and resume function are members of the class
+        // (`synth_instance_member_frame`), and no resolution pass marked
+        // it a coroutine, so it is marked here as an instance member is
+        // (`lower_class_instance_member_coroutines`).
+        if (parent_scope->kind == ScopeKind::Class) {
+            if (!fd.children[0] || !fd.children[3] || !body_has_co(*fd.children[3])) continue;
+            fn_decl->is_coroutine = true;
+            if (!fn_decl->promise_type_node) {
+                auto qn = make_node(NodeKind::QualifiedName, *fd.children[0]);
+                qn->children.push_back(deep_copy(*fd.children[0]));
+                qn->children.push_back(make_name_ref(st.intern("promise_type"), *fd.children[0]));
+                fn_decl->promise_type_node = std::move(qn);
+            }
+            process_funcdef(st, fd, diag, {}, fn_decl);
+            continue;
+        }
+        if (!fn_decl->is_coroutine || fd.children[1]->kind != NodeKind::NameRef) continue;
         // The template the instance came from — a TemplateDecl of the
         // same scope whose function's name the instance's key extends
         // with `<…>` — and where it is held.
@@ -5822,6 +5865,7 @@ void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
     lower_class_instance_member_coroutines(st, diag);
     splice_instance_member_frames();
     lower_coroutine_template_instances(st, root, diag);
+    splice_instance_member_frames();   // #1419 — member template instances'
     lowering_root = nullptr;
 }
 
