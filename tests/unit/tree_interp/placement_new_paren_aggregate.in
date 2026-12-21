@@ -1,0 +1,38 @@
+// #3230 — C++20 [dcl.init.general]/16.6.2.2 (P0960): a placement new of
+// an AGGREGATE from a parenthesised list initialises it as the braced
+// form would, the shape of `std::construct_at` and of every `emplace`.
+#include <new>
+int dead = 0;
+struct Agg { int a, b; };
+struct Nest { Agg in; int c; double d = 0.5; };
+struct Own { int v; ~Own() { ++dead; } };
+struct WithOwn { Own o; int k; };
+struct Base { int x; };
+struct Der : Base { int y; };
+struct Ctor { int a, b; Ctor(int p, int q) : a(p * 10), b(q * 10) {} };
+int main() {
+    alignas(Agg) unsigned char s[sizeof(Agg)];
+    Agg* p = ::new (static_cast<void*>(s)) Agg(40, 2);
+    if (p->a + p->b != 42) return 50;
+    Agg* p1 = ::new (static_cast<void*>(s)) Agg(7);       // b value-initialised
+    if (p1->a != 7 || p1->b != 0) return 51;
+    alignas(Nest) unsigned char n[sizeof(Nest)];
+    Nest* q = new (n) Nest(Agg{1, 2}, 3);
+    if (q->in.a != 1 || q->in.b != 2 || q->c != 3 || q->d != 0.5) return 52;
+    alignas(WithOwn) unsigned char w[sizeof(WithOwn)];
+    WithOwn* r = new (w) WithOwn(Own{5}, 6);
+    if (r->o.v != 5 || r->k != 6) return 53;
+    r->~WithOwn();
+    if (dead != 1) return 54;          // the member (the prvalue initialises it)
+    alignas(Der) unsigned char dd[sizeof(Der)];
+    Der* e = new (dd) Der(Base{8}, 9);
+    if (e->x != 8 || e->y != 9) return 55;
+    alignas(Ctor) unsigned char c[sizeof(Ctor)];
+    Ctor* f = new (c) Ctor(4, 2);      // a constructor still wins
+    if (f->a != 40 || f->b != 20) return 56;
+    Agg* h = new Agg(30, 12);          // the heap twin
+    int sum = h->a + h->b;
+    delete h;
+    if (sum != 42) return 57;
+    return 42;
+}

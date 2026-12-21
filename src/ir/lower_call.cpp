@@ -1278,6 +1278,41 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 eb->children.push_back(std::move(place_ret));
                 return eb;
             }
+            // #3230 — the PARENTHESISED form of an aggregate, C++20
+            // [dcl.init.general]/16.6.2.2 (P0960), as the heap twin's
+            // `paren_aggregate` (#1831): `::new (p) Agg(40, 2)` with no
+            // constructor chosen means what `::new (p) Agg{40, 2}` means
+            // — the shape of `std::construct_at` and every `emplace`.
+            // Runs after every constructor pick and the conversion-
+            // function leg, and only for the class's own aggregate
+            // verdict: a class with constructors none of which fit is
+            // a miss, not an aggregate.
+            if (ok && !ctor && !empty_init && args_holder
+                && args_holder->kind != NodeKind::InitList
+                && !arg_irs.empty() && cls->is_aggregate()) {
+                if (auto init_rv = own_new_init(
+                        build_class_init_prvalue(n, *args_holder, pointee,
+                                                 /*allow_il_ctor=*/false),
+                        pointee, n)) {
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = pointee;
+                    deref->children.push_back(std::move(place_ir));
+                    auto assign = make_node(IrKind::Assign, n);
+                    assign->type = pointee;
+                    assign->children.push_back(std::move(deref));
+                    assign->children.push_back(std::move(init_rv));
+                    assign->trivial_bitwise = 3;   // a construction (#1050)
+                    IrNodePtr place_ret = place_again();
+                    auto wrap = make_node(IrKind::ExprStmt, n);
+                    wrap->children.push_back(std::move(assign));
+                    auto eb = make_node(IrKind::ExprBlock, n);
+                    eb->type = ptr_t;
+                    eb->children.push_back(std::move(wrap));
+                    eb->children.push_back(std::move(place_ret));
+                    return eb;
+                }
+            }
             if (ok && ctor) {
                 // #2940 — the selected constructor's access.
                 report_inaccessible_ctor_pick(n, *ctor, cls);
