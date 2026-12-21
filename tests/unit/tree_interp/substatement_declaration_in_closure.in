@@ -1,0 +1,44 @@
+// #3232 — a substatement `if (x) S(x);` inside a lambda body, a generic
+// lambda, a lambda in a member function and a member function of a class
+// declares a local `x` of type `S` (default-constructed), as it does in a
+// function body; a member function `S` declared later in the class, or a
+// nested class `S`, decides by its own lookup.
+int c0 = 0, c1 = 0, called = 0;
+struct S { S() { ++c0; } S(int) { ++c1; } };
+struct Q { void m(int x) { auto l = [x] { if (x) S(x); }; l(); } };
+struct C {
+  int g(int x) { if (x) S(x); return 0; }   // the later member function: a call
+  void S(int a) { called += a; }
+};
+struct D {
+  struct S { S() { c0 += 100; } S(int) { c1 += 100; } };
+  int g(int x) { if (x) S(x); for (int i = 0; i < 1; ++i) S(x); return 0; }
+};
+struct E {
+  int g(int x) { while (x--) S(x); return 0; }
+};
+int main() {
+  auto lam = [](int x) { if (x) S(x); return 0; };
+  lam(1);
+  if (c0 != 1 || c1 != 0) return 50;
+  auto gen = [](auto x) { if (x) S(x); else S(x); return 0; };
+  gen(1);
+  gen(0);
+  if (c0 != 3 || c1 != 0) return 51;
+  Q q;
+  q.m(1);
+  if (c0 != 4 || c1 != 0) return 52;
+  C c;
+  c.g(5);
+  if (called != 5 || c0 != 4) return 53;
+  D d;
+  d.g(1);
+  if (c0 != 204 || c1 != 0) return 54;
+  E e;
+  e.g(2);
+  if (c0 != 206 || c1 != 0) return 55;
+  auto keep = [](int x) { if (x) S(x + 0); return 0; };   // a cast: S(int)
+  keep(1);
+  if (c1 != 1) return 56;
+  return 42;
+}

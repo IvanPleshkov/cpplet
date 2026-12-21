@@ -717,6 +717,9 @@ struct CallRereads {
         const Node* block;
         const Node* stmt;
         Scope* current;
+        // #3232 — `stmt` is the SUBSTATEMENT of `block` (an `if`, a loop),
+        // to be wrapped in a block of its own before it is reread.
+        bool substatement = false;
     };
     std::vector<Pending> pending;
     // Where each lambda is written, by its closure's name: a closure from a
@@ -1489,6 +1492,15 @@ void wrap_declaring_substatement(SymbolTable& st, const Node& parent,
     }
     const DeclarationOpening opening = declaration_opening(*first);
     if (opening.form == DeclarationOpening::None) return;
+    // In a class — a member body, a hoisted closure's `operator()` — the
+    // decision waits for the whole class, as `reread_call_as_declaration`'s
+    // does: a later member may hide the type, and a closure is walked
+    // before the block it was written in is known.
+    if (g_call_rereads && !g_call_rereads->complete
+        && stands_in_class(current)) {
+        g_call_rereads->pending.push_back({&parent, stmt, current, true});
+        return;
+    }
     if (!names_a_type_only(st, *opening.type, current)) return;
     Node& mut = const_cast<Node&>(parent);
     auto block = node_at(NodeKind::Block, *stmt);
@@ -7238,6 +7250,20 @@ void build_scopes(SymbolTable& st, const Node& root) {
         while (idx < pr.block->children.size()
                && pr.block->children[idx].get() != pr.stmt) ++idx;
         if (idx == pr.block->children.size()) continue;
+        if (pr.substatement) {
+            // The statement was walked as an expression already. Wrapped
+            // now, its Block gets the scope the Block case would open,
+            // and only what the reread declares is walked into it.
+            wrap_declaring_substatement(st, *pr.block, idx, pr.current);
+            const Node& block = *pr.block->children[idx];
+            if (block.kind != NodeKind::Block) continue;
+            Scope* sub = st.make_scope(ScopeKind::Block, pr.current, &block);
+            st.bind_node_scope(&block, sub);
+            reread_call_as_declaration(st, block, 0, sub);
+            if (block.children[0]->kind == NodeKind::ExprStmt) continue;
+            for (const auto& d : block.children) visit(st, *d, sub);
+            continue;
+        }
         const std::size_t before = pr.block->children.size();
         reread_call_as_declaration(st, *pr.block, idx, pr.current);
         if (pr.block->children[idx]->kind == NodeKind::ExprStmt) continue;
