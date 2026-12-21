@@ -764,6 +764,26 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 // right side no longer short-circuits.
                 const bool re_match = (new_kind_idx < kind_count_
                                        && d.pos[0].kind_accept[new_kind_idx]);
+                // #2487 / #2662 — a prefix rule's product is its OWN
+                // operand: `* * * f` folds `* f` first, and the `*` in
+                // front can only fire NOW, with the new UnaryOp in its
+                // second slot. The cursor has already passed that `*`,
+                // and `propagate` above re-opens windows for every
+                // caring rule but this one, so the chain folded one
+                // operator per pass, and lower-priority rules took the
+                // half-folded neighbours apart in between (`b =
+                // (***f)` as a statement before the call, `y;` after
+                // the `:` of `t ? !!x : y`). Re-open the one alive slot
+                // in front of the firing for this rule.
+                if (!re_match && i > 0 && new_kind_idx < kind_count_
+                    && d.pos[1].kind_accept[new_kind_idx]) {
+                    const std::size_t before = rules::walk_back_alive(node, i, 1);
+                    if (before < i) {
+                        ctx.dirty_windows[ri].push_back({
+                            static_cast<std::uint32_t>(before),
+                            static_cast<std::uint32_t>(i)});
+                    }
+                }
                 // In MINI-SCAN we're processing a dirty window that
                 // sits BELOW scan_pos[ri] — don't yank scan_pos
                 // backward (that would replay the [i+1, N) tail);

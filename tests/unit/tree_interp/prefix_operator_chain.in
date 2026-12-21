@@ -1,0 +1,75 @@
+// #2487 / #2662 — a chain of prefix operators folds whole, in one pass,
+// wherever it stands: `(***f)(1)` is a call through the function, and a
+// conditional whose arm starts with two stacked operators (`t ? !!x : y`,
+// `t ? **pp : y`) is one expression. The valid neighbours (one operator,
+// parentheses, multiplication, a declarator, the binary operator after a
+// fold's `...`) keep their meaning.
+int f(int x) { return x + 1; }
+int twice(int x) { return 2 * x; }
+struct V { int n; };
+int pick(int a, int b) { return a * 10 + b; }
+
+// the operator after a fold's `...` stays the fold operator
+template <class... A> int fold_neg(A... a) { return (... + -a); }
+template <class... P> int fold_deref(P... p) { return (... & *p); }
+template <class... A> int fold_negneg(A... a) { return (- - a + ...); }
+
+int conditional_arms(int argc) {
+  int x = 42, y = 5;
+  int* p = &x;
+  int** pp = &p;
+  bool t = argc < 5;
+  int a = t ? !!x : y;                      // 1
+  if (a != 1) return 60;
+  int& r = t ? *&x : y;                     // r is x
+  r = 40;
+  if (x != 40) return 61;
+  x = 42;
+  int v;
+  v = t ? *&x : y;
+  if (v != 42) return 62;
+  if ((t ? **pp : y) != 42) return 63;
+  if ((t ? !!x + 41 : y) != 42) return 64;
+  if ((t ? - -x + 0 : y) != 42) return 65;
+  if ((t ? ~~x : y) != 42) return 66;
+  if ((t ? y : !!x) != 5) return 67;
+  if ((!t ? y : !!x) != 1) return 68;
+  if ((t ? &*p == p : 0) != 1) return 69;
+  if ((t ? 0 + **pp : y) != 42) return 70;
+  bool u = !t;
+  int w = u ? y : - - - x;                  // -42
+  if (w != -42) return 71;
+  int z = t ? !!!x : y;                     // 0
+  if (z != 0) return 72;
+  return t ? **pp : y;
+}
+
+int main(int argc, char**) {
+  int b = (***f)(1);
+  if (b != 2) return 50;
+  if ((****f)(1) != 2) return 51;
+  int c = (**f)(2) + (*****twice)(3);
+  if (c != 9) return 52;
+  int (*fp)(int) = &twice;
+  int d = (***fp)(4);
+  if (d != 8) return 53;
+  b = (***f)(b);
+  if (b != 3) return 54;
+  int e = pick((***f)(0), (**twice)(1));
+  if (e != 12) return 55;
+  // the valid neighbours
+  int m = 3, n = 4;
+  int prod = m * *&n;                      // a multiplication, then a dereference
+  if (prod != 12) return 56;
+  int* q = &m;
+  int* const* qq = &q;
+  if (**qq != 3) return 57;
+  int k = - - -m;
+  if (k != -3) return 58;
+  if (conditional_arms(argc) != 42) return 59;
+  if (fold_neg(1, 2, 3) != -6) return 73;
+  int s6 = 6, s7 = 7;
+  if (fold_deref(&s6, &s7) != 6) return 74;
+  if (fold_negneg(1, 2, 3) != 6) return 75;
+  return 42;
+}

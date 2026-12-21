@@ -57,6 +57,14 @@ public:
         // An unfolded postfix `a++` to our left is an Expr in waiting —
         // `a++ * 2` is a multiplication, not a dereference (#668).
         if (left_is_pending_postfix(p, i)) return {};
+        // The operator right after the `...` of a fold-expression is
+        // the fold's BINARY operator: `(... + -a)`, `(... & *p)`. Since
+        // a prefix chain folds within one pass (#2487), the operand's
+        // own prefix folds before `fold-expr` sees the group, and this
+        // rule must not take the fold operator for a prefix one.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Ellipsis)) {
+            return {};
+        }
         // #747 — an unfolded `decltype ( … )` to our left is a TYPE in
         // waiting, so `decltype(x) * p` / `decltype(x) & r` is always a
         // declarator, never a deref. `decltype-expr` sits at priority

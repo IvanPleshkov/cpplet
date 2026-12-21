@@ -81,6 +81,14 @@ public:
         // are held; the unary-only operators fold here as they always
         // did (that is how THEIR deferral clears).
         if (prefix_sign_defers_to_pending_named_cast(p, i)) return {};
+        // The operator right after the `...` of a fold-expression is
+        // the fold's BINARY operator: `(... + -a)`, `(... & *p)`. Since
+        // a prefix chain folds within one pass (#2487), the operand's
+        // own prefix folds before `fold-expr` sees the group, and this
+        // rule must not take the fold operator for a prefix one.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Ellipsis)) {
+            return {};
+        }
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {
