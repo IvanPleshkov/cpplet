@@ -3842,6 +3842,29 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                        && pr->resolved_decl
                        && pr->resolved_decl->kind == DeclKind::Type));
         if (concrete_pointee) return refused(Reason::IncompatibleReferent);
+        // #3271 — the same refusal for a CLASS referent spelled
+        // qualified or as a template-id (`s::OS&`, `BOS<char>&`,
+        // `std::ostream&`), when the reference cannot bind a temporary
+        // and the argument is a fundamental type, a pointer or an
+        // array: no class is reference-related to such a type and it
+        // has no conversion function, so neither /5.1 nor /5.2 binds
+        // ([dcl.init.ref]/5), whatever the class's constructors are.
+        // The `!can_temp` arm below says the same for a referent whose
+        // conversion it could rank. Without this `1 << Bit2` picked
+        // `s::OS& operator<<(s::OS&, Flag)` over the built-in shift.
+        if (!can_temp) {
+            const Node* x = peel_ref_and_cv(&arg_type);
+            const bool no_conversion_source = x
+                && ((x->kind == NodeKind::BuiltinType
+                     && x->keyword_id != KeywordId::Auto
+                     && x->keyword_id != KeywordId::Decltype)
+                    || x->kind == NodeKind::PointerType
+                    || x->kind == NodeKind::ArrayType);
+            if (no_conversion_source && is_concrete_referent(pointee)
+                && class_of(pointee, st, param_scope ? param_scope : scope)) {
+                return refused(Reason::NonConstLrefNeedsTemp);
+            }
+        }
         // Not dependent and not an alias template: a concrete referent
         // shape the reject above does not read (a pointer, a class-
         // template specialisation, a function type).

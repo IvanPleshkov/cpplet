@@ -1,0 +1,62 @@
+// #3271 — a user `operator<<(s::OS&, Flag)` whose class parameter is
+// spelled QUALIFIED or as a template-id is not viable for `1 << Bit2`:
+// a non-const lvalue reference to a class binds neither an int prvalue
+// nor an int lvalue ([dcl.init.ref]/5, [over.match.viable]), so the
+// built-in shift runs. Neighbours that stay viable are checked too.
+namespace s {
+struct OS { int n = 0; };
+struct CV { int v; CV(int x) : v(x) {} };
+}
+template <class C> struct BOS { int n = 0; };
+namespace t { template <class C> struct TOS { int n = 0; }; using tos = TOS<char>; }
+enum Flag { Bit0, Bit1, Bit2 };
+s::OS& operator<<(s::OS& os, Flag f) { os.n += 100 + f; return os; }
+enum Mode { M0, M1, M2, M3 };
+BOS<char>& operator<<(BOS<char>& os, Mode m) { os.n += 200 + m; return os; }
+enum Kind { K0, K1, K2 };
+t::tos& operator<<(t::tos& os, Kind k) { os.n += 300 + k; return os; }
+enum Vol { V0, V1, V2 };
+int operator<<(const volatile s::OS&, Vol) { return 7; }
+// A const reference CAN bind a converted temporary: `cv(1)` is viable.
+int cv(const s::CV& c) { return c.v + 40; }
+int pick(s::OS&) { return 1; }
+int pick(long) { return 2; }
+struct ToOS { s::OS o; operator s::OS&() { return o; } };
+int main() {
+    int r = 1 << Bit2;
+    if (r != 4) return 50;
+    Flag b = Bit1;
+    if ((1 << b) != 2) return 51;
+    if ((1 << M3) != 8) return 52;
+    if ((1 << K2) != 4) return 53;
+    int x = 1;
+    if ((x << Bit2) != 4 || (x << M2) != 4 || (x << K1) != 2) return 54;
+    switch (8) {
+        case 1 << Bit2: return 55;
+        case 1 << M3: break;
+        default: return 56;
+    }
+    constexpr int c = 1 << Bit2 | 1 << K1;
+    static_assert(c == 6);
+    if ((1 << V2) != 4) return 57;
+    // The user operators still win for their own class operands.
+    s::OS os;
+    os << Bit2 << Bit1;
+    if (os.n != 203) return 58;
+    BOS<char> bos;
+    bos << M3;
+    if (bos.n != 203) return 59;
+    t::tos ts;
+    ts << K2;
+    if (ts.n != 302) return 60;
+    if ((os << V1) != 7) return 61;
+    // A class with a conversion function to the referent binds it.
+    ToOS w;
+    w << Bit2;
+    if (w.o.n != 102) return 62;
+    // Calls: the qualified class reference is not viable for an int,
+    // the const one binds a temporary through the converting constructor.
+    if (pick(1) != 2 || pick(x) != 2 || pick(os) != 1) return 63;
+    if (cv(2) != 42) return 64;
+    return 42;
+}
