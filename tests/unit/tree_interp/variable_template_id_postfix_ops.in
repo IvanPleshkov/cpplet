@@ -1,0 +1,40 @@
+// #2816 — a variable-template-id is a primary expression ([temp.names]/1,
+// [expr.prim.id]): `mt<M>.v`, `vt<1>++`, `vt<e1> += 2` are a member access,
+// a postfix increment and a compound assignment on the specialisation, for
+// a class-name, enumerator or literal argument as for a keyword one.
+struct M { int v = 7; };
+enum E { e0, e1 };
+template <class T> M mt;
+template <int V> M mv;
+template <E e> M me;
+template <int V> int obj = 40;
+template <class T> int c = 0;
+template <class T> void bump() { c<T> += 40; c<T>++; ++c<T>; c<T>--; }
+struct D { int v = 0; };
+template <int K> D dt{};
+template <int V> M* pm = &mv<V>;
+
+int main() {
+    if (mt<M>.v + 35 != 42) return 50;
+    if (mv<1>.v != 7) return 51;
+    if (me<e1>.v != 7) return 52;
+    mt<M>.v++;
+    if (mt<M>.v != 8) return 53;
+    mv<1>.v += 35;
+    if (mv<1>.v != 42) return 54;
+    int x = obj<1>++;
+    int y = (obj<1> += 1);
+    if (x != 40 || y != 42) return 55;
+    obj<2>--;
+    if (obj<2> != 39) return 56;
+    bump<int>();
+    if (c<int> != 41) return 57;
+    dt<3>.v = 42;
+    if (dt<3>.v != 42) return 58;
+    int z = (dt<3>.v = 41);
+    if (z != 41) return 59;
+    if (pm<1>->v != 42) return 60;
+    me<e1>.v *= 6;
+    if (me<e1>.v != 42) return 61;
+    return 42;
+}

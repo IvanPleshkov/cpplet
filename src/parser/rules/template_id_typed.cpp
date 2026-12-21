@@ -623,8 +623,47 @@ public:
                     case PunctuatorId::Caret:
                     case PunctuatorId::Pipe:
                     case PunctuatorId::Question:
+                    // #2816 — nor can a member access or a compound
+                    // assignment: `mt<M>.v`, `p<1>->v`, `vt<e1> += 2`. A
+                    // variable-template-id is a primary expression
+                    // ([expr.prim.id]), so these are its postfix /
+                    // assignment operators, and `x < y > .v` no
+                    // comparison chain.
+                    case PunctuatorId::Dot:
+                    case PunctuatorId::Arrow:
+                    case PunctuatorId::DotStar:
+                    case PunctuatorId::ArrowStar:
+                    case PunctuatorId::PlusAssign:
+                    case PunctuatorId::MinusAssign:
+                    case PunctuatorId::StarAssign:
+                    case PunctuatorId::SlashAssign:
+                    case PunctuatorId::PercentAssign:
+                    case PunctuatorId::AmpAssign:
+                    case PunctuatorId::PipeAssign:
+                    case PunctuatorId::CaretAssign:
+                    case PunctuatorId::LeftShiftAssign:
+                    case PunctuatorId::RightShiftAssign:
                         unambig_trailing = true;
                         break;
+                    // #2816 — `vt<1>++` / `vt<1>--`: the operator may
+                    // also be the PREFIX `++` of a right operand
+                    // (`a < b > ++c`), so it commits only when no operand
+                    // follows it — a postfix increment then, never a
+                    // comparison.
+                    case PunctuatorId::PlusPlus:
+                    case PunctuatorId::MinusMinus: {
+                        const Node* nx = peek(p, gt_idx, 2);
+                        if (!nx
+                            || is_punct(nx, PunctuatorId::Semicolon)
+                            || is_punct(nx, PunctuatorId::RightParen)
+                            || is_punct(nx, PunctuatorId::Comma)
+                            || is_punct(nx, PunctuatorId::RightBracket)
+                            || is_punct(nx, PunctuatorId::Colon)
+                            || is_punct(nx, PunctuatorId::Question)) {
+                            unambig_trailing = true;
+                        }
+                        break;
+                    }
                     // Pointer / reference declarator suffix
                     // (`Tmpl<T>* p`, `Tmpl<T>& r`) — but `*` and `&`
                     // are equally happy as unary deref / address-of at
