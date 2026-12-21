@@ -1135,6 +1135,23 @@
               (IntConst 1)))
           (Return))
         (If
+          (BinaryOp Le
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (UnaryOp Neg
+              (IntConst 1000)))
+          (ExprStmt
+            (Assign
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame))))
+              (UnaryOp Neg
+                (IntConst 3)))))
+        (If
           (BinaryOp LogicalOr
             (BinaryOp Eq
               (LValueToRValue
@@ -1170,7 +1187,7 @@
                         (LValueToRValue
                           (VarRef __frame))))
                     (UnaryOp Neg
-                      (IntConst 1))))
+                      (IntConst 5))))
                 (ExprStmt
                   (Call ~promise_type
                     (UnaryOp AddrOf

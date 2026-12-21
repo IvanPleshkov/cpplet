@@ -2656,11 +2656,24 @@ void spill_structured_binding(SymbolTable& st, Node& sbd, Scope* search_root,
     }
 }
 
+// The body of the `try` statement `s`, or null.
+Node* try_body(Node& s) {
+    if (s.kind != NodeKind::TryStmt || s.children.empty()) return nullptr;
+    Node* b = s.children[0].get();
+    return b && b->kind == NodeKind::Block ? b : nullptr;
+}
+
 void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
                            Declaration* frame_decl) {
     for (std::size_t i = 0; i < body.children.size(); ++i) {
+        if (!body.children[i]) continue;
+        // A `try` body's bindings were spilled there (`spill_locals`).
+        if (Node* tb = try_body(*body.children[i])) {
+            bind_spilled_bindings(*tb, stores, frame_decl);
+            continue;
+        }
         const Node* c = body.children[i].get();
-        if (!c || c->kind != NodeKind::StructuredBindingDecl) continue;
+        if (c->kind != NodeKind::StructuredBindingDecl) continue;
         std::size_t at = i + 1;
         for (const BindingStore& b : stores) {
             if (b.sbd != c) continue;
@@ -2685,13 +2698,6 @@ void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
 // (Declaration, field_name) so a follow-up NameRef rewrite can
 // route references through the frame. With spilling, the local's
 // value survives across suspends.
-// The body of the `try` statement `s`, or null.
-Node* try_body(Node& s) {
-    if (s.kind != NodeKind::TryStmt || s.children.empty()) return nullptr;
-    Node* b = s.children[0].get();
-    return b && b->kind == NodeKind::Block ? b : nullptr;
-}
-
 void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
                     Node* frame_body, Scope* frame_scope,
                     Declaration* frame_decl,
@@ -3016,6 +3022,10 @@ struct ResumeTargets {
     int tries = 0;
 };
 
+// `__coro_entry` while `destroy()` leaves the `try` blocks around the
+// suspend point it destroys the coroutine at: no state has this value.
+constexpr int kEntryDestroying = -6;
+
 // A suspend point inside a `try` body is resumed by entering the `try`
 // statement the ordinary way and jumping from the head of its body: no
 // `goto` enters a try block from outside ([except.pre]/3), in the source
@@ -3028,14 +3038,31 @@ struct ResumeTargets {
 //     __coro_try_1: {}
 //     try {
 //         if (__coro_entry == 2) { __coro_entry = 0; goto __coro_resume_2; }
+//         if (__coro_entry == -1002) {          // kStateDestroyAt - 2
+//             __coro_entry = 0; <the body's locals end>;
+//             __coro_entry = -6; goto __coro_tryexit_1;
+//         }
 //         S1; __coro_resume_2: …; S2;
 //     } catch (…) { … }
+//     __coro_tryexit_1: {}
+//     if (__coro_entry == -6) { <the enclosing try's locals end, …> }
 //
-// and the dispatcher jumps to `__coro_try_1` for state 2; a `try` nested
-// in this one gets the same treatment, the outer head jumping to the inner
-// `try`'s label. The heads test `__coro_entry`, not `__frame->state`: an
-// `await_suspend` that answers `false` or throws leaves its slot number in
-// the state, and a loop may enter the `try` again from its top.
+// and the dispatcher jumps to `__coro_try_1` for state 2 and for -1002; a
+// `try` nested in this one gets the same treatment, the outer head jumping
+// to the inner `try`'s label. The heads test `__coro_entry`, not
+// `__frame->state`: an `await_suspend` that answers `false` or throws
+// leaves its slot number in the state, and a loop may enter the `try`
+// again from its top.
+//
+// `destroy()` at such a suspend point destroys the locals in scope there
+// ([dcl.fct.def.coroutine]/12) INSIDE the `try` blocks around it, one
+// block at a time from the innermost out: an exception out of one of
+// their destructors is the block's to catch, and compiled code runs on
+// from its handler (cps_interp.cpp `__cpplet_coro_destroy` then destroys
+// the coroutine where it stops again). The block's exit check is filled in
+// by the enclosing routed `try` (its own destroy step) or, outside every
+// one, by `process_funcdef` (`state = kStateDestroy; goto __coro_unwind;`,
+// the unwind entry for the rest).
 //
 // An exception that leaves the body destroys the body's own objects
 // before a handler is entered ([except.ctor]/1). Its spilled locals live
@@ -3043,11 +3070,14 @@ struct ResumeTargets {
 // `ends_spilled_local` that ends the ones alive in reverse declaration
 // order — lowered as a landing-pad cleanup (lower_stmt.cpp `lower_try`).
 //
-// Appends the suspend states met in `n` to `states`.
+// Appends the suspend states met in `n` to `states`, and the exit checks
+// of the routed `try` statements in `n` outside every routed one to
+// `open_exits` (their empty `then` blocks).
 void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
                               Scope* resume_scope,
                               const std::vector<std::string_view>& flagged,
-                              ResumeTargets& targets, std::vector<int>& states) {
+                              ResumeTargets& targets, std::vector<int>& states,
+                              std::vector<Node*>& open_exits) {
     switch (n.kind) {
         case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
         case NodeKind::DtorDef: case NodeKind::ClassDecl:
@@ -3070,12 +3100,13 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
         Node* body = try_body(c);
         if (!body) {
             route_resumes_into_tries(st, c, frame_decl, resume_scope, flagged,
-                                     targets, states);
+                                     targets, states, open_exits);
             continue;
         }
         std::vector<int> inside;
+        std::vector<Node*> inner_exits;
         route_resumes_into_tries(st, *body, frame_decl, resume_scope, flagged,
-                                 targets, inside);
+                                 targets, inside, inner_exits);
         if (inside.empty()) continue;
         if (!targets.entry) {
             auto int_t = make_node(NodeKind::BuiltinType, c);
@@ -3091,29 +3122,57 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
             r->resolved_decl = targets.entry;
             return r;
         };
-        std::vector<NodePtr> head;
-        for (int k : inside) {
+        auto set_entry = [&](int v) {
+            auto assign = make_node(NodeKind::BinaryOp, c);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(entry_ref());
+            assign->children.push_back(make_state_value(v, c));
+            return make_expr_stmt(std::move(assign), c);
+        };
+        auto entry_is = [&](int v) {
             auto cmp = make_node(NodeKind::BinaryOp, c);
             cmp->punct_id = PunctuatorId::Equal;
             cmp->children.push_back(entry_ref());
-            cmp->children.push_back(make_state_value(k, c));
-            auto then = make_block(c);
-            auto clear = make_node(NodeKind::BinaryOp, c);
-            clear->punct_id = PunctuatorId::Assign;
-            clear->children.push_back(entry_ref());
-            clear->children.push_back(make_state_value(0, c));
-            // An inner `try`'s head still has to read the state.
-            std::string_view target = targets.label[k];
-            if (target.substr(0, 11) != "__coro_try_")
-                then->children.push_back(make_expr_stmt(std::move(clear), c));
-            then->children.push_back(make_goto_stmt(target, c));
-            auto jump = make_node(NodeKind::IfStmt, c);
-            jump->children.push_back(std::move(cmp));
-            jump->children.push_back(std::move(then));
-            head.push_back(std::move(jump));
-        }
+            cmp->children.push_back(make_state_value(v, c));
+            return cmp;
+        };
+        const int n_try = ++targets.tries;
+        std::string_view label = st.intern("__coro_try_" + std::to_string(n_try));
+        std::string_view exit_label = st.intern("__coro_tryexit_" + std::to_string(n_try));
         std::vector<std::string_view> members;
         collect_flagged_members(*body, flagged, members);
+        // This body's step of a `destroy()`: its alive locals end, in
+        // reverse order, inside it; the entry reads 0 meanwhile, so a
+        // handler that catches an exception of theirs runs on as usual.
+        auto destroy_step = [&](Node& blk) {
+            blk.children.push_back(set_entry(0));
+            for (auto m = members.rbegin(); m != members.rend(); ++m)
+                blk.children.push_back(end_if_alive(st, frame_decl, *m, c));
+            blk.children.push_back(set_entry(kEntryDestroying));
+            blk.children.push_back(make_goto_stmt(exit_label, c));
+        };
+        std::vector<NodePtr> head;
+        for (int k : inside) {
+            std::string_view target = targets.label[k];
+            const bool nested = target.substr(0, 11) == "__coro_try_";
+            auto then = make_block(c);
+            // An inner `try`'s head still has to read the state.
+            if (!nested) then->children.push_back(set_entry(0));
+            then->children.push_back(make_goto_stmt(target, c));
+            auto jump = make_node(NodeKind::IfStmt, c);
+            jump->children.push_back(entry_is(k));
+            jump->children.push_back(std::move(then));
+            head.push_back(std::move(jump));
+            auto dthen = make_block(c);
+            if (nested) dthen->children.push_back(make_goto_stmt(target, c));
+            else destroy_step(*dthen);
+            auto djump = make_node(NodeKind::IfStmt, c);
+            djump->children.push_back(entry_is(static_cast<int>(
+                coroutine_frame::kStateDestroyAt - k)));
+            djump->children.push_back(std::move(dthen));
+            head.push_back(std::move(djump));
+        }
+        for (Node* e : inner_exits) destroy_step(*e);
         for (std::size_t j = 0; j < head.size(); ++j)
             body->children.insert(body->children.begin() + static_cast<std::ptrdiff_t>(j),
                                   std::move(head[j]));
@@ -3124,21 +3183,31 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
                 ends->children.push_back(end_if_alive(st, frame_decl, *m, c));
             c.children.insert(c.children.begin() + 1, std::move(ends));
         }
-        std::string_view label =
-            st.intern("__coro_try_" + std::to_string(++targets.tries));
         for (int k : inside) {
             targets.label[k] = label;
             states.push_back(k);
         }
         NodePtr mark = make_label_stmt(label, nullptr, c);
+        NodePtr exit_mark = make_label_stmt(exit_label, nullptr, c);
+        auto exit_then = make_block(c);
+        open_exits.push_back(exit_then.get());
+        auto exit_check = make_node(NodeKind::IfStmt, c);
+        exit_check->children.push_back(entry_is(kEntryDestroying));
+        exit_check->children.push_back(std::move(exit_then));
         if (n.kind == NodeKind::Block) {
             n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i),
                               std::move(mark));
-            ++i;
+            n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                              std::move(exit_mark));
+            n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i + 3),
+                              std::move(exit_check));
+            i += 3;
         } else {
             auto block = make_block(c);
             block->children.push_back(std::move(mark));
             block->children.push_back(std::move(n.children[i]));
+            block->children.push_back(std::move(exit_mark));
+            block->children.push_back(std::move(exit_check));
             n.children[i] = std::move(block);
         }
     }
@@ -3704,6 +3773,53 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         out->children.push_back(std::move(if_stmt));
     }
 
+    // The state the function was entered with, for the heads of the `try`
+    // blocks around suspend points (`route_resumes_into_tries`); then
+    // `destroy()` at a suspend point K inside one, entered with
+    // `kStateDestroyAt - K`, goes into the `try` like a resumption, and at
+    // any other one it is the unwind entry's `kStateDestroy`:
+    //   if (__frame->state == -1000 - K) goto __coro_try_J;   (each K)
+    //   if (__frame->state <= -1000) __frame->state = -3;
+    //   __coro_unwind: {}   (the exit of the last routed `try`)
+    if (resume_targets.entry_decl)
+        out->children.push_back(std::move(resume_targets.entry_decl));
+    {
+        auto state_ref = [&]() {
+            return make_arrow_access(frame_ref(frame_param, src), "state", src);
+        };
+        for (int k = 1; k <= max_state; ++k) {
+            auto t = resume_targets.label.find(k);
+            if (t == resume_targets.label.end()
+                || t->second.substr(0, 11) != "__coro_try_")
+                continue;
+            auto cmp = make_node(NodeKind::BinaryOp, src);
+            cmp->punct_id = PunctuatorId::Equal;
+            cmp->children.push_back(state_ref());
+            cmp->children.push_back(make_state_value(
+                static_cast<int>(coroutine_frame::kStateDestroyAt - k), src));
+            auto if_stmt = make_node(NodeKind::IfStmt, src);
+            if_stmt->children.push_back(std::move(cmp));
+            if_stmt->children.push_back(make_goto_stmt(t->second, src));
+            out->children.push_back(std::move(if_stmt));
+        }
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::LessEqual;
+        cmp->children.push_back(state_ref());
+        cmp->children.push_back(make_state_value(
+            static_cast<int>(coroutine_frame::kStateDestroyAt), src));
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(state_ref());
+        assign->children.push_back(make_state_value(
+            static_cast<int>(coroutine_frame::kStateDestroy), src));
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(make_expr_stmt(std::move(assign), src));
+        out->children.push_back(std::move(if_stmt));
+        if (resume_targets.entry)
+            out->children.push_back(make_label_stmt(st.intern("__coro_unwind"), nullptr, src));
+    }
+
     // #2613 — the unwind entry: `if (__frame->state == -2 ||
     // __frame->state == -3) { if (__frame->__alive_m) { <m ends>; } …
     // if (__frame->state == -3) { <promise ends>; <parameter copies
@@ -3737,13 +3853,15 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         {
             auto if_destroy = make_node(NodeKind::IfStmt, src);
             if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
-            // `__frame->state = -1;` first: the entry is not entered again
-            // once the state's own objects are being destroyed (#3212).
+            // `__frame->state = kStateDestroyed;` first: the entry is not
+            // entered again once the state's own objects are being
+            // destroyed (#3212).
             auto done = make_node(NodeKind::BinaryOp, src);
             done->punct_id = PunctuatorId::Assign;
             done->children.push_back(
                 make_arrow_access(frame_ref(frame_param, src), "state", src));
-            done->children.push_back(make_state_value(-1, src));
+            done->children.push_back(make_state_value(
+                static_cast<int>(coroutine_frame::kStateDestroyed), src));
             auto objects = state_objects_end();
             objects->children.insert(objects->children.begin(),
                                      make_expr_stmt(std::move(done), src));
@@ -3757,8 +3875,6 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         out->children.push_back(std::move(if_stmt));
     }
 
-    if (resume_targets.entry_decl)
-        out->children.push_back(std::move(resume_targets.entry_decl));
     // `if (__frame->state == -4) goto __coro_final;` — the final await
     // that follows `promise.unhandled_exception()` ([dcl.fct.def.coroutine]
     // /5), entered by the interpreter once the handler returned
@@ -4423,8 +4539,21 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     ResumeTargets resume_targets;
     {
         std::vector<int> states;
+        std::vector<Node*> open_exits;
         route_resumes_into_tries(st, *user_body, frame_param, resume_scope,
-                                 unwind_fields, resume_targets, states);
+                                 unwind_fields, resume_targets, states, open_exits);
+        // Out of every routed `try`, a `destroy()` goes on with the unwind
+        // entry: the locals outside them, then the state's own objects.
+        for (Node* e : open_exits) {
+            auto assign = make_node(NodeKind::BinaryOp, fd);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(make_arrow_access(frame_ref(frame_param, fd),
+                                                         "state", fd));
+            assign->children.push_back(make_state_value(
+                static_cast<int>(coroutine_frame::kStateDestroy), fd));
+            e->children.push_back(make_expr_stmt(std::move(assign), fd));
+            e->children.push_back(make_goto_stmt(st.intern("__coro_unwind"), fd));
+        }
     }
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;

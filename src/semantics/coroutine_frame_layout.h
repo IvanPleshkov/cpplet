@@ -28,4 +28,15 @@ constexpr long long kStateDestroy = -3;
 // await follows the handler `catch (...) { promise.unhandled_exception(); }`,
 // so the interpreter enters with it once `unhandled_exception()` returned.
 constexpr long long kStateFinal = -4;
+// The `state` VALUE the destroy entry stores before it destroys the
+// promise and the parameter copies: the coroutine state is being (or has
+// been) destroyed. `coroutine_handle::destroy()` reads it to know that the
+// state's own objects were reached (cps_interp.cpp `coro_unwind`).
+constexpr long long kStateDestroyed = -5;
+// `destroy()` of a coroutine suspended at the suspend point K > 0 enters
+// the resume function with `kStateDestroyAt - K`: one inside a `try` block
+// destroys that block's locals inside it, so its handlers see an exception
+// out of a destructor (lower_coroutines.cpp `route_resumes_into_tries`);
+// any other is converted to `kStateDestroy` by the dispatcher.
+constexpr long long kStateDestroyAt = -1000;
 }  // namespace coroutine_frame

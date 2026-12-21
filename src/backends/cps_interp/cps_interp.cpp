@@ -1365,18 +1365,19 @@ private:
         // destroyed yet are destroyed under it ([except.ctor]/2): each local
         // clears its flag before its destructor runs, so entering again
         // finds the rest. A second exception terminates. One out of the
-        // promise or a parameter copy (the state reads done: they are one
-        // cleanup) goes on to the caller of `destroy()`.
+        // promise or a parameter copy (the state reads `kStateDestroyed`:
+        // they are one cleanup) goes on to the caller of `destroy()`.
         if (state == coroutine_frame::kStateUnwind)
             terminate_after_throw(sub.uw_.thrown_type);
         // Out of a LOCAL's destructor (the state's own objects, which the
-        // entry marks done before it destroys them, are not reached yet):
+        // entry marks `kStateDestroyed` before it destroys them, are not
+        // reached yet):
         // that destruction is part of the body, inside its handler
         // `catch (...) { promise.unhandled_exception(); }`
         // ([dcl.fct.def.coroutine]/5), as g++ and clang++ treat it. The
         // other alive locals are destroyed under the exception, the handler
         // runs, then the promise and the parameter copies end.
-        if (coro_state(fr) == state) {
+        if (coro_state(fr) != coroutine_frame::kStateDestroyed) {
             if (Machine rest(*this, Nested{});
                 enter(rest, coroutine_frame::kStateUnwind))
                 terminate_after_throw(rest.uw_.thrown_type);
@@ -1386,7 +1387,7 @@ private:
             sub.unwinding_ = false;
             Machine s2(*this, Nested{});
             const bool handler_threw = coro_unhandled_exception(fr, o, s2);
-            if (Machine objs(*this, Nested{}); enter(objs, state)) {
+            if (Machine objs(*this, Nested{}); enter(objs, coroutine_frame::kStateDestroy)) {
                 if (handler_threw) terminate_after_throw(objs.uw_.thrown_type);
                 set_coro_done(fr);
                 propagate_nested_throw(objs);
@@ -3782,7 +3783,17 @@ private:
                 // finds no alive flag set. #2688 — /11, /13: then the
                 // promise and the parameter copies, at any suspend
                 // point, final included.
-                coro_unwind(f, coroutine_frame::kStateDestroy);
+                // At a suspend point K of the body the entry is
+                // `kStateDestroyAt - K`: one inside a `try` block destroys
+                // that block's locals inside it (lower_coroutines.cpp
+                // `route_resumes_into_tries`). A handler there that catches
+                // an exception of theirs runs on, as compiled code does,
+                // until the coroutine stops at a suspend point again; like
+                // g++ and clang++ the destruction ends there, and what is
+                // still alive is never destroyed.
+                const long long s = coro_state(f);
+                coro_unwind(f, s > 0 ? coroutine_frame::kStateDestroyAt - s
+                                     : coroutine_frame::kStateDestroy);
                 set_coro_done(f);
             }
             out = Value{}; return true;

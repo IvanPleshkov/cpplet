@@ -1,0 +1,136 @@
+// `destroy()` of a coroutine suspended inside a `try` block destroys the
+// locals in scope there inside the blocks around them, innermost first
+// ([dcl.fct.def.coroutine]/12): an exception out of one of their
+// destructors is caught by those blocks' handlers, and the body runs on
+// from the handler as compiled code does (g++ and clang++), until it
+// stops at a suspend point again — where, as with both compilers, the
+// destruction ends and what is still alive is never destroyed.
+#include <coroutine>
+#include <initializer_list>
+
+int log_[32];
+int n_ = 0;
+void put(int v) { if (n_ < 31) log_[n_++] = v; }
+bool logged(std::initializer_list<int> want) {
+    int i = 0;
+    for (int v : want) { if (i >= n_ || log_[i] != v) return false; ++i; }
+    return i == n_;
+}
+
+int unh = 0;
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() { ++unh; put(9); }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct T {
+    int c;
+    ~T() noexcept(false) { put(c); if (c == 2) throw 5; }
+};
+
+// The review's shape: the try's own handler catches `~T`'s exception.
+Gen b1() {
+    T x{1};
+    try { T t{2}; co_yield 1; } catch (int e) { put(e); }
+    put(7);
+}
+
+// Nested blocks, no exception: inner, then outer, then the top level.
+Gen b2() {
+    T x{11};
+    try {
+        T a{12};
+        try { T b{13}; co_yield 1; } catch (...) { put(90); }
+    } catch (...) { put(91); }
+}
+
+// The inner handler does not match: the inner block's other local, then
+// the outer block's, then the outer handler; the code after it runs.
+Gen b3() {
+    T x{21};
+    try {
+        T a{22};
+        try { T b{23}; T t{2}; T c{24}; co_yield 1; } catch (double) { put(92); }
+    } catch (int e) { put(e * 10); }
+    put(27);
+}
+
+// After the handler the body reaches another suspend point, and stops.
+Gen b4() {
+    T x{31};
+    try { T t{2}; co_yield 1; } catch (int) { put(35); }
+    T y{32};
+    co_yield 2;
+    put(99);
+}
+
+// No handler matches: the exception leaves the body for the promise.
+Gen b5() {
+    T x{41};
+    try { T t{2}; co_yield 1; } catch (double) { put(93); }
+}
+
+// A structured binding in a try body, alive across the suspension.
+struct P { int a, b; };
+Gen b6() {
+    try {
+        P p{7, 8};
+        auto [a, b] = p;
+        co_yield 1;
+        co_yield a * 10 + b;
+    } catch (...) {}
+}
+
+int main() {
+    {
+        Gen g = b1();
+        g.h.resume();
+        try { g.h.destroy(); } catch (int) { return 50; }
+        if (!logged({2, 5, 7, 1})) return 51;
+    }
+    {
+        n_ = 0;
+        Gen g = b2();
+        g.h.resume();
+        g.h.destroy();
+        if (!logged({13, 12, 11})) return 52;
+    }
+    {
+        n_ = 0;
+        Gen g = b3();
+        g.h.resume();
+        try { g.h.destroy(); } catch (int) { return 53; }
+        if (!logged({24, 2, 23, 22, 50, 27, 21})) return 54;
+    }
+    {
+        n_ = 0;
+        Gen g = b4();
+        g.h.resume();
+        try { g.h.destroy(); } catch (int) { return 55; }
+        if (!logged({2, 35})) return 56;
+    }
+    {
+        n_ = 0;
+        unh = 0;
+        Gen g = b5();
+        g.h.resume();
+        try { g.h.destroy(); } catch (int) { return 57; }
+        if (unh != 1 || !logged({2, 41, 9})) return 58;
+    }
+    {
+        Gen g = b6();
+        g.h.resume();
+        if (g.h.promise().cur != 1) return 59;
+        g.h.resume();
+        if (g.h.promise().cur != 78) return 60;
+        g.h.destroy();
+    }
+    return 42;
+}
