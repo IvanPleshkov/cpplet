@@ -1,0 +1,50 @@
+// #2993 — std::noop_coroutine(): a handle that is never done and whose
+// resume() / operator() / destroy() do nothing, also once converted to
+// coroutine_handle<> ([coroutine.noop]); an await_suspend that returns
+// it (as coroutine_handle<> or as noop_coroutine_handle) transfers
+// control back to the resumer, the coroutine staying suspended.
+#include <coroutine>
+int log_[16]; int n_ = 0;
+void put(int v) { if (n_ < 16) log_[n_++] = v; }
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() { put(3); }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct ToNoop {
+    bool await_ready() { return false; }
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<>) { put(1); return std::noop_coroutine(); }
+    void await_resume() { put(2); }
+};
+struct ToNoopTyped {
+    bool await_ready() { return false; }
+    std::noop_coroutine_handle await_suspend(std::coroutine_handle<>) { put(4); return std::noop_coroutine(); }
+    void await_resume() { put(5); }
+};
+Task t() { co_await ToNoop{}; co_await ToNoopTyped{}; }
+int main() {
+    std::noop_coroutine_handle n = std::noop_coroutine();
+    if (!n || n.done()) return 50;
+    n.resume(); n(); n.destroy();
+    if (!n.address()) return 51;
+    std::coroutine_handle<> g = n;
+    if (g.done() || g.address() != n.address()) return 52;
+    g.resume();
+    g.destroy();
+    std::noop_coroutine_promise& p = n.promise();
+    (void)p;
+    Task k = t();
+    k.h.resume();                       // runs to the first await, transfers to noop
+    if (n_ != 1 || log_[0] != 1) return 54;
+    k.h.resume();
+    if (n_ != 3 || log_[1] != 2 || log_[2] != 4) return 55;
+    k.h.resume();
+    if (n_ != 5 || log_[3] != 5 || log_[4] != 3 || !k.h.done()) return 56;
+    k.h.destroy();
+    return 42;
+}

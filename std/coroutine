@@ -87,19 +87,32 @@ constexpr strong_ordering operator<=>(coroutine_handle<> x, coroutine_handle<> y
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine_promise
 struct noop_coroutine_promise {};
 // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle
+// The noop coroutine's address is that of its promise, an object no
+// coroutine frame lives at: the `__cpplet_coro_*` intrinsics leave a
+// handle to anything but a frame alone, so the `coroutine_handle<>` it
+// converts to resumes and destroys as a no-op and is never done, as
+// [coroutine.handle.noop.resumption] has it (#2993).
 template<> struct coroutine_handle<noop_coroutine_promise> {
+    constexpr operator coroutine_handle<>() const noexcept { return coroutine_handle<>::from_address(ptr_); }
     constexpr explicit operator bool() const noexcept { return true; }
     constexpr bool done() const noexcept { return false; }
     constexpr void operator()() const noexcept {}
     constexpr void resume() const noexcept {}
     constexpr void destroy() const noexcept {}
-    noop_coroutine_promise& promise() const noexcept { throw 0; }
-    constexpr void* address() const noexcept { throw 0; }
+    noop_coroutine_promise& promise() const noexcept { return *static_cast<noop_coroutine_promise*>(ptr_); }
+    constexpr void* address() const noexcept { return ptr_; }
+private:
+    friend coroutine_handle noop_coroutine() noexcept;
+    explicit coroutine_handle(noop_coroutine_promise* p) noexcept : ptr_(p) {}
+    void* ptr_;
 };
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine_handle
 using noop_coroutine_handle = coroutine_handle<noop_coroutine_promise>;
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine
-noop_coroutine_handle noop_coroutine() noexcept { throw 0; }
+inline noop_coroutine_handle noop_coroutine() noexcept {
+    static noop_coroutine_promise promise;
+    return noop_coroutine_handle(&promise);
+}
 
 // https://en.cppreference.com/w/cpp/coroutine/suspend_never
 // Standard `await_suspend(coroutine_handle<>)` signature — cpplet
