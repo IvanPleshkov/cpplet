@@ -1,0 +1,19 @@
+// #1200: temporaries of std::vector<C> (by value, by const&, assigned, nested, in a pair with a std::string) of a counting
+// class destroy every element they constructed (clang/g++: 42; it used to be 9 ctors / 5 dtors).
+#include <vector>
+#include <utility>
+#include <string>
+int live = 0, c = 0; struct C { int v; C(int x = 0) : v(x) { ++live; ++c; } C(const C& o) : v(o.v) { ++live; ++c; } C(C&& o) noexcept : v(o.v) { ++live; ++c; } C& operator=(const C&) = default; ~C() { --live; } };
+std::vector<C> mk(int n) { std::vector<C> r; for (int i = 0; i < n; i++) r.push_back(C(i)); return r; }
+int sum(std::vector<C> v) { int s = 0; for (auto& e : v) s += e.v; return s; }
+int sumr(const std::vector<C>& v) { int s = 0; for (const auto& e : v) s += e.v; return s; }
+struct H { std::vector<C> a; H(std::vector<C> x) : a(std::move(x)) {} };
+int main() {
+  { int r = sum({C(1), C(2)}); if (r != 3) return 50; } if (live) return 50; { int r = sum(mk(3)); if (r != 3) return 51; } if (live) return 51; { int r = sumr(std::vector<C>{1, 2, 3}); if (r != 6) return 52; } if (live) return 52; { int r = sumr(std::vector<C>(4)); if (r != 0) return 53; } if (live) return 53;
+  { std::vector<C> v = mk(2); v = mk(3); v = std::vector<C>{5}; if (live != 1) return 54; } if (live) return 55;
+  { H h(mk(2)); H k(std::vector<C>{1, 2}); H m = std::move(k); if (live != 4) return 56; } if (live) return 57;
+  { std::vector<std::vector<C>> vv; vv.push_back(mk(2)); vv.push_back({C(1)}); vv.emplace_back(3); if (live != 6) return 58; vv.erase(vv.begin()); if (live != 4) return 59; } if (live) return 60;
+  { std::vector<C> v{1, 2, 3}; std::vector<C> w(v); w.insert(w.begin(), C(9)); w.resize(2); auto x = std::vector<C>(v.begin(), v.end()); if (live != 8) return 61; } if (live) return 62;
+  std::vector<C>{1, 2}; if (live) return 63; mk(2).size(); if (live) return 64; int n = mk(3)[1].v; if (n != 1) return 65; if (live) return 65; { std::pair<std::vector<C>, int> p{mk(2), 1}; auto [a, b] = p; if (live != 4) return 66; } if (live) return 67;
+  { std::vector<C> ov = mk(3); ov = std::vector<C>{7}; if (live != 1) return 71; std::pair<std::string, std::vector<C>> ps{std::string("ab"), mk(2)}; if (live != 3) return 72; } if (live) return 73;
+  return 42; }
