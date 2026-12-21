@@ -1,0 +1,137 @@
+// #3284 — the awaiters of the implicit `co_await promise.initial_suspend()`
+// and `co_await promise.final_suspend()` ([dcl.fct.def.coroutine]/5) are
+// built once and end with that full-expression, or with the coroutine state
+// when it is destroyed suspended there (`F?`/`F!`/`F=`/`~F`: await_ready,
+// await_suspend, await_resume, destructor); and the members the protocol
+// calls are found in the bases of the promise type and of the awaiter
+// ([class.member.lookup]), `unhandled_exception` on the base subobject.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+using std::coroutine_handle;
+struct I {
+  bool await_ready() { ev("I?"); return false; }
+  void await_suspend(coroutine_handle<>) { ev("I!"); }
+  void await_resume() { ev("I="); }
+  ~I() { ev("~I"); }
+};
+struct F {
+  bool ready = false;
+  bool await_ready() noexcept { ev("F?"); return ready; }
+  void await_suspend(coroutine_handle<>) noexcept { ev("F!"); }
+  void await_resume() noexcept { ev("F="); }
+  ~F() { ev("~F"); }
+};
+struct L { int k; ~L() { ev("~L", k); } };
+struct T {
+  int k;
+  bool await_ready() { return false; }
+  bool await_suspend(coroutine_handle<>) { ev("t", k); return false; }
+  int await_resume() { return k; }
+};
+
+template <class P> struct Task {
+  struct promise_type : P {
+    Task get_return_object() { return {coroutine_handle<promise_type>::from_promise(*this)}; }
+    ~promise_type() { ev("~P"); }
+  };
+  coroutine_handle<promise_type> h;
+};
+template <class C> void run(C c) {
+  while (!c.h.done()) { c.h.resume(); ev(","); }
+  c.h.destroy();
+}
+template <class C> void drop(C c, int n) {   // destroyed while suspended
+  for (; n > 0; --n) c.h.resume();
+  ev("D");
+  c.h.destroy();
+}
+
+// The promise declares them itself.
+struct Own {
+  I initial_suspend() { return {}; }
+  F final_suspend() noexcept { return {}; }
+  void unhandled_exception() { ev("unh"); }
+  void return_void() { ev("rv"); }
+};
+struct Flows : Own { F final_suspend() noexcept { return {true}; } };
+
+// Split over bases, one of them at an offset and one a template's instance.
+template <class V> struct Values {
+  int pad = 1;
+  std::suspend_always yield_value(V v) { ev("y", v); return {}; }
+  T await_transform(V v) { return {v}; }
+  void return_value(V v) { ev("rv", v); }
+};
+struct Ends {
+  int id = 7;
+  void unhandled_exception() { ev("unh", id); }
+  I initial_suspend() { return {}; }
+  F final_suspend() noexcept { return {}; }
+};
+struct Split : Values<int>, Ends {};
+struct Virt : Values<int>, virtual Ends {};
+
+Task<Own> own(int n) { L a{1}; co_await std::suspend_always{}; L b{2}; if (n) throw 1; }
+Task<Flows> flows() { L a{1}; co_return; }
+template <class P> Task<P> split(int n) {
+  L a{1};
+  co_yield n;
+  ev("k", co_await 5);
+  if (n == 2) throw 1;
+  co_return n + 10;
+}
+
+// The awaiter's members and `operator co_await` in a base.
+struct AB {
+  int k;
+  bool await_ready() { return false; }
+  bool await_suspend(coroutine_handle<>) { ev("bs"); return false; }
+  int await_resume() { return k; }
+};
+struct AD : AB {};
+struct OB { AB operator co_await() { ev("op"); return {6}; } };
+struct OD : OB {};
+Task<Own> awaits() {
+  int a = co_await AD{{4}};
+  ev("a", a);
+  a = co_await OD{};
+  ev("a", a);
+}
+int main() {
+  run(own(0));
+  if (!logged("I? I! I= ~I , ~L2 ~L1 rv F? F! , ~F ~P ")) return 50;
+  run(own(1));
+  if (!logged("I? I! I= ~I , ~L2 ~L1 unh F? F! , ~F ~P ")) return 51;
+  drop(own(0), 0);
+  if (!logged("I? I! D ~I ~P ")) return 52;
+  drop(own(0), 1);
+  if (!logged("I? I! I= ~I D ~L1 ~P ")) return 53;
+  { auto c = flows(); c.h.resume(); }
+  if (!logged("I? I! I= ~I rv ~L1 F? F= ~F ~P ")) return 54;
+  { auto c = split<Split>(1); run(c); }
+  if (!logged("I? I! I= ~I y1 , t5 k5 rv11 ~L1 F? F! , ~F ~P ")) return 55;
+  { auto c = split<Split>(2); run(c); }
+  if (!logged("I? I! I= ~I y2 , t5 k5 ~L1 unh7 F? F! , ~F ~P ")) return 56;
+  { auto c = split<Split>(3); drop(c, 0); }
+  if (!logged("I? I! D ~I ~P ")) return 57;
+  { auto c = split<Virt>(2); run(c); }
+  if (!logged("I? I! I= ~I y2 , t5 k5 ~L1 unh7 F? F! , ~F ~P ")) return 58;
+  run(awaits());
+  if (!logged("I? I! I= ~I bs a4 op bs a6 rv F? F! , ~F ~P ")) return 59;
+  return 42;
+}

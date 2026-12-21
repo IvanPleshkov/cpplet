@@ -1136,8 +1136,6 @@ AwaitSuspend yield_suspend;
 // with the above.
 const Node* yield_operator_operand = nullptr;
 
-const Node* promise_method_return_type(const Declaration* promise_cls,
-                                          std::string_view name);
 
 // A type node with its references and cv-qualifiers peeled.
 const Node* strip_ref_cv(const Node* t) {
@@ -1156,20 +1154,48 @@ const Scope* class_member_scope(SymbolTable& st, const Declaration* cls) {
     return cls->ast_node ? st.scope_for(cls->ast_node) : nullptr;
 }
 
-// The functions class `cls` itself declares under `name` (none when the
-// class or the name is unknown). A name only a base declares is not
-// seen — the residue of every find_direct member probe in this file.
-std::vector<const Declaration*> class_own_functions(SymbolTable& st,
-                                                    const Declaration* cls,
-                                                    std::string_view name) {
+// The declarations of `name` in the scope of class `cls` and, when it
+// declares none, in its bases' ([class.member.lookup]/4-5): a promise type
+// or an awaiter takes its members from a base as often as not. Empty when
+// the name is unknown, when two bases each have one (an ambiguity this
+// does not judge), and when a base is a class template of which not
+// exactly one instance is that base.
+std::vector<const Declaration*> class_member_decls(SymbolTable& st, const Declaration* cls,
+                                                   std::string_view name, int depth = 0) {
     std::vector<const Declaration*> out;
     const Scope* s = class_member_scope(st, cls);
-    if (!s) return out;
-    if (const auto* hits = s->find_direct(name)) {
-        for (const Declaration* d : *hits) {
-            if (d && d->kind == DeclKind::Function) out.push_back(d);
-        }
+    if (!s || depth > 16) return out;
+    if (const auto* hits = s->find_direct(name); hits && !hits->empty()) {
+        out.assign(hits->begin(), hits->end());
+        return out;
     }
+    if (s->owning_decl) cls = s->owning_decl;
+    for (const Declaration* b : cls->bases) {
+        if (!b) return {};
+        if (b->is_template) {
+            // `struct promise_type : TB<int>` records the primary (CB-211).
+            std::vector<Scope*> instances;
+            class_template_base_instance_scopes(cls, b, instances);
+            if (instances.size() != 1 || !instances[0]->owning_decl
+                || instances[0]->owning_decl == b)
+                return {};
+            b = instances[0]->owning_decl;
+        }
+        std::vector<const Declaration*> in_base = class_member_decls(st, b, name, depth + 1);
+        if (in_base.empty()) continue;
+        if (!out.empty()) return {};
+        out = std::move(in_base);
+    }
+    return out;
+}
+
+// The functions named `name` among the members of class `cls`, inherited
+// ones included (`class_member_decls`).
+std::vector<const Declaration*> class_functions(SymbolTable& st, const Declaration* cls,
+                                                std::string_view name) {
+    std::vector<const Declaration*> out;
+    for (const Declaration* d : class_member_decls(st, cls, name))
+        if (d && d->kind == DeclKind::Function) out.push_back(d);
     return out;
 }
 
@@ -1194,8 +1220,8 @@ bool co_return_operand_is_void(SymbolTable& st, const Node& e) {
         return false;
     }
     return e.kind != NodeKind::InitList
-           && !class_own_functions(st, coro_promise_cls, "return_void").empty()
-           && class_own_functions(st, coro_promise_cls, "return_value").empty();
+           && !class_functions(st, coro_promise_cls, "return_void").empty()
+           && class_functions(st, coro_promise_cls, "return_value").empty();
 }
 
 // The parameter list of the function `d` declares (through a
@@ -1272,7 +1298,7 @@ AwaitSuspend await_suspend_result(SymbolTable& st, const Node* awaiter_type,
     const Declaration* cls = class_decl_for_type(*t, st, scope, nullptr);
     bool have = false;
     AwaitSuspend shape;
-    for (const Declaration* d : class_own_functions(st, cls, "await_suspend")) {
+    for (const Declaration* d : class_functions(st, cls, "await_suspend")) {
         const Node* rt = strip_ref_cv_alias(value_category::decl_return_slot(*d));
         if (!rt) return {};
         AwaitSuspend k;
@@ -1298,7 +1324,7 @@ AwaitSuspend await_suspend_result(SymbolTable& st, const Node* awaiter_type,
                 && !(args->children[0]->kind == NodeKind::BuiltinType
                      && args->children[0]->keyword_id == KeywordId::Void);
             if (promise_arg
-                && !class_own_functions(
+                && !class_functions(
                         st, class_decl_for_type(*pt, st, d->owning_scope, nullptr),
                         "from_address").empty()) {
                 k.handle_class = pt;
@@ -1346,7 +1372,7 @@ NodePtr apply_operator_co_await(SymbolTable& st, NodePtr a,
     };
     std::vector<const Declaration*> members;
     std::vector<const Declaration*> free_fns;
-    for (const Declaration* d : class_own_functions(st, cls, kName)) {
+    for (const Declaration* d : class_functions(st, cls, kName)) {
         if (d->is_template) return a;
         const Node* params = function_param_list(*d);
         if (params && param_decls(*params).empty()) members.push_back(d);
@@ -1520,7 +1546,7 @@ struct OperandTemporaries {
             && frame_member_named(callee.children[0].get()) == "promise"
             && (callee.children[1]->text == "yield_value"
                 || callee.children[1]->text == "await_transform")) {
-            auto fns = class_own_functions(st, coro_promise_cls, callee.children[1]->text);
+            auto fns = class_functions(st, coro_promise_cls, callee.children[1]->text);
             for (const Declaration* f : fns) if (f->is_template) return {};
             return fns;
         }
@@ -2084,7 +2110,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     // /3.2 — `a` is `p.await_transform(E)` when the search for
     // `await_transform` in the promise class finds a declaration, and E
     // otherwise. (Not for `co_yield`, the initial and the final suspend.)
-    if (!class_own_functions(st, coro_promise_cls, "await_transform").empty()) {
+    if (!class_functions(st, coro_promise_cls, "await_transform").empty()) {
         std::vector<NodePtr> args;
         args.push_back(std::move(operand));
         operand = make_call(
@@ -2094,7 +2120,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         // A single non-template declaration's return type; a reference
         // return makes `a` a glvalue, and the field binds it.
         std::vector<const Declaration*> fns =
-            class_own_functions(st, coro_promise_cls, "await_transform");
+            class_functions(st, coro_promise_cls, "await_transform");
         if (fns.size() == 1 && !fns[0]->is_template) {
             if (const Node* rt = declared_awaiter_type(
                     value_category::decl_return_slot(*fns[0]))) {
@@ -3718,7 +3744,7 @@ NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at) {
     };
     NodePtr t;
     const std::vector<const Declaration*> transforms =
-        class_own_functions(st, coro_promise_cls, "await_transform");
+        class_functions(st, coro_promise_cls, "await_transform");
     if (transforms.size() == 1 && !transforms[0]->is_template) {
         const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*transforms[0]));
         if (rt) t = deep_copy(*rt);
@@ -5212,11 +5238,10 @@ const Declaration* resolve_promise_class(SymbolTable& st,
 // T&)` and `yield_value(T&&)` both returning `suspend_always` share the
 // field, whichever overload the call selects) — the caller then falls
 // back to the three-evaluation protocol.
-const Node* promise_method_return_type(const Declaration* promise_cls,
+const Node* promise_method_return_type(SymbolTable& st, const Declaration* promise_cls,
                                           std::string_view name) {
     if (!promise_cls || !promise_cls->introduced_scope) return nullptr;
-    const auto* hits = promise_cls->introduced_scope->find_direct(name);
-    if (!hits || hits->empty()) return nullptr;
+    const std::vector<const Declaration*> hits = class_member_decls(st, promise_cls, name);
     auto declared_return = [](const Declaration* d) -> const Node* {
         if (!d->ast_node) return nullptr;
         const Node& fn = *d->ast_node;
@@ -5226,7 +5251,7 @@ const Node* promise_method_return_type(const Declaration* promise_cls,
     };
     const Node* rt = nullptr;
     bool any = false;
-    for (const Declaration* d : *hits) {
+    for (const Declaration* d : hits) {
         if (!d || d->kind != DeclKind::Function) continue;
         const Node* r = declared_return(d);
         if (!r) return nullptr;
@@ -5442,8 +5467,16 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             const AwaitSuspend& final_kind,
                             const Node* init_operator_operand,
                             const Node* final_operator_operand,
-                            const Scope* operator_scope) {
+                            const Scope* operator_scope,
+                            NodePtr init_raise, NodePtr final_raise) {
     auto out = make_block(src);
+    // The awaiter's end, after its `await_resume` (`process_funcdef`).
+    auto end_awaiter = [&](std::vector<NodePtr>& protocol, std::string_view field,
+                           NodePtr raise) {
+        if (!raise || protocol.empty()) return;
+        protocol.insert(protocol.begin() + 1, std::move(raise));
+        protocol.push_back(end_if_alive(st, frame_param, field, src));
+    };
     // #2993 — a selected `operator co_await` applied to the initial /
     // final awaitable (`process_funcdef` found it from the method's
     // declared return type).
@@ -5652,6 +5685,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                                                    frame_param,
                                                    initial_state, src);
         }
+        end_awaiter(init_proto, init_spill_field, std::move(init_raise));
         for (auto& s : init_proto) out->children.push_back(std::move(s));
     }
 
@@ -5707,6 +5741,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                                                   final_state, src,
                                                   /*stored_state=*/-1);
         }
+        end_awaiter(fin_proto, final_spill_field, std::move(final_raise));
         for (auto& s : fin_proto) out->children.push_back(std::move(s));
     }
 
@@ -5841,6 +5876,39 @@ bool promise_takes_parameter_copies(SymbolTable& st, const Node& fd,
                                            /*require_nothrow=*/false,
                                            /*copy_init=*/false, &undecided);
     return viable && !undecided;
+}
+
+// Does the destructor of class type `t` provably do nothing? True for a
+// class without bases whose members are functions, aliases and static or
+// scalar data only and that declares no destructor (`std::suspend_always`).
+bool destruction_does_nothing(SymbolTable& st, const Node* t, const Scope* at) {
+    const Declaration* cls = class_named_by(st, t, at);
+    if (!cls || !cls->bases.empty() || !cls->ast_node) return false;
+    const Node* body = nullptr;
+    for (const NodePtr& c : cls->ast_node->children)
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    if (!body) return false;
+    for (const NodePtr& m : body->children) {
+        const Node* c = m.get();
+        if (c && c->kind == NodeKind::DeclModifierList && !c->children.empty())
+            c = c->children.back().get();
+        if (!c) continue;
+        switch (c->kind) {
+            case NodeKind::FuncDef: case NodeKind::CtorDef: case NodeKind::CtorDecl:
+            case NodeKind::FuncDecl: case NodeKind::AccessSpec: case NodeKind::TypedefDecl:
+                break;
+            case NodeKind::VarDecl:
+                if (c->children.empty() || !c->children[0]
+                    || (c->children[0]->kind != NodeKind::PointerType
+                        && (c->children[0]->kind != NodeKind::BuiltinType
+                            || c->children[0]->keyword_id == KeywordId::Auto)))
+                    return false;
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
 }
 
 // Build the ramp body for the original FuncDef. The ramp:
@@ -6469,7 +6537,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         return static_cast<const Node*>(operator_awaiter_types.back().get());
     };
     if (promise_cls && frame_body) {
-        if (const Node* rt0 = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(st, promise_cls,
                                                           "initial_suspend")) {
             const Node* rt = awaiter_type_of(rt0, init_operator_operand);
             std::string_view fld = st.intern("__awaiter_init");
@@ -6478,7 +6546,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                 init_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
-        if (const Node* rt0 = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(st, promise_cls,
                                                           "final_suspend")) {
             const Node* rt = awaiter_type_of(rt0, final_operator_operand);
             std::string_view fld = st.intern("__awaiter_final");
@@ -6487,7 +6555,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                 final_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
-        if (const Node* rt0 = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(st, promise_cls,
                                                           "yield_value")) {
             const Node* rt = awaiter_type_of(rt0, yield_operator_operand_local);
             std::string_view fld = st.intern("__awaiter_yield");
@@ -6531,7 +6599,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // already ends with `co_return` needs no second one. Appended once the
     // body's lifetime ends are written down (below).
     const bool flows_off_to_return_void =
-        !class_own_functions(st, promise_cls, "return_void").empty()
+        !class_functions(st, promise_cls, "return_void").empty()
         && user_body->kind == NodeKind::Block
         && (user_body->children.empty() || !user_body->children.back()
             || user_body->children.back()->kind != NodeKind::CoReturnStmt);
@@ -6598,6 +6666,30 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     unwind_fields.insert(unwind_fields.end(), coro_awaiter_flagged.begin(),
                          coro_awaiter_flagged.end());
     coro_awaiter_flagged.clear();
+    // #3284 — the initial and the final awaiter end with their own await
+    // expression ([dcl.fct.def.coroutine]/5: `co_await initial_suspend()`
+    // and `co_await final_suspend()` are full-expressions), or, suspended
+    // there, with the coroutine state. `raise` is the statement that marks
+    // one alive; null when its end does nothing.
+    NodePtr init_raise, final_raise;
+    if (frame_body && coro_frame_body_for_spill == frame_body) {
+        std::vector<std::string_view> ends;
+        auto raise = [&](std::string_view field) -> NodePtr {
+            if (field.empty()) return nullptr;
+            for (const NodePtr& m : frame_body->children)
+                if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
+                    && m->children[1] && m->children[1]->text == field
+                    && destruction_does_nothing(st, m->children[0].get(), func_scope))
+                    return nullptr;
+            coro_awaiter_ends = &ends;
+            NodePtr r = track_awaiter(st, frame_param, field, fd);
+            coro_awaiter_ends = nullptr;
+            return r;
+        };
+        if ((init_raise = raise(init_spill_field))) unwind_fields.push_back(init_spill_field);
+        if ((final_raise = raise(final_spill_field))) unwind_fields.push_back(final_spill_field);
+        coro_awaiter_flagged.clear();
+    }
     ResumeTargets resume_targets;
     {
         std::vector<int> states;
@@ -6686,7 +6778,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                                                  init_kind, final_kind,
                                                  init_operator_operand,
                                                  final_operator_operand,
-                                                 func_scope);
+                                                 func_scope,
+                                                 std::move(init_raise),
+                                                 std::move(final_raise));
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 
     // Original FuncDef body becomes the ramp; same scope-binding

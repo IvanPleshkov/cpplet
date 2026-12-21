@@ -1414,6 +1414,20 @@ private:
         set_coro_done(fr);
         propagate_nested_throw(sub);
     }
+    // The member function `name` of class `c`: its own, else the one its
+    // bases have ([class.member.lookup]); null when two bases each have one.
+    static Function* member_or_inherited(const Class* c, std::string_view name) {
+        for (Function* m : c->methods)
+            if (m && m->name == name && m->owning_class == c) return m;
+        Function* found = nullptr;
+        for (const Class* b : c->bases) {
+            Function* m = b ? member_or_inherited(b, name) : nullptr;
+            if (!m || m == found) continue;
+            if (found) return nullptr;
+            found = m;
+        }
+        return found;
+    }
     // [dcl.fct.def.coroutine]/5's `catch (...) { promise.unhandled_exception(); }`
     // around the body, entered with the exception `o` that escaped it. The
     // handler is ACTIVATED exactly as a matching `catch (...)` is in
@@ -1428,16 +1442,21 @@ private:
         if (exc().uncaught > 0) --exc().uncaught;
         const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
         Function* ueh = nullptr;
+        const Class* promise = nullptr;
         if (pf != static_cast<std::size_t>(-1)) {
             const auto& pft = fr.cls->fields[pf].type;
-            if (pft && pft->kind == TypeKind::Struct && pft->class_def)
-                for (Function* m : pft->class_def->methods)
-                    if (m && m->name == "unhandled_exception"
-                        && m->owning_class == pft->class_def) { ueh = m; break; }
+            if (pft && pft->kind == TypeKind::Struct && pft->class_def) {
+                promise = pft->class_def;
+                ueh = member_or_inherited(promise, "unhandled_exception");
+            }
         }
         bool threw = false;
         if (ueh && ueh->body) {
             Value ta = coro_field_ptr(fr, pf);
+            if (ueh->owning_class != promise)
+                ta = gptr_val(nullptr, upcast(coro_field_at(fr, pf), promise,
+                                              ueh->owning_class,
+                                              "the call of 'unhandled_exception'"));
             if (!ueh->params.empty())
                 ta.type = ueh->params.front()->type;
             Value ignored;
