@@ -1,0 +1,124 @@
+// A `co_return` in a handler leaves the handler before the scopes around
+// its `try`: the handler's locals and a by-value parameter die, then the
+// exception object ([except.throw]/4), and only then the locals outside
+// the `try` ([stmt.return.coroutine]/1, [stmt.jump]/2) — through every
+// enclosing handler in turn.
+#include <coroutine>
+
+int log_[64];
+int n_ = 0;
+void note(int v) { if (n_ < 64) log_[n_++] = v; }
+
+struct L {
+    int id;
+    L(int i) : id(i) { note(id); }
+    L(const L& o) : id(o.id + 100) { note(id); }
+    ~L() { note(-id); }
+};
+
+struct T {
+    struct promise_type {
+        T get_return_object() { return T{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { note(1000); return {}; }
+        void return_value(int v) { note(500 + v); }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+// the exception object, caught by reference
+T by_ref(int m) {
+    L a(1);
+    co_await std::suspend_always{};
+    try { throw L(9); }
+    catch (L& e) { L d(4); if (m) co_return e.id; }
+    co_return 0;
+}
+// a by-value handler parameter (a copy of the exception object)
+T by_value(int m) {
+    L a(1);
+    try { L b(2); throw L(9); }
+    catch (L e) { L d(4); if (m) co_return e.id; }
+    co_return 0;
+}
+// a handler inside a handler: both exception objects die in turn
+T nested(int m) {
+    L a(1);
+    try { throw L(7); }
+    catch (L&) {
+        L d(4);
+        try { L k(8); throw L(9); }
+        catch (L& e2) { L q(5); if (m) co_return e2.id; }
+        note(77);
+    }
+    co_return 0;
+}
+// a `try` in a block of a loop, a local between it and the function body
+T in_loop(int m) {
+    L a(1);
+    for (int i = 0; i < 2; ++i) {
+        L c(20 + i);
+        co_await std::suspend_always{};
+        try { throw L(9); }
+        catch (L&) { if (m && i == 1) co_return i; }
+    }
+    co_return 0;
+}
+
+// a function-try-block's handler
+T function_try(int) try {
+    L a(1);
+    co_await std::suspend_always{};
+    throw L(9);
+    co_return 0;
+} catch (L& e) {
+    L d(4);
+    co_return e.id;
+}
+// a handler in a `case` of a `switch` that suspends
+T in_switch(int m) {
+    L a(1);
+    switch (m) {
+        case 1: {
+            L b(2);
+            co_await std::suspend_always{};
+            try { throw L(9); }
+            catch (L& e) { co_return e.id; }
+        }
+        default:
+            break;
+    }
+    co_return 0;
+}
+
+int run(T (*f)(int), int m, const int* want, int count) {
+    n_ = 0;
+    T t = f(m);
+    while (!t.h.done()) t.h.resume();
+    t.h.destroy();
+    if (n_ != count) return 1;
+    for (int i = 0; i < count; ++i)
+        if (log_[i] != want[i]) return 1;
+    return 0;
+}
+
+int main() {
+    const int r1[] = {1, 9, 4, 509, -4, -9, -1, 1000};
+    if (run(by_ref, 1, r1, 8)) return 50;
+    const int r0[] = {1, 9, 4, -4, -9, 500, -1, 1000};
+    if (run(by_ref, 0, r0, 8)) return 51;
+    const int v1[] = {1, 2, 9, -2, 109, 4, 609, -4, -109, -9, -1, 1000};
+    if (run(by_value, 1, v1, 12)) return 52;
+    const int n1[] = {1, 7, 4, 8, 9, -8, 5, 509, -5, -9, -4, -7, -1, 1000};
+    if (run(nested, 1, n1, 14)) return 53;
+    const int n0[] = {1, 7, 4, 8, 9, -8, 5, -5, -9, 77, -4, -7, 500, -1, 1000};
+    if (run(nested, 0, n0, 15)) return 54;
+    const int l1[] = {1, 20, 9, -9, -20, 21, 9, 501, -9, -21, -1, 1000};
+    if (run(in_loop, 1, l1, 12)) return 55;
+    const int f1[] = {1, 9, -1, 4, 509, -4, -9, 1000};
+    if (run(function_try, 1, f1, 8)) return 56;
+    const int s1[] = {1, 2, 9, 509, -9, -2, -1, 1000};
+    if (run(in_switch, 1, s1, 8)) return 57;
+    return 42;
+}

@@ -600,6 +600,24 @@ struct LifetimeFrame {
 };
 std::unordered_map<const Node*, std::vector<NodePtr>> lifetime_end_at_jump;
 
+// A `co_return` inside a handler leaves the handler BEFORE the scopes
+// around its `try` statement: the handler's locals and its parameter are
+// destroyed, then the exception object ([except.throw]/4: when the
+// handler exits), and only then the locals outside the `try`. The ends a
+// `co_return` records in `lifetime_end_at_jump` stop at its innermost
+// handler; for each handler it leaves, one exit names the `try` statement
+// and the ends between that statement and the next handler out (or the
+// function body). `rewrite_co_return` turns them into a hop through a
+// label right after each `try` (`insert_handler_exits`).
+struct HandlerExit {
+    const Node* try_stmt;
+    std::vector<NodePtr> ends_after;
+};
+std::unordered_map<const Node*, std::vector<HandlerExit>> co_return_handler_exits;
+// The statements to insert right after each `try` statement.
+std::unordered_map<const Node*, std::vector<NodePtr>> after_try;
+int handler_exit_counter = 0;
+
 // #2613 — the user labels of the body and each node's parent, for the
 // scopes a `goto` leaves (`mark_goto_lifetime_ends`). Filled before
 // `mark_local_lifetime_ends` runs.
@@ -897,13 +915,37 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     const bool is_break = n.kind == NodeKind::BreakStmt;
     const bool is_continue = n.kind == NodeKind::ContinueStmt;
     if (n.kind != NodeKind::CoReturnStmt && !is_break && !is_continue) return;
+    auto parent_of = [](const Node* x) -> const Node* {
+        auto it = goto_targets.parent.find(x);
+        return it == goto_targets.parent.end() ? nullptr : it->second;
+    };
     std::vector<NodePtr> ends;
+    std::vector<HandlerExit> exits;
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
         if (is_break && it->kind != LifetimeFrame::Block) break;
         if (is_continue && it->kind == LifetimeFrame::Loop) break;
         append_frame_ends(*it, ends);
+        if (n.kind != NodeKind::CoReturnStmt) continue;
+        // A handler's compound statement: the `co_return` leaves the
+        // handler here, before any scope outside its `try`.
+        const Node* clause = parent_of(it->owner);
+        const Node* try_stmt = clause && clause->kind == NodeKind::CatchClause
+                                   ? parent_of(clause) : nullptr;
+        if (!try_stmt || try_stmt->kind != NodeKind::TryStmt) continue;
+        if (exits.empty()) {
+            if (!ends.empty()) lifetime_end_at_jump[&n] = std::move(ends);
+        } else {
+            exits.back().ends_after = std::move(ends);
+        }
+        ends.clear();
+        exits.push_back({try_stmt, {}});
     }
-    if (!ends.empty()) lifetime_end_at_jump[&n] = std::move(ends);
+    if (exits.empty()) {
+        if (!ends.empty()) lifetime_end_at_jump[&n] = std::move(ends);
+        return;
+    }
+    exits.back().ends_after = std::move(ends);
+    co_return_handler_exits[&n] = std::move(exits);
 }
 
 // The lifetime ends recorded for the jump `j`, ahead of the `goto` that
@@ -922,7 +964,7 @@ NodePtr goto_ending_lifetimes(const Node& j, std::string_view label) {
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
 //   { __frame->promise.return_void(); goto __coro_final; }
 // or with the operand-bearing variant.
-NodePtr rewrite_co_return(Node& cr, Declaration* frame_decl,
+NodePtr rewrite_co_return(SymbolTable& st, Node& cr, Declaration* frame_decl,
                             std::string_view final_label) {
     auto block = make_block(cr);
     if (cr.children.empty()) {
@@ -938,8 +980,69 @@ NodePtr rewrite_co_return(Node& cr, Declaration* frame_decl,
                                 "return_value", cr),
             std::move(args), cr), cr));
     }
-    block->children.push_back(goto_ending_lifetimes(cr, final_label));
+    auto exits = co_return_handler_exits.find(&cr);
+    if (exits == co_return_handler_exits.end()) {
+        block->children.push_back(goto_ending_lifetimes(cr, final_label));
+        return block;
+    }
+    // Out of each handler through the label after its `try`:
+    //   <handler's ends>; goto __hexit_K;        (in the handler)
+    //   try … catch …; goto __hskip_K; __hexit_K: <ends>; goto <next>;
+    //   __hskip_K: {}                            (after the `try`)
+    std::vector<std::string_view> exit_labels, skip_labels;
+    for (std::size_t i = 0; i < exits->second.size(); ++i) {
+        const std::string k = std::to_string(++handler_exit_counter);
+        exit_labels.push_back(st.intern("__hexit_" + k));
+        skip_labels.push_back(st.intern("__hskip_" + k));
+    }
+    block->children.push_back(goto_ending_lifetimes(cr, exit_labels[0]));
+    for (std::size_t i = 0; i < exits->second.size(); ++i) {
+        HandlerExit& h = exits->second[i];
+        std::vector<NodePtr>& out = after_try[h.try_stmt];
+        const std::string_view skip = skip_labels[i];
+        out.push_back(make_goto_stmt(skip, cr));
+        out.push_back(make_label_stmt(exit_labels[i], nullptr, cr));
+        for (NodePtr& e : h.ends_after) out.push_back(std::move(e));
+        out.push_back(make_goto_stmt(i + 1 < exits->second.size() ? exit_labels[i + 1]
+                                                                  : final_label,
+                                     cr));
+        out.push_back(make_label_stmt(skip, nullptr, cr));
+    }
+    co_return_handler_exits.erase(exits);
     return block;
+}
+
+// Put the handler exits `rewrite_co_return` built after their `try`
+// statements: in the statement list that holds one, or — a `try` in a
+// substatement slot — in a block made around it, which the exit's
+// `goto` reaches as an enclosing block.
+void insert_handler_exits(Node& n) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (!n.children[i]) continue;
+        insert_handler_exits(*n.children[i]);
+        auto it = after_try.find(n.children[i].get());
+        if (it == after_try.end()) continue;
+        std::vector<NodePtr> stmts = std::move(it->second);
+        after_try.erase(it);
+        if (n.kind != NodeKind::Block) {
+            auto wrap = make_block(*n.children[i]);
+            wrap->children.push_back(std::move(n.children[i]));
+            for (NodePtr& st : stmts) wrap->children.push_back(std::move(st));
+            n.children[i] = std::move(wrap);
+            continue;
+        }
+        for (std::size_t j = 0; j < stmts.size(); ++j)
+            n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i + 1 + j),
+                              std::move(stmts[j]));
+        i += stmts.size();
+    }
 }
 
 // Co-await counter local to a function. Different function bodies
@@ -1441,7 +1544,7 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         }
 
         if (c.kind == NodeKind::CoReturnStmt) {
-            NodePtr rep = rewrite_co_return(c, frame_decl, final_label);
+            NodePtr rep = rewrite_co_return(st, c, frame_decl, final_label);
             if (rep) {
                 node.children[i] = std::move(rep);
                 continue;
@@ -4942,6 +5045,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     }
     move_implicitly_movable_co_return_operands(st, *user_body, func_scope);
     lifetime_end_at_jump.clear();
+    co_return_handler_exits.clear();
+    after_try.clear();
+    handler_exit_counter = 0;
     goto_targets = {};
     collect_goto_targets(*user_body);
     {
@@ -4968,6 +5074,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         rewrite_local_refs(*user_body, spilled, frame_param);
     }
     rewrite_co_constructs(*user_body, frame_param, final_label, st);
+    insert_handler_exits(*user_body);
+    after_try.clear();
     // The `co_return` rewrite above emitted the lifetime ends of the
     // locals it leaves (`goto_ending_lifetimes`), naming them — route
     // those names through the frame too (idempotent on the rest).
