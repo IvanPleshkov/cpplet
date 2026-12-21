@@ -95,6 +95,17 @@ public:
                 break;
             }
         }
+        // Nor the initializer of the declarator in `S a, q{5}, r(6);`:
+        // the splitters reach `, r` only when `{5}` is a list, and until
+        // then `(6)` stands behind a name that begins no statement.
+        if (e->kind == NodeKind::ParenExpr) {
+            const Node* declared = peek(p, i, -1);
+            const Node* sep = peek(p, i, -2);
+            const Node* braces = peek(p, i, -3);
+            if (declared && declared->kind == NodeKind::NameRef
+                && is_punct(sep, PunctuatorId::Comma) && braces
+                && braces->kind == NodeKind::Block) return {};
+        }
         // Nor the last operand of a comma list one of whose items still
         // waits for its braces: `f(1), W{2}, h(3);` — brace-construct-expr
         // folds `W{2}` once the items before it are expressions, and

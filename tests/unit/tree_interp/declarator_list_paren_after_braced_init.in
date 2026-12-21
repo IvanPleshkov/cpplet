@@ -1,0 +1,27 @@
+// A parenthesised initializer behind a braced one in a declarator list.
+struct T { int q = 1; T() = default; T(int k, int j = 0) : q(k + j) {} };
+int g = 0; int fn(int k) { g += k; return k; }
+template<class X> int tm() { X * p, q{5}, r(6); p = &r; return p->q + q.q; }
+int main() {
+  T a, q{5}, r(6);
+  if (r.q != 6 || q.q != 5 || a.q != 1) return 50;
+  T b(5), c{6}, d(7);
+  if (d.q != 7 || c.q != 6) return 51;
+  T e{5}, f(6), h{7}, k(8);
+  if (k.q != 8 || h.q != 7) return 52;
+  int i = 1, j{2}, l(3), m{4}, n(5);
+  if (i + j + l + m + n != 15) return 53;
+  T *p, s{3}, t(4, 5), u{}, w(9); p = &w;
+  if (p->q != 9 || t.q != 9) return 54;
+  if (tm<T>() != 11) return 55;
+  fn(1), T{2}, fn(3);
+  if (g != 4) return 56;
+  for (T x{1}, y(3); x.q < y.q; ++x.q) fn(1);
+  if (g != 6) return 57;
+  static T z{1}, zz{2}, z3(4);
+  if (z3.q != 4) return 58;
+  T{1}, fn(2);
+  int v = 0; v = 1, T{3}, fn(5);
+  if (g != 13 || v != 1) return 59;
+  return 42;
+}
