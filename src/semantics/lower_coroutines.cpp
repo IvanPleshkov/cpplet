@@ -324,6 +324,13 @@ void append_await_suspend(NodePtr call, SuspendResult kind, Node& if_body,
     }
 }
 
+// Defined with the awaiter-lifetime state below.
+NodePtr track_awaiter(SymbolTable& st, Declaration* frame_decl, std::string_view field,
+                      const Node& src);
+// Defined with the liveness flags of the spilled locals.
+NodePtr end_if_alive(SymbolTable& st, Declaration* frame_decl, std::string_view member,
+                     const Node& src);
+
 // `stored_state` is what the suspension writes into `__frame->state`;
 // by default it is `state_K` (the dispatcher slot / label number).
 // The FINAL suspend point passes -1 instead: `done()` is defined as
@@ -353,6 +360,8 @@ std::vector<NodePtr> build_spilled_protocol(
         spill->children.push_back(std::move(e));
         out.push_back(make_expr_stmt(std::move(spill), src));
     }
+    if (NodePtr raise = track_awaiter(st, frame_decl, field_name, src))
+        out.push_back(std::move(raise));
 
     auto access = [&]() {
         return make_arrow_access(frame_ref(frame_decl, src), field_name, src);
@@ -1069,6 +1078,23 @@ Node* coro_frame_body_for_spill = nullptr;
 // The frame class's scope, where each awaiter member is declared as it is
 // added (`declare_awaiter_member`). Set and cleared with the above.
 Scope* coro_frame_scope_for_spill = nullptr;
+// [class.temporary]/4 — the awaiter of a `co_await` / `co_yield` is a
+// temporary of the full-expression that holds it: it lives in its
+// `__awaiter_K` member across the suspension and is destroyed where that
+// full-expression ends. While `rewrite_co_constructs` rewrites a statement
+// whose end it can name (an expression statement, a declaration, a whole
+// `co_await` / `co_yield` statement), `coro_awaiter_ends` collects the
+// members the statement's suspensions construct, in construction order;
+// each gets a liveness flag (`__alive___awaiter_K`, raised by
+// `build_spilled_protocol` after the store, as `add_liveness_flags` does
+// for a local), and the statement is followed by their ends in reverse
+// order. `coro_awaiter_flagged` lists the function's flagged awaiters for
+// the unwind entry, which destroys one a `destroy()` or an exception at its
+// suspension leaves alive. Null elsewhere (an `if` / loop condition, a
+// `co_return` operand, the initial and final suspends): those awaiters are
+// not destroyed, as before.
+std::vector<std::string_view>* coro_awaiter_ends = nullptr;
+std::vector<std::string_view> coro_awaiter_flagged;
 const Scope* coro_user_body_scope = nullptr;
 // The resume function's scope: a spilled local is already
 // `__frame->member` when the awaiter is typed, and `__frame` is the
@@ -1335,6 +1361,45 @@ NodePtr make_lvalue_ref_type(const Node& t, const Node& src) {
 // LAST statement is always `<awaiter>.await_resume();`, so a caller
 // that needs the awaited *value* (the embedded forms below) can pop it
 // and reuse the call expression in the co_* node's place.
+// `__frame->__alive_<field> = 1;` after the store that constructs the
+// awaiter member `field` of a statement whose end is known
+// (`coro_awaiter_ends`), declaring the flag on first use; null for an
+// awaiter held by reference, or outside such a statement.
+NodePtr track_awaiter(SymbolTable& st, Declaration* frame_decl, std::string_view field,
+                      const Node& src) {
+    if (!coro_awaiter_ends || !coro_frame_body_for_spill) return nullptr;
+    const Node* member = nullptr;
+    for (const NodePtr& m : coro_frame_body_for_spill->children)
+        if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2 && m->children[1]
+            && m->children[1]->text == field)
+            member = m.get();
+    if (!member || !member->children[0]
+        || member->children[0]->kind == NodeKind::ReferenceType)
+        return nullptr;
+    std::string_view flag = st.intern("__alive_" + std::string(field));
+    if (std::find(coro_awaiter_flagged.begin(), coro_awaiter_flagged.end(), field)
+        == coro_awaiter_flagged.end()) {
+        auto vd = make_node(NodeKind::VarDecl, *member);
+        auto int_t = make_node(NodeKind::BuiltinType, *member);
+        int_t->keyword_id = KeywordId::Int;
+        vd->children.push_back(std::move(int_t));
+        vd->children.push_back(make_name_ref(flag, *member));
+        vd->children.push_back(make_state_value(0, *member));
+        Node& vd_ref = *vd;
+        coro_frame_body_for_spill->children.push_back(std::move(vd));
+        if (coro_frame_scope_for_spill && !coro_frame_scope_for_spill->find_direct(flag))
+            st.make_declaration(flag, DeclKind::Variable, coro_frame_scope_for_spill, &vd_ref)
+                ->location = member->start_loc;
+        coro_awaiter_flagged.push_back(field);
+    }
+    coro_awaiter_ends->push_back(field);
+    auto assign = make_node(NodeKind::BinaryOp, src);
+    assign->punct_id = PunctuatorId::Assign;
+    assign->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
+    assign->children.push_back(make_state_value(1, src));
+    return make_expr_stmt(std::move(assign), src);
+}
+
 // Declare the awaiter member `fld` just added to the frame class body in
 // the frame class's scope, as `spill_locals` declares a local's member:
 // the awaited value of a nested `co_await` (`co_await co_await o;`, `co_yield
@@ -1658,13 +1723,27 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                 if (ch && has_suspend(*ch)) return true;
             return false;
         };
+        // The awaiters a statement constructs end after it, in reverse
+        // order (`coro_awaiter_ends`), when the statement's end is the
+        // end of their full-expression.
+        std::vector<std::string_view> awaiter_ends;
+        auto end_awaiters = [&](std::size_t at) {
+            std::size_t n = 0;
+            for (auto it = awaiter_ends.rbegin(); it != awaiter_ends.rend(); ++it, ++n)
+                node.children.insert(node.children.begin() + static_cast<std::ptrdiff_t>(at + n),
+                                     end_if_alive(st, frame_decl, *it, c));
+            awaiter_ends.clear();
+            return n;
+        };
         if (c.kind == NodeKind::ExprStmt
             && !c.children.empty()
             && (c.children[0]->kind == NodeKind::CoYieldExpr
                  || c.children[0]->kind == NodeKind::CoAwaitExpr)
             && !(node.kind == NodeKind::Block && operand_suspends(*c.children[0]))) {
+            if (node.kind == NodeKind::Block) coro_awaiter_ends = &awaiter_ends;
             std::vector<NodePtr> rep =
                 build_co_sequence(st, *c.children[0], frame_decl);
+            coro_awaiter_ends = nullptr;
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
                 for (std::size_t j = 0; j < rep.size(); ++j) {
@@ -1672,8 +1751,10 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                                             std::move(rep[j]));
                 }
                 i += rep.size() - 1;
+                i += end_awaiters(i + 1);
                 continue;
             }
+            awaiter_ends.clear();
         }
 
         // Embedded co_* — `int a = co_await e;`, `x = co_await e;`,
@@ -1703,9 +1784,27 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                  || cond_only)) {
             std::vector<NodePtr> pre;
             if (cond_only) {
+                // An `if` condition (a flattened loop's exit test
+                // included) is a full-expression: its awaiters end
+                // before the branch, so the branch reads the condition
+                // from a frame flag stored ahead of their ends.
+                if (c.kind == NodeKind::IfStmt) coro_awaiter_ends = &awaiter_ends;
                 hoist_suspends(st, c.children[0], frame_decl, pre);
+                coro_awaiter_ends = nullptr;
+                if (!awaiter_ends.empty()) {
+                    const int k = ++flatten_label_counter;
+                    std::string_view fld = st.intern("__sc_" + std::to_string(k));
+                    if (NodePtr store = store_branch_flag(st, std::move(c.children[0]),
+                                                          frame_decl, fld, c)) {
+                        pre.push_back(std::move(store));
+                        c.children[0] = make_arrow_access(frame_ref(frame_decl, c), fld, c);
+                    }
+                }
             } else {
+                if (c.kind == NodeKind::VarDecl || c.kind == NodeKind::ExprStmt)
+                    coro_awaiter_ends = &awaiter_ends;
                 for (NodePtr& ch : c.children) hoist_suspends(st, ch, frame_decl, pre);
+                coro_awaiter_ends = nullptr;
             }
             if (!pre.empty()) {
                 // `c` binds the Node, not the vector slot, so it stays
@@ -1716,6 +1815,7 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                 }
                 i += pre.size();
             }
+            if (cond_only) i += end_awaiters(i);
         }
 
         if (c.kind == NodeKind::CoReturnStmt) {
@@ -1727,6 +1827,7 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         }
 
         rewrite_co_constructs(c, frame_decl, final_label, st);
+        i += end_awaiters(i + 1);
     }
 }
 
@@ -3418,7 +3519,32 @@ void deduce_spilled_placeholders(SymbolTable& st, Node& frame_body, Scope* frame
             continue;
         if (type_has_auto_placeholder(*vd->children[0])) continue;
         NodePtr t = deep_copy(*vd->children[0]);
-        if (t->kind == NodeKind::ReferenceType) t->punct_id = PunctuatorId::Amp;
+        if (t->kind == NodeKind::ReferenceType) {
+            t->punct_id = PunctuatorId::Amp;
+            // A reference bound to a SCALAR prvalue (`auto&& f = co_await
+            // V{4};`, `const auto& c = …` over an `int await_resume()`)
+            // binds a temporary whose lifetime is the reference's
+            // ([class.temporary]/6): the member holds that temporary
+            // itself, a copy of the value, and every use of the name reads
+            // it. Bound as a reference, it named the resume function's
+            // temporary, released at the next suspension.
+            NodePtr init_t = infer_operand_type(*vd->children[2], st);
+            if (init_t && !t->children.empty() && t->children[0]
+                && (init_t->kind == NodeKind::BuiltinType
+                    || init_t->kind == NodeKind::PointerType)
+                && !(init_t->kind == NodeKind::BuiltinType
+                     && (init_t->keyword_id == KeywordId::Void
+                         || init_t->keyword_id == KeywordId::Auto))) {
+                NodePtr held = deep_copy(*t->children[0]);
+                if (held->kind == NodeKind::QualifiedType && !held->children.empty()) {
+                    NodePtr inner = std::move(held->children[0]);
+                    held = std::move(inner);
+                }
+                if (held && (held->kind == NodeKind::BuiltinType
+                             || held->kind == NodeKind::PointerType))
+                    t = std::move(held);
+            }
+        }
         member->children[0] = std::move(t);
     }
 }
@@ -3446,6 +3572,11 @@ void rewrite_local_refs(Node& node,
         // …and a structured binding's names are the names it declares.
         if (node.kind == NodeKind::StructuredBindingDecl && i == 1) continue;
         Node& c = *node.children[i];
+        // `decltype(x)` of an unparenthesised name is the type x is
+        // DECLARED with ([dcl.type.decltype]/1.3): the declaration's, never
+        // its member's — a reference local's member is an lvalue reference
+        // (`spill_locals`), so `auto&& f = co_await V{4};` read `int&`.
+        if (node.kind == NodeKind::DecltypeExpr && c.kind == NodeKind::NameRef) continue;
         if (c.kind == NodeKind::NameRef && c.resolved_decl) {
             for (const SpilledLocal& s : spilled) {
                 if (c.resolved_decl == s.decl) {
@@ -3628,6 +3759,17 @@ void collect_flagged_members(const Node& n, const std::vector<std::string_view>&
     }
     if (std::string_view m = member_constructed_by(n); !m.empty()) {
         if (std::find(flagged.begin(), flagged.end(), m) != flagged.end())
+            out.push_back(m);
+        return;
+    }
+    // An awaiter's store (`build_spilled_protocol`, flagged by
+    // `track_awaiter`): constructed after the locals declared before its
+    // statement, so a landing cleanup or a `destroy()` in a `try` ends it
+    // before them.
+    if (n.kind == NodeKind::ExprStmt && n.children.size() == 1 && n.children[0]
+        && n.children[0]->is_init_assign && n.children[0]->children.size() == 2) {
+        std::string_view m = frame_member_named(n.children[0]->children[0].get());
+        if (!m.empty() && std::find(flagged.begin(), flagged.end(), m) != flagged.end())
             out.push_back(m);
         return;
     }
@@ -5508,6 +5650,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // Expose the frame's ClassBody so the walker can splice new
     // `__awaiter_K` fields for user-level `co_await E` spilling.
     coro_frame_body_for_spill = frame_body;
+    coro_awaiter_flagged.clear();
     coro_frame_scope_for_spill = frame_class_scope(func_scope->parent, frame_class_name);
     coro_user_body_scope = func_scope;
     coro_resume_scope = resume_scope;
@@ -5592,9 +5735,14 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // those names through the frame too (idempotent on the rest).
     if (frame_body) rewrite_local_refs(*user_body, spilled, frame_param);
     bind_spilled_bindings(*user_body, binding_stores, frame_param);
-    const std::vector<std::string_view> unwind_fields = add_liveness_flags(
+    std::vector<std::string_view> unwind_fields = add_liveness_flags(
         st, *user_body, spilled, frame_body,
         frame_class_scope(func_scope->parent, frame_class_name), frame_param);
+    // An awaiter alive at a suspension is newer than every local alive
+    // there: the unwind entry, which ends them in reverse, ends it first.
+    unwind_fields.insert(unwind_fields.end(), coro_awaiter_flagged.begin(),
+                         coro_awaiter_flagged.end());
+    coro_awaiter_flagged.clear();
     ResumeTargets resume_targets;
     {
         std::vector<int> states;

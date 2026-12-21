@@ -1,0 +1,116 @@
+// The awaiter of a `co_await` / `co_yield` is a temporary of its
+// full-expression ([class.temporary]/4): it is destroyed where that
+// full-expression ends — after the statement that awaits it, before the
+// branch an `if` condition or a loop's exit test selects, inner awaiter
+// before outer for `co_await co_await` — and by `destroy()` at its own
+// suspension or an exception out of `await_resume()`, before the locals
+// alive there, inside a `try` too. A reference bound to the
+// scalar prvalue of `await_resume()` keeps its value across later
+// suspensions, and `decltype` of it is its declared type.
+#include <coroutine>
+#include <type_traits>
+char log_[256];
+int n_ = 0;
+void ev(char c) { if (n_ < 255) log_[n_++] = c; }
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  return i == n_;
+}
+struct Gen {
+  struct promise_type {
+    long cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    struct YA {
+      bool await_ready() { ev('y'); return false; }
+      void await_suspend(std::coroutine_handle<>) {}
+      void await_resume() {}
+      ~YA() { ev('Y'); }
+    };
+    YA yield_value(long v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+struct A {
+  int v;
+  A(int v) : v(v) { ev('a'); }
+  ~A() { ev('~'); ev(static_cast<char>('0' + v)); }
+  bool await_ready() { ev('r'); return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s'); }
+  int await_resume() { ev('m'); return v; }
+};
+struct Outer {
+  ~Outer() { ev('O'); }
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  A await_resume() { ev('o'); return A{8}; }
+};
+struct Lc { char c = 'L'; ~Lc() { ev(c); } };
+struct Th {
+  int v;
+  ~Th() { ev('~'); ev(static_cast<char>('0' + v)); }
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { if (v == 3) throw 1; return v; }
+};
+void drain(Gen g) { while (!g.h.done()) g.h.resume(); g.h.destroy(); }
+Gen g1() {
+  int x = co_await A{1};
+  ev('x');
+  co_await A{2};
+  ev('n');
+  if (co_await A{3} == 3) ev('t');
+  int i = 0;
+  while (i < 2 && co_await A{4}) { ev('b'); ++i; }
+  co_await co_await Outer{};
+  co_yield x;
+  ev('e');
+}
+Gen g2() {
+  Lc l;
+  co_await A{5};
+  ev('z');
+}
+Gen g4() {
+  Lc o{'O'};
+  try { Lc l; co_await Th{1}; } catch (...) {}
+}
+Gen g5() {
+  Lc o{'O'};
+  try { Lc l; co_await Th{3}; ev('n'); } catch (int) { ev('c'); }
+  ev('e');
+}
+Gen g3() {
+  auto&& f = co_await A{6};
+  const auto& c = co_await A{7};
+  static_assert(std::is_same_v<decltype(f), int&&>);
+  static_assert(std::is_same_v<decltype(c), const int&>);
+  co_yield f * 10 + c;
+}
+int main() {
+  drain(g1());
+  // a: A's constructor, r/s/m: await_ready/_suspend/_resume, ~N: ~A of
+  // A{N}, o/O: Outer::await_resume/~Outer, y/Y: the yield awaiter's
+  // await_ready/destructor. g++ 13 runs a third `A{4}` in the loop's exit
+  // test after `i < 2` is false; clang 18 does not.
+  if (!logged("arsm~1xarsm~2narsm~3tarsm~4barsm~4boarsm~8OyYe")) return 50;
+  n_ = 0;
+  { Gen g = g2(); g.h.resume(); g.h.destroy(); }
+  if (!logged("ars~5L")) return 51;                // destroy() at the suspension
+  n_ = 0;
+  Gen g = g3();
+  while (!g.h.done()) { g.h.resume(); if (g.h.promise().cur == 67) break; }
+  g.h.destroy();
+  if (!logged("arsm~6arsm~7yY")) return 52;      // f and c read after two suspensions
+  n_ = 0;
+  { Gen g = g4(); g.h.resume(); g.h.destroy(); }
+  if (!logged("~1LO")) return 53;                // destroy() inside a `try`
+  n_ = 0;
+  { Gen g = g5(); g.h.resume(); g.h.resume(); if (!g.h.done()) return 54; g.h.destroy(); }
+  if (!logged("~3LceO")) return 55;              // await_resume() throws inside a `try`
+  return 42;
+}
