@@ -1,0 +1,39 @@
+// `yield_value` overloads returning DIFFERENT awaiter types: each
+// `co_yield` calls the overload its operand selects once and awaits that
+// call's result once ([expr.yield]/1, [expr.await]/5), whose
+// `await_suspend` may decline to suspend and whose `await_resume` value is
+// the value of the `co_yield`.
+#include <coroutine>
+int calls_int = 0, calls_dbl = 0, readies_a = 0, readies_b = 0, resumes = 0;
+struct AwA { bool await_ready() noexcept { ++readies_a; return false; } void await_suspend(std::coroutine_handle<>) noexcept {} void await_resume() noexcept { ++resumes; } };
+struct AwB { int k; bool await_ready() noexcept { ++readies_b; return false; } bool await_suspend(std::coroutine_handle<>) noexcept { return k != 0; } int await_resume() noexcept { ++resumes; return k * 10; } };
+struct G {
+    struct promise_type {
+        long cur = -1;
+        G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        AwA yield_value(int v) { ++calls_int; cur = v; return {}; }
+        AwB yield_value(double v) { ++calls_dbl; cur = (long)(v * 2); return AwB{(int)v}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+int got = 0;
+G g() {
+    co_yield 3;
+    got = co_yield 4.0;
+    got += co_yield 0.0;     // does not suspend (await_suspend returns false)
+    co_yield 5;
+}
+int main() {
+    G x = g(); auto& p = x.h.promise();
+    x.h.resume(); if (p.cur != 3 || calls_int != 1) return 50;
+    x.h.resume(); if (p.cur != 8 || calls_dbl != 1) return 51;
+    x.h.resume(); if (got != 40 || p.cur != 5 || calls_dbl != 2 || calls_int != 2) return 52;
+    x.h.resume(); if (!x.h.done()) return 53;
+    if (readies_a != 2 || readies_b != 2 || resumes != 4) return 54;
+    x.h.destroy();
+    return 42;
+}

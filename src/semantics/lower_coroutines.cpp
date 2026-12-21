@@ -1356,6 +1356,23 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                                              kStoreSlotNumber,
                                              yield_suspend);
         }
+        // `yield_value` overloads that return DIFFERENT awaiter types
+        // (`promise_method_return_type` answers none): the awaiter of
+        // THIS `co_yield` is the call's own result, typed as a
+        // `co_await` operand is, in a fresh field of its own.
+        if (coro_frame_body_for_spill && !yield_operator_operand) {
+            NodePtr awaiter_type = infer_operand_type(*yield_call, st);
+            if (awaiter_type && awaiter_type->kind != NodeKind::ReferenceType) {
+                std::string_view fld = st.intern("__awaiter_" + std::to_string(state_K));
+                if (add_awaiter_field(st, coro_frame_body_for_spill, awaiter_type.get(), fld,
+                                      co)) {
+                    const AwaitSuspend kind =
+                        await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
+                    return build_spilled_protocol(st, std::move(yield_call), frame_decl,
+                                                  state_K, fld, co, kStoreSlotNumber, kind);
+                }
+            }
+        }
         return build_suspend_protocol(st, std::move(yield_call),
                                          frame_decl, state_K, co,
                                          kStoreSlotNumber,
