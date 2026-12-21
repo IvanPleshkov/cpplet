@@ -6425,17 +6425,30 @@ NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
     return cast;
 }
 
-}  // namespace
-
-bool enforce_consteval_calls(Node& n,
-                              ir::Module& module,
-                              ir::Backend& backend,
-                              Diagnostics& diag) {
+bool enforce_consteval_calls_rec(Node& n, ir::Module& module,
+                                 ir::Backend& backend, Diagnostics& diag,
+                                 bool in_template) {
     if (is_consteval_wrapper(n)) return false;
+    // #3247 — [expr.const]/16-17: an immediate invocation in a template
+    // is checked per SPECIALIZATION. While an argument is value-
+    // dependent (`cf(N)`, `cf(sizeof(T))`, `cf(N + k)` in the primary)
+    // it is no constant expression to evaluate yet: the primary's call
+    // is neither folded nor diagnosed, and the instance's copy runs with
+    // the substituted value. A non-dependent call in a template is
+    // folded as before.
+    in_template = in_template || n.kind == NodeKind::TemplateDecl;
     bool changed = false;
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         auto& slot = n.children[i];
         if (!slot) continue;
+        if (in_template && slot->kind == NodeKind::CallExpr
+            && tree_has_dependent_name_ref(*slot)) {
+            if (enforce_consteval_calls_rec(*slot, module, backend, diag,
+                                            in_template)) {
+                changed = true;
+            }
+            continue;
+        }
         // Try the consteval rewrite at this slot first. A successful
         // fold replaces the CallExpr with a literal — recursion below
         // then walks the literal harmlessly. Failed fold emits a
@@ -6454,11 +6467,22 @@ bool enforce_consteval_calls(Node& n,
                 "consteval function call could not be evaluated at"
                 " compile time");
         }
-        if (enforce_consteval_calls(*slot, module, backend, diag)) {
+        if (enforce_consteval_calls_rec(*slot, module, backend, diag,
+                                        in_template)) {
             changed = true;
         }
     }
     return changed;
+}
+
+}  // namespace
+
+bool enforce_consteval_calls(Node& n,
+                              ir::Module& module,
+                              ir::Backend& backend,
+                              Diagnostics& diag) {
+    return enforce_consteval_calls_rec(n, module, backend, diag,
+                                       /*in_template=*/false);
 }
 
 // ---- #2605 — floating constant expressions --------------------------------

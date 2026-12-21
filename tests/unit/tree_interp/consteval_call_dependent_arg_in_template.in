@@ -1,0 +1,51 @@
+// #3247 — an immediate invocation whose argument is value-dependent in
+// a template (`cf(N)`, `cf(sizeof(T))`, `cf(N + k)`, `cf(alignof(T))`)
+// is checked per specialization ([expr.const]/16-17), not evaluated on
+// the uninstantiated primary, where it has no value.
+consteval int cf(unsigned long n) { return n * 3; }
+enum K { k = 5 };
+enum E { EA = 1, EB = 2 };
+consteval E en(int i) { return i ? EB : EA; }
+template <int N> int y() { return cf(N); }
+template <class T> struct X { static constexpr int v = cf(sizeof(T)); };
+template <int N> struct Y { static constexpr int v = cf(N + k); };
+template <class T> constexpr int g() { return cf(alignof(T)); }
+template <int N> struct Z {
+    int get() const { return cf(N) + 1; }
+    static int twice() { return 2 * cf(N); }
+};
+template <class T, int N> int mixed() { return cf(N) + cf(2); }
+template <int N> int branch() {
+    if constexpr (cf(N) > 10) return 1;
+    else return 2;
+}
+template <int N> E pick() { return en(N); }
+int over(E) { return 1; }
+int over(int) { return 2; }
+template <class T> int nondep() { return cf(4); }
+// Constant contexts read the specialization's value.
+template <int N> constexpr int h() { return cf(N); }
+static_assert(X<char>::v == 3);
+static_assert(h<5>() == 15);
+int arr[Y<2>::v];
+template <int N> struct W { char a[cf(N)]; };
+int main() {
+    if (y<14>() != 42) return 50;
+    if (X<char>::v != 3) return 51;
+    if (X<int>::v != 12) return 52;
+    if (Y<2>::v != 21) return 53;
+    if (g<int>() != 12) return 54;
+    Z<3> z;
+    if (z.get() != 10 || Z<3>::twice() != 18) return 55;
+    if (mixed<char, 5>() != 21) return 56;
+    if (branch<4>() != 1 || branch<1>() != 2) return 57;
+    if (pick<1>() != EB || pick<0>() != EA) return 58;
+    if (over(pick<1>()) != 1) return 59;
+    if (nondep<int>() != 12) return 60;
+    if (cf(7) != 21) return 61;
+    if (sizeof(arr) != 21 * sizeof(int)) return 62;
+    if (sizeof(W<2>) != 6) return 63;
+    constexpr int q = h<3>();
+    if (q != 9) return 64;
+    return 42;
+}
