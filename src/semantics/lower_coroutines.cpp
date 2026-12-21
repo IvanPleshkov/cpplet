@@ -2837,15 +2837,67 @@ bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const No
     };
     if (!from || !to) return false;
     const Declaration* from_cls = class_of(from);
-    if (!from_cls || conversion_functions_of(st, from_cls) != ConversionFunctions::Value)
-        return false;
+    if (!from_cls) return false;
+    const ConversionFunctions conv = conversion_functions_of(st, from_cls);
+    if (conv == ConversionFunctions::Unknown) return false;
     const bool to_scalar = (to->kind == NodeKind::BuiltinType
                             && to->keyword_id != KeywordId::Auto
                             && to->keyword_id != KeywordId::Void)
                            || to->kind == NodeKind::PointerType || names_enum(to);
-    if (to_scalar) return true;
+    if (to_scalar) return conv == ConversionFunctions::Value;
     const Declaration* to_cls = class_of(to);
-    return to_cls && !is_derived_from(from_cls, to_cls);
+    if (!to_cls || is_derived_from(from_cls, to_cls)) return false;
+    if (conv == ConversionFunctions::Value) return true;
+    // A class with no conversion function reaches an unrelated class `to`
+    // through `to`'s converting constructor (`B b; const A& r = b;` with
+    // `A(const B&)`, [dcl.init.ref]/5.4.1, [class.conv.ctor]/1): the
+    // reference binds that temporary of `to`. Proved by the constructor
+    // itself — one not `explicit` (copy-initialisation does not consider
+    // those) whose first parameter is a `from` or a base of it, by value
+    // or by reference, and whose later parameters all have defaults.
+    const Node* body = nullptr;
+    if (to_cls->ast_node)
+        for (const NodePtr& c : to_cls->ast_node->children)
+            if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    if (!body) return false;
+    for (const NodePtr& m : body->children) {
+        const Node* ctor = m.get();
+        bool is_explicit = false;
+        if (ctor && ctor->kind == NodeKind::DeclModifierList && !ctor->children.empty()) {
+            for (const NodePtr& k : ctor->children)
+                if (k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Explicit)
+                    is_explicit = true;
+            ctor = ctor->children.back().get();
+        }
+        if (!ctor || is_explicit
+            || (ctor->kind != NodeKind::CtorDef && ctor->kind != NodeKind::CtorDecl)
+            || ctor->children.size() < 2 || !ctor->children[1]
+            || ctor->children[1]->kind != NodeKind::ParamList
+            || ctor->children[1]->children.empty())
+            continue;
+        const Node& params = *ctor->children[1];
+        bool rest_defaulted = true;
+        for (std::size_t i = 1; i < params.children.size(); ++i) {
+            const Node* p = params.children[i].get();
+            const bool defaulted = p && p->kind == NodeKind::ParamDecl
+                && (p->children.size() >= 3
+                    || (p->children.size() == 2 && p->children[1]
+                        && p->children[1]->kind != NodeKind::NameRef));
+            if (!defaulted) rest_defaulted = false;
+        }
+        const Node* p0 = params.children[0].get();
+        if (!rest_defaulted || !p0 || p0->kind != NodeKind::ParamDecl || p0->is_pack
+            || p0->children.empty() || !p0->children[0])
+            continue;
+        const Node* pt = p0->children[0].get();
+        while (pt && (pt->kind == NodeKind::ReferenceType || pt->kind == NodeKind::QualifiedType)
+               && !pt->children.empty())
+            pt = pt->children[0].get();
+        const Declaration* param_cls = class_of(pt);
+        if (param_cls && param_cls != to_cls && is_derived_from(from_cls, param_cls))
+            return true;
+    }
+    return false;
 }
 
 // #2490 — a reference local bound to a temporary (`const int& r = f();`,
@@ -2912,7 +2964,8 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         // std::string& s = "abc";`): the converting constructor's
         // temporary, of the referenced class ([dcl.init.ref]/5.4.1).
         t = std::move(to);
-    } else if (vd.children[2]->kind == NodeKind::NameRef) {
+    } else if (vd.children[2]->kind == NodeKind::NameRef
+               || value_category::is_lvalue_expr_shape(*vd.children[2])) {
         // [dcl.init.ref]/5.4.2 — an lvalue of ANOTHER arithmetic type
         // (`const long& r = k;` with `int k`), or of an enumeration
         // (`const int& r = e;`): the reference binds a temporary of the
@@ -2920,8 +2973,15 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         // a class converted by its conversion function (`const int& r =
         // cv;`, `const A& r = b;`, /5.3.2), and an array bound to a
         // reference to a pointer (`const int* const& p = arr;`: the
-        // array-to-pointer conversion's prvalue, /5.4.2).
+        // array-to-pointer conversion's prvalue, /5.4.2). Any lvalue, not
+        // only a name: a member (`o.b`) or a dereference (`*p`) converts
+        // the same way.
         NodePtr from = strip(operand_or_declared_type(*vd.children[2], st));
+        // A member or a dereference of a local of a nested block: typed
+        // from the scope the reference is declared in, where the names
+        // it reads are visible.
+        if (!from && x && x->owning_scope)
+            from = strip(infer_type(*vd.children[2], st, x->owning_scope));
         auto arith = [](const Node* b) {
             return b && b->kind == NodeKind::BuiltinType && b->keyword_id != KeywordId::Auto
                    && b->keyword_id != KeywordId::Void;

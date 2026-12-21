@@ -1,0 +1,65 @@
+// #2490 — a coroutine's reference local bound to a temporary made by a
+// conversion keeps the temporary in the frame across a suspend point:
+// through a conversion function from a member (`o.b`) or a dereference
+// (`*p`), and through a converting constructor (`const A& r = b;` with
+// `A(const B&)`). A reference that binds the object itself is not split.
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+int live = 0;
+struct Cv { int v; operator int() const { return v; } };
+struct O { Cv b; long k; };
+struct B { int w; };
+struct A { int v; A(const B& b) : v(b.w * 2) { ++live; } A(const A& o) : v(o.v) { ++live; } ~A() { --live; } };
+struct Base { int z; };
+struct Der : Base { int y; };
+Gen g1() { O o{{7}, 0}; const int& r = o.b; co_yield 1; co_yield r; }
+Gen g2() { Cv c{8}; Cv* p = &c; const int& r = *p; co_yield 1; co_yield r; }
+Gen g3() { B b{5}; { const A& r = b; co_yield live; co_yield r.v; } co_yield live; }
+Gen g4() { O o{{7}, 3}; const long& r = o.k; const Cv& s = o.b; o.k = 4; o.b.v = 9; co_yield 1; co_yield r * 10 + s.v; }
+Gen g5() { Der d{}; d.z = 2; const Base& r = d; Der* p = &d; const Base& q = *p; d.z = 6; co_yield 1; co_yield r.z + q.z; }
+Gen g6() { O o{{7}, 3}; const int& r = o.k; o.k = 5; co_yield 1; co_yield r; }   // a converted copy: 3
+struct Hold { A a; B b; };
+// Same-type lvalues bind the object itself; only `r4` (A's converting
+// constructor from `ph->b`) binds a temporary.
+Gen g7() {
+  int arr[3] = {1, 2, 3};
+  const int& r1 = arr[1];
+  Hold hd{A{B{2}}, B{6}};
+  const A& r2 = hd.a;
+  Hold* ph = &hd;
+  const A& r3 = ph->a;
+  const A& r4 = ph->b;
+  arr[1] = 20; hd.a.v = 30; hd.b.w = 50;
+  co_yield 1;
+  co_yield r1 + r2.v + r3.v + r4.v;    // 20 + 30 + 30 + 12
+}
+int run(Gen g) { g.next(); int v = g.next(); g.h.destroy(); return v; }
+int main() {
+  if (run(g1()) != 7) return 50;
+  if (run(g2()) != 8) return 51;
+  {
+    Gen g = g3();
+    if (g.next() != 1) return 52;      // the temporary A is alive
+    if (g.next() != 10) return 53;     // A(b) read after the suspend point
+    if (g.next() != 0) return 54;      // and destroyed where r's scope ends
+    g.h.destroy();
+  }
+  if (run(g4()) != 49) return 55;      // r and s bind o.k and o.b themselves
+  if (run(g5()) != 12) return 56;      // derived-to-base binds the object
+  if (run(g6()) != 3) return 57;
+  if (run(g7()) != 92) return 58;
+  if (live != 0) return 59;
+  return 42;
+}
