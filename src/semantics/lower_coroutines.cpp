@@ -6,6 +6,7 @@
 #include <climits>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
@@ -4830,6 +4831,29 @@ struct PendingMemberFrame {
 };
 std::vector<PendingMemberFrame> pending_member_frames;
 
+// #1305 — the key `synth_walk` gave each coroutine whose frame class and
+// resume function it made before scopes were built. Overloads share a
+// name (`Gen f(int)`, `Gen f(int, int)`), and so the key
+// `coro_synth_key` derives from it: the second one made takes the first
+// free `_2`, `_3` … suffix, and `process_funcdef` reads the key back
+// here instead of deriving it again. Keys are unique across the whole
+// translation unit, because the interpreter finds a frame's resume
+// function by name in the whole module (cps_interp.cpp
+// `coro_resume_fn`).
+std::unordered_map<const Node*, std::string> synth_key_of;
+std::unordered_set<std::string> synth_keys_used;
+
+// A class-template instance, or a class nested in one (`O<int>::I`):
+// `synth_walk` made no frame for its members, which
+// `synth_instance_member_frame` makes after resolution.
+bool in_class_instance(const Scope* s) {
+    for (; s; s = s->parent)
+        if (s->kind == ScopeKind::Class && s->owning_decl
+            && s->owning_decl->is_specialization)
+            return true;
+    return false;
+}
+
 Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
                                          const Declaration& fn_decl, Scope* owner,
                                          std::string_view frame_class_name,
@@ -4842,11 +4866,7 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // any class, for a member defined out of line (`Gen O::f() { … }`),
     // which `synth_walk` never saw inside the class.
     const bool out_of_line = fd.children[1] && fd.children[1]->kind == NodeKind::QualifiedName;
-    bool in_instance = false;
-    for (const Scope* s = owner; s && !in_instance; s = s->parent)
-        in_instance = s->kind == ScopeKind::Class && s->owning_decl
-                      && s->owning_decl->is_specialization;
-    if (!in_instance && !out_of_line) return nullptr;
+    if (!in_class_instance(owner) && !out_of_line) return nullptr;
     Node* body = nullptr;
     for (const NodePtr& c : cls->ast_node->children)
         if (c && c->kind == NodeKind::ClassBody) body = c.get();
@@ -5009,10 +5029,13 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     std::string synth_key = given_key.empty()
         ? coro_synth_key(owner_class, fn_name)
         : std::string(given_key);
-    // No frame was made for an out-of-line definition before scopes were
-    // built, so one already in the class is another overload's: the
-    // second takes the first free `_2`, `_3` … suffix.
-    if (out_of_line && given_key.empty()) {
+    const auto made = given_key.empty() ? synth_key_of.find(&fd) : synth_key_of.end();
+    if (made != synth_key_of.end()) synth_key = made->second;
+    // No frame was made for an out-of-line definition or a member of a
+    // class-template instance before scopes were built, so one already
+    // in the class is another overload's: the second takes the first
+    // free `_2`, `_3` … suffix.
+    else if ((out_of_line || in_class_instance(func_scope->parent)) && given_key.empty()) {
         const std::string base_key = synth_key;
         for (int n = 2; func_scope->parent->find_direct(st.intern("__CoroFrame_" + synth_key));
              ++n)
@@ -5902,7 +5925,15 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         // classes each with a `gen()` coroutine would otherwise both
         // synthesise `__gen_resume` and the interpreter's dispatcher
         // would pick whichever it saw first.
-        std::string key = coro_synth_key(owner_class, fn_name);
+        //
+        // #1305 — an overload of a name already keyed takes the first
+        // free `_2`, `_3` … suffix (`synth_key_of`).
+        const std::string base_key = coro_synth_key(owner_class, fn_name);
+        std::string key = base_key;
+        for (int n = 2; synth_keys_used.count(key); ++n)
+            key = base_key + "_" + std::to_string(n);
+        synth_keys_used.insert(key);
+        synth_key_of[fdef] = key;
         std::string_view class_name = st.intern("__CoroFrame_" + key);
         std::string_view resume_fn_name = st.intern("__" + key + "_resume");
         NodePtr frame = build_frame_class(st, *fdef, class_name,
@@ -5934,6 +5965,8 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
 }  // namespace
 
 void synth_coroutine_frames(SymbolTable& st, Node& root) {
+    synth_key_of.clear();
+    synth_keys_used.clear();
     name_unnamed_coroutine_params(st, root);
     synth_walk(st, root, {});
 }

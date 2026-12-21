@@ -1,0 +1,87 @@
+// Overloaded coroutines each run through their own frame class and
+// resume function — in a class, in a class-template instance, and at
+// namespace scope: they used to share one frame class name, so their
+// class was rejected ("ambiguous member '__awaiter_init'") or the second
+// resume function was a redefinition of the first.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); long v = h.done() ? -1 : h.promise().cur; return v; }
+};
+
+struct N {
+    int base;
+    Gen f(int k) { co_yield (long)(k + base); }
+    Gen f(int k, int m) { co_yield (long)(k * m + base); co_yield 7; }
+    static Gen f(const char* s) { co_yield (long)(s[0]); }
+    Gen o(int);
+    Gen o(int, int);
+};
+Gen N::o(int k) { co_yield (long)k + 1; }
+Gen N::o(int k, int m) { co_yield (long)(k + m + 2); }
+
+// A free function spelled like the key of `N::f`.
+Gen N_f(int k) { co_yield (long)(k + 500); }
+
+template <class T> struct Q {
+    T base;
+    Gen f(T k) { co_yield (long)(k + base); }
+    Gen f(T k, T m) { co_yield (long)(k * m + base); }
+};
+
+Gen fo(int k) { co_yield (long)k; }
+Gen fo(long a, long b) { co_yield (long)(a + b); co_yield 3; }
+
+namespace one { Gen g(int k) { co_yield (long)(k + 100); } }
+namespace two { Gen g(int k) { co_yield (long)(k + 200); } }
+
+int main() {
+    N n{10};
+    {
+        Gen a = n.f(1), b = n.f(2, 3), c = N::f("A");
+        if (a.next() != 11) return 50;
+        if (b.next() != 16 || b.next() != 7) return 51;
+        if (c.next() != 65) return 52;
+        a.h.destroy(); b.h.destroy(); c.h.destroy();
+    }
+    {
+        Gen a = n.o(1), b = n.o(2, 3);
+        if (a.next() != 2 || b.next() != 7) return 53;
+        a.h.destroy(); b.h.destroy();
+    }
+    {
+        Gen a = N_f(1);
+        if (a.next() != 501) return 54;
+        a.h.destroy();
+    }
+    {
+        Q<int> q{10};
+        Q<long> r{20};
+        Gen a = q.f(1), b = q.f(2, 3), c = r.f(1), d = r.f(2, 3);
+        if (a.next() != 11 || b.next() != 16) return 55;
+        if (c.next() != 21 || d.next() != 26) return 56;
+        a.h.destroy(); b.h.destroy(); c.h.destroy(); d.h.destroy();
+    }
+    {
+        Gen a = fo(4), b = fo(5L, 6L);
+        if (a.next() != 4) return 57;
+        if (b.next() != 11 || b.next() != 3) return 58;
+        a.h.destroy(); b.h.destroy();
+    }
+    {
+        Gen a = one::g(1), b = two::g(1);
+        if (a.next() != 101 || b.next() != 201) return 59;
+        a.h.destroy(); b.h.destroy();
+    }
+    return 42;
+}
