@@ -1,0 +1,10 @@
+template<int N> struct Val { static constexpr int v = N; };
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+struct P { static constexpr int k = 7; };
+int main() {
+  if (!same<Val<int(Val<42>::v)>, Val<42>>) return 50;
+  if (!same<Val<int(P::k)>, Val<7>>) return 51;
+  if (Val<int(Val<42>::v)>::v != 42) return 52;
+  return 42;
+}

@@ -1,0 +1,28 @@
+template<int N> struct Val { static constexpr int v = N; };
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+namespace n { template<int N> struct Q { static constexpr int k = N; using t = int; enum { en = N }; template<int M> struct I { static constexpr int w = N + M; }; }; }
+template<class T> struct D : Val<3> { };
+template<class T> struct Sz { static constexpr long v = sizeof(T); using type = T; };
+template<class T> struct Fn { static constexpr int v = 0; };
+template<class R, class A> struct Fn<R(A)> { static constexpr int v = sizeof(A); };
+template<class T> struct Fn2 { static constexpr int v = Fn<int(typename Sz<T>::type)>::v; };
+template<int N> struct Dep { static constexpr int v = Val<int(Val<N>::v)>::v + 1; };
+template<class T> struct Dep2 { static constexpr int v = Val<int(Sz<T>::v)>::v; };
+template<bool B> struct Bo { static constexpr bool b = B; };
+template<int... Ns> struct Sum { static constexpr int v = (0 + ... + Ns); };
+template<int... Ns> struct Wr { static constexpr int v = Sum<int(Val<Ns>::v)...>::v; };
+int main() {
+  if (!same<Val<int(n::Q<42>::k)>, Val<42>>) return 50;
+  if (!same<Val<int(n::Q<7>::en)>, Val<7>>) return 51;
+  if (Fn<int(n::Q<1>::t)>::v != 4) return 53;            // a type: the function type stays
+  if (Fn2<char>::v != 1) return 54;
+  if (Dep<4>::v != 5) return 55;
+  if (Dep2<char>::v != 1) return 56;
+  if (!same<Bo<bool(Val<5>::v)>, Bo<true>>) return 57;
+  if (Wr<1, 2, 3>::v != 6) return 58;
+  if (Val<int(Val<42>::v) + 1>::v != 43) return 59;
+  if (!same<Val<int(D<int>::v)>, Val<3>>) return 60;
+  if (Val<int(n::Q<5>::k) - 1>::v != 4 || Val<int(n::Q<5>::k) == 5>::v != 1) return 61;
+  return 42;
+}

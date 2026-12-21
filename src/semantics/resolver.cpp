@@ -440,6 +440,57 @@ bool try_functype_template_arg(Node& call, Scope* current,
     return true;
 }
 
+// `Val<42>::v` → {Val, v}: a member of a class template-id, looked up in the
+// primary template (#3256). Empty for any other shape.
+std::vector<std::string_view> path_through_template_ids(const Node& n) {
+    if (n.kind != NodeKind::QualifiedName) return {};
+    std::vector<std::string_view> parts;
+    for (const auto& c : n.children) {
+        const Node* name = c.get();
+        if (name && name->kind == NodeKind::TemplateId && !name->children.empty()
+            && c != n.children.back()) name = name->children[0].get();
+        if (!name) return {};
+        auto sub = path_of(*name);
+        if (sub.empty()) sub = path_through_template_ids(*name);   // `Q<1>::I<2>`
+        if (sub.empty()) return {};
+        parts.insert(parts.end(), sub.begin(), sub.end());
+    }
+    return parts;
+}
+
+// May a specialisation of the class template `member` belongs to (or of an
+// enclosing one) make that name a type — `template <> struct X<5> { using v
+// = char; };`? The primary's member proves nothing about `X<5>::v` then.
+bool specialization_may_declare_type(const SymbolTable& st,
+                                     const Declaration& member) {
+    bool own_class = true;
+    for (const Scope* s = member.owning_scope; s; s = s->parent) {
+        if (s->kind != ScopeKind::Class) continue;
+        const Declaration* cls = s->owning_decl;
+        if (!cls) return true;
+        for (const Declaration* sp : st.specializations_of(cls)) {
+            if (!own_class || !sp || !sp->introduced_scope) return true;
+            // A specialisation introduces its template-head scope; the
+            // class scope hangs below.
+            const Scope* body = sp->introduced_scope;
+            if (body->kind != ScopeKind::Class) {
+                const Scope* below = nullptr;
+                for (const Scope* c : body->children)
+                    if (c && c->kind == ScopeKind::Class && c->owning_decl == sp)
+                        below = c;
+                if (!below) return true;
+                body = below;
+            }
+            const auto it = body->by_name.find(member.name);
+            if (it == body->by_name.end()) continue;
+            for (const Declaration* d : it->second)
+                if (!d || d->kind != member.kind) return true;
+        }
+        own_class = false;
+    }
+    return false;
+}
+
 // #1564 — the converse of #1487: `Val<int(N)>`, `I<int(S)>`,
 // `Vals<int(N)...>`. A keyword head over ONE parenthesised bare name is
 // folded by the parser as the function type `int(N)` — the type-id
@@ -476,6 +527,8 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     if (operand.kind != NodeKind::NameRef
         && operand.kind != NodeKind::QualifiedName) return false;
     auto path = path_of(operand);
+    const bool through_template = path.empty();
+    if (through_template) path = path_through_template_ids(operand);
     if (path.empty()) return false;
     LookupRequest req;
     req.path = std::move(path);
@@ -487,6 +540,8 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     if (!res.found_any() || res.is_ambiguous || !res.is_value_only()) return false;
     for (const Declaration* d : res.candidates) {
         if (!d || d->kind == DeclKind::Function) return false;
+        if (through_template && specialization_may_declare_type(st, *d))
+            return false;
     }
     NodePtr value = std::move(pd.children[0]);
     ft->kind = NodeKind::CallExpr;

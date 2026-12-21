@@ -65,6 +65,21 @@ bool never_a_declarator(const Node* e) {
     }
 }
 
+// #3256 — `Val<int(X::v) + 1>`: a type-id is never followed by one of
+// these, so the `T(e)` in front of it is an operand.
+bool continues_an_expression(const Node* after) {
+    return is_punct(after, PunctuatorId::Plus)
+        || is_punct(after, PunctuatorId::Minus)
+        || is_punct(after, PunctuatorId::Slash)
+        || is_punct(after, PunctuatorId::Percent)
+        || is_punct(after, PunctuatorId::Pipe)
+        || is_punct(after, PunctuatorId::Caret)
+        || is_punct(after, PunctuatorId::LogicalOr)
+        || is_punct(after, PunctuatorId::Equal)
+        || is_punct(after, PunctuatorId::NotEqual)
+        || is_punct(after, PunctuatorId::Question);
+}
+
 // #1564 — an operand no parameter-declaration can spell, so `T(e)` has no
 // function-type reading ([dcl.fct]/1: a parameter is a decl-specifier-seq
 // and a declarator). `never_a_declarator`'s set, minus the binary `*` /
@@ -445,7 +460,8 @@ public:
         // expression too: the functional cast is its only reading.
         const bool less_value_operand = is_punct(left, PunctuatorId::Less)
             && tail_is_paren_expr && tail->children.size() == 1
-            && never_a_parameter(tail->children[0].get());
+            && (never_a_parameter(tail->children[0].get())
+                || continues_an_expression(peek(p, i, 2)));
         // #3215 — `bool c = ca < int(cb) > 0;`: the `<` is a less-than
         // (`comparison_by_operand_after_angle`), so `int(cb)` is its
         // operand, a functional cast.
