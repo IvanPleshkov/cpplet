@@ -696,6 +696,78 @@ PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) {
     if (i < lexeme.size()) ++i;
     if (i >= lexeme.size()) return PpValue{0, false};
 
+    // [lex.ccon]/3 — an ORDINARY literal of more than one byte (`'ab'`)
+    // is a multicharacter literal, an `int` whose value cpplet packs as
+    // g++ and clang do, and as the parser's `ast_literals::
+    // character_value` does: the bytes big-endian, the last four kept,
+    // read as a signed 32-bit `int` (`int` is 32 bits on every target).
+    // A prefixed literal, a single byte and a `\u` / `\U` / `\N` / `\o`
+    // escape keep the reading below.
+    if (i == 1) {
+        std::uint32_t packed = 0;
+        std::size_t count = 0;
+        auto push = [&packed, &count](unsigned v) {
+            packed = (packed << 8) | (v & 0xffu);
+            ++count;
+        };
+        bool plain = true;
+        std::size_t j = i;
+        auto is_oct = [](char ch) { return ch >= '0' && ch <= '7'; };
+        auto hex_val = [](char ch) -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            return -1;
+        };
+        while (j < lexeme.size() && lexeme[j] != '\'') {
+            if (lexeme[j] != '\\') {
+                push(static_cast<unsigned char>(lexeme[j++]));
+                continue;
+            }
+            if (j + 1 >= lexeme.size()) { plain = false; break; }
+            const char e = lexeme[j + 1];
+            j += 2;
+            if (is_oct(e)) {
+                unsigned v = static_cast<unsigned>(e - '0');
+                for (int k = 0; k < 2 && j < lexeme.size() && is_oct(lexeme[j]); ++k)
+                    v = v * 8 + static_cast<unsigned>(lexeme[j++] - '0');
+                push(v);
+            } else if (e == 'x') {
+                unsigned v = 0;
+                bool any = false;
+                while (j < lexeme.size() && hex_val(lexeme[j]) >= 0) {
+                    v = v * 16 + static_cast<unsigned>(hex_val(lexeme[j]));
+                    any = true;
+                    ++j;
+                }
+                if (!any) { plain = false; break; }
+                push(v);
+            } else {
+                int v;
+                switch (e) {
+                    case 'n': v = 10; break;
+                    case 't': v = 9; break;
+                    case 'r': v = 13; break;
+                    case '\\': v = 92; break;
+                    case '\'': v = 39; break;
+                    case '"': v = 34; break;
+                    case 'a': v = 7; break;
+                    case 'b': v = 8; break;
+                    case 'f': v = 12; break;
+                    case 'v': v = 11; break;
+                    case '?': v = 63; break;
+                    default:  v = -1; break;
+                }
+                if (v < 0) { plain = false; break; }
+                push(static_cast<unsigned>(v));
+            }
+        }
+        if (plain && count > 1) {
+            return PpValue{static_cast<std::int64_t>(
+                               static_cast<std::int32_t>(packed)), false};
+        }
+    }
+
     std::int64_t r;
     const char c = lexeme[i];
     if (c == '\\' && i + 1 < lexeme.size()) {

@@ -5590,7 +5590,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 case KeywordId::WCharT:
                     return make_builtin(expr.keyword_id, expr);
                 default:
-                    return make_builtin(KeywordId::Char, expr);
+                    // An ordinary multicharacter literal (`'ab'`) is
+                    // an `int` ([lex.ccon]/3) — the one mapping.
+                    return make_builtin(
+                        semantics::character_literal_kind_of(expr)
+                                == target::IntKind::Int
+                            ? KeywordId::Int : KeywordId::Char,
+                        expr);
             }
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:

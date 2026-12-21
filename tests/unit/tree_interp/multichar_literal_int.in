@@ -1,0 +1,56 @@
+// An ordinary multicharacter literal is an `int` ([lex.ccon]/3), never a
+// `char` holding its first character. Its value is implementation-
+// defined; g++ and clang pack the bytes big-endian, keep the last four
+// and read them as a signed int — so does cpplet, in expressions and in
+// `#if` alike. A single-character literal keeps its type and value.
+int over(int) { return 1; }
+int over(char) { return 2; }
+template <class T> int kind(T) { return 0; }
+template <> int kind(int) { return 3; }
+template <> int kind(char) { return 4; }
+template <int V> int nt() { return V; }
+
+#if 'ab' != 24930
+#error "multicharacter literal in #if"
+#endif
+#if 'abcd' != 0x61626364
+#error "four-character literal in #if"
+#endif
+#if '\x12\x34' != 0x1234 || '\101\102' != 0x4142 || '\n\t' != 0x0a09
+#error "escapes in a multicharacter literal in #if"
+#endif
+#if 'a' != 97 || '\n' != 10
+#error "single-character literal in #if"
+#endif
+
+int main() {
+    if (sizeof('ab') != sizeof(int)) return 50;
+    auto v = 'ab';
+    if (sizeof(v) != sizeof(int)) return 51;
+    if (over('ab') != 1) return 52;
+    if ('ab' != ('a' * 256 + 'b')) return 53;
+    if ('abcd' != 0x61626364) return 54;
+    if ('\xff\xff\xff\xff' != -1) return 55;
+    if ('\xff\xfe' != 0xfffe) return 56;
+    if ('\x80\0\0\0' >= 0) return 57;
+    if (kind('ab') != 3) return 58;
+    if (nt<'ab'>() != 24930) return 59;
+    switch (0x6162) {
+    case 'ab': break;
+    default: return 60;
+    }
+    constexpr int fourcc = 'RIFF';
+    if (fourcc != 0x52494646) return 61;
+    int x = 'ab';
+    if (x != 24930) return 62;
+    // single-character literals are unchanged.
+    if (sizeof('a') != 1) return 63;
+    if (over('a') != 2) return 64;
+    if (kind('a') != 4) return 65;
+    if ('a' != 97) return 66;
+    if ('\x41' != 65) return 67;
+    auto c = 'z';
+    if (sizeof(c) != 1) return 68;
+    if (sizeof(u8'a') != 1 || sizeof(u'a') != 2 || sizeof(U'a') != 4) return 69;
+    return 42;
+}
