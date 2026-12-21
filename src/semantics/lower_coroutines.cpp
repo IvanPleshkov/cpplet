@@ -4059,6 +4059,7 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     // 2b. Copy each ramp parameter into its `__frame->arg_<name>`
     //     slot so the resume function (which only sees `__frame`)
     //     can still read them.
+    Node* frame_body = frame_classbody(func_scope->parent, frame_class_name);
     if (fd.children.size() >= 3
         && fd.children[2]->kind == NodeKind::ParamList) {
         for (const NodePtr& p : fd.children[2]->children) {
@@ -4109,6 +4110,17 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
             }
             assign->children.push_back(std::move(rhs));
             out->children.push_back(make_expr_stmt(std::move(assign), src));
+            // The member is constructed by this store, never by the
+            // frame's default constructor (ast.h `is_init_assign` on a
+            // frame member VarDecl): built there too, a class copy was
+            // constructed twice and destroyed once.
+            if (frame_body)
+                for (const NodePtr& m : frame_body->children)
+                    if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
+                        && m->children[1] && m->children[1]->text == fld) {
+                        m->is_init_assign = true;
+                        break;
+                    }
         }
     }
 

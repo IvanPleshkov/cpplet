@@ -1,0 +1,63 @@
+// The frame's copy of a by-value class parameter is constructed once, by
+// the ramp's move from the parameter ([dcl.fct.def.coroutine]/13), never
+// also by the frame's default constructor — so `destroy()` balances it.
+#include <coroutine>
+
+int made = 0, dead = 0, defaults = 0;
+char log_[16];
+int n_ = 0;
+struct D {
+    char c = 'd';
+    D() { ++made; ++defaults; }
+    explicit D(char x) : c(x) { ++made; }
+    D(const D& o) : c(o.c) { ++made; }
+    D(D&& o) : c(o.c) { ++made; }
+    ~D() { ++dead; if (n_ < 15) log_[n_++] = c; }
+};
+struct N {   // no default constructor
+    int v;
+    explicit N(int x) : v(x) { ++made; }
+    N(N&& o) : v(o.v) { ++made; }
+    ~N() { ++dead; }
+};
+
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+Gen unnamed(D) { co_return; }
+Gen named(D d) { co_yield d.c; }
+Gen two(D a, D b) { co_yield a.c + b.c; }
+Gen nodef(N n) { co_yield n.v; }
+struct M {
+    Gen run(D d) { co_yield d.c; }
+};
+
+int main() {
+    { Gen g = unnamed(D()); g.h.destroy(); }
+    if (made != dead) return 50;
+    { Gen g = named(D('x')); g.h.resume(); if (g.h.promise().cur != 'x') return 51; g.h.destroy(); }
+    if (made != dead) return 52;
+    { Gen g = named(D('y')); g.h.resume(); g.h.resume(); if (!g.h.done()) return 53; g.h.destroy(); }
+    if (made != dead) return 54;
+    n_ = 0;
+    { Gen g = two(D('a'), D('b')); g.h.destroy(); }
+    if (made != dead) return 55;
+    // the two temporaries, then the frame's two copies
+    if (n_ != 4) return 56;
+    { Gen g = nodef(N(7)); g.h.resume(); if (g.h.promise().cur != 7) return 57; g.h.destroy(); }
+    if (made != dead) return 58;
+    { M m; Gen g = m.run(D('m')); g.h.resume(); if (g.h.promise().cur != 'm') return 59; g.h.destroy(); }
+    if (made != dead) return 60;
+    if (defaults != 1) return 61;   // `unnamed(D())`'s argument only
+    return 42;
+}
