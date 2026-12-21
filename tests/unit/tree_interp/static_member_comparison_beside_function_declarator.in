@@ -1,0 +1,18 @@
+// #1630: `static const bool m = x < y, n();` declares a variable and a function.
+constexpr int x=1,y=2;
+struct S {
+    static const bool m = x < y, n();
+    static const bool p = x > y, q(int, int);
+};
+const bool S::m;
+bool const S::n() {
+    return false;
+}
+const bool S::q(int a,int b) {
+    return a<b;
+}
+int main() {
+    if(!S::m||S::n()) return 50;
+    if(S::p||!S::q(1,2)) return 51;
+    return 42;
+}

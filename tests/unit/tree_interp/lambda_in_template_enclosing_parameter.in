@@ -1,0 +1,45 @@
+// #1492: unary `+` on a lambda, a lambda template parameter list, and an enclosing `T` named in
+// a lambda body of a template.
+template<class T> int f(T a) {
+    auto l=[&]{ T q; q=a; T r=T(1); return q+r; };
+    return l();
+}
+template<class T> int g() {
+    auto l=[]{ T t=3; struct L{T z;}; L y{t}; return (int)y.z; };
+    return l();
+}
+template<class T> int h() {
+    return []{ return (int)sizeof(T)+(int)(T)1; }();
+}
+template<class T> struct C {
+    T v;
+    int m() {
+        return [this]{ return v; }();
+    }
+    int n() {
+        return [this](int k) {
+            T w=k;
+            return v+w;
+        }(2);
+    }
+};
+template<class T> int lp(T n) {
+    int s=0;
+    auto l=[&]{ for(T i=0;i<n;++i) s+=i; };
+    l();
+    return s;
+}
+int main() {
+    if((+[]{return 1;})()!=1) return 50;
+    auto t=[]<class T>(T v) {
+        return sizeof(T)+v;
+    };
+    if(t('\1')!=2) return 51;
+    if(f(4)!=5) return 52;
+    if(g<int>()!=3||g<char>()!=3) return 53;
+    if(h<char>()!=2||h<int>()!=5) return 54;
+    C<int> c{6};
+    if(c.m()!=6||c.n()!=8) return 55;
+    if(lp(4)!=6||lp(4L)!=6) return 56;
+    return 42;
+}

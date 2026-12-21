@@ -1,0 +1,43 @@
+// #883: `const auto& e = a[i + 1];` over a std::array reached through a reference has the
+// element type.
+#include <array>
+#include <vector>
+#include <string_view>
+struct R {
+    std::string_view n;
+    int v;
+};
+int f(const std::array<R,2>& a,int i) {
+    const auto& e=a[i+1];
+    return e.v+(int)e.n.size();
+}
+int g(std::vector<R>& a,int i) {
+    const auto& e=a[i+1];
+    return e.v;
+}
+struct C {
+    std::vector<R> v;
+    int m(int i)const {
+        const auto& e=v[i+1];
+        return e.v;
+    }
+};
+template<class T> int h(std::array<T,2>& a) {
+    auto& e=a[0];
+    e.v++;
+    return e.v;
+}
+int main() {
+    std::array<R,2> a{{{"a",1},{"bc",2}}};
+    if(f(a,0)!=4) return 50;
+    std::vector<R> v{{"a",1},{"bc",2}};
+    if(g(v,0)!=2) return 51;
+    C c{v};
+    if(c.m(0)!=2) return 52;
+    if(h(a)!=2) return 53;
+    for(auto it=v.begin();it!=v.end();++it) {
+        auto q=it->v;
+        if(!q) return 54;
+    }
+    return 42;
+}

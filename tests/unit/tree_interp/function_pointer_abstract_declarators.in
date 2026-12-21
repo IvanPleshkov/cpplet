@@ -1,0 +1,52 @@
+// #1463: function-pointer and pointer-to-array type-ids in template arguments, C-style casts,
+// sizeof, and dependent members.
+template<class T> struct S {
+    int k=3;
+};
+int cb(const S<int(*)(int,long)>& s) {
+    return s.k;
+}
+int f(int a) {
+    return a+1;
+}
+int f2(int a,long b) {
+    return a+b;
+}
+using FP=int(*)(int);
+struct P {
+    int v;
+};
+template<class T> struct W {
+    T (*fp)(T);
+    T run(T s)const {
+        return fp(s);
+    }
+    T r2(T s) {
+        return this->fp(s);
+    }
+};
+template<class T> struct Fn {
+    static constexpr int k=1;
+};
+template<class R,class A> struct Fn<R(A)>{ static constexpr int k=2; };
+int main() {
+    if(cb({})!=3) return 50;
+    FP tbl[3]={f,f,f};
+    FP (*p)[3]=&tbl;
+    if((*p)[1](4)!=5) return 51;
+    void* vp=(void*)&f;
+    if(((int(*)(int))vp)(2)!=3) return 52;
+    if(((int(*)(int,long))(void*)f2)(2,3L)!=5) return 53;
+    int a3[2][3]={{1,2,3},{4,5,6}};
+    void* q=a3;
+    if(((int(*)[3])q)[1][2]!=6) return 54;
+    if(sizeof(int(*)[3])!=sizeof(void*)) return 55;
+    P arr[2][2]={{{1},{2}},{{3},{4}}};
+    P (*row)[2]=&arr[1];
+    if((*row)[1].v!=4) return 56;
+    W<int> w{f};
+    if(w.run(6)!=7||w.r2(6)!=7||w.fp(1)!=2) return 57;
+    if(Fn<int(int(*)[3])>::k!=2) return 58;
+    if(((int(*)(int))&f)(1)!=2) return 59;
+    return 42;
+}

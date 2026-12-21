@@ -1,0 +1,33 @@
+// #1072: a range-for over an array captured by a lambda (by copy, by reference, by default) or
+// bound to a reference in a template body.
+#include <initializer_list>
+template<class T> int f(T& c) {
+    auto& r=c;
+    int s=0;
+    for(auto& x:r) s+=x;
+    return s;
+}
+template<class T,int N> int g(T(&c)[N]) {
+    return [&]{ int s=0; for(auto x:c) s+=x; return s; }();
+}
+template<class T> int h(T& c) {
+    return [c]{ int s=0; for(auto x:c) s+=x; return s; }();
+}
+int main() {
+    int a[3]={1,2,3};
+    auto l=[a]{ int s=0; for(int x:a) s+=x; return s; };
+    if(l()!=6) return 50;
+    auto m=[&a]{ int s=0; for(int x:a) s+=x; return s; };
+    a[0]=5;
+    if(m()!=10) return 51;
+    if(l()!=6) return 52;
+    if(f(a)!=10) return 53;
+    if(g(a)!=10) return 54;
+    if(h(a)!=10) return 55;
+    auto n=[=]{ int s=0; for(const auto& x:a) s+=x; return s; };
+    if(n()!=10) return 56;
+    auto o=[&]{ for(int& x:a) x=1; };
+    o();
+    if(a[2]!=1) return 57;
+    return 42;
+}

@@ -1,0 +1,55 @@
+// #1130: `!x` is `bool` and arithmetic on an unscoped enumeration has its promoted type,
+// wherever the type feeds deduction.
+#include <algorithm>
+#include <vector>
+#include <optional>
+enum E { A = 3, B };
+enum Es : short { S1 = 7 };
+int w(bool) {
+    return 1;
+}
+int w(int) {
+    return 2;
+}
+int w(long) {
+    return 3;
+}
+template<class T> int sz(T) {
+    return w(T{});
+}
+template<class T> struct is_int {
+    static constexpr bool v=false;
+};
+template<> struct is_int<int> {
+    static constexpr bool v=true;
+};
+template<class T> bool ii(T) {
+    return is_int<T>::v;
+}
+int main() {
+    int x=4;
+    auto b=!x;
+    if(w(b)!=1) return 50;
+    if(w(!x)!=1) return 51;
+    if(sz(!x)!=1) return 52;
+    if(!__is_same(decltype(!x),bool)) return 53;
+    E e=A;
+    auto k=e+0;
+    if(w(k)!=2||k!=3) return 54;
+    Es s=S1;
+    auto q=s+0;
+    if(!ii(q)||q!=7) return 55;
+    if(w(s+0L)!=3) return 56;
+    auto l=[](int v) {
+        return !v;
+    };
+    if(w(l(0))!=1) return 57;
+    std::optional<bool> o=!x;
+    if(*o) return 58;
+    if(std::min(e+0,9)!=3) return 59;
+    std::vector<bool> v;
+    v.push_back(!x);
+    if(v[0]) return 60;
+    if(w(-e)!=2) return 61;
+    return 42;
+}

@@ -1,0 +1,23 @@
+// #3156: `m({5})` in a mem-initializer and `X g({5});` at namespace scope build an X from the
+// braces and copy it.
+struct E {
+    int v;
+};
+struct X {
+    int w;
+    E e;
+    X(const X&)=default;
+    X(E a,int b=0):w(9),e(a) {
+    }
+};
+struct H {
+    X m;
+    H():m({5}) {
+    }
+};
+X g({5});
+int main() {
+    if(H{}.m.w!=9||H{}.m.e.v!=5) return 50;
+    if(g.w!=9||g.e.v!=5) return 51;
+    return 42;
+}

@@ -1,0 +1,13 @@
+// #1558: `S(const S&&)` is chosen for a const prvalue and for the implicit move of a const local.
+int which = 0;
+struct S { S() {} S(const S&) { which = 1; } S(const S&&) { which = 2; } };
+const S mk() { return S{}; }
+S f(bool b) { const S a, c; if (b) return a; return c; }
+int main() {
+    S b(static_cast<const S&&>(mk()));
+    if (which != 2) return 50;
+    which = 0;
+    S s = f(true);
+    if (which != 2) return 51;
+    return 42;
+}

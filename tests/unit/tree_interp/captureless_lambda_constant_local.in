@@ -1,0 +1,24 @@
+// #1610: a capture-less lambda reads a `const int` local with a constant initializer, in a
+// template too.
+template<class T> int f(T a) {
+    const int v=1;
+    auto l=[](T x) {
+        return v+x;
+    };
+    return l(a);
+}
+template<class T> int g() {
+    constexpr T v=4;
+    return [](T x) {
+        return x+v+3;
+    }(1);
+}
+int main() {
+    const int v=1;
+    if([](int x){return v+x;}(2)!=3) return 50;
+    if(f(4)!=5) return 51;
+    if(g<int>()!=8||g<long>()!=8) return 52;
+    const int a=2;
+    if([]{ int z[a]={1,2}; return z[1]; }()!=2) return 53;
+    return 42;
+}

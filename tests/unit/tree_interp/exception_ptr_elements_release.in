@@ -1,0 +1,43 @@
+// #1168: an exception_ptr held by a vector releases its exception object, beside a null element
+// too.
+#include <exception>
+#include <vector>
+int c=0,d=0;
+struct E {
+    E() {
+        ++c;
+    }
+    E(const E&) {
+        ++c;
+    }
+    ~E() {
+        ++d;
+    }
+};
+std::exception_ptr cur() {
+    try {
+        throw E();
+    }catch(...) {
+        return std::current_exception();
+    }
+}
+int main() {
+    { std::vector<std::exception_ptr> v; v.push_back(nullptr); v.push_back(cur()); v.clear(); if(c!=d||!c) return 50; } {
+        std::vector<std::exception_ptr> v;
+        v.push_back(cur());
+        v.push_back(nullptr);
+        v.push_back(cur());
+    }
+    if(c!=d) return 51;
+    try {
+        throw E();
+    }catch(...) {
+        std::vector<std::exception_ptr> v;
+        v.push_back(nullptr);
+        v.push_back(std::current_exception());
+        v.erase(v.begin());
+        if(!v[0]) return 53;
+    }
+    if(c!=d) return 52;
+    return 42;
+}

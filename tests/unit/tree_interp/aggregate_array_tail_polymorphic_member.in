@@ -1,0 +1,38 @@
+// #2464: elements an initializer list does not reach run their default member initializers, for
+// a polymorphic member too.
+struct B {
+    virtual int f()const {
+        return 1;
+    }
+    virtual ~B() {
+    }
+};
+int n=0;
+struct E:B {
+    int v=7;
+    E() {
+        ++n;
+    }
+    E(const E& o):B(o),v(o.v) {
+        ++n;
+    }
+    ~E() {
+        --n;
+    }
+    int f()const override {
+        return v;
+    }
+};
+struct S1 {
+    E e{};
+};
+struct S3 {
+    int k;
+    E e{};
+};
+int main() {
+    { S1 a[2]={}; if(a[0].e.f()!=7||a[1].e.f()!=7||n!=2) return 50; } if(n) return 51;
+    { S1 b[2]={S1{}}; if(b[0].e.f()!=7||b[1].e.f()!=7||n!=2) return 52; } if(n) return 53;
+    { S3 c[3]={{4}}; if(c[0].k!=4||c[2].k!=0||c[2].e.f()!=7) return 54; } { S1 d[2][2]={}; if(d[1][1].e.f()!=7||n!=4) return 55; } { S1* p=new S1[2]{}; if(p[1].e.f()!=7) return 56; delete[] p; } if(n) return 57;
+    return 42;
+}

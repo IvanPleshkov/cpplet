@@ -1,0 +1,61 @@
+// #1558: `X(const X&&)` and `operator=(const X&&)` are chosen for a const rvalue
+// ([over.ics.rank]/3.2.3).
+#include <utility>
+int which=0;
+struct X {
+    X() {
+    }
+    X(const X&) {
+        which=3;
+    }
+    X(const X&&) {
+        which=4;
+    }
+    X& operator=(const X&) {
+        which=1;
+        return *this;
+    }
+    X& operator=(const X&&) {
+        which=2;
+        return *this;
+    }
+};
+struct H {
+    X x;
+    H() {
+    }
+    H(const X&& a):x(std::move(a)) {
+    }
+};
+const X mk() {
+    return X();
+}
+int take(X) {
+    return which;
+}
+int main() {
+    const X cx;
+    X x;
+    x=std::move(cx);
+    if(which!=2) return 50;
+    x=cx;
+    if(which!=1) return 51;
+    X y(std::move(cx));
+    if(which!=4) return 52;
+    X z{static_cast<const X&&>(cx)};
+    if(which!=4) return 53;
+    which=0;
+    H h(std::move(cx));
+    if(which!=4) return 54;
+    which=0;
+    if(take(std::move(cx))!=4) return 55;
+    which=0;
+    X* p=new X(std::move(cx));
+    if(which!=4) return 56;
+    delete p;
+    X w(x);
+    if(which!=3) return 57;
+    X v(std::move(x));
+    if(which!=4) return 58;
+    return 42;
+}

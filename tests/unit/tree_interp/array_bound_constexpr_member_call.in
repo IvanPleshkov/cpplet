@@ -1,0 +1,21 @@
+// #1923: a constexpr function or member-function call as an array bound.
+constexpr int g(int a) {
+    return a+2;
+}
+struct M {
+    int v;
+    constexpr int get()const {
+        return v;
+    }
+};
+constexpr M gm{3};
+int main() {
+    constexpr M m{3};
+    int b[m.get()];
+    if(sizeof(b)!=3*sizeof(int)) return 50;
+    int a[g(1)];
+    if(sizeof(a)!=3*sizeof(int)) return 51;
+    char c[gm.get()+g(0)];
+    if(sizeof c!=5) return 52;
+    return 42;
+}

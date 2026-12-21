@@ -1,0 +1,13 @@
+// #1492: a member call through `this` inside a lambda of a class template.
+template <class T> struct C {
+    T v;
+    T get() const { return v; }
+    int m() { return [this] { return get() * 2; }(); }
+    int k() { return [&] { T q = get(); return q + this->get(); }(); }
+};
+int main() {
+    C<int> c{6};
+    if (c.m() != 12) return 50;
+    if (c.k() != 12) return 51;
+    return 42;
+}

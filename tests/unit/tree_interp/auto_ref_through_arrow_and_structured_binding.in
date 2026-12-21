@@ -1,0 +1,27 @@
+// #883: `auto&` over `it->m` of a namespaced class template and over a structured-binding name.
+#include <utility>
+#include <vector>
+namespace ns { template<class T> struct Nd { T m; std::vector<T> v; }; }
+struct It { ns::Nd<int>* p; ns::Nd<int>* operator->() const { return p; } };
+struct Pr { std::vector<int> a; int b; };
+int main() {
+    ns::Nd<int> n{5, {1, 2, 3}};
+    It it{&n};
+    auto x = it->m;
+    auto& y = it->m;
+    y = 7;
+    if (x != 5 || n.m != 7) return 50;
+    int s = 0;
+    for (auto& e : it->v) s += e;
+    if (s != 6) return 51;
+    Pr p{{4, 5}, 6};
+    auto& [a, b] = p;
+    auto& r = a;
+    r.push_back(9);
+    if (p.a.size() != 3) return 52;
+    for (auto& e : a) s += e;
+    if (s != 24) return 53;
+    auto& q = b;
+    q = 8;
+    return p.b == 8 ? 42 : 54;
+}

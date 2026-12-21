@@ -1,0 +1,60 @@
+// #1456: `auto` drops a reference and decays an array through an alias; `.*` / `->*`; a call
+// returning an alias of a reference is an lvalue.
+struct S {
+    int v;
+    using ref=int&;
+    ref r() {
+        return v;
+    }
+    int m(int a) {
+        return v+a;
+    }
+};
+template<class T> struct Q {
+    T v;
+};
+template<class X> struct is {
+    static constexpr int k=0;
+};
+template<class X> struct is<X&> {
+    static constexpr int k=1;
+};
+template<class X> int isref(X&&) {
+    return is<X>::k;
+}
+Q<int> gq{5};
+using QR=Q<int>&;
+QR hf() {
+    return gq;
+}
+int main() {
+    using iref=int&;
+    int x=1;
+    iref r=x;
+    auto y=r;
+    y=5;
+    if(x!=1) return 52;
+    using arr3=int[3];
+    arr3 a{1,2,3};
+    auto p=a;
+    if(p[1]!=2||sizeof(p)!=sizeof(int*)) return 53;
+    S s{4};
+    int S::*mp=&S::v;
+    if(s.*mp!=4) return 54;
+    S* ps=&s;
+    ps->*mp=6;
+    if(s.v!=6) return 55;
+    int (S::*mf)(int)=&S::m;
+    if((s.*mf)(2)!=8) return 56;
+    if(isref(s.r())!=1) return 57;
+    auto& h=hf();
+    h.v=9;
+    if(gq.v!=9) return 58;
+    auto& [e]=hf();
+    e=10;
+    if(gq.v!=10) return 59;
+    auto c=hf();
+    c.v=1;
+    if(gq.v!=10) return 60;
+    return 42;
+}

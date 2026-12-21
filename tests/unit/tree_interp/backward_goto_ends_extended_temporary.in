@@ -1,0 +1,20 @@
+// #2502: a backward goto past `const T& r = T(i);` destroys the temporary; a label may precede
+// a declaration (P2324).
+int n=0;
+struct T {
+    int v;
+    T(int a):v(a) {
+        ++n;
+    }
+    ~T() {
+        --n;
+    }
+};
+int main() {
+    int i=0;
+    again: const T& r=T(i);
+    if(++i<3) goto again;
+    if(n!=1) return 50;
+    if(r.v!=2) return 51;
+    return 42;
+}

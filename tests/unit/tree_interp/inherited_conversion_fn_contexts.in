@@ -1,0 +1,47 @@
+// #1301: a conversion function inherited from a base is used by every implicit and explicit
+// conversion, and `d.operator int()` parses.
+template<class T> struct B {
+    T* p_;
+    B(T& t):p_(&t) {
+    }
+    operator T() const {
+        return *p_;
+    }
+    T load() const {
+        return *p_;
+    }
+};
+template<class T> struct D : B<T> {
+    using B<T>::B;
+};
+struct N {
+    int v;
+    operator int() const {
+        return v;
+    }
+};
+struct N1 : N {
+};
+struct N2 : N1 {
+};
+int take(int a) {
+    return a;
+}
+int main() {
+    int x=5;
+    D<int> d(x);
+    int rb=d;
+    if(rb!=5) return 50;
+    int e=d.operator int();
+    if(e!=5) return 51;
+    N2 n{{{6}}};
+    int f=n;
+    if(f!=6) return 52;
+    if(static_cast<int>(d)!=5) return 53;
+    if(take(d)!=5||take(n)!=6) return 54;
+    N2* p=&n;
+    if(p->operator int()!=6) return 55;
+    if(int(n)!=6||(int)d!=5) return 56;
+    if(d+1!=6) return 57;
+    return 42;
+}

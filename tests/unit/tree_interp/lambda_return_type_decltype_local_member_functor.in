@@ -1,0 +1,30 @@
+// #1899: a lambda returning a member of a `decltype(M{})` local, or a captured member functor
+// call, has its deduced type.
+struct M {
+    int a;
+};
+template<class T> struct Fn {
+    T k;
+    T operator()()const {
+        return k;
+    }
+};
+struct C {
+    Fn<int> fn{40};
+    int f() {
+        return [this]{ return fn()+2; }();
+    }
+};
+int fr() {
+    decltype(M{}) m{42};
+    return m.a;
+}
+int main() {
+    auto l=[]{ decltype(M{}) m{42}; return m.a; };
+    if(l()!=42) return 50;
+    if(C{}.f()!=42) return 51;
+    if(fr()!=42) return 52;
+    auto g=[f=Fn<long>{5}]{ return f(); };
+    if(sizeof(g())!=sizeof(long)||g()!=5) return 53;
+    return 42;
+}

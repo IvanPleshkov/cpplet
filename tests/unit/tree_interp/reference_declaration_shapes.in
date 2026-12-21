@@ -1,0 +1,54 @@
+// #1451: six reference-declaration shapes: init-capture, `decltype(x)&`, `T (&r)[2]`, a
+// reference NSDMI, a dependent `const typename Id<T>::type&` parameter, a function reference.
+template<class T> struct Box {
+    T v;
+};
+template<class T> struct Id {
+    using type=T;
+};
+template<class T> int f(Box<T>& x) {
+    auto l=[&r2=x]{ return r2.v; };
+    return l();
+}
+template<class T> int d(T x) {
+    decltype(x)& r=x;
+    r=r+1;
+    return x;
+}
+template<class T> int g(T (&r)[2]) {
+    return r[0]+r[1];
+}
+int sref=3;
+struct W {
+    int& r=sref;
+};
+template<class T> int p(const typename Id<T>::type& a) {
+    return a;
+}
+int h=0;
+void fn(int a) {
+    h=a;
+}
+int main() {
+    Box<int> b{4};
+    if(f(b)!=4) return 50;
+    if(d(4)!=5) return 51;
+    int a[2]={1,2};
+    if(g(a)!=3) return 52;
+    W w;
+    w.r=9;
+    if(sref!=9) return 53;
+    if(p<int>(6)!=6) return 54;
+    void (&rf)(int)=fn;
+    rf(8);
+    if(h!=8) return 55;
+    int z=1;
+    decltype(z)& r2=z;
+    r2=7;
+    if(z!=7) return 56;
+    int c[2]={3,4};
+    int (&ra)[2]=c;
+    ra[1]=5;
+    if(c[1]!=5) return 57;
+    return 42;
+}
