@@ -1801,7 +1801,8 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                     }
                 }
             } else {
-                if (c.kind == NodeKind::VarDecl || c.kind == NodeKind::ExprStmt)
+                if (c.kind == NodeKind::VarDecl || c.kind == NodeKind::ExprStmt
+                    || c.kind == NodeKind::CoReturnStmt)
                     coro_awaiter_ends = &awaiter_ends;
                 for (NodePtr& ch : c.children) hoist_suspends(st, ch, frame_decl, pre);
                 coro_awaiter_ends = nullptr;
@@ -1821,6 +1822,16 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         if (c.kind == NodeKind::CoReturnStmt) {
             NodePtr rep = rewrite_co_return(st, c, frame_decl, final_label);
             if (rep) {
+                // The operand's awaiters end with its full-expression, the
+                // `return_value` call — before the locals the jump ends.
+                if (rep->kind == NodeKind::Block && !rep->children.empty()) {
+                    std::size_t n = 0;
+                    for (auto it = awaiter_ends.rbegin(); it != awaiter_ends.rend(); ++it, ++n)
+                        rep->children.insert(
+                            rep->children.begin() + static_cast<std::ptrdiff_t>(1 + n),
+                            end_if_alive(st, frame_decl, *it, c));
+                    awaiter_ends.clear();
+                }
                 node.children[i] = std::move(rep);
                 continue;
             }

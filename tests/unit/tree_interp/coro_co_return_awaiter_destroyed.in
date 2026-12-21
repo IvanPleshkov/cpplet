@@ -1,0 +1,34 @@
+// The awaiter of a `co_await` in a `co_return` operand is a temporary of
+// that full-expression ([class.temporary]/4): it is destroyed right after
+// `return_value` — before the locals the `co_return` leaves — and two of
+// them in reverse order of construction. g++ 13 evaluates the comma's
+// right `co_await` before resuming the left one (22331889); clang 18
+// sequences them ([expr.comma]/1).
+#include <coroutine>
+long tr = 0;
+void ev(int d) { tr = tr * 10 + d; }
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int v) { ev(v); }
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+struct A { int v; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) { ev(2); }
+           int await_resume() { ev(3); return v; } };
+struct D : A { ~D() { ev(8); } };
+struct Lc { ~Lc() { ev(9); } };
+G c3() { co_return co_await D{{1}}; }
+G c7() { Lc l; co_return (co_await D{{4}}, co_await D{{1}}); }
+G c8(bool b) { Lc l; if (b) co_return co_await D{{6}}; co_return 7; }
+template<class R> long run(R g) { tr = 0; while (!g.h.done()) g.h.resume(); g.h.destroy(); return tr; }
+int main() {
+  if (run(c3()) != 2318) return 50;          // return_value(1), then ~D
+  if (run(c7()) != 23231889) return 51;      // both awaiters end after return_value, in reverse order, then ~Lc
+  if (run(c8(true)) != 23689) return 52;     // inside an `if`
+  if (run(c8(false)) != 79) return 53;
+  return 42;
+}
