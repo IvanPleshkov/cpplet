@@ -6,6 +6,13 @@
 
 using namespace rules;
 
+// template_decl.cpp — the parameters of a template-head between its `<`
+// and `>`; null and `p` untouched when they do not parse.
+namespace template_param_list_logic {
+NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
+                         const Node& start);
+}
+
 namespace {
 
 // #2805 — an init-capture's initializer may be `= e`, `{e}` or `(e)`
@@ -155,15 +162,18 @@ public:
             ++after_intro;
         }
         // C++20 explicit template-parameter list on a lambda:
-        //   `[…] <typename T, …> (params) { body }`.
-        // Walk forward to a matching `>`, parse the enclosed entries
-        // into a `TemplateParamList`. Only the common shapes are
-        // recognised — `typename T`, `class T`, `typename T = default`
-        // — enough for the constraint-same-type idiom; advanced forms
-        // (variadic, non-type, NTTP-auto) fall through to the
-        // abbreviated-templates path via plain `auto` params.
+        //   `[…] <template-parameter-list> [requires-clause] (params) …`
+        // ([expr.prim.lambda.general]/1). Only the bounds are found
+        // here; the parameters are parsed by the SAME logic as a
+        // `template < … >` head (template_param_list_logic, #766) once
+        // the rest of the lambda has matched, because that parse moves
+        // the parameter nodes out of `p`. It used to be a private copy
+        // that knew `class|typename Name [= Type]` only, so a non-type
+        // parameter, a pack, a constrained or an unnamed parameter left
+        // the whole lambda unfolded.
         std::size_t after_tparams = after_intro;
-        NodePtr explicit_tparams;
+        std::size_t tparams_lt = SIZE_MAX;
+        std::size_t tparams_gt = SIZE_MAX;
         if (is_punct(peek(p, after_intro), PunctuatorId::Less)) {
             std::size_t j = after_intro + 1;
             int depth = 1;
@@ -176,51 +186,24 @@ public:
                 ++j;
             }
             if (j >= p.children.size() || depth != 0) return {};
-            const std::size_t gt_idx = j;
-            auto tpl = fresh(NodeKind::TemplateParamList,
-                              *peek(p, after_intro), *peek(p, gt_idx));
-            std::size_t k = after_intro + 1;
-            bool expect_param = (k < gt_idx);
-            while (k < gt_idx) {
-                const Node* x = peek(p, k);
-                if (is_punct(x, PunctuatorId::Comma)) {
-                    if (expect_param) return {};
-                    expect_param = true;
-                    ++k;
-                    continue;
-                }
-                if (!expect_param) return {};
-                // `typename T` / `class T` [`= default-type`].
-                if (x && x->kind == NodeKind::TokenKw
-                    && (x->keyword_id == KeywordId::Typename
-                         || x->keyword_id == KeywordId::Class)) {
-                    const Node* name = peek(p, k + 1);
-                    if (!name || name->kind != NodeKind::NameRef) return {};
-                    auto tp = fresh(NodeKind::TemplateTypeParam, *x, *name);
-                    tp->keyword_id = x->keyword_id;
-                    tp->children.push_back(deep_copy(*name));
-                    std::size_t consume = 2;
-                    if (k + consume < gt_idx
-                        && is_punct(peek(p, k + consume),
-                                     PunctuatorId::Assign)) {
-                        const Node* def = peek(p, k + consume + 1);
-                        if (!def || !is_type_kind(def->kind)) return {};
-                        tp->children.push_back(deep_copy(*def));
-                        consume += 2;
-                    }
-                    tpl->children.push_back(std::move(tp));
-                    k += consume;
-                    expect_param = false;
-                    continue;
-                }
-                return {};
-            }
-            if (expect_param && tpl->children.empty()) {
-                // Empty `<>` — nonsensical for a lambda, defer.
-                return {};
-            }
-            explicit_tparams = std::move(tpl);
-            after_tparams = gt_idx + 1;
+            // Empty `<>` — nonsensical for a lambda, defer.
+            if (index_alive_offset(p, after_intro, 1) == j) return {};
+            tparams_lt = after_intro;
+            tparams_gt = j;
+            after_tparams = j + 1;
+        }
+        // [expr.prim.lambda.general]/1 — a requires-clause may follow the
+        // template-parameter-list: `[]<class U> requires (sizeof(U) == 4)
+        // (U u) {…}`.
+        std::size_t head_req_kw = SIZE_MAX;
+        std::size_t head_req_last = SIZE_MAX;
+        if (tparams_gt != SIZE_MAX
+            && is_kw(peek(p, after_tparams), KeywordId::Requires)) {
+            head_req_kw = after_tparams;
+            head_req_last = scan_requires_clause(p, head_req_kw);
+            if (head_req_last == SIZE_MAX) return {};
+            after_tparams = index_alive_offset(p, head_req_last, 1);
+            if (after_tparams == SIZE_MAX) return {};
         }
         // Per [expr.prim.lambda]/3, the lambda-declarator (the
         // parenthesised parameter list and trailing specifiers) is
@@ -574,6 +557,16 @@ public:
             expect_entry = false;
         }
 
+        // The template-parameter-list, last of the checks: it moves its
+        // parameters out of `p` on success only, and nothing below can
+        // fail.
+        NodePtr explicit_tparams;
+        if (tparams_lt != SIZE_MAX) {
+            explicit_tparams = template_param_list_logic::try_match_params(
+                p, tparams_lt, tparams_gt, *peek(p, tparams_lt));
+            if (!explicit_tparams) return {};
+        }
+
         // Build ParamList from the inner ParenGroup. Empty params
         // (`[]() {}`) is legal — produce an empty ParamList. The
         // paren-less shape `[]{ body }` ([expr.prim.lambda]/3)
@@ -604,9 +597,27 @@ public:
         if (ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[ret_idx]));
         }
-        if (req_kw != SIZE_MAX) {
-            rep->children.push_back(take_requires_clause(p, req_kw, req_last));
+        // One RequiresClause slot (`inspect_lambda`, lower_lambdas.cpp):
+        // the template-head clause and the trailing one conjoin, head
+        // first ([temp.constr.decl]/3).
+        NodePtr head_clause;
+        if (head_req_kw != SIZE_MAX) {
+            head_clause = take_requires_clause(p, head_req_kw, head_req_last);
         }
+        if (req_kw != SIZE_MAX) {
+            NodePtr trailing = take_requires_clause(p, req_kw, req_last);
+            if (head_clause) {
+                auto both = fresh(NodeKind::BinaryOp, *head_clause, *trailing);
+                both->punct_id = PunctuatorId::LogicalAnd;
+                both->children.push_back(std::move(head_clause->children[0]));
+                both->children.push_back(std::move(trailing->children[0]));
+                head_clause->end_loc = trailing->end_loc;
+                head_clause->children[0] = std::move(both);
+            } else {
+                head_clause = std::move(trailing);
+            }
+        }
+        if (head_clause) rep->children.push_back(std::move(head_clause));
         // A middle slot, like the return type and the requires-clause:
         // the body stays last (`inspect_lambda`, lower_lambdas.cpp).
         if (exception_condition) rep->children.push_back(std::move(exception_condition));

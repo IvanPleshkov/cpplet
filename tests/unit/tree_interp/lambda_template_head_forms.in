@@ -1,0 +1,42 @@
+// #766 / #2778 — a lambda's template-parameter-list takes every form a
+// `template < … >` head takes ([expr.prim.lambda.general]/1,
+// [temp.param]/1): non-type, pack, constrained, unnamed (with or without
+// a default), a requires-clause after it, and — inside parentheses — two
+// or more parameters and function-type defaults.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class F> int app2(F f) { return f(2L, 1); }
+template <class F> int app0(F f) { return f(); }
+template <class F> int nt(F f) { return f.template operator()<40>(); }
+
+int main() {
+    auto a = []<int N>() { return N; };
+    if (a.template operator()<42>() != 42) return 50;
+    auto b = []<class... Us>(Us... us) { return (int)sizeof...(Us); };
+    if (b(1, 2L, 'c') != 3) return 51;
+    int kk = 40;
+    auto c = [kk]<class... Us>(Us... us) { return kk + (int)sizeof...(Us); };
+    if (c(1, 2L) != 42) return 52;
+    auto d = []<class U> requires (sizeof(U) == 4) (U u) { return (int)u + 1; };
+    if (d(41) != 42) return 53;
+    auto e = []<flt T>(T) { return 2; };
+    if (e(1.0) != 2) return 54;
+    auto f = []<typename = int>() { return 5; };
+    if (f() != 5) return 55;
+    auto g = []<int = 3>() { return 6; };
+    if (g() != 6) return 56;
+    auto h = []<int N = 3, class T = long>(T t) { return N + (int)sizeof(T) + (int)t; };
+    if (h(1L) != 4 + (int)sizeof(long)) return 57;
+    // a head clause and a trailing clause conjoin
+    auto k = []<class U> requires (sizeof(U) == 4) (U u) requires (sizeof(u) > 1) { return 7; };
+    if (k(1) != 7) return 58;
+    // inside parentheses (#2778)
+    if (app2([]<class T, class U>(T t, U u) { return (int)(sizeof(t) + sizeof(u)); })
+        != (int)(sizeof(long) + sizeof(int))) return 59;
+    int v = ([]<class U = char, class T = int>() { return (int)(sizeof(U) + sizeof(T)); })();
+    if (v != 5) return 60;
+    if (app0([]<typename T = decltype(int())>() { return (int)sizeof(T); }) != 4) return 61;
+    if (app0([]<typename T = long(char)>() { return (int)sizeof(T*); }) != (int)sizeof(void*)) return 62;
+    if (nt([]<int N, int M = 2>() { return N + M; }) != 42) return 63;
+    if (app0([]<class T = int, typename U = T*>() { return (int)sizeof(U); }) != (int)sizeof(void*)) return 64;
+    return 42;
+}

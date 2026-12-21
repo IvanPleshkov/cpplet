@@ -209,6 +209,11 @@ public:
                  // rule above); elsewhere it is a template-parameter list.
                  || (!in_paren && is_punct(before, PunctuatorId::Comma)))
                 && !opens_template_argument(p, i)) return {};
+            // #2778 — …except in a lambda's template-parameter-list,
+            // which a call argument holds as loose tokens of the paren:
+            // `app([]<class T, class U>(T t, U u) {…})`.
+            if (in_paren && is_punct(before, PunctuatorId::Comma)
+                && in_lambda_template_head(p, i)) return {};
             if (is_kw(before, KeywordId::Friend)) return {};
             // `enum class Name` / `enum struct Name` — the `class` /
             // `struct` here is part of the enum-key, not an

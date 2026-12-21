@@ -3636,5 +3636,54 @@ inline bool is_mem_initializer_brace(const Node& p, std::size_t i) {
     }
 }
 
+// #2778 — does the slot at `i` sit directly inside a LAMBDA's still-loose
+// template-parameter-list, `[caps] < … i … >` ([expr.prim.lambda.general]/1)?
+// Walks left (depth-aware) to the `<` that is open at `i` and asks whether
+// a lambda introducer — a raw `BracketGroup` that follows no operand (a
+// subscript `a[i] < …` follows one), attributes skipped — stands before it.
+// The rules that know a `template < … >` head by its keyword use this for
+// the lambda's: `class U` / `typename T` there is a template-PARAMETER key,
+// also inside a ParenGroup, where a comma otherwise separates parameters.
+inline bool in_lambda_template_head(const Node& parent, std::size_t i) {
+    int depth = 0;
+    int seen = 0;
+    for (std::size_t k = i; k-- > 0 && seen < 256;) {
+        const Node* b = parent.children[k].get();
+        if (!b) continue;
+        ++seen;
+        if (b->kind != NodeKind::TokenPunct) continue;
+        switch (b->punct_id) {
+            case PunctuatorId::Semicolon:
+            case PunctuatorId::LeftBrace:
+            case PunctuatorId::RightBrace:
+                return false;
+            case PunctuatorId::Greater: ++depth; continue;
+            case PunctuatorId::RightShift: depth += 2; continue;
+            case PunctuatorId::Less:
+                if (depth-- > 0) continue;
+                break;
+            default:
+                continue;
+        }
+        long j = -1;
+        const Node* intro = peek(parent, k, j);
+        while (intro && intro->kind == NodeKind::AttributeList) {
+            intro = peek(parent, k, --j);
+        }
+        if (!intro || intro->kind != NodeKind::BracketGroup) return false;
+        // `[[attr]]` is a BracketGroup holding one BracketGroup, not an
+        // introducer.
+        if (intro->children.size() == 1 && intro->children[0]
+            && intro->children[0]->kind == NodeKind::BracketGroup) return false;
+        const Node* before = peek(parent, k, j - 1);
+        return !before
+            || (!is_expr_kind(before->kind)
+                && before->kind != NodeKind::ParenGroup
+                && before->kind != NodeKind::BracketGroup
+                && !is_type_kind(before->kind));
+    }
+    return false;
+}
+
 }  // namespace rules
 

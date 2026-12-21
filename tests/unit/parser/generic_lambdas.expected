@@ -51,26 +51,23 @@
           (Block
             (ReturnStmt
               (NameRef x)))))
-      (BuiltinType auto)
-      (NameRef g20_with_pack)
-      (TokenPunct =)
-      (BracketGroup)
-      (TokenPunct <)
-      (TokenKw typename)
-      (TokenPunct ...)
-      (NameRef Ts)
-      (TokenPunct >)
-      (ParenGroup pack
-        (ParamList
-          (ParamDecl pack
-            (NameRef Ts)
-            (NameRef args))))
-      (Block
-        (ReturnStmt
-          (ParenExpr
-            (FoldExpr
-              (NameRef args)))))
-      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef g20_with_pack)
+        (LambdaExpr
+          (CaptureList)
+          (TemplateParamList
+            (TemplateTypeParam typename pack
+              (NameRef Ts)))
+          (ParamList
+            (ParamDecl pack
+              (NameRef Ts)
+              (NameRef args)))
+          (Block
+            (ReturnStmt
+              (ParenExpr
+                (FoldExpr
+                  (NameRef args)))))))
       (VarDecl
         (BuiltinType auto)
         (NameRef g20_constrained)

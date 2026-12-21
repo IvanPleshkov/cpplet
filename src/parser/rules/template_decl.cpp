@@ -23,6 +23,9 @@ struct Match {
     NodePtr trailing;  // optional `>` token from `>>` split
 };
 
+NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
+                         const Node& start);
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* tkw = peek(p, i);
     const Node* lt = peek(p, i, 1);
@@ -52,6 +55,33 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (j >= p.children.size() || depth != 0) return std::nullopt;
     const std::size_t gt_idx = j;
 
+    NodePtr param_list = try_match_params(p, i + 1, gt_idx, *tkw);
+    if (!param_list) return std::nullopt;
+
+    Match m;
+    m.consumed = gt_idx + 1 - i;
+    m.node = std::move(param_list);
+    if (split_close) {
+        const Node& src = *peek(p, gt_idx);
+        auto gt_tok = std::make_unique<Node>();
+        gt_tok->kind = NodeKind::TokenPunct;
+        gt_tok->punct_id = PunctuatorId::Greater;
+        gt_tok->start_loc = src.start_loc;
+        gt_tok->end_loc = src.end_loc;
+        m.trailing = std::move(gt_tok);
+    }
+    return m;
+}
+
+// The parameters between the head's `<` (at `lt_idx`) and its closing
+// `>` (at `gt_idx`), shared by `template < … >` above and by a lambda's
+// template-parameter-list (`[]<int N, class... Us>`, lambda_expr.cpp,
+// #766): one grammar ([temp.param]/1, [expr.prim.lambda.general]/1), one
+// parse. Returns null with `p` untouched when a slot does not parse;
+// on success the parameter nodes are MOVED out of `p` (the caller
+// consumes the range).
+NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
+                         const Node& start) {
     // Two-phase parse: validate every param then commit moves only on
     // full success.
     enum class Kind { TypeParam, TemplateTemplateParam, NonTypeParam };
@@ -75,17 +105,17 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         bool fnptr_fused = false;
     };
     std::vector<Slot> slots;
-    std::size_t k = i + 2;
+    std::size_t k = lt_idx + 1;
     bool expect_param = (k < gt_idx);
     while (k < gt_idx) {
         const Node* x = peek(p, k);
         if (is_punct(x, PunctuatorId::Comma)) {
-            if (expect_param) return std::nullopt;
+            if (expect_param) return nullptr;
             expect_param = true;
             ++k;
             continue;
         }
-        if (!expect_param) return std::nullopt;
+        if (!expect_param) return nullptr;
 
         // `typename Q::N [Name] [= default-expr]` — here `typename`
         // introduces a typename-specifier naming the TYPE of a
@@ -133,7 +163,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
-                    if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                    if (!def || !is_expr_kind(def->kind)) return nullptr;
                     s.default_idx = k + consume + 1;
                     consume += 2;
                 }
@@ -176,7 +206,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 && k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                 const Node* def = peek(p, k + consume + 1);
-                if (!def || !is_type_kind(def->kind)) return std::nullopt;
+                if (!def || !is_type_kind(def->kind)) return nullptr;
                 s.default_idx = k + consume + 1;
                 consume += 2;
             }
@@ -198,7 +228,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             }
             const Node* kw_cls = peek(p, k + off);
             if (!is_kw(kw_cls, KeywordId::Class)
-                && !is_kw(kw_cls, KeywordId::Typename)) return std::nullopt;
+                && !is_kw(kw_cls, KeywordId::Typename)) return nullptr;
             s.kw_id = kw_cls->keyword_id;
             ++off;
             // #3145 — the pack's ellipsis follows the key
@@ -222,7 +252,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 if (!def
                     || (def->kind != NodeKind::NameRef
                          && def->kind != NodeKind::QualifiedName
-                         && def->kind != NodeKind::TemplateId)) return std::nullopt;
+                         && def->kind != NodeKind::TemplateId)) return nullptr;
                 s.default_idx = k + consume + 1;
                 consume += 2;
             }
@@ -264,7 +294,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             if (k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                 const Node* def = peek(p, k + consume + 1);
-                if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                if (!def || !is_expr_kind(def->kind)) return nullptr;
                 s.default_idx = k + consume + 1;
                 consume += 2;
             }
@@ -328,7 +358,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                     if (k + consume < gt_idx
                         && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                         const Node* def = peek(p, k + consume + 1);
-                        if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                        if (!def || !is_expr_kind(def->kind)) return nullptr;
                         s.default_idx = k + consume + 1;
                         consume += 2;
                     }
@@ -348,12 +378,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 const bool at_end = k + type_consume >= gt_idx
                     || is_punct(name, PunctuatorId::Comma);
                 const bool at_default = is_punct(name, PunctuatorId::Assign);
-                if (!at_end && !at_default) return std::nullopt;
+                if (!at_end && !at_default) return nullptr;
                 std::size_t consume = type_consume;
                 if (at_default) {
                     const Node* def = peek(p, k + consume + 1);
                     if (k + consume + 1 >= gt_idx || !def
-                        || !is_expr_kind(def->kind)) return std::nullopt;
+                        || !is_expr_kind(def->kind)) return nullptr;
                     s.default_idx = k + consume + 1;
                     consume += 2;
                 }
@@ -367,7 +397,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             if (k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                 const Node* def = peek(p, k + consume + 1);
-                if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                if (!def || !is_expr_kind(def->kind)) return nullptr;
                 s.default_idx = k + consume + 1;
                 consume += 2;
             }
@@ -377,12 +407,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             continue;
         }
 
-        return std::nullopt;
+        return nullptr;
     }
-    if (expect_param) return std::nullopt;
+    if (expect_param) return nullptr;
 
     // Commit moves.
-    auto param_list = fresh(NodeKind::TemplateParamList, *tkw, *peek(p, gt_idx));
+    auto param_list = fresh(NodeKind::TemplateParamList, start, *peek(p, gt_idx));
     for (const Slot& s : slots) {
         switch (s.kind) {
             case Kind::TypeParam: {
@@ -510,20 +540,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             }
         }
     }
-
-    Match m;
-    m.consumed = gt_idx + 1 - i;
-    m.node = std::move(param_list);
-    if (split_close) {
-        const Node& src = *peek(p, gt_idx);
-        auto gt_tok = std::make_unique<Node>();
-        gt_tok->kind = NodeKind::TokenPunct;
-        gt_tok->punct_id = PunctuatorId::Greater;
-        gt_tok->start_loc = src.start_loc;
-        gt_tok->end_loc = src.end_loc;
-        m.trailing = std::move(gt_tok);
-    }
-    return m;
+    return param_list;
 }
 
 }  // namespace template_param_list_logic

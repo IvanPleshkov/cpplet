@@ -692,6 +692,19 @@ public:
             }
             return false;
         }();
+        // #2778 — after the `<` or a `,` of a lambda's template-parameter-
+        // list the keyword is the type-parameter KEY (`[]<typename T =
+        // long(char)>`), or names the type of a non-type parameter, which
+        // the head's own parse reads with its keyword
+        // (template_param_list_logic). A call argument holds that list as
+        // loose tokens of a ParenGroup, where a `<` or `,` reads as an
+        // argument slot.
+        if (i > 0
+            && (is_punct(peek(p, i, -1), PunctuatorId::Less)
+                || is_punct(peek(p, i, -1), PunctuatorId::Comma))
+            && in_lambda_template_head(p, i)) {
+            return {};
+        }
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && !in_template_param_default
