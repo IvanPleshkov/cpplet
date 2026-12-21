@@ -1,0 +1,28 @@
+// #2106: a type spelled through an integer typedef is ONE instance with the
+// type it names, also inside a variant's recursive storage — copying one
+// spelling into the other must not trap. Portable: __INT64_TYPE__ is the
+// type std::int64_t names on every target (long or long long).
+#include <variant>
+#include <cstdint>
+namespace my { typedef long long i64; using u = unsigned; }
+struct V { std::variant<my::i64, int> a; };
+struct W { std::variant<std::int64_t, int> a; };
+struct X { std::variant<int, my::u, std::int64_t> a; };
+int main() {
+  std::variant<long long, int> x{5LL};
+  V v{x};                                   // typedef long long == long long
+  if (v.a.index() != 0) return 50;
+  if (std::get<0>(v.a) != 5) return 51;
+  std::variant<__INT64_TYPE__, int> y{6};
+  y = (__INT64_TYPE__)7;
+  W w{y};                                   // std::int64_t == its own type
+  if (std::get<0>(w.a) != 7) return 52;
+  w.a = 9;                                  // the int alternative
+  if (w.a.index() != 1 || std::get<1>(w.a) != 9) return 53;
+  std::variant<int, unsigned, __INT64_TYPE__> z{3u};
+  X q{z};                                   // a typedef in the middle of the pack
+  if (q.a.index() != 1 || std::get<1>(q.a) != 3u) return 54;
+  q.a = (std::int64_t)11;
+  if (std::get<2>(q.a) != 11) return 55;
+  return 42;
+}
