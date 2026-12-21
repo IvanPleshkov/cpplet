@@ -7,27 +7,6 @@ using namespace rules;
 
 namespace {
 
-// A parenthesised spec built only from BuiltinType / QualifiedType /
-// PointerType / ArrayType — no NameRef anywhere, so it is
-// unambiguously a *type* and the `(spec) expr` form is a C-style
-// cast rather than a parenthesised value. Mirrors the canonical copy
-// in cast_builtin.cpp (kept local to avoid pulling the predicate into
-// the shared rule_helpers header).
-bool is_pure_builtin_type_spec(const Node& n) {
-    if (n.kind == NodeKind::BuiltinType) return true;
-    if (n.kind == NodeKind::QualifiedType
-        || n.kind == NodeKind::PointerType
-        || n.kind == NodeKind::ArrayType) {
-        for (const auto& c : n.children) {
-            if (!c) continue;
-            if (c->kind == NodeKind::IntegerLit) continue;  // array size
-            if (!is_pure_builtin_type_spec(*c)) return false;
-        }
-        return true;
-    }
-    return false;
-}
-
 // Is there a `...` between the `<` and its `>`? `tuple<Types&&...> f(…)`:
 // no rule folds such a list yet, whichever way it is read.
 bool holds_pack_expansion(const Node& p, std::size_t lt, std::size_t close) {

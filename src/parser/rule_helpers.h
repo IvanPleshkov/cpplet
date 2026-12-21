@@ -102,6 +102,32 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::SpliceExpr;
 }
 
+// A type spec built only from BuiltinType / QualifiedType / PointerType /
+// ArrayType — no NameRef anywhere, so it is unambiguously a *type*: a
+// ParenGroup holding it is a C-style cast's type-id (or a `sizeof` /
+// `alignof` / `alignas` operand), never a parenthesised value or a
+// call's argument list. ONE copy,
+// shared by `cast-builtin`, `binary-op` and `cast-unary-ambig` (the
+// first two kept private copies until the third consumer, the double
+// cast `(int)(u8)-1`, came along). `(void*)v`, `(const char*)"x"`,
+// `(int[3])` qualify; `(MyClass*)p` does not — it is cast-builtin's
+// decorated-named-type path.
+inline bool is_pure_builtin_type_spec(const Node& n) {
+    if (n.kind == NodeKind::BuiltinType) return true;
+    if (n.kind == NodeKind::QualifiedType
+        || n.kind == NodeKind::PointerType
+        || n.kind == NodeKind::ArrayType) {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            // Skip non-type children (an array size IntegerLit).
+            if (c->kind == NodeKind::IntegerLit) continue;
+            if (!is_pure_builtin_type_spec(*c)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 // The fixpoint may discover a type after the skeleton's composer ran.
 // Reuse that composer only for a definite type or a marked parameter
 // list; bare expression names must retain their operator reading.

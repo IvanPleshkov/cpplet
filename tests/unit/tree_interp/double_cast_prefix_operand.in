@@ -1,0 +1,41 @@
+// A C-style cast whose operand is a second, NAMED cast of a
+// prefix-operator operand: `(int)(u8)-1` is `(int)((u8)(-1))`
+// ([expr.cast]/4 — a cast operand is a cast-expression). The outer
+// group holds a keyword-only type, so it is a cast still waiting for
+// its operand; the inner `(u8)` must stay a cast too, instead of being
+// lifted to a parenthesised value (an unresolved name, the
+// declaration of `e` lost). The neighbours pin the VALUE reading of
+// the same silhouette: `(unsigned char)(a) - 1` is `((uchar)a) - 1`.
+typedef unsigned char u8;
+using I = int;
+
+int main() {
+    int e = (int)(u8)-1 + 1;
+    if (e != 256) return 50;
+    int f = (int)(u8)(int)-1 + 1;
+    if (f != 256) return 51;
+    unsigned g = (unsigned)(u8)~0;
+    if (g != 255u) return 52;
+    long h = (long)(u8)+300;
+    if (h != 44) return 53;
+    int x = 7;
+    int* p = &x;
+    long k = (long)(I)*p;
+    if (k != 7) return 54;
+    int n = (int)(u8)!0;
+    if (n != 1) return 55;
+    int m = (int)(u8)-x;
+    if (m != 249) return 56;
+    // The value reading: `(a)` / `(b)` are parenthesised variables.
+    int a = 0;
+    int r = (unsigned char)(a) - 1;
+    if (r != -1) return 57;
+    int b = 300;
+    int s = (unsigned char)(b) + 1;
+    if (s != 45) return 58;
+    int t = (unsigned char)(b) * 2;
+    if (t != 88) return 59;
+    int u = (unsigned char)(b) & 12;
+    if (u != 12) return 60;
+    return 42;
+}

@@ -142,6 +142,30 @@ bool sign_operand_tail_pending(const Node& p, std::size_t i, bool binary_tail = 
 // half of the same position. The widening is kept LOCAL to the sign arm
 // rather than put in the shared table, which `cast-builtin`,
 // `cast-named-primary-ambig` and `brace-construct-expr` also read.
+// A double cast `(int)(u8)-1` / `(unsigned)(Byte)+x`: the ParenGroup
+// to the left of our `(Name)` group holds a type built only from
+// keywords, so it has no value reading and no call reading — it is a
+// C-style cast still waiting for ITS operand, which is our cast. The
+// two refusals of a left ParenGroup below exist for the silhouettes
+// that are NOT a cast (`decltype(a)(a) + a`, `if (a) (x) + 1;`),
+// where the group to the left holds a name or a condition; a
+// keyword-only type is neither. Refusing it too stranded the inner
+// `(u8)`: paren-expr lifted it to a value and the program lowered an
+// unresolved name.
+bool group_is_pending_builtin_cast(const Node& p, std::size_t g) {
+    const Node* grp = peek(p, g);
+    if (!grp || grp->kind != NodeKind::ParenGroup) return false;
+    if (grp->children.size() != 1 || !grp->children[0]) return false;
+    const Node& ty = *grp->children[0];
+    if (!is_pure_builtin_type_spec(ty)) return false;
+    if (ty.kind == NodeKind::BuiltinType && ty.keyword_id == KeywordId::Auto) {
+        return false;
+    }
+    const Node* before = peek(p, g, -1);
+    return !(is_kw(before, KeywordId::Sizeof) || is_kw(before, KeywordId::Alignof)
+             || is_kw(before, KeywordId::Alignas));
+}
+
 bool sign_group_left_context_ok(const Node& p, std::size_t g) {
     const Node* before = peek(p, g, -1);
     if (before && before->kind == NodeKind::TokenKw
@@ -214,8 +238,13 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
         //                          (#1015 / #1055)
         // Both parse correctly today and neither is a cast, so refuse
         // the arm outright. The cost is a double named cast
-        // (`(A)(B)-1`), which keeps its pre-existing behaviour.
-        if (before && before->kind == NodeKind::ParenGroup) return false;
+        // (`(A)(B)-1`), which keeps its pre-existing behaviour — unless
+        // the outer group holds a keyword-only type (`(int)(u8)-1`),
+        // which is neither silhouette.
+        if (before && before->kind == NodeKind::ParenGroup
+            && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -1))) {
+            return false;
+        }
     }
     return true;
 }
@@ -648,7 +677,10 @@ bool prefix_sign_defers_to_pending_named_cast(const Node& p,
     const Node* before = peek(p, i, -2);
     // The same refusals the rule applies, one slot further back —
     // whatever it will not claim, this must not hold back.
-    if (before && before->kind == NodeKind::ParenGroup) return false;
+    if (before && before->kind == NodeKind::ParenGroup
+        && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -2))) {
+        return false;
+    }
     if (sign_operand_unusable(rhs)) return false;
     return sign_group_left_context_ok(p, index_alive_offset(p, i, -1));
 }

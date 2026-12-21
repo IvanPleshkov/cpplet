@@ -228,6 +228,28 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
         && after_rhs && is_expr_kind(after_rhs->kind)) {
         return i == 0 || paren_group_may_start_cast(p, i);
     }
+    // The same window when the inner cast's operand still starts with a
+    // prefix operator — `(int)(u8)(int)-1`: `(int)-1` folds (the sign,
+    // then cast-builtin) a pass later, and until then `(u8)` must not be
+    // lifted to a value. Only a keyword-only inner type: `(int)` has no
+    // value reading, so `(int)-1` is a cast and the deferral clears;
+    // `(B)-1` could be a subtraction and is left as it was.
+    if (rhs->kind == NodeKind::ParenGroup
+        && rhs->children.size() == 1 && rhs->children[0]
+        && is_pure_builtin_type_spec(*rhs->children[0])
+        && !(rhs->children[0]->kind == NodeKind::BuiltinType
+             && rhs->children[0]->keyword_id == KeywordId::Auto)
+        && after_rhs && after_rhs->kind == NodeKind::TokenPunct
+        && (after_rhs->punct_id == PunctuatorId::Minus
+            || after_rhs->punct_id == PunctuatorId::Plus
+            || after_rhs->punct_id == PunctuatorId::Star
+            || after_rhs->punct_id == PunctuatorId::Amp
+            || after_rhs->punct_id == PunctuatorId::Tilde
+            || after_rhs->punct_id == PunctuatorId::LogicalNot
+            || after_rhs->punct_id == PunctuatorId::PlusPlus
+            || after_rhs->punct_id == PunctuatorId::MinusMinus)) {
+        return i == 0 || paren_group_may_start_cast(p, i);
+    }
 
     if (!is_expr_kind(rhs->kind)) return false;
     // Same operand exclusions the rule itself applies: `(a)(b)` is

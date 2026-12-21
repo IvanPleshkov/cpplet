@@ -5,28 +5,6 @@ using namespace rules;
 
 namespace {
 
-// A type spec that is unambiguously a *type* — built only from
-// BuiltinType / QualifiedType / PointerType / ArrayType. No NameRef
-// anywhere, so it can't collide with the expression interpretation
-// of `(name)(args)`. Used to keep cast-builtin's wide-paren-form
-// safe: `(void*)v`, `(const char*)"x"`, `(int*)p` all qualify;
-// `(MyClass*)p` uses the decorated-named-type path below.
-bool is_pure_builtin_type_spec(const Node& n) {
-    if (n.kind == NodeKind::BuiltinType) return true;
-    if (n.kind == NodeKind::QualifiedType
-        || n.kind == NodeKind::PointerType
-        || n.kind == NodeKind::ArrayType) {
-        for (const auto& c : n.children) {
-            if (!c) continue;
-            // Skip non-type children (array size IntegerLit etc.).
-            if (c->kind == NodeKind::IntegerLit) continue;
-            if (!is_pure_builtin_type_spec(*c)) return false;
-        }
-        return true;
-    }
-    return false;
-}
-
 // The leaves a *decorated* type spec may end in once we already know
 // the spec is decorated (see `is_decorated_named_type_spec`): builtin
 // keywords plus the name shapes a class / typedef / alias can take.
