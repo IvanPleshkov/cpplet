@@ -24,16 +24,16 @@ int main() {
     if (i.u != 5) return 50;
     R<int>::In<long> j(7);
     if (j.u != 7) return 51;
-    if (i.g(1) != 13) return 52;
+    if (i.g(1) != 1 + sizeof(int) + sizeof(long)) return 52;
     if (j.h() != 7) return 53;
     if (R<char>::In<int>::s(4) != 8) return 54;
     if (int(j) != 8) return 55;
     i += j;
     if (i.u != 12) return 56;
   }
-  if (log_ != 24) return 57;
+  if (log_ != 2 * (sizeof(int) + sizeof(long))) return 57;
   R<int>::In<long>::Pl p;
   if (p.q != 9) return 59;
-  if (p.z() != 17) return 60;
+  if (p.z() != 9 + sizeof(long)) return 60;
   return 42;
 }

@@ -9,7 +9,7 @@ struct V { int v; };
 int g2(int (x), void (T)) { return x; }
 V& (g)(V& a) { return a; }
 int main() {
-    if (sizeof(P) != 16) return 50;
+    if (sizeof(P) != 2 * sizeof(void*)) return 50;
     if (C(q).z != 42) return 51;
     if (g2(6, q) != 6) return 52;
     V v{3}; if (g(v).v != 3) return 53;

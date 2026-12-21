@@ -4,6 +4,6 @@ template<class R, class A> struct Fn<R(A)> { static constexpr int v = sizeof(A);
 template<int N> struct X { static constexpr int v = N; };
 template<> struct X<5> { using v = long; };
 int main() {
-  if (Fn<int(X<5>::v)>::v != 8) return 50;
+  if (Fn<int(X<5>::v)>::v != sizeof(long)) return 50;
   return 42;
 }
