@@ -1,0 +1,109 @@
+// A coroutine whose return type is a class-template specialization takes
+// its promise from that specialization ([dcl.fct.def.coroutine]/4):
+// `initial_suspend()`, `final_suspend()` and `yield_value()` are each
+// called once per await, their awaiters live in the frame, the final
+// awaiter's `await_suspend` receives a `coroutine_handle<promise_type>`
+// of a coroutine that is done, and flowing off the end calls
+// `return_void()` (#397). The same through a qualified return type,
+// of a class template or of a class (`ns::Q<int>`, `ns::P`).
+#include <coroutine>
+
+int inits = 0, finals = 0, yields = 0, rv = 0, fin_done = -1, sum = 0;
+int ready_calls = 0, resume_calls = 0;
+template <class T>
+struct Task {
+    struct promise_type {
+        T last{};
+        Task get_return_object() {
+            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { ++inits; return {}; }
+        struct Fin {
+            bool await_ready() noexcept { return false; }
+            void await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                fin_done = h.done() ? 1 : 0;
+                sum += h.promise().last;
+            }
+            void await_resume() noexcept {}
+        };
+        Fin final_suspend() noexcept { ++finals; return {}; }
+        std::suspend_always yield_value(T v) { ++yields; last = v; return {}; }
+        void return_void() { ++rv; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Counted {
+    bool await_ready() { ++ready_calls; return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { ++resume_calls; return 7; }
+};
+
+namespace ns {
+template <class T> struct Q {
+    struct promise_type {
+        Q get_return_object() { return Q{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { ++finals; return {}; }
+        void return_void() { ++rv; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct P {
+    struct promise_type {
+        P get_return_object() { return P{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { ++inits; return {}; }
+        std::suspend_always final_suspend() noexcept { ++finals; return {}; }
+        void return_void() { ++rv; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+}
+
+Task<int> gen() { co_yield 3; co_yield 4; }
+Task<long> ret() { int x = co_await Counted{}; co_yield x; co_return; }
+ns::Q<int> q() { co_return; }
+ns::P p() { co_await std::suspend_never{}; }
+
+int main() {
+    {
+        Task<int> t = gen();
+        if (inits != 1 || finals != 0) return 50;
+        t.h.resume();
+        if (yields != 1 || t.h.promise().last != 3) return 51;
+        t.h.resume();
+        if (yields != 2 || t.h.promise().last != 4) return 52;
+        t.h.resume();
+        if (finals != 1) return 53;
+        if (rv != 1) return 54;
+        if (fin_done != 1 || sum != 4) return 55;
+        if (!t.h.done()) return 56;
+        t.h.destroy();
+    }
+    {
+        inits = finals = yields = rv = 0;
+        Task<long> t = ret();
+        t.h.resume();
+        if (ready_calls != 1 || resume_calls != 0) return 57;
+        t.h.resume();
+        if (resume_calls != 1 || yields != 1 || t.h.promise().last != 7) return 58;
+        t.h.resume();
+        if (finals != 1 || rv != 1 || sum != 11) return 59;
+        t.h.destroy();
+    }
+    {
+        inits = finals = rv = 0;
+        ns::Q<int> a = q();
+        a.h.resume();
+        if (finals != 1 || rv != 1) return 60;
+        a.h.destroy();
+        ns::P b = p();
+        if (inits != 1) return 61;
+        b.h.resume();
+        if (finals != 2 || rv != 2) return 62;
+        b.h.destroy();
+    }
+    return 42;
+}

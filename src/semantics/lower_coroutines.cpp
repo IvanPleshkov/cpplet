@@ -3482,15 +3482,37 @@ void spell_object_calls_as_member_calls(SymbolTable& st, Node& n, Scope* scope,
 // Resolve the promise class's Declaration from the function's
 // promise_type_node (a QualifiedName(R, promise_type)). Used to
 // look up promise methods' return types for awaiter spilling.
-const Declaration* resolve_promise_class(SymbolTable& /*st*/,
+const Declaration* resolve_promise_class(SymbolTable& st,
                                             Scope* search_scope,
                                             const Node& promise_type_node) {
     if (promise_type_node.kind != NodeKind::QualifiedName) return nullptr;
     if (promise_type_node.children.size() < 2) return nullptr;
     const Node& head = *promise_type_node.children[0];
     const Node& tail = *promise_type_node.children[1];
-    if (head.kind != NodeKind::NameRef
-        || tail.kind != NodeKind::NameRef) return nullptr;
+    if (tail.kind != NodeKind::NameRef) return nullptr;
+    // #397 — a class-template return type (`Gen<int>::promise_type`): the
+    // promise is the nested class of the INSTANCE `Gen<int>`, whose member
+    // functions carry the substituted signatures (`suspend_always
+    // yield_value(int)`, not `(T)`). The primary template's own
+    // `promise_type` would hand the awaiter fields a dependent type, and
+    // a null answer leaves the coroutine on the three-evaluation protocol
+    // (`final_suspend()` called twice, a `coroutine_handle<promise_type>`
+    // parameter given the raw frame).
+    // A qualified head (`ns::Task<int>`, `ns::Plain`) is resolved the same
+    // way, by the class it names.
+    if (head.kind != NodeKind::NameRef) {
+        const Declaration* d = class_decl_for_type(
+            promise_type_node, st, search_scope, st.instance_registry());
+        if (d && d->kind == DeclKind::Type && d->introduced_scope) return d;
+        const Declaration* r = class_decl_for_type(
+            head, st, search_scope, st.instance_registry());
+        if (!r || !r->introduced_scope) return nullptr;
+        if (auto* hits = r->introduced_scope->find_direct(tail.text)) {
+            for (const Declaration* h : *hits)
+                if (h && h->kind == DeclKind::Type && h->introduced_scope) return h;
+        }
+        return nullptr;
+    }
     // Walk up to find the return type's class.
     const Declaration* r_decl = nullptr;
     for (Scope* s = search_scope; s; s = s->parent) {
