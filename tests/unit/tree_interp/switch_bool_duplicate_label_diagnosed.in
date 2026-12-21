@@ -1,0 +1,23 @@
+// Two labels of one value ([stmt.switch]/5), a bool literal among them.
+int f(bool b) {
+    switch (b) {
+        case true: return 1;
+        case true: return 2;
+    }
+    return 3;
+}
+int g(int n) {
+    switch (n) {
+        case 1: return 1;
+        case true: return 2;
+    }
+    return 3;
+}
+int h(int n) {
+    switch (n) {
+        case false: return 1;
+        case 0: return 2;
+    }
+    return 3;
+}
+int main() { return f(true) + g(1) + h(0); }

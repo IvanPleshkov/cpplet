@@ -1,0 +1,59 @@
+// `case true:` and `case false:` are two different labels ([stmt.switch]/5).
+int pick(bool b) {
+    switch (b) {
+        case true: return 1;
+        case false: return 2;
+    }
+    return 3;
+}
+
+int pick_reversed(bool b) {
+    switch (b) {
+        case false: return 4;
+        case (true): return 5;
+    }
+    return 6;
+}
+
+template <class T>
+int pick_in_template(T v) {
+    switch (v > 3) {
+        case true: return 7;
+        case false: return 8;
+    }
+    return 9;
+}
+
+int pick_int(int n) {
+    switch (n) {
+        case true: return 10;
+        case 0: return 11;
+        case 2: return 12;
+        default: return 13;
+    }
+}
+
+int with_fallthrough(bool b) {
+    int r = 0;
+    switch (b) {
+        case true: r += 1; [[fallthrough]];
+        case false: r += 2;
+    }
+    return r;
+}
+
+int main() {
+    if (pick(true) != 1) return 50;
+    if (pick(false) != 2) return 51;
+    if (pick_reversed(true) != 5) return 52;
+    if (pick_reversed(false) != 4) return 53;
+    if (pick_in_template(4) != 7) return 54;
+    if (pick_in_template(3) != 8) return 55;
+    if (pick_int(1) != 10) return 56;
+    if (pick_int(0) != 11) return 57;
+    if (pick_int(2) != 12) return 58;
+    if (pick_int(3) != 13) return 59;
+    if (with_fallthrough(true) != 3) return 60;
+    if (with_fallthrough(false) != 2) return 61;
+    return 42;
+}

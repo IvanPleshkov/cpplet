@@ -362,7 +362,9 @@ struct Checker {
                 }
                 return r;
             case NodeKind::BoolLit:
-                r.value = e->int_value != 0 ? 1 : 0;
+                // A written `true` is its `keyword_id` (`int_value` stays 0), a
+                // synthesised one may carry `int_value` alone.
+                r.value = (e->keyword_id == KeywordId::True || e->int_value != 0) ? 1 : 0;
                 r.known = true;
                 return r;
             case NodeKind::UnaryOp: {
