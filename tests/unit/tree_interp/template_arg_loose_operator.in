@@ -1,0 +1,14 @@
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<int N> struct B { static constexpr int v = N; };
+using A = B<1 | 2>;
+int main() {
+  if (A::v != 3) return 50;
+  if (!same<B<1 | 2>, B<3>>::v) return 51;
+  if (!same<B<1 & 3>, B<1>>::v) return 52;
+  if (!same<B<1 ^ 2>, B<3>>::v) return 53;
+  if (!(B<1 | 2>::v == 3 && sizeof(B<1 | 2>) == 1)) return 54;
+  bool b = same<B<1 | 2>, B<3>>::v;
+  if (!b) return 55;
+  return 42;
+}

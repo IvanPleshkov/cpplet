@@ -515,6 +515,7 @@ public:
         // See `expr_only_leading_context` — vetoes the two
         // declarator-shaped trailing signals only (#227).
         const bool expr_only = expr_only_leading_context(p, i)
+            || block_proves_no_declaration(p)
             || comma_is_arg_separator;
         const Node* after = peek(p, gt_idx, 1);
         // Being the final alive child of a `ParenGroup` /
@@ -659,7 +660,16 @@ public:
                             || is_punct(nx, PunctuatorId::Comma)
                             || is_punct(nx, PunctuatorId::RightBracket)
                             || is_punct(nx, PunctuatorId::Colon)
-                            || is_punct(nx, PunctuatorId::Question)) {
+                            || is_punct(nx, PunctuatorId::Question)
+                            // #3277 — `vt<1>++ + 1`: nor do these begin
+                            // an operand of a prefix `++`, whose operand
+                            // is an lvalue (`++ +c` is ill-formed).
+                            || (nx->kind == NodeKind::TokenPunct
+                                && nx->punct_id != PunctuatorId::Star
+                                && nx->punct_id != PunctuatorId::LeftParen
+                                && nx->punct_id != PunctuatorId::PlusPlus
+                                && nx->punct_id != PunctuatorId::MinusMinus
+                                && nx->punct_id != PunctuatorId::ScopeResolution)) {
                             unambig_trailing = true;
                         }
                         break;
@@ -756,6 +766,11 @@ public:
             }
         }
 
+        // The proof binary-op deferred on (#3242): the two must agree.
+        if (!unambig_trailing && angle::proven_argument_list(p, lt_pos)) {
+            unambig_trailing = true;
+        }
+
         // Leading-context hint: `requires <NameRef>` introduces a
         // concept-id constraint — the `<` cannot be a comparison
         // because the result needs to be a Boolean constraint. This
@@ -766,6 +781,8 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
+            // A new-type-id: `new B<1 | 2>[2]` (#3242).
+            if (is_kw(before, KeywordId::New)) unambig_leading = true;
             // #1223 — `operator W<3>()` / `operator W<N>()`: a name
             // right after `operator` is a conversion-type-id
             // ([class.conv.fct]/1), a TYPE, so its `<` can only open a

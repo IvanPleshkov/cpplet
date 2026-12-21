@@ -1,0 +1,31 @@
+// comparisons next door
+int g(bool a, bool b) { return a * 2 + b; }
+int h(bool a) { return a; }
+struct P { int m; };
+template<class T> int vt = 3;
+int main() {
+  int a = 1, b = 2, c = 3, d = 4, x = 1, y = 2, z = 0;
+  P p{1}, *q = &p;
+  if (g(a < b | c > d, a < b) != 3) return 50;
+  if (h(a < b & c > d) != 0) return 51;
+  bool r = a < b | c > d; if (!r) return 52;
+  r = a < b && c > d; if (r) return 53;
+  bool r2 = a < b && c < d | b >> 1; if (!r2) return 54;
+  if (a < b | c > d) z = 1; if (z != 1) return 55;
+  bool r3 = a < b == c > d; if (r3) return 56;
+  int s = 0, k = x < y, l = x > y, m = x < y && y > x; if (s || !k || l || !m) return 57;
+  bool r4 = a < b && c < d && d > c, r5 = a > b; if (!r4 || r5) return 58;
+  bool r6 = (a < b, a > 0); if (!r6) return 59;
+  bool r7 = (a < b, c = d, a > 0); if (!r7 || c != 4) return 60;
+  int t = 0; t = (a < b, a > 5); if (t) return 61;
+  bool r8 = true ? x < y > 0 : 0; if (!r8) return 62;
+  bool r9 = false ? 1 : x < y > 1; if (r9) return 63;
+  int w = 5; w = a < b, a > 0; if (w != 1) return 64;
+  bool ra = a && x < y > 0; if (!ra) return 65;
+  bool rb = a < b | c > *&d; if (!rb) return 66;
+  int i = 0; for (int j = 0; j < 3 | j > 8; ++j) ++i; if (i != 3) return 67;
+  bool rc = p.m < b | q->m > a; if (!rc) return 68;
+  bool rd = a < b ? c > d : d > c; if (rd) return 69;
+  int arr[] = {a < b, c > d, a < b | c > d}; if (arr[0] != 1 || arr[2] != 1) return 70;
+  return [&](int e) { return e < 3 | e > 41; }(42) ? 42 : 71;
+}

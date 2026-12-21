@@ -401,7 +401,9 @@ class LateReferenceTypeRule : public ReferenceTypeRule {
 public:
     std::string_view name() const override { return "late-reference-type"; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!can_compose_late_type(p, peek(p, i))) return {};
+        if (!can_compose_late_type(p, peek(p, i))
+            && !abstract_ptr_operator_follows(p, i)
+            && !declares_range_variable(p, i)) return {};
         return ReferenceTypeRule::apply(p, i);
     }
 };

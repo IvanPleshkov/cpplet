@@ -1,0 +1,38 @@
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<int N> struct B { static constexpr int v = N; int m = N; };
+template<class T> struct X { T t; int k = T::v; };
+template<bool C> struct Q { static constexpr int v = C ? 5 : 6; };
+enum F { fa = 1, fb = 2, fc = 4 };
+constexpr F operator|(F a, F b) { return F(int(a) | int(b)); }
+template<F f> struct BF { static constexpr int v = f; };
+constexpr int ca = 1, cb = 2;
+B<ca | cb> gl;
+B<1 | 2>* gp = &gl;
+B<1 | 2> fn(B<1 | 2> a, const B<4 | 1>& b) { a.m += b.m; return a; }
+struct D : B<1 | 4> { B<2 | 8> mm; static B<1 ^ 3> sf() { return {}; } };
+template<int N> B<N | 1> tf(B<N | 1> b) { return b; }
+template<int N> using Al = B<N | 8>;
+X<B<1 | 2>> gx;
+int main() {
+  if (gl.v != 3 || gp->m != 3) return 50;
+  if (fn(gl, B<5>()).m != 8) return 51;
+  D d; if (d.m != 5 || d.mm.m != 10 || D::sf().m != 2) return 52;
+  if (tf<4>(B<5>()).m != 5) return 53;
+  if (Al<1>::v != 9) return 54;
+  X<B<1 | 2>> x; if (x.k != 3 || gx.k != 3) return 55;
+  B<1 | 2> l; if (l.m != 3) return 56;
+  const B<6 & 3>& r = B<6 & 3>(); if (r.m != 2) return 57;
+  if (Q<ca == cb>::v != 6 || Q<ca != cb>::v != 5) return 58;
+  if (Q<ca == 1 && cb == 2>::v != 5) return 59;
+  if (Q<ca == 1 || cb == 1>{}.v != 5) return 60;
+  using T3 = BF<fa | fc>; if (T3::v != 5) return 61;
+  if (!same<BF<fa | fb>, BF<F(3)>>::v) return 62;
+  if (!same<X<B<1 | 2>>, X<B<3>>>::v) return 63;
+  auto n = B<ca ? 3 : 4>::v; if (n != 3) return 64;
+  if (sizeof(B<1 | 2>) != sizeof(int)) return 65;
+  B<1 | 2> arr[2], *p2 = arr; if (p2[1].m != 3) return 66;
+  bool b = same<Q<ca == cb>, Q<false>>::v && B<1 | 2>::v == 3; if (!b) return 67;
+  static B<1 | 2> st; if (st.m != 3) return 68;
+  return B<40 | 2>::v;
+}

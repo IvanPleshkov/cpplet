@@ -562,6 +562,15 @@ bool in_expression_paren(const Node& p);
 // fold the two comparisons, or nothing folds at all.
 bool comma_is_call_separator(const Node& p, std::size_t close_idx);
 
+// #3242 — does the `<` at raw index `lt_idx`, after a name, PROVABLY open a
+// template-argument list, whatever stands between it and its `>`? Yes when
+// the comparison reading has no right operand: the token after the `>`
+// cannot begin one (`;`, `,`, `::`, `==`, a closing group, `{`), or the
+// name starts a declaration outside a block (`B<1 | 2> b;`). binary-op
+// asks it for an operator that binds looser than `<`: without it
+// `B < 1` folds first and `| 2 >` is stranded. False means undecided.
+bool proven_argument_list(const Node& p, std::size_t lt_idx);
+
 // #274 / #634 / #1722 — is slot `i` of `p` a position that can ONLY
 // hold a call ARGUMENT? True when it is the first live slot, when the live
 // slot in front of it is a `,`, or when that slot is an operator token

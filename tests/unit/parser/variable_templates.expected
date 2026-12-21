@@ -24,23 +24,24 @@
         (CallExpr
           (NameRef T)
           (InitList)))))
-  (TemplateParamList
-    (TemplateNonTypeParam
-      (BuiltinType int)
-      (NameRef N)))
-  (TokenKw constexpr)
-  (BuiltinType int)
-  (NameRef factorial)
-  (TokenPunct =)
-  (BinaryOp <
-    (BinaryOp *
-      (NameRef N)
-      (NameRef factorial))
-    (BinaryOp -
-      (NameRef N)
-      (IntegerLit 1)))
-  (TokenPunct >)
-  (TokenPunct ;)
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef factorial)
+        (BinaryOp *
+          (NameRef N)
+          (TemplateId
+            (NameRef factorial)
+            (TemplateArgList
+              (BinaryOp -
+                (NameRef N)
+                (IntegerLit 1))))))))
   (TemplateDecl
     (TemplateParamList)
     (DeclModifierList

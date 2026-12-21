@@ -1,0 +1,31 @@
+int cnt = 0;
+struct O { int v; bool operator<(int k) const { ++cnt; return v < k; } };
+int fn(int x) { return x; }
+int id(bool b) { return b; }
+int two(bool a, int b) { return a * 10 + b; }
+struct It { int k; int operator*() const { return k; } };
+int main() {
+  int a = 1, b = 2, c = 3, d = 4; int* p = &d; It it{4}; unsigned m = 0;
+  const int n = 3;
+  if (id(a < b | c > *p) != 1) return 50;
+  if (id(a < b ^ c > *p) != 1) return 51;
+  if (id(a < b && c > *it) != 0) return 52;
+  bool x = a < n | d > *p; if (!x) return 53;
+  x = a < b & d > c; if (!x) return 54;
+  x = (a < b) | c > d; if (!x) return 55;
+  a < b | c > d; a < b && c > d;
+  x = a < b == d > c; if (!x) return 56;
+  if (two(a < b | c > d, c) != 13) return 57;
+  if (two(a < b, c > d) != 10) return 58;
+  if (two(a < b | c > d, c > d) != 10) return 59;
+  m |= a < b | c > d; if (m != 1) return 60;
+  while (a < b | c > d) { a = 5; } if (a != 5) return 61;
+  a = 1; do { ++a; } while (a < b | a > d); if (a != 2) return 62;
+  a = 1; int arr[] = {a < b, c > d, a < b | c > d, c}; if (arr[0] != 1 || arr[1] || arr[2] != 1 || arr[3] != 3) return 63;
+  int ar2[2] = {a < b, d > c}; if (ar2[1] != 1) return 64;
+  x = O{1} < b | c > d; if (!x || cnt != 1) return 65;
+  int e = a < b ? c | d > 2 : 0; if (e != 3) return 66;
+  int s = a < b >> 1 | c > d; if (s != 0) return 67;
+  auto l = [=] { return a < b | c > d; }; if (!l()) return 68;
+  return fn(a < b | c > d ? 42 : 69);
+}

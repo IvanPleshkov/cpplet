@@ -408,7 +408,12 @@ public:
             // higher-precedence defer: folding the lower-prec
             // operator here lets template-id-typed fire on the
             // outer `<args>` next pass.
-            if (next->punct_id != PunctuatorId::Greater) {
+            // `X<B<1 | 2>>`: a `>>` that closes two lists (#3242).
+            if (next->punct_id != PunctuatorId::Greater
+                && !(next->punct_id == PunctuatorId::RightShift
+                     && angle::proven_argument_list(
+                            p, angle::find_enclosing_angle(
+                                   p, i, angle::kBackTypenameArgument).lt_idx))) {
                 return {};
             }
             // Walk W2 of #318 — any unmatched `<` to our left fronted
@@ -450,6 +455,12 @@ public:
                            p, index_alive_offset(p, i, 3)))) {
                 return {};
             }
+        }
+        // `2 * vt<3 | 4>`: the right operand is a template-id (#3242).
+        if ((r->kind == NodeKind::NameRef || r->kind == NodeKind::QualifiedName)
+            && is_punct(next, PunctuatorId::Less)
+            && angle::proven_argument_list(p, index_alive_offset(p, i, 3))) {
+            return {};
         }
         // `Name < OtherName (...)` — the right operand looks like
         // the start of an intrinsic / function call inside a
@@ -500,6 +511,12 @@ public:
             // in angle_disambig.h.
             if (closed && saw_comma
                 && !angle::comma_is_call_separator(p, close_idx)) {
+                return {};
+            }
+            // #3242 — an argument with an operator that binds looser than
+            // `<` (`B<1 | 2>`, `B<a == b>`): the list is proven by what
+            // follows it, so its operators fold first.
+            if (angle::proven_argument_list(p, index_alive_offset(p, i, 1))) {
                 return {};
             }
             // Single-arg template call disambiguator: when the `<…>`

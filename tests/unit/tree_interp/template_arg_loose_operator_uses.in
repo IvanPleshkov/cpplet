@@ -1,0 +1,39 @@
+template<int N> struct B { static constexpr int v = N; int m = N; int get() const { return m; } };
+template<int N> int f(B<N | 1>* p) { return p->m; }
+template<int N> B<N + 1>* ng(B<N + 1>& r) { return &r; }
+template<class T, int N> struct Arr { T d[N | 4]; B<N | 4>* bp = nullptr; B<N + 4>& br; Arr(B<N + 4>& r) : br(r) {} B<N | 4> mk() const { return {}; } };
+template<int N, int M = (N | 2)> struct Df { static constexpr int v = M; };
+template<int N, bool = B<N | 2>::v == 3> struct Sf { static constexpr int v = 1; };
+template<int N> struct Sf<N, true> { static constexpr int v = 2; };
+template<bool C, class T = void> struct en { }; template<class T> struct en<true, T> { using type = T; };
+template<class T> typename en<sizeof(T) == 1 || sizeof(T) == 2, int>::type sm(T) { return 1; }
+template<class T> typename en<(sizeof(T) > 2), int>::type sm(T) { return 2; }
+template<int N> constexpr int vt = N;
+constexpr int w = vt<1 | 4> % 4 + 5;
+constexpr int w2 = 2 * vt<3 & 6> | vt<8 ^ 1>;
+int idx[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+struct Conv { operator B<3>() const { return {}; } };
+auto tr() -> B<1 | 2> { return {}; }
+int main() {
+  B<1 | 4> b5; if (f<4>(&b5) != 5) return 50;
+  B<3> b3; if (ng<2>(b3) != &b3) return 51;
+  B<5> r5; Arr<int, 1> a(r5); if (sizeof(a.d) != 5 * sizeof(int) || a.bp || a.br.m != 5 || a.mk().m != 5) return 52;
+  if (Df<1>::v != 3 || Sf<1>::v != 2 || Sf<4>::v != 1) return 53;
+  if (sm('a') != 1 || sm(1) != 2) return 54;
+  if (w != 6 || w2 != (4 | 9)) return 55;
+  if (idx[vt<1 | 2>] != 3) return 56;
+  B<3> c = Conv{}; if (c.m != 3 || tr().m != 3) return 57;
+  if (B<1 | 2>().get() != 3 || B<1 | 2>{}.get() != 3) return 58;
+  B<1 | 2>* np = new B<1 | 2>; if (np->m != 3) return 59; delete np;
+  B<1 | 2>* na = new B<1 | 2>[2]; if (na[1].m != 3) return 60; delete[] na;
+  B<3>& sc = static_cast<B<1 | 2>&>(b3); if (sc.m != 3) return 61;
+  if (((B<1 | 2>*)&b3)->m != 3) return 62;
+  for (B<1 | 2> z; z.m < 9; ++z.m) if (z.m == 8) c.m = 8; if (c.m != 8) return 63;
+  int q = 0; B<3> ar[2]; for (B<1 | 2>& e : ar) q += e.m; if (q != 6) return 64;
+  auto lam = [](B<1 | 2> x, const B<4 & 5>& y) -> B<8 | 1> { B<8 | 1> r; r.m = x.m + y.m; return r; };
+  if (lam({}, {}).m != 7) return 65;
+  switch (3) { case vt<1 | 2>: q = 9; break; default: q = 1; } if (q != 9) return 66;
+  using P = B<1 | 2>*; P pp = &b3; if (pp->m != 3) return 67;
+  typedef B<1 | 2> TD; TD td; if (td.m != 3) return 68;
+  return vt<1 | 2> < vt<4 | 8> && vt<true ? 1 : 2> == 1 ? 42 : 69;
+}

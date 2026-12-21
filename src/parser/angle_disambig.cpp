@@ -56,6 +56,18 @@ bool operand_follows(PunctuatorId id) {
     }
 }
 
+bool is_literal_operand(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::IntegerLit: case NodeKind::FloatLit:
+        case NodeKind::CharLit: case NodeKind::StringLit:
+        case NodeKind::BoolLit: case NodeKind::NullPtrLit:
+        case NodeKind::ThisExpr:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool at_boundary(const Node* x, Boundary b) {
     if (b == Boundary::None) return false;
     if (is_punct(x, PunctuatorId::Semicolon)) return true;
@@ -213,11 +225,127 @@ bool in_expression_paren(const Node& p) {
 }
 
 bool comma_is_call_separator(const Node& p, std::size_t close_idx) {
-    if (!in_expression_paren(p)) return false;
     const Node* after = peek_next_alive(p, close_idx + 1);
+    // #3215 — `(a < b, a > 0)`: no declarator is a literal, so the `>`
+    // compares in any container.
+    if (after && is_literal_operand(*after)
+        && is_punct(p.children[close_idx].get(), PunctuatorId::Greater)) {
+        return true;
+    }
+    // The braces of an initializer-list hold no declaration either (#918).
+    if (!in_expression_paren(p) && !rules::block_proves_no_declaration(p)) return false;
     return after
         && (after->kind == NodeKind::NameRef
              || after->kind == NodeKind::QualifiedName);
+}
+
+namespace {
+
+// `closes_two`: the list ends with the second half of a `>>`.
+bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
+    const Node* lt = lt_idx < p.children.size() ? p.children[lt_idx].get() : nullptr;
+    if (!is_punct(lt, PunctuatorId::Less)) return false;
+    const Node* head = peek_prev_alive(p, lt_idx);
+    if (!head_matches(head, kHeadNameOrQualified)) return false;
+    const Match m = match_forward(p, lt_idx, kFwdExpressionAngle);
+    if (!m.matched) return false;
+    // A pack pattern (`tuple<Types&...>`) is not ours to order.
+    for (std::size_t k = lt_idx + 1; k < m.close_idx; ++k)
+        if (is_punct(p.children[k].get(), PunctuatorId::Ellipsis)) return false;
+    // An outer `<` left without a `>` of its own competes for ours:
+    // `B<x < 3 | 1>` with a variable `x`.
+    Enclosing outer = find_enclosing_angle(p, lt_idx, kBackTypenameArgument);
+    while (outer.found && !head_matches(outer.head, kHeadTemplateIdLeading))
+        outer = find_enclosing_angle(p, outer.lt_idx, kBackTypenameArgument);
+    if (outer.found) {
+        const Match om = match_forward(p, outer.lt_idx, kFwdExpressionAngle);
+        if (!om.matched) return false;
+        // Our `>` is the first half of a `>>` the outer list closes with.
+        if (m.split_close) return argument_list_proof(p, outer.lt_idx, true);
+    } else if (m.split_close) {
+        return false;   // `a < b | c >> d`
+    }
+    // `new B<1 | 2>[2]`: a new-type-id.
+    if (rules::is_kw(peek_prev_alive(p, rules::index_alive_offset(p, lt_idx, -1)),
+                     KeywordId::New)) return true;
+    const Node* after = peek_next_alive(p, m.close_idx + 1);
+    // `&&` begins no operand (the GNU label address aside), and a `*` / `&`
+    // needs one of its own: `using P = B<1 | 2>*;`.
+    if (is_punct(after, PunctuatorId::LogicalAnd)) return true;
+    for (long off = 1; is_punct(after, PunctuatorId::Star)
+                       || is_punct(after, PunctuatorId::Amp);) {
+        after = peek(p, m.close_idx, ++off);
+    }
+    if (!after) return p.kind == NodeKind::ParenGroup
+                    || p.kind == NodeKind::BracketGroup
+                    || p.kind == NodeKind::Block;
+    switch (after->kind) {
+        case NodeKind::Block: case NodeKind::InitList: case NodeKind::ClassBody:
+            return true;
+        case NodeKind::TokenPunct:
+            switch (after->punct_id) {
+                case PunctuatorId::Semicolon: case PunctuatorId::Comma:
+                case PunctuatorId::Colon: case PunctuatorId::Question:
+                case PunctuatorId::Dot: case PunctuatorId::Arrow:
+                case PunctuatorId::Slash: case PunctuatorId::Percent:
+                case PunctuatorId::Pipe: case PunctuatorId::Caret:
+                case PunctuatorId::LogicalOr:
+                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+                case PunctuatorId::Less: case PunctuatorId::LessEqual:
+                case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
+                case PunctuatorId::Assign: case PunctuatorId::Ellipsis:
+                    return true;
+                default:
+                    return false;
+            }
+            break;
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+        case NodeKind::OperatorName:
+            break;
+        default:
+            return false;
+    }
+    // A declarator follows: is this where a declaration's type stands?
+    if (p.kind == NodeKind::ParenGroup && p.is_pack) {
+        const Node* before = peek_prev_alive(p, rules::index_alive_offset(p, lt_idx, -1));
+        return !before || is_punct(before, PunctuatorId::Comma)
+            || rules::is_kw(before, KeywordId::Const);
+    }
+    const std::size_t at = rules::index_alive_offset(p, lt_idx, -1);
+    const Node* before = peek_prev_alive(p, at);
+    // A header's first declaration, `for (B<1 | 2>& e : c)`, `if (B<1 | 2> b
+    // = f())`: no comparison is assigned to or stands before that `:`.
+    if (in_expression_paren(p)) {
+        if (before && !rules::is_declarator_specifier_kw(before)) return false;
+        long off = 1;
+        while (is_punct(peek(p, m.close_idx, off), PunctuatorId::Star)
+               || is_punct(peek(p, m.close_idx, off), PunctuatorId::Amp)
+               || is_punct(peek(p, m.close_idx, off), PunctuatorId::LogicalAnd)) ++off;
+        const Node* name = peek(p, m.close_idx, off);
+        const Node* tail = peek(p, m.close_idx, off + 1);
+        return name && name->kind == NodeKind::NameRef
+            && (is_punct(tail, PunctuatorId::Assign)
+                || is_punct(tail, PunctuatorId::Colon));
+    }
+    // In a block `B<1 | 2> b;` can be an expression too, which lookup
+    // re-reads (scope_builder, #2747) — unless a specifier stands in front.
+    // `X<B<1 | 2>> x;` is read as the declaration, as `X<B<1 + 2>> x;` is.
+    if (p.kind == NodeKind::Block) {
+        return rules::is_declarator_specifier_kw(before)
+            || rules::is_kw(before, KeywordId::Typedef)
+            || (closes_two && !rules::block_proves_no_declaration(p)
+                && rules::type_starts_statement(p, at));
+    }
+    if (p.kind != NodeKind::ClassBody && !rules::is_decl_scope_kind(p.kind)) return false;
+    return rules::type_starts_statement(p, at)
+        || (is_punct(before, PunctuatorId::Greater)
+            && closes_template_head(p, rules::index_alive_offset(p, at, -1)));
+}
+
+}  // namespace
+
+bool proven_argument_list(const Node& p, std::size_t lt_idx) {
+    return argument_list_proof(p, lt_idx, false);
 }
 
 bool in_argument_slot(const Node& p, std::size_t i) {

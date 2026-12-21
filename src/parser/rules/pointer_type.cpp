@@ -789,6 +789,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!can_compose_late_type(p, peek(p, i))
             && !left_is_new_type(p, i)
+            && !abstract_ptr_operator_follows(p, i)
             && !late_template_id_starts_declaration(p, i)) return {};
         return PointerTypeRule::apply(p, i);
     }
@@ -818,6 +819,7 @@ private:
         const Node* t = peek(p, i);
         if (!t || t->kind != NodeKind::TemplateId) return false;
         if (!type_starts_statement(p, i)) return false;
+        if (declares_range_variable(p, i)) return true;
         if (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody
             || p.kind == NodeKind::ClassBody) {
             return true;

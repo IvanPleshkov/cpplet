@@ -3254,6 +3254,38 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     return paren_group_may_start_cast(before);
 }
 
+// `using P = B<1 | 2>*;`, `static_cast<B<N + 1>&>(b)` — is the template-id at
+// `i` followed by ptr-operators that no operand follows? A type then, never
+// the left operand of a product (#3242).
+inline bool abstract_ptr_operator_follows(const Node& p, std::size_t i) {
+    const Node* t = peek(p, i);
+    if (!t || t->kind != NodeKind::TemplateId) return false;
+    long off = 1;
+    const Node* n = peek(p, i, off);
+    if (!is_punct(n, PunctuatorId::Star) && !is_punct(n, PunctuatorId::Amp)
+        && !is_punct(n, PunctuatorId::LogicalAnd)) return false;
+    while (is_punct(n, PunctuatorId::Star) || is_punct(n, PunctuatorId::Amp)
+           || is_punct(n, PunctuatorId::LogicalAnd)
+           || is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)) {
+        n = peek(p, i, ++off);
+    }
+    return !n || is_punct(n, PunctuatorId::Semicolon)
+        || is_punct(n, PunctuatorId::Comma) || is_punct(n, PunctuatorId::Assign)
+        || is_punct(n, PunctuatorId::Greater)
+        || is_punct(n, PunctuatorId::RightShift);
+}
+
+// `for (B<1 | 2>& e : c)` — does the template-id at `i`, folded only in the
+// main fixpoint, start a range-for's declaration? At the start of a group
+// only that declaration reaches a `:` without a `?`.
+inline bool declares_range_variable(const Node& p, std::size_t i) {
+    const Node* t = peek(p, i);
+    const Node* name = peek(p, i, 2);
+    return t && t->kind == NodeKind::TemplateId && p.kind == NodeKind::ParenGroup
+        && !peek_prev_alive(p, i) && name && name->kind == NodeKind::NameRef
+        && is_punct(peek(p, i, 3), PunctuatorId::Colon);
+}
+
 // #3254 — is the live slot after raw index `last` the parameter list of a
 // function declarator whose declarator-id ends at `last`? Prefold marks
 // the group behind `Type Name<args>` in a declaration scope only.
@@ -3318,6 +3350,27 @@ inline bool comparison_by_operand_after_angle(const Node& p,
                  && (is_kw(intro, KeywordId::Using)
                      || is_kw(intro, KeywordId::Class)
                      || is_kw(intro, KeywordId::Typename)));
+    }
+    // An operand of a conditional or a logical operator. In a block only:
+    // in a declaration scope `&&` may join a requires-clause that a return
+    // type follows, `requires A<T> && B<T> T f();`.
+    if (is_punct(before, PunctuatorId::Question)) return true;
+    if (p.kind == NodeKind::Block
+        && (is_punct(before, PunctuatorId::LogicalAnd)
+            || is_punct(before, PunctuatorId::LogicalOr)
+            || is_punct(before, PunctuatorId::LogicalNot))) {
+        return true;
+    }
+    if (is_punct(before, PunctuatorId::Colon)) {
+        // The `:` of a conditional whose `?` is still raw.
+        for (std::size_t k = head; k-- > 0;) {
+            const Node* n = p.children[k].get();
+            if (is_punct(n, PunctuatorId::Question)) return true;
+            if (is_punct(n, PunctuatorId::Semicolon)
+                || is_punct(n, PunctuatorId::LeftBrace)
+                || is_kw(n, KeywordId::Case)) return false;
+        }
+        return false;
     }
     // The segment opens after a `;`, or after the init-statement that
     // a rule has already folded together with its `;` (a VarDecl, an

@@ -65,6 +65,13 @@ public:
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Ellipsis)) {
             return {};
         }
+        // `B<1 | 2>* p;`, `B<N + 1>& f();`: the argument is still
+        // unfolded, so the type in front is not there yet (#3242).
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Greater)) {
+            const angle::Enclosing open = angle::find_enclosing_angle(
+                p, index_alive_offset(p, i, -1), angle::kBackFuncCallDeclarator);
+            if (open.found && angle::proven_argument_list(p, open.lt_idx)) return {};
+        }
         // #747 — an unfolded `decltype ( … )` to our left is a TYPE in
         // waiting, so `decltype(x) * p` / `decltype(x) & r` is always a
         // declarator, never a deref. `decltype-expr` sits at priority
