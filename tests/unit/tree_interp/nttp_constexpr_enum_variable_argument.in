@@ -1,0 +1,50 @@
+// A constexpr variable of ENUMERATION type as a non-type template
+// argument is its value ([temp.arg.nontype]/2): `constexpr Col g2 =
+// green; Z<int, g2>` is `Z<int, green>` — one instance, and the
+// `Z<T, green>` partial specialisation. The argument used to stay the
+// NAME `g2`: a key of its own beside `Z<int, 1>` and no
+// specialisation. g++ and clang++ return 42.
+enum Col { red, green };
+enum class Sc { a, b };
+constexpr Col g2 = green;
+constexpr Col g3 = g2;
+constexpr Sc sb = Sc::b;
+constexpr int five = 5;
+namespace ns { constexpr Sc sa = Sc::a; }
+template<class T, Col C> struct Z {
+    static int id() { return 1; }
+    static int& n() { static int k = 0; return k; }
+};
+template<class T> struct Z<T, green> {
+    static int id() { return 3; }
+    static int& n() { static int k = 0; return k; }
+};
+template<class T, Sc S> struct W { static int id() { return 1; } };
+template<class T> struct W<T, Sc::b> { static int id() { return 4; } };
+template<int A, int B> struct Y { static int id() { return 1; } };
+template<int A> struct Y<A, 5> { static int id() { return 2; } };
+// Block-scope enumerations stay as written: the two functions' `L` are
+// different types, and so are the two `A<lv>` (#1717 keeps a local
+// enumerator's key apart only through the variable's own spelling).
+template<auto V> struct A { static int& n() { static int c = 0; return c; } };
+int f1() { enum L { p, q }; constexpr L lv = q; return A<lv>::n()++; }
+int f2() { enum L { q, p }; constexpr L lv = q; return A<lv>::n()++; }
+template<const Col& R> struct RR { static int id() { return &R == &g2 ? 9 : 0; } };
+int main() {
+    if (Z<int, g2>::id() != 3) return 50;
+    if (W<int, sb>::id() != 4) return 51;
+    if (Y<0, five>::id() != 2) return 52;
+    if (Z<int, green>::id() != 3) return 53;
+    if (Z<int, g3>::id() != 3) return 54;
+    if (Z<int, red>::id() != 1) return 55;
+    if (W<int, ns::sa>::id() != 1) return 56;
+    Z<int, g2>::n() = 7;
+    if (Z<int, green>::n() != 7) return 57;
+    if (Z<int, (g3)>::n() != 7) return 58;
+    if (RR<g2>::id() != 9) return 59;
+    f1();
+    f1();
+    if (f2() != 0) return 60;
+    if (f1() != 2) return 61;
+    return 42;
+}

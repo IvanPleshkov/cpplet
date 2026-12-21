@@ -2686,6 +2686,68 @@ bool is_template_arg_literal(const Node& arg) {
 }
 
 namespace {
+// wave d20 F13 — a constexpr variable of ENUMERATION type initialised
+// by an enumerator (through other such variables): the enumerator, as a
+// copy of the initializer that names it, or null. `constexpr Col g2 =
+// green;` makes `Z<int, g2>` the template-id `Z<int, green>`
+// ([temp.arg.nontype]/2: the converted constant expression's value) —
+// the integral fold below gives up on an enumeration-typed object, so
+// the argument used to stay the NAME `g2`: a key of its own (a decoy
+// beside `Z<int, 1>`) and no `Z<T, green>` partial specialisation.
+NodePtr enum_variable_enumerator(const Node& arg) {
+    const Node* cur = &arg;
+    for (int hop = 0; hop < 8 && cur; ++hop) {
+        while (cur->kind == NodeKind::ParenExpr && cur->children.size() == 1
+               && cur->children[0]) {
+            cur = cur->children[0].get();
+        }
+        if (cur->kind != NodeKind::NameRef
+            && cur->kind != NodeKind::QualifiedName) {
+            return nullptr;
+        }
+        const Declaration* d = constant_name_decl(*cur);
+        if (!d) return nullptr;
+        if (d->kind == DeclKind::Enumerator) {
+            if (hop == 0) return nullptr;
+            // Only an enumerator with a namespace- or class-scope owner
+            // path: one of a BLOCK-scope enumeration (or of a local
+            // class) is spelled without its function owner (#1717), so
+            // two functions' local `L::q` would share one key. Those
+            // keep the variable's spelling, as before.
+            for (const Scope* sc = d->owning_scope; sc; sc = sc->parent) {
+                if (sc->kind == ScopeKind::Block
+                    || sc->kind == ScopeKind::Function) {
+                    return nullptr;
+                }
+            }
+            if (!d->owning_scope) return nullptr;
+            return deep_copy(*cur);
+        }
+        if (d->kind != DeclKind::Variable || !d->is_constexpr
+            || !d->ast_node || d->ast_node->kind != NodeKind::VarDecl
+            || d->ast_node->children.size() < 3
+            || !d->ast_node->children[0] || !d->ast_node->children[2]) {
+            return nullptr;
+        }
+        // Only an object of enumeration type: an `int` one already
+        // folds to its value, and a reference names the object.
+        const Node* ty = d->ast_node->children[0].get();
+        while (ty && ty->kind == NodeKind::QualifiedType
+               && ty->children.size() == 1) {
+            ty = ty->children[0].get();
+        }
+        if (!ty || (ty->kind != NodeKind::NameRef
+                    && ty->kind != NodeKind::QualifiedName)) {
+            return nullptr;
+        }
+        const Declaration* td = constant_name_decl(*ty);
+        if (!td || !td->ast_node || td->ast_node->kind != NodeKind::EnumDecl)
+            return nullptr;
+        cur = d->ast_node->children[2].get();
+    }
+    return nullptr;
+}
+
 NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
                             const SizeofQuery* sizeof_query) {
     if (is_template_arg_literal(arg)) return nullptr;
@@ -2711,6 +2773,8 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
             bare = bare->children[0].get();
         if (bare->kind != NodeKind::NameRef && bare->kind != NodeKind::QualifiedName)
             folded = fold_floating_constant(arg, ti);
+        else
+            folded = enum_variable_enumerator(*bare);
     }
     // #2266: folding a short/character cast must preserve its actual
     // type, not the promoted evaluation type. Placeholder NTTPs keep
