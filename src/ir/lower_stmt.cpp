@@ -5381,6 +5381,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     }
     v->name = name_n.text;
     v->type = lower_type(*n.children[0]);
+    v->align_req = declared_alignment(n);
     // `int arr[] = {…};` — size-deduced array. `lower_type`
     // returns null for an `ArrayType` without an explicit size
     // child, so we lift the count from the InitList and synthesize

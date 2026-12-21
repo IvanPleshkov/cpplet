@@ -1,0 +1,118 @@
+// [dcl.align] — a variable's `alignas` is the alignment of its storage: a
+// local, a static, a thread_local, a static data member and a
+// namespace-scope variable, whatever the type of the object asks for
+// (`alignas(S) unsigned char buf[sizeof(S)];` hosts an `S`).
+#include <cstdint>
+#include <memory>
+#define AL(p, n) (reinterpret_cast<std::uintptr_t>(&(p)) % (n) == 0)
+namespace scopes {
+struct S { int v; };
+alignas(S) unsigned char g[4]; char gc0; alignas(16) unsigned char g2[3]; char gc1; alignas(64) char g3; alignas(32) static char g4; char gc2; alignas(8) static char g5;
+namespace N { char x; alignas(32) char y; inline char q; alignas(16) inline char z = 3; }
+int run() {
+  char c; alignas(S) unsigned char b[4]; char c2; alignas(8) unsigned char b2[3]; char c3; alignas(8) alignas(16) unsigned char b3[3]; char c4; alignas(16) alignas(4) unsigned char b4[1];
+  if (!AL(g, alignof(S)) || !AL(g2,16) || !AL(g3,64) || !AL(g4,32) || !AL(g5,8)) return 50;
+  if (!AL(N::y,32) || !AL(N::z,16)) return 51;
+  if (!AL(b, alignof(S)) || !AL(b2,8) || !AL(b3,16) || !AL(b4,16)) return 52;
+  return N::z == 3 ? 42 : 53;
+}
+}
+
+namespace blocks {
+int rec(int n) { char c = n; alignas(32) char b[3]; if (!AL(b,32)) return 0; return n ? rec(n - 1) + (c == n) : 1; }
+int run() {
+  char c;
+  { char d; alignas(16) char b[2]; if (!AL(b,16)) return 50; }
+  for (int i = 0; i < 3; ++i) { char d; alignas(64) char b[1]; if (!AL(b,64)) return 51; }
+  auto l = [&] { char d; alignas(32) char b[5]; return AL(b,32); };
+  if (!l()) return 52;
+  if (rec(3) != 4) return 53;
+  static char s0; alignas(32) static char s1[2]; static char s2; alignas(64) static char s3; alignas(32) thread_local char t1; 
+  if (!AL(s1,32) || !AL(s3,64) || !AL(t1,32)) return 54;
+  return 42;
+}
+}
+
+namespace static_members {
+struct X { alignas(32) static inline char s; char p; alignas(16) static inline char t = 4; static char u; alignas(16) static const int k = 5; };
+alignas(32) char X::u = 0;
+template<class T> struct Y { alignas(T) static inline char s[sizeof(T)]; };
+struct alignas(64) Big { char c; };
+int run() { if (!AL(X::s,32)) return 50; if (!AL(X::t,16) || X::t != 4) return 51; if (!AL(X::u,32)) return 52;
+ if (!AL(Y<double>::s, alignof(double)) || !AL(Y<Big>::s, 64)) return 53; return X::k == 5 ? 42 : 54; }
+}
+
+namespace templates {
+template<class T> bool f() { char c; alignas(T) unsigned char b[sizeof(T)]; T* p = reinterpret_cast<T*>(b); *p = T(); return AL(b, alignof(T)); }
+template<class... Ts> bool g() { char c; alignas(Ts...) unsigned char b[3]; return (AL(b, alignof(Ts)) && ...); }
+template<int N> bool h() { char c; alignas(N) unsigned char b[3]; return AL(b, N); }
+template<class T> struct W { bool m() { char c; alignas(T) alignas(16) char b[sizeof(T)]; auto l = [&] { alignas(T) char q; return AL(q, alignof(T)); }; return AL(b,16) && l(); } };
+struct alignas(32) V { int x; };
+int run() {
+  if (!f<int>() || !f<double>() || !f<V>()) return 50;
+  if (!g<char, double, short>() || !g<V, int>()) return 51;
+  if (!h<8>() || !h<64>()) return 52;
+  if (!W<V>().m() || !W<char>().m()) return 53;
+  return 42; }
+}
+
+namespace operands {
+constexpr int A = 16; enum { E8 = 8 };
+constexpr int al(int n) { return n * 2; }
+int run() { char c; alignas(0) char z = 1; alignas(0) alignas(8) char z2; alignas(A) char a; alignas(E8) char b; alignas(al(16)) char d; alignas(alignof(double)) char e; alignas(sizeof(long)) char f; const int L = 32; alignas(L) char h; alignas(long double) char i; using T = double; alignas(T) char j; struct Loc { double q; }; alignas(Loc) char k;
+ if (z != 1 || !AL(z2,8) || !AL(a,16) || !AL(b,8) || !AL(d,32) || !AL(e,alignof(double)) || !AL(f,sizeof(long)) || !AL(h,32) || !AL(i,alignof(long double)) || !AL(j,alignof(double)) || !AL(k,alignof(Loc))) return 50; return 42; }
+}
+
+namespace objects {
+struct D { int v; D(int a) : v(a) { ++n; } ~D() { --n; } static int n; }; int D::n = 0;
+template<class T> struct Vx { T t; Vx(T a) : t(a) {} };
+int run() {
+  { char c; alignas(32) D d(3); alignas(32) D e = 4; alignas(32) D f{5}; if (!AL(d,32) || !AL(e,32) || !AL(f,32) || d.v + e.v + f.v != 12 || D::n != 3) return 50; }
+  if (D::n) return 51;
+  { char c; alignas(32) static D s(7); if (!AL(s,32) || s.v != 7) return 52; }
+  char c; alignas(32) Vx v(9); if (!AL(v,32) || v.t != 9) return 53;
+  alignas(32) auto a = 5; alignas(16) const int k = 6; int arr[k]; alignas(16) constexpr int m = 7; static_assert(m == 7);
+  if (!AL(a,32) || !AL(k,16) || !AL(m,16) || sizeof arr != 6*sizeof(int)) return 54;
+  auto l = [a, k] { return a + k; }; if (l() != 11) return 55;
+  auto l2 = [=] { return a + m; }; if (l2() != 12) return 56;
+  auto l3 = [&] { a = 8; }; l3(); if (a != 8) return 57;
+  alignas(16) D ds[2] = {1, 2}; if (!AL(ds,16) || ds[1].v != 2) return 58;
+  alignas(16) int x[] = {1,2,3}; if (!AL(x,16) || sizeof x != 12) return 59;
+  int t = 0; for (int q : x) t += q; if (t != 6) return 60;
+  alignas(16) int un; un = 3; if (un != 3) return 61;
+  return 42; }
+}
+
+namespace modifiers {
+struct S { int v; }; alignas(16) extern char ex; alignas(16) char ex = 2; char pad; alignas(16) extern char ex2[]; alignas(16) char ex2[3] = {1};
+alignas(S) constexpr unsigned char kc[4] = {1,2,3,4}; alignas(16) constinit int ci = 3; alignas(16) const char* const str = "ab"; alignas(16) S sg{4}; alignas(16) const int post = 5;
+int run() { int const volatile z = 1; return AL(ex,16) && AL(ex2,16) && AL(kc,alignof(S)) && AL(ci,16) && AL(str,16) && AL(sg,16) && AL(post,16) && ex == 2 && str[1] == 'b' && sg.v == 4 && kc[3] == 4 ? 42 : 50; }
+}
+
+namespace statements {
+struct P { int a, b; };
+int run() { P p{1,2}; auto [x, y] = p; if (x + y != 3) return 50; [[maybe_unused]] alignas(16) int m = 3; alignas(16) [[maybe_unused]] int n = 4; if (!AL(m,16) || !AL(n,16)) return 51; goto l; l: alignas(16) char c = 1; if (!AL(c,16)) return 52; switch (1) { case 1: alignas(16) char q; if (!AL(q,16)) return 53; } alignas(16) int (*fp)(int) = nullptr; if (!AL(fp,16)) return 54; return 42; }
+}
+
+namespace construct {
+struct S { int v; S(int a) : v(a) {} };
+int run() {
+  char c = 1;
+  alignas(S) unsigned char buf[sizeof(S)];
+  S* q = std::construct_at(reinterpret_cast<S*>(buf), 6);
+  return (q->v == 6 && c == 1) ? 42 : 50;
+}
+}
+int main() {
+    int r = 0;
+    if ((r = scopes::run()) != 42) return 50 + r % 8;
+    if ((r = blocks::run()) != 42) return 58 + r % 8;
+    if ((r = static_members::run()) != 42) return 66 + r % 8;
+    if ((r = templates::run()) != 42) return 74 + r % 8;
+    if ((r = operands::run()) != 42) return 82 + r % 8;
+    if ((r = objects::run()) != 42) return 90 + r % 8;
+    if ((r = modifiers::run()) != 42) return 98 + r % 8;
+    if ((r = statements::run()) != 42) return 106 + r % 8;
+    if ((r = construct::run()) != 42) return 114 + r % 8;
+    return 42;
+}

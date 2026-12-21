@@ -1578,6 +1578,10 @@ struct Variable {
     // file-scope; at function-scope, plain `thread_local` is
     // implicitly static-storage too.
     bool is_thread_local = false;
+    // The strictest `alignas(…)` of the declaration ([dcl.align]), 0 when
+    // it has none: the storage is aligned to at least this, whatever the
+    // type asks for. Read by the backend's frame record and static blocks.
+    std::int64_t align_req = 0;
     // `constexpr T x = init;` at block scope. [expr.const]/20 makes
     // the initializer MANIFESTLY CONSTANT-EVALUATED, which is
     // observable through `if consteval` / `is_constant_evaluated()`
@@ -2098,6 +2102,9 @@ struct GlobalVar {
     // The cell lives on the per-Machine map, not on Shared, so
     // worker threads don't see main's value (or each other's).
     bool is_thread_local = false;
+    // `Variable::align_req` of a namespace-scope variable or a static data
+    // member.
+    std::int64_t align_req = 0;
     // `constexpr T g = init;` — same [expr.const]/20 rule as
     // `Variable::is_constexpr` (#691): the initializer is manifestly
     // constant-evaluated, so the sub-Machine that computes it runs in

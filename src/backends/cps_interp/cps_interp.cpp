@@ -807,11 +807,19 @@ TypePtr frame_slot_type(const Module& m, const Variable* v, bool param) {
         return const_cast<TypeArena&>(m.types).reference_to(v->type, RefKind::LValue);
     return GuestMemory::byte_repr(m.target, v->type) ? v->type : nullptr;
 }
+// The alignment of a variable's storage of type `t`: the type's, or the
+// declaration's stricter `alignas` ([dcl.align]/5 — a weaker one is
+// ill-formed). A reference's slot is no object.
+std::uint64_t storage_align(const Module& m, TypePtr t, std::int64_t align_req) {
+    const std::int64_t a = type_byte_align(m.target, t);
+    return static_cast<std::uint64_t>(
+        t->kind == TypeKind::Reference ? a : std::max(a, align_req));
+}
 // Append `v` to a record being laid out: at its slot type's target
-// alignment.
+// alignment, or the stricter one its declaration asks for.
 void frame_add(const Module& m, const Variable* v, TypePtr st,
                const Function* owner, std::uint64_t& off, std::uint64_t& al) {
-    const std::uint64_t a = static_cast<std::uint64_t>(type_byte_align(m.target, st));
+    const std::uint64_t a = storage_align(m, st, v->align_req);
     const std::uint64_t sz = static_cast<std::uint64_t>(type_byte_size(m.target, st));
     if (a > 1) off = (off + a - 1) / a * a;
     v->frame_offset = static_cast<std::int64_t>(off);
@@ -1636,11 +1644,12 @@ private:
     }
     // A fresh zero-initialised block for one object of type `t` with
     // static or thread storage duration ([basic.start.static]/2).
-    GuestAddr zeroed_block(TypePtr t, mem::BlockKind kind) {
+    // `align_req`: the declaration's `alignas`.
+    GuestAddr zeroed_block(TypePtr t, mem::BlockKind kind,
+                           std::int64_t align_req) {
         const std::uint64_t s =
             static_cast<std::uint64_t>(type_byte_size(module_->target, t));
-        const std::uint64_t a =
-            static_cast<std::uint64_t>(type_byte_align(module_->target, t));
+        const std::uint64_t a = storage_align(*module_, t, align_req);
         GuestAddr g = gmem().allocate(s, a, kind, t);
         gmem().fill(g, 0, s, boom_fail());
         gmem().null_member_ptrs(g, t, false, boom_fail());   // #2300 T7c-2a
@@ -1653,7 +1662,7 @@ private:
         auto it = shared_->static_bytes.find(v);
         if (it == shared_->static_bytes.end())
             it = shared_->static_bytes.emplace(
-                v, zeroed_block(v->type, mem::BlockKind::Static)).first;
+                v, zeroed_block(v->type, mem::BlockKind::Static, v->align_req)).first;
         out = byte_place(it->second, v->type);
         return true;
     }
@@ -1664,7 +1673,7 @@ private:
         auto it = h.thread_local_bytes_.find(v);
         if (it == h.thread_local_bytes_.end())
             it = h.thread_local_bytes_.emplace(
-                v, zeroed_block(v->type, mem::BlockKind::ThreadLocal)).first;
+                v, zeroed_block(v->type, mem::BlockKind::ThreadLocal, v->align_req)).first;
         out = byte_place(it->second, v->type);
         return true;
     }
@@ -1805,8 +1814,8 @@ private:
         for (const auto& gp : module_->globals) {
             const GlobalVar* g = gp.get();
             if (!global_in_bytes(g)) continue;
-            const std::uint64_t a = static_cast<std::uint64_t>(
-                type_byte_align(module_->target, g->type));
+            const std::uint64_t a =
+                storage_align(*module_, g->type, g->align_req);
             const std::uint64_t s = static_cast<std::uint64_t>(
                 type_byte_size(module_->target, g->type));
             if (a > 1) off = (off + a - 1) / a * a;
@@ -1875,7 +1884,7 @@ private:
         bool fresh = false;
         if (it == h.thread_local_global_bytes_.end()) {
             it = h.thread_local_global_bytes_.emplace(
-                g, zeroed_block(g->type, mem::BlockKind::ThreadLocal)).first;
+                g, zeroed_block(g->type, mem::BlockKind::ThreadLocal, g->align_req)).first;
             fresh = true;
         }
         out = byte_place(it->second, g->type);

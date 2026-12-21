@@ -1253,6 +1253,10 @@ private:
     // #785 — the alignment an `alignas(…)` argument (the ParenExpr /
     // ParenGroup node) requests; 0 = none / not evaluable.
     std::int64_t alignas_value(const Node& paren);
+    // The strictest `alignas(…)` of a variable, 0 when it has none or none
+    // can be stated: a VarDecl's hang on its declarator's name
+    // (alignas-spec rule), a data member's sit in its DeclModifierList.
+    std::int64_t declared_alignment(const Node& decl);
 
     static const Node* find_classbody(const Node& cd);
 

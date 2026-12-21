@@ -117,8 +117,7 @@ public:
         // `ast_helpers::nonstatic_data_member`, never test the bare
         // child for VarDecl. A multi-declarator member gets the
         // specifier on every declarator (`clone_leading_decl_modifiers`
-        // replays it). Anywhere else the specifier changes no layout
-        // cpplet models and is dropped.
+        // replays it).
         const bool member_var =
             p.kind == NodeKind::ClassBody
             && (dec->kind == NodeKind::VarDecl
@@ -137,6 +136,31 @@ public:
                 rep->children.push_back(std::move(p.children[dec_idx]));
             }
             return {dec_idx + 1 - i, std::move(rep), {}, {}};
+        }
+        // A local, static or namespace-scope VARIABLE's specifier is the
+        // alignment of its storage ([dcl.align]/1) and appertains to the
+        // declared entity, so it hangs on the declarator's name: `(NameRef
+        // buf (TokenKw alignas (paren)))`, one child per specifier. Not
+        // the member's wrapper: a statement-level DeclModifierList makes
+        // another kind of declaration of it for the passes that rewrite
+        // plain VarDecls (a coroutine's locals, a header declaration).
+        // On anything else — a function, a class behind a modifier — it
+        // says nothing cpplet models and is dropped.
+        Node* var = p.children[dec_idx].get();
+        while (var && var->kind == NodeKind::DeclModifierList) {
+            var = var->children.empty() ? nullptr : var->children.back().get();
+        }
+        if (var && var->kind == NodeKind::VarDecl && var->children.size() >= 2) {
+            Node* name = var->children[1].get();
+            while (name && name->kind == NodeKind::QualifiedName) {
+                name = name->children.empty() ? nullptr
+                                              : name->children.back().get();
+            }
+            if (name && name->kind == NodeKind::NameRef) {
+                NodePtr spec = std::move(p.children[i]);
+                spec->children.push_back(std::move(p.children[arg_idx]));
+                name->children.push_back(std::move(spec));
+            }
         }
         return {dec_idx + 1 - i, std::move(p.children[dec_idx]), {}, {}};
     }

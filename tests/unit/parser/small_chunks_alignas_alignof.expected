@@ -1,7 +1,10 @@
 (Root
   (VarDecl
     (BuiltinType int)
-    (NameRef aligned_var))
+    (NameRef aligned_var
+      (TokenKw alignas
+        (ParenExpr
+          (IntegerLit 16)))))
   (ClassDecl class
     (NameRef Padded)
     (TokenKw alignas

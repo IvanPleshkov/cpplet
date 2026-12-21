@@ -1508,6 +1508,33 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
     return v ? *v : -1;
 }
 
+std::int64_t Lowerer::declared_alignment(const Node& decl) {
+    const Node* n = &decl;
+    if (n->kind == NodeKind::VarDecl) {
+        n = n->children.size() >= 2 ? n->children[1].get() : nullptr;
+        while (n && n->kind == NodeKind::QualifiedName) {
+            n = n->children.empty() ? nullptr : n->children.back().get();
+        }
+        if (!n || n->kind != NodeKind::NameRef) return 0;
+    }
+    std::int64_t strictest = 0;
+    for (std::size_t k = 0; k < n->children.size(); ++k) {
+        const Node* kw = n->children[k].get();
+        if (!kw || kw->kind != NodeKind::TokenKw
+            || kw->keyword_id != KeywordId::Alignas) {
+            continue;
+        }
+        const Node* arg = !kw->children.empty() ? kw->children[0].get()
+                        : k + 1 < n->children.size()
+                            ? n->children[k + 1].get() : nullptr;
+        if (arg && (arg->kind == NodeKind::ParenExpr
+                    || arg->kind == NodeKind::ParenGroup)) {
+            strictest = std::max(strictest, alignas_value(*arg));
+        }
+    }
+    return strictest;
+}
+
 // A bit-field's width as a constant, -1 when the constant evaluator
 // can't reach it (dependent, or not yet folded).
 std::int64_t Lowerer::bit_field_width(const Node& width) {
@@ -3606,6 +3633,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                         ? n.children[2].get()
                         : nullptr);
             }
+            const std::int64_t align_req = declared_alignment(n);
             current_scope_ = saved_scope;
             if (!type) return;
             auto gv = std::make_unique<GlobalVar>();
@@ -3614,6 +3642,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             gv->start_loc = n.start_loc;
             gv->ast_back = &n;
             gv->is_thread_local = is_thread_local;
+            gv->align_req = align_req;
             // #691 — a `constexpr` global's initializer is manifestly
             // constant-evaluated ([expr.const]/20).
             gv->is_constexpr = d->is_constexpr;
@@ -3793,8 +3822,10 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 bool has_static = false;
                 bool has_inline = false;
                 bool has_thread_local = false;
+                std::vector<const Node*> modifier_lists;
                 const Node* vd = mem.get();
                 while (vd && vd->kind == NodeKind::DeclModifierList) {
+                    modifier_lists.push_back(vd);
                     for (const auto& kw : vd->children) {
                         if (kw && kw->kind == NodeKind::TokenKw
                             && kw->keyword_id == KeywordId::Static) {
@@ -3861,6 +3892,10 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 Scope* saved_scope = current_scope_;
                 current_scope_ = cls_scope;
                 TypePtr type = lower_type(*vd->children[0]);
+                std::int64_t align_req = 0;
+                for (const Node* list : modifier_lists) {
+                    align_req = std::max(align_req, declared_alignment(*list));
+                }
                 current_scope_ = saved_scope;
                 if (!type) continue;
                 // #2201: scalar constexpr objects are collected on use by
@@ -3883,6 +3918,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 // declaration of it), one object per thread
                 // ([basic.stc.thread]/1), as for a namespace-scope one.
                 gv->is_thread_local = has_thread_local;
+                gv->align_req = align_req;
                 global_var_map_[d] = gv.get();
                 static_member_access_scopes_[gv.get()] = cls_scope;
                 // #3191 — an in-class DEFINITION of a class the namespace
