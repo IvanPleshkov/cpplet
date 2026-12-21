@@ -3715,6 +3715,13 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             if (expr.children.empty() || !expr.children[0]) {
                 return std::nullopt;
             }
+            // #1840 — `-e` provably calling a user `operator-(E)` is a
+            // call: the AST folder answers it (the built-in below when it
+            // cannot).
+            if (semantics::operator_may_call_user_function(expr)) {
+                const semantics::FoldCallArgumentsScope call_arguments;
+                if (auto v = semantics::nttp_value(expr, module_->target.info, {})) return v;
+            }
             auto inner = eval_int_constexpr(*expr.children[0], vars,
                                               active_calls, depth + 1);
             if (!inner) return std::nullopt;
@@ -3731,6 +3738,17 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
         case NodeKind::BinaryOp: {
             if (expr.children.size() != 2 || !expr.children[0]
                 || !expr.children[1]) return std::nullopt;
+            // #1840 — an operator that provably calls a user operator
+            // function (`constexpr int operator+(E, unsigned long)` over
+            // an enumerator) is a CALL of it ([over.match.oper]/2): the
+            // AST folder evaluates it with its operands as arguments —
+            // every caller asks for a VALUE (a bound, a bit-field width,
+            // a constant's initializer). When it cannot, the built-in
+            // arithmetic below answers, as before #1840.
+            if (semantics::operator_may_call_user_function(expr)) {
+                const semantics::FoldCallArgumentsScope call_arguments;
+                if (auto v = semantics::nttp_value(expr, module_->target.info, {})) return v;
+            }
             // Short-circuit for `&&` / `||`: don't evaluate RHS
             // unless LHS doesn't decide the result.
             if (expr.punct_id == PunctuatorId::LogicalAnd
@@ -4080,8 +4098,10 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         out->type = t;
         return out;
     }
+    // #1840 — not when the operator calls a user `operator-(E)`.
     if (init.kind == NodeKind::UnaryOp
         && !init.children.empty() && init.children[0]
+        && !semantics::operator_may_call_user_function(init)
         && (init.punct_id == PunctuatorId::Minus
             || init.punct_id == PunctuatorId::Plus
             || init.punct_id == PunctuatorId::Tilde)) {

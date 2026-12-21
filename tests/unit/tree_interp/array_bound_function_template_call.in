@@ -1,0 +1,31 @@
+// #1817 #2711 — an array bound is a VALUE: a constexpr call in it is
+// evaluated with its parameters bound to its arguments, also when the
+// resolver pins the call only at lowering time — a function template
+// whose bound is deduced from the argument (`len("xy")`, `count(x)`), a
+// loop, a `constexpr` local initialised by such calls. `int arr[len("xy")]`
+// read 0 at namespace scope; the others were refused ("array bound is not
+// an integral constant expression cpplet can evaluate").
+template <unsigned long N> constexpr unsigned long len(const char (&)[N]) { return N; }
+template <class T, int N> constexpr int count(const T (&)[N]) { return N; }
+constexpr int fib(int n) {
+    int a = 0, b = 1;
+    for (int i = 0; i < n; ++i) { int t = a + b; a = b; b = t; }
+    return a;
+}
+int arr_g[len("xy")];
+int main() {
+    int x[5] = {};
+    int a[fib(10)];
+    int f[count(x)];
+    char k[len("abcd")];
+    constexpr int n = fib(5) + count(x);
+    int m[n];
+    if (sizeof arr_g != 3 * sizeof(int)) return 50;
+    if (sizeof a != 55 * sizeof(int)) return 51;
+    if (sizeof f != 5 * sizeof(int)) return 52;
+    if (sizeof k != 5) return 53;
+    if (sizeof m != 10 * sizeof(int)) return 54;
+    f[4] = 3; k[4] = 4;
+    if (f[4] + k[4] != 7) return 55;
+    return 42;
+}

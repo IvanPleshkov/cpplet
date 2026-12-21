@@ -1,0 +1,102 @@
+// #1840 — an operator function the folder finds for an enumerator operand
+// is a call only when it is a VIABLE candidate ([over.match.oper]/3.2,
+// [over.match.viable]); otherwise the operator is the built-in one, in
+// every constant position: enumerator, array bound, template argument,
+// alignas, bit-field width. Each value checked against g++/clang (x86_64,
+// -m32, aarch64).
+struct OS {};
+enum Flag { Bit0, Bit1, Bit2 };
+OS& operator<<(OS& os, Flag f);          // 1st parameter: no int converts to OS&
+enum { M = 1 << Bit2 };
+char bound1[1 << Bit2];
+template<int N> struct Arr { int a[N]; };
+struct alignas(1 << Bit2) Q { char c; };
+struct BF1 { unsigned x : 1 << Bit1; unsigned y : 4; };
+
+// a constexpr variable initialised through a user operator, then cast in a bound
+enum class P : unsigned { r = 0400, w = 0200 };
+constexpr P operator|(P x, P y) noexcept {
+  return static_cast<P>(static_cast<unsigned>(x) | static_cast<unsigned>(y));
+}
+constexpr P pv = P::r | P::w;
+char bound2[static_cast<int>(pv)];
+
+// [dcl.enum]/5 with an opaque declaration: inside the list k1 | k2 is int | int
+enum Fl2 : int;
+constexpr int operator|(Fl2, Fl2) { return 100; }
+enum Fl2 : int { k1 = 1, k2 = 2, k3 = k1 | k2 };
+constexpr Fl2 k4 = Fl2(int(k1 | k2) - 97);   // after the brace: the call, 100
+
+// a global operator hidden by Q's own operator| and not in N (ADL): built-in
+namespace N { enum E { A = 1, B = 2 }; }
+constexpr int operator|(N::E, N::E) { return 100; }
+namespace Q2 {
+  struct Z {};
+  constexpr int operator|(Z, Z) { return 7; }
+  enum { X = N::A | N::B };
+  char arr[N::A | N::B];
+  int f() { return N::A | N::B; }
+}
+
+// a non-const lvalue reference cannot bind the enumerator: built-in
+enum R { RA = 1, RB = 2 };
+constexpr int operator|(R&, R) { return 100; }
+enum { RX = RA | RB };
+char bound3[RA | RB];
+
+// a viable user operator gives a bit-field its width (2, never 5)
+enum W { WA = 1, WB = 4 };
+constexpr int operator|(W, W) { return 2; }
+struct BF2 { unsigned x : WA | WB; unsigned y : 4; };
+
+// a by-value class parameter (no constructor from an int) and a class
+// whose only constructor is explicit: never viable, built-in
+struct Dbg { int n; };
+Dbg operator<<(Dbg d, Flag f);
+enum { DM = 1 << Bit2 };
+struct BF3 { unsigned x : 1 << Bit1; };
+enum X1 { XA = 1, XB = 2 };
+struct XC { int v; explicit constexpr XC(X1 e) : v(e) {} };
+constexpr int operator|(XC, X1) { return 8; }
+enum { XZ = XA | XB };
+
+// the bitmask idiom in a template argument, through a cast: the call
+template<int N> struct TA { char a[N]; };
+template<unsigned N> struct TU { char a[N]; };
+
+// an operator found by unqualified lookup only (declared in MS, the
+// enumeration in N2): the call, in a namespace-scope bound too
+namespace N2 { enum F { C = 1, D = 2 }; }
+namespace MS {
+  constexpr int operator|(N2::F, N2::F) { return 50; }
+  char a4[N2::C | N2::D];
+  enum { InM = N2::C | N2::D };
+}
+
+int main() {
+  if (M != 4) return 50;
+  if (sizeof(bound1) != 4) return 51;
+  if (sizeof(Arr<1 << Bit2>) != 4 * sizeof(int)) return 52;
+  if (alignof(Q) != 4) return 53;
+  BF1 b1{};
+  b1.x = 7; b1.y = 9;
+  if (b1.x != 3 || b1.y != 9) return 54;
+  if (sizeof(bound2) != 0600) return 55;
+  if (k3 != 3) return 56;
+  if (k4 != 3) return 57;
+  if (Q2::X != 3 || sizeof(Q2::arr) != 3 || Q2::f() != 3) return 58;
+  if (RX != 3 || sizeof(bound3) != 3) return 59;
+  int r = RA | RB;
+  if (r != 3) return 60;
+  BF2 b2{};
+  b2.x = 7; b2.y = 9;
+  if (b2.x != 3 || b2.y != 9) return 61;
+  BF3 b3{};
+  b3.x = 7;
+  if (DM != 4 || b3.x != 3) return 62;
+  if (XZ != 3) return 63;
+  if (sizeof(TA<static_cast<int>(P::r | P::w)>) != 0600) return 64;
+  if (sizeof(TU<unsigned(P::r | P::w)>) != 0600) return 65;
+  if (sizeof(MS::a4) != 50 || MS::InM != 50) return 66;
+  return 42;
+}

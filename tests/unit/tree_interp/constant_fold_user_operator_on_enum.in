@@ -1,0 +1,60 @@
+// #1840 — an operator over an enumeration operand that the resolver
+// pinned to a user operator FUNCTION is a call of it ([over.match.oper]/2)
+// in every constant evaluator: an array bound, a static constexpr member,
+// a constexpr local, an enumerator, a static_assert. It was folded as the
+// built-in operator (`A + sizeof(int)` was 5, not 100), silently.
+enum E { A = 1 };
+using size_type = decltype(sizeof(0));
+constexpr int operator+(E, size_type) { return 100; }
+constexpr int operator-(E) { return 7; }
+enum class F { x = 3 };
+constexpr int operator*(F f, int k) { return static_cast<int>(f) * k + 1; }
+struct S { static constexpr int m = A + sizeof(char); static constexpr int n = -A; };
+enum G { g = 2, h = A + sizeof(char) };
+// A candidate that is not viable leaves the built-in operator:
+// `f1 | 4` cannot call `operator|(Fl, Fl)` (4 is no `Fl`).
+enum Fl : int { f1 = 1, f2 = 2 };
+constexpr Fl operator|(Fl a, Fl b) { return Fl(int(a) | int(b) | 8); }
+enum { both = f1 | 4 };
+constexpr Fl fx = f1 | f2;
+// Inside its own body an enumerator has its initializer's type
+// ([dcl.enum]/5), and a function declared after the expression is no
+// candidate ([basic.scope.pdecl]): these stay built-in.
+enum Fl2 { k1 = 1, k2 = 2, k3 = k1 | k2 };
+enum E2 { B = 1 };
+enum { early = B + 1u };
+int early_arr[B + 1u];
+constexpr int operator|(Fl2, Fl2) { return 100; }
+constexpr int operator+(E2, unsigned) { return 100; }
+enum { late = B + 1u };
+int main() {
+    int arr[A + sizeof(int)];
+    if (sizeof(arr) != 100 * sizeof(int)) return 50;
+    if (S::m != 100) return 51;
+    if (S::n != 7) return 52;
+    int b[-A];
+    if (sizeof(b) != 7 * sizeof(int)) return 53;
+    constexpr int k = A + sizeof(long);
+    if (k != 100) return 54;
+    static_assert(A + sizeof(short) == 100);
+    int d[F::x * 2];
+    if (sizeof(d) != 7 * sizeof(int)) return 55;
+    if (h != 100) return 56;
+    // Built-in controls: no user operator takes these operands.
+    int c[g + 1];
+    if (sizeof(c) != 3 * sizeof(int)) return 57;
+    int e[A * 3];
+    if (sizeof(e) != 3 * sizeof(int)) return 58;
+    if (both != 5) return 59;
+    int q[f1 | 4];
+    if (sizeof(q) != 5 * sizeof(int)) return 60;
+    if (fx != 11) return 61;
+    int r[f1 | f2];
+    if (sizeof(r) != 11 * sizeof(int)) return 62;
+    if (k3 != 3) return 63;
+    if (early != 2) return 64;
+    if (sizeof(early_arr) != 2 * sizeof(int)) return 65;
+    if (late != 100) return 66;
+    if ((k1 | k2) != 100) return 67;
+    return 42;
+}

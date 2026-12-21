@@ -985,6 +985,13 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // buf[sizeof(object)]` for a constexpr object of class
                     // type, whose IR `sizeof` is not formed while classes
                     // are being laid out.
+                    // #2711 / #1817 — a bound is a VALUE question (a size,
+                    // never a key), asked as `reduce_bound_to_value` asks
+                    // it: a constexpr call's parameters are bound to its
+                    // arguments, so a call the resolver pinned only now
+                    // (`count(x)` / `len("xy")` to their instances, a
+                    // member call `lv.size()`) is evaluated too.
+                    const semantics::FoldCallArgumentsScope call_arguments;
                     v = semantics::nttp_value(
                         *t.children[1], module_->target.info,
                         [this](const Node& q) {

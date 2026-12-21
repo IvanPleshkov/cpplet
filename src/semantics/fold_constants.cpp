@@ -1629,6 +1629,345 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
     }
 }
 
+// The value of a call of the constexpr function (or captureless lambda)
+// `fn`, with the argument expressions `args`, its result converted to
+// `ret_type` when one is declared. #1840: shared by the CallExpr leg and a
+// built-in-looking operator the resolver pinned to an operator function.
+FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
+                               const std::vector<const Node*>& args, int depth,
+                               const EvalCtx& ctx) {
+    const target::TargetInfo& ti = *ctx.ti;
+    // #1840 — a result of ENUMERATION type (`constexpr Fl operator|(Fl,
+    // Fl)`) is held as the enumeration's value, the way an enumeration
+    // parameter is bound below.
+    auto as_enum_value = [&](const Node* type, const FoldedValue& v) -> FoldedValue {
+        const Node* ed = enum_decl_of_type(type);
+        if (!ed) return {};
+        NodePtr storage;
+        const Node* as = enum_promotion_type(*ed, storage, ti);
+        if (!as) as = enum_underlying_type(*ed, storage, ti);
+        return as ? cast_to_builtin(ti, as, v) : FoldedValue{};
+    };
+    auto returned = [&](const FoldedValue& v) {
+        if (!ret_type) return v;
+        const FoldedValue r = cast_to_builtin(ti, ret_type, v);
+        if (r.kind != FoldedValue::None || v.kind == FoldedValue::None) return r;
+        return as_enum_value(ret_type, v);
+    };
+    const Node* body = nullptr;
+    const Node* params = nullptr;
+    for (const auto& child : fn->children) {
+        if (child && child->kind == NodeKind::Block) body = child.get();
+        if (child && child->kind == NodeKind::ParamList) params = child.get();
+    }
+    if (!params || !body) return {};
+    const bool one_return = body->children.size() == 1 && body->children[0]
+        && body->children[0]->kind == NodeKind::ReturnStmt
+        && body->children[0]->children.size() == 1 && body->children[0]->children[0];
+    if (!one_return && !g_fold_call_arguments) return {};
+    ConstexprFrame bound;
+    if (params->children.size() != args.size()) return {};
+    for (std::size_t i = 0; i < params->children.size(); ++i) {
+        const Node* param = params->children[i].get();
+        const Node* arg = args[i];
+        if (!param || !arg || param->kind != NodeKind::ParamDecl || param->is_pack
+            || param->children.empty() || !param->children[0]
+            || arg->kind == NodeKind::PackExpansion) return {};
+        // A parameter of class (or any non-integral) type is
+        // bound to NO value: a body that reads it stays
+        // unknown, one that never does (`ok(A) { return
+        // true; }`) folds. Its argument is a constant
+        // expression in a valid call, so its value is moot.
+        if (!nttp_param_builtin(*param->children[0])) {
+            // #1840 — a parameter of ENUMERATION type holds its
+            // argument's value: an unscoped one in the type it promotes
+            // to ([conv.prom]/3-4, as the folder carries every value
+            // promoted), a scoped one in its underlying type (it never
+            // promotes; only casts and comparisons read it). A value
+            // the folder cannot give leaves it unbound, as before.
+            FoldedValue held;
+            if (enum_decl_of_type(param->children[0].get()))
+                held = as_enum_value(param->children[0].get(), eval(*arg, depth, ctx));
+            bound.emplace_back(param, held);
+            continue;
+        }
+        const FoldedValue value =
+            cast_to_builtin(ti, param->children[0].get(), eval(*arg, depth, ctx));
+        if (value.kind == FoldedValue::None) return {};
+        bound.emplace_back(param, value);
+    }
+    EvalCtx fresh(ti);
+    fresh.leg = ctx.leg;
+    if (one_return) {
+        if (!bound.empty()) fresh.params = &bound;
+        return returned(eval(*body->children[0]->children[0], depth + 1, fresh));
+    }
+    fresh.params = &bound;
+    FoldedValue result;
+    int budget = 512;
+    if (exec_constexpr_stmt(*body, bound, depth + 1, fresh, result, budget)
+        != StmtResult::Returned) return {};
+    return returned(result);
+}
+
+// #1840 — does operator function `d` carry this operator's own name
+// (`operator+` for `+`)? A rewritten candidate (`a != b` through
+// `operator==`) is not a call of it.
+bool pin_names_this_operator(const Declaration& d, const Node& expr) {
+    constexpr std::string_view kw = "operator";
+    std::string_view n = d.name;
+    if (n.size() <= kw.size() || n.substr(0, kw.size()) != kw) return false;
+    n.remove_prefix(kw.size());
+    while (!n.empty() && n.front() == ' ') n.remove_prefix(1);
+    const std::string_view op = punct_spelling(expr.punct_id);
+    return !op.empty() && n == op;
+}
+
+bool is_scoped_enum(const Node& ed);   // below
+
+// The innermost enclosing namespace of the declaration whose scope is `s`
+// ([basic.lookup.argdep]/3: an enumeration's associated namespace).
+const Scope* innermost_namespace(const Scope* s) {
+    while (s && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global) s = s->parent;
+    return s;
+}
+
+// #1840 — what the folder can PROVE about an operand's type: an integral
+// prvalue, or a prvalue of enumeration `enum_decl` (an enumerator, or a
+// user operator returning the enumeration). Anything else is Unknown, and
+// no user operator is provably viable on it.
+struct OperandShape {
+    enum Kind { Unknown, Integral, Enum } kind = Unknown;
+    const Node* enum_decl = nullptr;
+};
+
+const Declaration* provable_user_operator(const Node& expr, const Node* enum_being_defined,
+                                          int depth);
+
+OperandShape shape_of_type(const Node* t) {
+    OperandShape s;
+    if (!t) return s;
+    if (const Node* ed = enum_decl_of_type(t)) {
+        s.kind = OperandShape::Enum;
+        s.enum_decl = ed;
+        return s;
+    }
+    if (const Node* b = nttp_param_builtin(*t); b && int_kind_of(*b)) s.kind = OperandShape::Integral;
+    return s;
+}
+
+OperandShape operand_shape(const Node* e, const Node* enum_being_defined, int depth) {
+    OperandShape s;
+    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()) e = e->children[0].get();
+    if (!e || depth > 8) return s;
+    switch (e->kind) {
+        case NodeKind::IntegerLit: case NodeKind::CharLit: case NodeKind::BoolLit:
+        case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+            s.kind = OperandShape::Integral;
+            return s;
+        case NodeKind::BinaryOp: case NodeKind::UnaryOp: {
+            if (const Declaration* f = provable_user_operator(*e, enum_being_defined, depth + 1))
+                return shape_of_type(f->ast_node->children[0].get());
+            if (e->resolved_decl) return s;   // a call the folder cannot prove: unknown
+            // The built-in operator over integral / unscoped-enumeration
+            // operands yields an integral prvalue.
+            for (const auto& c : e->children) {
+                const OperandShape o = operand_shape(c.get(), enum_being_defined, depth + 1);
+                if (o.kind == OperandShape::Unknown
+                    || (o.kind == OperandShape::Enum && is_scoped_enum(*o.enum_decl)))
+                    return s;
+            }
+            s.kind = OperandShape::Integral;
+            return s;
+        }
+        default:
+            break;
+    }
+    const Declaration* en = enumerator_decl(*e);
+    // [dcl.enum]/5: before its enumeration's closing brace an enumerator
+    // has its initializer's type, which the folder does not track.
+    if (!en || !en->enum_decl_node || en->enum_decl_node == enum_being_defined) return s;
+    s.kind = OperandShape::Enum;
+    s.enum_decl = en->enum_decl_node;
+    return s;
+}
+
+// The enumeration a parameter type names: as `enum_decl_of_type` reads
+// it, or — a qualified name whose last component the scope builder left
+// unpinned (`operator|(N::E, N::E)` declared outside `N`) — that
+// component looked up in the scope its pinned qualifier introduces.
+const Node* param_enum_decl(const Node* t) {
+    if (const Node* ed = enum_decl_of_type(t)) return ed;
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) t = t->children[0].get();
+    if (!t || t->kind != NodeKind::QualifiedName || t->children.size() < 2) return nullptr;
+    const Node* last = t->children.back().get();
+    const Node* qual = t->children[t->children.size() - 2].get();
+    if (!last || !qual || last->kind != NodeKind::NameRef || last->resolved_decl
+        || !qual->resolved_decl || !qual->resolved_decl->introduced_scope)
+        return nullptr;
+    const Scope* sc = qual->resolved_decl->introduced_scope;
+    const auto it = sc->by_name.find(std::string_view(last->text));
+    if (it == sc->by_name.end()) return nullptr;
+    const Node* found = nullptr;
+    for (const Declaration* d : it->second) {
+        if (!d || !d->ast_node || d->ast_node->kind != NodeKind::EnumDecl) continue;
+        if (found && found != d->ast_node) return nullptr;
+        found = d->ast_node;
+    }
+    return found;
+}
+
+// Does parameter type `t` PROVABLY accept the operand ([over.match.viable]):
+// its own enumeration (by value, `const E&`, `E&&`) for a prvalue of that
+// enumeration — `names_enum` is then set —, or an integral parameter for
+// an integral prvalue or an unscoped enumeration's prvalue. Everything
+// else (a class, whose converting constructors are not modelled, a
+// non-const lvalue reference, a pointer, a floating or a dependent type)
+// is not taken as viable: the operator then stays the built-in one.
+bool param_provably_accepts(const Node* t, const OperandShape& op, bool& names_enum) {
+    if (!t || op.kind == OperandShape::Unknown) return false;
+    if (t->kind == NodeKind::ReferenceType) {
+        if (t->children.empty() || !t->children[0]) return false;
+        const Node* referred = t->children[0].get();
+        const bool binds_prvalue = t->punct_id == PunctuatorId::LogicalAnd
+            || (t->punct_id == PunctuatorId::Amp
+                && value_category::is_const_qualified_type(referred));
+        if (!binds_prvalue) return false;
+        t = referred;
+    }
+    if (const Node* pe = param_enum_decl(t)) {
+        if (op.kind != OperandShape::Enum || pe != op.enum_decl) return false;
+        names_enum = true;
+        return true;
+    }
+    // `decltype(sizeof(0))` (std::size_t spelled portably), through
+    // pinned aliases.
+    const Node* bare = t;
+    for (int hop = 0; bare && hop < 16; ++hop) {
+        bare = ast_helpers::peel_cv(bare);
+        if (!bare || bare->kind == NodeKind::BuiltinType || bare->kind == NodeKind::DecltypeExpr)
+            break;
+        const Declaration* d = bare->resolved_decl;
+        if (!d && bare->kind == NodeKind::QualifiedName && !bare->children.empty()
+            && bare->children.back())
+            d = bare->children.back()->resolved_decl;
+        bare = (d && d->kind == DeclKind::Type && d->ast_node)
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+    }
+    const bool integral_param =
+        (bare && bare->kind == NodeKind::DecltypeExpr && !bare->children.empty()
+         && bare->children[0]
+         && (bare->children[0]->kind == NodeKind::SizeofExpr
+             || bare->children[0]->kind == NodeKind::SizeofType))   // std::size_t
+        || [&] { const Node* b = nttp_param_builtin(*t); return b && int_kind_of(*b); }();
+    if (!integral_param) return false;
+    return op.kind == OperandShape::Integral || !is_scoped_enum(*op.enum_decl);
+}
+
+// The parameter types of function `f`, or false when it has no plain
+// parameter list taking `n` arguments.
+bool operator_params(const Declaration& f, std::size_t n, std::vector<const Node*>& out) {
+    if (!f.ast_node) return false;
+    const Node* params = nullptr;
+    for (const auto& c : f.ast_node->children)
+        if (c && c->kind == NodeKind::ParamList) params = c.get();
+    if (!params || params->children.size() != n) return false;
+    for (const auto& p : params->children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->children.empty()) return false;
+        out.push_back(p->children[0].get());
+    }
+    return true;
+}
+
+// Is `f` a non-template constexpr operator function declared before
+// `expr` ([basic.scope.pdecl]) whose every parameter provably accepts its
+// operand, one of them being an operand's own enumeration
+// ([over.match.oper]/3.2)?
+bool provably_viable(const Declaration& f, const Node& expr,
+                     const std::vector<OperandShape>& ops) {
+    if (f.kind != DeclKind::Function || f.is_template || !f.ast_node
+        || f.ast_node->children.empty() || !f.ast_node->children[0]
+        || !pin_names_this_operator(f, expr))
+        return false;
+    const std::uint32_t declared_at = f.first_decl_order ? f.first_decl_order : f.ast_node->tu_order;
+    if (declared_at && expr.tu_order && declared_at > expr.tu_order) return false;
+    std::vector<const Node*> params;
+    if (!operator_params(f, ops.size(), params)) return false;
+    bool names_enum = false;
+    for (std::size_t i = 0; i < params.size(); ++i)
+        if (!param_provably_accepts(params[i], ops[i], names_enum)) return false;
+    return names_enum;
+}
+
+// #1840 — the operator FUNCTION an operator expression over enumeration
+// operands PROVABLY calls, or null when the folder cannot prove one (the
+// built-in operator's value then stands, as before #1840). The resolver's
+// pin when there is one and it is provably viable (a pin to a candidate
+// that is not — `std::ostream& operator<<(std::ostream&, Flag)` for
+// `1 << Bit2` — is ignored); before resolution, the one provably viable
+// `operator@` argument-dependent lookup finds in the enumeration's
+// innermost enclosing namespace ([basic.lookup.argdep]/3). A provably
+// viable candidate taking the enumeration exactly beats the built-in
+// (or the program is ambiguous); two such candidates are left to the
+// resolver.
+const Declaration* provable_user_operator(const Node& expr, const Node* enum_being_defined,
+                                          int depth) {
+    if ((expr.kind != NodeKind::BinaryOp && expr.kind != NodeKind::UnaryOp)
+        || expr.children.empty() || depth > 8)
+        return nullptr;
+    const std::string_view op = punct_spelling(expr.punct_id);
+    if (op.empty()) return nullptr;
+    std::vector<OperandShape> ops;
+    const Node* first_enum = nullptr;
+    for (const auto& c : expr.children) {
+        ops.push_back(operand_shape(c.get(), enum_being_defined, depth + 1));
+        if (ops.back().kind == OperandShape::Unknown) return nullptr;
+        if (!first_enum && ops.back().kind == OperandShape::Enum) first_enum = ops.back().enum_decl;
+    }
+    if (!first_enum) return nullptr;
+    if (const Declaration* d = expr.resolved_decl) {
+        if (d->kind != DeclKind::Function) return nullptr;
+        return provably_viable(*d, expr, ops) ? d : nullptr;
+    }
+    const Declaration* ed = nullptr;
+    for (const auto& c : expr.children) {
+        const Node* o = peel_sizeof_parens(c.get());
+        const Declaration* en = o ? enumerator_decl(*o) : nullptr;
+        if (en && en->enum_decl_node == first_enum) { ed = en; break; }
+    }
+    if (!ed) return nullptr;   // the enumeration came from a call's result
+    const Scope* ns = innermost_namespace(ed->owning_scope);
+    if (!ns) return nullptr;
+    const std::string name = "operator" + std::string(op);
+    const auto it = ns->by_name.find(std::string_view(name));
+    if (it == ns->by_name.end()) return nullptr;
+    const Declaration* found = nullptr;
+    for (const Declaration* f : it->second) {
+        if (!f || !provably_viable(*f, expr, ops)) continue;
+        if (found && found->ast_node != f->ast_node) return nullptr;
+        found = f;
+    }
+    return found;
+}
+
+// #1840 — the value of an operator expression that provably calls the
+// operator function `d`: a call of it with the operands as its
+// arguments. Only a constexpr function defined here; unknown otherwise,
+// and the caller then answers with the built-in operator, as before.
+FoldedValue eval_operator_call(const Declaration& d, const Node& expr, int depth,
+                               const EvalCtx& ctx) {
+    if ((!d.is_constexpr && !d.is_consteval) || !d.ast_node
+        || d.ast_node->kind != NodeKind::FuncDef || depth >= kMaxNameFoldDepth)
+        return {};
+    std::vector<const Node*> operands;
+    for (const auto& c : expr.children) {
+        if (!c) return {};
+        operands.push_back(c.get());
+    }
+    return eval_function_body(d.ast_node, d.ast_node->children[0].get(), operands,
+                              depth, ctx);
+}
+
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     const target::TargetInfo& ti = *ctx.ti;
     switch (expr.kind) {
@@ -1886,54 +2225,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     ret_type = fn->children.empty() ? nullptr : fn->children[0].get();
                     if (!ret_type) return {};
                 }
-                auto returned = [&](const FoldedValue& v) {
-                    return ret_type ? cast_to_builtin(ti, ret_type, v) : v;
-                };
-                const Node* body = nullptr;
-                const Node* params = nullptr;
-                for (const auto& child : fn->children) {
-                    if (child && child->kind == NodeKind::Block) body = child.get();
-                    if (child && child->kind == NodeKind::ParamList) params = child.get();
-                }
-                if (!params || !body) return {};
-                const bool one_return = body->children.size() == 1 && body->children[0]
-                    && body->children[0]->kind == NodeKind::ReturnStmt
-                    && body->children[0]->children.size() == 1 && body->children[0]->children[0];
-                if (!one_return && !g_fold_call_arguments) return {};
-                ConstexprFrame bound;
-                if (params->children.size() != args.children.size()) return {};
-                for (std::size_t i = 0; i < params->children.size(); ++i) {
-                    const Node* param = params->children[i].get();
-                    const Node* arg = args.children[i].get();
-                    if (!param || !arg || param->kind != NodeKind::ParamDecl || param->is_pack
-                        || param->children.empty() || !param->children[0]
-                        || arg->kind == NodeKind::PackExpansion) return {};
-                    // A parameter of class (or any non-integral) type is
-                    // bound to NO value: a body that reads it stays
-                    // unknown, one that never does (`ok(A) { return
-                    // true; }`) folds. Its argument is a constant
-                    // expression in a valid call, so its value is moot.
-                    if (!nttp_param_builtin(*param->children[0])) {
-                        bound.emplace_back(param, FoldedValue{});
-                        continue;
-                    }
-                    const FoldedValue value =
-                        cast_to_builtin(ti, param->children[0].get(), eval(*arg, depth, ctx));
-                    if (value.kind == FoldedValue::None) return {};
-                    bound.emplace_back(param, value);
-                }
-                EvalCtx fresh(ti);
-                fresh.leg = ctx.leg;
-                if (one_return) {
-                    if (!bound.empty()) fresh.params = &bound;
-                    return returned(eval(*body->children[0]->children[0], depth + 1, fresh));
-                }
-                fresh.params = &bound;
-                FoldedValue result;
-                int budget = 512;
-                if (exec_constexpr_stmt(*body, bound, depth + 1, fresh, result, budget)
-                    != StmtResult::Returned) return {};
-                return returned(result);
+                std::vector<const Node*> arg_nodes;
+                for (const auto& a : args.children) arg_nodes.push_back(a.get());
+                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx);
             }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {
@@ -1981,6 +2275,18 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             const FoldedValue l = eval(*expr.children[0], depth, sub);
             const FoldedValue r = eval(*expr.children[1], depth, sub);
+            // #1840 — an operator the resolver pinned to an operator
+            // function is a call of it ([over.match.oper]/2), not the
+            // built-in. A category comparison (#1683, an `Ordering`
+            // operand) keeps its own leg below.
+            // When the folder cannot prove the call, or cannot evaluate
+            // it, the built-in below answers, as before #1840.
+            if (l.kind != FoldedValue::Ordering && r.kind != FoldedValue::Ordering) {
+                if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
+                    const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
+                    if (v.kind != FoldedValue::None) return v;
+                }
+            }
             if (expr.punct_id == PunctuatorId::Spaceship) {
                 // [expr.spaceship]/5: integral (or unscoped-enum,
                 // already an Int here) operands yield
@@ -2034,6 +2340,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
         }
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
+            // #1840 — `-e` pinned to a user `operator-(E)` is a call.
+            if (const Declaration* f = provable_user_operator(expr, ctx.enum_decl, 0)) {
+                const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
+                if (v.kind != FoldedValue::None) return v;
+            }
             return eval_unary(ti, expr, eval(*expr.children[0], depth, ctx));
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
@@ -2119,6 +2430,11 @@ NodePtr make_bool_lit(bool v, const Node& src) {
 
 std::int64_t sizeof_of_type_ast(const Node& t, const target::TargetInfo& ti) {
     return builtin_sizeof(t, ti);
+}
+
+bool operator_may_call_user_function(const Node& expr) {
+    if ((expr.kind != NodeKind::BinaryOp && expr.kind != NodeKind::UnaryOp)) return false;
+    return provable_user_operator(expr, nullptr, 0) != nullptr;
 }
 
 NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
@@ -4811,11 +5127,59 @@ bool fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
 // is `int[8]`, and `int[16]` on x86_64). The bound replaced is parked
 // in the symbol table, not destroyed: a lambda in it has a closure
 // class and scopes that point into it.
+namespace {
+// #1840 — is a provably viable `operator@` for `expr` declared in some
+// namespace of the program (`ns` and the namespaces nested in it)?
+bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
+                                             const std::vector<OperandShape>& ops,
+                                             const std::string& name, int depth) {
+    if (depth > 16) return false;
+    if (const auto it = ns.by_name.find(std::string_view(name)); it != ns.by_name.end())
+        for (const Declaration* f : it->second)
+            if (f && provably_viable(*f, expr, ops)) return true;
+    for (const auto& [n, decls] : ns.by_name)
+        for (const Declaration* d : decls)
+            if (d && d->kind == DeclKind::Namespace && d->introduced_scope
+                && d->introduced_scope != &ns
+                && some_namespace_declares_viable_operator(*d->introduced_scope, expr, ops,
+                                                           name, depth + 1))
+                return true;
+    return false;
+}
+
+// #1840 — does the bound hold an operator over enumeration operands that
+// may call a user operator function argument-dependent lookup does not
+// find (`M::operator|(N2::F, N2::F)` for `N2::C | N2::D` written in `M`)?
+// Before resolution nothing is pinned and the folder can only see the
+// enumeration's own namespace; such a bound is left to lowering, which
+// reads the resolver's pin.
+bool bound_may_call_unseen_operator(const Node& e, const SymbolTable& st) {
+    if ((e.kind == NodeKind::BinaryOp || e.kind == NodeKind::UnaryOp) && !e.resolved_decl
+        && !provable_user_operator(e, nullptr, 0)) {
+        std::vector<OperandShape> ops;
+        bool any_enum = false;
+        for (const auto& c : e.children) {
+            ops.push_back(operand_shape(c.get(), nullptr, 1));
+            any_enum = any_enum || ops.back().kind == OperandShape::Enum;
+        }
+        const std::string_view op = punct_spelling(e.punct_id);
+        if (any_enum && !op.empty()
+            && some_namespace_declares_viable_operator(st.root(), e, ops,
+                                                       "operator" + std::string(op), 0))
+            return true;
+    }
+    for (const auto& c : e.children)
+        if (c && bound_may_call_unseen_operator(*c, st)) return true;
+    return false;
+}
+}  // namespace
+
 void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     if (bound->kind == NodeKind::IntegerLit && bound->type_modifiers == 0) {
         return;
     }
     if (bound->is_dependent || tree_has_dependent_name_ref(*bound)) return;
+    if (bound_may_call_unseen_operator(*bound, st)) return;
     const SizeofQuery q = [&st](const Node& query) {
         return ast_sizeof_query(query, st, nullptr);
     };
@@ -5241,6 +5605,36 @@ const Node* constant_var_initializer(const Node& name) {
     return var->children[2].get();
 }
 
+// #1840 — an operator expression pinned to an operator FUNCTION is a
+// call of it ([over.match.oper]/2), lowered as one: a non-member
+// constexpr / consteval function taking the operands one for one. Any
+// other pin (a member operator, a rewritten candidate) does not fold;
+// the built-in IR operator would compute what the program does not.
+ir::IrNodePtr lower_pinned_operator_for_fold(const Node& expr, ir::Module& m, int depth) {
+    if (expr.kind == NodeKind::PostfixUnaryOp) return nullptr;
+    const Declaration* d = provable_user_operator(expr, nullptr, 0);
+    std::vector<const Node*> params;
+    if (!d || !operator_params(*d, expr.children.size(), params)) return nullptr;
+    // An operand is a prvalue: a reference parameter would need a
+    // materialised temporary this lowering does not build.
+    for (const Node* p : params)
+        if (!p || p->kind == NodeKind::ReferenceType) return nullptr;
+    ir::Function* target = find_function_by_ast(m, d->ast_node);
+    if (!target || (!target->is_constexpr && !target->is_consteval)) return nullptr;
+    auto n = std::make_unique<ir::IrNode>();
+    n->kind = ir::IrKind::Call;
+    n->callee = target;
+    n->type = target->return_type;
+    n->start_loc = expr.start_loc;
+    for (const auto& a : expr.children) {
+        if (!a) return nullptr;
+        auto arg_ir = lower_for_fold(*a, m, depth, true);
+        if (!arg_ir) return nullptr;
+        n->children.push_back(std::move(arg_ir));
+    }
+    return n;
+}
+
 // #1636 — an operand the arms of `lower_for_fold` do not lower (an
 // enumerator, a character literal, `sizeof`, a cast, a conditional, a
 // comma) that the ONE integral folder evaluates: its value as a
@@ -5316,6 +5710,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
         }
         case NodeKind::BinaryOp: {
             if (expr.children.size() != 2) return nullptr;
+            if (auto call = lower_pinned_operator_for_fold(expr, m, depth)) return call;
             ir::BinOp op;
             if (!map_bin_op(expr.punct_id, op)) return nullptr;
             auto l = lower_for_fold(*expr.children[0], m, depth, call_operand);
@@ -5341,6 +5736,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp: {
             if (expr.children.empty()) return nullptr;
+            if (auto call = lower_pinned_operator_for_fold(expr, m, depth)) return call;
             ir::UnOp op;
             if (!map_un_op(expr.punct_id,
                             expr.kind == NodeKind::PostfixUnaryOp, op)) {
@@ -5667,7 +6063,9 @@ namespace {
 // Fold only calls within an enumerator initializer. The typed AST folder
 // remains responsible for arithmetic, sibling references and enum promotion.
 bool fold_enum_calls(Node& n, ir::Module& module, ir::Backend& backend,
-                     Diagnostics& diag, bool in_initializer = false) {
+                     Diagnostics& diag, bool in_initializer = false,
+                     const Node* enum_decl = nullptr) {
+    if (n.kind == NodeKind::EnumDecl) enum_decl = &n;
     if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
         return false;
     // Unevaluated operands and already-foldable short-circuit expressions
@@ -5682,13 +6080,22 @@ bool fold_enum_calls(Node& n, ir::Module& module, ir::Backend& backend,
         if (!slot) continue;
         const bool inside = in_initializer
             || (n.kind == NodeKind::Enumerator && i > 0);
-        changed = fold_enum_calls(*slot, module, backend, diag, inside) || changed;
+        changed = fold_enum_calls(*slot, module, backend, diag, inside, enum_decl) || changed;
         if (inside && (slot->kind == NodeKind::SizeofExpr
                        || slot->kind == NodeKind::SizeofType)) {
             if (auto folded = try_fold_constant(*slot, module.target.info)) {
                 slot = std::move(folded);
                 changed = true;
             }
+        }
+        // #1840 — an operator pinned to an operator function is a call.
+        if (inside && (slot->kind == NodeKind::BinaryOp || slot->kind == NodeKind::UnaryOp)
+            && provable_user_operator(*slot, enum_decl, 0)) {
+            if (auto folded = try_fold_via_backend(*slot, module, backend, diag)) {
+                slot = std::move(folded);
+                changed = true;
+            }
+            continue;
         }
         if (!inside || slot->kind != NodeKind::CallExpr
             || slot->children.empty() || !slot->children[0]) continue;

@@ -34,6 +34,15 @@ namespace semantics {
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti);
 
+// #1840 — is the operator expression `expr` (a BinaryOp / UnaryOp) a CALL
+// of an operator function rather than the built-in operator? True when
+// the resolver pinned it to one, and — before resolution pins anything —
+// when a non-member `operator@` with a parameter of exactly an
+// enumerator operand's enumeration type is declared in that enumerator's
+// scope chain and viable on the operands ([over.match.oper]/3.2). A
+// constant evaluator must then not compute the built-in operator.
+bool operator_may_call_user_function(const Node& expr);
+
 // True for an argument that is ALREADY a literal (IntegerLit / BoolLit /
 // CharLit / FloatLit): there is nothing to fold, and replacing it with
 // `try_fold_constant`'s result would change its TYPE — the folder builds
