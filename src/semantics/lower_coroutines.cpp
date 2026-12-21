@@ -2311,12 +2311,48 @@ NodePtr array_copy_list(const Node& t, const Node& src, const Node& loc) {
 // `spill_locals` gives frame members. A CLASS `e` is split, and an
 // ARRAY `e` initialised from a name (its copy spelled element-wise,
 // below); anything else is left as it was.
+bool is_prvalue_init(const Node& e);
+
 NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
                                  int& counter) {
     if (sbd.kind != NodeKind::StructuredBindingDecl || sbd.children.size() < 3
-        || !sbd.children[0] || !sbd.children[2]
-        || sbd.children[0]->kind == NodeKind::ReferenceType)
+        || !sbd.children[0] || !sbd.children[2])
         return nullptr;
+    // #2490 — the REFERENCE form bound to a prvalue (`const auto& [a, b] =
+    // mk();`, `auto&& [a, b] = mk();`): `e` is a reference bound to a
+    // temporary whose lifetime is its own ([class.temporary]/6), across
+    // every suspend point in its scope. The temporary becomes an ordinary
+    // local, `E __sb_K = init;`, and the declaration binds it by name —
+    // the same members, an lvalue `e` either way.
+    if (sbd.children[0]->kind == NodeKind::ReferenceType) {
+        const Node* spec = sbd.children[0]->children.empty()
+            ? nullptr : sbd.children[0]->children[0].get();
+        while (spec && spec->kind == NodeKind::QualifiedType && !spec->children.empty())
+            spec = spec->children[0].get();
+        if (!spec || spec->kind != NodeKind::BuiltinType
+            || spec->keyword_id != KeywordId::Auto || !is_prvalue_init(*sbd.children[2]))
+            return nullptr;
+        NodePtr t = operand_or_declared_type(*sbd.children[2], st);
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) {
+            NodePtr inner = std::move(t->children[0]);
+            t = std::move(inner);
+        }
+        if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+                   && t->kind != NodeKind::QualifiedName))
+            return nullptr;
+        const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
+        if (names.empty() || !names[0]->owning_scope) return nullptr;
+        std::string_view name = st.intern("__sb_" + std::to_string(counter++));
+        NodePtr vd = make_var_decl(std::move(t), name, std::move(sbd.children[2]), sbd);
+        Declaration* e_decl = st.make_declaration(name, DeclKind::Variable,
+                                                  names[0]->owning_scope, vd.get());
+        e_decl->location = sbd.start_loc;
+        auto use = make_name_ref(name, sbd);
+        use->resolved_decl = e_decl;
+        sbd.children[2] = std::move(use);
+        return vd;
+    }
     // `auto` / `const auto` / `volatile auto` …: the qualifiers of `e`.
     const Node* spec = sbd.children[0].get();
     while (spec && spec->kind == NodeKind::QualifiedType && !spec->children.empty())
@@ -2514,7 +2550,22 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         const bool non_class = is_enumerator_name(*vd.children[2])
             || (p && (p->kind == NodeKind::BuiltinType || p->kind == NodeKind::PointerType
                       || names_enum(p.get())));
-        t = non_class && !to_auto ? std::move(to) : std::move(p);
+        // A class prvalue bound to a reference to a NON-class type
+        // (`const int& r = Cv{};`) binds the result of its conversion
+        // function, a temporary of the referenced type ([dcl.init.ref]/5.3.2,
+        // /5.4.1) — not the class object.
+        const bool to_non_class = to && !to_auto
+            && (to->kind == NodeKind::BuiltinType || to->kind == NodeKind::PointerType
+                || names_enum(to.get()));
+        t = (non_class || to_non_class) && !to_auto ? std::move(to) : std::move(p);
+    } else if (vd.children[2]->kind == NodeKind::StringLit && to && !to_auto
+               && (to->kind == NodeKind::NameRef || to->kind == NodeKind::TemplateId
+                   || to->kind == NodeKind::QualifiedName)
+               && !names_enum(to.get())) {
+        // A string literal bound to a reference to a CLASS (`const
+        // std::string& s = "abc";`): the converting constructor's
+        // temporary, of the referenced class ([dcl.init.ref]/5.4.1).
+        t = std::move(to);
     } else if (vd.children[2]->kind == NodeKind::NameRef) {
         // [dcl.init.ref]/5.4.2 — an lvalue of ANOTHER arithmetic type
         // (`const long& r = k;` with `int k`), or of an enumeration

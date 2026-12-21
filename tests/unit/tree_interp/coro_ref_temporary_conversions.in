@@ -1,0 +1,47 @@
+// #2490 — a reference local of a coroutine bound to a temporary keeps
+// the temporary alive across the suspend points in its scope
+// ([class.temporary]/6), also when the temporary comes from a
+// converting constructor (`const std::string& s = "abc";`), a
+// conversion function (`const int& r = Cv{};`), or is the hidden
+// object of a structured binding by reference (`const auto& [a, b, c] =
+// mk(2);`, `auto&& [...]`), and it is destroyed once, where the
+// reference's scope ends.
+#include <coroutine>
+#include <string>
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+int dtors = 0;
+struct P3 { int a, b, c; ~P3() { ++dtors; } };
+P3 mk(int x) { return P3{x, x + 1, x + 2}; }
+struct Cv { operator int() const { return 9; } };
+Gen g1() { const std::string& s = "abcd"; co_yield 0; co_yield (long)s.size(); }
+Gen g2() {
+    {
+        const auto& [a, b, c] = mk(2);
+        co_yield 1;
+        co_yield a + b + c + dtors * 100;
+    }
+    co_yield dtors;
+}
+Gen g3() { auto&& [a, b, c] = mk(3); co_yield 1; a = 10; co_yield a + b + c; }
+Gen g4() { const int& r = Cv{}; co_yield 1; co_yield r; }
+int main() {
+    { Gen x = g1(); x.next(); if (x.next() != 4) return 50; x.h.destroy(); }
+    { Gen x = g2(); x.next(); if (x.next() != 9) return 51; if (x.next() != 1) return 52;
+      x.h.destroy(); }
+    { Gen x = g3(); x.next(); if (x.next() != 19) return 53; x.h.destroy(); }
+    if (dtors != 2) return 54;
+    { Gen x = g4(); x.next(); if (x.next() != 9) return 55; x.h.destroy(); }
+    return 42;
+}
