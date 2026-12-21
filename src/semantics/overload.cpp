@@ -14783,6 +14783,36 @@ const Declaration* concrete_member_class_pin(const Node& type) {
     return scope_pred::is_concrete_member_class(pin) ? pin : nullptr;
 }
 
+// #3201 — the class a receiver type node names BY IDENTITY when it is a
+// FUNCTION-LOCAL class: #1367's rule in `resolve_member_call`, for the
+// operand of an operator. A local class is reachable by its bare name
+// only from inside its own function, and an instance body
+// (`Less<fn()::C>::operator()`'s `a < b`) or a hoisted closure is
+// outside it: the by-name lookup from there found a namespace-scope
+// `C` of the same name, which has no `operator<`, so the expression
+// fell through to the builtin `<`. The resolver pinned the NameRef where
+// the declaration was written, and substitute carries that Type pin
+// into the instance, so the pin is the one entity.
+const Declaration* block_local_class_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children.back()) {
+        pin = type.children.back()->resolved_decl;
+    }
+    if (!pin || pin->kind != DeclKind::Type || !pin->introduced_scope
+        || pin->name.empty()) {
+        return nullptr;
+    }
+    for (const Scope* s = pin->owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Function || s->kind == ScopeKind::Block)
+            return pin;
+        if (s->kind != ScopeKind::Class) break;  // ns / global
+    }
+    return nullptr;
+}
+
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName
@@ -16504,6 +16534,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     // lookup below found `::Q` first and the w31 retry from the
     // function's scope ran only on a MISS.
     if (!class_d) class_d = concrete_member_class_pin(*probe);
+    if (!class_d) class_d = block_local_class_pin(*probe);
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {

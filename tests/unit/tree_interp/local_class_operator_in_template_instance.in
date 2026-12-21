@@ -1,0 +1,29 @@
+// #3201: a function-local class that shadows a namespace-scope class of
+// the same name keeps its member operators inside a template instance:
+// `Less<fn()::C>::operator()`'s `a < b` calls `fn()::C::operator<`.
+template<class T> struct Less { bool operator()(const T& a, const T& b) const { return a < b; } };
+template<class T> struct Eq { bool operator()(const T& a, const T& b) const { return a == b; } };
+template<class T> T plus(T a, T b) { return a + b; }
+struct C { int a, b, c; };
+int fn() {
+  struct C {
+    int r;
+    bool operator<(const C& o) const { return r < o.r; }
+    bool operator==(const C& o) const { return r == o.r; }
+    C operator+(const C& o) const { return C{r + o.r}; }
+  };
+  Less<C> l;
+  if (!l(C{1}, C{2})) return 50;
+  if (l(C{3}, C{2})) return 51;
+  Eq<C> e;
+  if (!e(C{4}, C{4})) return 52;
+  if (plus(C{5}, C{6}).r != 11) return 53;
+  auto lam = [](const C& x, const C& y) { return x < y; };
+  if (!lam(C{1}, C{9})) return 54;
+  return 42;
+}
+int main() {
+  C outer{1, 2, 3};
+  if (outer.c != 3) return 60;
+  return fn();
+}
