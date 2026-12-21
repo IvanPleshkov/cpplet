@@ -2430,6 +2430,11 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
     {
         auto vd = make_node(IrKind::VarDecl, loc_ast);
         vd->var_ref = arr_var;
+        // #3213 — every element is copy-initialised below ([dcl.init.list]
+        // /6), a complete object of its own, so the array's storage does
+        // not apply a constructor-owned element class's default member
+        // initialisers first (as in `T a[2] = {…}`).
+        vd->ctor_init_storage = array_elem_nsdmi_ctor_owned(arr_type);
         container.children.push_back(std::move(vd));
     }
     const std::uint32_t n_elems =

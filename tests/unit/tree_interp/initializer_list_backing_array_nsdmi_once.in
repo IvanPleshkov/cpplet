@@ -1,0 +1,29 @@
+// #3213 -- each element of the backing array applies its class's default
+// member initializers once.
+#include <initializer_list>
+#include <vector>
+int made = 0, live = 0, side = 0;
+int bump() { return ++side; }
+struct D { int id; D(int i) : id(i) { ++made; ++live; } D(const D& o) : id(o.id) { ++made; ++live; } ~D() { --live; } };
+struct X { D d{4}; int p; X(int q) : p(q) {} };
+struct A { D d{4}; int p = bump(); };
+struct N { int p = bump(); int q; N() : q(1) {} N(int a, int b) : q(a + b) {} };
+struct In { A a; int z = bump(); };
+int sum(std::initializer_list<X> l) { int s = 0; for (auto& x : l) s += x.p + x.d.id; return s; }
+struct V { int n; V(std::initializer_list<X> l) : n((int)l.size()) {} };
+std::initializer_list<X> gil = {1, 2, 3};
+int main() {
+  if (made != 3 || live != 3) return 50; made = live = 0;
+  { std::initializer_list<X> il = {1, 2}; if (il.begin()[1].p != 2 || il.begin()[0].d.id != 4) return 51; }
+  if (made != 2 || live) return 52; made = 0;
+  if (sum({1, 2, 3}) != 18) return 53; if (made != 3 || live) return 54; made = 0;
+  { V v{1, 2}; V w = {3}; if (v.n != 2 || w.n != 1) return 55; } if (made != 3 || live) return 56; made = 0;
+  { std::initializer_list<A> il = {{}, {D{7}}, {D{8}, 9}}; const A* a = il.begin(); if (a[0].d.id != 4 || a[0].p != 1 || a[1].d.id != 7 || a[1].p != 2 || a[2].p != 9) return 57; }
+  if (made != 3 || live || side != 2) return 58; made = side = 0;
+  { std::initializer_list<N> il = {{}, {2, 3}, N()}; if (il.begin()[1].q != 5 || il.begin()[2].p != 3 || side != 3) return 59; } side = 0;
+  { std::initializer_list<In> il = {{}, {{D{1}, 5}, 6}, {{D{2}}}}; const In* a = il.begin(); if (a[0].a.p != 1 || a[0].z != 2 || a[1].z != 6 || a[2].a.p != 3 || a[2].z != 4 || side != 4) return 60; } if (made != 3 || live) return 61; side = made = 0;
+  { std::vector<N> v{{}, {1, 1}}; if (v.size() != 2 || side != 2) return 62; }
+  { static std::initializer_list<X> s = {5}; if (s.begin()->p != 5) return 63; } if (made != 1 || live != 1) return 64;
+  { auto* q = new V{1, 2, 3}; if (q->n != 3 || made != 4 || live != 1) return 65; delete q; }
+  return 42;
+}
