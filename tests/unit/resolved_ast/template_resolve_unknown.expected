@@ -8,17 +8,10 @@
         (NameRef z)))
     (Block
       (ReturnStmt
-        (Ambiguous
-          (CallExpr
-            (TemplateId
-              (NameRef undeclared)
-              (TemplateArgList
-                (NameRef a)))
-            (ArgList
-              (NameRef z -> z@1:18)))
-          (BinaryOp >
-            (BinaryOp <
-              (NameRef undeclared)
-              (NameRef a))
-            (ParenExpr
-              (NameRef z -> z@1:18))))))))
+        (CallExpr
+          (TemplateId
+            (NameRef undeclared)
+            (TemplateArgList
+              (NameRef a)))
+          (ArgList
+            (NameRef z -> z@1:18)))))))

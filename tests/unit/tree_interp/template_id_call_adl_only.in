@@ -1,0 +1,24 @@
+// #1360 — [temp.names]/3: an unqualified name followed by `<` is a
+// template-name when ordinary lookup finds nothing (or functions only), so
+// `get<0>(p)` is a template-id call that argument-dependent lookup
+// resolves; `a < b > (c)` over a VARIABLE `a` stays a comparison chain.
+namespace ns {
+    struct P { int a = 40; int b = 2; };
+    template <int I> int& get(P& p) { return I == 0 ? p.a : p.b; }
+    template <class T> int nsf(T) { return 1; }
+}
+template <class T> int sum(T& t) { return get<0>(t) + get<1>(t); }
+int main() {
+    ns::P p;
+    auto& x = get<0>(p);
+    if (x != 40) return 50;
+    if (get<0>(p) + get<1>(p) != 42) return 51;
+    if (nsf<ns::P>(p) != 1) return 52;
+    get<1>(p) = 3;
+    if (p.b != 3) return 53;
+    if (sum(p) != 43) return 54;
+    int a = 1, b = 2, c = 0;
+    bool r = a < b > (c);
+    if (!r) return 55;
+    return 42;
+}

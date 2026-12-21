@@ -203,9 +203,19 @@ bool try_resolve_template_ambig(Node& amb, Scope* current,
     if (name_node) apply_global_qualifier(st, *name_node, req);   // #1253
     LookupResult res = lookup(st, req);
 
-    if (!res.found_any() || res.is_ambiguous) return true;
+    if (res.is_ambiguous) return true;
+    // #1360 — [temp.names]/3: a name is also a template-name when it is
+    // an UNQUALIFIED-id followed by `<` and ordinary lookup finds nothing
+    // or finds functions only; the call `get<0>(p)` is then resolved by
+    // argument-dependent lookup ([basic.lookup.argdep]), which the
+    // template-id call carries and the comparison chain `get < 0 > (p)`
+    // never could. A qualified name that finds nothing stays ambiguous.
+    const bool unqualified = req.path.size() == 1
+        && !(name_node && is_global_qualified_name(*name_node));
+    if (!res.found_any() && !unqualified) return true;
 
-    bool any_template = false;
+    bool any_template = !res.found_any()
+        || (unqualified && res.is_function_only());
     for (const Declaration* d : res.candidates) {
         if (d->is_template) { any_template = true; break; }
     }
