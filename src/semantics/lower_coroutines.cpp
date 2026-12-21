@@ -1529,13 +1529,24 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         // Restricted to statement lists: the hoisted statements need
         // sibling slots, and the resume label has to stay a sibling of
         // the dispatcher's `goto` (which only ever walks UP).
+        //
+        // The condition of an `if` / `switch` (`needs_flatten_for_co`),
+        // the exit test of a flattened `while` / `for` / `do` included:
+        // only its condition slot is searched — a branch holds no
+        // suspend point here, or the statement would have been
+        // flattened.
+        const bool cond_only = (c.kind == NodeKind::IfStmt
+                                || c.kind == NodeKind::SwitchStmt)
+                               && !c.children.empty() && !header_decl(c);
         if (node.kind == NodeKind::Block
             && (c.kind == NodeKind::VarDecl
                  || c.kind == NodeKind::ExprStmt
                  || c.kind == NodeKind::ReturnStmt
-                 || c.kind == NodeKind::CoReturnStmt)) {
+                 || c.kind == NodeKind::CoReturnStmt
+                 || cond_only)) {
             std::vector<NodePtr> pre;
-            while (NodePtr* slot = find_embedded_co_in_stmt(c)) {
+            while (NodePtr* slot = cond_only ? find_embedded_co(c.children[0])
+                                             : find_embedded_co_in_stmt(c)) {
                 std::vector<NodePtr> rep =
                     build_co_sequence(st, **slot, frame_decl);
                 if (rep.empty()) break;
@@ -1669,6 +1680,23 @@ std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds);
 // in source order with nothing but a label between them.
 std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss);
 
+// Does an `if` / `switch` need its flattener? A suspend point in a
+// branch / the body, or in a header declaration, does: the flattener
+// splices them into the statement list. One in the plain CONDITION does
+// not: the statement stays where it is, a statement of a list, and
+// `rewrite_co_constructs` hoists the suspend protocol in front of it,
+// as for `int a = co_await e;` ([stmt.if]/1, [stmt.switch]/1: the
+// condition is evaluated before any branch). Flattening for it would
+// also never end: the flattener's own exit test,
+// `if (cond) {} else goto __endif_K`, carries the same condition and
+// was flattened again, and again.
+bool needs_flatten_for_co(const Node& s) {
+    if (header_decl(s)) return body_has_co(s);
+    for (std::size_t i = 1; i < s.children.size(); ++i)
+        if (s.children[i] && body_has_co(*s.children[i])) return true;
+    return false;
+}
+
 // Walk `node` recursively, replacing any IfStmt that contains a
 // `co_*` construct in its then/else branches with the flat form.
 // Stops at nested function-shaped boundaries.
@@ -1714,7 +1742,7 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
         // label. A statement in such a slot is reached again once its
         // own flattener has spliced it into the enclosing list.
         const bool in_list = node.kind == NodeKind::Block;
-        if (in_list && c.kind == NodeKind::IfStmt && body_has_co(c)) {
+        if (in_list && c.kind == NodeKind::IfStmt && needs_flatten_for_co(c)) {
             std::vector<NodePtr> rep = flatten_if_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
@@ -1757,7 +1785,7 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
         // sound when the parent is a statement list, for the same
         // positional-slot reason as the bare-Block splice below.
         if (node.kind == NodeKind::Block && c.kind == NodeKind::SwitchStmt
-            && body_has_co(c)) {
+            && needs_flatten_for_co(c)) {
             std::vector<NodePtr> rep = flatten_switch_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);

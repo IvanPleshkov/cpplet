@@ -1,0 +1,157 @@
+// A `co_await` in the condition of an `if`, `else if`, `while`, `for`,
+// `do` or `switch` suspends there and then tests the awaited value:
+// flattening such a statement used to emit an exit test carrying the
+// same `co_await` and flatten that again, forever (cpplet hung at
+// compile time).
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        int cur = 0;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+// Suspends, then hands back `v`; counts its `await_resume` calls.
+int resumed = 0;
+struct Aw {
+    int v;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { ++resumed; return v; }
+};
+
+int seen = 0;
+
+// The plain condition, a branch that does not suspend.
+Gen if_plain(int k) {
+    if (co_await Aw{k} == 6) seen += 1;
+    co_yield 100 + seen;
+}
+
+// The condition and both branches suspend; the else is an `else if`
+// whose own condition suspends.
+Gen if_chain(int k) {
+    if (k == 0) co_yield 10;
+    else if (co_await Aw{k} == 6) co_yield 16;
+    else if (co_await Aw{k + 1} == 8) { co_yield 18; co_yield 19; }
+    else co_yield 20;
+    co_yield 1000 + k;
+}
+
+// An init-statement ahead of the condition.
+Gen if_init(int k) {
+    if (int b = 2; co_await Aw{k} == b) co_yield 2;
+    else co_yield 3;
+}
+
+// The test of every iteration suspends.
+Gen while_cond(int n) {
+    int i = 0;
+    while (co_await Aw{i} < n) { co_yield 200 + i; ++i; }
+    co_yield 299;
+}
+
+Gen for_cond(int n) {
+    for (int i = 0; co_await Aw{i} < n; ++i) co_yield 300 + i;
+    co_yield 399;
+}
+
+Gen do_cond(int n) {
+    int i = 0;
+    do { co_yield 400 + i; ++i; } while (co_await Aw{i} < n);
+    co_yield 499;
+}
+
+Gen switch_cond(int k) {
+    switch (co_await Aw{k}) {
+        case 1: co_yield 501; break;
+        case 2: seen += 10; break;
+        default: co_yield 509;
+    }
+    co_yield 599;
+}
+
+// Two suspend points in one condition, the inner one first.
+Gen nested(int k) {
+    if (co_await Aw{co_await Aw{k} + 1} == 4) co_yield 44;
+    co_yield 45;
+}
+
+// Resumes `g` until it suspends at a `co_yield`, `limit` times at most;
+// the yielded values go to `out`, the count comes back.
+int drive(Gen g, int* out, int limit) {
+    int n = 0;
+    for (int step = 0; step < 20 && !g.h.done(); ++step) {
+        int before = g.h.promise().cur;
+        g.h.promise().cur = -1;
+        g.h.resume();
+        if (g.h.done()) break;
+        if (g.h.promise().cur != -1) {
+            if (n == limit) break;
+            out[n++] = g.h.promise().cur;
+        }
+        (void)before;
+    }
+    g.h.destroy();
+    return n;
+}
+
+int main() {
+    int v[8];
+    int n;
+
+    n = drive(if_plain(6), v, 8);
+    if (n != 1 || v[0] != 101 || seen != 1) return 50;
+    n = drive(if_plain(5), v, 8);
+    if (n != 1 || v[0] != 101 || seen != 1) return 51;
+
+    n = drive(if_chain(0), v, 8);
+    if (n != 2 || v[0] != 10 || v[1] != 1000) return 52;
+    n = drive(if_chain(6), v, 8);
+    if (n != 2 || v[0] != 16 || v[1] != 1006) return 53;
+    n = drive(if_chain(7), v, 8);
+    if (n != 3 || v[0] != 18 || v[1] != 19 || v[2] != 1007) return 54;
+    n = drive(if_chain(9), v, 8);
+    if (n != 2 || v[0] != 20 || v[1] != 1009) return 55;
+
+    n = drive(if_init(2), v, 8);
+    if (n != 1 || v[0] != 2) return 56;
+    n = drive(if_init(4), v, 8);
+    if (n != 1 || v[0] != 3) return 57;
+
+    resumed = 0;
+    n = drive(while_cond(3), v, 8);
+    if (n != 4 || v[0] != 200 || v[1] != 201 || v[2] != 202 || v[3] != 299) return 58;
+    if (resumed != 4) return 59;
+
+    resumed = 0;
+    n = drive(for_cond(2), v, 8);
+    if (n != 3 || v[0] != 300 || v[1] != 301 || v[2] != 399) return 60;
+    if (resumed != 3) return 61;
+
+    resumed = 0;
+    n = drive(do_cond(2), v, 8);
+    if (n != 3 || v[0] != 400 || v[1] != 401 || v[2] != 499) return 62;
+    if (resumed != 2) return 63;
+
+    n = drive(switch_cond(1), v, 8);
+    if (n != 2 || v[0] != 501 || v[1] != 599) return 64;
+    n = drive(switch_cond(2), v, 8);
+    if (n != 1 || v[0] != 599 || seen != 11) return 65;
+    n = drive(switch_cond(3), v, 8);
+    if (n != 2 || v[0] != 509 || v[1] != 599) return 66;
+
+    resumed = 0;
+    n = drive(nested(3), v, 8);
+    if (n != 2 || v[0] != 44 || v[1] != 45 || resumed != 2) return 67;
+    n = drive(nested(2), v, 8);
+    if (n != 1 || v[0] != 45) return 68;
+    return 42;
+}
