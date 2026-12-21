@@ -1,0 +1,26 @@
+// #3270 -- `for (auto x : {7})` ranges over an `initializer_list<int>`.
+#include <initializer_list>
+#include <vector>
+#include <string>
+struct P { int a; };
+template<class T> T one(T t) { T s{}; for (auto x : {t}) s += x; return s; }
+template<class... Ts> int pk(Ts... ts) { int s = 0; for (int x : {ts...}) s += x; return s; }
+int main() {
+  int s = 0;
+  for (auto x : {7}) s += x; if (s != 7) return 50;
+  for (int x : {7}) s += x; if (s != 14) return 51;
+  for (const auto& x : {P{3}}) s += x.a; if (s != 17) return 52;
+  for (auto&& x : {s}) s = x + 1; if (s != 18) return 53;
+  for (int y = 1; auto x : {7}) s += x + y; if (s != 26) return 54;
+  std::vector<int> v{1, 2, 3}; for (const auto& w : {v}) s += (int)w.size(); if (s != 29) return 55;
+  for (const char* c : {"ab"}) s += c[1] == 'b'; if (s != 30) return 56;
+  for (auto c : {"ab"}) s += c[1] == 'b'; if (s != 31) return 57;
+  int k = 3; for (int* q : {&k}) *q = 4; if (k != 4) return 58;
+  if (one(5) != 5 || one(2.5) != 2.5 || pk(6) != 6 || pk(1, 2) != 3) return 59;
+  for (auto x : {std::string("abc")}) s += (int)x.size(); if (s != 34) return 60;
+  for (auto x : {1, 2}) { if (x == 1) continue; s += x; } if (s != 36) return 61;
+  auto l = [&] { int r = 0; for (auto x : {k}) r += x; return r; }; if (l() != 4) return 62;
+  int arr[2] = {1, 2}; for (auto x : arr) s += x; if (s != 39) return 63;
+  auto m = k; for (auto x : {m}) s += x; if (s != 43) return 64;
+  return 42;
+}

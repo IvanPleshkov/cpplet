@@ -5468,6 +5468,88 @@ static NodePtr infer_type_as_spelled(const Node& expr, SymbolTable& st,
                                      const Scope* scope,
                                      const InstanceRegistry* registry);
 
+// Declared in deduce.h.
+//
+// We synthesize a `TemplateId(NameRef("initializer_list"),
+// T)` carrying the element type — downstream lookups
+// (qualified-name in `std`, lower-var-decl) recognise the
+// shape via `text == "initializer_list"`. The element
+// type is inferred from the first element; mixed-type
+// lists fall back to the first element's type and rely
+// on the parser's brace-init coercion.
+NodePtr infer_initializer_list_type(const Node& expr, SymbolTable& st,
+                                    const Scope* scope,
+                                    const InstanceRegistry* registry) {
+    if (expr.children.empty()) return nullptr;
+    const Node* first = expr.children[0].get();
+    if (!first) return nullptr;
+    NodePtr elem_t = infer_type(*first, st, scope, registry);
+    if (!elem_t) return nullptr;
+    // #1453 — the element type may still SPELL the `auto`
+    // placeholder: `&lhs_lv` where `auto lhs_lv = f();` has
+    // not been deduced on this hop infers `auto*`. #577's
+    // rule (resolve_auto.cpp) already refuses such a
+    // non-answer, but only along the ANCHOR chain
+    // (`contains_auto_anchor` walks Reference / Qualified /
+    // Pointer wrappers), and an `auto` buried in a
+    // TemplateArgList is not on it: the slot was stamped
+    // `initializer_list<auto*>`, which is no longer an
+    // anchor, so no later hop ever re-asked. `__range` then
+    // had no class, `__it = __range.begin()` no type, and
+    // `for (const IrNodePtr* side : {&lhs_lv, &rhs})` — the
+    // shape cpplet's own `lower_binary_op` writes twice —
+    // trapped at run time on `<untyped>.begin`. Refuse the
+    // synthesis instead: the slot keeps its `auto` anchor and
+    // the next `resolve_auto_types` hop asks again, by which
+    // time the element's own `auto` is deduced.
+    if (type_spells_auto_placeholder(*elem_t)) return nullptr;
+    // [temp.deduct.call]/1 — the element type is DEDUCED from the element
+    // (P is `T`): `{r}` with `const int& r` makes `initializer_list<int>`.
+    while ((elem_t->kind == NodeKind::ReferenceType
+            || elem_t->kind == NodeKind::QualifiedType)
+           && !elem_t->children.empty() && elem_t->children[0]) {
+        NodePtr inner = std::move(elem_t->children[0]);
+        elem_t = std::move(inner);
+    }
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = expr.start_loc;
+    tid->end_loc = expr.end_loc;
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::NameRef;
+    head->text = "initializer_list";
+    head->start_loc = expr.start_loc;
+    head->end_loc = expr.start_loc;
+    // Pin the head to std::initializer_list so consumers that
+    // introspect the receiver type (the requires-expr member
+    // check in constraint.cpp) resolve it from ANY scope —
+    // an unpinned head only resolves where `initializer_list`
+    // is visible unqualified, and the fail-open default then
+    // satisfied both cbegin/begin CPO overloads (#495).
+    {
+        LookupRequest req;
+        req.path = {std::string_view("std"),
+                    std::string_view("initializer_list")};
+        req.from_scope = &st.root();
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        for (const Declaration* d : res.candidates) {
+            if (d && d->kind == DeclKind::Type) {
+                head->resolved_decl = d;
+                break;
+            }
+        }
+    }
+    tid->children.push_back(std::move(head));
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = expr.start_loc;
+    args->end_loc = expr.end_loc;
+    args->children.push_back(std::move(elem_t));
+    tid->children.push_back(std::move(args));
+    return tid;
+}
+
 // #1529 (round 2) — [dcl.ref]/1 over EVERY answer, not only the three
 // arms that copy a declaration's slot: a function declared `const GR
 // fr()` (a call, `S{}.m()`), a conversion, a cast — wherever a spelled
@@ -8673,74 +8755,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // for `auto` under C++17, so accepting it as
             // `initializer_list<T>` is consistent: the only legal
             // shape that reaches here matches that interpretation.
-            //
-            // We synthesize a `TemplateId(NameRef("initializer_list"),
-            // T)` carrying the element type — downstream lookups
-            // (qualified-name in `std`, lower-var-decl) recognise the
-            // shape via `text == "initializer_list"`. The element
-            // type is inferred from the first element; mixed-type
-            // lists fall back to the first element's type and rely
-            // on the parser's brace-init coercion.
-            if (expr.children.empty()) return nullptr;
-            const Node* first = expr.children[0].get();
-            if (!first) return nullptr;
-            NodePtr elem_t = infer_type(*first, st, scope, registry);
-            if (!elem_t) return nullptr;
-            // #1453 — the element type may still SPELL the `auto`
-            // placeholder: `&lhs_lv` where `auto lhs_lv = f();` has
-            // not been deduced on this hop infers `auto*`. #577's
-            // rule (resolve_auto.cpp) already refuses such a
-            // non-answer, but only along the ANCHOR chain
-            // (`contains_auto_anchor` walks Reference / Qualified /
-            // Pointer wrappers), and an `auto` buried in a
-            // TemplateArgList is not on it: the slot was stamped
-            // `initializer_list<auto*>`, which is no longer an
-            // anchor, so no later hop ever re-asked. `__range` then
-            // had no class, `__it = __range.begin()` no type, and
-            // `for (const IrNodePtr* side : {&lhs_lv, &rhs})` — the
-            // shape cpplet's own `lower_binary_op` writes twice —
-            // trapped at run time on `<untyped>.begin`. Refuse the
-            // synthesis instead: the slot keeps its `auto` anchor and
-            // the next `resolve_auto_types` hop asks again, by which
-            // time the element's own `auto` is deduced.
-            if (type_spells_auto_placeholder(*elem_t)) return nullptr;
-            auto tid = std::make_unique<Node>();
-            tid->kind = NodeKind::TemplateId;
-            tid->start_loc = expr.start_loc;
-            tid->end_loc = expr.end_loc;
-            auto head = std::make_unique<Node>();
-            head->kind = NodeKind::NameRef;
-            head->text = "initializer_list";
-            head->start_loc = expr.start_loc;
-            head->end_loc = expr.start_loc;
-            // Pin the head to std::initializer_list so consumers that
-            // introspect the receiver type (the requires-expr member
-            // check in constraint.cpp) resolve it from ANY scope —
-            // an unpinned head only resolves where `initializer_list`
-            // is visible unqualified, and the fail-open default then
-            // satisfied both cbegin/begin CPO overloads (#495).
-            {
-                LookupRequest req;
-                req.path = {std::string_view("std"),
-                            std::string_view("initializer_list")};
-                req.from_scope = &st.root();
-                req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st, req);
-                for (const Declaration* d : res.candidates) {
-                    if (d && d->kind == DeclKind::Type) {
-                        head->resolved_decl = d;
-                        break;
-                    }
-                }
-            }
-            tid->children.push_back(std::move(head));
-            auto args = std::make_unique<Node>();
-            args->kind = NodeKind::TemplateArgList;
-            args->start_loc = expr.start_loc;
-            args->end_loc = expr.end_loc;
-            args->children.push_back(std::move(elem_t));
-            tid->children.push_back(std::move(args));
-            return tid;
+            return infer_initializer_list_type(expr, st, scope, registry);
         }
         case NodeKind::MemberAccess: {
             // `obj.field` / `ptr->field`. If member-call resolution

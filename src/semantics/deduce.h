@@ -63,6 +63,14 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// `std::initializer_list<E>` for a non-empty braced list, `E` being its
+// first element's type; null when that is not known yet. `infer_type` of a
+// ONE-element list is the element's type instead (`auto p{x}`): a caller
+// that knows the list copy-initialises a placeholder asks here.
+NodePtr infer_initializer_list_type(const Node& list, SymbolTable& st,
+                                    const Scope* scope,
+                                    const InstanceRegistry* registry = nullptr);
+
 // wave d20 F13 — the class (or class-template instance, or a class
 // nested in one: `V<int>::it`, through `V<int>::iterator`) a written
 // type names, read through its aliases AND its wrappers (cv, pointer,

@@ -1324,7 +1324,15 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     Node& type = *vd.children[0];
     if (!contains_auto_anchor(type)) return false;
     const Node& init = *vd.children[2];
-    NodePtr inferred = infer_type(init, st, scope, reg);
+    // [stmt.ranged]/1 — `auto&& __range = {7};` (desugar_range_for) is
+    // copy-list-initialisation: one element makes an `initializer_list`
+    // too, never the element `auto p{7}` deduces.
+    const Node* const var = vd.children[1].get();
+    const bool braced_range = init.kind == NodeKind::InitList && var
+        && var->kind == NodeKind::NameRef && var->text.substr(0, 8) == "__range_";
+    NodePtr inferred = braced_range
+        ? infer_initializer_list_type(init, st, scope, reg)
+        : infer_type(init, st, scope, reg);
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) {
         const Node* nm = vd.children.size() > 1 ? vd.children[1].get() : nullptr;
