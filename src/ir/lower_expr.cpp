@@ -1434,8 +1434,17 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                      || t->kind == TypeKind::Bool
                                      || t->kind == TypeKind::Float);
                     };
+                    // #3243 — a POINTER result converted to `bool` is the
+                    // boolean conversion ([conv.bool]): `(bool)p` through
+                    // `operator int*()` is `p.operator int*() != nullptr`.
+                    // It went on as the pointer value, which the bool
+                    // slot read as false. A pointer to member keeps its
+                    // own representation and is not routed here.
+                    const bool ptr_to_bool =
+                        ct && ct->kind == TypeKind::Pointer && !ct->member_of
+                        && target_type->kind == TypeKind::Bool;
                     if (conv && conv->kind != IrKind::Placeholder
-                        && arith(ct) && arith(target_type)
+                        && ((arith(ct) && arith(target_type)) || ptr_to_bool)
                         && ct != target_type) {
                         auto cv = make_node(IrKind::Convert, n);
                         cv->type = target_type;

@@ -1,0 +1,54 @@
+// #3243 — an explicit cast to `bool` of a class object whose conversion
+// function returns a POINTER applies the boolean conversion to that
+// pointer ([conv.bool], [over.ics.user]/1): `(bool)p` through
+// `operator int*()` is true for a non-null pointer.
+struct P { int* p; operator int*() const { return p; } };
+struct N { int* p; explicit operator bool() const { return p != nullptr; } operator int*() const { return p; } };
+struct C { const char* s; operator const char*() const { return s; } };
+struct R { int* p; operator int*&() { return p; } };
+struct B { int* p; operator int*() const { return p; } };
+struct D : B { };
+int f(int x) { return x; }
+using Fn = int (*)(int);
+struct F { Fn fn; operator Fn() const { return fn; } };
+template <class T> struct TP { T* p; operator T*() const { return p; } };
+template <class To, class From> To cast_to(const From& f) { return (To)f; }
+template <class To, class From> To scast_to(const From& f) { return static_cast<To>(f); }
+template <class To, class From> To fcast_to(const From& f) { return To(f); }
+int main() {
+    int a = 5;
+    P p{&a}, z{nullptr};
+    if ((bool)p != true) return 50;
+    if (static_cast<bool>(p) != true) return 51;
+    if ((bool)z != false) return 52;
+    if (static_cast<bool>(z) != false) return 53;
+    bool b = p;
+    if (!b) return 54;
+    if (bool(p) != true || bool(z) != false) return 55;
+    // An explicit operator bool is the better candidate for a cast.
+    N n{&a}, nz{nullptr};
+    if ((bool)n != true || (bool)nz != false) return 56;
+    C c{"x"}, cz{nullptr};
+    if ((bool)c != true || static_cast<bool>(cz) != false) return 57;
+    R r{&a}, rz{nullptr};
+    if ((bool)r != true || (bool)rz != false) return 58;
+    D d; d.p = &a;
+    D dz; dz.p = nullptr;
+    if ((bool)d != true || static_cast<bool>(dz) != false) return 59;
+    F fp{&f}, fz{nullptr};
+    if ((bool)fp != true || (bool)fz != false) return 60;
+    TP<int> tp{&a}, tz{nullptr};
+    if ((bool)tp != true || (bool)tz != false) return 61;
+    if (cast_to<bool>(p) != true || cast_to<bool>(z) != false) return 62;
+    if (scast_to<bool>(p) != true || scast_to<bool>(z) != false) return 63;
+    if (fcast_to<bool>(p) != true || fcast_to<bool>(z) != false) return 64;
+    // Contextual conversions and the pointer itself.
+    if (!p) return 65;
+    if (z) return 66;
+    if (!(p && true)) return 67;
+    int* q = (int*)p;
+    if (q != &a || *(int*)p != 5) return 68;
+    int sum = (bool)p + (bool)z + (bool)p;
+    if (sum != 2) return 69;
+    return 42;
+}
