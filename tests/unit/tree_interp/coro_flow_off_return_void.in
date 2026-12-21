@@ -1,0 +1,81 @@
+// [stmt.return.coroutine]/3: when the promise declares `return_void`,
+// flowing off the end of a coroutine's function-body is `co_return;` —
+// after the body's locals are destroyed (the compound statement has
+// ended, as g++ and clang++ order it), `return_void()` runs, then the
+// final suspend.
+#include <coroutine>
+
+char log_[64];
+int n_ = 0;
+void put(char c) { if (n_ < 63) log_[n_++] = c; }
+bool logged(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+    return i == n_;
+}
+struct L {
+    char c;
+    explicit L(char x) : c(x) {}
+    ~L() { put(c); }
+};
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { put('F'); return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() { put('R'); cur = -2; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.promise().cur; }
+};
+
+Gen a() { L x('x'); co_yield 1; { L y('y'); } L z('z'); }
+Gen b(bool c) { L x('x'); if (c) { L y('y'); co_yield 1; } }
+Gen f() try { L x('x'); co_yield 1; throw 4; } catch (int) { L h('h'); }
+Gen two() { co_yield 1; co_yield 9; }
+Gen ret() { L x('x'); co_yield 1; co_return; }   // an explicit co_return: once
+
+int main() {
+    {
+        Gen g = a();
+        if (g.next() != 1) return 50;
+        if (g.next() != -2 || !g.h.done()) return 51;
+        if (!logged("yzxRF")) return 52;
+        g.h.destroy();
+    }
+    {
+        n_ = 0;
+        Gen g = b(true);
+        g.next();
+        g.next();
+        if (!g.h.done() || !logged("yxRF")) return 53;
+        g.h.destroy();
+        n_ = 0;
+        Gen k = b(false);
+        if (k.next() != -2 || !logged("xRF")) return 54;
+        k.h.destroy();
+    }
+    {
+        n_ = 0;
+        Gen g = f();
+        g.next();
+        if (g.next() != -2 || !logged("xhRF")) return 55;
+        g.h.destroy();
+    }
+    {
+        Gen g = two();
+        if (g.next() != 1 || g.next() != 9 || g.next() != -2) return 56;
+        g.h.destroy();
+    }
+    {
+        n_ = 0;
+        Gen g = ret();
+        g.next();
+        if (g.next() != -2 || !logged("RxF")) return 57;
+        g.h.destroy();
+    }
+    return 42;
+}

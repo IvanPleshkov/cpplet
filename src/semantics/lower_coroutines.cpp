@@ -4490,6 +4490,18 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         user_body = std::move(wrap);
     }
     spell_object_calls_as_member_calls(st, *user_body, func_scope, func_scope);
+    // [stmt.return.coroutine]/3: when the promise declares `return_void`,
+    // flowing off the end of the function-body is a `co_return;`, after
+    // the body's compound statement has ended — its locals are destroyed
+    // first, then `return_void()` is called (as g++ and clang++ order it).
+    // Without one it is undefined, and nothing is called. A body that
+    // already ends with `co_return` needs no second one. Appended once the
+    // body's lifetime ends are written down (below).
+    const bool flows_off_to_return_void =
+        !class_own_functions(st, promise_cls, "return_void").empty()
+        && user_body->kind == NodeKind::Block
+        && (user_body->children.empty() || !user_body->children.back()
+            || user_body->children.back()->kind != NodeKind::CoReturnStmt);
     co_await_counter = 0;
     int initial_state = ++co_await_counter;   // 1
     // Tier 4 — flatten control-flow that carries suspends. Each
@@ -4512,6 +4524,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     }
     end_lifetimes_at_gotos(*user_body);
     goto_targets = {};
+    if (flows_off_to_return_void)
+        user_body->children.push_back(make_node(NodeKind::CoReturnStmt, *user_body));
     flatten_label_counter = 0;
     flatten_co_control_flow(st, *user_body);
     // Generic local spilling: any VarDecl now at user_body's top
