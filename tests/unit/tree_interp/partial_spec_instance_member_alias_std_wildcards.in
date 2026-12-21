@@ -1,0 +1,32 @@
+// #3268 (review round 2) — a member-alias pattern that reaches a
+// builtin through an alias chain (`std::vector<int>::size_type` =
+// `std::size_t` = `decltype(sizeof(0))`) is decided like a direct
+// builtin alias, and removing SOME undecidable candidates never
+// promotes the one left: with four iterator / size_type
+// specialisations of `X`, `X<int, double>` stays the primary.
+#include <cstddef>
+#include <map>
+#include <string>
+#include <vector>
+template<class T> struct V { using sz = std::size_t; using en = int; };
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, std::vector<int>::iterator> { static int id() { return 2; } };
+template<class T> struct X<T, std::string::iterator> { static int id() { return 3; } };
+template<class T> struct X<T, std::map<int, int>::iterator> { static int id() { return 4; } };
+template<class T> struct X<T, std::vector<int>::size_type> { static int id() { return 5; } };
+template<class T, class U> struct Y { static int id() { return 1; } };
+template<class T> struct Y<T, std::vector<int>::size_type> { static int id() { return 2; } };
+template<class T, class U> struct Z { static int id() { return 1; } };
+template<class T> struct Z<T, V<int>::sz> { static int id() { return 2; } };
+int main() {
+  if (X<int, double>::id() != 1) return 50;
+  if (Y<int, double>::id() != 1) return 51;
+  if (Y<int, int>::id() != 1) return 52;
+  if (Y<int, std::size_t>::id() != 2) return 53;
+  if (Y<int, decltype(sizeof(0))>::id() != 2) return 54;
+  if (Z<int, long>::id() != 1) return 55;
+  if (Z<int, unsigned short>::id() != 1) return 56;
+  if (Z<int, std::size_t>::id() != 2) return 57;
+  if (Z<int, decltype(sizeof(0))>::id() != 2) return 58;
+  return 42;
+}

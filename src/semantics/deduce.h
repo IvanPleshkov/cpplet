@@ -694,6 +694,14 @@ private:
     const Node* prev_;
 };
 
+// #3268 — how many times the STRICT (partial-specialisation /
+// partial-ordering) leg of `deduce_pattern` accepted a position it
+// could not compare as a non-deduced WILDCARD (CB-55's qualified name,
+// the alias-template fallback, #746's dependent decltype). A matcher
+// that snapshots it around one match learns whether that match leaned
+// on a wildcard — i.e. is not a proof that the arguments match.
+long strict_wildcard_accept_count();
+
 // Pure pattern-deduction helper. Walks `pattern` against `arg`,
 // binding any NameRef whose text is in `type_param_names` into
 // `out_mapping`. Returns true on successful match. Used by the

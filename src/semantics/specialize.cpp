@@ -52,6 +52,18 @@ namespace {
 // pattern miss, and per #735 impossible-member rejection.
 const bool g_dbg_spec = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
 
+// #3268 — the one-sided mismatch proofs of `try_match_spec_list`'s
+// non-dependent qualified-pattern arm for a member ALIAS (or a pinned
+// class / enumeration) of an instance. `g_member_alias_proofs_on` switches them off
+// for `select_specialization`'s base-behaviour re-run; `g_member_alias_proof_cuts`
+// counts the candidates they removed.
+bool g_member_alias_proofs_on = true;
+long g_member_alias_proof_cuts = 0;
+bool member_alias_proof_cut() {
+    ++g_member_alias_proof_cuts;
+    return false;
+}
+
 // c6f4b3 (R4c) — how many `reduce_arg_once` hops ONE argument may take
 // before the matcher gives up on it. The legs are all descents — an
 // alias peel ([dcl.typedef]/2: an alias IS the type it names), the
@@ -1505,6 +1517,8 @@ bool try_match_spec_list(SymbolTable& st,
             // template-id of a class template (`iterator` -> `TreeIt<K>`).
             bool pattern_is_class = pc != nullptr;
             bool pattern_is_member_class = false;
+            // #3268 — the class the pattern's last hop is pinned to.
+            const Declaration* pattern_pin_class = nullptr;
             if (!pattern_is_class && pt) {
                 const Node* pin_node = pt;
                 if (pt->kind == NodeKind::QualifiedName && !pt->children.empty())
@@ -1516,6 +1530,7 @@ bool try_match_spec_list(SymbolTable& st,
                 if (pd && pd->kind == DeclKind::Type && pd->ast_node
                     && pd->ast_node->kind == NodeKind::ClassDecl) {
                     pattern_is_class = true;
+                    pattern_pin_class = pd;
                     pattern_is_member_class =
                         pt->kind != NodeKind::TemplateId && pd->owning_scope
                         && pd->owning_scope->kind == ScopeKind::Class;
@@ -1551,6 +1566,29 @@ bool try_match_spec_list(SymbolTable& st,
                         && !primary_member(ac) && !primary_member(pc)) {
                         return false;   // two different classes
                     }
+                    // #3268 — nor an enumeration ([basic.compound]).
+                    if (g_member_alias_proofs_on && at->kind == NodeKind::NameRef
+                        && at->resolved_decl && at->resolved_decl->ast_node
+                        && at->resolved_decl->ast_node->kind
+                               == NodeKind::EnumDecl) {
+                        return member_alias_proof_cut();
+                    }
+                    // #3268 — the pattern's hops end on a name pinned
+                    // to a plain namespace-scope class (`V<int>::it`
+                    // with `using it = S;`, read through the instance
+                    // once it exists — before its scope is complete,
+                    // `class_declaration_of_type` has no answer yet):
+                    // that pin is the class, and another plain
+                    // namespace-scope class is another type.
+                    if (g_member_alias_proofs_on && !pc && pattern_pin_class
+                        && plain_class(pattern_pin_class)
+                        && namespace_scope(pattern_pin_class)
+                        && plain_class(ac) && namespace_scope(ac)
+                        && ac != pattern_pin_class
+                        && !(ac->ast_node
+                             && ac->ast_node == pattern_pin_class->ast_node)) {
+                        return member_alias_proof_cut();   // two different classes
+                    }
                     if (!pc && pattern_is_member_class && plain_class(ac)
                         && namespace_scope(ac)) {
                         return false;   // a member class is not `::S`
@@ -1566,6 +1604,162 @@ bool try_match_spec_list(SymbolTable& st,
                     std::string ha = instance_head_key(arg);
                     if (ha.empty() && at != &arg) ha = instance_head_key(*at);
                     if (!hp.empty() && !ha.empty() && hp != ha) return false;
+                }
+            } else if (g_member_alias_proofs_on && pattern.children.size() >= 2
+                       && pattern.children.back()
+                       && pattern.children.back()->kind == NodeKind::NameRef) {
+                // #3268 — a member ALIAS of an instance (`X<T,
+                // V<int>::it>` with `using it = S;`, `Y<T, V<int>::
+                // size_type>` with `using size_type = unsigned long;`)
+                // names the type it reduces to — `reduce_inferred_alias_
+                // ids`, the never-guessing reduction of an inferred type
+                // (through `reduce_member_alias_for_key`, which commits
+                // only on a FULLY reduced shape). Still
+                // ONE-SIDED, and only where that reduction ENDS on a
+                // type compared without any further reading: a builtin,
+                // a name pinned to a plain namespace-scope class or
+                // enumeration, a pointer or reference (only against a
+                // builtin, a class or an enumeration). A reduction that
+                // declines, or ends anywhere else (a template-id such as
+                // std::map's `iterator = TreeIt<K>`, a cv-qualified type,
+                // a member of an instance), proves nothing and the old
+                // answer stands.
+                // A reduction that read a member from a primary only
+                // because a specialisation could not be decided yet
+                // (#2172, `undecided_alias_pick_count`) is no proof.
+                //
+                // The reduction's result is then SETTLED: read
+                // through namespace-scope aliases and a `decltype` the
+                // key's hook reduces (`size_type = std::size_t` ->
+                // `decltype(sizeof(0))` -> `unsigned long`), and so is
+                // the argument. Before, a member alias reaching a
+                // builtin through such a chain stayed a name, proved
+                // nothing, and its specialisation kept matching every
+                // argument.
+                std::vector<NodePtr> settle_storage;
+                auto settle = [&](const Node* n) -> const Node* {
+                    for (int hop = 0; n && hop < 8; ++hop) {
+                        if (n->kind == NodeKind::DecltypeExpr) {
+                            NodePtr r = alias_reduce_hook(st)(*n);
+                            if (!r) return n;
+                            settle_storage.push_back(std::move(r));
+                            n = settle_storage.back().get();
+                            continue;
+                        }
+                        if (n->kind != NodeKind::NameRef
+                            && n->kind != NodeKind::QualifiedName) {
+                            return n;
+                        }
+                        const Declaration* d =
+                            n->kind == NodeKind::NameRef
+                                ? n->resolved_decl
+                                : (n->resolved_decl
+                                       ? n->resolved_decl
+                                       : (n->children.empty()
+                                              || !n->children.back()
+                                              ? nullptr
+                                              : n->children.back()
+                                                    ->resolved_decl));
+                        if (!d || !d->ast_node || !namespace_scope(d)
+                            || (d->ast_node->kind != NodeKind::UsingAliasDecl
+                                && d->ast_node->kind
+                                       != NodeKind::TypedefDecl)) {
+                            return n;
+                        }
+                        const Node* t = peel_type_alias_chain(n, st, sc, reg);
+                        if (!t || t == n) return n;
+                        n = t;
+                    }
+                    return n;
+                };
+                auto any_dependent = [](const Node* n) {
+                    std::function<bool(const Node&)> dep =
+                        [&](const Node& x) -> bool {
+                        if (x.is_dependent) return true;
+                        for (const auto& c : x.children) {
+                            if (c && dep(*c)) return true;
+                        }
+                        return false;
+                    };
+                    return !n || dep(*n);
+                };
+                const long undecided_before = undecided_alias_pick_count();
+                NodePtr red = reduce_member_alias_for_key(pattern, st);
+                if (!red) {
+                    red = deep_copy(pattern);
+                    reduce_inferred_alias_ids(red, st);
+                }
+                const Node* rt = red ? settle(red.get()) : nullptr;
+                if (rt && (any_dependent(rt)
+                           || undecided_alias_pick_count() != undecided_before)) {
+                    rt = nullptr;
+                }
+                const Node* at = settle(top_named(&arg));
+                auto builtin = [](const Node* n) {
+                    return n && n->kind == NodeKind::BuiltinType
+                           && n->children.empty();
+                };
+                auto compound = [](const Node* n) {
+                    return n && (n->kind == NodeKind::PointerType
+                                 || n->kind == NodeKind::ReferenceType)
+                           && !n->is_dependent;
+                };
+                auto plain_ns_class = [&](const Node* n) -> const Declaration* {
+                    if (!n || n->kind != NodeKind::NameRef) return nullptr;
+                    const Declaration* d = n->resolved_decl;
+                    return plain_class(d) && namespace_scope(d) ? d : nullptr;
+                };
+                // A namespace-scope enumeration, pinned.
+                auto ns_enum = [&](const Node* n) -> const Declaration* {
+                    if (!n || n->kind != NodeKind::NameRef) return nullptr;
+                    const Declaration* d = n->resolved_decl;
+                    return d && d->ast_node
+                                   && d->ast_node->kind == NodeKind::EnumDecl
+                                   && namespace_scope(d)
+                               ? d
+                               : nullptr;
+                };
+                auto arg_class = [&]() -> const Declaration* {
+                    if (!at || !named(at)) return nullptr;
+                    const Declaration* d =
+                        class_declaration_of_type(arg, st, sc, reg);
+                    return plain_class(d) && namespace_scope(d) ? d : nullptr;
+                };
+                if (builtin(rt) && at) {
+                    if (builtin(at)) {
+                        std::string ps, as;
+                        if (canonical::spell(*rt,
+                                             canonical::registry_key(
+                                                 st.target_info()),
+                                             ps, canonical::Pos::Arg)
+                            && canonical::spell(*at,
+                                                canonical::registry_key(
+                                                    st.target_info()),
+                                                as, canonical::Pos::Arg)
+                            && !ps.empty() && !as.empty() && ps != as) {
+                            return member_alias_proof_cut();   // two different builtins
+                        }
+                    } else if (compound(at) || arg_class() || ns_enum(at)) {
+                        return member_alias_proof_cut();   // a builtin is no class or pointer
+                    }
+                } else if (const Declaration* rc = plain_ns_class(rt)) {
+                    if (at && (builtin(at) || compound(at) || ns_enum(at))) {
+                        return member_alias_proof_cut();   // a class is no builtin or pointer
+                    }
+                    const Declaration* ac = arg_class();
+                    if (ac && ac != rc
+                        && !(ac->ast_node && ac->ast_node == rc->ast_node)) {
+                        return member_alias_proof_cut();   // two different classes
+                    }
+                } else if (const Declaration* re = ns_enum(rt)) {
+                    const Declaration* ae = ns_enum(at);
+                    if (at && (builtin(at) || compound(at) || arg_class()
+                               || (ae && ae != re))) {
+                        return member_alias_proof_cut();   // an enumeration is its own type
+                    }
+                } else if (compound(rt) && at
+                           && (builtin(at) || arg_class() || ns_enum(at))) {
+                    return member_alias_proof_cut();   // a pointer is no builtin or class
                 }
             }
         }
@@ -2522,15 +2716,36 @@ SpecMatch select_specialization(SymbolTable& st,
     };
     std::vector<Candidate> matches;
     bool kept_undecided = false;   // #3002 — see SpecMatch
+    // #3268 — a proof that removes SOME candidates may promote one
+    // that matched only through a non-deduced WILDCARD (deduce.h
+    // `strict_wildcard_accept_count`): with four such specialisations
+    // of `X` all "matching" `X<int, double>`, the old pick was the
+    // primary (they tied), and cutting three of them on proof made the
+    // fourth — no better proven — the pick. So when a proof cut
+    // anything here and a kept candidate leaned on a wildcard, the
+    // selection is the one made without the proofs: a proof changes
+    // the outcome only where every candidate left is itself decided.
+    const long cuts_before = g_member_alias_proof_cuts;
+    bool kept_wildcard = false;
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
         bool undecided = false;
+        const long wildcards_before = strict_wildcard_accept_count();
         if (try_match_spec(st, primary, *spec, requested_args, cand.match)
             && matched_spec_is_viable(st, *spec, cand.match, &undecided)) {
             kept_undecided = kept_undecided || undecided;
+            kept_wildcard = kept_wildcard
+                || strict_wildcard_accept_count() != wildcards_before;
             matches.push_back(std::move(cand));
         }
+    }
+    if (g_member_alias_proofs_on && kept_wildcard && g_member_alias_proof_cuts != cuts_before) {
+        struct ArmOff {
+            ArmOff() { g_member_alias_proofs_on = false; }
+            ~ArmOff() { g_member_alias_proofs_on = true; }
+        } off;
+        return select_specialization(st, primary, requested_args);
     }
     if (matches.empty()) {
         // #2171 — evaluate first (specialize.h): the pick on the

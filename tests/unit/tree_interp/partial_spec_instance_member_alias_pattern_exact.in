@@ -1,0 +1,62 @@
+// #3268 — a partial specialisation whose argument is a member ALIAS of a
+// class-template instance (`X<T, V<int>::it>` with `using it = S;`)
+// matches that type only, not every type: an unrelated class, a builtin,
+// a pointer and an enumeration take the primary; the aliased type,
+// written directly, through an alias of the instance, or through the
+// member alias itself, takes the specialisation. Likewise for a member
+// alias naming a builtin, an enumeration, a pointer and a class through
+// a partial specialisation of the instance's template.
+struct S {};
+struct R {};
+enum E { e0 };
+enum F { f0 };
+template<class K> struct TreeIt { K* p; };
+template<class T> struct V {
+  using it = S; using size_type = unsigned long; using en = E;
+  using tid = TreeIt<T>; using ptr = S*; using self = T; using al = it;
+};
+template<class T> struct V<T*> { using it = R; using size_type = int; };
+using VI = V<int>;
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, V<int>::it> { static int id() { return 2; } };
+template<class T, class U> struct Y { static int id() { return 1; } };
+template<class T> struct Y<T, V<int>::size_type> { static int id() { return 2; } };
+template<class T, class U> struct Z { static int id() { return 1; } };
+template<class T> struct Z<T, V<int>::en> { static int id() { return 2; } };
+template<class T, class U> struct P { static int id() { return 1; } };
+template<class T> struct P<T, V<int>::ptr> { static int id() { return 2; } };
+template<class T, class U> struct Q { static int id() { return 1; } };
+template<class T> struct Q<T, V<char*>::it> { static int id() { return 2; } };
+template<class T, class U> struct W { static int id() { return 1; } };
+template<class T> struct W<T, VI::al> { static int id() { return 2; } };
+template<class T, class U> struct M { static int id() { return 1; } };
+template<class T> struct M<T, V<int>::tid> { static int id() { return 2; } };
+template<class T, class U> struct L { static int id() { return 1; } };
+template<class T> struct L<T, V<long>::self> { static int id() { return 2; } };
+int main() {
+  if (X<int, S>::id() != 2) return 50;
+  if (X<int, R>::id() != 1) return 51;
+  if (X<int, double>::id() != 1) return 52;
+  if (X<int, S*>::id() != 1) return 53;
+  if (X<int, E>::id() != 1) return 54;
+  if (X<int, VI::it>::id() != 2) return 55;
+  if (X<int, V<int>::it>::id() != 2) return 56;
+  if (Y<int, unsigned long>::id() != 2) return 57;
+  if (Y<int, int>::id() != 1) return 58;
+  if (Y<int, S>::id() != 1) return 59;
+  if (Y<int, V<int>::size_type>::id() != 2) return 60;
+  if (Z<int, E>::id() != 2) return 61;
+  if (Z<int, F>::id() != 1) return 62;
+  if (Z<int, int>::id() != 1) return 63;
+  if (P<int, S*>::id() != 2) return 64;
+  if (P<int, S>::id() != 1) return 65;
+  if (P<int, long>::id() != 1) return 66;
+  if (Q<int, R>::id() != 2) return 67;
+  if (Q<int, S>::id() != 1) return 68;
+  if (W<int, S>::id() != 2) return 69;
+  if (W<int, R>::id() != 1) return 70;
+  if (M<int, TreeIt<int>>::id() != 2) return 71;
+  if (L<int, long>::id() != 2) return 72;
+  if (L<int, int>::id() != 1) return 73;
+  return 42;
+}

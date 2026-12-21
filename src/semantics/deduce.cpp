@@ -11132,6 +11132,9 @@ static const Node* strip_top_level_cv(const Node& arg, KeywordId kw,
     return nullptr;
 }
 
+// #3268 — see deduce.h `strict_wildcard_accept_count`.
+long g_strict_wildcard_accepts = 0;
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -12324,6 +12327,7 @@ bool deduce_pattern(const Node& pattern,
                     return true;
                 }
             }
+            if (strict_partial_spec) ++g_strict_wildcard_accepts;
             return true;
         }
     }
@@ -12349,7 +12353,10 @@ bool deduce_pattern(const Node& pattern,
         const bool concrete = strict_partial_spec
             && !qualified_pattern_is_dependent(pattern, type_param_names)
             && pinned_leaf_decl(pattern) != nullptr;
-        if (!concrete) return true;
+        if (!concrete) {
+            if (strict_partial_spec) ++g_strict_wildcard_accepts;
+            return true;
+        }
     }
     // #746 — a `decltype-specifier` is a non-deduced context by the
     // same [temp.deduct.type]/5 bullet as the qualified name above,
@@ -12368,6 +12375,7 @@ bool deduce_pattern(const Node& pattern,
     // spells off a deduced binding must exist.
     if (pattern.kind == NodeKind::DecltypeExpr
         && qualified_pattern_is_dependent(pattern, type_param_names)) {
+        if (strict_partial_spec) ++g_strict_wildcard_accepts;
         return true;
     }
     // Non-template-param NameRef pattern that names a `using` /
@@ -14923,6 +14931,9 @@ bool patterns_equivalent(
     return patterns_match(a_args, b_args, b_type_params, ti)
         && patterns_match(b_args, a_args, a_type_params, ti);
 }
+
+// #3268 — see deduce.h.
+long strict_wildcard_accept_count() { return g_strict_wildcard_accepts; }
 
 bool deduce_pattern_public(
     const Node& pattern,
