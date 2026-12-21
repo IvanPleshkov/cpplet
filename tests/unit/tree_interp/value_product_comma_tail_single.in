@@ -1,0 +1,23 @@
+// #3275: the shapes of the issue
+int n = 0;
+struct K { int v; };
+K operator*(K a, K b) { ++n; return {a.v * b.v}; }
+int fn(int x) { n += x; return x; }
+template<class T> int tf(T) { n += 10; return 0; }
+namespace N { int nf(int) { n += 100; return 0; } }
+struct Ty { Ty(int, int) { n += 1000; } };
+void f1(K a, K b) { a * b, fn(2) + 1; }
+void f2(K a, K b) { a * b, tf<int>(2); }
+void f3(K a, K b) { a * b, N::nf(2); }
+void f4(K a, K b) { a * b, Ty{1, 2}; }
+int main() {
+  f1(K{2}, K{3});
+  if (n != 3) return 50;
+  f2(K{2}, K{3});
+  if (n != 14) return 51;
+  f3(K{2}, K{3});
+  if (n != 115) return 52;
+  f4(K{2}, K{3});
+  if (n != 1116) return 53;
+  return 42;
+}

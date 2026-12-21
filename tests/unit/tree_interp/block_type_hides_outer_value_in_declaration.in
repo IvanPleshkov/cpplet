@@ -1,0 +1,19 @@
+// #3261: a block-scope type hides an outer variable, so `a * b;` declares
+int a = 1, b = 2, c = 21;
+int f() { struct a { int z; }; a * b; b = nullptr; return b == nullptr; }
+int g() { enum a { e1 }; a & r = *new a(e1); { int a = 3, b = 5; a * b; return a * b; } }
+int h() { using a = long; a * b = new a(7); a * p; p = b; return *p; }
+int k() { typedef short a; a * b; b = nullptr; return b == nullptr; }
+int l() { { struct a { int z; }; } a * b; return a * b; }
+int m() { struct a { int z; }; int a = 4; a * b; return a * b; }
+int o(int a) { struct T { int a; }; a * b; a & c; return a * b; }
+int main() {
+  if (!f()) return 50;
+  if (g() != 15) return 51;
+  if (h() != 7) return 52;
+  if (!k()) return 53;
+  if (l() != 2) return 54;
+  if (m() != 8) return 55;
+  if (o(3) != 6) return 56;
+  return 42;
+}

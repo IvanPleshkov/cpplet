@@ -1,0 +1,40 @@
+// #3275: the operands behind the comma of `a * b, …;` with `a` a value
+int n = 0;
+struct K { int v; int m[2]; };
+K operator*(K a, K b) { ++n; return {a.v * b.v}; }
+K operator&(K a, K b) { n += 2; return a; }
+int fn(int x) { n += x; return x; }
+int add(int x, int y) { n += x + y; return x; }
+K mk(int x) { n += x; return K{x, {x, x}}; }
+template<class T> int tf(T) { n += 10; return 0; }
+namespace N { int nf(int) { n += 100; return 0; } int z(int a, int b) { n += a - b; return 0; } }
+struct Ty { int q = 0; Ty(int, int) { n += 1000; } static int s(int k) { n += k; return k; } };
+void f1(K a, K b) { a * b, fn(2) + 1, fn(3); }
+void f2(K a, K b) { a * b, tf<int>(2), fn(1); }
+void f3(K a, K b) { a & b, N::nf(2) ? fn(1) : fn(5); }
+void f4(K a, K b) { a * b, Ty{1, 2}, fn(4); }
+void f5(K a, K b) { a * b, N::z(9, 4); fn(1); }
+void f7(K a, K b) { a * b, fn(1), add(2, 3); }
+void f8(K a, K b) { a * b, Ty::s(7); }
+void f9(K a, K b) { a * b, n += 5; }
+void f10(K a, K b) { a * b, fn(1) + fn(2); }
+void f11(K a, K b) { a * b, (n += 6); }
+void f12(K a, K b) { a * b, ++n; }
+struct T1 { int v = 3; };
+int decls() { struct a { int z; }; a * b, c{5}; b = nullptr; T1 * p, q; p = &q; return c.z + p->v; }
+template<class F> int run(F f, int want) { n = 0; f(K{2}, K{3}); return n == want; }
+int main() {
+  if (!run(f1, 6)) return 50;
+  if (!run(f2, 12)) return 51;
+  if (!run(f3, 107)) return 52;
+  if (!run(f4, 1005)) return 53;
+  if (!run(f5, 7)) return 54;
+  if (!run(f7, 7)) return 56;
+  if (!run(f8, 8)) return 57;
+  if (!run(f9, 6)) return 58;
+  if (!run(f10, 4)) return 59;
+  if (!run(f11, 7)) return 60;
+  if (!run(f12, 2)) return 61;
+  if (decls() != 8) return 62;
+  return 42;
+}

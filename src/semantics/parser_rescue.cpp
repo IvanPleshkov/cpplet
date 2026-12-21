@@ -362,6 +362,9 @@ void walk(Node& node) {
 struct DeclaredName {
     std::string_view name;
     bool is_function = false;
+    // #3261 — a class, enumeration or alias: hides a value of an outer
+    // frame, not one of its own ([basic.scope.hiding]).
+    bool is_type = false;
 };
 using ValueScopes = std::vector<std::vector<DeclaredName>>;
 
@@ -403,10 +406,14 @@ std::string_view declared_value_name(const Node& n) {
 
 bool is_known_value(const ValueScopes& scopes, std::string_view name) {
     if (name.empty()) return false;
-    for (const auto& frame : scopes) {
-        for (const DeclaredName& declared : frame) {
-            if (!declared.is_function && declared.name == name) return true;
+    for (std::size_t k = scopes.size(); k-- > 0;) {
+        bool hidden = false;
+        for (const DeclaredName& declared : scopes[k]) {
+            if (declared.name != name || declared.is_function) continue;
+            if (!declared.is_type) return true;
+            hidden = true;
         }
+        if (hidden) return false;
     }
     return false;
 }
@@ -519,6 +526,7 @@ bool is_comma_continuation(const Node& n, std::string_view head,
     const Node* init = n.children[2].get();
     return init
         && (init->kind == NodeKind::ParenExpr
+            || init->kind == NodeKind::InitList      // `a * b, Ty{1, 2};`
             || (init->kind == NodeKind::ParenGroup
                 && init->children.size() == 1 && init->children[0]
                 && init->children[0]->kind == NodeKind::ArgList));
@@ -553,7 +561,9 @@ NodePtr comma_continuation_operand(Node& n) {
     if (n.children.size() == 2) return std::move(n.children[1]);
     Node& init = *n.children[2];
     NodePtr args;
-    if (init.kind == NodeKind::ParenGroup) {
+    if (init.kind == NodeKind::InitList) {
+        args = std::move(n.children[2]);
+    } else if (init.kind == NodeKind::ParenGroup) {
         args = std::move(init.children[0]);
     } else {
         args = make_node(NodeKind::ArgList, init);
@@ -588,6 +598,195 @@ void absorb_comma_continuations(ChildList& children, std::size_t i,
     stmt.children.refresh_kind(0);
     children.erase(children.begin() + static_cast<std::ptrdiff_t>(i + 1),
                    children.begin() + static_cast<std::ptrdiff_t>(j));
+}
+
+// #3275 — the last operand when no declarator starts it. In `a * b, fn(2) +
+// 1;` multi-decl replays the head and leaves `NameRef a, NameRef fn,
+// ExprStmt((2) + 1)`; a template-id or a qualified name behind the comma,
+// `a * b, N::nf(2);`, keeps even the head loose, `PointerType(a), NameRef b,
+// `,`, QualifiedName, ExprStmt((2))`. Loose nodes in a block mean nothing,
+// so with the head a value the pieces can only be the operand the source
+// spelled.
+bool is_comma(const Node* n) {
+    return n && n->kind == NodeKind::TokenPunct
+        && n->punct_id == PunctuatorId::Comma;
+}
+
+bool is_callee_name(const Node* n) {
+    return n && (n->kind == NodeKind::NameRef
+                 || n->kind == NodeKind::QualifiedName
+                 || n->kind == NodeKind::TemplateId);
+}
+
+// The slot of the parenthesised group that opens `e` in the source, through
+// the operands on its left edge; null when something else opens it.
+NodePtr* leading_paren(NodePtr& e) {
+    NodePtr* at = &e;
+    while (*at) {
+        switch ((*at)->kind) {
+            case NodeKind::ParenExpr:
+                return (*at)->children.size() == 1 && (*at)->children[0]
+                    ? at : nullptr;
+            case NodeKind::BinaryOp:
+            case NodeKind::CommaExpr:
+            case NodeKind::TernaryExpr:
+            case NodeKind::MemberAccess:
+            case NodeKind::SubscriptExpr:
+                if ((*at)->children.empty()) return nullptr;
+                at = &(*at)->children[0];
+                break;
+            default:
+                return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// One operand of the run: `at` is its expression (inside an ExprStmt for the
+// last one), `callee` the index of the name in front of it, if split off.
+struct SplitOperand {
+    static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+    std::size_t callee = kNone;
+    std::size_t at = 0;
+    std::size_t end = 0;       // past the operand, and past the last one's `;`
+};
+
+// `(9, 4)` behind a callee name keeps its group: `ParenGroup(ArgList)`.
+bool is_argument_group(const Node& n) {
+    return n.kind == NodeKind::ParenGroup && n.children.size() == 1
+        && n.children[0] && n.children[0]->kind == NodeKind::ArgList;
+}
+
+// The operands from `k` to the end of the statement, `e, fn (3) + 1, …;`.
+// Empty for any other run of nodes.
+std::vector<SplitOperand> split_operands(ChildList& children, std::size_t k) {
+    std::vector<SplitOperand> out;
+    for (;; k += 2) {                                   // operand, `,`
+        if (k >= children.size() || !children[k]) return {};
+        SplitOperand op;
+        op.at = k;
+        if (is_callee_name(children[k].get()) && k + 1 < children.size()
+            && children[k + 1] && !is_comma(children[k + 1].get())) {
+            op.callee = k;
+            op.at = ++k;
+        }
+        op.end = op.at + 1;
+        Node& n = *children[op.at];
+        if (op.callee != SplitOperand::kNone && is_argument_group(n)) {
+            const Node* next =
+                op.end < children.size() ? children[op.end].get() : nullptr;
+            const bool ends = is_semicolon(next);
+            if (!ends && !is_comma(next)) return {};
+            if (ends) ++op.end;
+            out.push_back(op);
+            if (ends) return out;
+            continue;
+        }
+        const bool last = n.kind == NodeKind::ExprStmt;
+        if (last && (n.children.size() != 1 || !n.children[0])) return {};
+        if (!last && !rules::is_expr_kind(n.kind)) return {};
+        if (op.callee != SplitOperand::kNone
+            && !leading_paren(last ? n.children[0] : children[op.at])) {
+            return {};
+        }
+        out.push_back(op);
+        if (last) return out;
+        if (k + 1 >= children.size() || !is_comma(children[k + 1].get())) {
+            return {};
+        }
+    }
+}
+
+NodePtr take_split_operand(ChildList& children, const SplitOperand& op) {
+    NodePtr e = std::move(children[op.at]);
+    if (e->kind == NodeKind::ExprStmt) {
+        NodePtr inner = std::move(e->children[0]);
+        e = std::move(inner);
+    }
+    if (op.callee == SplitOperand::kNone) return e;
+    if (is_argument_group(*e)) {
+        auto whole = make_node(NodeKind::CallExpr, *children[op.callee]);
+        whole->children.push_back(std::move(children[op.callee]));
+        whole->children.push_back(std::move(e->children[0]));
+        return whole;
+    }
+    NodePtr* paren = leading_paren(e);
+    auto args = make_node(NodeKind::ArgList, **paren);
+    NodePtr inside = std::move((*paren)->children[0]);
+    if (inside->kind == NodeKind::CommaExpr) {
+        for (auto& a : inside->children) args->children.push_back(std::move(a));
+    } else {
+        args->children.push_back(std::move(inside));
+    }
+    auto call = make_node(NodeKind::CallExpr, *children[op.callee]);
+    call->children.push_back(std::move(children[op.callee]));
+    call->children.push_back(std::move(args));
+    *paren = std::move(call);
+    return e;
+}
+
+// Append `ops` to the expression statement at `i` and drop the nodes behind
+// it that they were read from.
+void append_split_operands(ChildList& children, std::size_t i,
+                           const std::vector<SplitOperand>& ops) {
+    Node& stmt = *children[i];
+    if (stmt.children[0]->kind != NodeKind::CommaExpr) {
+        auto comma = make_node(NodeKind::CommaExpr, stmt);
+        comma->children.push_back(std::move(stmt.children[0]));
+        stmt.children[0] = std::move(comma);
+        stmt.children.refresh_kind(0);
+    }
+    const std::size_t end = ops.back().end;
+    for (const SplitOperand& op : ops) {
+        stmt.children[0]->children.push_back(take_split_operand(children, op));
+    }
+    children.erase(children.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                   children.begin() + static_cast<std::ptrdiff_t>(end));
+}
+
+// The replayed head `NameRef a` after the statement rescued at `i`.
+void absorb_split_operands(ChildList& children, std::size_t i,
+                          std::string_view head) {
+    if (i + 1 >= children.size() || !children[i + 1]
+        || children[i + 1]->kind != NodeKind::NameRef
+        || children[i + 1]->text != head) return;
+    const auto ops = split_operands(children, i + 2);
+    if (!ops.empty()) append_split_operands(children, i, ops);
+}
+
+// `PointerType(a), NameRef b, `,`, …` at `i`: the head itself is loose.
+bool rescue_loose_product(ChildList& children, std::size_t i,
+                          const ValueScopes& scopes) {
+    if (i + 3 >= children.size()) return false;
+    Node* ty = children[i].get();
+    const Node* b = children[i + 1].get();
+    const Node* comma = children[i + 2].get();
+    if (!ty || !b || ty->children.size() != 1 || !ty->children[0]
+        || ty->children[0]->kind != NodeKind::NameRef
+        || b->kind != NodeKind::NameRef || !is_comma(comma)) return false;
+    PunctuatorId op = PunctuatorId::Star;
+    if (ty->kind == NodeKind::ReferenceType) {
+        op = ty->punct_id;
+        if (op != PunctuatorId::Amp && op != PunctuatorId::LogicalAnd) {
+            return false;
+        }
+    } else if (ty->kind != NodeKind::PointerType) {
+        return false;
+    }
+    if (!is_known_value(scopes, ty->children[0]->text)
+        || !is_known_value(scopes, b->text)) return false;
+    const auto ops = split_operands(children, i + 3);
+    if (ops.empty()) return false;
+    auto bin = make_node(NodeKind::BinaryOp, *ty);
+    bin->punct_id = op;
+    bin->children.push_back(std::move(ty->children[0]));
+    bin->children.push_back(std::move(children[i + 1]));
+    auto stmt = make_node(NodeKind::ExprStmt, *ty);
+    stmt->children.push_back(std::move(bin));
+    children[i] = std::move(stmt);
+    children.refresh_kind(i);
+    append_split_operands(children, i, ops);
+    return true;
 }
 
 // ---- `f(*p)() = e;` — declarator-vs-call rescue (#2750) ----
@@ -706,7 +905,7 @@ bool is_known_value_or_function(const ValueScopes& scopes,
     if (name.empty()) return false;
     for (const auto& frame : scopes) {
         for (const DeclaredName& declared : frame) {
-            if (declared.name == name) return true;
+            if (declared.name == name && !declared.is_type) return true;
         }
     }
     return false;
@@ -979,6 +1178,21 @@ void rescue_parenthesized_param_name(Node& pd, const TypeNames& types) {
     pd.children.push_back(std::move(id));
 }
 
+// The types a declaration statement of a block names: `struct a {…};`,
+// `enum a {…};`, `using a = …;`, `typedef … a;`. Asked before the node's own
+// frame opens, so they land in the block's.
+void add_block_type_names(const Node& n, NodeKind parent, ValueScopes& scopes) {
+    if (parent != NodeKind::Block || scopes.empty()
+        || (n.kind != NodeKind::ClassDecl && n.kind != NodeKind::EnumDecl
+            && n.kind != NodeKind::UsingAliasDecl
+            && n.kind != NodeKind::TypedefDecl)) return;
+    TypeNames names;
+    add_declared_type_name(n, names);
+    for (std::string_view name : names) {
+        scopes.back().push_back({name, false, true});
+    }
+}
+
 void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                      const TypeNames& types, const TypeNames& values) {
     // A function's name belongs to the ENCLOSING scope, so it is
@@ -993,6 +1207,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
         !name.empty() && !scopes.empty()) {
         scopes.back().push_back({name, false});
     }
+    add_block_type_names(node, parent, scopes);
 
     // Children in source order, so a candidate only sees the value
     // declarations that precede it.
@@ -1008,6 +1223,12 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
             children[i] = expr_stmt_from_decl(*c, op);
             children.refresh_kind(i);
             absorb_comma_continuations(children, i, head, scopes);
+            if (node.kind == NodeKind::Block) {
+                absorb_split_operands(children, i, head);
+            }
+            c = children[i].get();
+        } else if (node.kind == NodeKind::Block
+                   && rescue_loose_product(children, i, scopes)) {
             c = children[i].get();
         } else if (node.kind == NodeKind::Block
                    && is_mis_folded_braced_product(*c)
