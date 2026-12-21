@@ -973,6 +973,9 @@ NodePtr goto_ending_lifetimes(const Node& j, std::string_view label) {
     return block;
 }
 
+// Defined with the promise's state below.
+bool co_return_operand_is_void(SymbolTable& st, const Node& e);
+
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
 //   { __frame->promise.return_void(); goto __coro_final; }
 // or with the operand-bearing variant.
@@ -981,6 +984,12 @@ NodePtr rewrite_co_return(SymbolTable& st, Node& cr, Declaration* frame_decl,
     auto block = make_block(cr);
     if (cr.children.empty()) {
         // `co_return;`
+        block->children.push_back(make_method_call_stmt(
+            promise_ref(frame_decl, cr), "return_void", {}, cr));
+    } else if (co_return_operand_is_void(st, *cr.children[0])) {
+        // [stmt.return.coroutine]/2.2: `co_return E;` with `E` of type
+        // `void` evaluates `E`, then calls `return_void()`.
+        block->children.push_back(make_expr_stmt(std::move(cr.children[0]), cr));
         block->children.push_back(make_method_call_stmt(
             promise_ref(frame_decl, cr), "return_void", {}, cr));
     } else {
@@ -1157,6 +1166,31 @@ std::vector<const Declaration*> class_own_functions(SymbolTable& st,
         }
     }
     return out;
+}
+
+// Is the operand `e` of a `co_return` an expression of type `void`? Its
+// type says so (through aliases); a `throw` is one ([expr.throw]/1). Where
+// the type is not known, the promise does: one that declares `return_void`
+// and no `return_value` takes no other operand ([stmt.return.coroutine]/2).
+bool co_return_operand_is_void(SymbolTable& st, const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1 && e.children[0])
+        return co_return_operand_is_void(st, *e.children[0]);
+    if (e.kind == NodeKind::ThrowExpr) return true;
+    if (NodePtr t = infer_operand_type(e, st)) {
+        const Node* v = t.get();
+        for (int hop = 0; v && v->kind != NodeKind::ReferenceType && hop < 8; ++hop) {
+            if (v->kind == NodeKind::QualifiedType && !v->children.empty())
+                v = v->children[0].get();
+            else if (v->kind == NodeKind::BuiltinType)
+                return v->keyword_id == KeywordId::Void;
+            else
+                v = value_category::alias_hop_through_pin(v);
+        }
+        return false;
+    }
+    return e.kind != NodeKind::InitList
+           && !class_own_functions(st, coro_promise_cls, "return_void").empty()
+           && class_own_functions(st, coro_promise_cls, "return_value").empty();
 }
 
 // The parameter list of the function `d` declares (through a

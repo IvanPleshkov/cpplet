@@ -1,0 +1,92 @@
+// [stmt.return.coroutine]/2: `co_return E;` with an operand of type `void`
+// evaluates `E` as a full-expression — a `co_await` whose `await_resume()`
+// returns `void`, a call, a cast to `void`, a `throw` — and then calls
+// `return_void()`, before the coroutine's locals end.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() { ev("rv"); }
+    void unhandled_exception() { ev("unh"); }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+void run(G g) { while (!g.h.done()) g.h.resume(); g.h.destroy(); }
+void stop(G g, int n) { while (n--) g.h.resume(); ev("D"); g.h.destroy(); }   // destroy() after n resumes
+std::suspend_always sus() { return {}; }
+struct L { int i; L(int k) : i(k) {} ~L() { ev("~L", i); } };
+struct VA { int v; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) { ev("s", v); }
+            void await_resume() { ev("r", v); } ~VA() { ev("~V", v); } };
+void vf() { ev("vf"); }
+using V = void;
+V av(int k) { ev("av", k); }
+template<class T> T tv(int k) { ev("tv", k); return T(); }
+struct M { int k; ~M() { ev("~M", k); } void m() { ev("m", k); } G c() { L l(1); co_return m(); } };
+G f1() { L l(1); co_return vf(); }
+G f2() { L l(1); co_return co_await VA{2}; }
+G f3(bool b) { L l(1); if (b) co_return co_await VA{2}; ev("t"); }
+G f4() { L l(1); co_return av(2); }
+G f5() { L l(1); co_return M{3}.m(); }               // ~M3 before return_void()
+G f6() { L l(1); co_return (void)5; }
+G f7(bool b) { L l(1); co_return b ? co_await VA{1} : vf(); }
+G f8() { L l(1); co_return throw 5; }
+G f9() { L l(1); try { co_return throw 5; } catch (int) { ev("c"); } ev("t"); }
+G g1() { try { throw 1; } catch (int) { L l(2); co_return vf(); } }
+G g2() { L l(1); auto w = [&] { ev("w", l.i); }; co_return w(); }
+template<class T> G g3(T t) { L l(1); co_return tv<T>(2), (void)t; }
+template<class F> G g4(F f) { L l(1); co_return f(); }
+int main() {
+  run(f1());
+  if (!logged("vf rv ~L1 ")) return 50;
+  run(f2());
+  if (!logged("s2 r2 ~V2 rv ~L1 ")) return 51;
+  run(f3(true));
+  if (!logged("s2 r2 ~V2 rv ~L1 ")) return 52;
+  run(f3(false));
+  if (!logged("t ~L1 rv ")) return 53;
+  run(f4());
+  if (!logged("av2 rv ~L1 ")) return 54;
+  run(f5());
+  if (!logged("m3 ~M3 rv ~L1 ")) return 55;
+  run(f6());
+  if (!logged("rv ~L1 ")) return 56;
+  run(f7(true));
+  if (!logged("s1 r1 ~V1 rv ~L1 ")) return 57;
+  run(f7(false));
+  if (!logged("vf rv ~L1 ")) return 58;
+  run(f8());
+  if (!logged("~L1 unh ")) return 59;
+  run(f9());
+  if (!logged("c t ~L1 rv ")) return 60;
+  run(g1());
+  if (!logged("vf rv ~L2 ")) return 61;
+  run(g2());
+  if (!logged("w1 rv ~L1 ")) return 62;
+  run(g3(1));
+  if (!logged("tv2 rv ~L1 ")) return 63;
+  run(g4(vf));
+  if (!logged("vf rv ~L1 ")) return 64;
+  { M m{4}; run(m.c()); }
+  if (!logged("m4 rv ~L1 ~M4 ")) return 65;
+  stop(f2(), 1);
+  if (!logged("s2 D ~V2 ~L1 ")) return 66;
+  return 42;
+}
