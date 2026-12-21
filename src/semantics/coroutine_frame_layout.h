@@ -23,4 +23,9 @@ constexpr long long kStateUnwind = -2;
 // ([dcl.fct.def.coroutine]/11, /13). Set by the interpreter at a suspend
 // point and at the final suspend point alike.
 constexpr long long kStateDestroy = -3;
+// The `state` VALUE that makes the resume function jump to its final
+// suspend point (`__coro_final`): [dcl.fct.def.coroutine]/5 — the final
+// await follows the handler `catch (...) { promise.unhandled_exception(); }`,
+// so the interpreter enters with it once `unhandled_exception()` returned.
+constexpr long long kStateFinal = -4;
 }  // namespace coroutine_frame

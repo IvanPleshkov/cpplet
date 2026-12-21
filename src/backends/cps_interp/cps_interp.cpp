@@ -1374,6 +1374,38 @@ private:
         set_coro_done(fr);
         propagate_nested_throw(sub);
     }
+    // [dcl.fct.def.coroutine]/5's `catch (...) { promise.unhandled_exception(); }`
+    // around the body, entered with the exception `o` that escaped it. The
+    // handler is ACTIVATED exactly as a matching `catch (...)` is in
+    // `unwind_one` (#2493): the exception is no longer uncaught and is the
+    // currently handled one while `unhandled_exception` runs — its
+    // `std::current_exception()` names it and its `throw;` re-raises it.
+    // The handler then exits as any handler does (`pop_handler_exception`),
+    // normally or by the exception `unhandled_exception` let out, which is
+    // left in `s2` (`propagate_nested_throw`); returns whether it did.
+    bool coro_unhandled_exception(const CoroFrame& fr, ExcObject* o, Machine& s2) {
+        exc().active.push_back(o);
+        if (exc().uncaught > 0) --exc().uncaught;
+        const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
+        Function* ueh = nullptr;
+        if (pf != static_cast<std::size_t>(-1)) {
+            const auto& pft = fr.cls->fields[pf].type;
+            if (pft && pft->kind == TypeKind::Struct && pft->class_def)
+                for (Function* m : pft->class_def->methods)
+                    if (m && m->name == "unhandled_exception"
+                        && m->owning_class == pft->class_def) { ueh = m; break; }
+        }
+        bool threw = false;
+        if (ueh && ueh->body) {
+            Value ta = coro_field_ptr(fr, pf);
+            if (!ueh->params.empty())
+                ta.type = ueh->params.front()->type;
+            Value ignored;
+            threw = s2.run_entry_uncaught(*ueh, {std::move(ta)}, ignored);
+        }
+        pop_handler_exception();
+        return threw;
+    }
     // A pointer to the frame's field `i` (`this` of its promise).
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
         return gptr_val(nullptr, coro_field_at(f, i));
@@ -3787,28 +3819,26 @@ private:
                 // their spilled locals are destroyed (the unwind entry)
                 // before the handler runs, while it is still uncaught.
                 coro_unwind(fr);
-                exc().active.push_back(o);
-                if (exc().uncaught > 0) --exc().uncaught;
-                const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
-                Function* ueh = nullptr;
-                if (pf != static_cast<std::size_t>(-1)) {
-                    const auto& pft = fr.cls->fields[pf].type;
-                    if (pft && pft->kind == TypeKind::Struct && pft->class_def)
-                        for (Function* m : pft->class_def->methods)
-                            if (m && m->name == "unhandled_exception"
-                                && m->owning_class == pft->class_def) { ueh = m; break; }
-                }
                 Machine s2(*this, Nested{});
-                if (ueh && ueh->body) {
-                    Value ta = coro_field_ptr(fr, pf);
-                    if (!ueh->params.empty())
-                        ta.type = ueh->params.front()->type;
-                    Value ignored;
-                    (void)s2.run_entry_uncaught(*ueh, {std::move(ta)}, ignored);
-                }
-                pop_handler_exception();
-                if (pf != static_cast<std::size_t>(-1)) set_coro_done(fr);
+                const bool handler_threw = coro_unhandled_exception(fr, o, s2);
+                set_coro_done(fr);
                 propagate_nested_throw(s2);
+                // [dcl.fct.def.coroutine]/5 — the handler completed, and
+                // the final await follows it: the resume function's
+                // `kStateFinal` entry jumps to its final suspend point.
+                // (One that exits by an exception leaves the coroutine
+                // suspended at that point instead, /15.)
+                std::vector<Value> fargs;
+                const Function* ff = handler_threw ? nullptr : coro_resume_fn(fr, fargs);
+                if (ff) {
+                    set_coro_state(fr, coroutine_frame::kStateFinal);
+                    Machine s3(*this, Nested{});
+                    s3.coro_current_frame_ = coro_current_frame_;
+                    s3.coro_current_frame_.push_back(fp);
+                    Value ignored;
+                    (void)s3.run_entry_uncaught(*ff, std::move(fargs), ignored);
+                    propagate_nested_throw(s3);
+                }
             }
             out = sout;
             return true;

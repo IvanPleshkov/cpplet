@@ -3757,11 +3757,28 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         out->children.push_back(std::move(if_stmt));
     }
 
+    if (resume_targets.entry_decl)
+        out->children.push_back(std::move(resume_targets.entry_decl));
+    // `if (__frame->state == -4) goto __coro_final;` — the final await
+    // that follows `promise.unhandled_exception()` ([dcl.fct.def.coroutine]
+    // /5), entered by the interpreter once the handler returned
+    // (cps_interp.cpp `__cpplet_coro_resume`).
+    {
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::Equal;
+        cmp->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        cmp->children.push_back(make_state_value(
+            static_cast<int>(coroutine_frame::kStateFinal), src));
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(make_goto_stmt(final_label, src));
+        out->children.push_back(std::move(if_stmt));
+    }
+
     // Dispatcher: `if (__frame->state == k) goto __coro_resume_k;`
     // for each assigned suspend state — or `goto __coro_try_j;` for one
     // inside a `try` (`route_resumes_into_tries`).
-    if (resume_targets.entry_decl)
-        out->children.push_back(std::move(resume_targets.entry_decl));
     for (int k = 1; k <= max_state; ++k) {
         auto cmp = make_node(NodeKind::BinaryOp, src);
         cmp->punct_id = PunctuatorId::Equal;

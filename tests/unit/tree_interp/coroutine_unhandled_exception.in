@@ -37,7 +37,10 @@ struct Task {
             return t;
         }
         suspend_never initial_suspend() { return {}; }
-        suspend_never final_suspend() { return {}; }
+        // The final await follows the handler ([dcl.fct.def.coroutine]/5):
+        // a final awaiter that did not suspend would destroy the promise
+        // (/11) that `main` reads at its end.
+        suspend_always final_suspend() { return {}; }
         suspend_always yield_value(int) { return {}; }
         void return_void() {}
         void unhandled_exception() { err = 99; }

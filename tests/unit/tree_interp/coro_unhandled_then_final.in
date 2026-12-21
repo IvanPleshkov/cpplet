@@ -1,0 +1,72 @@
+// [dcl.fct.def.coroutine]/5: the body is `try { … } catch (...) {
+// promise.unhandled_exception(); }` followed by the final await. So a
+// coroutine that ends by an exception its promise handles still awaits
+// `final_suspend()` (and is suspended there, `done()`), and one whose
+// handler rethrows does not.
+#include <coroutine>
+
+int fins = 0, unh = 0, rethrow = 0, promises = 0, fin_saw_done = 0;
+
+struct FinalAwaiter {
+    bool await_ready() noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> h) noexcept { if (h.done()) ++fin_saw_done; }
+    void await_resume() noexcept {}
+};
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        promise_type() { ++promises; }
+        ~promise_type() { --promises; }
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        FinalAwaiter final_suspend() noexcept { ++fins; return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() { ++unh; if (rethrow) throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Never {   // a final awaiter that does not suspend
+    struct promise_type {
+        promise_type() { ++promises; }
+        ~promise_type() { --promises; }
+        Never get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { ++fins; return {}; }
+        void return_void() {}
+        void unhandled_exception() { ++unh; }
+    };
+};
+
+Gen a() { co_yield 1; throw 1; }
+Never never() { throw 2; co_return; }
+
+int main() {
+    {
+        Gen g = a();
+        g.h.resume();
+        g.h.resume();
+        if (unh != 1 || fins != 1) return 50;
+        if (fin_saw_done != 1 || !g.h.done()) return 51;
+        g.h.destroy();
+        if (promises != 0) return 52;
+    }
+    {
+        unh = fins = 0;
+        never();   // runs to its end: the state is destroyed after the final await
+        if (unh != 1 || fins != 1 || promises != 0) return 53;
+    }
+    {
+        unh = fins = 0;
+        rethrow = 1;
+        Gen g = a();
+        g.h.resume();
+        int caught = 0;
+        try { g.h.resume(); } catch (int e) { caught = e; }
+        if (caught != 1 || unh != 1 || fins != 0 || !g.h.done()) return 54;
+        g.h.destroy();
+        if (promises != 0) return 55;
+        rethrow = 0;
+    }
+    return 42;
+}
