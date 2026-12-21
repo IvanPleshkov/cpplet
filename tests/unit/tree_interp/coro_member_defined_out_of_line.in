@@ -1,0 +1,69 @@
+// #1305 — a member coroutine DEFINED OUT OF LINE (`Gen Outer::f() { … }`)
+// is a coroutine like one defined in its class: a non-static member reads
+// and writes the object (private members included), a static one runs
+// without one, and an overload set keeps its members apart.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+
+int dtors = 0;
+struct L { int id; ~L() { dtors += id; } };
+
+class Outer {
+    int m = 3;
+public:
+    static Gen ool(int n);
+    Gen nm(int n);
+    Gen over(int n);
+    Gen over(long n, long k);
+    int get() const { return m; }
+};
+
+Gen Outer::ool(int n) { co_yield n * 2; co_yield n * 3; }
+Gen Outer::nm(int n) {
+    L l{1};
+    co_yield n * m;
+    m += 10;
+    co_yield n * m;
+}
+Gen Outer::over(int n) { co_yield n + 1000; }
+Gen Outer::over(long n, long k) { co_yield n + k + 2000; }
+
+namespace ns {
+struct In { int v = 7; Gen g(); };
+}
+Gen ns::In::g() { co_yield v; }
+
+int main() {
+    Gen a = Outer::ool(4);
+    if (a.next() != 8 || a.next() != 12 || a.next() != -1) return 50;
+    a.h.destroy();
+    Outer o;
+    Gen b = o.nm(5);
+    if (b.next() != 15) return 51;
+    if (b.next() != 65 || o.get() != 13) return 52;
+    if (b.next() != -1 || dtors != 1) return 53;
+    b.h.destroy();
+    Gen c = o.over(1);
+    Gen d = o.over(2L, 3L);
+    if (c.next() != 1001 || d.next() != 2005) return 54;
+    c.h.destroy();
+    d.h.destroy();
+    ns::In in;
+    Gen e = in.g();
+    if (e.next() != 7) return 55;
+    e.h.destroy();
+    return 42;
+}

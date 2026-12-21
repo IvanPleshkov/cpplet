@@ -4810,12 +4810,15 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     const Declaration* cls = owner->owning_decl;
     if (cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl)
         return nullptr;
-    // The instance itself, or a class nested in one (`O<int>::I`).
+    // The instance itself, or a class nested in one (`O<int>::I`) — or
+    // any class, for a member defined out of line (`Gen O::f() { … }`),
+    // which `synth_walk` never saw inside the class.
+    const bool out_of_line = fd.children[1] && fd.children[1]->kind == NodeKind::QualifiedName;
     bool in_instance = false;
     for (const Scope* s = owner; s && !in_instance; s = s->parent)
         in_instance = s->kind == ScopeKind::Class && s->owning_decl
                       && s->owning_decl->is_specialization;
-    if (!in_instance) return nullptr;
+    if (!in_instance && !out_of_line) return nullptr;
     Node* body = nullptr;
     for (const NodePtr& c : cls->ast_node->children)
         if (c && c->kind == NodeKind::ClassBody) body = c.get();
@@ -4830,7 +4833,9 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
             break;
         }
     }
-    if (!before) return nullptr;
+    // An out-of-line definition is not in the class body: its frame
+    // class and resume function go at the body's end.
+    if (!before && !out_of_line) return nullptr;
     const bool is_static = fn_decl.is_static_member;
     NodePtr frame = build_frame_class(st, fd, frame_class_name, *fd.children[0],
                                       is_static ? std::string_view{} : cls->name);
@@ -4866,13 +4871,42 @@ void splice_instance_member_frames() {
     for (PendingMemberFrame& p : pending_member_frames) {
         std::size_t i = 0;
         while (i < p.body->children.size() && p.body->children[i].get() != p.before) ++i;
-        if (i == p.body->children.size()) i = p.body->children.size();
         p.body->children.insert(p.body->children.begin() + static_cast<std::ptrdiff_t>(i),
                                 std::move(p.resume));
         p.body->children.insert(p.body->children.begin() + static_cast<std::ptrdiff_t>(i),
                                 std::move(p.frame));
     }
     pending_member_frames.clear();
+}
+
+// #1305 — the member of class scope `cls` named `name` that the
+// out-of-line definition `fd` defines, when the name is overloaded: the
+// one function whose declared parameter types are `fd`'s, compared
+// structurally (`types_equal`); null when none or several match.
+const Declaration* out_of_line_member_of(const Node& fd, const Scope& cls,
+                                         std::string_view name) {
+    const auto* hits = cls.find_direct(name);
+    if (!hits || fd.children.size() < 3 || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList)
+        return nullptr;
+    const std::vector<const Node*> want = param_decls(*fd.children[2]);
+    const Declaration* found = nullptr;
+    for (const Declaration* d : *hits) {
+        if (!d || d->kind != DeclKind::Function) continue;
+        const Node* pl = function_param_list(*d);
+        if (!pl) continue;
+        const std::vector<const Node*> have = param_decls(*pl);
+        if (have.size() != want.size()) continue;
+        bool same = true;
+        for (std::size_t i = 0; i < have.size() && same; ++i)
+            same = !have[i]->children.empty() && !want[i]->children.empty()
+                   && have[i]->children[0] && want[i]->children[0]
+                   && types_equal(*have[i]->children[0], *want[i]->children[0]);
+        if (!same) continue;
+        if (found) return nullptr;
+        found = d;
+    }
+    return found;
 }
 
 // `synth_key`, when given, names the frame class and resume function
@@ -4885,11 +4919,42 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     Scope* func_scope = st.scope_for(&fd);
     if (!func_scope || !func_scope->parent) return;
     Declaration* fn_decl = nullptr;
-    const std::string_view fn_name = coroutine_name_of(fd);
+    std::string_view fn_name = coroutine_name_of(fd);
+    // #1305 — an out-of-line member definition (`Gen Outer::f() { … }`):
+    // its scope is the class's (scope_builder), and its frame class and
+    // resume function become members of that class
+    // (`synth_instance_member_frame`).
+    const bool out_of_line = fn_name.empty() && fd.children[1]
+                             && fd.children[1]->kind == NodeKind::QualifiedName
+                             && !fd.children[1]->children.empty()
+                             && fd.children[1]->children.back()
+                             && fd.children[1]->children.back()->kind == NodeKind::NameRef
+                             && func_scope->parent->kind == ScopeKind::Class;
+    if (out_of_line) fn_name = fd.children[1]->children.back()->text;
     if (!fn_name.empty()) {
         if (auto* hits = func_scope->parent->find_direct(fn_name)) {
             for (Declaration* d : *hits) {
                 if (d->ast_node == &fd) { fn_decl = d; break; }
+            }
+        }
+    }
+    // The definition is not the member's declaration: its name is pinned
+    // to it, which scope_builder never marked as a coroutine (it saw a
+    // body-less declaration).
+    if (!fn_decl && out_of_line) {
+        const Declaration* m = fd.children[1]->resolved_decl;
+        // An overloaded name is not pinned: the member whose declared
+        // parameter types are the definition's.
+        if (!m) m = out_of_line_member_of(fd, *func_scope->parent, fn_name);
+        if (m && m->kind == DeclKind::Function && m->owning_scope == func_scope->parent
+            && fd.children[3] && body_has_co(*fd.children[3])) {
+            fn_decl = const_cast<Declaration*>(m);
+            fn_decl->is_coroutine = true;
+            if (!fn_decl->promise_type_node && fd.children[0]) {
+                auto qn = make_node(NodeKind::QualifiedName, *fd.children[0]);
+                qn->children.push_back(deep_copy(*fd.children[0]));
+                qn->children.push_back(make_name_ref(st.intern("promise_type"), *fd.children[0]));
+                fn_decl->promise_type_node = std::move(qn);
             }
         }
     }
@@ -4916,6 +4981,15 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     std::string synth_key = given_key.empty()
         ? coro_synth_key(owner_class, fn_name)
         : std::string(given_key);
+    // No frame was made for an out-of-line definition before scopes were
+    // built, so one already in the class is another overload's: the
+    // second takes the first free `_2`, `_3` … suffix.
+    if (out_of_line && given_key.empty()) {
+        const std::string base_key = synth_key;
+        for (int n = 2; func_scope->parent->find_direct(st.intern("__CoroFrame_" + synth_key));
+             ++n)
+            synth_key = base_key + "_" + std::to_string(n);
+    }
     std::string_view frame_class_name =
         st.intern("__CoroFrame_" + synth_key);
     std::string_view resume_fn_name = st.intern("__" + synth_key + "_resume");
