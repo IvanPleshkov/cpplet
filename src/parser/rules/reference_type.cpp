@@ -207,11 +207,7 @@ public:
         // surrounding expression in an unparseable shape.
         if (t->kind == NodeKind::NameRef && i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (prev && prev->kind == NodeKind::TokenKw
-                && (prev->keyword_id == KeywordId::Return
-                    || prev->keyword_id == KeywordId::Case)) {
-                return {};
-            }
+            if (keyword_takes_expression_operand(prev)) return {};
             if (prev && (is_punct(prev, PunctuatorId::Dot)
                           || is_punct(prev, PunctuatorId::Arrow))) {
                 return {};

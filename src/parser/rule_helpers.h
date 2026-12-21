@@ -730,6 +730,16 @@ inline bool closes_label_head(const Node& parent,
     }
 }
 
+// #732 — a keyword whose operand is an EXPRESSION, so a `Name * Name` /
+// `Name & Name` right after it is a multiplication / bitwise AND, never
+// a declarator: `return`, `co_return`, `co_yield` ([expr.yield]),
+// `throw` and `case`. The declarator rules consult this one list.
+inline bool keyword_takes_expression_operand(const Node* n) {
+    return is_kw(n, KeywordId::Return) || is_kw(n, KeywordId::CoReturn)
+        || is_kw(n, KeywordId::CoYield) || is_kw(n, KeywordId::Throw)
+        || is_kw(n, KeywordId::Case);
+}
+
 // Does the live sibling at offset `off` from `i` open the operand of a
 // keyword that takes a FULL expression — i.e. one whose grammar
 // operand is `expression`, so a top-level comma belongs to it? (#1085)

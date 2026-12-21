@@ -239,9 +239,7 @@ public:
                     // folded `p *` into `PointerType(p)` and stranded
                     // the whole statement as unfolded tokens (#230).
                     if (is_punct(prev, PunctuatorId::Star)) return {};
-                    if (is_kw(prev, KeywordId::Return)
-                        || is_kw(prev, KeywordId::CoReturn)
-                        || is_kw(prev, KeywordId::Case)
+                    if (keyword_takes_expression_operand(prev)
                         || is_punct(prev, PunctuatorId::Dot)
                         || (is_punct(prev, PunctuatorId::Arrow)
                             && peek(p, i, -2)
@@ -291,9 +289,7 @@ public:
                     && t->kind == NodeKind::NameRef
                     && paren_group_shows_call_argument_proof(p)) ok = false;
                 if (ok && t->kind == NodeKind::NameRef && prev) {
-                    if (prev->kind == NodeKind::TokenKw
-                        && (prev->keyword_id == KeywordId::Return
-                            || prev->keyword_id == KeywordId::Case)) ok = false;
+                    if (keyword_takes_expression_operand(prev)) ok = false;
                     if (is_punct(prev, PunctuatorId::Dot)
                         || is_punct(prev, PunctuatorId::Arrow)) ok = false;
                 }
@@ -552,11 +548,7 @@ public:
         // positions.
         if (t->kind == NodeKind::NameRef && i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (prev && prev->kind == NodeKind::TokenKw
-                && (prev->keyword_id == KeywordId::Return
-                    || prev->keyword_id == KeywordId::Case)) {
-                return {};
-            }
+            if (keyword_takes_expression_operand(prev)) return {};
             // Member-access continuation: `o.v_ * helper()` —
             // the NameRef is the RHS slot of an in-flight `.` /
             // `->`, not a pointer declarator. Defer so member-

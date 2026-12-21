@@ -1,0 +1,52 @@
+// #732 — the operand of `co_yield` is an expression ([expr.yield]), so
+// `co_yield i * i;` yields the product of two names instead of
+// declaring a pointer `i`; `throw a * b;` likewise throws the product.
+// `T * p;` after a statement keeps declaring a pointer.
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    int cur;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+Gen squares(int lim) {
+  for (int i = 1; i <= lim; ++i) { co_yield i * i; }
+}
+Gen products(int a, int b) {
+  co_yield a * b;
+  co_yield a & b;
+  int c = 3;
+  co_yield a * c;
+}
+struct T { int v; };
+int thrower(int a, int b) {
+  try { throw a * b; } catch (int e) { return e; }
+  return 0;
+}
+int main() {
+  Gen g = squares(3);
+  int s = 0;
+  g.h.resume();
+  while (!g.h.done()) { s = s + g.h.promise().cur; g.h.resume(); }
+  g.h.destroy();
+  if (s != 14) return 50;
+  Gen p = products(6, 3);
+  p.h.resume();
+  if (p.h.promise().cur != 18) return 51;
+  p.h.resume();
+  if (p.h.promise().cur != 2) return 52;
+  p.h.resume();
+  if (p.h.promise().cur != 18) return 53;
+  p.h.destroy();
+  if (thrower(6, 7) != 42) return 54;
+  T t{42};
+  T * q = &t;
+  if (q->v != 42) return 55;
+  return 42;
+}
