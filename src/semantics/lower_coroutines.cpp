@@ -1584,7 +1584,16 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
                                  std::move(labelled));
             continue;   // the next iteration flattens `S`
         }
-        if (c.kind == NodeKind::IfStmt && body_has_co(c)) {
+        // The statement flatteners below splice SEVERAL statements in
+        // place of one, which only a statement list (`Block`) can take:
+        // an `if`'s then / else slot or a loop's body is positional, and
+        // an `else if` chain three deep put the innermost `if`'s pieces
+        // into the middle `if`'s slots 3.., where nothing reads them —
+        // the branch body was dropped and its `goto __endif_K` had no
+        // label. A statement in such a slot is reached again once its
+        // own flattener has spliced it into the enclosing list.
+        const bool in_list = node.kind == NodeKind::Block;
+        if (in_list && c.kind == NodeKind::IfStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_if_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
@@ -1598,7 +1607,7 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
                 continue;
             }
         }
-        if (c.kind == NodeKind::WhileStmt && body_has_co(c)) {
+        if (in_list && c.kind == NodeKind::WhileStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_while_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
@@ -1610,7 +1619,7 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
                 continue;
             }
         }
-        if (c.kind == NodeKind::ForStmt && body_has_co(c)) {
+        if (in_list && c.kind == NodeKind::ForStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_for_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
@@ -1639,7 +1648,7 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
                 continue;
             }
         }
-        if (c.kind == NodeKind::DoStmt && body_has_co(c)) {
+        if (in_list && c.kind == NodeKind::DoStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_do_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);

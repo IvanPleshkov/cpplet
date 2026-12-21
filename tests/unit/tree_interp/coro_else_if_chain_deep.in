@@ -1,0 +1,66 @@
+// An `else if` chain three and more deep whose branches suspend runs the
+// branch its condition selects: flattening an `if` nested in another
+// `if`'s else slot used to drop the innermost branch body.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        int cur = 0;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+int after = 0;
+
+Gen g(int m) {
+    if (m == 0) { co_yield 10; }
+    else if (m == 1) { co_yield 11; }
+    else if (m == 2) { co_yield 12; after += 2; }
+    else if (m == 3) co_yield 13;
+    else { co_yield 14; after += 4; }
+    after += 100;
+}
+
+Gen h(int m, int n) {
+    if (m == 0) co_yield 20;
+    else if (m == 1)
+        if (n == 0) co_yield 21;
+        else if (n == 1) co_yield 22;
+        else co_yield 23;
+    else if (m == 2)
+        for (int i = 0; i < n; ++i) co_yield 30 + i;
+    after += 1000;
+}
+
+// The yields of one run, as digits after a leading 1.
+int run(Gen t) {
+    int r = 1;
+    for (t.h.resume(); !t.h.done(); t.h.resume()) r = r * 100 + t.h.promise().cur;
+    t.h.destroy();
+    return r;
+}
+
+int main() {
+    const int want_g[] = {110, 111, 112, 113, 114};
+    for (int m = 0; m < 5; ++m) {
+        after = 0;
+        if (run(g(m)) != want_g[m]) return 50 + m;
+        const int want_after = 100 + (m == 2 ? 2 : m == 4 ? 4 : 0);
+        if (after != want_after) return 60 + m;
+    }
+    after = 0;
+    if (run(h(0, 0)) != 120) return 70;
+    if (run(h(1, 0)) != 121) return 71;
+    if (run(h(1, 1)) != 122) return 72;
+    if (run(h(1, 2)) != 123) return 73;
+    if (run(h(2, 3)) != 1303132) return 74;
+    if (run(h(3, 0)) != 1) return 75;
+    if (after != 6000) return 76;
+    return 42;
+}
