@@ -1,0 +1,43 @@
+// #3267 — a partial specialisation whose argument is an alias to a
+// template-id with an ALIAS argument (`using S = D<I>;`, `using I =
+// long;`) or an alias to `decltype(nullptr)` is selected for that type,
+// spelled through the alias, through an alias of the alias, or written
+// out — and only for it.
+using I = long;
+using J = int;
+template<class R> struct D {};
+using S = D<I>;
+using S2 = S;
+using N = decltype(nullptr);
+using N2 = N;
+struct Q {};
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, S> { static int id() { return 3; } };
+template<class T> struct X<T, N> { static int id() { return 5; } };
+template<class T, class U> struct Y { static int id() { return 1; } };
+template<class T> struct Y<T, S2> { static int id() { return 3; } };
+template<class T> struct Y<T, N2> { static int id() { return 5; } };
+template<class T, class U> struct W { static int id() { return 1; } };
+template<class T> struct W<T, D<I>*> { static int id() { return 3; } };
+int main() {
+  if (X<int, S>::id() != 3) return 50;
+  if (X<int, D<long>>::id() != 3) return 51;
+  if (X<int, N>::id() != 5) return 52;
+  if (X<int, decltype(nullptr)>::id() != 5) return 53;
+  if (X<int, D<int>>::id() != 1) return 54;
+  if (X<int, D<J>>::id() != 1) return 55;
+  if (X<int, void*>::id() != 1) return 56;
+  if (X<int, int>::id() != 1) return 57;
+  if (X<int, Q>::id() != 1) return 58;
+  if (Y<int, S>::id() != 3) return 59;
+  if (Y<int, D<long>>::id() != 3) return 60;
+  if (Y<int, N>::id() != 5) return 61;
+  if (Y<int, decltype(nullptr)>::id() != 5) return 62;
+  if (Y<int, D<short>>::id() != 1) return 63;
+  if (W<int, S*>::id() != 3) return 64;
+  if (W<int, D<long>*>::id() != 3) return 65;
+  if (W<int, D<J>*>::id() != 1) return 66;
+  if (X<int, S2>::id() != 3) return 67;
+  if (X<int, N2>::id() != 5) return 68;
+  return 42;
+}

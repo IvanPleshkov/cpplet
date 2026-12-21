@@ -1,0 +1,40 @@
+// #1598 (point 2) — a partial specialisation spelled through an ALIAS
+// orders like its written form: `X<T*, AD>` (with `using AD = a::D;`)
+// is more specialised than `X<T, a::D>`, so `X<int*, a::D>` selects it
+// instead of reading the pair as unordered and falling to the primary;
+// likewise for a global class and an enumeration, and an alias argument
+// matches only its own class.
+namespace a { struct D {}; }
+using AD = a::D;
+struct G {};
+using AG = G;
+enum E { e0 };
+using AE = E;
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, a::D> { static int id() { return 2; } };
+template<class T, class U> struct XW { static int id() { return 1; } };
+template<class T> struct XW<T, a::D> { static int id() { return 2; } };
+template<class T> struct XW<T*, a::D> { static int id() { return 10; } };
+template<class T> struct X<T*, AD> { static int id() { return 10; } };
+template<class T, class U> struct Y { static int id() { return 1; } };
+template<class T> struct Y<T, G> { static int id() { return 2; } };
+template<class T> struct Y<T*, AG> { static int id() { return 10; } };
+template<class T, class U> struct Z { static int id() { return 1; } };
+template<class T> struct Z<T, AE> { static int id() { return 2; } };
+template<class T> struct Z<T*, E> { static int id() { return 10; } };
+template<class T, class U> struct K { static int id() { return 1; } };
+template<class T> struct K<T, G> { static int id() { return 2; } };
+int main() {
+  if (X<int*, a::D>::id() != 10) return 50;
+  if (X<int, AD>::id() != 2) return 51;
+  if (XW<int*, a::D>::id() != 10) return 59;
+  if (XW<int*, AD>::id() != 10) return 60;
+  if (Y<int*, G>::id() != 10) return 52;
+  if (Y<int, AG>::id() != 2) return 53;
+  if (Z<int*, AE>::id() != 10) return 54;
+  if (Z<int, E>::id() != 2) return 55;
+  if (K<int, AG>::id() != 2) return 56;
+  if (K<int, a::D>::id() != 1) return 57;
+  if (K<int, AD>::id() != 1) return 58;
+  return 42;
+}

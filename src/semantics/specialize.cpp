@@ -2061,6 +2061,33 @@ bool try_match_spec_list(SymbolTable& st,
                 }
             }
         }
+        // #3267 — the PATTERN is a type too: a non-dependent one
+        // spelled through an alias (`X<T, N>` with `using N =
+        // decltype(nullptr);`) names the type it reduces to
+        // ([dcl.typedef]/2, [dcl.type.decltype]), exactly as the
+        // argument does. Every retry above reduces only the argument,
+        // which reaches the builtin `std::nullptr_t` while the pattern
+        // stayed `decltype(nullptr)` — so `X<int, N>` and even
+        // `X<int, decltype(nullptr)>` missed the specialisation. Reduce
+        // the pattern by the same `reduce_arg_once` and retry against
+        // the argument and its reduced end. A pattern naming any of
+        // the specialisation's parameters is never reduced (that is
+        // deduction's job), and a retry can only turn a miss into a
+        // MATCH of two spellings of one type.
+        if (!mentions_any_name(pattern, spec_tp)
+            && (pattern.kind == NodeKind::NameRef
+                || pattern.kind == NodeKind::DecltypeExpr)) {
+            const Node* pcur = &pattern;
+            for (int hop = 0; hop < 8; ++hop) {
+                const Node* pr = reduce_arg_once(*pcur);
+                if (!pr || pr == pcur || !last_hop_typed) break;
+                pcur = pr;
+                if (match_once(*pcur, arg)) return true;
+                if (type_top != &arg && match_once(*pcur, *type_top)) {
+                    return true;
+                }
+            }
+        }
         return false;
     };
 

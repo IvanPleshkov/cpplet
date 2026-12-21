@@ -12378,6 +12378,24 @@ bool deduce_pattern(const Node& pattern,
     // and recursing against the PointerType pattern. Without this,
     // the candidate's first param ranks as kRankIncompat and the
     // picker drops the only viable overload. CB-105.
+    // #3267 — the SAME namespace-scope alias on both sides (`X<T, S>`
+    // against `X<int, S>`, or the inner `I` of `D<I>` against `D<I>`,
+    // with `using S = D<I>; using I = long;`) is one type by
+    // identity. The peel below unwraps only the PATTERN, so it compared
+    // `D<I>` against the NAME `S` (and `long` against the name `I`)
+    // structurally and missed — the identity check after it was never
+    // reached.
+    if (pattern.kind == NodeKind::NameRef && arg.kind == NodeKind::NameRef
+        && pattern.resolved_decl && pattern.resolved_decl == arg.resolved_decl
+        && pattern.resolved_decl->ast_node
+        && (pattern.resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl
+            || pattern.resolved_decl->ast_node->kind == NodeKind::TypedefDecl)
+        && pattern.resolved_decl->owning_scope
+        && (pattern.resolved_decl->owning_scope->kind == ScopeKind::Namespace
+            || pattern.resolved_decl->owning_scope->kind == ScopeKind::Global)
+        && !deducible_parameter_name(pattern, type_param_names)) {
+        return true;
+    }
     if (pattern.kind == NodeKind::NameRef
         || pattern.kind == NodeKind::QualifiedName) {
         const Node* peeled = unwrap_alias_step(&pattern);
@@ -12441,6 +12459,41 @@ bool deduce_pattern(const Node& pattern,
             if (pd->ast_node && pd->ast_node == ad->ast_node) return true;
         }
         if (strict_partial_spec && instances_differ) return false;
+        // #1598 (point 2) / #3267 — a class named on one side and an
+        // ALIAS of it on the other (`a::D` against `AD` with `using AD
+        // = a::D;`) is one type ([dcl.typedef]/2). The peel above
+        // unwraps only the PATTERN, so partial ordering of
+        // `X<T, a::D>` against `X<T*, AD>` deduced one direction and
+        // not the other, read the pair as unordered, and fell to the
+        // primary. Both sides read to the class their alias chains end
+        // on (`peel_alias_target`'s terminal class name); the same
+        // namespace-scope class or enumeration declaration is a match.
+        if (!instances_differ) {
+            auto terminal = [](const Node& n) -> const Declaration* {
+                auto named_type = [](const Declaration* d) {
+                    return d && d->ast_node
+                           && (d->ast_node->kind == NodeKind::ClassDecl
+                               || d->ast_node->kind == NodeKind::EnumDecl)
+                           && d->owning_scope
+                           && (d->owning_scope->kind == ScopeKind::Namespace
+                               || d->owning_scope->kind == ScopeKind::Global);
+                };
+                const Declaration* d = pinned_leaf_decl(n);
+                if (named_type(d)) return d;
+                const Node* t = canonical::peel_alias_target(n);
+                if (!t || (t->kind != NodeKind::NameRef
+                           && t->kind != NodeKind::QualifiedName)) {
+                    return nullptr;
+                }
+                d = pinned_leaf_decl(*t);
+                return named_type(d) ? d : nullptr;
+            };
+            const Declaration* tp = terminal(pattern);
+            if (tp && tp == terminal(arg)
+                && !deducible_parameter_name(pattern, type_param_names)) {
+                return true;
+            }
+        }
     }
     // `size_t`-family equivalence: a concrete `size_t` / `size_type`
     // parameter (which resolves through `using size_t =
