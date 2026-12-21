@@ -1088,14 +1088,9 @@ inline bool is_symlink(file_status s) noexcept {
 inline bool is_symlink(const path& p) { return is_symlink(status(p)); }
 
 // https://en.cppreference.com/w/cpp/filesystem/file_size
-inline uintmax_t file_size(const path& p) {
-    long r = __cpplet_fs_file_size(p.c_str(),
-                                    static_cast<long>(p.native().size()));
-    if (r < 0) return static_cast<uintmax_t>(-1);
-    return static_cast<uintmax_t>(r);
-}
-// [fs.op.file.size]: not a regular file is an error; returns
-// `static_cast<uintmax_t>(-1)` on error.
+// [fs.op.file.size]: not a regular file is an error; the `error_code`
+// form returns `static_cast<uintmax_t>(-1)` on error, the throwing form
+// reports the error with `filesystem_error`.
 inline uintmax_t file_size(const path& p, error_code& ec) noexcept {
     long r = __cpplet_fs_file_size(p.c_str(),
                                     static_cast<long>(p.native().size()));
@@ -1107,6 +1102,12 @@ inline uintmax_t file_size(const path& p, error_code& ec) noexcept {
     }
     ec.clear();
     return static_cast<uintmax_t>(r);
+}
+inline uintmax_t file_size(const path& p) {
+    error_code ec;
+    uintmax_t size = file_size(p, ec);
+    if (ec) throw filesystem_error("file_size", p, ec);
+    return size;
 }
 
 // https://en.cppreference.com/w/cpp/filesystem/last_write_time

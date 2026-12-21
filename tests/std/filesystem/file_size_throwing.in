@@ -1,0 +1,31 @@
+// #1946: the throwing file_size() reports errors as filesystem_error
+// instead of returning static_cast<uintmax_t>(-1) silently.
+#include <filesystem>
+#include <system_error>
+namespace fs = std::filesystem;
+int main() {
+    // A missing path throws filesystem_error.
+    bool missing_threw = false;
+    try {
+        auto n = fs::file_size(fs::path("/no/such/cpplet/1946"));
+        (void)n;
+    } catch (const fs::filesystem_error&) {
+        missing_threw = true;
+    }
+    if (!missing_threw) return 50;
+    // The non-throwing overload still sets ENOENT and returns -1.
+    std::error_code ec;
+    std::uintmax_t m = fs::file_size(fs::path("/no/such/cpplet/1946"), ec);
+    if (m != static_cast<std::uintmax_t>(-1)) return 51;
+    if (ec.value() != ENOENT) return 52;
+    // A directory also throws filesystem_error.
+    bool dir_threw = false;
+    try {
+        auto n = fs::file_size(fs::path("/"));
+        (void)n;
+    } catch (const fs::filesystem_error&) {
+        dir_threw = true;
+    }
+    if (!dir_threw) return 53;
+    return 42;
+}
