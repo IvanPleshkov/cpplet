@@ -420,6 +420,12 @@ public:
     // Declaration; the lowering follows this map to the object the copy
     // declares.
     std::unordered_map<const Node*, const Node*> lambda_static_copy;
+
+    // #1400 — the FuncDefs whose `auto` return `resolve_auto_types` replaced
+    // by the deduced type. The deduction can drop the const a member takes
+    // from its object (`auto& f(const H& h) { return h.a; }`), so a deduced
+    // `C&` is no proof of a non-const referent.
+    std::unordered_set<const Node*> deduced_returns;
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless

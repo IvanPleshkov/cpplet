@@ -4639,6 +4639,34 @@ private:
     // `elide_conditional_into_slot`, after the retargeting pass.
     void materialize_call_arms_into(IrNode& tern, Variable* slot,
                                     const TypePtr& t, const Node& src);
+    // What a type spelling proves of an object's const.
+    enum class RefConst { Const, NonConst, Unknown };
+    // #1400 — a class with both `C(C&)` and `C(const C&)` (either may be
+    // deleted): the scorer sees one IR parameter type, so it ties them or
+    // takes the first. [over.ics.rank]/3.2.6: a non-const lvalue binds
+    // `C&`; anything else only `const C&` (`source`: `Const` for an rvalue
+    // too). Null, the scorer's answer kept, when the source or a parameter
+    // is `Unknown`, the class has not both, or `picked` is another
+    // constructor.
+    Function* copy_ctor_by_source_constness(
+        Class* cls, const Function* picked,
+        const std::function<RefConst()>& source);
+    // Is the class glvalue `e` const? Either answer is a proof; what
+    // `argument_is_const` calls non-const for want of one is `Unknown`.
+    RefConst source_constness(const Node& e);
+    static RefConst object_type_constness(const Node* t);
+    // Is the type of `e` computed from a call whose callee's return type was
+    // a placeholder (`auto&`, `decltype(auto)`), directly, through a member /
+    // element / dereference, or through a declaration initialised by it?
+    // Its deduced type can lack a const (`SymbolTable::deduced_returns`).
+    bool through_deduced_return(const Node& e, int depth = 0);
+    // The data member `x.m` / `p->m` names, found through the operand's
+    // computed type where `ast_member_field` has no answer. Null with
+    // `is_static` set for a name a class without bases has no field for.
+    const Field* member_field_by_type(const Node& e, bool& is_static);
+    // Is `e` a class rvalue: a call by value, a call or cast to `T&&`, or a
+    // non-reference data member of one? False is no proof of an lvalue.
+    bool source_provably_rvalue(const Node& e);
     // The copy/move stage of `own_into` (lower_byval.cpp); `shape_i`
     // is a lower_byval-private `ArgShape` as an int. Since #1050 B2 it
     // has exactly one caller — the funnel — and `reg` is the
@@ -5615,7 +5643,6 @@ private:
     // wrappers, ending in a builtin type or a resolved class / enum name.
     // Anything else — `auto`, a template parameter, an alias the AST
     // cannot peel, no spelled type at all — is no answer.
-    enum class RefConst { Const, NonConst, Unknown };
     static RefConst declared_reference_constness(const Node* t) {
         auto peel = [](const Node* n) -> const Node* {
             for (int hop = 0; n && hop < 8; ++hop) {

@@ -39,6 +39,7 @@
 #include "ir/result_lend.h"
 #include "ir/callable_select.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/value_category.h"
 #include <cstdio>
 #include <cstdlib>
@@ -2515,6 +2516,378 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 // whose selected copy constructor is DELETED is not trivially copyable
 // ([class.prop]/1 needs at least one eligible, non-deleted copy/move
 // constructor), and the shortcut would otherwise store the bits.
+// The cv of the object type `t` (a computed or declared type node) spells:
+// through one reference, array extents, aliases and cv wrappers to a class
+// name. `Unknown` when a step is not readable.
+Lowerer::RefConst Lowerer::object_type_constness(const Node* t) {
+    bool ref_seen = false;
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) return RefConst::Const;
+            if (t->keyword_id == KeywordId::Volatile) return RefConst::Unknown;
+        } else if (t->kind == NodeKind::ReferenceType) {
+            if (ref_seen) return RefConst::Unknown;
+            ref_seen = true;
+        } else if (t->kind != NodeKind::ArrayType) {
+            const Node* leaf = t->kind == NodeKind::QualifiedName
+                                       && !t->children.empty()
+                                   ? t->children.back().get() : t;
+            if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty())
+                leaf = leaf->children[0].get();
+            const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+            if (!d) d = t->resolved_decl;
+            const Node* an = d ? d->ast_node : nullptr;
+            if (!an) return RefConst::Unknown;
+            if (an->kind == NodeKind::UsingAliasDecl && an->children.size() >= 2) {
+                t = an->children[1].get();
+                continue;
+            }
+            if (an->kind == NodeKind::TypedefDecl && !an->children.empty()) {
+                t = an->children[0].get();
+                continue;
+            }
+            if (an->kind == NodeKind::TemplateDecl && !an->children.empty())
+                an = an->children.back().get();
+            return an && an->kind == NodeKind::ClassDecl ? RefConst::NonConst
+                                                         : RefConst::Unknown;
+        }
+        if (t->children.empty()) return RefConst::Unknown;
+        t = t->children[0].get();
+    }
+    return RefConst::Unknown;
+}
+
+// `t` through its aliases and top-level cv, and through one reference.
+static const Node* peel_to_shape(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) break;
+        const Declaration* d = t->resolved_decl;
+        if (!d && !t->children.empty() && t->children.back())
+            d = t->children.back()->resolved_decl;
+        const Node* an = d ? d->ast_node : nullptr;
+        if (an && an->kind == NodeKind::UsingAliasDecl && an->children.size() >= 2)
+            t = an->children[1].get();
+        else if (an && an->kind == NodeKind::TypedefDecl && !an->children.empty())
+            t = an->children[0].get();
+        else
+            break;
+    }
+    return t;
+}
+
+static bool node_contains(const Node& tree, const Node* n) {
+    if (&tree == n) return true;
+    for (const auto& c : tree.children) {
+        if (c && node_contains(*c, n)) return true;
+    }
+    return false;
+}
+
+// Contract in lower_internal.h.
+const Field* Lowerer::member_field_by_type(const Node& e, bool& is_static) {
+    if (const Field* f = ast_member_field(e)) return f;
+    const Node& name = *e.children[1];
+    if (name.kind != NodeKind::NameRef) return nullptr;
+    const NodePtr bt = infer_type(*e.children[0], st_, current_scope_, &reg_);
+    const Node* k = peel_to_shape(bt.get());
+    if (k && e.punct_id == PunctuatorId::Arrow) {
+        if (k->kind != NodeKind::PointerType || k->children.empty()) return nullptr;
+        k = peel_to_shape(k->children[0].get());
+    }
+    if (!k || object_type_constness(k) == RefConst::Unknown) return nullptr;
+    const TypePtr t = lower_type(*k);
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+    for (const Field& f : t->class_def->fields) {
+        if (f.name == name.text) return &f;
+    }
+    is_static = t->class_def->bases.empty();
+    return nullptr;
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::through_deduced_return(const Node& e, int depth) {
+    if (depth > 16) return true;
+    auto operand = [&](std::size_t i) {
+        return i < e.children.size() && e.children[i]
+            && through_deduced_return(*e.children[i], depth + 1);
+    };
+    auto deduced = [&](const Node* fn) {
+        return fn && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl)
+            && !fn->children.empty() && fn->children[0]
+            && (st_.deduced_returns.count(fn)
+                || type_has_auto_placeholder(*fn->children[0]));
+    };
+    // Any member function `name` of the class of `obj` or of its bases: the
+    // overload the call selects is not asked for.
+    auto member_deduced = [&](const Node& obj, std::string_view name) {
+        const NodePtr ot = infer_type(obj, st_, current_scope_, &reg_);
+        const Node* k = peel_to_shape(ot.get());
+        if (k && k->kind == NodeKind::PointerType && !k->children.empty())
+            k = peel_to_shape(k->children[0].get());
+        const TypePtr t = k ? lower_type(*k) : nullptr;
+        if (!t || t->kind != TypeKind::Struct || !t->class_def) return false;
+        std::vector<const Class*> todo{t->class_def};
+        for (std::size_t i = 0; i < todo.size() && i < 256; ++i) {
+            for (const Function* m : todo[i]->methods) {
+                if (m && m->name == name && deduced(m->ast_back)) return true;
+            }
+            for (const Class* b : todo[i]->bases) {
+                if (b) todo.push_back(b);
+            }
+        }
+        return false;
+    };
+    switch (e.kind) {
+        case NodeKind::ParenExpr:
+            return operand(0);
+        case NodeKind::CommaExpr:
+            return !e.children.empty() && operand(e.children.size() - 1);
+        case NodeKind::TernaryExpr:
+            return operand(1) || operand(2);
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children.back())
+                d = e.children.back()->resolved_decl;
+            const Node* an = d ? d->ast_node : nullptr;
+            if (!an) return false;
+            if (d->kind == DeclKind::Function) return deduced(an);
+            if (an->kind == NodeKind::StructuredBindingDecl)
+                return !an->children.empty() && an->children.back()
+                    && through_deduced_return(*an->children.back(), depth + 1);
+            return an->kind == NodeKind::VarDecl && an->children.size() >= 3
+                && an->children[2]
+                && through_deduced_return(*an->children[2], depth + 1);
+        }
+        case NodeKind::MemberAccess: {
+            if (e.children.size() < 2 || !e.children[0] || !e.children[1]) return false;
+            const Declaration* d = e.children[1]->resolved_decl;
+            return operand(0) || (d && deduced(d->ast_node))
+                || (e.punct_id == PunctuatorId::Arrow
+                    && member_deduced(*e.children[0], "operator->"))
+                || member_deduced(*e.children[0], e.children[1]->text);
+        }
+        case NodeKind::SubscriptExpr:
+            return operand(0)
+                || (!e.children.empty() && e.children[0]
+                    && member_deduced(*e.children[0], "operator[]"));
+        case NodeKind::UnaryOp:
+            return operand(0)
+                || (e.punct_id == PunctuatorId::Star && !e.children.empty()
+                    && e.children[0] && member_deduced(*e.children[0], "operator*"));
+        case NodeKind::BinaryOp:
+            return operand(0);
+        case NodeKind::CallExpr: {
+            if (e.children.empty() || !e.children[0]) return false;
+            return operand(0) || member_deduced(*e.children[0], "operator()");
+        }
+        default:
+            return false;
+    }
+}
+
+// Contract in lower_internal.h.
+Lowerer::RefConst Lowerer::source_constness(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1 && e.children[0])
+        return source_constness(*e.children[0]);
+    if (e.kind == NodeKind::CommaExpr && !e.children.empty() && e.children.back())
+        return source_constness(*e.children.back());
+    if (e.kind == NodeKind::TernaryExpr && e.children.size() == 3
+        && e.children[1] && e.children[2]) {
+        const RefConst a = source_constness(*e.children[1]);
+        const RefConst b = source_constness(*e.children[2]);
+        if (a == RefConst::Unknown || b == RefConst::Unknown) return RefConst::Unknown;
+        return a == RefConst::Const ? a : b;
+    }
+    const NodePtr ty = infer_type(e, st_, current_scope_, &reg_);
+    const RefConst typed = object_type_constness(ty.get());
+    if (typed == RefConst::Const) return typed;
+    if (typed == RefConst::Unknown) {
+        return argument_is_const(e, {}) ? RefConst::Const : RefConst::Unknown;
+    }
+    if (through_deduced_return(e)) return RefConst::Unknown;
+    // `infer_type` answers with the declared type of a member, not with the
+    // cv its object adds ([expr.ref]/6): a type computed from an operand
+    // holds only where the operand's own reading agrees.
+    auto operand_read_right = [&](const Node& o) {
+        const NodePtr ot = infer_type(o, st_, current_scope_, &reg_);
+        const RefConst t = object_type_constness(ot.get());
+        return t != RefConst::Unknown && source_constness(o) == t;
+    };
+    auto pointee = [&](const Node& written) {
+        const Node* p = &written;
+        while (p->kind == NodeKind::ParenExpr && p->children.size() == 1 && p->children[0])
+            p = p->children[0].get();
+        const Node& ptr = *p;
+        if (ptr.kind == NodeKind::UnaryOp && ptr.punct_id == PunctuatorId::Amp
+            && !ptr.children.empty() && ptr.children[0]) {
+            return source_constness(*ptr.children[0]);
+        }
+        if (ptr.kind != NodeKind::ThisExpr) {
+            const NodePtr pt = infer_type(ptr, st_, current_scope_, &reg_);
+            const Node* k = peel_to_shape(pt.get());
+            if (k && k->kind == NodeKind::PointerType && !k->children.empty())
+                return object_type_constness(k->children[0].get());
+        }
+        const int c = ast_pointer_deref_const(ptr);
+        return c < 0 ? RefConst::Unknown : c ? RefConst::Const : RefConst::NonConst;
+    };
+    const bool is_ref = ty->kind == NodeKind::ReferenceType;
+    const Class* const in = current_fn_ ? current_fn_->owning_class : nullptr;
+    switch (e.kind) {
+        case NodeKind::NameRef: {
+            const Declaration* d = e.resolved_decl;
+            if (!d || d->kind != DeclKind::Variable) break;
+            const bool in_closure = in && in->name.substr(0, 8) == "__lambda";
+            const bool member = d->owning_scope
+                && d->owning_scope->kind == ScopeKind::Class && !d->is_static_member;
+            if (member) {
+                if (!in || in_closure) break;
+                if (!is_ref && !d->is_mutable_member && current_fn_->is_const_method)
+                    return RefConst::Const;
+                return typed;
+            }
+            if (in_closure && !is_ref) {
+                // A copy captured by a non-mutable closure is const in its
+                // body ([expr.prim.id.unqual]/3).
+                for (const Field& f : in->fields) {
+                    if (f.name != e.text) continue;
+                    if (f.type && f.type->kind == TypeKind::Reference) break;
+                    if (!d->ast_node || !current_fn_->ast_back) return RefConst::Unknown;
+                    if (!node_contains(*current_fn_->ast_back, d->ast_node)
+                        && current_fn_->is_const_method)
+                        return RefConst::Const;
+                    break;
+                }
+            }
+            return argument_is_const(e, {}) ? RefConst::Unknown : typed;
+        }
+        case NodeKind::MemberAccess: {
+            if (e.children.size() < 2 || !e.children[0] || !e.children[1]) break;
+            const Declaration* fd = e.children[1]->resolved_decl;
+            bool is_static = false;
+            const Field* fld = fd ? nullptr : member_field_by_type(e, is_static);
+            if (is_static) return typed;
+            if (!fd && !fld) break;
+            if (is_ref || (fd && (fd->is_mutable_member || fd->is_static_member))
+                || (fld && fld->is_mutable)) {
+                return typed;
+            }
+            return e.punct_id == PunctuatorId::Arrow ? pointee(*e.children[0])
+                                                     : source_constness(*e.children[0]);
+        }
+        case NodeKind::SubscriptExpr:
+        case NodeKind::UnaryOp: {
+            if (e.children.empty() || !e.children[0]) break;
+            const Node& o = *e.children[0];
+            if (e.kind == NodeKind::UnaryOp) {
+                if (e.punct_id != PunctuatorId::Star) break;
+                if (o.kind == NodeKind::ThisExpr) return pointee(o);
+            }
+            const NodePtr ot = infer_type(o, st_, current_scope_, &reg_);
+            const Node* const k = peel_to_shape(ot.get());
+            if (k && k->kind == NodeKind::PointerType) return typed;
+            if (k && k->kind == NodeKind::ArrayType) return source_constness(o);
+            if (operand_read_right(o)) return typed;
+            break;
+        }
+        case NodeKind::CallExpr: {
+            if (e.children.empty() || !e.children[0]) break;
+            const Node& c = *e.children[0];
+            if (c.kind == NodeKind::NameRef || c.kind == NodeKind::QualifiedName) {
+                const Declaration* d = c.resolved_decl;
+                if (!d && !c.children.empty() && c.children.back())
+                    d = c.children.back()->resolved_decl;
+                const bool member = d && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class && !d->is_static_member;
+                if (d && !member) return typed;
+                break;
+            }
+            if (c.kind != NodeKind::MemberAccess || c.children.empty() || !c.children[0])
+                break;
+            if (c.punct_id != PunctuatorId::Arrow && operand_read_right(*c.children[0]))
+                return typed;
+            break;
+        }
+        case NodeKind::BinaryOp: {   // `h.*pm`, `p->*pm`
+            if (e.children.size() != 2 || !e.children[0]) break;
+            if (e.punct_id == PunctuatorId::DotStar) return source_constness(*e.children[0]);
+            if (e.punct_id == PunctuatorId::ArrowStar) return pointee(*e.children[0]);
+            break;
+        }
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+        case NodeKind::QualifiedName:
+            return argument_is_const(e, {}) ? RefConst::Unknown : typed;
+        default:
+            break;
+    }
+    return RefConst::Unknown;
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::source_provably_rvalue(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1 && e.children[0])
+        return source_provably_rvalue(*e.children[0]);
+    const NodePtr t = infer_type(e, st_, current_scope_, &reg_);
+    if (!t) return false;
+    if (e.kind == NodeKind::MemberAccess) {   // [expr.ref]/6
+        if (e.punct_id == PunctuatorId::Arrow || e.children.size() < 2
+            || !e.children[0] || t->kind == NodeKind::ReferenceType) {
+            return false;
+        }
+        bool is_static = false;
+        const Field* const f = member_field_by_type(e, is_static);
+        return f && f->type && f->type->kind != TypeKind::Reference
+            && source_provably_rvalue(*e.children[0]);
+    }
+    if (t->kind == NodeKind::ReferenceType)
+        return t->punct_id == PunctuatorId::LogicalAnd
+            && (e.kind == NodeKind::CallExpr || e.kind == NodeKind::NamedCast
+                || e.kind == NodeKind::CastExpr);
+    return e.kind == NodeKind::CallExpr
+        && object_type_constness(t.get()) != RefConst::Unknown;
+}
+
+// Contract in lower_internal.h.
+Function* Lowerer::copy_ctor_by_source_constness(
+        Class* cls, const Function* picked,
+        const std::function<RefConst()>& source) {
+    Function* of_const = nullptr;
+    Function* of_nonconst = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls
+            || m->is_template_instance || m->params.size() < 2
+            || !m->params[1] || !callable_select::ctor_accepts_arity(*m, 1)) {
+            continue;
+        }
+        TypePtr p = m->params[1]->type;
+        if (!p || p->kind != TypeKind::Reference || p->ref_is_rvalue
+            || !p->pointee || p->pointee->kind != TypeKind::Struct
+            || p->pointee->class_def != cls) {
+            continue;
+        }
+        const RefConst c =
+            object_type_constness(declared_type_node(m->params[1]->ast_back));
+        if (c == RefConst::Unknown) return nullptr;
+        Function*& slot = c == RefConst::NonConst ? of_nonconst : of_const;
+        if (slot) return nullptr;
+        slot = m;
+    }
+    if (!of_const || !of_nonconst
+        || (picked && picked != of_const && picked != of_nonconst)) {
+        return nullptr;
+    }
+    const RefConst c = source();
+    if (c == RefConst::Unknown) return nullptr;
+    return c == RefConst::NonConst ? of_nonconst : of_const;
+}
+
 Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                                           const Node& src, int shape_i,
                                           TypePtr peeled_ref_t,
@@ -2643,6 +3016,24 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         }
     }
     Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    // #1400 — `C(C&)` beside `C(const C&)`, one IR parameter type.
+    // An rvalue binds only the second. `cat == Lvalue` is a source with no
+    // argument AST, so nothing is known of its cv.
+    auto source_reading = [&]() -> RefConst {
+        if (init_category_is_xvalue(cat)) return RefConst::Const;
+        if (cat != InitCategory::AsWritten || !probe) return RefConst::Unknown;
+        if (value_category::is_lvalue_expr_shape(src, mproof))
+            return source_constness(src);
+        const bool rvalue = !force_copy
+            && (source_provably_rvalue(src)
+                || (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference
+                    && peeled_ref_t->ref_is_rvalue)
+                || (arg.type && arg.type->kind == TypeKind::Reference
+                    && arg.type->ref_is_rvalue));
+        return rvalue ? RefConst::Const : RefConst::Unknown;
+    };
+    if (Function* f = copy_ctor_by_source_constness(cls, ctor, source_reading))
+        ctor = f;
     // #2962 — [over.match.ctor]/1 and [over.match.copy]/1: a
     // COPY-initialisation (`T t = e;`, a by-value argument, a return, a
     // throw operand) considers the CONVERTING constructors only, so an

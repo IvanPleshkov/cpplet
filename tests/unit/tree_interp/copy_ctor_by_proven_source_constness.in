@@ -1,0 +1,88 @@
+// `C(C&)` beside `C(const C&)`: the constness of the source is read through
+// members, pointers, calls, conditionals, closures and template instances.
+#include <vector>
+int got = 0;
+struct C { C() {} C(C&) { got = 1; } C(const C&) { got = 2; } };
+struct H {
+    C a;
+    C arr[2];
+    mutable C m;
+    static C s;
+    const C& g() const { return a; }
+    C& g() { return a; }
+};
+C H::s;
+template <class T> struct K { K() {} K(K&) { got = 1; } K(const K&) { got = 2; } };
+template <class T> struct B {
+    T v;
+    T* p = &v;
+    T get() const { return v; }
+    T getm() { return v; }
+    T via() const { return *p; }
+};
+template <class T> void copy_of(T& t) { T u = t; }
+int nc(int code) { int r = got == 1 ? 0 : code; got = 0; return r; }
+int c(int code) { int r = got == 2 ? 0 : code; got = 0; return r; }
+#define NC(e, code) { C t = e; if (int r = nc(code)) return r; }
+#define CO(e, code) { C t = e; if (int r = c(code)) return r; }
+int main(int argc, char**) {
+    C x;
+    const C y;
+    const C carr[2];
+    const C* it = carr;
+    const C* const* pp = &it;
+    CO(*(it + 1), 50)
+    CO(*it++, 51)
+    CO(**pp, 52)
+    const H h;
+    H m;
+    const H* hp = &h;
+    C H::*pm = &H::a;
+    CO(h.*pm, 53)
+    CO(hp->*pm, 54)
+    NC(m.*pm, 55)
+    CO(hp->a, 56)
+    CO((*hp).a, 57)
+    CO(h.arr[1], 58)
+    CO(*h.arr, 59)
+    NC(m.arr[1], 60)
+    NC(h.m, 61)
+    NC(h.s, 62)
+    CO(h.g(), 63)
+    NC(m.g(), 64)
+    CO((hp + 0)->a, 65)
+    CO(argc ? x : y, 66)
+    NC(argc ? x : m.a, 67)
+    CO((argc, y), 68)
+    auto l = [x] { C t = x; return c(69); };
+    got = 0;
+    if (int r = l()) return r;
+    auto k = [x]() mutable { C t = x; return nc(70); };
+    got = 0;
+    if (int r = k()) return r;
+    auto ref = [&x] { C t = x; return nc(71); };
+    if (int r = ref()) return r;
+    std::vector<C> v;
+    v.reserve(2);
+    v.emplace_back();
+    const std::vector<C>& cv = v;
+    NC(v[0], 72)
+    CO(cv[0], 73)
+    CO(*cv.begin(), 74)
+    K<int> ka;
+    const K<int> kb;
+    { K<int> t = ka; if (int r = nc(75)) return r; }
+    { K<int> t = kb; if (int r = c(76)) return r; }
+    B<C> b;
+    b.get();
+    if (int r = c(77)) return r;
+    b.getm();
+    if (int r = nc(78)) return r;
+    b.via();
+    if (int r = nc(79)) return r;
+    copy_of(x);
+    if (int r = nc(80)) return r;
+    copy_of(y);
+    if (int r = c(81)) return r;
+    return 42;
+}

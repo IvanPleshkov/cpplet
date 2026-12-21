@@ -1,0 +1,42 @@
+// #1400 -- `C(C&)` beside `C(const C&)`: a non-const lvalue binds `C&`, a const
+// one and an xvalue (no move constructor) `const C&` ([over.ics.rank]/3.2.6).
+#include <utility>
+#include <vector>
+struct C { int v; explicit C(int x) : v(x) {} C(C& o) : v(o.v + 10) {} C(const C& o) : v(o.v + 100) {} };
+struct Dl { int v; explicit Dl(int x) : v(x) {} Dl(Dl& o) : v(o.v + 1) {} Dl(const Dl&) = delete; };
+struct Mv { int v; explicit Mv(int x) : v(x) {} Mv(const Mv& o) : v(o.v + 100) {} Mv(Mv& o) : v(o.v + 10) {} Mv(Mv&& o) : v(o.v + 1000) {} };
+struct A { C c; };
+struct B { int k; Dl t; };
+struct Dr : C { using C::C; };
+struct W { C c; W(C& r) : c(r) {} W(const C& r, int) : c(r) {} };
+struct Ty { int v; explicit Ty(int x) : v(x) {} Ty(Ty&) = delete; Ty(const Ty& o) : v(o.v + 5) {} };
+template<class T> struct Bx { T t; Bx(T& r) : t(r) {} };
+int take(C c) { return c.v; }
+int taked(Dl t) { return t.v; }
+C ret(C& r) { return r; }
+C cret(const C& r) { return r; }
+const C mk() { return C(3); }
+int main() {
+  C x(1); const C y(2);
+  C a = x; C b = y; C c(x); C d(y); C e{x}; C f{y}; C g = {x};
+  if (a.v != 11 || b.v != 102 || c.v != 11 || d.v != 102 || e.v != 11 || f.v != 102 || g.v != 11) return 50;
+  if (take(x) != 11 || take(y) != 102 || take(C(5)) != 5 || take(std::move(x)) != 101) return 51;
+  if (take(static_cast<const C&>(x)) != 101) return 52;
+  if (ret(x).v != 11 || cret(x).v != 101 || mk().v != 3) return 53;
+  A m{x}; A n{y}; if (m.c.v != 11 || n.c.v != 102) return 54;
+  C arr[2] = {x, y}; if (arr[0].v != 11 || arr[1].v != 102) return 55;
+  Dl t(1); B p{5, t}; Dl ta[1] = {t}; if (taked(t) != 2 || p.t.v != 2 || ta[0].v != 2) return 56;
+  Dl t2 = t; Dl t3(t); Dl* t4 = new Dl(t); if (t2.v != 2 || t3.v != 2 || t4->v != 2) return 57; delete t4;
+  Mv q(1); Mv q1 = q; Mv q2 = std::move(q); const Mv q3(4); Mv q4 = q3; if (q1.v != 11 || q2.v != 1001 || q4.v != 104) return 58;
+  W w(x); W w2(x, 0); if (w.c.v != 11 || w2.c.v != 101) return 59;
+  C& r = x; const C& cr = x; const C* pc = &x; if (take(r) != 11 || take(cr) != 101 || take(*pc) != 101) return 60;
+  auto l = [x] { return x.v; }; if (l() != 11) return 61;
+  auto l2 = [&x] { C z = x; return z.v; }; if (l2() != 11) return 62;
+  Bx<C> bx(x); Bx<const C> by(y); if (bx.t.v != 11 || by.t.v != 102) return 63;
+  const Ty ty(1); Ty tz = ty; if (tz.v != 6) return 64;
+  try { throw x; } catch (C& ex) { if (ex.v != 11) return 65; }
+  std::vector<C> vc; vc.push_back(y); if (vc[0].v != 102) return 66;
+  bool u = true; C cond = u ? x : a; if (cond.v != 11) return 67;
+  Dr dr(7); C sl = dr; if (sl.v != 17) return 68;
+  return 42;
+}

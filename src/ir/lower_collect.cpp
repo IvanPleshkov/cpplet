@@ -5664,6 +5664,12 @@ void Lowerer::synthesize_implicit_constructors() {
         std::vector<TypePtr> args;
         if (probe) args.push_back(probe);
         Function* f = pick_constructor(c, args);
+        // #1400 — the implicit member copies from a `const` object.
+        if (probe && c->ast_back) {
+            if (Function* k = copy_ctor_by_source_constness(
+                    c, f, [] { return RefConst::Const; }))
+                f = k;
+        }
         return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
     };
     // #2497 — the same pick for the copy / move of a member declared

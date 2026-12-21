@@ -2113,6 +2113,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     NodePtr inferred = infer_func_def_return(fd, st, outer_scope, reg);
     if (!inferred) return false;
     fd.children[0] = std::move(inferred);
+    st.deduced_returns.insert(&fd);
     return true;
 }
 

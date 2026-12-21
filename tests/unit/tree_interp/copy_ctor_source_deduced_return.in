@@ -1,0 +1,19 @@
+// Deduced return types whose const is known: a const written on the
+// reference, a generic lambda's `decltype(auto)`, a by-value result.
+struct C { int v = 0; C() {} C(C&) : v(1) {} C(const C&) : v(2) {} };
+struct H { C a; const auto& g() { return a; } auto n() const { return 7; } };
+auto& an(const H& h) { return h.a; }
+int main() {
+    H h;
+    C a = h.g();
+    if (a.v != 2) return 50;
+    auto l = [](const auto& q) -> decltype(auto) { return (q.a); };
+    C b = l(h);
+    if (b.v != 2) return 51;
+    const auto& r = an(h);
+    C c = r;
+    if (c.v != 2) return 52;
+    C d = h.a;
+    if (d.v != 1 || h.n() != 7) return 53;
+    return 42;
+}

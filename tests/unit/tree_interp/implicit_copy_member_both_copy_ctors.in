@@ -1,0 +1,13 @@
+// #1400 -- an implicit copy constructor `N(const N&)` copies a member whose class
+// has both `C(C&)` and `C(const C&)` through the latter.
+struct C { int v; C(int x):v(x){} C(C& o):v(o.v+1){} C(const C& o):v(o.v+2){} };
+struct N { C c; N(int x):c(x){} };
+struct S : C { S(int x):C(x){} };
+struct Ar { C c[2]; };
+struct Dn { int v; Dn(int x):v(x){} Dn(Dn& o):v(o.v+1){} Dn(const Dn&)=delete; };
+struct Hd { Dn d; Hd(int x):d(x){} };
+int take(N n){ return n.c.v; }
+int main(){ N k(1); N j=k; const N n(1); N m=n; if (j.c.v!=3||m.c.v!=3) return 50; S s(1); S t=s; if (t.v!=3) return 51;
+ Ar a{{C(1),C(2)}}; Ar b=a; if (b.c[1].v!=4) return 52; if (take(k)!=3) return 53; N mv = static_cast<N&&>(k); if (mv.c.v!=3) return 54;
+ auto l=[k]{ return k.c.v; }; auto l3=l; if (l()!=3||l3()!=5) return 55;
+ return 42; }

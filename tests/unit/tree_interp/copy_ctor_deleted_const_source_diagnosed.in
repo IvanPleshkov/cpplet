@@ -1,0 +1,18 @@
+// `C(C&)` beside a deleted `C(const C&)`: a const source selects the deleted
+// one, however it is reached. g++ and clang reject every line marked BAD.
+struct C { C() {} C(C&) {} C(const C&) = delete; };
+struct H { C a; };
+template <class T> void copy_of(T& t) { C u = t; }
+int main(int argc, char**) {
+    C x;
+    const C y;
+    const C arr[2];
+    const C* it = arr;
+    const H h;
+    C ok = x;
+    C a = *(it + 1);     // BAD
+    C b = argc ? x : y;  // BAD
+    C d = (&h)->a;       // BAD
+    copy_of(y);          // BAD, in the instance
+    return 0;
+}
