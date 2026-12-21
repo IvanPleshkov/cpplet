@@ -1,0 +1,25 @@
+// A default template argument of a function template computed by a
+// constexpr (or consteval) call — on an earlier parameter or not — is the
+// value of that call, as if written: `dx<5>()` with
+// `template <int N, int M = cx(N)>` is `dx<5, 15>()`.
+constexpr int cx(int n) { return n * 3; }
+consteval int ce(int n) { return n + 100; }
+
+template <int N, int M = cx(N)> int dx() { return M; }
+template <int N, int M = cx(4)> int ex() { return M + N; }
+template <int N, int M = cx(N), int K = M + cx(M)> int chain() { return K; }
+template <int N, int M = ce(N)> int fy() { return M; }
+template <int N, long M = cx(N) * 2L> long wide() { return M; }
+template <int N, int M = cx(N)> struct S { static constexpr int v = M; };
+
+int main() {
+    if (dx<5>() != 15) return 50;
+    if (dx<2>() != 6) return 51;
+    if (dx<5, 1>() != 1) return 52;
+    if (ex<1>() != 13) return 53;
+    if (chain<1>() != 12) return 54;
+    if (fy<7>() != 107) return 55;
+    if (wide<3>() != 18) return 56;
+    if (S<5>::v != 15) return 57;
+    return 42;
+}

@@ -25,6 +25,7 @@
 #include <cstring>
 #include <limits>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -6305,6 +6306,79 @@ bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
 }
 
 namespace {
+// wave d21 r2 — a call `dx<5>()` of a function template whose trailing
+// non-type parameter defaults to a value computed by a call on an earlier
+// one (`template <int N, int M = cx(N)>`). Deduction substitutes the
+// default but has no evaluator for the call before lowering, so the
+// default stays `cx(5)`, which no instance key may spell (#1228): the
+// call was left unresolved ("call target unresolved: dx<...>"). A class
+// template's id gets its defaults written into the id itself and folded
+// by the pass below; this is the same for the function template's id:
+// with the backend, substitute the explicit arguments into each such
+// default in order, evaluate it, and append the value — the argument the
+// default supplies, written out — so `resolve_overloads#2` deduces
+// `dx<5, 15>`.
+// Only a call nothing resolved, whose explicit arguments are all values;
+// it stops at the first parameter that is not a non-type one with a
+// default the backend folds.
+bool append_backend_folded_defaults(Node& call, ir::Module& module,
+                                    ir::Backend& backend, Diagnostics& diag) {
+    if (call.kind != NodeKind::CallExpr || call.resolved_decl
+        || call.children.empty() || !call.children[0]) return false;
+    Node& tid = *call.children[0];
+    if (tid.kind != NodeKind::TemplateId || tid.resolved_decl
+        || tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) return false;
+    const Declaration* d = tid.children[0]->resolved_decl;
+    if (!d || d->kind != DeclKind::Function || !d->template_decl_node)
+        return false;
+    const Node* params = nullptr;
+    for (const auto& c : d->template_decl_node->children) {
+        if (c && c->kind == NodeKind::TemplateParamList) { params = c.get(); break; }
+    }
+    if (!params) return false;
+    Node& args = *tid.children[1];
+    if (args.children.size() >= params->children.size()) return false;
+    std::unordered_map<std::string_view, const Node*> bound;
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        const Node* a = args.children[i].get();
+        const Node* p = params->children[i].get();
+        if (!a || !p || !is_template_arg_literal(*a) || p->is_pack) return false;
+        const Node* name = ast_helpers::template_param_name_node(*p);
+        if (name) bound[name->text] = a;
+    }
+    std::function<void(NodePtr&)> subst = [&](NodePtr& slot) {
+        if (!slot) return;
+        if (slot->kind == NodeKind::NameRef
+            && (slot->is_dependent
+                || (slot->resolved_decl
+                    && slot->resolved_decl->kind == DeclKind::TemplateParam))) {
+            auto it = bound.find(slot->text);
+            if (it != bound.end()) { slot = deep_copy(*it->second); return; }
+        }
+        for (auto& c : slot->children) subst(c);
+    };
+    bool changed = false;
+    for (std::size_t i = args.children.size(); i < params->children.size(); ++i) {
+        const Node* p = params->children[i].get();
+        if (!p || p->kind != NodeKind::TemplateNonTypeParam || p->is_pack) break;
+        const Node* dflt = ast_helpers::template_param_default(*p);
+        if (!dflt) break;
+        NodePtr value = deep_copy(*dflt);
+        subst(value);
+        if (!value || tree_has_dependent_name_ref(*value)) break;
+        NodePtr folded = is_template_arg_literal(*value)
+            ? std::move(value) : fold_template_arg(*value, module.target.info);
+        if (!folded) folded = try_fold_via_backend(*value, module, backend, diag);
+        if (!folded || !is_template_arg_literal(*folded)) break;
+        if (const Node* name = ast_helpers::template_param_name_node(*p))
+            bound[name->text] = folded.get();
+        args.children.push_back(std::move(folded));
+        changed = true;
+    }
+    return changed;
+}
+
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   ir::Module& module,
@@ -6347,6 +6421,10 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
                 changed = true;
             }
         }
+    }
+    if (n.kind == NodeKind::CallExpr
+        && append_backend_folded_defaults(n, module, backend, diag)) {
+        changed = true;
     }
     return changed;
 }
