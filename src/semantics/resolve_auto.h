@@ -152,6 +152,16 @@ NodePtr forwarding_auto_prvalue_type(const Node& pattern, NodePtr inferred,
 // cannot keep the loop alive spuriously.
 int resolve_auto_types(SymbolTable& st, Node& root);
 
+// #3240 — the same deduction for ONE VarDecl, read from `scope`: a
+// declaration whose initializer only becomes typeable after a later
+// desugar (a coroutine's `auto w = co_await e;`, whose `co_await` is the
+// awaiter's `await_resume()` call only once lower_coroutines has built the
+// protocol). True when the placeholder was replaced. `type_has_auto_placeholder`
+// is the walk's own "still a placeholder" test (`auto`, `const auto&`,
+// `auto*`, `decltype(auto)`).
+bool resolve_auto_var_decl(Node& vd, SymbolTable& st, const Scope* scope);
+bool type_has_auto_placeholder(const Node& t);
+
 // #2723 — every `C auto` variable / return whose deduced type the walk
 // above proved NOT to satisfy `C` ([dcl.type.auto.deduct]/2), as an
 // error in `diagnostics` (one per declaration); clears the record.

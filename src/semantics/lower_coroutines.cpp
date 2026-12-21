@@ -18,6 +18,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
@@ -3169,6 +3170,59 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
     }
 }
 
+// #3240 — a spilled local whose type is a placeholder deduced from a
+// `co_await` (`auto w = co_await Aw{4};`, the if-init `if (auto v =
+// co_await e; v > 3)`): the resolve walk could not type the `co_await`, so
+// both the declaration and its frame member kept `auto`, and the frame
+// had no layout. Once `rewrite_co_constructs` has turned the `co_await`
+// into the awaiter's `await_resume()` call, the declaration is deduced by
+// the walk's own rule ([dcl.spec.auto]/[expr.await]/5: the type of the
+// co_await expression is `await_resume()`'s), and the member takes the
+// deduced type the way `spill_locals` copies a spelled one.
+//
+// The awaiter members (`add_awaiter_field`) are declared in the frame
+// class's scope first, as `spill_locals` declares a local's member, so
+// `__frame->__awaiter_K.await_resume()` is a member access `infer_type`
+// can follow. Only a coroutine with such a placeholder local gets them.
+void deduce_spilled_placeholders(SymbolTable& st, Node& frame_body, Scope* frame_scope,
+                                 const std::vector<SpilledLocal>& spilled) {
+    bool declared_awaiters = false;
+    for (const SpilledLocal& s : spilled) {
+        Node* vd = const_cast<Node*>(s.decl ? s.decl->ast_node : nullptr);
+        if (!vd || vd->kind != NodeKind::VarDecl || vd->children.size() < 3
+            || !vd->children[0] || !vd->children[2])
+            continue;
+        Node* member = nullptr;
+        for (NodePtr& m : frame_body.children)
+            if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
+                && m->children[1] && m->children[1]->text == s.field_name)
+                member = m.get();
+        if (!member || !member->children[0]
+            || !type_has_auto_placeholder(*member->children[0]))
+            continue;
+        if (!declared_awaiters && frame_scope) {
+            declared_awaiters = true;
+            for (NodePtr& m : frame_body.children) {
+                if (!m || m->kind != NodeKind::VarDecl || m->children.size() < 2
+                    || !m->children[1] || m->children[1]->text.substr(0, 10) != "__awaiter_"
+                    || frame_scope->find_direct(m->children[1]->text))
+                    continue;
+                st.make_declaration(m->children[1]->text, DeclKind::Variable, frame_scope,
+                                    m.get())
+                    ->location = m->start_loc;
+            }
+        }
+        if (type_has_auto_placeholder(*vd->children[0])
+            && !resolve_auto_var_decl(*vd, st, coro_user_body_scope)
+            && !(coro_resume_scope && resolve_auto_var_decl(*vd, st, coro_resume_scope)))
+            continue;
+        if (type_has_auto_placeholder(*vd->children[0])) continue;
+        NodePtr t = deep_copy(*vd->children[0]);
+        if (t->kind == NodeKind::ReferenceType) t->punct_id = PunctuatorId::Amp;
+        member->children[0] = std::move(t);
+    }
+}
+
 // Walk `node`, replacing NameRefs whose resolved_decl is in
 // `spilled` with `__frame->field`.
 void rewrite_local_refs(Node& node,
@@ -5299,6 +5353,10 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         rewrite_local_refs(*user_body, spilled, frame_param);
     }
     rewrite_co_constructs(*user_body, frame_param, final_label, st);
+    if (frame_body)
+        deduce_spilled_placeholders(st, *frame_body,
+                                    frame_class_scope(func_scope->parent, frame_class_name),
+                                    spilled);
     insert_handler_exits(*user_body);
     after_try.clear();
     // The `co_return` rewrite above emitted the lifetime ends of the

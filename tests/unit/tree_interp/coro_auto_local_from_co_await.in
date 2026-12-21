@@ -1,0 +1,83 @@
+// #3240 — a coroutine local declared with a placeholder type and
+// initialised by a `co_await` takes the type of `await_resume()`
+// ([dcl.spec.auto], [expr.await]/5).
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    long cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(long v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+long trace = 0;
+void ev(int d) { trace = trace * 10 + d; }
+struct Aw { int v; bool await_ready() { ev(1); return false; } void await_suspend(std::coroutine_handle<>) { ev(2); } int await_resume() { ev(3); return v; } };
+int cell = 5;
+struct RefAw { bool await_ready() { return true; } void await_suspend(std::coroutine_handle<>) {} int& await_resume() { return cell; } };
+int live = 0;
+struct Obj { int k; Obj(int k) : k(k) { ++live; } Obj(const Obj& o) : k(o.k) { ++live; } ~Obj() { --live; ev(9); } };
+struct ObjAw { bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {} Obj await_resume() { return Obj{77}; } };
+template <class T> struct TAw { T v; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {} T await_resume() { return v; } };
+Gen plain() {
+  if (auto v = co_await Aw{9}; v > 3) co_yield 50 + v;      // if-init: 59
+  auto w = co_await Aw{4};
+  co_yield w;                                                // 4
+  const auto c = co_await Aw{6};
+  co_yield c * 2;                                            // 12
+}
+Gen refs() {
+  auto& r = co_await RefAw{};
+  r = 8;                                                     // writes `cell`
+  co_yield cell;                                             // 8
+  decltype(auto) d = co_await RefAw{};
+  d += 1;
+  co_yield cell;                                             // 9
+  auto&& f = co_await Aw{3};
+  co_yield f + 100;                                          // 103
+}
+Gen objs() {
+  {
+    auto o = co_await ObjAw{};
+    co_yield o.k;                                            // 77, one Obj alive
+    co_yield live;                                           // 1
+  }
+  co_yield live;                                             // 0
+  auto t = co_await TAw<long long>{1234567890123LL};
+  co_yield t == 1234567890123LL && sizeof(t) == sizeof(long long) ? 1 : 0;
+}
+int main() {
+  Gen a = plain();
+  a.next();                                                  // to the first co_await (suspends)
+  if (a.h.promise().cur != -1) return 50;
+  if (a.next() != 59) return 51;
+  if (trace != 123) return 52;                               // ready, suspend, resume
+  a.next();                                                  // to the second co_await
+  if (a.next() != 4) return 53;
+  a.next();
+  if (a.next() != 12) return 54;
+  a.h.destroy();
+  Gen b = refs();
+  if (b.next() != 8) return 55;                              // RefAw is ready: no suspend
+  if (b.next() != 9) return 56;
+  b.next();                                                  // Aw{3} suspends
+  if (b.next() != 103) return 57;
+  b.h.destroy();
+  trace = 0;
+  Gen c = objs();
+  c.next();                                                  // ObjAw suspends
+  if (c.next() != 77) return 58;
+  if (c.next() != 1) return 59;
+  if (c.next() != 0) return 60;
+  if (trace != 9) return 61;                                 // ~Obj once, at the block's end
+  c.next();
+  if (c.next() != 1) return 62;
+  c.h.destroy();
+  if (live != 0) return 63;
+  return 42;
+}

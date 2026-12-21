@@ -2208,6 +2208,14 @@ int resolve_auto_types(SymbolTable& st, Node& root) {
     return walk(root, st, &st.root(), nullptr);
 }
 
+bool resolve_auto_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
+    return resolve_var_decl(vd, st, scope, nullptr);
+}
+
+bool type_has_auto_placeholder(const Node& t) {
+    return contains_auto_anchor(t);
+}
+
 void reset_resolve_auto_process_state() {
     g_unsatisfied_placeholders.clear();
 }
