@@ -1199,6 +1199,16 @@ std::vector<const Declaration*> class_functions(SymbolTable& st, const Declarati
     return out;
 }
 
+// Is `e` the call `call_template_await_transform` makes?
+bool is_await_transform_call(const Node& e) {
+    if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]
+        || e.children[0]->kind != NodeKind::MemberAccess || e.children[0]->children.empty())
+        return false;
+    const Node* obj = e.children[0]->children[0].get();
+    return obj && obj->kind == NodeKind::NamedCast && obj->children.size() >= 2
+           && obj->children[1] && obj->children[1]->text == "__cpplet_promise";
+}
+
 // Is the operand `e` of a `co_return` an expression of type `void`? Its
 // type says so (through aliases); a `throw` is one ([expr.throw]/1). Where
 // the type is not known, the promise does: one that declares `return_void`
@@ -2116,7 +2126,11 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     // /3.2 — `a` is `p.await_transform(E)` when the search for
     // `await_transform` in the promise class finds a declaration, and E
     // otherwise. (Not for `co_yield`, the initial and the final suspend.)
-    if (!class_functions(st, coro_promise_cls, "await_transform").empty()) {
+    if (is_await_transform_call(*operand)) {
+        // Built and resolved already; only its object was not known.
+        awaiter_type = infer_operand_type(*operand, st);
+        operand->children[0]->children[0] = promise_ref(frame_decl, co);
+    } else if (!class_functions(st, coro_promise_cls, "await_transform").empty()) {
         std::vector<NodePtr> args;
         args.push_back(std::move(operand));
         operand = make_call(
@@ -3824,7 +3838,9 @@ NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at,
     NodePtr t;
     const std::vector<const Declaration*> transforms =
         class_functions(st, coro_promise_cls, "await_transform");
-    if (transforms.size() == 1 && !transforms[0]->is_template) {
+    if (is_await_transform_call(*co.children[0])) {
+        t = infer_operand_type(*co.children[0], st);
+    } else if (transforms.size() == 1 && !transforms[0]->is_template) {
         const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*transforms[0]));
         if (rt) t = deep_copy(*rt);
     } else if (!transforms.empty()) {
@@ -7942,9 +7958,10 @@ static bool has_enclosing_object(const Node& fd, const Scope& fn) {
     return !m || !static_member_fn(*m);
 }
 
-NodePtr awaited_value_type(SymbolTable& st, const Node& co, const Scope* at,
-                           const Declaration** resume) {
-    // The pass itself asks through `awaited_type`.
+// The promise class of the coroutine the expression `co`, written in scope
+// `at`, is in; null when it is not known, and inside the pass.
+static const Declaration* enclosing_promise_class(SymbolTable& st, const Node& co,
+                                                  const Scope* at) {
     if (coro_promise_cls || !at) return nullptr;
     const Scope* fn = at;
     while (fn && fn->kind != ScopeKind::Function) fn = fn->parent;
@@ -7975,7 +7992,37 @@ NodePtr awaited_value_type(SymbolTable& st, const Node& co, const Scope* at,
     }
     const Declaration* promise =
         resolve_promise_class(st, const_cast<Scope*>(fn), *promise_type);
-    if (!promise || promise->is_template || promise->is_dependent) return nullptr;
+    return promise && !promise->is_template && !promise->is_dependent ? promise : nullptr;
+}
+
+bool call_template_await_transform(SymbolTable& st, Node& co, const Scope* at) {
+    if (co.children.empty() || !co.children[0] || is_await_transform_call(*co.children[0]))
+        return false;
+    const Declaration* promise = enclosing_promise_class(st, co, at);
+    if (!promise) return false;
+    bool any_template = false;
+    for (const Declaration* f : class_functions(st, promise, "await_transform"))
+        any_template = any_template || f->is_template;
+    if (!any_template) return false;
+    auto type = make_name_ref(promise->name, co);
+    type->resolved_decl = const_cast<Declaration*>(promise);
+    auto obj = make_node(NodeKind::NamedCast, co);
+    obj->text = st.intern("static_cast");
+    obj->keyword_id = KeywordId::StaticCast;
+    obj->children.push_back(make_lvalue_ref_type(*type, co));
+    obj->children.push_back(make_name_ref(st.intern("__cpplet_promise"), co));
+    std::vector<NodePtr> args;
+    args.push_back(std::move(co.children[0]));
+    co.children[0] = make_call(make_member_access(std::move(obj), "await_transform", co),
+                               std::move(args), co);
+    return true;
+}
+
+NodePtr awaited_value_type(SymbolTable& st, const Node& co, const Scope* at,
+                           const Declaration** resume) {
+    // The pass itself asks through `awaited_type`.
+    const Declaration* promise = enclosing_promise_class(st, co, at);
+    if (!promise) return nullptr;
     const Scope* outer = coro_user_body_scope;
     coro_promise_cls = promise;
     coro_user_body_scope = at;

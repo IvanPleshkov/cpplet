@@ -21293,6 +21293,9 @@ void walk(SymbolTable& st,
                    != LambdaPointerConversion::NotClosure
             && closure_inside_template(here));
     if (mute) ++g_verdict_mute_depth;
+    if (node.kind == NodeKind::CoAwaitExpr && g_template_body_depth == 0
+        && call_template_await_transform(st, node, here))
+        ++resolve_overloads_change_count;
     for (auto& c : node.children) {
         walk(st, registry, diagnostics, *c, here);
     }

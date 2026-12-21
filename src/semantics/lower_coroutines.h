@@ -116,6 +116,13 @@ void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag);
 // overloads of a coroutine `f()` would collide on `__CoroFrame_f`.
 void synth_coroutine_frames(SymbolTable& st, Node& root);
 
+// #2993 — when the promise of the coroutine `co` (a `co_await E` written in
+// scope `at`) is in has a member TEMPLATE `await_transform`, make the operand
+// the call `p.await_transform(E)` ([expr.await]/3.2) now, so that overload
+// resolution selects and instantiates it; `lower_coroutines` then gives the
+// call its object, the frame's promise. True when it did.
+bool call_template_await_transform(SymbolTable& st, Node& co, const Scope* at);
+
 // The type of `co_await E` (`co`, written in scope `at`) while names and
 // overloads are being resolved, before `lower_coroutines` gives it a value
 // expression: what `await_resume` of its awaiter returns, the awaiter found
