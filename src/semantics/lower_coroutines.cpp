@@ -2685,6 +2685,13 @@ void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
 // (Declaration, field_name) so a follow-up NameRef rewrite can
 // route references through the frame. With spilling, the local's
 // value survives across suspends.
+// The body of the `try` statement `s`, or null.
+Node* try_body(Node& s) {
+    if (s.kind != NodeKind::TryStmt || s.children.empty()) return nullptr;
+    Node* b = s.children[0].get();
+    return b && b->kind == NodeKind::Block ? b : nullptr;
+}
+
 void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
                     Node* frame_body, Scope* frame_scope,
                     Declaration* frame_decl,
@@ -2697,6 +2704,15 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
         if (c.kind == NodeKind::StructuredBindingDecl) {
             spill_structured_binding(st, c, search_root, frame_body, frame_scope,
                                      spilled, binding_stores, local_counter);
+            continue;
+        }
+        // The body of a `try` that holds a suspend point is a statement
+        // list of its own that flattening leaves in place: its locals
+        // live across its suspend points like the top level's. (A handler
+        // holds none, [expr.await]/2: its locals stay plain ones.)
+        if (Node* tb = try_body(c); tb && body_has_co(*tb)) {
+            spill_locals(st, *tb, search_root, frame_body, frame_scope,
+                         frame_decl, spilled, binding_stores, local_counter);
             continue;
         }
         if (c.kind != NodeKind::VarDecl) continue;
@@ -2813,6 +2829,26 @@ void rewrite_local_refs(Node& node,
     }
 }
 
+// `__frame-><member>`: the member's name, or empty for any other `e`.
+std::string_view frame_member_named(const Node* e) {
+    if (!e || e->kind != NodeKind::MemberAccess || e->punct_id != PunctuatorId::Arrow
+        || e->children.size() < 2 || !e->children[1])
+        return {};
+    return e->children[1]->text;
+}
+
+// The frame member the statement `s` constructs a spilled local in
+// (`spill_locals`' `__frame->member = <the declaration>;`), or empty.
+std::string_view member_constructed_by(const Node& s) {
+    if (s.kind != NodeKind::ExprStmt || s.children.size() != 1 || !s.children[0])
+        return {};
+    const Node& store = *s.children[0];
+    if (!store.is_init_assign || store.children.size() != 2 || !store.children[1]
+        || store.children[1]->kind != NodeKind::VarDecl)
+        return {};
+    return frame_member_named(store.children[0].get());
+}
+
 // #2613 — which spilled locals are ALIVE is not a static fact of the
 // flattened body where an exception escapes it or where
 // `coroutine_handle::destroy()` destroys the coroutine at a suspend
@@ -2870,13 +2906,6 @@ std::vector<std::string_view> add_liveness_flags(
         flagged.push_back(s.field_name);
     }
     if (flagged.empty()) return flagged;
-    // `__frame-><member>`: the member the statement constructs or ends.
-    auto member_named = [](const Node* e) -> std::string_view {
-        if (!e || e->kind != NodeKind::MemberAccess || e->punct_id != PunctuatorId::Arrow
-            || e->children.size() < 2 || !e->children[1])
-            return {};
-        return e->children[1]->text;
-    };
     auto flag_store = [&](std::string_view flag, int v, const Node& src) {
         auto assign = make_node(NodeKind::BinaryOp, src);
         assign->punct_id = PunctuatorId::Assign;
@@ -2899,13 +2928,8 @@ std::vector<std::string_view> add_liveness_flags(
             int v = 0;
             if (c->kind == NodeKind::ExprStmt && c->ends_spilled_local
                 && c->children.size() == 1) {
-                member = member_named(c->children[0].get());
-            } else if (c->kind == NodeKind::ExprStmt && c->children.size() == 1
-                       && c->children[0] && c->children[0]->is_init_assign
-                       && c->children[0]->children.size() == 2
-                       && c->children[0]->children[1]
-                       && c->children[0]->children[1]->kind == NodeKind::VarDecl) {
-                member = member_named(c->children[0]->children[0].get());
+                member = frame_member_named(c->children[0].get());
+            } else if (member = member_constructed_by(*c); !member.empty()) {
                 v = 1;
             } else {
                 walk(*c);
@@ -2935,6 +2959,189 @@ std::vector<std::string_view> add_liveness_flags(
     };
     walk(user_body);
     return flagged;
+}
+
+// `if (__frame->__alive_m) { __frame->__alive_m = 0; <m ends>; }` for a
+// flagged member `m` (`add_liveness_flags`). The flag is cleared first, as
+// at a scope's end: a destructor that exits by an exception has ended its
+// object's lifetime, and the unwind entry is entered again for the rest
+// (`Machine::coro_unwind`, #3212).
+NodePtr end_if_alive(SymbolTable& st, Declaration* frame_decl,
+                     std::string_view member, const Node& src) {
+    std::string_view flag = st.intern("__alive_" + std::string(member));
+    auto end = make_node(NodeKind::ExprStmt, src);
+    end->ends_spilled_local = true;
+    end->children.push_back(make_arrow_access(frame_ref(frame_decl, src), member, src));
+    auto clear = make_node(NodeKind::BinaryOp, src);
+    clear->punct_id = PunctuatorId::Assign;
+    clear->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
+    clear->children.push_back(make_state_value(0, src));
+    auto then = make_block(src);
+    then->children.push_back(make_expr_stmt(std::move(clear), src));
+    then->children.push_back(std::move(end));
+    auto if_alive = make_node(NodeKind::IfStmt, src);
+    if_alive->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
+    if_alive->children.push_back(std::move(then));
+    return if_alive;
+}
+
+// The flagged members constructed in `n`, in declaration order.
+void collect_flagged_members(const Node& n, const std::vector<std::string_view>& flagged,
+                             std::vector<std::string_view>& out) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (std::string_view m = member_constructed_by(n); !m.empty()) {
+        if (std::find(flagged.begin(), flagged.end(), m) != flagged.end())
+            out.push_back(m);
+        return;
+    }
+    for (const NodePtr& c : n.children)
+        if (c) collect_flagged_members(*c, flagged, out);
+}
+
+// Where the resume function's dispatcher jumps for each suspend state in
+// the body: the resume label itself, or — for a suspend point inside a
+// `try` — a label in front of the outermost `try` around it.
+struct ResumeTargets {
+    std::unordered_map<int, std::string_view> label;
+    // `int __coro_entry = __frame->state;`, the state the resume function
+    // was entered with; null when no `try` holds a suspend point.
+    NodePtr entry_decl;
+    Declaration* entry = nullptr;
+    int tries = 0;
+};
+
+// A suspend point inside a `try` body is resumed by entering the `try`
+// statement the ordinary way and jumping from the head of its body: no
+// `goto` enters a try block from outside ([except.pre]/3), in the source
+// language or in the IR. So
+//
+//     try { S1; __coro_resume_2: …; S2; } catch (…) { … }
+//
+// becomes
+//
+//     __coro_try_1: {}
+//     try {
+//         if (__coro_entry == 2) { __coro_entry = 0; goto __coro_resume_2; }
+//         S1; __coro_resume_2: …; S2;
+//     } catch (…) { … }
+//
+// and the dispatcher jumps to `__coro_try_1` for state 2; a `try` nested
+// in this one gets the same treatment, the outer head jumping to the inner
+// `try`'s label. The heads test `__coro_entry`, not `__frame->state`: an
+// `await_suspend` that answers `false` or throws leaves its slot number in
+// the state, and a loop may enter the `try` again from its top.
+//
+// An exception that leaves the body destroys the body's own objects
+// before a handler is entered ([except.ctor]/1). Its spilled locals live
+// in the frame, so the body gets a second child behind it, a Block marked
+// `ends_spilled_local` that ends the ones alive in reverse declaration
+// order — lowered as a landing-pad cleanup (lower_stmt.cpp `lower_try`).
+//
+// Appends the suspend states met in `n` to `states`.
+void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
+                              Scope* resume_scope,
+                              const std::vector<std::string_view>& flagged,
+                              ResumeTargets& targets, std::vector<int>& states) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::LabelStmt) {
+        constexpr std::string_view prefix = "__coro_resume_";
+        if (n.text.substr(0, prefix.size()) == prefix) {
+            int k = 0;
+            for (char ch : n.text.substr(prefix.size())) k = k * 10 + (ch - '0');
+            states.push_back(k);
+            targets.label[k] = n.text;
+        }
+    }
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (!n.children[i]) continue;
+        Node& c = *n.children[i];
+        Node* body = try_body(c);
+        if (!body) {
+            route_resumes_into_tries(st, c, frame_decl, resume_scope, flagged,
+                                     targets, states);
+            continue;
+        }
+        std::vector<int> inside;
+        route_resumes_into_tries(st, *body, frame_decl, resume_scope, flagged,
+                                 targets, inside);
+        if (inside.empty()) continue;
+        if (!targets.entry) {
+            auto int_t = make_node(NodeKind::BuiltinType, c);
+            int_t->keyword_id = KeywordId::Int;
+            std::string_view name = st.intern("__coro_entry");
+            targets.entry_decl = make_var_decl(
+                std::move(int_t), name,
+                make_arrow_access(frame_ref(frame_decl, c), "state", c), c);
+            targets.entry = register_local(st, resume_scope, name, *targets.entry_decl);
+        }
+        auto entry_ref = [&]() {
+            auto r = make_name_ref(targets.entry->name, c);
+            r->resolved_decl = targets.entry;
+            return r;
+        };
+        std::vector<NodePtr> head;
+        for (int k : inside) {
+            auto cmp = make_node(NodeKind::BinaryOp, c);
+            cmp->punct_id = PunctuatorId::Equal;
+            cmp->children.push_back(entry_ref());
+            cmp->children.push_back(make_state_value(k, c));
+            auto then = make_block(c);
+            auto clear = make_node(NodeKind::BinaryOp, c);
+            clear->punct_id = PunctuatorId::Assign;
+            clear->children.push_back(entry_ref());
+            clear->children.push_back(make_state_value(0, c));
+            // An inner `try`'s head still has to read the state.
+            std::string_view target = targets.label[k];
+            if (target.substr(0, 11) != "__coro_try_")
+                then->children.push_back(make_expr_stmt(std::move(clear), c));
+            then->children.push_back(make_goto_stmt(target, c));
+            auto jump = make_node(NodeKind::IfStmt, c);
+            jump->children.push_back(std::move(cmp));
+            jump->children.push_back(std::move(then));
+            head.push_back(std::move(jump));
+        }
+        std::vector<std::string_view> members;
+        collect_flagged_members(*body, flagged, members);
+        for (std::size_t j = 0; j < head.size(); ++j)
+            body->children.insert(body->children.begin() + static_cast<std::ptrdiff_t>(j),
+                                  std::move(head[j]));
+        if (!members.empty()) {
+            auto ends = make_block(c);
+            ends->ends_spilled_local = true;
+            for (auto m = members.rbegin(); m != members.rend(); ++m)
+                ends->children.push_back(end_if_alive(st, frame_decl, *m, c));
+            c.children.insert(c.children.begin() + 1, std::move(ends));
+        }
+        std::string_view label =
+            st.intern("__coro_try_" + std::to_string(++targets.tries));
+        for (int k : inside) {
+            targets.label[k] = label;
+            states.push_back(k);
+        }
+        NodePtr mark = make_label_stmt(label, nullptr, c);
+        if (n.kind == NodeKind::Block) {
+            n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i),
+                              std::move(mark));
+            ++i;
+        } else {
+            auto block = make_block(c);
+            block->children.push_back(std::move(mark));
+            block->children.push_back(std::move(n.children[i]));
+            n.children[i] = std::move(block);
+        }
+    }
 }
 
 // Walk `node` collecting every VarDecl AST node. The post-flatten
@@ -3443,6 +3650,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             std::string_view final_spill_field,
                             const std::vector<std::string_view>& unwind_fields,
                             const std::vector<std::string_view>& param_fields,
+                            ResumeTargets& resume_targets,
                             const AwaitSuspend& init_kind,
                             const AwaitSuspend& final_kind,
                             const Node* init_operator_operand,
@@ -3524,25 +3732,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         cmp->children.push_back(state_is(coroutine_frame::kStateDestroy));
         auto body = make_block(src);
         for (auto it = unwind_fields.rbegin(); it != unwind_fields.rend(); ++it) {
-            std::string_view flag = st.intern("__alive_" + std::string(*it));
-            auto alive = make_arrow_access(frame_ref(frame_param, src), flag, src);
-            auto end = make_node(NodeKind::ExprStmt, src);
-            end->ends_spilled_local = true;
-            end->children.push_back(make_arrow_access(frame_ref(frame_param, src), *it, src));
-            auto clear = make_node(NodeKind::BinaryOp, src);
-            clear->punct_id = PunctuatorId::Assign;
-            clear->children.push_back(make_arrow_access(frame_ref(frame_param, src), flag, src));
-            clear->children.push_back(make_state_value(0, src));
-            // Cleared first, as at a scope's end (`add_liveness_flags`):
-            // the entry is entered again for the rest when a destructor
-            // exits by an exception (`Machine::coro_unwind`, #3212).
-            auto then = make_block(src);
-            then->children.push_back(make_expr_stmt(std::move(clear), src));
-            then->children.push_back(std::move(end));
-            auto if_alive = make_node(NodeKind::IfStmt, src);
-            if_alive->children.push_back(std::move(alive));
-            if_alive->children.push_back(std::move(then));
-            body->children.push_back(std::move(if_alive));
+            body->children.push_back(end_if_alive(st, frame_param, *it, src));
         }
         {
             auto if_destroy = make_node(NodeKind::IfStmt, src);
@@ -3568,7 +3758,10 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
     }
 
     // Dispatcher: `if (__frame->state == k) goto __coro_resume_k;`
-    // for each assigned suspend state.
+    // for each assigned suspend state — or `goto __coro_try_j;` for one
+    // inside a `try` (`route_resumes_into_tries`).
+    if (resume_targets.entry_decl)
+        out->children.push_back(std::move(resume_targets.entry_decl));
     for (int k = 1; k <= max_state; ++k) {
         auto cmp = make_node(NodeKind::BinaryOp, src);
         cmp->punct_id = PunctuatorId::Equal;
@@ -3580,6 +3773,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 
         std::string lbl_raw = "__coro_resume_" + std::to_string(k);
         std::string_view lbl = st.intern(lbl_raw);
+        if (auto t = resume_targets.label.find(k); t != resume_targets.label.end())
+            lbl = t->second;
         auto gt = make_goto_stmt(lbl, src);
 
         auto if_stmt = make_node(NodeKind::IfStmt, src);
@@ -4142,6 +4337,13 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // first, claim 1 for initial_suspend, walk the body so it claims
     // 2..M, then claim M+1 for final_suspend.
     NodePtr user_body = std::move(fd.children[3]);
+    // A function-try-block is the one statement of the body: a `try` like
+    // any other in a statement list (`route_resumes_into_tries`).
+    if (user_body && user_body->kind == NodeKind::TryStmt) {
+        auto wrap = make_block(*user_body);
+        wrap->children.push_back(std::move(user_body));
+        user_body = std::move(wrap);
+    }
     spell_object_calls_as_member_calls(st, *user_body, func_scope, func_scope);
     co_await_counter = 0;
     int initial_state = ++co_await_counter;   // 1
@@ -4189,6 +4391,12 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     const std::vector<std::string_view> unwind_fields = add_liveness_flags(
         st, *user_body, spilled, frame_body,
         frame_class_scope(func_scope->parent, frame_class_name), frame_param);
+    ResumeTargets resume_targets;
+    {
+        std::vector<int> states;
+        route_resumes_into_tries(st, *user_body, frame_param, resume_scope,
+                                 unwind_fields, resume_targets, states);
+    }
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;
     yield_spill_field = {};
@@ -4253,6 +4461,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                                                  final_spill_field,
                                                  unwind_fields,
                                                  param_fields,
+                                                 resume_targets,
                                                  init_kind, final_kind,
                                                  init_operator_operand,
                                                  final_operator_operand,

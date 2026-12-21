@@ -1962,9 +1962,20 @@ IrNodePtr Lowerer::lower_try(const Node& n) {
         // a `throw` operand inside THIS body; a handler's own locals
         // (lowered below, after the pop) answer to the NEXT try out.
         try_body_frames_.push_back(block_locals_.size());
-        out->children.push_back(lower_stmt(*n.children[idx]));
+        IrNodePtr body = lower_stmt(*n.children[idx]);
         try_body_frames_.pop_back();
         ++idx;
+        // The coroutine-frame locals of the body, ended when an exception
+        // leaves it and before a handler is entered (ast.h
+        // `ends_spilled_local`).
+        if (idx < n.children.size() && n.children[idx]
+            && n.children[idx]->kind == NodeKind::Block
+            && n.children[idx]->ends_spilled_local) {
+            body = guard_with_unwind_cleanup(std::move(body),
+                                             lower_stmt(*n.children[idx]), n);
+            ++idx;
+        }
+        out->children.push_back(std::move(body));
     } else {
         out->children.push_back(make_node(IrKind::Block, n));
     }

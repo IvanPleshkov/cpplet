@@ -1471,6 +1471,8 @@ struct NodePayload {
     // destroyed by its own scope, so the statement lowers to nothing.
     // With several children (the promise and the parameter copies, as the
     // coroutine state dies) each ends in turn, one scope's cleanup (#3212).
+    // On a `Block` that is a `TryStmt`'s second child: the ends of the
+    // frame locals alive in the `try` body, run when an exception leaves it.
     bool ends_spilled_local = false;
     // Set on a static data member's `VarDecl` that
     // merge_out_of_line_template_members.cpp moved INTO its class from an

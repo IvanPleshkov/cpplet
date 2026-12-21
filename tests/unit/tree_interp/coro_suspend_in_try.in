@@ -1,0 +1,269 @@
+// A coroutine suspended inside a `try` block is resumed there: the resume
+// function enters the `try` statement and jumps from the head of its body
+// (lower_coroutines.cpp `route_resumes_into_tries`). Covers nested try
+// blocks, a suspend point in a loop inside a try, frame locals alive across
+// the suspension (destroyed once, before the handler, also by `destroy()`
+// while suspended there), an exception after the resumption caught by the
+// right handler, a rethrow to `unhandled_exception()`, and an awaiter whose
+// `await_suspend` answers `false` inside a loop around a try.
+#include <coroutine>
+
+char log_[64];
+int n_ = 0;
+void put(char c) { if (n_ < 63) log_[n_++] = c; }
+bool logged(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+    return i == n_;
+}
+void reset() { n_ = 0; }
+
+struct L {
+    char c;
+    explicit L(char x) : c(x) {}
+    ~L() { put(c); }
+};
+
+int unh = 0;
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() { cur = -2; }
+        void unhandled_exception() { ++unh; cur = -3; }
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.promise().cur; }
+};
+void f(int v) { if (v) throw v; }
+
+// The draft's repro: resumed inside the try, then a throw caught after it.
+Gen g1() {
+    int got = 0;
+    try { co_yield 1; f(5); } catch (int e) { got = e; }
+    co_yield got;
+}
+
+// Nested try blocks, a suspend point in each, an exception from the inner
+// body caught by the OUTER handler; the locals of both bodies destroyed
+// once, inner first, before the handler runs.
+Gen g2() {
+    int got = 0;
+    try {
+        L a('a');
+        co_yield 1;
+        try {
+            L b('b');
+            co_yield 2;
+            f(7);
+        } catch (char) {
+            put('X');
+        }
+        put('Y');
+    } catch (int e) {
+        put('h');
+        got = e;
+    }
+    co_yield got;
+    co_yield 9;
+}
+
+// A suspend point in a loop inside a try; the exception after the third
+// resumption is caught by the inner handler, then the loop goes on.
+Gen g3() {
+    int sum = 0;
+    try {
+        for (int i = 1; i <= 4; ++i) {
+            try {
+                L l('l');
+                co_yield i;
+                f(i == 3 ? 30 : 0);
+                sum += i;
+            } catch (int e) {
+                put('c');
+                sum += e;
+            }
+        }
+    } catch (...) {
+        put('Z');
+    }
+    co_yield sum;
+}
+
+// A rethrow leaves the coroutine for `unhandled_exception()`.
+Gen g4() {
+    L o('o');
+    try {
+        L i('i');
+        co_yield 1;
+        f(4);
+    } catch (int) {
+        put('r');
+        throw;
+    }
+    co_yield 99;
+}
+
+// `co_return` out of a try body after a resumption destroys its locals.
+Gen g5() {
+    try {
+        L a('a');
+        co_yield 1;
+        L b('b');
+        co_return;
+    } catch (...) {
+        put('Z');
+    }
+}
+
+// An awaiter whose await_suspend answers false: the coroutine goes on
+// without suspending, and the loop enters the try again from its top.
+struct NoSuspend {
+    bool await_ready() { return false; }
+    bool await_suspend(std::coroutine_handle<>) { return false; }
+    int await_resume() { return 3; }
+};
+Gen g6() {
+    int s = 0;
+    for (int i = 0; i < 3; ++i) {
+        try {
+            s += co_await NoSuspend{};
+            if (i == 1) co_yield s;
+        } catch (...) {}
+    }
+    co_yield s;
+}
+
+// A try inside an `if`, and the frame destroyed while suspended in it.
+Gen g7(bool c) {
+    L o('o');
+    if (c) {
+        try {
+            L a('a');
+            L b('b');
+            co_yield 1;
+            put('N');
+        } catch (...) {
+            put('Z');
+        }
+    }
+}
+
+// A function-try-block: its locals die before its handler runs.
+int got8 = 0;
+Gen g8() try {
+    L a('a');
+    co_yield 1;
+    f(6);
+} catch (int e) {
+    put('h');
+    got8 = e;
+}
+
+// A coroutine function template and a member coroutine.
+template <class T>
+Gen g9(T v) {
+    T got = 0;
+    try { co_yield 1; f(v); } catch (T e) { got = e; }
+    co_yield got;
+}
+struct M {
+    int k = 8;
+    Gen run() {
+        int got = 0;
+        try { co_yield 1; f(k); } catch (int e) { got = e; }
+        co_yield got;
+    }
+};
+
+int main() {
+    {
+        Gen x = g1();
+        if (x.next() != 1) return 50;
+        if (x.next() != 5) return 51;
+        x.h.destroy();
+    }
+    {
+        reset();
+        Gen x = g2();
+        if (x.next() != 1) return 52;
+        if (x.next() != 2) return 53;
+        if (x.next() != 7) return 54;
+        if (!logged("bah")) return 55;
+        if (x.next() != 9) return 56;
+        x.next();
+        if (!x.h.done()) return 57;
+        x.h.destroy();
+        if (!logged("bah")) return 58;
+    }
+    {
+        reset();
+        Gen x = g3();
+        for (int i = 1; i <= 4; ++i)
+            if (x.next() != i) return 59;
+        if (x.next() != 1 + 2 + 30 + 4) return 60;
+        if (!logged("lllcl")) return 61;
+        x.h.destroy();
+    }
+    {
+        reset();
+        unh = 0;
+        Gen x = g4();
+        if (x.next() != 1) return 62;
+        if (x.next() != -3 || unh != 1) return 63;
+        if (!logged("iro")) return 64;
+        x.h.destroy();
+        if (!logged("iro")) return 65;
+    }
+    {
+        reset();
+        Gen x = g5();
+        if (x.next() != 1) return 66;
+        if (x.next() != -2) return 67;
+        if (!logged("ba")) return 68;
+        x.h.destroy();
+        if (!logged("ba")) return 69;
+    }
+    {
+        Gen x = g6();
+        if (x.next() != 6) return 70;
+        if (x.next() != 9) return 71;
+        x.h.destroy();
+    }
+    {
+        reset();
+        Gen x = g7(true);
+        if (x.next() != 1) return 72;
+        x.h.destroy();
+        if (!logged("bao")) return 73;
+        reset();
+        Gen y = g7(true);
+        if (y.next() != 1) return 74;
+        y.next();
+        if (!y.h.done()) return 75;
+        if (!logged("Nbao")) return 76;
+        y.h.destroy();
+        if (!logged("Nbao")) return 77;
+    }
+    {
+        reset();
+        Gen x = g8();
+        if (x.next() != 1) return 78;
+        x.next();
+        if (got8 != 6 || !x.h.done() || !logged("ah")) return 79;
+        x.h.destroy();
+    }
+    {
+        Gen x = g9(11);
+        if (x.next() != 1 || x.next() != 11) return 80;
+        x.h.destroy();
+        M m;
+        Gen y = m.run();
+        if (y.next() != 1 || y.next() != 8) return 81;
+        y.h.destroy();
+    }
+    return 42;
+}
