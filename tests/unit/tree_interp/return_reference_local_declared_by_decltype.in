@@ -1,0 +1,9 @@
+// #1645: a local declared `decltype((g))` (or through an alias to a reference) IS a
+// reference bound to a global, so `return r;` returns no local ([P2748] must stay silent).
+long g = 1; using LR = long&; struct S { int v; } gs{3};
+decltype(auto) a() { decltype((g)) r = g; return r; }
+LR b() { LR r = g; return r; }
+template<class T> decltype(auto) c(T& x) { decltype((x)) r = x; return r; }
+decltype(auto) d() { decltype((gs.v)) r = gs.v; return r; }
+auto& e() { decltype((g)) r = g; return r; }
+int main() { a() = 7; if (g != 7) return 50; b() = 8; if (g != 8) return 51; c(g) = 9; if (g != 9) return 52; d() = 4; if (gs.v != 4) return 53; e() = 10; if (g != 10) return 54; return 42; }

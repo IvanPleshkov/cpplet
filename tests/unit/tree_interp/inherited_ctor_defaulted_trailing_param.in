@@ -1,0 +1,8 @@
+// #2650: an inherited constructor is a candidate with its default arguments, in every
+// initialisation form, `std::vector`'s `initializer_list` constructor included.
+#include <vector>
+struct V : std::vector<int> { using std::vector<int>::vector; };
+struct B { int k; B(int) : k(1) {} B(long, int = 0) : k(2) {} }; struct D : B { using B::B; };
+struct Vc { int n = 0; Vc(int k, int z = 4) : n(k + z) {} }; struct Vd : Vc { using Vc::Vc; };
+struct A { int z = 4; }; struct Il { int n = 0; Il(std::initializer_list<int> l, const A& a = A()) : n((int)l.size() + a.z) {} }; struct Id : Il { using Il::Il; };
+int main() { D a(5); if (a.k != 1) return 58; D b1(5L); if (b1.k != 2) return 59; Vd u = 2; if (u.n != 6) return 60; Id il{1, 2, 3}; if (il.n != 7) return 61; V v; v = {1, 2, 3}; if (v.size() != 3 || v[2] != 3) return 50; V w = {1, 2, 3}; if (w.size() != 3) return 51; V x{4, 5}; if (x.size() != 2 || x[0] != 4) return 52; V y(3); if (y.size() != 3) return 53; V z(2, 9); if (z.size() != 2 || z[1] != 9) return 54; D b(5L, 0); if (b.k != 2) return 55; D c = 5L; if (c.k != 2) return 56; D* p = new D(5L); if (p->k != 2) return 57; delete p; return 42; }

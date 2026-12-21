@@ -1,0 +1,9 @@
+// #1880: CTAD inside a class names the MEMBER template `Y::W`, not the hidden `::W`.
+template <class T> struct W { T v; W(T a) : v(a) {} };
+struct Y { template <class U> struct W { U u; W(U x) : u(x) {} };
+  int g() const { auto w = W('c'); return sizeof(w.u); }
+  int h() const { W w{2.5}; return sizeof(w.u); }
+  static int s() { return sizeof(W(1L).u); }
+  int o() const; int l() const { return [] { W w('c'); return (int)sizeof(w.u); }(); } };
+int Y::o() const { W w('d'); return w.u == 'd'; }
+int main() { Y y; if (y.g() != 1) return 50; if (y.h() != 8) return 51; if (Y::s() != sizeof(long)) return 52; if (y.o() != 1) return 53; if (y.l() != 1) return 54; W q('c'); if (q.v != 'c') return 55; return 42; }

@@ -1,0 +1,16 @@
+// #1751 (O4): `typename A::template rebind<U>::other` is the member alias's type under is_same.
+#include <memory>
+#include <type_traits>
+template<class T> struct Other { using value_type = T; int o = 9; };
+template<class T> struct Tagged {
+    using value_type = T;
+    template<class U> struct rebind { using other = Other<U>; };
+};
+template<class T> struct Self {
+    using value_type = T;
+    template<class U> struct rebind { using other = Self<U>; };
+};
+int main() {
+    if (!std::is_same_v<typename Tagged<int>::template rebind<long>::other, Other<long>>) return 52;
+    return 42;
+}

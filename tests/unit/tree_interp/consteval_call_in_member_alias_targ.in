@@ -1,0 +1,7 @@
+// #1775: an immediate call in the template argument of a MEMBER ALIAS of a class template
+// is evaluated per instance, never on the primary.
+template <class T> struct Tr { using type = T; static constexpr int n = sizeof(T); };
+template <class T> using id_t = typename Tr<T>::type; template <int N> struct K { static constexpr int v = N; };
+consteval int f(int x) { return x * 2; }
+template <class T> struct W { using k = K<f(Tr<id_t<T>>::n)>; using j = K<f(sizeof(T)) + 1>; template<class U> using q = K<f(Tr<U>::n + Tr<T>::n)>; static constexpr int r = k::v; };
+int main() { typename W<int>::k a; typename W<id_t<char>>::k b; if (a.v != 8) return 50; if (b.v != 2) return 54; if (W<char>::j::v != 3) return 51; if (W<char>::q<int>::v != 10) return 52; if (W<short>::r != 4) return 53; return 42; }

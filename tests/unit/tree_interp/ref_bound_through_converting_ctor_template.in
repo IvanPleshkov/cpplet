@@ -1,0 +1,7 @@
+// #2418: [dcl.init.ref]/5.4.1: a reference to a class bound to a scalar materialises a
+// temporary constructed by the converting constructor TEMPLATE, and ends it once.
+struct Box { int b; }; struct V1 { int x; V1() : x(0) {} template<class T> V1(T&& v) : x(static_cast<int>(v) + 1) {} };
+template<class A, class B> struct V { int x; V() : x(0) {} template<class T> V(T&& v) : x(static_cast<int>(v) + 1) {} };
+int n = 0; struct D { int x; template<class T> D(T&& v) : x(static_cast<int>(v) + 1) { ++n; } D(const D&) = delete; ~D() { --n; } };
+int take(const D& d) { return d.x; }
+int main() { const V1& c1 = 4; if (c1.x != 5) return 59; const V<long, Box>& c = 4; if (c.x != 5) return 50; { const D& d = 4; if (d.x != 5 || n != 1) return 51; } if (n) return 52; { D&& e = 6; if (e.x != 7 || n != 1) return 53; e.x = 9; } if (n) return 54; int i = 8; { const D& f = i; if (f.x != 9) return 55; } if (take(3) != 4) return 56; if (n) return 58; { const D& g = 2.5; if (g.x != 3) return 57; } return 42; }
