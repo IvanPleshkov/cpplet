@@ -1,0 +1,60 @@
+// #3229 / #2811 — [stmt.ambig]/1 makes a statement a declaration only
+// when its head names a TYPE. With `a` a function parameter,
+// `a * K{1};` multiplies by a braced temporary and `a * b, fn(2);` /
+// `a & b, fn(2);` evaluate both operands; with `h` a function of a
+// namespace or a static member function, `N::h(*p)() = 42;` calls it and
+// assigns through the result. The declaration neighbours (a pointer to
+// a type, a qualified function-pointer type) keep declaring.
+int n = 0;
+struct K { int v; };
+K operator*(K a, K b) { ++n; return {a.v * b.v}; }
+K operator&(K a, K b) { ++n; return {a.v & b.v}; }
+int fn(int x) { n += x; return x; }
+int fn2(int x, int y) { n += x * y; return x; }
+void f1(K a) { a * K{1}; }
+void f2(K a, K b) { a * b, fn(2); }
+void f3(K a, K b) { a & b, fn(2); }
+void f4(K a, K b) { a * b, fn2(2, 5), b; }
+
+namespace N {
+  int g = 0;
+  int& get() { return g; }
+  using Fn = int& (*)();
+  Fn h(int) { return get; }
+  struct T { int v = 7; };
+  T make() { return T{}; }
+}
+struct S {
+  static int s;
+  static int& get() { return s; }
+  static N::Fn h(int);
+};
+int S::s = 0;
+N::Fn S::h(int) { return []() -> int& { return S::s; }; }
+
+int main() {
+  f1(K{2}); if (n != 1) return 50;
+  f2(K{6}, K{3}); if (n != 4) return 51;
+  f3(K{6}, K{3}); if (n != 7) return 52;
+  f4(K{6}, K{3}); if (n != 18) return 53;
+  int v = 3, *p = &v;
+  {
+    N::h(*p)() = 42;
+  }
+  if (N::g != 42) return 54;
+  {
+    S::h(*p)() = 41;
+  }
+  if (S::s != 41) return 55;
+  N::h(*p)() = 40;                 // in the block that declares p
+  if (N::g != 40 || *p != 3) return 56;
+  // the declaration neighbours
+  K* kp{nullptr};
+  if (kp) return 57;
+  K * kq{&*new K{5}};
+  if (kq->v != 5) return 58;
+  delete kq;
+  N::T (*mk)() = N::make;
+  if (mk().v != 7) return 59;
+  return 42;
+}
