@@ -1,0 +1,41 @@
+// #3243 (member pointers) — an explicit cast to `bool` of a class object
+// whose conversion function returns a POINTER TO MEMBER is the boolean
+// conversion of that member pointer ([conv.bool]): non-null is true,
+// whatever the member's offset or virtuality. And an explicit cast of
+// such an object TO the member pointer type calls the conversion
+// function ([expr.static.cast]/4, [expr.cast]/4).
+struct S { int a; int b; void f() {} virtual void g() {} };
+using MP = int S::*;
+using MF = void (S::*)();
+struct X { MP m; operator MP() const { return m; } };
+struct Y { MF m; operator MF() const { return m; } };
+template <class To, class From> To cast_to(const From& f) { return (To)f; }
+template <class To, class From> To fcast_to(const From& f) { return To(f); }
+int main() {
+    X xa{&S::a}, xb{&S::b}, xz{nullptr};
+    if ((bool)xa != true || (bool)xb != true || (bool)xz != false) return 50;
+    if (static_cast<bool>(xa) != true || static_cast<bool>(xz) != false) return 51;
+    Y yf{&S::f}, yg{&S::g}, yz{nullptr};
+    if ((bool)yf != true || (bool)yz != false) return 52;
+    if ((bool)yg != true) return 53;
+    if (static_cast<bool>(yf) != true || bool(yz) != false) return 54;
+    if (cast_to<bool>(yf) != true || cast_to<bool>(yz) != false) return 55;
+    if (fcast_to<bool>(xb) != true || fcast_to<bool>(xz) != false) return 56;
+    int n = (bool)yf + (bool)yz + (bool)xa + (bool)xz;
+    if (n != 2) return 57;
+    // The member pointers themselves still convert and call.
+    S s;
+    s.a = 4;
+    s.b = 5;
+    MP pm = xb;
+    if (s.*pm != 5) return 58;
+    MF pf = yf;
+    (s.*pf)();
+    if (s.*(MP)xb != 5 || s.*static_cast<MP>(xa) != 4) return 59;
+    if ((MP)xz != nullptr || MP(xb) != &S::b) return 60;
+    if ((MF)yf != &S::f || static_cast<MF>(yz) != nullptr) return 61;
+    MF pg = (MF)yg;
+    (s.*pg)();
+    if (cast_to<MP>(xb) != &S::b || fcast_to<MF>(yf) != &S::f) return 62;
+    return 42;
+}

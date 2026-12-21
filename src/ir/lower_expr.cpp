@@ -606,15 +606,24 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     op->type = target_type;
                     return op;
                 }
-                if (!op->type->member_of)
-                    return placeholder(n, "cast to a pointer to member from "
-                                          "a value that is none");
-                auto cv = make_node(IrKind::Convert, n);
-                cv->type = target_type;
-                cv->int_value = (n.keyword_id == KeywordId::ReinterpretCast
-                                 || n.keyword_id == KeywordId::ConstCast) ? 5 : 0;
-                cv->children.push_back(std::move(op));
-                return cv;
+                // A CLASS operand converts through its conversion
+                // function (`(int S::*)x` with `operator int S::*()`):
+                // the class-to-scalar arm below, which re-lowers it.
+                TypePtr op_class = op->type;
+                if (op_class->kind == TypeKind::Reference) op_class = op_class->pointee;
+                const bool class_operand = !op->type->member_of && op_class
+                    && op_class->kind == TypeKind::Struct && op_class->class_def;
+                if (!class_operand) {
+                    if (!op->type->member_of)
+                        return placeholder(n, "cast to a pointer to member from "
+                                              "a value that is none");
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->int_value = (n.keyword_id == KeywordId::ReinterpretCast
+                                     || n.keyword_id == KeywordId::ConstCast) ? 5 : 0;
+                    cv->children.push_back(std::move(op));
+                    return cv;
+                }
             }
             // #624 — dynamic_cast with a RUNTIME check. Only when the
             // operand's static class is polymorphic ([expr.dynamic.
@@ -1438,10 +1447,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // boolean conversion ([conv.bool]): `(bool)p` through
                     // `operator int*()` is `p.operator int*() != nullptr`.
                     // It went on as the pointer value, which the bool
-                    // slot read as false. A pointer to member keeps its
-                    // own representation and is not routed here.
+                    // slot read as false. A pointer to member function
+                    // is a Pointer too (with `member_of`): its `Convert`
+                    // to bool is the null test of its representation,
+                    // as for `(bool)mfp` of a plain one.
                     const bool ptr_to_bool =
-                        ct && ct->kind == TypeKind::Pointer && !ct->member_of
+                        ct && ct->kind == TypeKind::Pointer
                         && target_type->kind == TypeKind::Bool;
                     if (conv && conv->kind != IrKind::Placeholder
                         && ((arith(ct) && arith(target_type)) || ptr_to_bool)
