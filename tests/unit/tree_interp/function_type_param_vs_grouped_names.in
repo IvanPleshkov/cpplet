@@ -1,0 +1,36 @@
+// #3221 neighbours: grouped member names, mem-initializers and references with a parenthesised initializer
+struct V { int v; };
+typedef int U;
+int glob = 5;
+V gv{6};
+int& (r)(glob);
+V& (rv)(gv);
+V* (pv)(&gv);
+struct S { U f(U); V g(int); int(h)(int); U m; V& (n)(V& a) { return a; } };
+U S::f(U x) { return x + 1; }
+V S::g(int k) { return V{k}; }
+int S::h(int k) { return k * 2; }
+int y = 4;
+struct Q { int a_, b_; Q(int n) : a_(int(n)), b_(U(n)) {} Q(int n, int m) : a_(int(n)), b_(int(m)) {} };
+struct N { int q; N(int k) : q(k) {} };
+struct W2 { N n; int z; W2(int(k)) : n(N(k)), z(int(k)) {} };
+V& (dd)(V& a);
+V& (dd)(V& a) { return a; }
+extern V& (ee)(V& a);
+int fn(int (a), int (b));
+int fn(int (a), int (b)) { return a - b; }
+int fnp(int (a), int (*p)(int), int (c)) { return p(a) + c; }
+int dbl(int k) { return k * 2; }
+int main() {
+  if (&r != &glob || &rv != &gv || pv != &gv) return 50;
+  S s; s.m = 3;
+  if (s.f(1) != 2 || s.g(4).v != 4 || s.h(4) != 8 || s.m != 3) return 51;
+  if (s.n(gv).v != 6) return 52;
+  Q q(3); if (q.a_ != 3 || q.b_ != 3) return 54;
+  Q q2(3, 4); if (q2.a_ != 3 || q2.b_ != 4) return 55;
+  W2 w(7); if (w.n.q != 7 || w.z != 7) return 56;
+  if (dd(gv).v != 6) return 57;
+  if (fn(7, 3) != 4) return 58;
+  if (fnp(3, dbl, 1) != 7) return 59;
+  return 42;
+}

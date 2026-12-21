@@ -530,6 +530,11 @@ public:
                         std::move(rep)};
             }
         }
+        if (grouped_function_name_follows(p, i)) {
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // #918 — the container itself proves there is no declaration
         // here: a `Block` with no top-level `;` is a braced

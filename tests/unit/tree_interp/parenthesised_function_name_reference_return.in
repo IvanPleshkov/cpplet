@@ -1,0 +1,30 @@
+// #3221: `V& (g)(V& a) {...}` at namespace and class scope
+struct V { int v; V& (self)() { return *this; } static V* (of)(V& a) { return &a; } V& (addv)(int k); };
+V& (V::addv)(int k) { v += k; return *this; }
+V& (g)(V& a) { return a; }
+V* (h)(V* a) { return a; }
+V (k)(V a) { return a; }
+V& (l)(V& a, int b) { a.v += b; return a; }
+V& (m)() { static V v{8}; return v; }
+V& (n)(int);
+inline V& (n)(int x) { static V v; v.v = x; return v; }
+V&& (r)(V&& a) { return static_cast<V&&>(a); }
+template<class T> T& (tt)(T& a) { return a; }
+int a_ = 6, b_ = 3;
+int c_ = a_ & (b_);
+int d_ = a_ * (b_);
+int main() {
+  V v{3};
+  if (g(v).v != 3) return 50;
+  if (h(&v)->v != 3) return 51;
+  if (k(v).v != 3) return 52;
+  if (l(v, 2).v != 5) return 53;
+  if (m().v != 8) return 54;
+  if (n(9).v != 9) return 55;
+  if (v.self().v != 5) return 56;
+  if (V::of(v)->v != 5) return 57;
+  if (r(V{4}).v != 4) return 58;
+  if (tt(v).v != 5) return 59;
+  if (c_ != 2 || d_ != 18) return 60;
+  return 42;
+}

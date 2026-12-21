@@ -2188,25 +2188,82 @@ inline bool is_array_declarator_paren_expr(const Node* pe) {
         && u->children[0]->kind == NodeKind::NameRef;
 }
 
+// #3221 — `V& (g)(V& a) {…}` / `V* (h)(int);`: a declaration at namespace or
+// class scope, where no expression statement can stand, with its name in
+// parentheses before the parameter clause. `i` is the type's slot, the `&` /
+// `*` follows it.
+inline bool grouped_function_name_follows(const Node& p, std::size_t i) {
+    if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) {
+        return false;
+    }
+    const Node* prev = i > 0 ? peek(p, i, -1) : nullptr;
+    const bool after_member = is_kw(prev, KeywordId::Virtual)
+        || is_kw(prev, KeywordId::Friend)
+        || (prev && (prev->kind == NodeKind::AccessSpec
+                     || prev->kind == NodeKind::CtorDecl
+                     || prev->kind == NodeKind::CtorDef));
+    if (!after_member && !left_is_declaration_boundary(prev)) return false;
+    const Node* name = peek(p, i, 2);
+    const Node* params = peek(p, i, 3);
+    if (!name || !params
+        || (name->kind != NodeKind::ParenGroup
+            && name->kind != NodeKind::ParenExpr)
+        || (params->kind != NodeKind::ParenGroup
+            && params->kind != NodeKind::ParenExpr)) return false;
+    const Node* sole = nullptr;
+    for (const auto& c : name->children) {
+        if (!c) continue;
+        if (sole) return false;
+        sole = c.get();
+    }
+    return sole && sole->kind == NodeKind::NameRef;
+}
+
 // #968 — the THIRD one: the unnamed parameter of function type in
 // `int h(void (T));` reads as the functional cast `void(T)`,
 // `ParenExpr(CallExpr(BuiltinType, ArgList(T)))`. Only the position proves
 // the parameter: a class member has no parenthesised initializer and a
 // variable no body. Elsewhere scope_builder asks lookup about `T`
 // (`reread_cast_as_function_parameter`).
-inline bool is_function_param_paren_expr(const Node* pe) {
-    if (!pe || pe->kind != NodeKind::ParenExpr || pe->children.size() != 1
-        || !pe->children[0]) return false;
-    const Node& call = *pe->children[0];
-    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
-        || !call.children[0] || !call.children[1]
-        || call.children[0]->kind != NodeKind::BuiltinType
-        || call.children[1]->kind != NodeKind::ArgList
-        || call.children[1]->children.size() != 1) return false;
-    const Node* t = call.children[1]->children[0].get();
+inline bool is_function_param_call(const Node* call) {
+    if (!call || call->kind != NodeKind::CallExpr
+        || call->children.size() != 2
+        || !call->children[0] || !call->children[1]
+        || !(call->children[0]->kind == NodeKind::BuiltinType
+             || call->children[0]->kind == NodeKind::NameRef
+             || call->children[0]->kind == NodeKind::QualifiedName
+             || call->children[0]->kind == NodeKind::TemplateId)
+        || call->children[1]->kind != NodeKind::ArgList
+        || call->children[1]->children.size() != 1) return false;
+    const Node* t = call->children[1]->children[0].get();
     return t && (t->kind == NodeKind::NameRef
                  || t->kind == NodeKind::QualifiedName
                  || t->kind == NodeKind::TemplateId);
+}
+
+inline bool is_function_param_paren_expr(const Node* pe) {
+    return pe && pe->kind == NodeKind::ParenExpr && pe->children.size() == 1
+        && is_function_param_call(pe->children[0].get());
+}
+
+// The parameter such a call spells, as a pointer to function ([dcl.fct]/5).
+// `int(x)` with `x` not a type is a parenthesised parameter NAME
+// ([dcl.ambig.res]/3); only lookup knows, so `parser_rescue`
+// (`rescue_parenthesized_param_name`) turns that one back.
+inline NodePtr make_function_param_decl(const Node& call) {
+    const Node& of = *call.children[1]->children[0];
+    auto own = fresh(NodeKind::ParamList, of, of);
+    auto one = fresh(NodeKind::ParamDecl, of, of);
+    one->children.push_back(deep_copy(of));
+    own->children.push_back(std::move(one));
+    auto fn = fresh(NodeKind::FunctionType, call, call);
+    fn->children.push_back(deep_copy(*call.children[0]));
+    fn->children.push_back(std::move(own));
+    auto ptr = fresh(NodeKind::PointerType, call, call);
+    ptr->children.push_back(std::move(fn));
+    auto pd = fresh(NodeKind::ParamDecl, call, call);
+    pd->children.push_back(std::move(ptr));
+    return pd;
 }
 
 // Build a ParamList from a ParenGroup that the call-side has confirmed

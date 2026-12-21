@@ -79,7 +79,9 @@ const Node* folded_vexing_ctor_param(const Node& n) {
     if (!args || args->kind != NodeKind::ArgList
         || args->children.size() != 1) return nullptr;
     const Node* inner = args->children[0].get();
-    return is_vexing_param_binop(inner) ? inner : nullptr;
+    // `M::M(void (T)) {}` (#3221) reads as a call the same way.
+    return is_vexing_param_binop(inner) || is_function_param_call(inner)
+        ? inner : nullptr;
 }
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
@@ -199,8 +201,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         // the decoded single declarator for the #1007 vexing form.
         NodePtr call = std::move(p.children[i]);
         NodePtr params = vexing_param
+                && vexing_param->kind == NodeKind::BinaryOp
             ? make_vexing_param_list(*vexing_param)
             : fresh(NodeKind::ParamList, *call, *call);
+        if (vexing_param && vexing_param->kind == NodeKind::CallExpr) {
+            params->children.push_back(make_function_param_decl(*vexing_param));
+        }
         rep->children.push_back(std::move(call->children[0]));
         rep->children.push_back(std::move(params));
     } else {

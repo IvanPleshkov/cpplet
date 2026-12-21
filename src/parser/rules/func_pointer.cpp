@@ -1887,7 +1887,15 @@ RuleResult fold_function_type_param(Node& p, std::size_t i,
     auto ptr = wrap_in_pointer(std::move(fn_type));
     auto pd = fresh(NodeKind::ParamDecl, *ptr, *p.children[pg_at]);
     pd->children.push_back(std::move(ptr));
-    if (name_at != npos) pd->children.push_back(std::move(p.children[name_at]));
+    if (name_at != npos) {
+        NodePtr name = std::move(p.children[name_at]);
+        // `void (g)(T)`: the parentheses change nothing here.
+        if (name->kind == NodeKind::ParenExpr) {
+            NodePtr inner = std::move(name->children[0]);
+            name = std::move(inner);
+        }
+        pd->children.push_back(std::move(name));
+    }
     return {pg_at + 1 - i, std::move(pd)};
 }
 
@@ -1928,6 +1936,30 @@ public:
             const std::size_t pg_at = index_alive_offset(p, i, 2);
             if (pg_at == static_cast<std::size_t>(-1)
                 || !is_function_type_param_clause(p.children[pg_at].get(),
+                                                  /*allow_bare_name=*/true)) {
+                return {};
+            }
+            return fold_function_type_param(
+                p, i, index_alive_offset(p, i, 1), pg_at);
+        }
+        // #3221 — the same with the name in parentheses, `void (g)(T)`.
+        // `T(g)(x)` calls the result of a call for a class `T`; a value
+        // of a builtin type cannot be called.
+        if (p.is_pack && t->kind == NodeKind::BuiltinType
+            && declarator->kind == NodeKind::ParenExpr
+            && declarator->children.size() == 1
+            && declarator->children[0]
+            && declarator->children[0]->kind == NodeKind::NameRef) {
+            const std::size_t pg_at = index_alive_offset(p, i, 2);
+            if (pg_at == static_cast<std::size_t>(-1)) return {};
+            const Node& clause = *p.children[pg_at];
+            const bool lifted = clause.kind == NodeKind::ParenExpr
+                && clause.children.size() == 1 && clause.children[0]
+                && (clause.children[0]->kind == NodeKind::NameRef
+                    || clause.children[0]->kind == NodeKind::QualifiedName
+                    || clause.children[0]->kind == NodeKind::TemplateId);
+            if (!lifted
+                && !is_function_type_param_clause(&clause,
                                                   /*allow_bare_name=*/true)) {
                 return {};
             }

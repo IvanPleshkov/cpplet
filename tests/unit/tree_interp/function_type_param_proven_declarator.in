@@ -1,0 +1,56 @@
+// #3221: a parameter of function type in a pure virtual function, a constructor, a list; `int(x)` there names a parameter
+struct T { int v = 1; };
+struct W { int w = 0; W() = default; W(int k) : w(k) {} };
+typedef int U;
+void q(T) {}
+int fi(T) { return 9; }
+namespace ns { struct T2 { int v = 2; }; void q2(T2) {} }
+struct B { virtual int d(void (T)) = 0; virtual int e(int (T), int) const = 0; virtual int f(void (ns::T2)) = 0; int z = 0; };
+struct D : B { int d(void (T)) override { return 11; } int e(int (p)(T), int k) const override { return p(T{}) + k; } int f(void (x)(ns::T2)) { x(ns::T2{}); return 12; } };
+struct C {
+  int z = 1;
+  explicit C(void (T)) { z = 42; }
+  C(int (a), int (b)) : z(a * b) {}
+  C(int (T), char) { z = 7; }
+  C(W(w), long, long) : z(w.w) {}
+  C(void (ns::T2), int);
+  C(void (T), void (T), int (n));
+};
+C::C(void (ns::T2), int) : z(5) {}
+C::C(void (T), void (T), int (n)) : z(n) {}
+struct O1 { int z = 0; O1(void (T)); O1(int(k), int(m)); };
+O1::O1(void (T)) : z(3) {}
+O1::O1(int(k), int(m)) : z(k - m) {}
+struct M { int f(void (T)) const; int f(int) const { return 1; } int g(int (x), void (T)); };
+int M::f(void (T)) const { return 3; }
+int M::g(int (x), void (T)) { return x; }
+int g2(int (x), void (T)) { return x; }
+long k(long(a), int(b)) { return a + b; }
+int u(U(w)) { return w; }
+int u2(U(w), U(z)) { return w - z; }
+int h2(int (x), void (*p)(T), void (r)(T)) { p(T{}); r(T{}); return x; }
+struct X2 { int a, b; X2(int a_, int b_) : a(a_), b(b_) {} };
+int three = 3, two = 2;
+int main() {
+  D d; B& b = d;
+  if (b.d(q) != 11) return 50;
+  if (b.e(fi, 3) != 12) return 51;
+  if (b.f(ns::q2) != 12) return 52;
+  if (C(q).z != 42) return 53;
+  if (C(3, 4).z != 12) return 54;
+  if (C(fi, 'a').z != 7) return 55;
+  if (C(W(6), 1L, 1L).z != 6) return 56;
+  if (C(ns::q2, 1).z != 5) return 57;
+  if (C(q, q, 8).z != 8) return 58;
+  if (O1(q).z != 3) return 59;
+  if (O1(9, 4).z != 5) return 60;
+  M m;
+  if (m.f(q) != 3 || m.f(1) != 1) return 61;
+  if (m.g(4, q) != 4) return 62;
+  if (g2(6, q) != 6) return 63;
+  if (k(6, 1) != 7) return 64;
+  if (u(6) != 6) return 65;
+  if (u2(6, 2) != 4) return 66;
+  if (h2(6, q, q) != 6) return 67;
+  return 42;
+}

@@ -1,0 +1,12 @@
+// #3221: `O(int(z)) : tag(z)` in a class template
+struct P { int tag = 0; P(int(z)) : tag(z) {} };
+template<class T> struct O { int tag = 0; O() = default; O(int(z)) : tag(z) {} };
+template<class T> int h(int(x)) { return x; }
+int main() {
+  P p(5);
+  if (p.tag != 5) return 50;
+  if (h<int>(6) != 6) return 51;
+  O<int> d(7);
+  if (d.tag != 7) return 52;
+  return 42;
+}

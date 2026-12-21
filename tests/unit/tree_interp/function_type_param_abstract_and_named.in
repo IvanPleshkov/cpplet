@@ -1,0 +1,17 @@
+// #3221: the shapes of the issue
+struct T { int v = 1; };
+void q(T) {}
+struct P { virtual void d(void (T)) = 0; int z = 0; };
+struct C { int z = 1; explicit C(void (T)) { z = 42; } };
+struct M { int f(void (T)) const; };
+int M::f(void (g)(T)) const { return 3; }
+struct V { int v; };
+int g2(int (x), void (T)) { return x; }
+V& (g)(V& a) { return a; }
+int main() {
+    if (sizeof(P) != 16) return 50;
+    if (C(q).z != 42) return 51;
+    if (g2(6, q) != 6) return 52;
+    V v{3}; if (g(v).v != 3) return 53;
+    return 42;
+}

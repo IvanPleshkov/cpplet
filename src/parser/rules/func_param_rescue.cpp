@@ -5,6 +5,82 @@ using namespace rules;
 
 namespace {
 
+// #3221 — is the group at `i` the parameter clause of a function, whatever
+// lookup says about the names in it? `callee` is the `X` of the parameter
+// `X(name)`. A parenthesised initialiser is the other reading, and it needs
+// a variable at namespace scope: a class member has none ([class.mem]), and
+// neither a body, a cv-qualifier nor a parameter `void(T)` goes with one.
+bool proves_function_declarator(const Node& p, std::size_t i,
+                                bool ctor_shape, bool guide_shape,
+                                const Node& callee) {
+    if (guide_shape) return false;
+    const Node* after = peek(p, i, 1);
+    if (!ctor_shape) {
+        return p.kind == NodeKind::ClassBody
+            || (callee.kind == NodeKind::BuiltinType
+                && callee.keyword_id == KeywordId::Void)
+            || (after && after->kind == NodeKind::Block)
+            || is_kw(after, KeywordId::Const)
+            || is_kw(after, KeywordId::Volatile);
+    }
+    // A constructor head starts a member: what a broken constructor left
+    // loose, `: a_(x), b_(int(N))`, follows a `:` or a `,`.
+    const std::size_t name = index_alive_offset(p, i, -1);
+    if (p.kind != NodeKind::ClassBody) {
+        return after && (after->kind == NodeKind::MemInitList
+                         || after->kind == NodeKind::Block);
+    }
+    if (name == static_cast<std::size_t>(-1)
+        || p.children[name]->kind != NodeKind::NameRef
+        || !at_member_decl_start(p, name)
+        || only_a_declaration_fits(p, name)) return false;
+    const Node* before = peek(p, name, -1);
+    if (before && before->kind == NodeKind::TokenPunct
+        && before->punct_id != PunctuatorId::Semicolon) return false;
+    // `T(f(U));` declares the member function `f` returning `T`; a builtin
+    // type is no declarator-id, and a mem-initializer-list follows only a
+    // constructor.
+    return callee.kind == NodeKind::BuiltinType
+        || (after && after->kind == NodeKind::MemInitList);
+}
+
+// The same parameter as one slot of a list, `int g(int (x), void (T)) {…}`
+// (#3221): with a comma the group stays a ParenGroup, where the cast is no
+// type-shaped slot and `param-list` declines the list.
+RuleResult rescue_function_param_slots(Node& p, std::size_t i,
+                                       bool ctor_shape, bool guide_shape) {
+    const Node& pg = *peek(p, i);
+    bool found = false;
+    bool comma = false;
+    auto is_slot = [&](std::size_t k) {
+        const Node* n = peek(pg, k);
+        if (!is_function_param_call(n)) return false;
+        const Node* before = k == 0 ? nullptr : peek(pg, k, -1);
+        const Node* after = peek(pg, k, 1);
+        return (!before || is_punct(before, PunctuatorId::Comma))
+            && (!after || is_punct(after, PunctuatorId::Comma));
+    };
+    for (std::size_t k = 0; k < pg.children.size(); ++k) {
+        if (is_punct(pg.children[k].get(), PunctuatorId::Comma)) comma = true;
+        if (!pg.children[k] || !is_slot(k)) continue;
+        if (!proves_function_declarator(p, i, ctor_shape, guide_shape,
+                                        *pg.children[k]->children[0])) {
+            return {};
+        }
+        found = true;
+    }
+    if (!found || !comma) return {};
+    auto out = fresh(NodeKind::ParenGroup, pg, pg);
+    out->is_pack = pg.is_pack;
+    for (std::size_t k = 0; k < pg.children.size(); ++k) {
+        if (!pg.children[k]) continue;
+        out->children.push_back(is_slot(k)
+                                    ? make_function_param_decl(*pg.children[k])
+                                    : deep_copy(*pg.children[k]));
+    }
+    return {1, std::move(out)};
+}
+
 // Rescue single-param function-declaration shapes that the slice-1
 // reference / pointer type rules can't disambiguate from arithmetic.
 //
@@ -68,7 +144,11 @@ public:
             && ((i == 1) || (peek(p, i, -2) == nullptr)
                  || !is_type_kind(peek(p, i, -2)->kind));
         if (ctor_shape) {
-            if (p.kind != NodeKind::ClassBody) return {};
+            // `C::C(void (T), int) : z(5) {}` (#3221); with one parameter
+            // the head folds as a call, which `ctor-def` takes apart.
+            if (p.kind != NodeKind::ClassBody
+                && !(name && name->kind == NodeKind::QualifiedName
+                     && pe && pe->kind == NodeKind::ParenGroup)) return {};
         } else if (!guide_shape) {
             type = peek(p, i, -2);
             if (!type || !is_type_kind(type->kind)) return {};
@@ -137,6 +217,9 @@ public:
             auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
             pg->children.push_back(std::move(pl));
             return {1, std::move(pg)};
+        }
+        if (pe->kind == NodeKind::ParenGroup) {
+            return rescue_function_param_slots(p, i, ctor_shape, guide_shape);
         }
         if (pe->kind != NodeKind::ParenExpr) return {};
         if (pe->children.size() != 1) return {};
@@ -290,25 +373,11 @@ public:
         // #968 — `int h(void (T));` of a class member, and
         // `int h(void (T)) {…}`: a parameter of function type, adjusted
         // to a pointer ([dcl.fct]/5).
-        if (!ctor_shape && !guide_shape && is_function_param_paren_expr(pe)
-            && (p.kind == NodeKind::ClassBody
-                || (peek(p, i, 1)
-                    && peek(p, i, 1)->kind == NodeKind::Block))) {
-            const Node& call = *inner.children[0];
-            const Node& of = *inner.children[1]->children[0];
-            auto own = fresh(NodeKind::ParamList, of, of);
-            auto one = fresh(NodeKind::ParamDecl, of, of);
-            one->children.push_back(deep_copy(of));
-            own->children.push_back(std::move(one));
-            auto fn = fresh(NodeKind::FunctionType, inner, inner);
-            fn->children.push_back(deep_copy(call));
-            fn->children.push_back(std::move(own));
-            auto ptr = fresh(NodeKind::PointerType, inner, inner);
-            ptr->children.push_back(std::move(fn));
-            auto pd = fresh(NodeKind::ParamDecl, inner, inner);
-            pd->children.push_back(std::move(ptr));
+        if (is_function_param_paren_expr(pe)
+            && proves_function_declarator(p, i, ctor_shape, guide_shape,
+                                          *inner.children[0])) {
             auto pl = fresh(NodeKind::ParamList, inner, inner);
-            pl->children.push_back(std::move(pd));
+            pl->children.push_back(make_function_param_decl(inner));
             auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
             pg->children.push_back(std::move(pl));
             return {1, std::move(pg)};
@@ -493,7 +562,10 @@ bool pure_specifier_defers_to_param_rescue(const Node& p, std::size_t i) {
         && p.kind != NodeKind::ClassBody) return false;
     if (i < 1) return false;
     const Node* pe = peek(p, i);
-    if (!is_vexing_param_paren_expr(pe)) return false;
+    // #3221 — `virtual void d(void (T)) = 0;` folds the same way.
+    const bool function_param = p.kind == NodeKind::ClassBody
+        && is_function_param_paren_expr(pe);
+    if (!function_param && !is_vexing_param_paren_expr(pe)) return false;
     // The pure-specifier's `0`. A different RHS is a real assignment.
     const Node* rhs = peek(p, i, 2);
     if (!rhs || rhs->kind != NodeKind::IntegerLit
@@ -507,7 +579,7 @@ bool pure_specifier_defers_to_param_rescue(const Node& p, std::size_t i) {
     // a constructor head, which is only meaningful inside a ClassBody.
     const Node* type = (i >= 2) ? peek(p, i, -2) : nullptr;
     const bool ctor_shape = !type || !is_type_kind(type->kind);
-    if (ctor_shape) return p.kind == NodeKind::ClassBody;
+    if (ctor_shape) return p.kind == NodeKind::ClassBody && !function_param;
     return true;
 }
 
