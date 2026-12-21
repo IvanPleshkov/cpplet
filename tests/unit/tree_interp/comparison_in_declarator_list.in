@@ -1,0 +1,24 @@
+// #3215 — in a declarator list, a later initializer's `x < y && y > x`
+// is two comparisons joined by `&&`. The `<` of an EARLIER declarator
+// (`k = x < y`) is no template-argument list that the `>` could close
+// across the `=`s, so `>` binds tighter than `&&` as usual — instead of
+// `((x < y) && y) > x`, which is 0. Template-ids in a declarator list
+// keep their lists.
+template <class T> constexpr int vt = 3;
+template <int N> struct A { static constexpr int v = N; };
+
+int main() {
+    int x = 1, y = 2;
+    int s = 0, k = x < y, l = x > y, m = x < y && y > x;
+    if (s != 0) return 50;
+    if (k != 1) return 51;
+    if (l != 0) return 52;
+    if (m != 1) return 53;
+    bool b1 = x < y, b2 = y > x, b3 = x < y && y > x;
+    if (!b1 || !b2 || !b3) return 54;
+    int u1 = x < y, u2 = A<4>::v > 3 && vt<int> > 2;
+    if (u1 != 1 || u2 != 1) return 55;
+    int w1 = x < y, w2 = vt<int> < y || y > x;
+    if (w1 != 1 || w2 != 1) return 56;
+    return 42;
+}

@@ -414,8 +414,24 @@ public:
             // Walk W2 of #318 — any unmatched `<` to our left fronted
             // by a NameRef / QualifiedName. Stops at `;` / `{` only,
             // and does not count `>>`.
-            const angle::Enclosing e = angle::find_enclosing_angle(
+            angle::Enclosing e = angle::find_enclosing_angle(
                 p, i, angle::kBackBinaryOpPrecedence);
+            // #3215 — not across an init-declarator's `=`: in
+            // `int k = x < y, l = x > y, m = x < y && y > x;` the `<`
+            // the walk finds is `k`'s comparison, still raw while `m`'s
+            // initializer folds. A template-argument list holds no
+            // top-level `=` (an argument is a constant-expression; a
+            // template-head parameter's default sits LEFT of the `<` it
+            // contains), so that `<` opens no list our `>` could close,
+            // and the `>` is a comparison binding tighter than us.
+            if (e.found) {
+                for (std::size_t k = e.lt_idx + 1; k < i; ++k) {
+                    if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
+                        e.found = false;
+                        break;
+                    }
+                }
+            }
             // #2874 — or the `>` closes a still-unfolded TEMPLATE-HEAD
             // (`template<class S, bool = A<S>::value && true>`): the
             // #2164 rule above never folds it as a comparison, so a
