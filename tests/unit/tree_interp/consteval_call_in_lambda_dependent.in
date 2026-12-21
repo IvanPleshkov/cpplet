@@ -1,0 +1,25 @@
+// An immediate invocation inside a lambda is checked where the lambda's
+// call operator is instantiated: with a template parameter of the
+// enclosing function template (`[] { return cf(N); }` in
+// `template <int N> int lam()`) and with the parameter of a generic lambda
+// (`[](auto x) { return sq(sizeof(x)); }`) the argument is value-
+// dependent, and each specialization evaluates its own value.
+consteval int cf(int n) { return n * 3; }
+consteval int sq(int n) { return n * n; }
+
+template <int N> int lam() { auto l = [] { return cf(N); }; return l(); }
+template <class T> int lam_t() { auto l = [] { return cf(sizeof(T)); }; return l(); }
+template <int N> int lam_arg() { auto l = [](int k) { return cf(N) + k; }; return l(1); }
+
+int main() {
+    if (lam<4>() != 12) return 50;
+    if (lam<5>() != 15) return 51;
+    if (lam_t<short>() != 6) return 52;
+    if (lam_arg<2>() != 7) return 53;
+    auto gl = [](auto x) { return sq(sizeof(x)); };
+    if (gl(1.0) != 64) return 54;
+    if (gl('c') != 1) return 55;
+    auto gc = [](auto x) { return cf(3) + x; };
+    if (gc(1) != 10) return 56;
+    return 42;
+}

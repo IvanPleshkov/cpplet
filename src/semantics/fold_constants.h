@@ -595,7 +595,13 @@ bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
 //
 // Returns true iff at least one call was successfully folded —
 // caller re-instantiates + re-lowers to pick up the rewrites.
+//
+// A call in a template pattern whose arguments are value- or type-
+// dependent is checked per specialization instead (#3247), and so is
+// every call in a closure class hoisted from a lambda in a pattern
+// that `mark_superseded_pattern_closures` retired (`st` answers that).
 bool enforce_consteval_calls(Node& root,
+                              const SymbolTable& st,
                               ir::Module& module,
                               ir::Backend& backend,
                               Diagnostics& diag);

@@ -6458,10 +6458,21 @@ NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
     return cast;
 }
 
-bool enforce_consteval_calls_rec(Node& n, ir::Module& module,
+bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
+                                 ir::Module& module,
                                  ir::Backend& backend, Diagnostics& diag,
                                  bool in_template) {
     if (is_consteval_wrapper(n)) return false;
+    // #3247 r2 — the closure class `lower_lambdas` hoisted from a lambda
+    // in a template pattern, which every instantiation replaced with a
+    // closure of its own (c6f5): a pattern body that is never lowered,
+    // whose `N` names nothing outside the template it came from. Its
+    // calls are checked in the instances' closures, as the primary's are.
+    if (n.kind == NodeKind::ClassDecl) {
+        const Scope* s = st.scope_for(&n);
+        if (s && s->owning_decl
+            && s->owning_decl->superseded_pattern_closure) return false;
+    }
     // #3247 — [expr.const]/16-17: an immediate invocation in a template
     // is checked per SPECIALIZATION. While an argument is value-
     // dependent (`cf(N)`, `cf(sizeof(T))`, `cf(N + k)` in the primary)
@@ -6470,13 +6481,26 @@ bool enforce_consteval_calls_rec(Node& n, ir::Module& module,
     // the substituted value. A non-dependent call in a template is
     // folded as before.
     in_template = in_template || n.kind == NodeKind::TemplateDecl;
+    // A lambda-expression `lower_lambdas` gave a closure class (named in
+    // its `text`) lowers to the construction of that closure: its
+    // parameters and body were COPIED into the closure's call operator,
+    // and only that copy is lowered and checked (above, or per
+    // specialization for a generic lambda's operator template). The
+    // original is a dead duplicate — in `[](auto x) { return sq(sizeof(x));
+    // }` its `x` is the `auto` parameter of no template at all. Its
+    // captures' initialisers are evaluated where the expression is.
+    const bool closure_expr =
+        n.kind == NodeKind::LambdaExpr && !n.text.empty();
     bool changed = false;
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         auto& slot = n.children[i];
         if (!slot) continue;
+        if (closure_expr && (slot->kind == NodeKind::Block
+                             || slot->kind == NodeKind::ParamList)) continue;
         if (in_template && slot->kind == NodeKind::CallExpr
-            && tree_has_dependent_name_ref(*slot)) {
-            if (enforce_consteval_calls_rec(*slot, module, backend, diag,
+            && (tree_has_dependent_name_ref(*slot)
+                || expr_is_dependent_in_pattern(*slot))) {
+            if (enforce_consteval_calls_rec(*slot, st, module, backend, diag,
                                             in_template)) {
                 changed = true;
             }
@@ -6500,7 +6524,7 @@ bool enforce_consteval_calls_rec(Node& n, ir::Module& module,
                 "consteval function call could not be evaluated at"
                 " compile time");
         }
-        if (enforce_consteval_calls_rec(*slot, module, backend, diag,
+        if (enforce_consteval_calls_rec(*slot, st, module, backend, diag,
                                         in_template)) {
             changed = true;
         }
@@ -6511,10 +6535,11 @@ bool enforce_consteval_calls_rec(Node& n, ir::Module& module,
 }  // namespace
 
 bool enforce_consteval_calls(Node& n,
+                              const SymbolTable& st,
                               ir::Module& module,
                               ir::Backend& backend,
                               Diagnostics& diag) {
-    return enforce_consteval_calls_rec(n, module, backend, diag,
+    return enforce_consteval_calls_rec(n, st, module, backend, diag,
                                        /*in_template=*/false);
 }
 

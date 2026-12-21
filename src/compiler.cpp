@@ -2055,7 +2055,7 @@ int Compiler::run_pipeline(Stage stop) {
             any_folded = true;
     });
     timed("enforce_consteval_calls", [&] {
-        any_folded = semantics::enforce_consteval_calls(*root, *module, backend, diagnostics_) || any_folded;
+        any_folded = semantics::enforce_consteval_calls(*root, st, *module, backend, diagnostics_) || any_folded;
     });
     timed("fold_enum_constants_with_backend", [&] {
         any_folded = semantics::fold_enum_constants_with_backend(

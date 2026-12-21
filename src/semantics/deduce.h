@@ -414,6 +414,15 @@ bool decltype_is_type_dependent(const Node& decltype_expr,
 // re-marked, so `substitute` keeps the stamp for these.
 bool decltype_dependent_through_variable(const Node& decltype_expr);
 
+// #3247 r2 — is the expression `n`, read in a template PATTERN, type- or
+// value-dependent: does it spell a dependent name (every one counts, a
+// non-type template parameter's included) or name a variable whose
+// declared type is dependent (`sizeof(x)` with `T x`, the `auto x` of a
+// generic lambda) or deduced from a dependent initializer? The question
+// `operand_is_type_dependent` answers for a `decltype` operand, asked of
+// any expression.
+bool expr_is_dependent_in_pattern(const Node& n);
+
 // w118 r4 (#2136) — the type of an UNPINNED operator expression
 // (`PostfixUnaryOp`, `UnaryOp`, `BinaryOp`) whose left operand is of
 // class type, when its candidate set is MEMBER-ONLY: unqualified

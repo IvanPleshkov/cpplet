@@ -3307,6 +3307,11 @@ bool decltype_dependent_through_variable(const Node& decltype_expr) {
                                      nullptr, /*names_count=*/false);
 }
 
+// #3247 r2 — see deduce.h.
+bool expr_is_dependent_in_pattern(const Node& n) {
+    return operand_is_type_dependent(n);
+}
+
 // w118 r2 (#2136) — see deduce.h.
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer) {
