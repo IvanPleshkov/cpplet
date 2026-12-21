@@ -1,0 +1,45 @@
+// #3226 — a virtual `operator()` reached through a REFERENCE data member
+// by a member-access expression (`this->v(a)`, `o.v(a)`, `p->v(a)`)
+// dispatches on the dynamic type, as the bare `v(a)` form does.
+struct V {
+    virtual int operator()(int x) const { return x; }
+    virtual int operator()(int x, int y) const { return x + y; }
+    virtual ~V() {}
+};
+struct D : V {
+    int operator()(int x) const override { return 2 * x; }
+    int operator()(int x, int y) const override { return x * y; }
+};
+struct E : D { int operator()(int x) const override { return 3 * x; } };
+struct R {
+    V& v;
+    int h(int a) { return this->v(a); }
+    int h2(int a, int b) const { return this->v(a, b); }
+};
+struct ByValue { V v; int h(int a) { return this->v(a); } };
+struct Outer { R r; };
+template<class T> struct TR { T& t; int h(int a) { return this->t(a); } };
+int main() {
+    D d;
+    E e;
+    R r{d};
+    if (r.h(21) != 42) return 50;
+    if (r.v(21) != 42) return 51;
+    R* pr = &r;
+    if (pr->v(21) != 42) return 52;
+    if (r.h2(6, 7) != 42) return 53;
+    if (pr->v(6, 7) != 42) return 54;
+    R re{e};
+    if (re.v(14) != 42) return 55;
+    Outer o{re};
+    if (o.r.v(14) != 42) return 56;
+    if (o.r.v.V::operator()(42) != 42) return 57;   // qualified: no dispatch
+    ByValue bv;
+    if (bv.h(42) != 42 || bv.v(42) != 42) return 58;
+    TR<V> t{e};
+    if (t.h(14) != 42) return 59;
+    if (t.t(14) != 42) return 60;
+    const R cr{d};
+    if (cr.v(21) != 42) return 61;
+    return 42;
+}

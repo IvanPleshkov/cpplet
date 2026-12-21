@@ -5687,6 +5687,11 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             auto out = make_node(IrKind::Call, n);
             out->callee = op_call;
             out->type = op_call->return_type;
+            // #3226 — `this->v(a)`, `o.v(a)`, `p->v(a)` over a member
+            // `V& v` call a virtual `operator()` through the vtable
+            // ([class.virtual]/2, [over.call.object]), as the bare `v(a)`
+            // arms do (30ef63ed); a non-virtual target is untouched.
+            mark_virtual_operator_call(*out, fcls);
             out->children.push_back(std::move(this_addr));
             lower_call_args(n, *out, /*this_arg=*/nullptr);
             return out;
