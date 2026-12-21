@@ -5320,6 +5320,21 @@ IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
     TypePtr it = init->type;
     if (it->kind == TypeKind::Reference && it->pointee) it = it->pointee;
     Class* to_cls = ref_t->pointee->class_def;
+    // #3213 / #1083 / #2438 — [dcl.init.ref]/5.4.1: a NON-class
+    // initializer of a reference to a class is converted by copy-
+    // initialising a temporary of that class through its converting
+    // constructor, and the reference binds the temporary: `const X& r =
+    // 3;` with `X(int)`, `const std::string& s = "abc";`. The value was
+    // materialised AS the class ("a X value (not an object) stored").
+    // The funnel fires only for a non-class argument and a viable
+    // non-explicit constructor; anything else keeps the value as it was.
+    if (it->kind != TypeKind::Struct && it->kind != TypeKind::Void) {
+        maybe_convert_arg_via_ctor(init, ref_t->pointee, decl,
+                                   /*bind_reference=*/false,
+                                   /*allow_class_arg=*/false, ConvInit::Copy,
+                                   init_ast);
+        return init;
+    }
     if (it->kind != TypeKind::Struct || !it->class_def
         || it->class_def == to_cls
         || callable_select::class_is_base_of(to_cls, it->class_def)

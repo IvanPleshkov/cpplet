@@ -1,0 +1,41 @@
+// #3213 (rest) / #1083 / #2438 — [dcl.init.ref]/5.4.1: a reference to
+// const class (or an rvalue reference) initialised from a NON-class
+// value binds a temporary copy-initialised through the class's
+// converting constructor, which runs once, default member initializers
+// included, and the temporary dies with the reference.
+#include <string>
+int made = 0, live = 0;
+struct D { D(int) { ++made; ++live; } ~D() { --live; } };
+struct X { D d{4}; int p; X(int q) : p(q) {} };
+struct P { int v; P(const int* q) : v(*q) {} };
+struct Dbl { double d; Dbl(double x) : d(x * 2) {} };
+const X& gx = 30;
+int gi = 41;
+const P& gp = &gi;
+int main() {
+    if (gx.p != 30 || made != 1 || live != 1) return 50;
+    made = 0; live = 0;
+    {
+        const X& r = 3;
+        if (r.p != 3 || made != 1 || live != 1) return 51;
+    }
+    if (live != 0) return 52;
+    {
+        X&& rr = 5;
+        rr.p += 1;
+        if (rr.p != 6 || made != 2) return 53;
+    }
+    if (live != 0) return 54;
+    {
+        const X& rc = 'c';          // integral promotion, then X(int)
+        if (rc.p != 'c') return 55;
+    }
+    const std::string& s = "abc";
+    if (s.size() != 3 || s[1] != 'b') return 56;
+    if (gp.v != 41) return 57;
+    const Dbl& db = 10;             // int -> double, then Dbl(double)
+    if (db.d != 20.0) return 58;
+    const X& ref_to_existing = gx;  // a class lvalue: no conversion
+    if (&ref_to_existing != &gx) return 59;
+    return 42;
+}
