@@ -1364,22 +1364,42 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
 // specialization of a member of an explicitly specialized class, whose
 // members are ordinary members even though the definition restates the
 // head.
+std::string specialized_function_leaf(const Node& def) {
+    if (def.kind == NodeKind::OutOfLineDtorDef) return "~()";
+    DefLayout lay;
+    if (!def_layout(def.kind, lay) || def.children.size() <= lay.name_idx
+        || !def.children[lay.name_idx]) return "()";
+    const Node* name = def.children[lay.name_idx].get();
+    if (name->kind == NodeKind::QualifiedName && !name->children.empty()
+        && name->children.back()) name = name->children.back().get();
+    return name->kind == NodeKind::NameRef ? std::string(name->text) + "()"
+                                           : "operator()";
+}
+
 bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
                           const HeadParams* head,
-                          const std::set<std::string>* spec_leaves = nullptr) {
+                          const std::set<std::string>* spec_leaves = nullptr,
+                          const HeadParams* inner_head = nullptr) {
     if (!src) return false;
     // #2989 — a second (member class template) head under the class
     // template's: `template <class T> template <class U> int
     // O<T>::I<U>::n = 7;` reaches here as the inner TemplateDecl.
-    if (head && spec_leaves && src->kind == NodeKind::TemplateDecl) {
+    // #3227 — so do its functions, `R<T>::In<U>::In() : u(5) {}` and
+    // `int R<T>::In<U>::g(U a) {…}`: the same splice as one head up, with
+    // the owner two template-ids deep.
+    if (head && spec_leaves && !inner_head
+        && src->kind == NodeKind::TemplateDecl) {
         if (src->children.size() != 2 || !src->children[0]
             || src->children[0]->kind != NodeKind::TemplateParamList
-            || src->children[0]->children.empty() || !src->children[1]
-            || src->children[1]->kind != NodeKind::VarDecl) {
+            || src->children[0]->children.empty() || !src->children[1]) {
             return false;
         }
         HeadParams inner;
         if (!head_params(*src->children[0], inner)) return false;
+        if (src->children[1]->kind != NodeKind::VarDecl) {
+            return try_merge_member_def(scope, src->children[1], head,
+                                        spec_leaves, &inner);
+        }
         return try_merge_static_member_def(scope, src->children[1], head,
                                            spec_leaves, &inner);
     }
@@ -1406,6 +1426,10 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         if (!slot) return false;
     }
     Node& def = **slot;
+    if (inner_head && def.kind != NodeKind::VarDecl
+        && spec_leaves->count(specialized_function_leaf(def)) != 0) {
+        return false;
+    }
 
     if (def.kind == NodeKind::OutOfLineDtorDef) {
         // (Qualifier, NameRef, body, [NoexceptSpec]) — see
@@ -1419,7 +1443,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         std::vector<QualComp> comps;
         if (!flatten_qualifier(*def.children[0], comps)) return false;
         Owner owner;
-        if (!find_owner_body(scope, comps, head, true, owner)) return false;
+        if (!find_owner_body(scope, comps, head, true, owner,
+                             inner_head)) return false;
         Slot target;
         if (!find_dtor_splice_target(*owner.body, target)) return false;
         NodePtr rep = build_spliced_dtor_def(def, owner.from, owner.to,
@@ -1433,7 +1458,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     }
 
     if (def.kind == NodeKind::VarDecl) {
-        return try_merge_static_member_def(scope, *slot, head, spec_leaves);
+        return try_merge_static_member_def(scope, *slot, head, spec_leaves,
+                                           inner_head);
     }
 
     const bool is_ctor = def.kind == NodeKind::CtorDef;
@@ -1466,7 +1492,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         }
     }
     Owner owner;
-    if (!find_owner_body(scope, comps, head, true, owner)) return false;
+    if (!find_owner_body(scope, comps, head, true, owner,
+                             inner_head)) return false;
 
     // Pick the target BEFORE touching the definition — a miss must leave
     // it exactly as the parser produced it (#514).
@@ -1626,6 +1653,15 @@ void collect_specialized_static_leaves(const Node& n,
                 if (c && c->kind != NodeKind::TokenKw) inner = c.get();
             }
             d = inner;
+        }
+        // #3227 — a function of an explicitly specialised member class,
+        // `template <> template <> int R<int>::In<char>::g(char) {…}`,
+        // filed as `g()`: `member_specialization_of` does not take it, so
+        // the primary's own definition must not hide that it is missing.
+        if (d && n.children[1]->kind == NodeKind::TemplateDecl
+            && d->kind != NodeKind::VarDecl) {
+            out.insert(specialized_function_leaf(*d));
+            return;
         }
         if (!d || d->kind != NodeKind::VarDecl || d->children.size() < 2
             || !d->children[1]

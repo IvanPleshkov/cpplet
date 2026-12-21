@@ -1,0 +1,39 @@
+// #3227: functions of a member class template defined under two template heads
+int log_ = 0;
+template<class T> struct R {
+  template<class U> struct In {
+    U u; In(); In(U a); ~In(); int g(U a); int h() const; static int s(U); operator int();
+    In& operator+=(const In& o); template<class V> int m(V v); template<class W> struct Deep { W w; Deep(); int d(); };
+    struct Pl { int q; Pl(); int z(); };
+  };
+  In<T> make();
+};
+template<class T> template<class U> R<T>::In<U>::In() : u(5) {}
+template<class T> template<class U> R<T>::In<U>::In(U a) : u(a) {}
+template<class A> template<class B> R<A>::In<B>::~In() { log_ += sizeof(B) + sizeof(A); }
+template<class A> template<class B> int R<A>::In<B>::g(B a) { return a + sizeof(A) + sizeof(B); }
+template<class T> template<class U> int R<T>::In<U>::h() const { return u; }
+template<class T> template<class U> inline int R<T>::In<U>::s(U a) { return a * 2; }
+template<class T> template<class U> R<T>::In<U>::operator int() { return u + 1; }
+template<class T> template<class U> typename R<T>::template In<U>& R<T>::In<U>::operator+=(const In& o) { u += o.u; return *this; }
+template<class T> template<class U> R<T>::In<U>::Pl::Pl() : q(9) {}
+template<class T> template<class U> int R<T>::In<U>::Pl::z() { return q + sizeof(U); }
+int main() {
+  {
+    R<int>::In<long> i;
+    if (i.u != 5) return 50;
+    R<int>::In<long> j(7);
+    if (j.u != 7) return 51;
+    if (i.g(1) != 13) return 52;
+    if (j.h() != 7) return 53;
+    if (R<char>::In<int>::s(4) != 8) return 54;
+    if (int(j) != 8) return 55;
+    i += j;
+    if (i.u != 12) return 56;
+  }
+  if (log_ != 24) return 57;
+  R<int>::In<long>::Pl p;
+  if (p.q != 9) return 59;
+  if (p.z() != 17) return 60;
+  return 42;
+}

@@ -31,7 +31,10 @@ public:
         const Node* colon = peek(p, i);
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
 
-        struct InitSlot { std::size_t name, args; };
+        // `last` is `args`, or the `...` of `Bs(b)...`: a pack expansion of
+        // the whole mem-initializer ([class.base.init]/17), which
+        // substitution expands like any other (#3241).
+        struct InitSlot { std::size_t name, args, last; };
         std::vector<InitSlot> slots;
         std::size_t j = index_alive_offset(p, i, 1);
         // `: e_(42)` / `: e_{42}` shapes both fold here. Brace-init
@@ -62,9 +65,14 @@ public:
             const Node* args = p.children[args_idx].get();
             if (!is_init_slot_name(name)) break;
             if (!is_args_wrapper(args)) break;
-            slots.push_back({j, args_idx});
+            slots.push_back({j, args_idx, args_idx});
             j = index_alive_offset(p, args_idx, 1);
             if (j == static_cast<std::size_t>(-1)) break;
+            if (is_punct(p.children[j].get(), PunctuatorId::Ellipsis)) {
+                slots.back().last = j;
+                j = index_alive_offset(p, j, 1);
+                if (j == static_cast<std::size_t>(-1)) break;
+            }
             if (!is_punct(p.children[j].get(), PunctuatorId::Comma)) break;
             j = index_alive_offset(p, j, 1);
         }
@@ -90,8 +98,16 @@ public:
         // via "no comma", j is the raw position of that non-comma (or
         // SIZE_MAX). Compute the raw `last` consumed position from
         // the slots themselves.
-        const std::size_t last_consumed = slots.back().args;
+        const std::size_t last_consumed = slots.back().last;
         auto rep = fresh(NodeKind::MemInitList, *colon, *p.children[last_consumed]);
+        const auto append = [&](NodePtr mi, const InitSlot& s) {
+            if (s.last != s.args) {
+                auto pack = fresh(NodeKind::PackExpansion, *mi, *mi);
+                pack->children.push_back(std::move(mi));
+                mi = std::move(pack);
+            }
+            rep->children.push_back(std::move(mi));
+        };
         for (const InitSlot& s : slots) {
             auto mi = fresh(NodeKind::MemInit,
                             *p.children[s.name], *p.children[s.args]);
@@ -107,7 +123,7 @@ public:
             // InitList's children exactly as they read an ArgList's.
             if (wrap.kind == NodeKind::InitList) {
                 mi->children.push_back(std::move(p.children[s.args]));
-                rep->children.push_back(std::move(mi));
+                append(std::move(mi), s);
                 continue;
             }
             auto args_list = fresh(NodeKind::ArgList, wrap, wrap);
@@ -123,7 +139,7 @@ public:
                 args_list->children.push_back(std::move(wrap.children[0]));
             }
             mi->children.push_back(std::move(args_list));
-            rep->children.push_back(std::move(mi));
+            append(std::move(mi), s);
         }
         return {last_consumed + 1 - i, std::move(rep)};
     }

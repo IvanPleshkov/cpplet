@@ -18,6 +18,14 @@ std::string_view qualifier_name(const Node& q) {
         && q.children[0] && q.children[0]->kind == NodeKind::NameRef) {
         return q.children[0]->text;
     }
+    // `R<T>::In<U>` is a template-id over the path `R<T>::In` (#3227).
+    if (q.kind == NodeKind::TemplateId && !q.children.empty()
+        && q.children[0] && q.children[0]->kind == NodeKind::QualifiedName
+        && !q.children[0]->children.empty()
+        && q.children[0]->children.back()
+        && q.children[0]->children.back()->kind == NodeKind::NameRef) {
+        return q.children[0]->children.back()->text;
+    }
     return {};
 }
 

@@ -1,0 +1,15 @@
+// #3241: a base-pack mem-initializer with a non-pack argument
+template<class... B> struct D : B... { D(int v) : B(v)... {} };
+struct B1 { int a; B1(int v) : a(v) {} };
+struct B2 { int b; B2(int v) : b(v * 2) {} };
+template<class... B> struct E : B... { E(int v) : B(v + 1)... {} };
+int main() {
+  D<B1, B2> d(3);
+  if (d.a != 3) return 50;
+  if (d.b != 6) return 51;
+  E<B1, B2> e(3);
+  if (e.a != 4 || e.b != 8) return 52;
+  D<B1> d1(5);
+  if (d1.a != 5) return 53;
+  return 42;
+}

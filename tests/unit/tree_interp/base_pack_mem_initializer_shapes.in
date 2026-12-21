@@ -1,0 +1,27 @@
+// #3241 #3227: `Bs(b)...` in and out of the class, braced, over template-ids, followed by a member
+int log_ = 0;
+struct A { int a = 0; A() = default; A(int k) : a(k) { log_ = log_ * 10 + 1; } };
+struct B { int b = 0; B() = default; B(int k) : b(k) { log_ = log_ * 10 + 2; } };
+template<int N> struct C { int c; explicit C(int k, int m = 1) : c(k * m + N) {} };
+struct Pr { int x, y; };
+template<class... Bs> struct D1 : Bs... { D1(Bs... b) : Bs(b)... { log_ = log_ * 10 + 7; } };
+template<class... Bs> struct D2 : Bs... { int z; D2(int v) : Bs(v)..., z(v + 1) {} };
+template<class... Bs> struct D3 : Pr, Bs... { int z{4}; D3(int v, int w) : Pr{v, w}, Bs{v, w}... {} };
+template<int... Ns> struct D4 : C<Ns>... { D4(int v) : C<Ns>(v)... {} };
+template<class... Bs> struct D5 : Bs... { D5(int v); };
+template<class... Bs> D5<Bs...>::D5(int v) : Bs(v)... {}
+template<class... Ts> struct D6 : Ts... { int k; D6() : Ts()..., k(sizeof...(Ts)) {} };
+int main() {
+  D1<A, B> d1(A(20), B(22)); if (d1.a != 20 || d1.b != 22) return 50;
+  if (log_ % 10 != 7) return 51;
+  log_ = 0; D2<A, B> d2(3); if (d2.a != 3 || d2.b != 3 || d2.z != 4) return 52;
+  if (log_ != 12) return 53;
+  D3<C<1>, C<2>> d3(5, 6); if (d3.x != 5 || d3.y != 6 || d3.z != 4) return 54;
+  if (static_cast<C<1>&>(d3).c != 31 || static_cast<C<2>&>(d3).c != 32) return 55;
+  D4<3, 4> d4(2); if (static_cast<C<3>&>(d4).c != 5 || static_cast<C<4>&>(d4).c != 6) return 56;
+  D5<A, B> d5(9); if (d5.a != 9 || d5.b != 9) return 57;
+  D6<A, B> d6; if (d6.k != 2 || d6.a != 0) return 59;
+  D6<> e; if (e.k != 0) return 60;
+  D2<> e2(8); if (e2.z != 9) return 61;
+  return 42;
+}
