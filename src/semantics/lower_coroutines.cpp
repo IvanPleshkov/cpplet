@@ -3444,6 +3444,13 @@ const Declaration* captured_variable(SymbolTable& st, const Node& lambda,
                 if (name.tu_order && d->ast_node
                     && d->ast_node->tu_order > name.tu_order)
                     continue;
+                // #3198 — a header declaration of a flattened `if` /
+                // `switch` / `for` (`if (auto [a, b] = p; a)`) is also
+                // filed in the enclosing scope for the lowering's lookup
+                // (`expose_in_enclosing_scope`), but its scope ends with
+                // its statement: a lambda after the statement does not
+                // see it.
+                if (d->owning_scope && d->owning_scope != s) continue;
                 return d;
             }
         }

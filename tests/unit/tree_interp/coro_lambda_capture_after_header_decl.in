@@ -1,0 +1,47 @@
+// #3198 — a declaration in the header of an `if` / `for` with a suspend
+// point in its body ends with the statement: a lambda written after it
+// captures the variable of the enclosing scope, by copy or by
+// reference, also when the statement sits in a nested block.
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+struct PP { int a, b; };
+Gen g() {
+    int a = 1000;
+    {
+        if (auto [a, b] = PP{1, 2}; a) { co_yield 0; co_yield a + b; }
+        auto f = [a] { return a; };
+        co_yield f();
+    }
+    {
+        if (int a = 7; a) { co_yield a; }
+        auto r = [&a] { return a + 1; };
+        co_yield r();
+    }
+    for (int a = 3; a < 4; ++a) { co_yield a; }
+    auto f2 = [a] { return a + 2; };
+    co_yield f2();
+}
+int main() {
+    Gen x = g();
+    if (x.next() != 0) return 50;
+    if (x.next() != 3) return 51;
+    if (x.next() != 1000) return 52;
+    if (x.next() != 7) return 53;
+    if (x.next() != 1001) return 54;
+    if (x.next() != 3) return 55;
+    if (x.next() != 1002) return 56;
+    return 42;
+}
