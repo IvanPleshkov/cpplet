@@ -1465,6 +1465,52 @@ void reread_call_as_declaration(SymbolTable& st, const Node& parent,
     mut.children[idx] = std::move(decls[0]);
 }
 
+// #3274 — `typename T::type(x);`: the parser leaves the disambiguator as a
+// loose `typename` keyword in front of the `T::type(x)` call statement it
+// folded. The keyword makes the qualified name a type ([temp.res.general]/5),
+// so [stmt.ambig]/1 reads the statement as the declaration of `x` without
+// the lookup `reread_call_as_declaration` needs (the name is dependent and
+// has nothing to find). Called at the keyword: on success the keyword goes
+// and the declarations take its place, so the walk visits them next. A
+// statement that cannot be a declaration (`typename T::type(x).f();`) is left
+// alone.
+void reread_typename_call_as_declaration(SymbolTable& st, const Node& parent,
+                                         std::size_t idx, Scope* current) {
+    if (parent.kind != NodeKind::Block || idx + 1 >= parent.children.size()) {
+        return;
+    }
+    const Node* kw = parent.children[idx].get();
+    if (!kw || kw->kind != NodeKind::TokenKw
+        || kw->keyword_id != KeywordId::Typename) return;
+    const Node* stmt = parent.children[idx + 1].get();
+    if (!stmt || stmt->kind != NodeKind::ExprStmt || stmt->children.size() != 1) {
+        return;
+    }
+    const NodePtr* first = &stmt->children[0];
+    while (*first && (*first)->kind == NodeKind::CommaExpr
+           && !(*first)->children.empty()) {
+        first = &(*first)->children[0];
+    }
+    const DeclarationOpening opening = declaration_opening(*first);
+    if (opening.form != DeclarationOpening::Call || !opening.type
+        || opening.type->kind != NodeKind::QualifiedName) return;
+    std::vector<NodePtr> decls;
+    if (!read_declaration(st, current, deep_copy(*stmt->children[0]), *stmt,
+                          decls)) return;
+    decls.clear();
+    Node& mut = const_cast<Node&>(parent);
+    Node& old = *mut.children[idx + 1];
+    if (!read_declaration(st, current, std::move(old.children[0]), old,
+                          decls)) return;
+    for (std::size_t k = decls.size(); k-- > 1;) {
+        mut.children.insert(mut.children.begin()
+                                + static_cast<std::ptrdiff_t>(idx + 2),
+                            std::move(decls[k]));
+    }
+    mut.children[idx + 1] = std::move(decls[0]);
+    mut.children.erase(mut.children.begin() + static_cast<std::ptrdiff_t>(idx));
+}
+
 // #3232 — the substatement of an `if` / `else`, `while`, `switch`, `do`,
 // `for` or range-`for` is a statement too, so [stmt.ambig]/1 reads
 // `if (x) S(x);` as the declaration of a local `x` of type `S` when `S`
@@ -1772,6 +1818,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
                           || node.kind == NodeKind::Block;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (ns_level) {
+            reread_typename_call_as_declaration(st, node, i, current);
             reread_value_paren_declarator(st, node, i, current);
             reread_cast_as_function_parameter(st, node, i, current);
             reread_call_as_declaration(st, node, i, current);

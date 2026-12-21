@@ -1,0 +1,30 @@
+// #3274 — [stmt.ambig]/1: `typename T::type(x);` is the declaration of a
+// default-constructed `x` of type `T::type` (the parentheses enclose the
+// declarator), as `S(x);` is for a class name; the `typename` keyword makes
+// the dependent qualified name a type without any lookup.
+int ctor0 = 0, ctor1 = 0, dtors = 0;
+struct S {
+  int v = 7;
+  S() { ++ctor0; }
+  S(int a) : v(a) { ++ctor1; }
+  ~S() { ++dtors; }
+};
+struct HasType { using type = S; using num = int; };
+template<class T> int dep(int x) { { typename T::type(x); return x.v; } }
+template<class T> int dep2(int x) { { typename T::type y(x); } return x; }
+template<class T> int dep_init(int x) { { typename T::type(x) = 9; return x.v; } }
+template<class T> int dep_ptr(S* s) { typename T::type(*p) = s; return p->v; }
+template<class T> int dep_num() { typename T::num(n) = 5; return n * 2; }
+template<class T> int dep_arr() { typename T::num(a)[3] = {1, 2, 3}; return a[2]; }
+int main() {
+  if (dep<HasType>(5) != 7) return 50;
+  if (ctor0 != 1 || ctor1 != 0 || dtors != 1) return 51;
+  if (dep2<HasType>(5) != 5 || ctor1 != 1) return 52;
+  if (dep_init<HasType>(1) != 9 || ctor1 != 2) return 53;
+  if (ctor0 != 1) return 54;
+  S s(21);
+  if (dep_ptr<HasType>(&s) != 21) return 55;
+  if (dep_num<HasType>() != 10) return 56;
+  if (dep_arr<HasType>() != 3) return 57;
+  return 42;
+}
