@@ -1,0 +1,27 @@
+// #2758: a member class template `TV::It` and a namespace-scope `::It`
+// are two templates. `It<false>` written inside TV names TV::It, so its
+// specialisation must be materialised from TV::It's body, whatever the
+// bare-name index of class templates collected first.
+template <bool C> struct It { int get() const { return 1; } };
+struct TV {
+    template <bool C> struct It { int get() const { return 40 + C; } };
+    It<false> begin() { return It<false>{}; }
+    It<true> end() { return It<true>{}; }
+};
+struct A { template <bool C> struct Jt { int k = 7; }; Jt<false> f() { return {}; } };
+struct B { template <class T> struct Jt { T v; }; Jt<long> g(long x) { return Jt<long>{x}; } };
+int main() {
+    TV v;
+    auto it = v.begin();
+    if (it.get() != 40) return 50;
+    if (v.begin().get() != 40) return 51;
+    if (v.end().get() != 41) return 52;
+    TV::It<false> w;
+    if (w.get() != 40) return 53;
+    It<false> g;                       // the namespace-scope template
+    if (g.get() != 1) return 54;
+    A a; B b;
+    if (b.g(9).v != 9) return 55;
+    if (a.f().k != 7) return 56;
+    return 42;
+}

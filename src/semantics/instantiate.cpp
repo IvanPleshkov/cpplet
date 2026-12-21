@@ -3429,16 +3429,28 @@ const Node* function_template_definition(const Node* chosen,
 // (`QualifiedName -> Box@23:5`); follow it.
 //
 // Deliberately narrow, so an unambiguous TU keys byte-identically:
-// only a QualifiedName head, only a pin whose OWNER is a class scope
-// (a namespace-scope clash stays #357's), never an explicit
-// specialization (those must keep going through the primary), and only
-// when the wrapped ClassDecl carries the same bare name.
+// only a pin whose OWNER is a class scope (a namespace-scope clash
+// stays #357's), never an explicit specialization (those must keep
+// going through the primary), and only when the wrapped ClassDecl
+// carries the same bare name. In such a TU the bare-name index holds
+// the pinned template already, so following the pin changes nothing.
+// #2758 — the head may be a BARE name as well: `It<false>` written
+// inside `struct TV { template<bool C> struct It; … }` (a member's
+// return type, and the type `auto` deduces from that member) is pinned
+// to `TV::It`, while the bare-name index answered the namespace-scope
+// `::It` collected first: `TV::It<false>` was materialised from `::It`'s
+// body and filed under its key `It<false>`, so `v.begin().get()` ran
+// `::It<false>::get` and every reader asking `TV::It<false>` missed.
 const Node* pinned_class_template(const Node& tid, std::string_view nm) {
     if (tid.children.empty() || !tid.children[0]) return nullptr;
     const Node& head = *tid.children[0];
-    if (head.kind != NodeKind::QualifiedName) return nullptr;
+    if (head.kind != NodeKind::QualifiedName
+        && head.kind != NodeKind::NameRef) {
+        return nullptr;
+    }
     const Declaration* d = head.resolved_decl;
-    if (!d && !head.children.empty() && head.children.back()) {
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
         d = head.children.back()->resolved_decl;
     }
     if (!d || d->is_specialization) return nullptr;
