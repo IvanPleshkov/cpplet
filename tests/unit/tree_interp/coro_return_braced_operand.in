@@ -1,0 +1,36 @@
+// #2436 — `co_return` takes an expr-or-braced-init-list, as `return`
+// does ([stmt.return.coroutine]/1): `co_return {3, 4};` calls
+// `p.return_value({3, 4})`, whose parameter the list initializes. A
+// braced `co_yield` operand (`co_yield D{1, 2};`) runs too.
+#include <coroutine>
+struct D { int v; int w; };
+struct Gen {
+    struct promise_type {
+        int cur = 0, fin = 0;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(D d) { cur = d.v + d.w; return {}; }
+        void return_value(D d) { fin = d.v * 10 + d.w; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen g(int m) {
+    co_yield D{1, 2};
+    if (m) co_return {3, 4};
+    co_return {};
+}
+int main() {
+    Gen x = g(1);
+    x.h.resume();
+    if (x.h.promise().cur != 3) return 50;
+    x.h.resume();
+    if (!x.h.done() || x.h.promise().fin != 34) return 51;
+    Gen y = g(0);
+    y.h.resume();
+    y.h.resume();
+    if (!y.h.done() || y.h.promise().fin != 0) return 52;
+    return 42;
+}

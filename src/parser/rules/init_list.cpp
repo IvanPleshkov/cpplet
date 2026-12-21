@@ -81,7 +81,10 @@ public:
             if (prev && prev->kind == NodeKind::TokenPunct
                 && is_assign_punct(prev->punct_id)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
-            else if (is_kw(prev, KeywordId::Return)) ok = true;
+            // [stmt.return.coroutine]/1 — `co_return` takes an
+            // expr-or-braced-init-list exactly as `return` does (#2436).
+            else if (is_kw(prev, KeywordId::Return)
+                     || is_kw(prev, KeywordId::CoReturn)) ok = true;
             else if (is_mem_initializer_brace(p, i)) ok = true;
             // `auto [a, b]{e};` ([dcl.pre]/6) — #2554.
             else if (is_binding_identifier_list(
