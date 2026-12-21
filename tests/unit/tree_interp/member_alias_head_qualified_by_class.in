@@ -1,0 +1,26 @@
+// `Q::V::v` with `Q` a class (a template-id or a name pinned to a class):
+// `V` is Q's member, never a same-named alias of another class elsewhere
+// in the TU (the TU-wide by-name alias map of fold_variable_templates).
+template<int N> struct Val { static constexpr int v = N; };
+template<bool B> struct BC { static constexpr bool value = B; };
+struct C { static constexpr int m = 3; using V = Val<m>; using K = BC<false>;
+           using W = Val<int(m)>; };
+template<int N> struct TN { using V = Val<N>; using K = BC<true>;
+                            using W = Val<long(N)>; };
+struct E { using t = Val<7>; };
+struct B { using t = Val<5>; };
+struct D : B { };
+int main() {
+  if (TN<9>::V::v != 9) return 50;           // not C::V's 3
+  int x = TN<4>::V::v;
+  if (x != 4) return 51;
+  if (!TN<1>::K::value) return 52;            // not C::K's false
+  if (C::V::v != 3) return 53;
+  if (D::t::v != 5) return 54;                // inherited from B, not E's t
+  if (E::t::v != 7) return 55;
+  if (TN<8>::W::v != 8) return 56;            // not C::W's 3
+  if (C::W::v != 3) return 57;
+  constexpr int y = TN<11>::V::v;
+  static_assert(y == 11);
+  return 42;
+}

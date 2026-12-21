@@ -10,6 +10,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/lookup.h"
 #include "semantics/intrinsics.h"
 #include "semantics/overload.h"
 #include "semantics/specialize.h"
@@ -1960,7 +1961,35 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
             }
             if (!hit->empty()) return head;
         }
+        // Not declared in the class itself: an inherited member
+        // ([class.member.lookup]) — `D::t::b` with `struct D : B {}` —
+        // is B's `t`, not the first same-named alias of the TU (`E::t`
+        // declared before `B`). A base that cannot be read leaves the
+        // by-name map below as it was.
+        if (qualifier->resolved_decl->kind != DeclKind::Namespace) {
+            std::vector<Declaration*> inherited;
+            bool ambiguous = false, undecided = false;
+            collect_class_base_members(qualifier->resolved_decl, head->text,
+                                       inherited, ambiguous, &undecided);
+            if (!inherited.empty()) {
+                if (!ambiguous) {
+                    for (const Declaration* d : inherited) {
+                        if (const Node* t = target_of(d)) return t;
+                    }
+                }
+                return head;
+            }
+        }
     }
+    // A head qualified by a template-id is a member of that class
+    // template's specialisation ([class.qual]/1): the instance's own
+    // alias after substitution, which the general path (instantiation,
+    // then the lowerer's qualified walk) reads. A same-named alias of
+    // ANOTHER class elsewhere in the TU is a different entity, so the
+    // by-name map must not answer: with `struct C { using V = Val<3>;
+    // }` beside `template<int N> struct TN { using V = Val<N>; }`,
+    // `TN<9>::V::v` folded to C's 3 instead of 9.
+    if (qualifier && qualifier->kind == NodeKind::TemplateId) return head;
     // A dependent local alias has no use-site binding yet. A same-
     // named alias elsewhere in the TU cannot supply that identity.
     if (head->is_dependent) return head;
