@@ -1462,6 +1462,40 @@ void reread_call_as_declaration(SymbolTable& st, const Node& parent,
     mut.children[idx] = std::move(decls[0]);
 }
 
+// #3232 — the substatement of an `if` / `else`, `while`, `switch`, `do`,
+// `for` or range-`for` is a statement too, so [stmt.ambig]/1 reads
+// `if (x) S(x);` as the declaration of a local `x` of type `S` when `S`
+// names a type; and that substatement implicitly defines a block scope
+// of its own ([stmt.select.general]/2, [stmt.iter.general]/2), so the
+// declaration neither leaks into nor collides with the statement's
+// header. The parser folds
+// the expression; when it opens a declaration whose type name lookup
+// finds only types, wrap it in that Block here, before it is walked,
+// and the Block's own walk rereads it like any statement of a block.
+// A substatement that stays an expression (`if (x) f(x);`) is not
+// touched.
+void wrap_declaring_substatement(SymbolTable& st, const Node& parent,
+                                 std::size_t idx, Scope* current) {
+    if (idx >= parent.children.size()) return;
+    const Node* stmt = parent.children[idx].get();
+    if (!stmt || stmt->kind != NodeKind::ExprStmt
+        || stmt->children.size() != 1) {
+        return;
+    }
+    const NodePtr* first = &stmt->children[0];
+    while (*first && (*first)->kind == NodeKind::CommaExpr
+           && !(*first)->children.empty()) {
+        first = &(*first)->children[0];
+    }
+    const DeclarationOpening opening = declaration_opening(*first);
+    if (opening.form == DeclarationOpening::None) return;
+    if (!names_a_type_only(st, *opening.type, current)) return;
+    Node& mut = const_cast<Node&>(parent);
+    auto block = node_at(NodeKind::Block, *stmt);
+    block->children.push_back(std::move(mut.children[idx]));
+    mut.children[idx] = std::move(block);
+}
+
 // #2919 — does every name in a type copied from `from_src` (where the
 // function type was spelled) find the same declaration from `from_cls`
 // (the class the member is declared in)? A name that means something
@@ -6507,6 +6541,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                                                  &node);
                 st.bind_node_scope(&node, if_scope);
                 reread_call_as_declaration(st, node, 0, if_scope);
+                for (std::size_t j = 1; j < node.children.size(); ++j) {
+                    wrap_declaring_substatement(st, node, j, if_scope);
+                }
                 for (std::size_t j = 0; j < node.children.size(); ++j) {
                     if (!node.children[j]) continue;
                     if (j == 0 && node.children[j]->kind == NodeKind::Block) {
@@ -6515,6 +6552,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     } else visit(st, *node.children[j], if_scope);
                 }
                 return;
+            }
+            for (std::size_t j = 0; j < node.children.size(); ++j) {
+                wrap_declaring_substatement(st, node, j, current);
             }
             visit_children(st, node, current);
             return;
@@ -6541,6 +6581,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                                                  &node);
                 st.bind_node_scope(&node, hdr_scope);
                 reread_call_as_declaration(st, node, 0, hdr_scope);
+                for (std::size_t j = 1; j < node.children.size(); ++j) {
+                    wrap_declaring_substatement(st, node, j, hdr_scope);
+                }
                 // A Block in slot 0 is the parser's wrapper of a
                 // structured binding init-statement (#2720): its names
                 // belong to the header scope, as in the IfStmt case.
@@ -6554,9 +6597,16 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 }
                 return;
             }
+            for (std::size_t j = 0; j < node.children.size(); ++j) {
+                wrap_declaring_substatement(st, node, j, current);
+            }
             visit_children(st, node, current);
             return;
         }
+        case NodeKind::DoStmt:
+            wrap_declaring_substatement(st, node, 0, current);
+            visit_children(st, node, current);
+            return;
         case NodeKind::ForStmt: {
             // Children = (init, cond, iter, body) per
             // [`src/parser/rules/for_stmt.cpp`]. Per [stmt.for]/1 the
@@ -6592,6 +6642,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             }
             visit(st, *node.children[1], for_scope);
             visit(st, *node.children[2], for_scope);
+            wrap_declaring_substatement(st, node, 3, for_scope);
             visit(st, *node.children[3], for_scope);
             return;
         }
@@ -6607,6 +6658,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                                                      for_scope, &node);
                 d->location = node.children[1]->start_loc;
             }
+            wrap_declaring_substatement(st, node, 3, for_scope);
             visit(st, *node.children[3], for_scope);
             return;
         }

@@ -1,0 +1,41 @@
+// #3232 — [stmt.ambig]/1 holds for a substatement too: `if (x) S(x);`,
+// `do S(x); while (0);`, `for (…) S(x);`, `while (…) S(x);` and an
+// `else S(x);` declare a local `x` of class type `S` (default-constructed)
+// when `S` names a type, in a block scope of their own, so the condition
+// still reads the outer `x`. A function or an object `S` keeps the call.
+int g = 0;
+struct S { S() { g += 1; } S(int) { g += 10; } };
+int calls = 0;
+void fn(int v) { calls += v; }
+struct Fobj { void operator()(int v) const { calls += 100 * v; } };
+
+int main() {
+  int x = 1;
+  if (x) S(x);                       // declares: +1
+  do S(x); while (0);                // +1
+  for (int i = 0; i < 2; ++i) S(x);  // +2
+  if (g != 4) return 50;
+  int n = 2;
+  while (n-- > 0) S(x);              // +2
+  if (g != 6) return 51;
+  if (!x) S(x); else S(x);           // +1
+  if (g != 7) return 52;
+  int arr[] = {1, 2};
+  for (int e : arr) S(x);            // +2 (e is not redeclarable here)
+  if (g != 9) return 53;
+  if (x != 1) return 54;             // the outer x is untouched
+  // a function or an object keeps the call
+  if (x) fn(x);
+  for (int i = 0; i < 2; ++i) fn(x);
+  if (calls != 3) return 55;
+  Fobj F;
+  if (x) F(x);
+  if (calls != 103) return 56;
+  // a declaration of S in a braced body is unchanged
+  if (x) { S(x); }
+  if (g != 10) return 57;
+  // the cast reading when the operand cannot be a declarator
+  if (x) S(x + 0);                   // S(int): +10
+  if (g != 20) return 58;
+  return 42;
+}
