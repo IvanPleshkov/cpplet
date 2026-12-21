@@ -3707,26 +3707,42 @@ const Declaration* resolve_promise_class(SymbolTable& st,
 }
 
 // Look up the return-type AST node of a promise class's method
-// named `name`. Returns nullptr if there's no such method (or
-// multiple overloads — single overload assumed for the awaiter
-// spilling fast-path; multi-overload yield_value falls back).
+// named `name`: the awaiter type the spilled protocol gives its frame
+// field. Returns nullptr if there's no such method, or overloads whose
+// declared return types are not all the same type (`yield_value(const
+// T&)` and `yield_value(T&&)` both returning `suspend_always` share the
+// field, whichever overload the call selects) — the caller then falls
+// back to the three-evaluation protocol.
 const Node* promise_method_return_type(const Declaration* promise_cls,
                                           std::string_view name) {
     if (!promise_cls || !promise_cls->introduced_scope) return nullptr;
     const auto* hits = promise_cls->introduced_scope->find_direct(name);
     if (!hits || hits->empty()) return nullptr;
-    const Declaration* hit = nullptr;
+    auto declared_return = [](const Declaration* d) -> const Node* {
+        if (!d->ast_node) return nullptr;
+        const Node& fn = *d->ast_node;
+        if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) return nullptr;
+        if (fn.children.empty()) return nullptr;
+        return fn.children[0].get();
+    };
+    const Node* rt = nullptr;
+    bool any = false;
     for (const Declaration* d : *hits) {
         if (!d || d->kind != DeclKind::Function) continue;
-        if (hit) return nullptr;            // multiple overloads
-        hit = d;
+        const Node* r = declared_return(d);
+        if (!r) return nullptr;
+        if (!any) {
+            rt = r;
+            any = true;
+            continue;
+        }
+        // A second overload: the field type is decided only when every
+        // overload declares the same type ([expr.yield]/1 awaits the
+        // result of whichever one overload resolution selects).
+        const target::TargetInfo* ti = promise_cls->introduced_scope->target_info;
+        if (!ti || !types_equal_with_identity(*rt, *r, *ti)) return nullptr;
     }
-    if (!hit || !hit->ast_node) return nullptr;
-    const Node& fn = *hit->ast_node;
-    if (fn.kind != NodeKind::FuncDef
-        && fn.kind != NodeKind::FuncDecl) return nullptr;
-    if (fn.children.empty()) return nullptr;
-    return fn.children[0].get();
+    return rt;
 }
 
 // Find the frame ClassBody (so we can extend it with awaiter fields).

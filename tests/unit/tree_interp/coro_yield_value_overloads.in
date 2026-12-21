@@ -1,0 +1,50 @@
+// A promise whose `yield_value` is overloaded, every overload returning
+// the same awaiter type: each `co_yield` calls exactly one overload, once,
+// and awaits its result once ([expr.yield]/1, [expr.await]/5).
+#include <coroutine>
+
+int calls_lref = 0, calls_rref = 0, calls_long = 0, readies = 0, resumes = 0;
+
+struct Aw {
+    bool await_ready() noexcept { ++readies; return false; }
+    void await_suspend(std::coroutine_handle<>) noexcept {}
+    void await_resume() noexcept { ++resumes; }
+};
+
+struct G {
+    struct promise_type {
+        long cur = -1;
+        G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        Aw yield_value(const int& v) { ++calls_lref; cur = v; return {}; }
+        Aw yield_value(int&& v) { ++calls_rref; cur = v * 10; return {}; }
+        Aw yield_value(long v) { ++calls_long; cur = v * 100; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+G g() {
+    int k = 3;
+    co_yield k;
+    co_yield 4;
+    co_yield 5L;
+    for (int i = 0; i < 2; ++i) co_yield i + 1;
+}
+
+int main() {
+    G x = g();
+    auto& p = x.h.promise();
+    x.h.resume(); if (p.cur != 3 || calls_lref != 1 || calls_rref != 0) return 50;
+    x.h.resume(); if (p.cur != 40 || calls_lref != 1 || calls_rref != 1) return 51;
+    x.h.resume(); if (p.cur != 500 || calls_long != 1) return 52;
+    x.h.resume(); if (p.cur != 10 || calls_rref != 2) return 53;
+    x.h.resume(); if (p.cur != 20 || calls_rref != 3) return 54;
+    x.h.resume(); if (!x.h.done()) return 55;
+    if (calls_lref + calls_rref + calls_long != 5) return 56;
+    if (readies != 5 || resumes != 5) return 57;
+    x.h.destroy();
+    return 42;
+}
