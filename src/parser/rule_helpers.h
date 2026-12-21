@@ -3685,5 +3685,29 @@ inline bool in_lambda_template_head(const Node& parent, std::size_t i) {
     return false;
 }
 
+// #2744 / #2779 — is the slot at `i` the DEFAULT of a type
+// template-parameter, `class|typename [Name] = <i>` ([temp.param]/1
+// `type-parameter-key identifier(opt) = type-id`)? Its operand is a
+// TYPE-ID, so `int()` there is the function type `int()` and `int(U)`
+// the function type taking a `U` — never a value-init or a cast. Token-
+// local on purpose: a template head (or a lambda's) stays loose tokens
+// until it folds, and only there does a class-key or `typename` stand
+// before a plain name and an `=` (elsewhere `class T` has already become
+// an elaborated type). The NameRef must be a plain identifier:
+// `typename T::X = …` declares a NON-type parameter, whose default is an
+// expression. Not covered: a constrained type parameter (`<C T =
+// int()>`), which no token-local test can tell from `<Type N = int()>`.
+inline bool is_type_param_default_slot(const Node& p, std::size_t i) {
+    if (!is_punct(peek(p, i, -1), PunctuatorId::Assign)) return false;
+    const Node* before = peek(p, i, -2);
+    auto is_key = [](const Node* n) {
+        return is_kw(n, KeywordId::Class) || is_kw(n, KeywordId::Typename);
+    };
+    if (is_key(before)) return true;  // unnamed: `class = int()`
+    return before && before->kind == NodeKind::NameRef
+        && before->children.empty()
+        && is_key(peek(p, i, -3));
+}
+
 }  // namespace rules
 

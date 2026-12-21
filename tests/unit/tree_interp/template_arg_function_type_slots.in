@@ -1,0 +1,33 @@
+// #2779 / #2815 / #1565 — a function type in a template-argument or
+// default slot ([temp.arg]/2, [temp.param]/1): a type parameter's
+// function-type default FOLLOWED by another parameter, a function-type
+// pack-expansion pattern, and a keyword-headed function type whose
+// parameters are all bare names.
+template <typename T = long(), class V = int> int g() { return sizeof(T*) + sizeof(V); }
+template <class T = int(), class V = int> struct S { static int f() { return sizeof(T*) + sizeof(V); } };
+template <class T = int(char), class V = int> int h() { return sizeof(T*); }
+template <class = int(char), class V = short> int u() { return sizeof(V); }
+template <class... F> struct L { static constexpr int n = sizeof...(F); };
+template <class... A> int pk() { return L<void(A)...>::n + L<void(A, int)...>::n; }
+template <class... A> int same() { return __is_same(L<void(A)...>, L<void(int), void(long)>) ? 1 : 0; }
+template <class T> struct W { int x = 7; };
+template <class F> struct FnArity { static constexpr int n = -1; };
+template <class R, class... A> struct FnArity<R(A...)> { static constexpr int n = sizeof...(A); };
+using Sz = unsigned long;
+namespace s { struct str {}; }
+
+int main() {
+    if (g() != (int)(sizeof(void*) + sizeof(int))) return 50;
+    if (S<>::f() != (int)(sizeof(void*) + sizeof(int))) return 51;
+    if (h() != (int)sizeof(void*)) return 52;
+    if (h<long()>() != (int)sizeof(void*)) return 53;
+    if (u() != (int)sizeof(short)) return 54;
+    if (pk<int, long>() != 4) return 55;
+    if (same<int, long>() != 1) return 56;
+    W<void(Sz, Sz)> a; W<int(Sz, int)> b; W<void(Sz, const s::str&)> c;
+    if (a.x + b.x + c.x != 21) return 57;
+    if (FnArity<void(Sz, Sz)>::n != 2) return 58;
+    if (FnArity<int(Sz, Sz, Sz)>::n != 3) return 59;
+    if (!__is_same(L<void(Sz, int)>, L<void(unsigned long, int)>)) return 60;
+    return 42;
+}

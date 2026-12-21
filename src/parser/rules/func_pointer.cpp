@@ -2208,6 +2208,13 @@ public:
                 && is_type_kind(fold.children[0]->children[0]->kind))
                 pack_varargs = fold.children[0]->children[0].get();
         }
+        // #2815 — the slot may be the PATTERN of a pack expansion,
+        // `L<void(A)...>` / `L<void(A, int)...>` ([temp.variadic]/5.4):
+        // the `...` stays behind for `pack-expansion`, and the token
+        // after it closes the slot as `>` / `,` close a plain one.
+        if (is_punct(term, PunctuatorId::Ellipsis)) {
+            term = peek(p, term_index, 1);
+        }
         if (!is_punct(term, PunctuatorId::Greater)
             && !is_punct(term, PunctuatorId::RightShift)
             && !is_punct(term, PunctuatorId::Comma)) return {};
@@ -2238,7 +2245,13 @@ public:
                             e.head, angle::kHeadNameQualifiedOrTemplateId)) {
                     return {};
                 }
-            } else if (!is_punct(prev, PunctuatorId::Less)) {
+            } else if (!is_punct(prev, PunctuatorId::Less)
+                       // #2779 — or the `=` of a type template-
+                       // parameter's default, `template<typename T =
+                       // long(), class V = int>`: a type-id slot, and a
+                       // declarator's initializer never follows a
+                       // class-key or `typename` and a plain name.
+                       && !is_type_param_default_slot(p, i)) {
                 return {};
             }
         }
@@ -2371,6 +2384,62 @@ public:
             fnt->children.push_back(std::move(pl));
             attach_exception_condition(*fnt, std::move(exception_condition));
             return {term_index - i, std::move(fnt), {}, {}};
+        }
+        // #1565 — `W<void(Sz, Sz)>`, `W<int(Sz, int)>`: a keyword-headed
+        // list of two or more operands arrives as one comma expression
+        // (the first operand innermost) when no operand carries type
+        // evidence of its own. As an expression it would be a functional
+        // cast of a non-class type with an expression-list, which is
+        // ill-formed ([expr.type.conv]/2, [dcl.init.general]/16.5), so a
+        // keyword head with type-shaped operands is the function type —
+        // the reading [temp.arg]/2 picks anyway. A class-name head keeps
+        // the call reading (`S(a, b)` constructs an `S`), and the
+        // resolver rebuilds it when every operand names a type (#1487).
+        // In a call's or a condition's parentheses the list is an
+        // `ArgList` of the group instead.
+        const bool comma_list = pg->kind == NodeKind::ParenExpr
+            && pg->children.size() == 1 && pg->children[0]
+            && pg->children[0]->kind == NodeKind::CommaExpr;
+        const bool arg_list = pg->kind == NodeKind::ParenGroup
+            && pg->children.size() == 1 && pg->children[0]
+            && pg->children[0]->kind == NodeKind::ArgList
+            && pg->children[0]->children.size() >= 2;
+        if (t->kind == NodeKind::BuiltinType && (comma_list || arg_list)) {
+            std::vector<const Node*> ops;
+            bool ok = true;
+            if (arg_list) {
+                for (const auto& c : pg->children[0]->children) {
+                    if (!c) { ok = false; break; }
+                    ops.push_back(c.get());
+                }
+            } else {
+                const Node* e = pg->children[0].get();
+                while (ok && e->kind == NodeKind::CommaExpr) {
+                    if (e->children.size() != 2 || !e->children[0]
+                        || !e->children[1]) { ok = false; break; }
+                    ops.insert(ops.begin(), e->children[1].get());
+                    e = e->children[0].get();
+                }
+                if (ok) ops.insert(ops.begin(), e);
+            }
+            for (const Node* op : ops) {
+                if (!is_type_kind(op->kind)
+                    || op->kind == NodeKind::PackExpansion) ok = false;
+            }
+            if (ok) {
+                auto pl = fresh(NodeKind::ParamList, *pg, *pg);
+                for (const Node* op : ops) {
+                    auto pd = fresh(NodeKind::ParamDecl, *op, *op);
+                    pd->children.push_back(deep_copy(*op));
+                    pl->children.push_back(std::move(pd));
+                }
+                auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
+                fnt->is_noexcept = is_noexcept;
+                fnt->children.push_back(std::move(p.children[i]));
+                fnt->children.push_back(std::move(pl));
+                attach_exception_condition(*fnt, std::move(exception_condition));
+                return {term_index - i, std::move(fnt), {}, {}};
+            }
         }
         if (pg->kind == NodeKind::ParenGroup) {
             if (!is_param_paren_alive_aware(pg)) return {};
