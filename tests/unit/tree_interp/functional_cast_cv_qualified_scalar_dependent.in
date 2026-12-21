@@ -1,0 +1,51 @@
+// #3273 — a functional cast `T(s)` whose `T` is deduced or given as a
+// CV-QUALIFIED scalar type (`const unsigned char`, `volatile int`,
+// `int* const`) is the cast to the unqualified type ([expr.type.conv],
+// [expr.type]/2), not an unlowerable call.
+template <class T> struct Wrap { T v; operator T() const { return v; } };
+template <class T, class S> T fcast(const S& s) { return T(s); }
+template <class T, class S> T bcast(const S& s) { return T{s}; }
+template <class T> T vinit() { return T(); }
+template <class T> T binit() { return T{}; }
+template <class T> struct Box { T v; Box() : v(T()) {} };
+struct Pt { int x, y; Pt(int a, int b) : x(a), y(b) {} };
+template <class T> T mk2(int a, int b) { return T(a, b); }
+enum E { EA = 1, EB = 2 };
+enum class SE : unsigned char { X = 200 };
+using MyInt = int;
+int over(E) { return 1; }
+int over(int) { return 2; }
+template <class T, class S> int ov(const S& s) { return over(T(s)); }
+int main() {
+    Wrap<int> w{-1};
+    if (fcast<const unsigned char>(w) != 255) return 50;
+    if (fcast<unsigned char>(w) != 255) return 51;
+    if (fcast<const int>(3.75) != 3) return 52;
+    if (fcast<volatile long>(-7) != -7L) return 53;
+    if (fcast<const volatile short>(70000) != (short)70000) return 54;
+    if (fcast<const bool>(2) != true || fcast<const bool>(0) != false) return 55;
+    if (fcast<const double>(3) != 3.0) return 56;
+    int a = 5;
+    int* p = &a;
+    if (fcast<int* const>(p) != &a) return 57;
+    if (*fcast<const int* const>(p) != 5) return 58;
+    if (bcast<const int>(7) != 7) return 59;
+    if (bcast<const char>('x') != 'x') return 60;
+    if (vinit<const int>() != 0 || vinit<const double>() != 0.0) return 61;
+    if (vinit<int* const>() != nullptr) return 62;
+    if (binit<const long>() != 0 || binit<volatile bool>() != false) return 63;
+    Box<const int> b;
+    if (b.v != 0) return 64;
+    Wrap<double> wd{2.5};
+    if (fcast<const int>(wd) != 2) return 65;
+    if (fcast<const double>(wd) != 2.5) return 66;
+    // A cv-qualified CLASS destination stays a constructor call.
+    const Pt pt = mk2<const Pt>(3, 4);
+    if (pt.x != 3 || pt.y != 4) return 67;
+    // Enumeration and alias destinations.
+    if (fcast<const E>(2) != EB || fcast<const SE>(200) != SE::X) return 68;
+    if (vinit<const E>() != 0 || vinit<const SE>() != SE{}) return 69;
+    if (fcast<const MyInt>(3.5) != 3) return 70;
+    if (ov<const E>(1) != 1 || ov<const int>(EA) != 2) return 71;
+    return 42;
+}

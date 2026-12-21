@@ -4945,10 +4945,43 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // lowered" Placeholder at the end of this function, which the
     // interpreter halts on. `std::unordered_map<K, V*>::operator[]`
     // is the headline casualty (`nn->kv.second = T();`).
-    if (callee.kind == NodeKind::BuiltinType
+    // #3273 — a CV-QUALIFIED destination is the same functional cast:
+    // substitution turns the `T(s)` of `template <class T, class S> T
+    // fcast(const S& s)` into `(QualifiedType const (BuiltinType
+    // unsigned char))(s)` for `fcast<const unsigned char>` (and `T(a, b)`
+    // into a `const Pt` callee for `T = const Pt`), which matched no
+    // callee shape and fell through to the "call callee shape not yet
+    // lowered" Placeholder. A prvalue of a non-class type has no cv
+    // ([expr.type]/2), so a scalar destination is the cast to the
+    // unqualified type, read below; a class one is the construction the
+    // unqualified spelling builds ([expr.type.conv]/2).
+    const Node* cv_core = &callee;
+    while (cv_core->kind == NodeKind::QualifiedType
+           && (cv_core->keyword_id == KeywordId::Const
+               || cv_core->keyword_id == KeywordId::Volatile)
+           && cv_core->children.size() == 1 && cv_core->children[0]) {
+        cv_core = cv_core->children[0].get();
+    }
+    TypePtr cv_target;
+    if (cv_core != &callee) {
+        cv_target = lower_type(*cv_core);
+        if (cv_target && cv_target->kind == TypeKind::Struct
+            && cv_target->class_def && n.children.size() >= 2
+            && n.children[1]
+            && (n.children[1]->kind == NodeKind::InitList
+                || n.children[1]->kind == NodeKind::ArgList)) {
+            if (auto built = build_class_init_prvalue(
+                    n, *n.children[1], cv_target)) {
+                return built;
+            }
+        }
+        if (!cv_target || !is_scalar_kind(cv_target)) cv_target = nullptr;
+    }
+    if (cv_target
+        || callee.kind == NodeKind::BuiltinType
         || callee.kind == NodeKind::DecltypeExpr
         || callee.kind == NodeKind::PointerType) {
-        TypePtr target_type = lower_type(callee);
+        TypePtr target_type = cv_target ? cv_target : lower_type(callee);
         if (target_type
             && callee.kind == NodeKind::DecltypeExpr
             && target_type->kind == TypeKind::Struct
