@@ -1,0 +1,33 @@
+// #1561 — `a::X<int>` with `template<class T, class U = D>` declared in
+// namespace `a` beside its own `a::D` is `a::X<int, a::D>`, a class
+// distinct from `a::X<int, ::D>`: a static member function called
+// through either qualifier runs that class's own function, with its own
+// static local. The qualified callee's path component used to spell the
+// filled `D` bare — the key of `a::X<int, ::D>` — so `a::X<int>::bump()`
+// called the other class's `bump`. g++ and clang++ return 42.
+struct D { };
+namespace a {
+struct D { };
+template<class T, class U = D> struct Y {
+    static int bump() { static int n = 0; return ++n; }
+};
+namespace b { struct D { }; }
+}
+int main() {
+    a::Y<int, ::D>::bump();
+    a::Y<int, ::D>::bump();
+    int e = a::Y<int, ::D>::bump();
+    int f = a::Y<int>::bump();
+    if (e != 3) return 50;
+    if (f != 1) return 51;
+    int g = a::Y<int, a::D>::bump();
+    if (g != 2) return 52;
+    int h = a::Y<int>::bump();
+    if (h != 3) return 53;
+    if (a::Y<int, ::D>::bump() != 4) return 54;
+    if (a::Y<int, a::b::D>::bump() != 1) return 55;
+    int (*pf)() = &a::Y<int>::bump;
+    if (pf() != 4) return 56;
+    if (a::Y<int, ::D>::bump() != 5) return 57;
+    return 42;
+}

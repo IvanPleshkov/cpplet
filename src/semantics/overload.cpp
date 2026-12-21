@@ -1316,6 +1316,16 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                     // member-template call unresolved
                     // (`tree_interp/spell_template_id_qualified_head`).
                     canonical::spell_head_ns_prefix(head, buf);
+                    // #1561 — and the ARGS are spelled at `Pos::Arg`,
+                    // like the NameRef-head sibling above: the #1040
+                    // asymmetry turned into a different lookup once a
+                    // default argument named a class of the template's
+                    // own namespace. `a::X<int>` (default `U = D`, the
+                    // filled `D` pinned to `a::D`) spelled
+                    // `a::X<int, D>` here — the key of `a::X<int, ::D>`
+                    // — and `a::X<int>::bump()` called that instance's
+                    // `bump` (one static for two classes). The
+                    // instance is filed under `a::X<int, a::D>`.
                     if (!canonical::spell_template_id(
                             head_leaf,
                             c->children.size() >= 2 ? c->children[1].get()
@@ -1324,7 +1334,7 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                             [](const Node& n, std::string& o, const target::TargetInfo& ti) {
                                 return spell_tid_canonical(
                                     n, o, ti, /*allow_owner_prefix=*/true,
-                                    /*allow_ns_prefix=*/false);
+                                    /*allow_ns_prefix=*/true);
                             },
                             buf, st.target_info())) {
                         return {};
