@@ -1,0 +1,25 @@
+// #1587: `VS::const_iterator` with `using VS = V<int*>::S;` names the
+// member of the class `V<int*>::S` denotes (the partial specialisation's
+// `Str<long>`), so `Box<VS::const_iterator>` IS `Box<const long*>`: one
+// instance, one static.
+template<class C> struct Str { using const_iterator = const C*; using value_type = C; };
+template<class T> struct V { using S = Str<char>; };
+template<class T> struct V<T*> { using S = Str<long>; };
+template<class It> struct Box { static int& n() { static int c = 0; return c; } };
+using VS = V<int*>::S;
+using VP = V<int>::S;
+using VS2 = VS;
+int main() {
+  Box<const char*>::n() = 5;
+  if (Box<VS::const_iterator>::n() != 0) return 50;
+  Box<const long*>::n() = 7;
+  if (Box<VS::const_iterator>::n() != 7) return 51;
+  if (Box<VP::const_iterator>::n() != 5) return 52;
+  if (Box<VS2::const_iterator>::n() != 7) return 53;
+  if (Box<V<int*>::S::const_iterator>::n() != 7) return 54;
+  Box<long>::n() = 9;
+  if (Box<VS::value_type>::n() != 9) return 55;
+  VS::const_iterator p = nullptr;
+  if (p) return 56;
+  return 42;
+}

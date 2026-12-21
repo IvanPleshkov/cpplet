@@ -2608,6 +2608,32 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         const Declaration* qc = qualified_head_class(head_p);
         if (qc && names_plain_class(*qc)) plain_class = qc;
     }
+    // #1587 — the hops may instead leave on an INSTANCE's member alias:
+    // `using VS = V<int*>::S;` then `VS::const_iterator`. No arm below
+    // reads a QualifiedName head, so the key kept the alias vocabulary
+    // (`Box<Str<long int>::const_iterator>`, a decoy beside `Box<const
+    // long int*>`), although `V<int*>::S::const_iterator` written out
+    // reduces through the flat-chain step above. Reduce the alias
+    // target the hops reached to the type it names, then read the
+    // member there — that step, one alias away ([dcl.typedef]/2).
+    if (!plain_class && head_p && nested_path.empty()
+        && head_p->kind == NodeKind::QualifiedName
+        && head_p != qname.children[qname.children.size() - 2].get()) {
+        if (NodePtr reduced = try_reduce_qname_member(*head_p, st)) {
+            if (reduced->kind == NodeKind::TemplateId) {
+                NodePtr joined = std::make_unique<Node>();
+                joined->kind = NodeKind::QualifiedName;
+                joined->start_loc = qname.start_loc;
+                joined->end_loc = qname.end_loc;
+                joined->tu_index = qname.tu_index;
+                joined->children.push_back(std::move(reduced));
+                joined->children.push_back(deep_copy(leaf));
+                if (NodePtr result = try_reduce_qname_member(*joined, st)) {
+                    return result;
+                }
+            }
+        }
+    }
     // c6f1p — a head naming a NON-template class reduces through that
     // class's own member aliases, with nothing to substitute. Before
     // this every leg declined it (the engine's `instance_member_alias_
