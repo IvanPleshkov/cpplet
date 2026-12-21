@@ -1,0 +1,44 @@
+// #1673 — `Q::t::b` folds through the `t` of the class `Q` names, not
+// through the first same-spelled member alias of the TU: `Q` a
+// substituted template parameter (function and variable template), an
+// alias of a class, a class inheriting `t` from a class-template
+// instance or from a base that hides another base's `t`, a partial
+// specialisation's alias, and the injected-class-name with a dependent
+// base. The first-declared alias and a directly named class read right
+// as before.
+template<long A, long B = 1> struct R { static constexpr long b = B * 2 + A; };
+struct V1 { using t = R<3, 3>; };
+struct V2 { using t = R<3, 40>; };
+using W = V2;
+using W1 = V1;
+template<class V> long get() { return V::t::b; }
+template<class V> constexpr long vt = V::t::b;
+template<int N> struct Val { static constexpr int v = N; };
+struct C { using V = Val<3>; };
+template<int N> struct TN { using V = Val<N>; };
+struct D : TN<9> {};
+template<class T> struct P { using V = Val<1>; };
+template<class T> struct P<T*> { using V = Val<2>; };
+template<class T> int getv() { return T::V::v; }
+template<int N> struct DT : TN<N> { static int g() { return DT::V::v; } };
+struct B { using u = Val<5>; };
+struct D1 : B { using u = Val<6>; };
+struct D2 : D1 {};
+using DA = D2;
+int main() {
+  if (get<V1>() != 9) return 50;
+  if (get<V2>() != 83) return 51;
+  if (vt<V2> != 83) return 52;
+  if (vt<V1> != 9) return 53;
+  if (W::t::b != 83) return 54;
+  if (W1::t::b != 9) return 55;
+  if (V2::t::b != 83 || V1::t::b != 9) return 56;
+  if (D::V::v != 9) return 57;
+  if (getv<P<long*>>() != 2) return 58;
+  if (getv<P<long>>() != 1) return 59;
+  if (DT<4>::g() != 4) return 60;
+  if (DA::u::v != 6) return 61;
+  if (C::V::v != 3 || D2::u::v != 6) return 62;
+  if (TN<7>::V::v != 7) return 63;
+  return 42;
+}

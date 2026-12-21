@@ -634,6 +634,10 @@ struct TargetMaps {
     // `Cls<X>::alias<U>` QualifiedName head for these aliases.
     std::unordered_set<std::string_view> class_member_alias_templates;
     std::unordered_map<std::string_view, const Node*> type_aliases;
+    // #1673 — spellings `collect_type_aliases` saw on MORE than one
+    // alias declaration: the first one in `type_aliases` is a guess
+    // for those, and `alias_head_target` never answers with it.
+    std::unordered_set<std::string_view> type_aliases_shared;
     // All class templates by leaf name, regardless of value-alias /
     // type-alias classification. Used by the generic-member fold
     // (`Tmpl<args>::scalar_member` where `scalar_member` is a
@@ -830,6 +834,8 @@ void collect_type_aliases(const Node& n, TargetMaps& out) {
                 || target->kind == NodeKind::QualifiedName)) {
             if (out.type_aliases.find(name.text) == out.type_aliases.end()) {
                 out.type_aliases[name.text] = target;
+            } else {
+                out.type_aliases_shared.insert(name.text);
             }
         }
     }
@@ -1945,11 +1951,26 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
         if (const Node* t = target_of(head->resolved_decl)) return t;
         return head;  // bound to a non-alias entity: no alias to peel
     }
-    if (qualifier && qualifier->kind == NodeKind::NameRef
-        && qualifier->resolved_decl
-        && qualifier->resolved_decl->introduced_scope) {
-        const Scope* sc = qualifier->resolved_decl->introduced_scope;
-        if (qualifier->resolved_decl->kind == DeclKind::Type
+    // #1673 — a qualifier naming an ALIAS of a class (`W::t::b` over
+    // `using W = V2;`) qualifies by that class ([dcl.typedef]/2): read
+    // through the alias chain to the class name it ends on.
+    const Declaration* qdecl =
+        qualifier && qualifier->kind == NodeKind::NameRef
+            ? qualifier->resolved_decl : nullptr;
+    if (qdecl && !qdecl->introduced_scope && qdecl->ast_node
+        && (qdecl->ast_node->kind == NodeKind::UsingAliasDecl
+            || qdecl->ast_node->kind == NodeKind::TypedefDecl)) {
+        const Node* t = canonical::peel_alias_target(*qualifier);
+        const Declaration* td =
+            t && t->kind == NodeKind::NameRef ? t->resolved_decl : nullptr;
+        if (td && td->ast_node && td->ast_node->kind == NodeKind::ClassDecl
+            && td->introduced_scope) {
+            qdecl = td;
+        }
+    }
+    if (qdecl && qdecl->introduced_scope) {
+        const Scope* sc = qdecl->introduced_scope;
+        if (qdecl->kind == DeclKind::Type
             && sc->kind != ScopeKind::Class) {
             for (const Scope* c : sc->children) {
                 if (c && c->kind == ScopeKind::Class) { sc = c; break; }
@@ -1966,10 +1987,10 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
         // is B's `t`, not the first same-named alias of the TU (`E::t`
         // declared before `B`). A base that cannot be read leaves the
         // by-name map below as it was.
-        if (qualifier->resolved_decl->kind != DeclKind::Namespace) {
+        if (qdecl->kind != DeclKind::Namespace) {
             std::vector<Declaration*> inherited;
             bool ambiguous = false, undecided = false;
-            collect_class_base_members(qualifier->resolved_decl, head->text,
+            collect_class_base_members(qdecl, head->text,
                                        inherited, ambiguous, &undecided);
             if (!inherited.empty()) {
                 if (!ambiguous) {
@@ -1993,6 +2014,15 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
     // A dependent local alias has no use-site binding yet. A same-
     // named alias elsewhere in the TU cannot supply that identity.
     if (head->is_dependent) return head;
+    // #1673 — the by-name map is keyed by SPELLING and keeps the FIRST
+    // alias of a name: with two classes each declaring a member `t`,
+    // a head no pin or qualifier scope decided (`V::t::b` with `V` a
+    // substituted template parameter, `W::t::b` over `using W = V2;`,
+    // an inherited `D::V::v`) read whichever `t` came first in the TU.
+    // A spelling shared by several aliases is no answer: leave the head
+    // to the general path (instantiation, then the lowerer's qualified
+    // walk), as for a head qualified by a template-id above.
+    if (maps.type_aliases_shared.count(head->text)) return head;
     auto it = maps.type_aliases.find(head->text);
     return it != maps.type_aliases.end() ? it->second : head;
 }
