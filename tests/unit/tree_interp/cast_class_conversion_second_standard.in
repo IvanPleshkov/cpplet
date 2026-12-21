@@ -1,0 +1,105 @@
+// An explicit cast of a class object through its conversion function
+// runs the SECOND standard conversion of the user-defined conversion
+// sequence too ([over.ics.user]/1, [expr.static.cast]/4,
+// [expr.cast]/4): `(unsigned char)b` with `operator int()` returning -1
+// is 255, not -1. Every cast spelling, every arithmetic target.
+using u8 = unsigned char;
+typedef signed char s8;
+enum En : unsigned char { e0, e7 = 7 };
+
+struct Byte {
+    int v;
+    Byte(int x) : v(x) {}
+    operator int() const { return v; }
+};
+struct Wide { operator long double() const { return 1e300L; } };
+struct Dbl { operator double() const { return 3.75; } };
+struct Half { operator double() const { return 0.5; } };
+struct ToEn { operator En() const { return e7; } };
+struct Ref {
+    int v = -1;
+    operator int&() { return v; }
+};
+struct CRef {
+    long long v = 0x1234567890LL;
+    operator const long long&() const { return v; }
+};
+struct Base { operator int() const { return 511; } };
+struct Derived : Base {};
+struct Virt {
+    virtual operator int() const { return 1; }
+    virtual ~Virt() = default;
+};
+struct VirtD : Virt {
+    operator int() const override { return -2; }
+};
+struct Tmpl {
+    template <class T> operator T() const { return T(-1); }
+};
+
+int via_ref(const Byte& b) { return (unsigned char)b; }
+template <class T> int c_style(const Byte& b) { return (T)b; }
+template <class T> int named(const Byte& b) { return static_cast<T>(b); }
+template <class T> int functional(const Byte& b) { return T(b); }
+
+int main() {
+    Byte b(-1);
+    // C-style, static_cast, functional, through an alias.
+    int g1 = (unsigned char)b;
+    if (g1 != 255) return 50;
+    int g2 = static_cast<unsigned char>(b);
+    if (g2 != 255) return 51;
+    if ((u8)b != 255) return 52;
+    if (u8(b) != 255) return 53;
+    if (s8(Byte(200)) != -56) return 54;
+    if ((s8)Byte(200) != -56) return 55;
+    if ((short)Byte(70000) != 4464) return 56;
+    if (static_cast<unsigned short>(Byte(-1)) != 65535) return 57;
+    if ((char)Byte(321) != 65) return 58;
+    if ((unsigned)b != 4294967295u) return 59;
+    if ((long long)(unsigned)b != 4294967295LL) return 60;
+    // bool: the integral / floating -> bool conversion.
+    if ((int)(bool)Byte(2) != 1) return 61;
+    if ((bool)Byte(2) != true) return 62;
+    if (static_cast<bool>(Half()) != true) return 63;
+    if (static_cast<int>(static_cast<bool>(Byte(0))) != 0) return 64;
+    // floating <-> integral and floating -> floating.
+    if ((int)Dbl() != 3) return 65;
+    if (static_cast<long>(Dbl()) != 3) return 66;
+    if ((float)Wide() != (float)1e300L) return 67;
+    if ((double)Wide() != (double)1e300L) return 68;
+    if ((long double)Dbl() != 3.75L) return 69;
+    // enumeration source.
+    if ((int)ToEn() != 7) return 70;
+    if (static_cast<unsigned char>(ToEn()) != 7) return 71;
+    if ((En)ToEn() != e7) return 72;
+    // reference-returning conversion functions.
+    Ref r;
+    if ((unsigned char)r != 255) return 73;
+    if ((int)r != -1) return 74;
+    const CRef cr;
+    if ((int)cr != 0x34567890) return 75;
+    if ((unsigned char)cr != 0x90) return 76;
+    // a base's function, a virtual one, through a reference.
+    if ((unsigned char)Derived() != 255) return 77;
+    VirtD vd;
+    const Virt& vr = vd;
+    if ((unsigned char)vr != 254) return 78;
+    if (via_ref(b) != 255) return 79;
+    // a conversion template deduces the cast's own type: identity.
+    if ((unsigned char)Tmpl() != 255) return 80;
+    if (static_cast<short>(Tmpl()) != -1) return 81;
+    // implicit forms stay right.
+    unsigned char u = b;
+    if (u != 255) return 82;
+    int x = b;
+    if ((unsigned char)x != 255) return 83;
+    // in a template, and the remaining functional spellings.
+    if (c_style<unsigned char>(b) != 255) return 84;
+    if (named<unsigned char>(b) != 255) return 85;
+    if (functional<unsigned char>(b) != 255) return 86;
+    if (unsigned(b) != 4294967295u) return 87;
+    if (decltype(u)(b) != 255) return 88;
+    if (long(Dbl()) != 3) return 89;
+    return 42;
+}

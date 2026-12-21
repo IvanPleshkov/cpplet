@@ -1406,11 +1406,43 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // members are candidates.
                     IrNodePtr recv = lower_expr(*n.children[1]);
                     if (!recv) return placeholder(n, "cast: operand didn't lower");
-                    return apply_user_conversion(std::move(recv),
-                                                 target_type, n,
-                                                 ConvInit::Direct,
-                                                 n.children[1].get(),
-                                                 cast_tid);
+                    IrNodePtr conv = apply_user_conversion(std::move(recv),
+                                                           target_type, n,
+                                                           ConvInit::Direct,
+                                                           n.children[1].get(),
+                                                           cast_tid);
+                    // The user-defined conversion sequence ends in a
+                    // SECOND standard conversion, from the function's
+                    // result to the cast's type ([over.ics.user]/1,
+                    // [expr.static.cast]/4, [dcl.init.general]/16.7):
+                    // `(unsigned char)b` through `operator int()`
+                    // returning -1 is 255, `(bool)b` through it is
+                    // `true`, `(int)d` through `operator double()`
+                    // truncates. A store applies it for a declaration
+                    // or an argument of that type, but a cast has no
+                    // store: the call's value went on under its own
+                    // type, so `int g = (unsigned char)b;` was -1. The
+                    // arithmetic crossings the scalar arms above
+                    // convert, between distinct types (an enumeration
+                    // and its underlying type are distinct too). A
+                    // pointer result keeps its old route (a derived-
+                    // to-base step there is not a value conversion).
+                    TypePtr ct = conv ? conv->type : nullptr;
+                    if (ct && ct->kind == TypeKind::Reference) ct = ct->pointee;
+                    auto arith = [](const TypePtr& t) {
+                        return t && (t->kind == TypeKind::Int
+                                     || t->kind == TypeKind::Bool
+                                     || t->kind == TypeKind::Float);
+                    };
+                    if (conv && conv->kind != IrKind::Placeholder
+                        && arith(ct) && arith(target_type)
+                        && ct != target_type) {
+                        auto cv = make_node(IrKind::Convert, n);
+                        cv->type = target_type;
+                        cv->children.push_back(to_rvalue(std::move(conv)));
+                        return cv;
+                    }
+                    return conv;
                 }
                 // w59-r3 (#1515) — `static_cast<bool>(x)` / `(bool)x`
                 // is the direct-initialisation `bool t(x);`, which IS
