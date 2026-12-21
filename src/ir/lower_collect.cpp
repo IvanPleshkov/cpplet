@@ -6576,6 +6576,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         std::size_t islot = base_slot_of(c, vb);
                         if (islot == SIZE_MAX) continue;
                         vb_block->children.push_back((*inh_call)(islot));
+                        stamp_inits_slot(*vb_block, islot);    // #3236
                         continue;
                     }
                     Function* vc = pick_effective(vb, probe_for(vb));
@@ -6590,6 +6591,7 @@ void Lowerer::synthesize_implicit_constructors() {
                             for (auto& st : body->children)
                                 vb_block->children.push_back(std::move(st));
                             body = std::move(saved);
+                            stamp_inits_slot(*vb_block, vs);   // #3236
                         }
                         continue;
                     }
@@ -6602,6 +6604,12 @@ void Lowerer::synthesize_implicit_constructors() {
                     vb_block->children.push_back(call_stmt(
                         vc, slot_addr(this_v, c, slot, vbt, *anchor),
                         std::move(vsrc), /*subobject=*/true, *anchor));
+                    // #3236 — [except.ctor]/3: each virtual base's
+                    // statement carries its slot, as in the mirror
+                    // `build_ctor_mem_init_prologue` Phase 1 (#2483), so
+                    // `ladder_vbase_block` destroys the virtual bases
+                    // already built when a later one's constructor throws.
+                    stamp_inits_slot(*vb_block, slot);
                 }
                 if (!vb_block->children.empty()) {
                     auto cond = make_node(IrKind::VarRef, *anchor);

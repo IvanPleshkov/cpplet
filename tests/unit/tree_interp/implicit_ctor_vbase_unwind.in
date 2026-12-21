@@ -1,0 +1,62 @@
+// #3236 — [except.ctor]/3: the IMPLICIT constructor of a class with
+// several virtual bases destroys the virtual bases already constructed
+// when a later one's constructor throws, exactly as a written `W() {}`.
+int made = 0, dead = 0;
+char log_[64]; int len = 0;
+void note(char c) { if (len < 63) log_[len++] = c; }
+struct D { D() { ++made; } ~D() { ++dead; } };
+struct V1 { D d; };
+struct V2 { V2() { throw 4; } };
+struct W1 : virtual V1, virtual V2 { W1() {} };
+struct W2 : virtual V1, virtual V2 {};
+// three virtual bases, the third throwing; a destroying one in between
+struct A { A() { note('a'); } ~A() { note('A'); } };
+struct B { B() { note('b'); } ~B() { note('B'); } };
+struct T { int v = 0; T() { note('t'); throw 7; } };
+struct X3 : virtual A, virtual B, virtual T {};
+// the second of three throwing
+struct X2 : virtual A, virtual T, virtual B {};
+// a virtual base with nothing to destroy before a throwing one
+struct P { int p = 1; };
+struct X4 : virtual A, virtual P, virtual T {};
+// the class naming the bases is not the most-derived one
+struct Mid : virtual A, virtual T {};
+struct Top : Mid {};
+// implicit copy constructor: the second virtual base's copy throws
+struct C1 { C1() { note('c'); } C1(const C1&) { note('k'); } ~C1() { note('C'); } };
+struct C2 { bool boom = false; C2() {} C2(const C2& o) { note('q'); if (o.boom) throw 9; } };
+struct Y : virtual C1, virtual C2 {};
+// no throw: everything constructed, destroyed in reverse order
+struct Ok : virtual A, virtual B {};
+bool is(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i) if (i >= len || log_[i] != s[i]) return false;
+    bool r = i == len; len = 0; return r;
+}
+int main() {
+    try { W1 w; } catch (int) {}
+    if (made != 1 || dead != 1) return 50;
+    try { W2 w; } catch (int) {}
+    if (made != 2 || dead != 2) return 51;
+    try { X3 x; } catch (int) {}
+    if (!is("abtBA")) return 52;
+    try { X2 x; } catch (int) {}
+    if (!is("atA")) return 53;
+    try { X4 x; } catch (int) {}
+    if (!is("atA")) return 54;
+    try { Top t; } catch (int) {}
+    if (!is("atA")) return 55;
+    {
+        Y y;
+        y.boom = true;
+        if (!is("c")) return 56;
+        try { Y z(y); } catch (int) {}
+        if (!is("kqC")) return 57;
+    }
+    if (!is("C")) return 58;
+    { Ok o; }
+    if (!is("abBA")) return 59;
+    try { W2* p = new W2; delete p; } catch (int) {}
+    if (made != 3 || dead != 3) return 60;
+    return 42;
+}
