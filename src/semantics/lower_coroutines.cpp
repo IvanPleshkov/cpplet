@@ -3910,7 +3910,10 @@ std::string coro_synth_key(std::string_view owner_class,
         }
     }
     if (owner_class.empty()) return fn;
-    return std::string(owner_class) + "_" + fn;
+    // #1305 — a class-template INSTANCE owner is spelled `TT<int>`: the
+    // same escape keeps the key an identifier (a plain class name is
+    // unchanged by it).
+    return coro_synth_key({}, owner_class) + "_" + fn;
 }
 
 // The name a coroutine FuncDef's frame class and resume function are
@@ -4652,6 +4655,106 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     return out;
 }
 
+NodePtr build_frame_class(SymbolTable& st, const Node& fd,
+                            std::string_view class_name,
+                            const Node& return_type,
+                            std::string_view owner_class);
+NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
+                          std::string_view frame_class_name);
+
+// #1305 — the frame class and resume function of a member coroutine of a
+// class-template INSTANCE, made at `lower_coroutines` time: the pre-scope
+// `synth_walk` never enters a class template's body (its member types
+// are dependent there), so an instance's member had none. Both are built
+// from the instance member's own (substituted) signature, as
+// `lower_coroutine_template_instances` builds them for a function
+// template's instance, registered in the instance's class scope, and
+// spliced into its body in front of the member once the walk is done
+// (`splice_instance_member_frames`): the walk is iterating that body.
+// The resume function is a member, static for a static coroutine, and
+// the frame's `__this` names the instance class. Null when `owner` is
+// no class-template instance or its body is not found.
+struct PendingMemberFrame {
+    Node* body;          // the instance's ClassBody
+    const Node* before;  // the member (or its DeclModifierList) in it
+    NodePtr frame;
+    NodePtr resume;
+};
+std::vector<PendingMemberFrame> pending_member_frames;
+
+Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
+                                         const Declaration& fn_decl, Scope* owner,
+                                         std::string_view frame_class_name,
+                                         std::string_view resume_fn_name) {
+    if (!owner || owner->kind != ScopeKind::Class || !owner->owning_decl) return nullptr;
+    const Declaration* cls = owner->owning_decl;
+    if (cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl)
+        return nullptr;
+    // The instance itself, or a class nested in one (`O<int>::I`).
+    bool in_instance = false;
+    for (const Scope* s = owner; s && !in_instance; s = s->parent)
+        in_instance = s->kind == ScopeKind::Class && s->owning_decl
+                      && s->owning_decl->is_specialization;
+    if (!in_instance) return nullptr;
+    Node* body = nullptr;
+    for (const NodePtr& c : cls->ast_node->children)
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    if (!body) return nullptr;
+    const Node* before = nullptr;
+    for (const NodePtr& c : body->children) {
+        if (!c) continue;
+        if (c.get() == &fd
+            || (c->kind == NodeKind::DeclModifierList && !c->children.empty()
+                && c->children.back().get() == &fd)) {
+            before = c.get();
+            break;
+        }
+    }
+    if (!before) return nullptr;
+    const bool is_static = fn_decl.is_static_member;
+    NodePtr frame = build_frame_class(st, fd, frame_class_name, *fd.children[0],
+                                      is_static ? std::string_view{} : cls->name);
+    if (!is_static) {
+        // `__this`'s pointee is the instance itself, which no lookup of
+        // its spelling (`TT<int>`) finds: pin it.
+        Node* fb = frame->children.size() > 1 ? frame->children[1].get() : nullptr;
+        Node* this_field = fb && fb->children.size() > coroutine_frame::kThis
+                               ? fb->children[coroutine_frame::kThis].get() : nullptr;
+        if (!this_field || this_field->children.empty() || !this_field->children[0]
+            || this_field->children[0]->children.empty())
+            return nullptr;
+        this_field->children[0]->children[0]->resolved_decl = cls;
+    }
+    NodePtr resume = build_resume_fn(fd, resume_fn_name, frame_class_name);
+    Node* resume_fd = resume.get();
+    if (is_static) {
+        auto mods = make_node(NodeKind::DeclModifierList, fd);
+        auto kw = make_node(NodeKind::TokenKw, fd);
+        kw->keyword_id = KeywordId::Static;
+        mods->children.push_back(std::move(kw));
+        mods->children.push_back(std::move(resume));
+        resume = std::move(mods);
+    }
+    register_declaration(st, *frame, owner);
+    register_declaration(st, *resume, owner);
+    pending_member_frames.push_back({body, before, std::move(frame), std::move(resume)});
+    Declaration* d = find_resume_decl(owner, resume_fn_name);
+    return d && d->ast_node == resume_fd ? d : nullptr;
+}
+
+void splice_instance_member_frames() {
+    for (PendingMemberFrame& p : pending_member_frames) {
+        std::size_t i = 0;
+        while (i < p.body->children.size() && p.body->children[i].get() != p.before) ++i;
+        if (i == p.body->children.size()) i = p.body->children.size();
+        p.body->children.insert(p.body->children.begin() + static_cast<std::ptrdiff_t>(i),
+                                std::move(p.resume));
+        p.body->children.insert(p.body->children.begin() + static_cast<std::ptrdiff_t>(i),
+                                std::move(p.frame));
+    }
+    pending_member_frames.clear();
+}
+
 // `synth_key`, when given, names the frame class and resume function
 // instead of the key `coro_synth_key` derives from the function's name
 // (#738: two overloaded function templates can have instances of one
@@ -4671,6 +4774,14 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         }
     }
     if (!fn_decl || !fn_decl->is_coroutine) return;
+    // A member of a class TEMPLATE, or of a class nested in one, is a
+    // pattern: only its instances' members are lowered
+    // (`lower_class_instance_member_coroutines`).
+    for (const Scope* s = func_scope->parent; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return;
+        if (s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->is_template)
+            return;
+    }
     if (!fn_decl->promise_type_node) {
         DiagnosticLocation loc;
         loc.line = fd.start_loc.line;
@@ -4693,6 +4804,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // Locate the synth'd resume function + its __frame param.
     Declaration* resume_decl =
         find_resume_decl(func_scope->parent, resume_fn_name);
+    if (!resume_decl)
+        resume_decl = synth_instance_member_frame(st, fd, *fn_decl, func_scope->parent,
+                                                  frame_class_name, resume_fn_name);
     if (!resume_decl) {
         DiagnosticLocation loc;
         loc.line = fd.start_loc.line;
@@ -5114,6 +5228,66 @@ void lower_coroutine_template_instances(SymbolTable& st, Node& root,
     }
 }
 
+// #1305 — the member coroutines of every class-template INSTANCE. An
+// instance's class lives in the registry, not in the tree `walk` sees,
+// and its members' declarations were never marked as coroutines (the
+// scope walk of `resolve_coroutine_promise_types` reaches the primary
+// only), so each member function defined in the instance's body whose
+// body holds a `co_*` is marked here, given its promise type
+// (`R::promise_type` of its substituted return type, as for any
+// coroutine) and lowered by `process_funcdef`, which builds its frame
+// class and resume function (`synth_instance_member_frame`).
+void lower_class_instance_member_coroutines(SymbolTable& st, Diagnostics& diag) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry) return;
+    const std::size_t n_entries = registry->entries().size();
+    for (std::size_t k = 0; k < n_entries; ++k) {
+        Instance* inst = registry->entries()[k].get();
+        if (!inst || inst->pruned || inst->superseded_closure_decoy || !inst->tree
+            || inst->tree->kind != NodeKind::ClassDecl)
+            continue;
+        // The member functions of the instance and of the classes nested
+        // in it (`O<int>::I::g`).
+        std::vector<Node*> members;
+        std::function<void(const Node&)> collect = [&](const Node& cls) {
+            for (const NodePtr& c : cls.children) {
+                if (!c || c->kind != NodeKind::ClassBody) continue;
+                for (const NodePtr& m : c->children) {
+                    Node* f = m.get();
+                    if (f && f->kind == NodeKind::ClassDecl) {
+                        collect(*f);
+                        continue;
+                    }
+                    if (f && f->kind == NodeKind::DeclModifierList && !f->children.empty())
+                        f = f->children.back().get();
+                    if (f && f->kind == NodeKind::FuncDef && f->children.size() >= 4
+                        && f->children[0] && f->children[3] && body_has_co(*f->children[3])
+                        && f->children[1] && f->children[1]->kind == NodeKind::NameRef)
+                        members.push_back(f);
+                }
+            }
+        };
+        collect(*inst->tree);
+        for (Node* f : members) {
+            Scope* fs = st.scope_for(f);
+            if (!fs || !fs->parent || fs->parent->kind != ScopeKind::Class) continue;
+            Declaration* d = nullptr;
+            if (auto* hits = fs->parent->find_direct(f->children[1]->text))
+                for (Declaration* h : *hits)
+                    if (h && h->kind == DeclKind::Function && h->ast_node == f) d = h;
+            if (!d) continue;
+            d->is_coroutine = true;
+            if (!d->promise_type_node) {
+                auto qn = make_node(NodeKind::QualifiedName, *f->children[0]);
+                qn->children.push_back(deep_copy(*f->children[0]));
+                qn->children.push_back(make_name_ref(st.intern("promise_type"), *f->children[0]));
+                d->promise_type_node = std::move(qn);
+            }
+            process_funcdef(st, *f, diag);
+        }
+    }
+}
+
 void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
     switch (n.kind) {
         case NodeKind::FuncDef:
@@ -5133,6 +5307,8 @@ void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
 
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
     walk(st, root, diag);
+    lower_class_instance_member_coroutines(st, diag);
+    splice_instance_member_frames();
     lower_coroutine_template_instances(st, root, diag);
 }
 

@@ -1,0 +1,106 @@
+// #1305 — a member coroutine of a class TEMPLATE: each instance's member
+// gets its own frame and resume function, so a non-static member reads
+// the instance through `this`, a static one runs without one, and two
+// instances of one template do not share a resume function. The same for
+// a member defined out of line and for a member of a nested class.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+
+template <class T> struct Task;
+template <class T> struct TaskPromise {
+    T v{};
+    int finals = 0;
+    Task<T> get_return_object();
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { ++finals; return {}; }
+    std::suspend_always yield_value(T) { return {}; }
+    void return_value(T x) { v = x; }
+    void unhandled_exception() {}
+};
+template <class T> struct Task {
+    using promise_type = TaskPromise<T>;
+    std::coroutine_handle<promise_type> h;
+};
+template <class T> Task<T> TaskPromise<T>::get_return_object() {
+    return Task<T>{std::coroutine_handle<TaskPromise<T>>::from_promise(*this)};
+}
+
+int dtors = 0;
+struct L { int id; ~L() { dtors += id; } };
+
+template <class T> struct Holder {
+    T base;
+    T scale() const { return base / 10; }
+    Gen m(T k) {
+        L l{1};
+        co_yield (long)(base + k);
+        base += 100;
+        co_yield (long)(k * scale());
+    }
+    static Gen s(T x) { co_yield (long)x + 1; co_yield (long)x + 2; }
+    Task<T> t(T k) { co_yield k; co_return base + k; }
+    Gen unused() { co_yield 0; }
+};
+
+template <class T> struct Q {
+    T q;
+    Gen f(T x);
+    struct I {
+        T v;
+        Gen g() { co_yield (long)v; co_yield (long)v * 2; }
+    };
+};
+template <class T> Gen Q<T>::f(T x) { co_yield (long)(q + x); }
+
+int main() {
+    Holder<int> hi{10};
+    Gen a = hi.m(3);
+    if (a.next() != 13) return 50;
+    if (dtors != 0) return 51;
+    if (a.next() != 33) return 52;          // base 110 → scale 11
+    if (a.next() != -1 || dtors != 1) return 53;
+    a.h.destroy();
+    if (hi.base != 110) return 54;
+
+    Holder<long> hl{20};
+    Gen b = hl.m(5);
+    Gen c = Holder<int>::s(7);
+    if (b.next() != 25) return 55;
+    if (c.next() != 8) return 56;
+    if (b.next() != 60) return 57;          // base 120 → scale 12
+    if (c.next() != 9) return 58;
+    b.h.destroy();
+    c.h.destroy();
+
+    Gen d = Holder<long>::s(40);
+    if (d.next() != 41) return 59;
+    d.h.destroy();
+
+    Task<int> t = hi.t(4);
+    while (!t.h.done()) t.h.resume();
+    if (t.h.promise().v != 114 || t.h.promise().finals != 1) return 60;
+    t.h.destroy();
+
+    Q<int> q{30};
+    Gen e = q.f(7);
+    if (e.next() != 37) return 61;
+    e.h.destroy();
+    Q<long>::I i{9};
+    Gen f = i.g();
+    if (f.next() != 9 || f.next() != 18 || f.next() != -1) return 62;
+    f.h.destroy();
+    return 42;
+}
