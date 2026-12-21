@@ -6075,6 +6075,10 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     }
                 }
             }
+            // #3253 — an inline hidden friend's Declaration leaves
+            // `by_name` below; the modifier flags further down still
+            // belong on it (`friend constexpr int operator|(E, E)`).
+            Declaration* unlisted_hidden_friend = nullptr;
             if (reroute_friend) {
                 // Locate the class's own Declaration (in current's
                 // parent's by_name) and append the just-registered
@@ -6122,6 +6126,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                             }
                         }
                     }
+                    unlisted_hidden_friend = friend_decl;
                 }
             }
             if (has_explicit && !explicit_disabled) {
@@ -6183,9 +6188,23 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             if (any_mod || !mod_annotations.empty()) {
                 const bool in_class = current
                     && current->kind == ScopeKind::Class;
+                // The Declarations the inner visit registered: found by
+                // their ast_node back-pointer, plus an inline hidden
+                // friend already taken out of `by_name` (#3253: a
+                // `friend constexpr` function was not constexpr).
+                std::vector<Declaration*> flagged;
                 for (auto& [_, decls] : visit_target->by_name) {
                     for (Declaration* d : decls) {
-                        if (d->ast_node != &inner) continue;
+                        if (d->ast_node == &inner) flagged.push_back(d);
+                    }
+                }
+                if (unlisted_hidden_friend
+                    && std::find(flagged.begin(), flagged.end(),
+                                 unlisted_hidden_friend) == flagged.end()) {
+                    flagged.push_back(unlisted_hidden_friend);
+                }
+                {
+                    for (Declaration* d : flagged) {
                         if (mod_virtual) d->is_virtual = true;
                         if (mod_static && in_class) d->is_static_member = true;
                         // Function/block-scope `static` or `thread_local`

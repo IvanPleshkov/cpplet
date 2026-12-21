@@ -1750,6 +1750,23 @@ const Scope* innermost_namespace(const Scope* s) {
     return s;
 }
 
+// #3253 — the class an enumeration whose enumerator is `en` is a member
+// of ([basic.lookup.argdep]/3: an associated entity), or null for a
+// namespace-scope or local enumeration. An unscoped enumeration's
+// enumerators live in the enclosing scope; a scoped one's in its own,
+// which is skipped.
+const Declaration* enum_member_class(const Declaration& en) {
+    for (const Scope* s = en.owning_scope; s; s = s->parent) {
+        if (s->kind != ScopeKind::Class) return nullptr;
+        if (s->ast_node && s->ast_node->kind == NodeKind::EnumDecl) continue;
+        const Declaration* d = s->owning_decl;
+        if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl)
+            return nullptr;
+        return d;
+    }
+    return nullptr;
+}
+
 // #1840 — what the folder can PROVE about an operand's type: an integral
 // prvalue, or a prvalue of enumeration `enum_decl` (an enumerator, or a
 // user operator returning the enumeration). Anything else is Unknown, and
@@ -1957,13 +1974,29 @@ const Declaration* provable_user_operator(const Node& expr, const Node* enum_bei
     const Scope* ns = innermost_namespace(ed->owning_scope);
     if (!ns) return nullptr;
     const std::string name = "operator" + std::string(op);
-    const auto it = ns->by_name.find(std::string_view(name));
-    if (it == ns->by_name.end()) return nullptr;
     const Declaration* found = nullptr;
-    for (const Declaration* f : it->second) {
-        if (!f || !provably_viable(*f, expr, ops)) continue;
-        if (found && found->ast_node != f->ast_node) return nullptr;
+    // False when a second, distinct provably viable candidate appears:
+    // the choice is the resolver's then.
+    auto consider = [&](const Declaration* f) {
+        if (!f || !provably_viable(*f, expr, ops)) return true;
+        if (found && found->ast_node != f->ast_node) return false;
         found = f;
+        return true;
+    };
+    if (const auto it = ns->by_name.find(std::string_view(name));
+        it != ns->by_name.end()) {
+        for (const Declaration* f : it->second)
+            if (!consider(f)) return nullptr;
+    }
+    // #3253 — an enumeration that is a class MEMBER has that class as an
+    // associated entity ([basic.lookup.argdep]/3), so argument-dependent
+    // lookup finds the class's hidden friends too: `struct C { enum E {
+    // A, B }; friend constexpr int operator|(E, E); };` makes `C::A |
+    // C::B` that call in an array bound, an enumerator, a template
+    // argument, as overload resolution does at run time.
+    if (const Declaration* cls = enum_member_class(*ed)) {
+        for (const Declaration* f : cls->hidden_friends)
+            if (f && f->name == name && !consider(f)) return nullptr;
     }
     return found;
 }

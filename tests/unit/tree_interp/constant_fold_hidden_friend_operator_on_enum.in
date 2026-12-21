@@ -1,0 +1,37 @@
+// #3253 (hidden friend) — an enumeration that is a class member has that
+// class as an associated entity ([basic.lookup.argdep]/3), so `C::A | C::B`
+// calls the class's hidden friend `operator|` in every constant evaluator,
+// as overload resolution does at run time.
+struct C { enum E { A = 1, B = 2 }; friend constexpr int operator|(E, E) { return 8; } };
+struct SC { enum class F { X = 1, Y = 4 }; friend constexpr int operator&(F, F) { return 16; } };
+// A friend of ANOTHER class is not found for C2's enumeration: built-in.
+struct C2 { enum G { P = 1, Q = 2 }; };
+struct Other { friend constexpr int operator|(C2::G, C2::G) { return 99; } };
+// A non-viable hidden friend leaves the built-in.
+struct C3 { enum H { U = 1, V = 2 }; friend constexpr int operator|(C3&, H) { return 77; } };
+// No friend at all: built-in.
+struct C4 { enum K { R = 1, S = 4 }; };
+template <int N> struct T { static constexpr int v = N; };
+char arr1[C::A | C::B];
+enum { Z = C::A | C::B };
+struct S1 { char a[C::A | C::B]; };
+template <class U> struct S2 { U a[C::A | C::B]; };
+char arr3[SC::F::X & SC::F::Y];
+char arr4[C2::P | C2::Q];
+char arr5[C3::U | C3::V];
+char arr6[C4::R | C4::S];
+int main() {
+    if (sizeof(arr1) != 8) return 50;
+    if (Z != 8) return 51;
+    if (sizeof(S1) != 8) return 52;
+    if (sizeof(S2<char>) != 8) return 53;
+    if (T<C::A | C::B>::v != 8) return 54;
+    if ((C::A | C::B) != 8) return 55;
+    constexpr int k = C::A | C::B;
+    static_assert(k == 8);
+    if (sizeof(arr3) != 16 || (SC::F::X & SC::F::Y) != 16) return 56;
+    if (sizeof(arr4) != 3 || (C2::P | C2::Q) != 3) return 57;
+    if (sizeof(arr5) != 3 || (C3::U | C3::V) != 3) return 58;
+    if (sizeof(arr6) != 5) return 59;
+    return 42;
+}
