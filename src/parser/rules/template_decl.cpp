@@ -242,11 +242,30 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
             }
             const Node* name = peek(p, k + off);
             std::size_t consume = off;
-            if (name && name->kind == NodeKind::NameRef) {
+            // #3260 — the CB-74 pre-folded `BinaryOp(=, Name, Default)`
+            // form, as for a type parameter above: in a lambda's head
+            // inside a function body binary-op reaches `TT = Bx` before
+            // the head folds when another parameter follows
+            // (`[]<template<class> class TT = Bx, class U = int>()`).
+            const bool folded_default = name
+                && name->kind == NodeKind::BinaryOp
+                && name->punct_id == PunctuatorId::Assign
+                && name->children.size() == 2
+                && name->children[0]
+                && name->children[0]->kind == NodeKind::NameRef
+                && name->children[1]
+                && (name->children[1]->kind == NodeKind::NameRef
+                     || name->children[1]->kind == NodeKind::QualifiedName
+                     || name->children[1]->kind == NodeKind::TemplateId);
+            if (folded_default) {
+                s.name_idx = k + off;
+                s.binary_assign_slot = true;
+                consume += 1;
+            } else if (name && name->kind == NodeKind::NameRef) {
                 s.name_idx = k + off;
                 consume += 1;
             }
-            if (k + consume < gt_idx
+            if (!s.binary_assign_slot && k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                 const Node* def = peek(p, k + consume + 1);
                 if (!def
@@ -476,7 +495,13 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 tp->keyword_id = s.kw_id;
                 tp->is_pack = s.is_pack;
                 tp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
-                if (s.name_idx != SIZE_MAX) {
+                if (s.binary_assign_slot && s.name_idx != SIZE_MAX) {
+                    NodePtr bop = std::move(p.children[s.name_idx]);
+                    if (bop && bop->children.size() == 2) {
+                        tp->children.push_back(std::move(bop->children[0]));
+                        tp->children.push_back(std::move(bop->children[1]));
+                    }
+                } else if (s.name_idx != SIZE_MAX) {
                     tp->children.push_back(std::move(p.children[s.name_idx]));
                 } else if (default_is_bare_name(s)) {
                     tp->children.push_back(anon_type_param_name(

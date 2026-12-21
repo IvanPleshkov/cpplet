@@ -1,0 +1,28 @@
+// #3260 — a lambda's template-head whose template-template parameter has a
+// default and is followed by another parameter:
+// `[]<template<class> class TT = Bx, class U = int>()` declares the lambda,
+// in a function body as at namespace scope.
+template<class T> struct Bx { T v{}; };
+template<class T> struct By { T v = T(5); };
+namespace N { template<class T> struct Bz { T v = T(7); }; }
+int main() {
+  auto c1 = []<template<class> class TT, class U>(TT<U> b) { return b.v; };
+  if (c1(Bx<int>{3}) != 3) return 50;
+  auto c2 = []<template<class> class TT = Bx, class U = int>() { return TT<U>{}.v + 42; };
+  if (c2() != 42) return 51;
+  if (c2.template operator()<By>() != 47) return 52;
+  auto c3 = []<template<class> class TT = N::Bz, class U = long>() {
+    return sizeof(TT<U>{}.v) == sizeof(long) ? TT<U>{}.v : -1L;
+  };
+  if (c3() != 7) return 53;
+  auto c4 = []<class U = int, template<class> class TT = Bx>() { return TT<U>{}.v; };
+  if (c4() != 0) return 54;
+  auto c5 = []<template<class> class TT = Bx, template<class> class UU = By>() {
+    return TT<int>{}.v + UU<int>{}.v;
+  };
+  if (c5() != 5) return 55;
+  int k = 1, m = 2;
+  int r = (k = m, k + 40);  // an assignment in the body next door stays one
+  if (r != 42 || k != 2) return 56;
+  return 42;
+}
