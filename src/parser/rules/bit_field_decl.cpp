@@ -94,6 +94,25 @@ public:
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
         if (!w) return {};
+        // `unsigned b : 4 {6};` (#3214): a braced default member
+        // initializer, [class.mem.general] member-declarator. Nothing but
+        // the width stands between the `:` and the braces.
+        const Node* after_braces = peek(p, i, 5);
+        if (s && (s->kind == NodeKind::Block || s->kind == NodeKind::InitList)
+            && is_expr_kind(w->kind)
+            && !(w->kind == NodeKind::BinaryOp
+                 && w->punct_id == PunctuatorId::Assign)
+            && (is_punct(after_braces, PunctuatorId::Semicolon)
+                || is_punct(after_braces, PunctuatorId::Comma))) {
+            auto init = fold_brace_init_element(deep_copy(*s));
+            if (init->kind != NodeKind::InitList) return {};
+            auto rep = fresh(NodeKind::BitFieldDecl, *t, *after_braces);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
+            rep->children.push_back(std::move(init));
+            return finish(std::move(rep), 5);
+        }
         if (!is_punct(s, PunctuatorId::Semicolon)
             && !is_punct(s, PunctuatorId::Comma)) return {};
 

@@ -24,8 +24,7 @@ public:
             // that consult the in-body alias.
             || k == NodeKind::Block;
     }
-    static constexpr std::size_t kMaxAttrs = 4;
-    std::size_t lookforward() const override { return 7 + kMaxAttrs; }
+    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* n = peek(p, i, 1);
@@ -35,12 +34,29 @@ public:
         // takes an attribute-specifier-seq between its identifier and the
         // `=` ([dcl.pre]/1). It appertains to the alias and has no
         // effect cpplet models, so it is consumed with the declaration.
-        // At most kMaxAttrs specifiers, so the peek window stays bounded
-        // (lookforward() below).
+        // Adjacent specifiers merge into one first, a pair per firing, so
+        // the peek window stays bounded however many there are (#3294).
         std::size_t eq_off = 2;
-        while (eq_off < 2 + kMaxAttrs && peek(p, i, eq_off)
-               && peek(p, i, eq_off)->kind == NodeKind::AttributeList)
-            ++eq_off;
+        if (const Node* attr = peek(p, i, 2);
+            attr && attr->kind == NodeKind::AttributeList) {
+            const Node* more = peek(p, i, 3);
+            if (more && more->kind == NodeKind::AttributeList) {
+                auto merged = fresh(NodeKind::AttributeList, *attr, *more);
+                for (std::size_t off = 2; off < 4; ++off) {
+                    for (auto& a : p.children[index_alive_offset(p, i, off)]
+                                       ->children) {
+                        if (a) merged->children.push_back(std::move(a));
+                    }
+                }
+                RuleResult r;
+                r.consumed = index_alive_offset(p, i, 3) + 1 - i;
+                r.trailing = std::move(p.children[index_alive_offset(p, i, 1)]);
+                r.trailing_extra.push_back(std::move(merged));
+                r.replacement = std::move(p.children[i]);
+                return r;
+            }
+            eq_off = 3;
+        }
         const Node* eq = peek(p, i, eq_off);
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         // Dependent-name `typename` keyword: in `using Foo = typename

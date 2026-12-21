@@ -1,0 +1,13 @@
+// #3294: any number of attribute-specifiers in an alias-declaration
+#define M [[maybe_unused]]
+using Q0 = int; using Q1 M = int; using Q2 M M = long; 
+using Q20 M M M M M M M M M M M M M M M M M M M M = char;
+struct S { using I M M M M M M = short; template<class T> using J M M M M M M = T&; };
+int main() {
+  using L M [[deprecated("a, b"), maybe_unused]] M M M M M = double;
+  L l = 1.5; Q20 c = 'a'; S::I i = 3; S::J<int> j = *new int(4);
+  Q2 q = 5; Q1 r = 6;
+  if (sizeof(Q20) != 1 || sizeof(L) != 8 || sizeof(S::I) != 2) return 50;
+  if (l != 1.5 || c != 'a' || i != 3 || j != 4 || q != 5 || r != 6) return 51;
+  return 42;
+}

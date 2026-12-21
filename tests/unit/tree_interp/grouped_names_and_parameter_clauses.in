@@ -1,0 +1,44 @@
+// #3221 neighbours: grouped names, parameter clauses and braced bit-fields side by side
+// step 4 / 5 / 6 neighbours, second round
+template<class T> struct Box { T v; };
+struct V { int v; V(int k = 0) : v(k) {} };
+template<class T> concept C1 = sizeof(T) > 0;
+template<class T> concept C2 = true;
+template<class T> requires C1<T> && (C2<T>) int rq(T a) { return 1; }
+template<class T> V& (rr)(T& a) { return a; }
+struct W {
+  int (*fp)(int) = nullptr; int n = 0;
+  W(int (*f)(int)) : fp(f) {}
+  W(int(a), int (*f)(int)) : fp(f), n(a) {}
+  template<class U> W(U(u), char(c), int(k)) : n(int(u) + int(c) + int(k)) {}
+  Box<int> bx(int(q)) const { return Box<int>{q + n}; }
+  static V& (st)() { static V s{11}; return s; }
+  V operator()(V(v)) const { return V{v.v + 1}; }
+  explicit operator bool() const { return true; }
+protected:
+  V& (prot)(V& a) { return a; }
+public:
+  int go(V& a) { return prot(a).v; }
+};
+int id(int k) { return k; }
+int (arr)[2] = {1, 2};
+int (&ra)[2] = arr;
+V* pz = nullptr;
+V (vz)(4), *(pv) = &vz, &(rz) = vz;
+int apply(int (f)(int), int (k)) { return f(k); }
+int apply2(int (k), int (f)(int), int = 0) { return f(k); }
+int deflt(int (k), int j = int(3)) { return k + j; }
+struct Bits { unsigned lo : 4 = 3, hi : 4 {2}; int : 0; unsigned w : (2 + 2){1}; } bits;
+int main() {
+  V v(3);
+  if (rq(v) != 1 || rr(v).v != 3) return 50;
+  W w(5, id); if (w.n != 5 || w.fp(3) != 3) return 51;
+  W w2(1, 'a', 2); if (w2.n != 100) return 52;
+  if (w.bx(2).v != 7 || W::st().v != 11) return 53;
+  if (w(V(2)).v != 3) return 54;
+  if (w.go(v) != 3) return 55;
+  if (ra[1] != 2 || pz || vz.v != 4 || pv->v != 4 || &rz != &vz) return 56;
+  if (apply(id, 6) != 6 || apply2(7, id) != 7 || deflt(1) != 4) return 57;
+  if (bits.lo != 3 || bits.hi != 2 || bits.w != 1) return 58;
+  return 42;
+}

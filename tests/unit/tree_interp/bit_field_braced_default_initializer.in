@@ -1,0 +1,15 @@
+// #3214: a braced default member initializer of a bit-field
+constexpr int N = 3;
+struct A { unsigned a : 3 = 5; unsigned b : 4 {6}; unsigned c : N {2}; };
+struct B { int d : 2 + 3 {4}, e : 4 {1}, f : (N) {2}, h; int i : 3 {}; const int j : 5 {-3}; int : 0; bool k : 1 {true}, l : 1; };
+template<class T, int M> struct C { T v : M {T(1)}; T w : M + 1 {2}; T x : M = 3; };
+enum class E : unsigned char { p, q };
+struct D { E e : 4 {E::q}; mutable int m : 6 {7}; int n{8}; };
+int main() {
+  A x; if (x.a != 5 || x.b != 6 || x.c != 2) return 50;
+  B b{}; if (b.d != 4 || b.e != 1 || b.f != 2 || b.i != 0 || b.j != -3 || !b.k) return 51;
+  C<int, 4> c; if (c.v != 1 || c.w != 2 || c.x != 3) return 52;
+  D d; if (d.e != E::q || d.m != 7 || d.n != 8) return 53;
+  A y{1, 2}; if (y.a != 1 || y.b != 2 || y.c != 2) return 54;
+  return 42;
+}
