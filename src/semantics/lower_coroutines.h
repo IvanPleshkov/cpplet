@@ -116,11 +116,12 @@ void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag);
 // overloads of a coroutine `f()` would collide on `__CoroFrame_f`.
 void synth_coroutine_frames(SymbolTable& st, Node& root);
 
-// #3249 — when a user specialisation of `std::coroutine_traits` provably
-// matches the signature `<R, P1, …, Pn>` of a coroutine with no implicit
-// object parameter, `synth_coroutine_frames` types its frame's `promise`
-// member as `std::coroutine_traits<R, P1, …, Pn>::promise_type`
-// ([dcl.fct.def.coroutine]/4); this returns that type for `fd` (a fresh
-// node) so the promise type the resolution records is the frame's, and
-// null for every other coroutine (`R::promise_type`).
+// #3249, #3287 — when a user specialisation of `std::coroutine_traits`
+// provably matches the signature `<R, P1, …, Pn>` of a coroutine (P1 of a
+// non-static member function the type of its implicit object parameter),
+// its frame's `promise` member is typed as `std::coroutine_traits<R, P1,
+// …, Pn>::promise_type` ([dcl.fct.def.coroutine]/4); this returns that
+// type for `fd` (a fresh node), once its frame class is built, so the
+// promise type the resolution records is the frame's, and null for every
+// other coroutine (`R::promise_type`).
 NodePtr promise_type_via_traits(const Node& fd);

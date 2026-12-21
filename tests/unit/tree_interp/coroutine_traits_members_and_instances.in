@@ -1,0 +1,79 @@
+// #3287 — [dcl.fct.def.coroutine]/3-4: the promise type of a coroutine is
+// `std::coroutine_traits<R, P1, ..., Pn>::promise_type`, where P1 of a
+// non-static member function is the type of its implicit object parameter
+// (`S&`, `const S&`, `S&&`), for a member defined in or out of its class and
+// for the instances of function and member templates alike.
+// Values: the standard and clang 18. g++ 13 names the trait of a `&&`-qualified
+// member with `S&` instead of `S&&` ([over.match.funcs.general]/4), so it returns
+// 54 at `S{}.rr()`.
+#include <coroutine>
+int mark = 0;
+template<class R, int ID> struct PT {
+  R get_return_object() { mark = ID; return {}; }
+  std::suspend_never initial_suspend() { return {}; }
+  std::suspend_never final_suspend() noexcept { return {}; }
+  void return_void() {}
+  void unhandled_exception() {}
+};
+struct R { using promise_type = PT<R, 1>; };
+struct Bare {};
+struct S;
+namespace ns { struct S; }
+template<class T> struct Box { T t; };
+template<> struct std::coroutine_traits<R, int> { using promise_type = PT<R, 2>; };
+template<> struct std::coroutine_traits<R, S&> { using promise_type = PT<R, 3>; };
+template<> struct std::coroutine_traits<R, const S&, int> { using promise_type = PT<R, 4>; };
+template<> struct std::coroutine_traits<R, S&&> { using promise_type = PT<R, 5>; };
+template<> struct std::coroutine_traits<R, ns::S&> { using promise_type = PT<R, 6>; };
+template<class T> struct std::coroutine_traits<R, Box<T>> { using promise_type = PT<R, 7>; };
+template<class C, class... A> struct std::coroutine_traits<R, const C&, long, A...> { using promise_type = PT<R, 8>; };
+template<class... A> struct std::coroutine_traits<Bare, A...> { struct promise_type : PT<Bare, 9> {}; };
+struct S {
+  R m(int) { co_return; }
+  R z() { co_return; }
+  R cm(int) const { co_return; }
+  static R sm(int) { co_return; }
+  R rr() && { co_return; }
+  R out();
+  template<class T> R t(T) const { co_return; }
+  template<class T> static R st(T) { co_return; }
+  Bare b(int) { co_return; }
+  template<class T> Bare bt(T) { co_return; }
+  struct In { R z() { co_return; } };
+};
+R S::out() { co_return; }
+struct D : S { R z2() { co_return; } };
+namespace ns { struct S { R z() { co_return; } struct T { R z() { co_return; } }; }; }
+template<class T> R tf(T) { co_return; }
+template<class T> R tb(Box<T>) { co_return; }
+template<class T> Bare tbare(T) { co_return; }
+int main() {
+  S s;
+  auto lam = [](long) -> R { co_return; };
+  auto gen = [](auto) -> R { co_return; };
+  s.m(1);               if (mark != 1) return 50;   // <R, S&, int>: the object parameter comes first
+  s.z();                if (mark != 3) return 51;   // <R, S&>
+  s.cm(1);              if (mark != 4) return 52;   // <R, const S&, int>
+  S::sm(1);             if (mark != 2) return 53;   // <R, int>
+  S{}.rr();             if (mark != 5) return 54;   // <R, S&&>
+  s.out();              if (mark != 3) return 55;   // defined out of line
+  s.t(1);               if (mark != 4) return 56;   // an instance of a member template
+  s.t('c');             if (mark != 1) return 57;   // <R, const S&, char>
+  S::st(1);             if (mark != 2) return 58;   // <R, int>
+  s.b(1);               if (mark != 9) return 59;   // a return type without a promise_type of its own
+  s.bt(1);              if (mark != 9) return 60;
+  S::In{}.z();          if (mark != 1) return 61;   // <R, S::In&>
+  D{}.z();              if (mark != 3) return 62;   // a base member: <R, S&>
+  D{}.z2();             if (mark != 1) return 63;   // <R, D&>
+  ns::S{}.z();          if (mark != 6) return 64;   // <R, ns::S&>
+  ns::S::T{}.z();       if (mark != 1) return 65;
+  tf(1);                if (mark != 2) return 66;   // an instance of a function template
+  tf(1.0);              if (mark != 1) return 67;
+  tf(Box<int>{1});      if (mark != 7) return 68;   // a partial specialisation
+  tb(Box<char>{1});     if (mark != 7) return 69;
+  tbare(1);             if (mark != 9) return 70;
+  lam(1L);              if (mark != 8) return 71;   // a closure: <R, const Closure&, long>
+  gen(1L);              if (mark != 8) return 72;   // an instance of a generic one
+  gen(1);               if (mark != 1) return 73;
+  return 42;
+}

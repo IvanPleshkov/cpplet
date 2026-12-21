@@ -1,0 +1,72 @@
+// #3287 — a promise chosen by a `std::coroutine_traits` specialisation is the
+// promise of the whole lowering ([dcl.fct.def.coroutine]/4-5): its
+// `await_transform` maps each `co_await`, and its `final_suspend` is called
+// once, in a member, a free function and a template's instance alike.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+using std::coroutine_handle;
+struct A : std::suspend_always {
+  int v;
+  A(int x) : v(x) {}
+  int await_resume() { return v; }
+};
+struct Own;
+struct R { using promise_type = Own; coroutine_handle<> h; };
+struct Own {
+  std::suspend_never initial_suspend() { ev("i"); return {}; }
+  std::suspend_always final_suspend() noexcept { ev("f"); return {}; }
+  R get_return_object() { return R{coroutine_handle<Own>::from_promise(*this)}; }
+  void return_void() { ev("rv"); }
+  void unhandled_exception() { ev("unh"); }
+};
+struct Traits {
+  std::suspend_never initial_suspend() { ev("i"); return {}; }
+  std::suspend_always final_suspend() noexcept { ev("f"); return {}; }
+  R get_return_object() { return R{coroutine_handle<Traits>::from_promise(*this)}; }
+  void return_void() { ev("rv"); }
+  void unhandled_exception() { ev("unh"); }
+  A await_transform(int k) { ev("t", k); return A(k + 1); }
+};
+struct Q;
+template <> struct std::coroutine_traits<R, Q&, int> { using promise_type = Traits; };
+template <> struct std::coroutine_traits<R, const Q&, int> { using promise_type = Traits; };
+template <class... X> struct std::coroutine_traits<R, long, X...> { using promise_type = Traits; };
+struct Q {
+  R member(int n) { int k = co_await n; ev("k", k); }
+  R constant(int n) const { int k = co_await n; ev("k", k); }
+  R plain(char) { co_return; }
+};
+R free_one(long n) { int k = co_await 4; ev("k", k); }
+template <class T> R generic(T n, int) { int k = co_await 6; ev("k", k); co_return; }
+void run(R r) {
+  while (!r.h.done()) { ev("."); r.h.resume(); }
+  r.h.destroy();
+}
+int main() {
+  { Q q; run(q.member(1)); }
+  if (!logged("i t1 . k2 rv f ")) return 50;
+  { const Q q; run(q.constant(2)); }
+  if (!logged("i t2 . k3 rv f ")) return 51;
+  { Q q; run(q.plain('c')); }
+  if (!logged("i rv f ")) return 52;
+  run(free_one(1));
+  if (!logged("i t4 . k5 rv f ")) return 53;
+  run(generic(1L, 2));
+  if (!logged("i t6 . k7 rv f ")) return 54;
+  return 42;
+}

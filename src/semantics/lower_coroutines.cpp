@@ -4524,6 +4524,33 @@ void spell_object_calls_as_member_calls(SymbolTable& st, Node& n, Scope* scope,
         if (c) spell_object_calls_as_member_calls(st, *c, scope, func_scope);
 }
 
+// Is `name` `std::coroutine_traits<…>::promise_type` as
+// `traits_promise_name` spells it, its template not resolved?
+bool is_unpinned_traits_name(const Node& name) {
+    const Node* tid = name.children.empty() ? nullptr : name.children[0].get();
+    if (!tid || tid->kind != NodeKind::TemplateId || tid->children.empty()) return false;
+    const Node* head = tid->children[0].get();
+    return head && head->kind == NodeKind::QualifiedName && head->children.size() == 2
+           && head->children[0] && head->children[0]->text == "std" && head->children[1]
+           && head->children[1]->text == "coroutine_traits" && !head->children[1]->resolved_decl;
+}
+
+// Pin the template such a name names; false when there is none.
+bool pin_traits_template(SymbolTable& st, Node& name) {
+    Declaration* tmpl = nullptr;
+    if (const auto* ns = st.root().find_direct("std"))
+        for (const Declaration* d : *ns)
+            if (d && d->introduced_scope && !tmpl)
+                if (const auto* hits = d->introduced_scope->find_direct("coroutine_traits"))
+                    for (Declaration* h : *hits)
+                        if (h && h->is_template) tmpl = h;
+    if (!tmpl) return false;
+    Node& head = *name.children[0]->children[0];
+    head.resolved_decl = tmpl;
+    head.children.back()->resolved_decl = tmpl;
+    return true;
+}
+
 // Resolve the promise class's Declaration from the function's
 // promise_type_node (a QualifiedName(R, promise_type)). Used to
 // look up promise methods' return types for awaiter spilling.
@@ -4532,6 +4559,14 @@ const Declaration* resolve_promise_class(SymbolTable& st,
                                             const Node& promise_type_node) {
     if (promise_type_node.kind != NodeKind::QualifiedName) return nullptr;
     if (promise_type_node.children.size() < 2) return nullptr;
+    // #3287 — the trait's name as `synth_coroutine_frames` built it, before
+    // there were scopes, names no declaration, and the class of a
+    // template-id is found through the template it names.
+    if (is_unpinned_traits_name(promise_type_node)) {
+        NodePtr pinned = deep_copy(promise_type_node);
+        return pin_traits_template(st, *pinned)
+                   ? resolve_promise_class(st, search_scope, *pinned) : nullptr;
+    }
     const Node& head = *promise_type_node.children[0];
     const Node& tail = *promise_type_node.children[1];
     if (tail.kind != NodeKind::NameRef) return nullptr;
@@ -5757,6 +5792,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         if (s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->is_template)
             return;
     }
+    // #3287 — the promise its frame was given through the trait.
+    if (NodePtr via = promise_type_via_traits(fd)) fn_decl->promise_type_node = std::move(via);
     if (!fn_decl->promise_type_node) {
         DiagnosticLocation loc;
         loc.line = fd.start_loc.line;
@@ -5820,6 +5857,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                           "'__frame' parameter");
         return;
     }
+
+    // …and the one a frame made just above was given.
+    if (NodePtr via = promise_type_via_traits(fd)) fn_decl->promise_type_node = std::move(via);
 
     // Tier 3 — awaiter spilling: look up the promise's
     // initial_suspend / final_suspend / yield_value method return
@@ -6393,12 +6433,14 @@ bool body_has_co(const Node& body) {
 // every other coroutine keeps `R::promise_type`, exactly as before — routing
 // an unmatched one through the primary (`typename R::promise_type`) gave
 // its frame a promise the rest of the lowering did not agree with. Decided
-// by `synth_coroutine_frames` for its own walk only: a frame built after
-// scopes (an instance's, an out-of-line definition's) is never spelled
-// through the trait, because nothing would instantiate it there.
+// where the frame class is built. For one built after scopes (an
+// instance's, an out-of-line definition's) nothing instantiates the trait
+// any more, so it is used only when its class exists by then: a full
+// specialisation, or an instance something else named — a coroutine
+// TEMPLATE's body names it for its own instances
+// (`name_traits_in_templates`).
 // `traits_promise_fns` keeps the trait spelling of each function whose
-// frame was, for `promise_type_via_traits` (asked after the walk, when the
-// specialisations are no longer collected).
+// frame was, for `promise_type_via_traits`.
 struct TraitsSpecialisation {
     const Node* args = nullptr;                // its TemplateArgList
     std::vector<std::string_view> params;      // its template parameters' names
@@ -6406,6 +6448,11 @@ struct TraitsSpecialisation {
 };
 std::vector<TraitsSpecialisation> traits_specialisations;
 std::unordered_map<const Node*, NodePtr> traits_promise_fns;
+// Set while `synth_coroutine_frames` walks the tree, before scopes exist:
+// the names of the namespaces and classes around the walk's position (an
+// unnamed one is empty).
+bool traits_before_scopes = false;
+std::vector<std::string_view> traits_owner_path;
 
 bool names_coroutine_traits(const Node& n) {
     const Node* h = &n;
@@ -6479,13 +6526,67 @@ const Node* trait_param_type(const Node& p) {
     return t;
 }
 
-// `<R, P1, …, Pn>` of `fd`, a function with no implicit object parameter;
-// false when a parameter cannot be spelled (`trait_param_type`).
-bool trait_signature(const Node& fd, const Node& return_type, std::vector<const Node*>& out) {
+// The names of the scopes around the function `fd`, outermost first, once
+// scopes are built; its class the last. Empty names as `traits_owner_path`.
+std::vector<std::string_view> scope_owner_path(SymbolTable& st, const Node& fd) {
+    std::vector<std::string_view> out;
+    const Scope* fs = st.scope_for(&fd);
+    for (const Scope* s = fs ? fs->parent : nullptr; s && s->kind != ScopeKind::Global;
+         s = s->parent) {
+        std::string_view name;
+        if (s->kind == ScopeKind::Class && s->owning_decl) {
+            name = s->owning_decl->name;
+            // An instance's name is no name node (`TT<int>`).
+            if (name.find('<') != std::string_view::npos) name = {};
+        } else if (s->kind == ScopeKind::Namespace && s->ast_node
+                   && !s->ast_node->children.empty() && s->ast_node->children[0]
+                   && s->ast_node->children[0]->kind == NodeKind::NameRef) {
+            name = s->ast_node->children[0]->text;
+        }
+        out.insert(out.begin(), name);
+    }
+    return out;
+}
+
+// [dcl.fct.def.coroutine]/4, [over.match.funcs]/4 — the type of the
+// implicit object parameter of the non-static member function `fd` of the
+// class at `path`: `S&`, `const S&` for a `const` member, `S&&` for a
+// `&&`-qualified one, with `S` spelled by its full path (`ns::S`). Null
+// when the class has none (an unnamed scope around it).
+NodePtr implicit_object_type(const Node& fd, const std::vector<std::string_view>& path) {
+    if (path.empty() || fd.is_volatile_method) return nullptr;
+    NodePtr t;
+    if (path.size() == 1) {
+        t = make_name_ref(path[0], fd);
+    } else {
+        t = make_node(NodeKind::QualifiedName, fd);
+        for (std::string_view n : path) t->children.push_back(make_name_ref(n, fd));
+    }
+    for (std::string_view n : path)
+        if (n.empty()) return nullptr;
+    if (fd.keyword_id == KeywordId::Const) {
+        auto q = make_node(NodeKind::QualifiedType, fd);
+        q->keyword_id = KeywordId::Const;
+        q->children.push_back(std::move(t));
+        t = std::move(q);
+    }
+    auto ref = make_node(NodeKind::ReferenceType, fd);
+    ref->punct_id = fd.punct_id == PunctuatorId::LogicalAnd ? PunctuatorId::LogicalAnd
+                                                           : PunctuatorId::Amp;
+    ref->children.push_back(std::move(t));
+    return ref;
+}
+
+// `<R, P1, …, Pn>` of `fd`, `object` the type of its implicit object
+// parameter (null: it has none); false when a parameter cannot be spelled
+// (`trait_param_type`).
+bool trait_signature(const Node& fd, const Node& return_type, const Node* object,
+                     std::vector<const Node*>& out) {
     if (fd.children.size() < 3 || !fd.children[2]
         || fd.children[2]->kind != NodeKind::ParamList)
         return false;
     out.push_back(&return_type);
+    if (object) out.push_back(object);
     const auto& ps = fd.children[2]->children;
     for (const NodePtr& p : ps) {
         if (!p) return false;
@@ -6558,28 +6659,111 @@ bool traits_specialisation_matches(const TraitsSpecialisation& spec,
     return i == sig.size();
 }
 
-// `std::coroutine_traits<R, P1, …, Pn>::promise_type` for the function
-// `fd` with no implicit object parameter when a user specialisation
+// `std::coroutine_traits<sig…>::promise_type`.
+NodePtr traits_promise_name(const std::vector<const Node*>& sig, const Node& src) {
+    auto args = make_node(NodeKind::TemplateArgList, src);
+    for (const Node* t : sig) args->children.push_back(deep_copy(*t));
+    auto head = make_node(NodeKind::QualifiedName, src);
+    head->children.push_back(make_name_ref("std", src));
+    head->children.push_back(make_name_ref("coroutine_traits", src));
+    auto tid = make_node(NodeKind::TemplateId, src);
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(std::move(args));
+    auto qn = make_node(NodeKind::QualifiedName, src);
+    qn->children.push_back(std::move(tid));
+    qn->children.push_back(make_name_ref("promise_type", src));
+    return qn;
+}
+
+// `std::coroutine_traits<R, P1, …, Pn>::promise_type` for the coroutine
+// `fd` — a member of the class at the end of its owner path when `member`
+// and it has an implicit object parameter — when a user specialisation
 // matches its signature, else null.
-NodePtr traits_promise_type(const Node& fd, const Node& return_type) {
+NodePtr traits_promise_type(SymbolTable& st, const Node& fd, const Node& return_type,
+                            bool member) {
+    if (traits_specialisations.empty()) return nullptr;
+    NodePtr object;
+    if (member && !ast_helpers::has_explicit_object_parameter(fd)) {
+        object = implicit_object_type(
+            fd, traits_before_scopes ? traits_owner_path : scope_owner_path(st, fd));
+        if (!object) return nullptr;
+    }
     std::vector<const Node*> sig;
-    if (traits_specialisations.empty() || !trait_signature(fd, return_type, sig)) return nullptr;
+    if (!trait_signature(fd, return_type, object.get(), sig)) return nullptr;
     bool matched = false;
     for (const TraitsSpecialisation& spec : traits_specialisations)
         if (traits_specialisation_matches(spec, sig)) matched = true;
     if (!matched) return nullptr;
-    auto args = make_node(NodeKind::TemplateArgList, return_type);
-    for (const Node* t : sig) args->children.push_back(deep_copy(*t));
-    auto head = make_node(NodeKind::QualifiedName, return_type);
-    head->children.push_back(make_name_ref("std", return_type));
-    head->children.push_back(make_name_ref("coroutine_traits", return_type));
-    auto tid = make_node(NodeKind::TemplateId, return_type);
-    tid->children.push_back(std::move(head));
-    tid->children.push_back(std::move(args));
-    auto qn = make_node(NodeKind::QualifiedName, return_type);
-    qn->children.push_back(std::move(tid));
-    qn->children.push_back(make_name_ref("promise_type", return_type));
-    return qn;
+    NodePtr name = traits_promise_name(sig, return_type);
+    if (traits_before_scopes) return name;
+    // No pass resolves the name any more.
+    if (!pin_traits_template(st, *name)) return nullptr;
+    const Scope* fs = st.scope_for(&fd);
+    const Declaration* cls =
+        class_decl_for_type(*name->children[0], st, fs ? fs->parent : nullptr,
+                            st.instance_registry());
+    return cls && !cls->is_template && cls->introduced_scope
+                   && cls->introduced_scope->kind == ScopeKind::Class
+               ? std::move(name) : nullptr;
+}
+
+// Name the trait of every coroutine TEMPLATE in the tree in its own body
+// (`using __cpplet_coro_traits = std::coroutine_traits<R, P1, …>::
+// promise_type;`), so that an instance of it instantiates the trait for its
+// own signature like any type its body names. Only in a program that
+// specialises the trait. A member of a class template is not named: its
+// object parameter's type is no name before instantiation.
+void name_traits_in_templates(Node& n) {
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::NamespaceDecl) {
+            const bool named = !c->children.empty() && c->children[0]
+                               && c->children[0]->kind == NodeKind::NameRef;
+            traits_owner_path.push_back(named ? c->children[0]->text : std::string_view{});
+            for (NodePtr& nc : c->children)
+                if (nc && nc->kind == NodeKind::NamespaceBody) name_traits_in_templates(*nc);
+            traits_owner_path.pop_back();
+            continue;
+        }
+        if (c->kind == NodeKind::ClassDecl) {
+            const bool named = !c->children.empty() && c->children[0]
+                               && c->children[0]->kind == NodeKind::NameRef;
+            traits_owner_path.push_back(named ? c->children[0]->text : std::string_view{});
+            for (NodePtr& cc : c->children)
+                if (cc && cc->kind == NodeKind::ClassBody) name_traits_in_templates(*cc);
+            traits_owner_path.pop_back();
+            continue;
+        }
+        if (c->kind != NodeKind::TemplateDecl || c->children.empty() || !c->children.back())
+            continue;
+        Node* fd = c->children.back().get();
+        bool is_static = false;
+        if (fd->kind == NodeKind::DeclModifierList && !fd->children.empty()) {
+            for (const NodePtr& m : fd->children)
+                if (m && m->kind == NodeKind::TokenKw
+                    && (m->keyword_id == KeywordId::Static
+                        || m->keyword_id == KeywordId::Friend))
+                    is_static = true;
+            fd = fd->children.back().get();
+        }
+        if (!fd || fd->kind != NodeKind::FuncDef || fd->children.size() < 4 || !fd->children[0]
+            || !fd->children[3] || fd->children[3]->kind != NodeKind::Block
+            || !body_has_co(*fd->children[3]) || coroutine_name_of(*fd).empty())
+            continue;
+        NodePtr object;
+        if (n.kind == NodeKind::ClassBody && !is_static
+            && !ast_helpers::has_explicit_object_parameter(*fd)) {
+            object = implicit_object_type(*fd, traits_owner_path);
+            if (!object) continue;
+        }
+        std::vector<const Node*> sig;
+        if (!trait_signature(*fd, *fd->children[0], object.get(), sig)) continue;
+        auto alias = make_node(NodeKind::UsingAliasDecl, *fd->children[3]);
+        alias->children.push_back(make_name_ref("__cpplet_coro_traits", *fd->children[3]));
+        alias->children.push_back(traits_promise_name(sig, *fd->children[3]));
+        auto& stmts = fd->children[3]->children;
+        stmts.insert(stmts.begin(), std::move(alias));
+    }
 }
 
 // Build the AST shape `R::promise_type` — used as the type slot of
@@ -6659,8 +6843,8 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
 
     // R::promise_type promise;  (#3249: or the trait's, see above)
     NodePtr promise_t;
-    if (!traits_specialisations.empty() && owner_class.empty()) {
-        promise_t = traits_promise_type(fd, return_type);
+    if (!traits_specialisations.empty()) {
+        promise_t = traits_promise_type(st, fd, return_type, !owner_class.empty());
         if (promise_t) traits_promise_fns[&fd] = deep_copy(*promise_t);
     }
     if (!promise_t) promise_t = make_promise_type_ref(return_type);
@@ -6854,11 +7038,15 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         // need their frame class hoisted to the same namespace.
         if (c->kind == NodeKind::NamespaceDecl) {
             // NamespaceDecl shape: (NameRef? , NamespaceBody)
+            const bool named = !c->children.empty() && c->children[0]
+                               && c->children[0]->kind == NodeKind::NameRef;
+            traits_owner_path.push_back(named ? c->children[0]->text : std::string_view{});
             for (auto& nc : c->children) {
                 if (nc && nc->kind == NodeKind::NamespaceBody) {
                     synth_walk(st, *nc, {});
                 }
             }
+            traits_owner_path.pop_back();
             continue;
         }
         // Recurse into class bodies — a member coroutine gets its
@@ -6879,11 +7067,13 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
             // An unnamed class has no stable key to mangle the synth
             // names with — leave it to the existing Tier 2 skip.
             if (cls_name.empty()) continue;
+            traits_owner_path.push_back(cls_name);
             for (auto& cc : c->children) {
                 if (cc && cc->kind == NodeKind::ClassBody) {
                     synth_walk(st, *cc, cls_name);
                 }
             }
+            traits_owner_path.pop_back();
             continue;
         }
         // #1305 — a definition with decl-specifier keywords (`static`,
@@ -6972,8 +7162,11 @@ void synth_coroutine_frames(SymbolTable& st, Node& root) {
     name_unnamed_coroutine_params(st, root);
     traits_specialisations.clear();
     collect_traits_specialisations(root);
+    traits_owner_path.clear();
+    if (!traits_specialisations.empty()) name_traits_in_templates(root);
+    traits_before_scopes = true;
     synth_walk(st, root, {});
-    traits_specialisations.clear();
+    traits_before_scopes = false;
 }
 
 NodePtr promise_type_via_traits(const Node& fd) {
