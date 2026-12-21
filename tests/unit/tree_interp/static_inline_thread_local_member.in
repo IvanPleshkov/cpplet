@@ -1,0 +1,25 @@
+// #3231 — a `static inline thread_local` data member is one object per
+// thread ([basic.stc.thread]/1), as a namespace-scope `thread_local`
+// is: a `std::thread` sees its own copy, initialised by its initializer.
+#include <thread>
+struct H { static inline thread_local int n = 6; };
+struct K { static thread_local int m; };
+thread_local int K::m = 3;
+thread_local int ok = 5;
+struct Ctr { static inline int plain = 1; };
+template<class T> struct TT { static inline thread_local T t = T(9); };
+int main() {
+    H::n++; ok++; K::m++; Ctr::plain++; TT<int>::t++;
+    int a = 0, b = 0, c = 0, d = 0, e = 0;
+    std::thread([&] {
+        a = H::n; b = ok; c = K::m; d = Ctr::plain; e = TT<int>::t;
+        H::n = 100;
+    }).join();
+    if (b != 5) return 51;
+    if (a != 6) return 50;
+    if (c != 3) return 52;
+    if (d != 2) return 53;
+    if (H::n != 7) return 54;
+    if (e != 9) return 55;
+    return 42;
+}

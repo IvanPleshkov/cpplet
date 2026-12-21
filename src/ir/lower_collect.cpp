@@ -3792,6 +3792,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 // DeclModifierList chain (`static inline T m = …;`).
                 bool has_static = false;
                 bool has_inline = false;
+                bool has_thread_local = false;
                 const Node* vd = mem.get();
                 while (vd && vd->kind == NodeKind::DeclModifierList) {
                     for (const auto& kw : vd->children) {
@@ -3802,6 +3803,10 @@ void Lowerer::collect_static_data_members(const Node& root) {
                         if (kw && kw->kind == NodeKind::TokenKw
                             && kw->keyword_id == KeywordId::Inline) {
                             has_inline = true;
+                        }
+                        if (kw && kw->kind == NodeKind::TokenKw
+                            && kw->keyword_id == KeywordId::ThreadLocal) {
+                            has_thread_local = true;
                         }
                     }
                     vd = wrapped_decl(*vd);
@@ -3872,6 +3877,12 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 gv->start_loc = vd->start_loc;
                 gv->ast_back = def;
                 gv->definition_on_use = definition_on_use;
+                // #3231 — `static inline thread_local int n = 6;`: the
+                // storage duration of the in-class declaration is the
+                // variable's ([dcl.stc]/1 puts `thread_local` on every
+                // declaration of it), one object per thread
+                // ([basic.stc.thread]/1), as for a namespace-scope one.
+                gv->is_thread_local = has_thread_local;
                 global_var_map_[d] = gv.get();
                 static_member_access_scopes_[gv.get()] = cls_scope;
                 // #3191 — an in-class DEFINITION of a class the namespace
