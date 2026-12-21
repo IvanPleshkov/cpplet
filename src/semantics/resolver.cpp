@@ -430,6 +430,61 @@ bool try_functype_template_arg(Node& call, Scope* current,
     return true;
 }
 
+// #1564 — the converse of #1487: `Val<int(N)>`, `I<int(S)>`,
+// `Vals<int(N)...>`. A keyword head over ONE parenthesised bare name is
+// folded by the parser as the function type `int(N)` — the type-id
+// reading [temp.arg]/2 prefers whenever the slot CAN be one, and with no
+// lookup the parser cannot tell. Here it can: when the operand names a
+// VALUE (a variable, an enumerator, a non-type template parameter) and
+// no type, `N` is no parameter-declaration, the slot has no type-id
+// reading, and it is the functional cast `int(N)` ([expr.type.conv]/1).
+// Left as a FunctionType the argument formed the instance `Val<int(42)>`
+// of a non-type parameter, whose value read 0 without a word. The node
+// becomes the parser's functional-cast shape, `CallExpr(T,
+// ArgList(N))`; the head and the operand keep their node identity. A
+// pack-expansion pattern (`int(N)...`) is the same slot one level down.
+bool try_functional_cast_template_arg(Node& arg, Scope* current,
+                                      const SymbolTable& st) {
+    Node* ft = &arg;
+    if (ft->kind == NodeKind::PackExpansion && ft->children.size() == 1
+        && ft->children[0]) {
+        ft = ft->children[0].get();
+    }
+    if (ft->kind != NodeKind::FunctionType || ft->children.size() != 2
+        || ft->is_noexcept || !ft->children[0] || !ft->children[1]) {
+        return false;
+    }
+    Node& head = *ft->children[0];
+    Node& params = *ft->children[1];
+    if (!is_type_node(head) && !names_type_only(head, current, st)) return false;
+    if (params.kind != NodeKind::ParamList || params.children.size() != 1
+        || !params.children[0]) return false;
+    Node& pd = *params.children[0];
+    if (pd.kind != NodeKind::ParamDecl || pd.is_pack
+        || pd.children.size() != 1 || !pd.children[0]) return false;
+    const Node& operand = *pd.children[0];
+    if (operand.kind != NodeKind::NameRef
+        && operand.kind != NodeKind::QualifiedName) return false;
+    auto path = path_of(operand);
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = operand.tu_index;
+    apply_global_qualifier(st, operand, req);
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous || !res.is_value_only()) return false;
+    for (const Declaration* d : res.candidates) {
+        if (!d || d->kind == DeclKind::Function) return false;
+    }
+    NodePtr value = std::move(pd.children[0]);
+    ft->kind = NodeKind::CallExpr;
+    params.kind = NodeKind::ArgList;
+    params.children[0] = std::move(value);
+    return true;
+}
+
 // #3090 — `o.vt<21>`: a static member VARIABLE template named through
 // an object. [expr.ref]/7.1: `E1.E2` where E2 is a static data member
 // designates that member. The parser has no lookup, so it folds
@@ -1084,6 +1139,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     }
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {
+            if (c) try_functional_cast_template_arg(*c, here, st);
             if (c) try_functype_template_arg(*c, here, st);
             if (c) try_array_type_template_arg(*c, here, st);
             if (c) try_subscript_template_arg(*c, here, st);

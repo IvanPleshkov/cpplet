@@ -1,0 +1,43 @@
+// #1564 / #2815 — a functional cast as a non-type template argument
+// ([temp.arg]/2: the type-id reading wins only when the slot CAN be a
+// type-id). A literal or expression operand is no parameter-declaration;
+// a NAME operand that lookup finds to be a value (a local hiding a type,
+// a non-type template parameter, a namespace-scope constant, an
+// enumerator, a non-type pack) is none either.
+template <int N> struct I { static constexpr int v = N; };
+template <class R, int N> int f() { return I<R(N)>::v; }
+template <long N> int fl() { return I<int(N)>::v; }
+template <int N> int tn() { return N; }
+template <double X> int nd() { return X == 0.25 ? 1 : 0; }
+template <int... V> struct Vals { static constexpr int s = (0 + ... + V); };
+template <long... N> int fv() { return Vals<int(N)...>::s; }
+template <long... N> struct H { using T = Vals<int(N)...>; };
+namespace nn { constexpr int Q = 9; }
+enum E { e0, e5 = 5 };
+struct S {};
+struct T2 {};
+template <class F> struct IsFn { static constexpr bool v = false; };
+template <class R, class A> struct IsFn<R(A)> { static constexpr bool v = true; };
+
+int main() {
+    constexpr int S = 5;   // hides `struct S`
+    if (I<int(S)>::v != 5) return 50;
+    if (f<int, 7>() != 7) return 51;
+    if (fl<42>() != 42) return 52;
+    if (tn<char(300) + 0>() != 44) return 53;
+    if (tn<int(bool(7))>() != 1) return 54;
+    if (I<int(8)>::v != 8) return 55;
+    if (I<decltype(1)(9)>::v != 9) return 56;
+    int r = tn<int(42L)>();
+    if (r != 42) return 57;
+    if (nd<double(0.25f)>() != 1) return 58;
+    if (I<int(nn::Q)>::v != 9) return 59;
+    if (I<int(e5)>::v != 5) return 60;
+    if (fv<40, 2>() != 42) return 61;
+    if (H<40, 2>::T::s != 42) return 62;
+    // a TYPE operand keeps the function type
+    if (!IsFn<int(T2)>::v) return 63;
+    if (!IsFn<int(long)>::v) return 64;
+    if (IsFn<int>::v) return 65;
+    return 42;
+}

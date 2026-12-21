@@ -65,6 +65,37 @@ bool never_a_declarator(const Node* e) {
     }
 }
 
+// #1564 — an operand no parameter-declaration can spell, so `T(e)` has no
+// function-type reading ([dcl.fct]/1: a parameter is a decl-specifier-seq
+// and a declarator). `never_a_declarator`'s set, minus the binary `*` /
+// `&` / `&&` (`A * b` is the parameter `b` of type `A*`), plus a nested
+// functional cast over such an operand (`int(bool(7))`: `bool (7)` is no
+// parameter, `bool (x)` is one).
+bool never_a_parameter(const Node* e) {
+    if (!e) return false;
+    // `T(a, b)`: the comma separates PARAMETERS in the function-type
+    // reading (#1565), so the list is none only when no element is one.
+    if (e->kind == NodeKind::CommaExpr) {
+        return e->children.size() == 2
+            && never_a_parameter(e->children[0].get())
+            && never_a_parameter(e->children[1].get());
+    }
+    if (e->kind == NodeKind::BinaryOp) {
+        return e->punct_id != PunctuatorId::Star
+            && e->punct_id != PunctuatorId::Amp
+            && e->punct_id != PunctuatorId::LogicalAnd;
+    }
+    if (e->kind == NodeKind::CallExpr && e->children.size() == 2
+        && e->children[0] && e->children[1]
+        && (e->children[0]->kind == NodeKind::BuiltinType
+            || e->children[0]->kind == NodeKind::DecltypeExpr)
+        && e->children[1]->kind == NodeKind::ArgList) {
+        const auto& args = e->children[1]->children;
+        return args.size() == 1 && never_a_declarator(args[0].get());
+    }
+    return never_a_declarator(e);
+}
+
 // #3133 — a token no declarator is ever followed by. After the
 // parenthesised `(D)` of `T (D)` a declaration continues only with `;`,
 // `,`, `=`, a braced initializer, `[` or `(`; an operator here
@@ -405,12 +436,23 @@ public:
             && !angle::find_enclosing_angle(
                    p, index_alive_offset(p, i, -1),
                    angle::kBackFuncCallDeclarator).found;
+        // #1564 — after a `<` that opens a template-argument list the
+        // slot is a type-id when it can be one ([temp.arg]/2), and that
+        // is why `<` stays out of the binary set above. An operand no
+        // parameter can spell (`nt<int(42L)>`, `tn<char(300) + 0>`,
+        // `tn<int(bool(7))>`, `V<decltype(1)(9)>`) leaves `T(e)` no
+        // type-id reading, and as the operand of a less-than it is an
+        // expression too: the functional cast is its only reading.
+        const bool less_value_operand = is_punct(left, PunctuatorId::Less)
+            && tail_is_paren_expr && tail->children.size() == 1
+            && never_a_parameter(tail->children[0].get());
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
                 || is_binary_infix_punct(peek(p, i, -1))
                 || is_infix_star_amp(peek(p, i, -1))
                 || unmatched_less
-                || unmatched_greater)) {
+                || unmatched_greater
+                || less_value_operand)) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
