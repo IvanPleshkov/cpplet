@@ -1,0 +1,39 @@
+// #3279 -- `alignas(T)` with a polymorphic `T` counts the vptr.
+#include <new>
+struct B { int b; virtual ~B() {} };
+template<class T> struct Al { alignas(T) char c; };
+struct Bn { alignas(B) char c; };
+struct D : B { char x; };
+struct Dn { alignas(D) char c; };
+struct H { B m; };
+struct Hn { alignas(H) char c; };
+struct V : virtual B {};
+struct Vn { alignas(V) char c; };
+struct I { virtual int f() = 0; };
+struct In { alignas(I) char c; };
+struct J : I { char k; int f() override { return k; } };
+struct Jn { alignas(J) char c; };
+struct Later;
+struct Plain { char c; void f(); };
+struct Pn { alignas(Plain) char c; };
+template<class T> struct Slot {
+  alignas(T) unsigned char buf[sizeof(T)];
+  T* get() { return std::launder(reinterpret_cast<T*>(buf)); }
+};
+struct alignas(B) Cls { char c; };
+struct Two { char a; alignas(B) char c; char d; };
+int main() {
+  const int p = alignof(void*);
+  if (alignof(Al<B>) != p || sizeof(Al<B>) != p) return 50;
+  if (alignof(Bn) != p || alignof(B) != p) return 51;
+  if (alignof(Dn) != p || alignof(Hn) != p || alignof(Vn) != p) return 52;
+  if (alignof(In) != p || alignof(Jn) != p || alignof(Pn) != 1) return 53;
+  if (sizeof(Slot<J>) != sizeof(J) || alignof(Slot<J>) != alignof(J)) return 54;
+  if (alignof(Cls) != p || sizeof(Two) != 2 * p) return 55;
+  Slot<J> s; I* i = new (s.buf) J; static_cast<J*>(i)->k = 7;
+  if (i->f() != 7 || s.get()->k != 7) return 56;
+  if (sizeof(B) != 2 * sizeof(void*) || sizeof(H) != sizeof(B)) return 57;
+  alignas(B) char local[3]; if (reinterpret_cast<unsigned long>(local) % p) return 58;
+  s.get()->~J();
+  return 42;
+}

@@ -980,6 +980,32 @@ void Lowerer::flatten_one_class(Class* cls) {
 // (`Class::flattened`), so flatten it — and, since its layout reads them,
 // the classes of its by-value members — before asking. Never before
 // `flatten_class_fields` began (the bases are resolved by then).
+// `class_declares_dynamic` before the class's member functions are
+// collected: read off the class body's `virtual` specifiers. An overrider
+// not spelled `virtual` is caught through the base that declares it.
+static bool declared_dynamic_by_ast(const Class& c, int depth) {
+    if (depth > 64) return false;
+    for (std::size_t k = 0; k < c.base_is_virtual.size(); ++k)
+        if (c.base_is_virtual[k]) return true;
+    for (const Class* b : c.bases)
+        if (b && declared_dynamic_by_ast(*b, depth + 1)) return true;
+    if (!c.ast_back) return false;
+    for (const auto& body : c.ast_back->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : body->children) {
+            const Node* m = member.get();
+            while (m && m->kind == NodeKind::DeclModifierList) {
+                for (const auto& k : m->children)
+                    if (k && k->kind == NodeKind::TokenKw
+                        && k->keyword_id == KeywordId::Virtual)
+                        return true;
+                m = m->children.empty() ? nullptr : m->children.back().get();
+            }
+        }
+    }
+    return false;
+}
+
 void Lowerer::flatten_for_layout(TypePtr t) {
     if (!flatten_started_) return;
     while (t && t->kind == TypeKind::Array) t = t->array.elem;
@@ -989,6 +1015,8 @@ void Lowerer::flatten_for_layout(TypePtr t) {
     flatten_one_class(c);
     if (!c->flattened) return;      // being flattened: a class containing itself
     layout_ready_.insert(c);
+    // #3279 — its vtable is built later, and the vptr counts already.
+    c->declared_dynamic = declared_dynamic_by_ast(*c, 0);
     // Its `fields` hold a slot per base and virtual base too.
     for (const Field& f : c->fields) flatten_for_layout(f.type);
 }

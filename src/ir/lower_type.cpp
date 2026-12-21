@@ -70,7 +70,8 @@ struct SizeAlign {
 SizeAlign type_layout(const ::target::Target& tg, TypePtr t);
 
 bool class_is_dynamic(const Class* cls) {
-    return !cls->vtable.empty() || !cls->virtual_subobjects.empty();
+    return !cls->vtable.empty() || !cls->virtual_subobjects.empty()
+        || cls->declared_dynamic;
 }
 
 // A `fields` entry that is a (virtual or non-virtual) BASE subobject

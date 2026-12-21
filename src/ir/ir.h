@@ -2021,6 +2021,10 @@ struct Class {
     // chains preserve slot positions base ↔ derived, so backends can
     // index by slot directly. Empty for classes without virtuals.
     std::vector<Function*> vtable;
+    // The class is dynamic ([class.virtual]/1) by its declarations: set for
+    // a class whose layout is asked for while classes are still flattened
+    // (`alignas(T)`), before its `vtable` is built.
+    bool declared_dynamic = false;
     // #2300 T7d-1 — the class's virtual functions as the C++ ABI reads
     // them (`target::VirtualSet`: the ones it declares, in declaration
     // order, each with every base function it overrides) and its vtable
