@@ -1448,40 +1448,162 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     return rep;
 }
 
-// Locate a `co_await` / `co_yield` nested INSIDE an expression, and
-// return the child slot holding it so the caller can replace it.
-// Children are searched before the node itself, so the innermost
-// suspension of `co_await (co_await e)` comes back first — it has to
-// run first. Nested function bodies and statement lists are skipped:
-// their co_* nodes belong to another statement list and get rewritten
-// when the walk reaches it.
-NodePtr* find_embedded_co(NodePtr& slot) {
-    if (!slot) return nullptr;
-    Node& n = *slot;
+// True when `n` holds a `co_await` / `co_yield` of THIS statement list.
+// Nested function bodies and statement lists are skipped: their co_*
+// nodes belong to another statement list and get rewritten when the walk
+// reaches it.
+bool has_suspend(const Node& n) {
     switch (n.kind) {
         case NodeKind::LambdaExpr:
         case NodeKind::FuncDef:
         case NodeKind::CtorDef:
         case NodeKind::DtorDef:
         case NodeKind::Block:
-            return nullptr;
+            return false;
+        case NodeKind::CoAwaitExpr:
+        case NodeKind::CoYieldExpr:
+            return true;
         default:
             break;
     }
-    for (NodePtr& ch : n.children) {
-        if (NodePtr* found = find_embedded_co(ch)) return found;
-    }
-    if (n.kind == NodeKind::CoAwaitExpr || n.kind == NodeKind::CoYieldExpr) {
-        return &slot;
-    }
-    return nullptr;
+    for (const NodePtr& c : n.children)
+        if (c && has_suspend(*c)) return true;
+    return false;
 }
 
-NodePtr* find_embedded_co_in_stmt(Node& stmt) {
-    for (NodePtr& ch : stmt.children) {
-        if (NodePtr* found = find_embedded_co(ch)) return found;
+// Counter used by the flatten passes (and the conditional hoist below)
+// — bumped each time a fresh label name is needed. Reset at the start of
+// each `process_funcdef`.
+int flatten_label_counter = 0;
+
+// `__frame->F = (cond) ? true : false;` into a fresh `bool` frame member
+// `F`, which the rest of the statement reads after the suspend points the
+// branch below it may hold; null when the frame cannot take a member.
+NodePtr store_branch_flag(SymbolTable& st, NodePtr cond, Declaration* frame_decl,
+                          std::string_view fld, const Node& src) {
+    auto bool_t = make_node(NodeKind::BuiltinType, src);
+    bool_t->keyword_id = KeywordId::Bool;
+    if (!add_awaiter_field(st, coro_frame_body_for_spill, bool_t.get(), fld, src))
+        return nullptr;
+    auto lit = [&](KeywordId v) {
+        auto b = make_node(NodeKind::BoolLit, src);
+        b->keyword_id = v;
+        return b;
+    };
+    // The condition is contextually converted to `bool` ([expr.log.and]/1,
+    // [expr.cond]/1): the operand of a `?:` condition, never a `bool`
+    // copy-initialisation (an `explicit operator bool` would not take it).
+    auto tern = make_node(NodeKind::TernaryExpr, src);
+    tern->children.push_back(std::move(cond));
+    tern->children.push_back(lit(KeywordId::True));
+    tern->children.push_back(lit(KeywordId::False));
+    auto assign = make_node(NodeKind::BinaryOp, src);
+    assign->punct_id = PunctuatorId::Assign;
+    assign->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
+    assign->children.push_back(std::move(tern));
+    return make_expr_stmt(std::move(assign), src);
+}
+
+// Hoist the suspend protocol of every `co_await` / `co_yield` in the
+// expression at `slot` into `pre`, in evaluation order, and leave each
+// one's `await_resume()` call where it was. A suspend point evaluated
+// only CONDITIONALLY stays conditional (#3245): the right operand of a
+// built-in `&&` / `||` ([expr.log.and]/1, [expr.log.or]/1) and the arms
+// of a `?:` ([expr.cond]/1) hoist under a jump on the left operand /
+// condition, whose value a `bool` frame member keeps for the statement:
+//
+//   __frame->__sc_K = (L) ? true : false;
+//   if (__frame->__sc_K) {} else goto __sc_end_K;    // `||`: if (F) goto
+//   <the protocols of R>
+//   __sc_end_K: {}
+//   … __frame->__sc_K && R' …                         // R' reads await_resume()
+//
+// and the operands a built-in comma sequences BEFORE a suspend point
+// ([expr.comma]/1) are hoisted ahead of it as statements of their own
+// (#3244), instead of running after the protocol in the statement left
+// behind. An overloaded `&&` / `||` / `,` (a call: both operands are
+// evaluated) is walked like any other expression.
+void hoist_suspends(SymbolTable& st, NodePtr& slot, Declaration* frame_decl,
+                    std::vector<NodePtr>& pre) {
+    if (!slot || !has_suspend(*slot)) return;
+    Node& n = *slot;
+    const bool builtin = !n.resolved_decl;
+    const bool logical = n.kind == NodeKind::BinaryOp && builtin && n.children.size() == 2
+                         && (n.punct_id == PunctuatorId::LogicalAnd
+                             || n.punct_id == PunctuatorId::LogicalOr)
+                         && n.children[0] && n.children[1] && has_suspend(*n.children[1]);
+    const bool conditional = n.kind == NodeKind::TernaryExpr && n.children.size() == 3
+                             && n.children[0] && n.children[1] && n.children[2]
+                             && (has_suspend(*n.children[1]) || has_suspend(*n.children[2]));
+    if ((logical || conditional) && coro_frame_body_for_spill) {
+        hoist_suspends(st, n.children[0], frame_decl, pre);
+        const int k = ++flatten_label_counter;
+        std::string_view fld = st.intern("__sc_" + std::to_string(k));
+        std::string_view end_lbl = st.intern("__sc_end_" + std::to_string(k));
+        NodePtr store = store_branch_flag(st, std::move(n.children[0]), frame_decl, fld, n);
+        if (store) {
+            pre.push_back(std::move(store));
+            n.children[0] = make_arrow_access(frame_ref(frame_decl, n), fld, n);
+            auto flag = [&] { return make_arrow_access(frame_ref(frame_decl, n), fld, n); };
+            if (logical) {
+                if (n.punct_id == PunctuatorId::LogicalAnd) {
+                    pre.push_back(unless_cond(flag(), make_goto_stmt(end_lbl, n), n));
+                } else {
+                    auto if_goto = make_node(NodeKind::IfStmt, n);
+                    if_goto->children.push_back(flag());
+                    if_goto->children.push_back(make_goto_stmt(end_lbl, n));
+                    pre.push_back(std::move(if_goto));
+                }
+                hoist_suspends(st, n.children[1], frame_decl, pre);
+            } else {
+                std::string_view else_lbl = st.intern("__sc_else_" + std::to_string(k));
+                pre.push_back(unless_cond(flag(), make_goto_stmt(else_lbl, n), n));
+                hoist_suspends(st, n.children[1], frame_decl, pre);
+                pre.push_back(make_goto_stmt(end_lbl, n));
+                pre.push_back(make_label_stmt(else_lbl, nullptr, n));
+                hoist_suspends(st, n.children[2], frame_decl, pre);
+            }
+            pre.push_back(make_label_stmt(end_lbl, nullptr, n));
+            return;
+        }
+        // No frame member: `n.children[0]` was not moved (the store is
+        // built only once the member is in place).
     }
-    return nullptr;
+    if (n.kind == NodeKind::CommaExpr && builtin && n.children.size() >= 2) {
+        std::size_t last = 0;
+        for (std::size_t i = 0; i < n.children.size(); ++i)
+            if (n.children[i] && has_suspend(*n.children[i])) last = i;
+        if (last > 0) {
+            for (std::size_t i = 0; i < last; ++i) {
+                if (!n.children[i]) continue;
+                hoist_suspends(st, n.children[i], frame_decl, pre);
+                pre.push_back(make_expr_stmt(std::move(n.children[i]), n));
+            }
+            n.children.erase(n.children.begin(),
+                             n.children.begin() + static_cast<std::ptrdiff_t>(last));
+            if (n.children.size() == 1) {
+                NodePtr only = std::move(n.children[0]);
+                slot = std::move(only);   // `n` is gone from here on
+            }
+            hoist_suspends(st, slot, frame_decl, pre);
+            return;
+        }
+    }
+    if (n.kind == NodeKind::CoAwaitExpr || n.kind == NodeKind::CoYieldExpr) {
+        // The innermost suspension of `co_await (co_await e)` runs first.
+        for (NodePtr& ch : n.children) hoist_suspends(st, ch, frame_decl, pre);
+        std::vector<NodePtr> rep = build_co_sequence(st, n, frame_decl);
+        if (rep.empty()) return;
+        NodePtr resume_stmt = std::move(rep.back());
+        rep.pop_back();
+        if (!resume_stmt || resume_stmt->kind != NodeKind::ExprStmt
+            || resume_stmt->children.empty() || !resume_stmt->children[0])
+            return;
+        for (NodePtr& s : rep) pre.push_back(std::move(s));
+        slot = std::move(resume_stmt->children[0]);
+        return;
+    }
+    for (NodePtr& ch : n.children) hoist_suspends(st, ch, frame_decl, pre);
 }
 
 void rewrite_co_constructs(Node& node, Declaration* frame_decl,
@@ -1548,20 +1670,10 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                  || c.kind == NodeKind::CoReturnStmt
                  || cond_only)) {
             std::vector<NodePtr> pre;
-            while (NodePtr* slot = cond_only ? find_embedded_co(c.children[0])
-                                             : find_embedded_co_in_stmt(c)) {
-                std::vector<NodePtr> rep =
-                    build_co_sequence(st, **slot, frame_decl);
-                if (rep.empty()) break;
-                NodePtr resume_stmt = std::move(rep.back());
-                rep.pop_back();
-                if (!resume_stmt || resume_stmt->kind != NodeKind::ExprStmt
-                    || resume_stmt->children.empty()
-                    || !resume_stmt->children[0]) {
-                    break;
-                }
-                *slot = std::move(resume_stmt->children[0]);
-                for (NodePtr& s : rep) pre.push_back(std::move(s));
+            if (cond_only) {
+                hoist_suspends(st, c.children[0], frame_decl, pre);
+            } else {
+                for (NodePtr& ch : c.children) hoist_suspends(st, ch, frame_decl, pre);
             }
             if (!pre.empty()) {
                 // `c` binds the Node, not the vector slot, so it stays
@@ -1585,10 +1697,6 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         rewrite_co_constructs(c, frame_decl, final_label, st);
     }
 }
-
-// Counter used by the flatten passes — bumped each time a fresh
-// label name is needed. Reset at the start of each `process_funcdef`.
-int flatten_label_counter = 0;
 
 // Convert
 //   if (cond) { ... co_yield ... }                     // co_* in then

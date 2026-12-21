@@ -1,0 +1,64 @@
+// #3245 / #3244 — a suspend point evaluated only conditionally stays
+// conditional, and the operands sequenced before it run first: the right
+// operand of `&&` / `||`, the arms of `?:` and the operands of a comma.
+// `trace` records each event as a digit: 1 await_ready, 2 await_suspend,
+// 3 await_resume, 4 f(), 5 ~Lc.
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+long long trace = 0;
+void ev(int d) { trace = trace * 10 + d; }
+struct Aw { int v; bool await_ready() { ev(1); return false; } void await_suspend(std::coroutine_handle<>) { ev(2); } int await_resume() { ev(3); return v; } };
+struct Flag { bool b; explicit operator bool() const { return b; } };
+int f() { ev(4); return 1; }
+bool no() { return false; }
+bool yes() { return true; }
+// Runs `g` to completion; returns its last yield.
+int run(Gen g) { while (!g.h.done()) g.h.resume(); int v = g.h.promise().cur; g.h.destroy(); return v; }
+
+Gen and_false() { bool b = no() && co_await Aw{1} == 1; co_yield b ? 5 : 6; }
+Gen and_true() { bool b = yes() && co_await Aw{1} == 1; co_yield b ? 5 : 6; }
+Gen or_true() { bool b = yes() || co_await Aw{2} == 2; co_yield b ? 7 : 8; }
+Gen or_false() { bool b = no() || co_await Aw{2} == 3; co_yield b ? 7 : 8; }
+Gen cond_untaken() { int v = no() ? co_await Aw{3} : 9; co_yield v; }
+Gen cond_taken() { int v = yes() ? co_await Aw{3} : 9; co_yield v; }
+Gen cond_else() { int v = no() ? 1 : co_await Aw{4} + 10; co_yield v; }
+Gen in_if(int k) { if (k > 0 && co_await Aw{k} == 2) co_yield 20; else co_yield 21; }
+Gen in_while() { int n = 0; while (n < 3 && co_await Aw{n} >= 0) ++n; co_yield n; }
+Gen nested() { bool b = no() && (yes() || co_await Aw{1} == 1); bool c = yes() && (no() || co_await Aw{5} == 5); co_yield b * 10 + c; }
+Gen explicit_bool() { Flag fl{false}; bool b = fl && co_await Aw{1} == 1; co_yield b; }
+Gen both_sides() { int x = co_await Aw{2} + (no() ? co_await Aw{3} : 4); co_yield x; }
+Gen ret_short() { co_return; }
+Gen comma() { int x = (f(), co_await Aw{7}); co_yield x; }
+Gen comma3() { int x = (co_await Aw{1}, f(), co_await Aw{6}); co_yield x; }
+Gen comma_in_cond() { if ((f(), co_await Aw{0})) co_yield 1; else co_yield 2; }
+
+int main() {
+  trace = 0; if (run(and_false()) != 6 || trace != 0) return 50;
+  trace = 0; if (run(and_true()) != 5 || trace != 123) return 51;
+  trace = 0; if (run(or_true()) != 7 || trace != 0) return 52;
+  trace = 0; if (run(or_false()) != 8 || trace != 123) return 53;
+  trace = 0; if (run(cond_untaken()) != 9 || trace != 0) return 54;
+  trace = 0; if (run(cond_taken()) != 3 || trace != 123) return 55;
+  trace = 0; if (run(cond_else()) != 14 || trace != 123) return 56;
+  trace = 0; if (run(in_if(0)) != 21 || trace != 0) return 57;
+  trace = 0; if (run(in_if(2)) != 20 || trace != 123) return 58;
+  trace = 0; if (run(in_while()) != 3 || trace != 123123123) return 59;
+  trace = 0; if (run(nested()) != 1 || trace != 123) return 60;
+  trace = 0; if (run(explicit_bool()) != 0 || trace != 0) return 61;
+  trace = 0; if (run(both_sides()) != 6 || trace != 123) return 62;
+  trace = 0; if (run(comma()) != 7 || trace != 4123) return 63;
+  trace = 0; if (run(comma3()) != 6 || trace != 1234123) return 64;
+  trace = 0; if (run(comma_in_cond()) != 2 || trace != 4123) return 65;
+  return 42;
+}
