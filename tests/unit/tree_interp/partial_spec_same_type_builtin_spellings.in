@@ -1,0 +1,33 @@
+// #1615: [dcl.type.simple] — `signed` is `int`, `unsigned` is `unsigned
+// int`, `long int` is `long`: one type, however spelled, so `CT<P, P>`
+// matches; `char`, `signed char` and `unsigned char` stay three types.
+struct X1 { int a; }; struct X2 { int a; };
+template<class T> struct Box { T t; }; template<class T> struct Tag { T t; };
+using AX = X1; using AB = Box<int>;
+template<class P, class Q> struct CT { static constexpr int v = 1; };
+template<class P> struct CT<P, P> { static constexpr int v = 2; };
+enum E1 : int { e1 }; enum E2 : int { e2 };
+int main() {
+  if (CT<X1, X2>::v != 1) return 50;
+  if (CT<AX, X2>::v != 1) return 51;
+  if (CT<AX, X1>::v != 2) return 52;
+  if (CT<Box<int>, Tag<int>>::v != 1) return 53;
+  if (CT<AB, Tag<int>>::v != 1) return 54;
+  if (CT<AB, Box<int>>::v != 2) return 55;
+  if (CT<Box<int>, Box<unsigned>>::v != 1) return 56;
+  if (CT<E1, E2>::v != 1) return 57;
+  if (CT<E1, int>::v != 1) return 58;
+  if (CT<int, signed>::v != 2) return 59;
+  if (CT<signed int, int>::v != 2) return 60;
+  if (CT<unsigned, unsigned int>::v != 2) return 61;
+  if (CT<long, long int>::v != 2) return 62;
+  if (CT<signed long, long>::v != 2) return 63;
+  if (CT<short, short int>::v != 2) return 64;
+  if (CT<long long, signed long long int>::v != 2) return 65;
+  if (CT<unsigned long, long unsigned int>::v != 2) return 66;
+  if (CT<signed char, char>::v != 1) return 67;
+  if (CT<unsigned char, char>::v != 1) return 68;
+  if (CT<Box<signed>, Box<int>>::v != 2) return 69;
+  if (CT<long, long long>::v != 1) return 70;
+  return 42;
+}

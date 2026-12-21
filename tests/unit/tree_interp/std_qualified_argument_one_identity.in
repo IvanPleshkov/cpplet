@@ -1,0 +1,18 @@
+// #1658: a WRITTEN `std::` / `chrono::` qualifier on a template argument
+// does not split instance identity — the qualified and the alias /
+// unqualified spellings of one type are one type.
+#include <chrono>
+#include <utility>
+#include <type_traits>
+using namespace std::chrono;
+using namespace std;
+template<class T> struct W { static int& n() { static int c = 0; return c; } };
+int main() {
+  if (!is_same_v<system_clock::time_point, time_point<system_clock, system_clock::duration>>) return 50;
+  if (!is_same_v<system_clock::time_point, time_point<system_clock, nanoseconds>>) return 51;
+  if (!is_same_v<system_clock::time_point, std::chrono::time_point<std::chrono::system_clock, std::chrono::duration<std::int64_t, std::nano>>>) return 52;
+  W<std::pair<int,int>>::n() = 3;
+  if (W<pair<int,int>>::n() != 3) return 53;
+  if (!is_same_v<duration<std::int64_t, std::ratio<1, 1000>>, milliseconds>) return 54;
+  return 42;
+}
