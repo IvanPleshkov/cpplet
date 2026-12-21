@@ -1,0 +1,56 @@
+// `x = y` for a class `X` whose only declared `operator=` cannot take
+// `y` calls the implicit copy / move assignment when `y` converts to `X`
+// — through a conversion function of `y`'s class or a converting
+// constructor of `X` ([over.match.oper]/3, [class.copy.assign]/2). The
+// declared operator is not a fallback: `coroutine_handle<>::operator=
+// (nullptr_t)` used to run for `h = handle_of_P` and null `h`.
+#include <coroutine>
+
+struct P {};
+std::coroutine_handle<> pending;
+struct G { std::coroutine_handle<P> h; };
+
+struct H {
+    H() = default;
+    H(int v) : v_(v + 100) {}
+    H& operator=(decltype(nullptr)) { v_ = 0; return *this; }
+    int v_ = 5;
+};
+struct D {
+    int q = 7;
+    operator H() const { H h; h.v_ = q; return h; }
+};
+struct K {
+    K() = default;
+    K& operator=(int) { v_ = -1; return *this; }
+    int v_ = 3;
+};
+struct E { operator K() const { K k; k.v_ = 9; return k; } };
+
+int main() {
+    int x = 0;
+    G g;
+    g.h = std::coroutine_handle<P>::from_address(&x);
+    pending = g.h;                               // a namespace-scope handle
+    if (pending.address() != &x) return 50;
+    std::coroutine_handle<> loc;
+    loc = g.h;
+    if (loc.address() != &x) return 51;
+    pending = nullptr;
+    if (pending) return 52;
+    H h;
+    D d;
+    h = d;                                       // D::operator H, then H's move
+    if (h.v_ != 7) return 53;
+    h = 4;                                       // H(int), then H's move
+    if (h.v_ != 104) return 54;
+    h = nullptr;
+    if (h.v_ != 0) return 55;
+    K k;
+    E e;
+    k = e;
+    if (k.v_ != 9) return 56;
+    k = 1;
+    if (k.v_ != -1) return 57;
+    return 42;
+}

@@ -950,6 +950,40 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         }
                     }
                 }
+                // The class's own assignment when the resolver's comparison
+                // says it is the function `x = y` calls: no declared
+                // `operator=` is viable and the implicit copy / move
+                // assignment is, through a conversion function of the right
+                // operand's class (`h = g.h` with `coroutine_handle<P>::
+                // operator coroutine_handle<>()`) or a converting
+                // constructor (#2785) — the null target, whose arm converts
+                // the operand. `find_method` below would hand back the only
+                // user operator whatever its parameter: `operator=(nullptr_t)`
+                // ran with the handle as its argument and nulled `h`. The
+                // comparison needs the right operand's type, which a
+                // body-block local does not have in the binding pass (the
+                // #1089 note below): such a site is left to lowering.
+                if (!target && op_name == "operator=") {
+                    if (binding_pass_ && !rhs_t) return nullptr;
+                    const ImplicitAssignmentPick implicit =
+                        select_implicit_assignment(n, st_, current_scope_);
+                    if (implicit.kind != ImplicitAssignmentPick::None) {
+                        // Its synthesized body when the class has one (a
+                        // non-trivial assignment: a base's or a member's
+                        // user operator runs in it), else the null target.
+                        const bool move = implicit.kind == ImplicitAssignmentPick::Move;
+                        for (Function* fn : recv_cls->methods) {
+                            if (!fn || !fn->implicitly_declared || fn->name != op_name
+                                || fn->owning_class != recv_cls || fn->params.size() != 2
+                                || !fn->params[1] || !fn->params[1]->type) continue;
+                            const TypePtr type = fn->params[1]->type;
+                            if (type->kind == TypeKind::Reference
+                                && type->ref_is_rvalue == move)
+                                return fn;
+                        }
+                        return nullptr;
+                    }
+                }
                 bool ambig = false;
                 if (!target)
                     target = find_method(recv_cls, op_name, ambig,
