@@ -1,0 +1,128 @@
+// #3284 — [class.temporary]/4: a temporary of the full-expression that holds
+// a `co_await` or a `co_yield` lives until that full-expression ends, across
+// the suspension: one in the awaiter's initializer, one the awaiter refers to
+// (`co_await X{}` with `A& X::operator co_await()`, `RA mk(const S&)` called
+// with `S(5)`, `5` or `"abc"` converted for a reference parameter), and one of
+// an operand evaluated before the suspension. They end after the awaiter, in
+// reverse order of construction, or by `destroy()`.
+// Values: clang 18. g++ 13 stops with an internal error (lower_stmt, gimple-low.cc)
+// on a temporary with a destructor left of `&& co_await`; it agrees on the rest.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int) { ev("rv"); }
+    void unhandled_exception() { ev("unh"); }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+void run(G g) { while (!g.h.done()) g.h.resume(); g.h.destroy(); }
+void stop(G g, int n) { while (n--) g.h.resume(); ev("D"); g.h.destroy(); }   // destroy() after n resumes
+std::suspend_always sus() { return {}; }
+#include <string>
+struct S { int v; S(int k) : v(k) { ev("+S", v); } S(const S&) = delete; ~S() { ev("~S", v); }
+           S& self() { return *this; } struct A aw() const; };
+struct A { int v; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) { ev("s", v); }
+           int await_resume() { ev("r", v); return v; } ~A() { ev("~A", v); } };
+A S::aw() const { return A{v}; }
+struct RA { const S& s; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+            int await_resume() { ev("r", s.v); return s.v; } ~RA() { ev("~RA"); } };
+struct RI { const int& i; RI(const int& x) : i(x) {} bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+            int await_resume() { ev("r", i); return i; } };
+struct X { A inner{5}; A& operator co_await() { return inner; } ~X() { ev("~X"); } };
+struct RStr { const std::string& s; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+              int await_resume() { return static_cast<int>(s.size()); } };
+struct TH { int v; TH(int k) : v(k) { if (k == 9) throw 1; ev("+T", v); } ~TH() { ev("~T", v); } };
+RA mk(const S& s) { return RA{s}; }
+RI mi(const int& i) { return RI(i); }
+RStr ms(const std::string& s) { return RStr{s}; }
+A two(const S&, const TH&) { return A{1}; }
+A val(S&& a, const S& b) { return A{a.v + b.v}; }
+template<class T> RA tmk(T&& t) { return RA{t}; }
+int nx() { ev("n"); return 8; }
+G c1() { int y = (S(9), co_await A{3}); co_return y; }              // an operand of the comma before it
+G c2() { int y = co_await A{S(11).v}; co_return y; }                // in the awaiter's initializer
+G c3() { int y = co_await X{}; co_return y; }                       // the awaiter is a member of X{}
+G c4() { co_await mk(S(5)); ev("e"); co_await RA{S(6)}; co_return 1; }   // bound by the awaiter
+G c5() { co_await S(5).self().aw(); co_await mk(S(6).self()); co_return 1; }
+G c6() { co_await val(S(1), S(2)); co_return co_await mk(S(3)); }
+G c7() { for (int i = 0; i < 2; ++i) if (co_await mk(S(i)) == 1) ev("one"); co_return 1; }
+G c8(bool b) { int a = b ? co_await mk(S(3)) : co_await mk(S(4)); ev("a", a); co_return a; }
+G c9() { bool b = S(7).v && co_await mk(S(3)); ev("a", b); co_return 1; }
+G d1() { int k = (S(1), S(2).v, nx(), co_await A{7}); ev("k", k); co_return 1; }
+G d2() { try { co_await two(S(1), TH(9)); } catch (int) { ev("h"); } co_await two(S(1), TH(2)); co_return 1; }
+G d3() { co_await tmk(S(5)); S q(9); co_await tmk(q); co_return 1; }
+G d4() { co_await RI(5); co_await mi(nx()); short k = 3; co_await mi(k); co_return 1; }   // a scalar temporary
+G d5() { int a = co_await ms("abcd"); int b = co_await ms(std::string("abc")); ev("a", a * 10 + b); co_return 1; }
+G d6() { co_await mk(8); co_return 1; }                             // S(int)
+struct Y {
+  struct promise_type : G::promise_type {
+    const S* p = nullptr;
+    Y get_return_object() { return Y{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(const S& s) { p = &s; return {}; }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+Y y1() { co_yield S(5); co_yield 6; co_return 1; }                  // read by the consumer while suspended
+void take(Y y) { for (y.h.resume(); !y.h.done(); y.h.resume()) ev("got", y.h.promise().p->v); y.h.destroy(); }
+int main() {
+  run(c1());
+  if (!logged("+S9 s3 r3 ~A3 ~S9 rv ")) return 50;
+  run(c2());
+  if (!logged("+S11 s11 r11 ~A11 ~S11 rv ")) return 51;
+  run(c3());
+  if (!logged("s5 r5 ~X ~A5 rv ")) return 52;
+  run(c4());
+  if (!logged("+S5 r5 ~RA ~S5 e +S6 r6 ~RA ~S6 rv ")) return 53;
+  run(c5());
+  if (!logged("+S5 s5 r5 ~A5 ~S5 +S6 r6 ~RA ~S6 rv ")) return 54;
+  run(c6());
+  if (!logged("+S1 +S2 s3 r3 ~A3 ~S2 ~S1 +S3 r3 rv ~RA ~S3 ")) return 55;
+  run(c7());
+  if (!logged("+S0 r0 ~RA ~S0 +S1 r1 ~RA ~S1 one rv ")) return 56;
+  run(c8(true));
+  if (!logged("+S3 r3 ~RA ~S3 a3 rv ")) return 57;
+  run(c8(false));
+  if (!logged("+S4 r4 ~RA ~S4 a4 rv ")) return 58;
+  run(c9());
+  if (!logged("+S7 +S3 r3 ~RA ~S3 ~S7 a1 rv ")) return 59;
+  run(d1());
+  if (!logged("+S1 +S2 n s7 r7 ~A7 ~S2 ~S1 k7 rv ")) return 60;
+  run(d2());
+  if (!logged("+S1 ~S1 h +S1 +T2 s1 r1 ~A1 ~T2 ~S1 rv ")) return 61;
+  run(d3());
+  if (!logged("+S5 r5 ~RA ~S5 +S9 r9 ~RA rv ~S9 ")) return 62;
+  run(d4());
+  if (!logged("r5 n r8 r3 rv ")) return 63;
+  run(d5());
+  if (!logged("a43 rv ")) return 64;
+  run(d6());
+  if (!logged("+S8 r8 ~RA ~S8 rv ")) return 65;
+  take(y1());
+  if (!logged("+S5 got5 ~S5 +S6 got6 ~S6 rv ")) return 66;
+  stop(c1(), 1);
+  if (!logged("+S9 s3 D ~A3 ~S9 ")) return 67;
+  stop(c4(), 2);
+  if (!logged("+S5 r5 ~RA ~S5 e +S6 D ~RA ~S6 ")) return 68;
+  return 42;
+}
