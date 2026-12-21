@@ -4675,6 +4675,39 @@ void Lowerer::lower_global_initializers() {
                           || bound->int_value == 1)) {
                 gv->init = std::move(bound);
             }
+            // #3228 — [class.temporary]/6 with [basic.start.term]/3: the
+            // temporary the reference binds lives as long as the
+            // reference, so it is destroyed at exit, in the reverse order
+            // of completed construction, filed under the reference as a
+            // block-scope `static` reference's is (#2175,
+            // `wrap_static_local_once`). `const D& r = D{1}; D o{2};`
+            // runs `~D` on `o` and then on `r`'s object; before, the
+            // bound temporary was registered nowhere and never destroyed.
+            // Two bound class temporaries (`flag ? S{1} : S{2}`) mean only
+            // one was built, which nothing at exit can tell: those stay
+            // undestroyed, as for the static reference. A thread_local
+            // reference keeps today's behaviour.
+            if (gv->init && gv->init->kind != IrKind::Placeholder
+                && !gv->is_thread_local) {
+                std::vector<Variable*> exit_temps;
+                std::size_t bound_classes = 0;
+                for (Variable* tmp : reference_bound_temps(gv->init.get())) {
+                    bool minted = false;
+                    for (std::size_t t = temps_before;
+                         t < module_->init_temps.size(); ++t)
+                        if (module_->init_temps[t].get() == tmp) { minted = true; break; }
+                    if (!minted || !tmp->type) continue;
+                    exit_temps.push_back(tmp);
+                    if (tmp->type->kind == TypeKind::Struct
+                        || tmp->type->kind == TypeKind::Array)
+                        ++bound_classes;
+                }
+                if (bound_classes <= 1)
+                    for (Variable* tmp : exit_temps)
+                        if (IrNodePtr d = emit_local_dtor_call(tmp, vd))
+                            module_->static_local_dtors.push_back(
+                                {nullptr, std::move(d), nullptr, gv});
+            }
             continue;
         }
         IrNodePtr init_ir;

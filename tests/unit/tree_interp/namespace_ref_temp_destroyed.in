@@ -1,0 +1,22 @@
+// #3228 — [class.temporary]/6 with [basic.start.term]/3: a temporary
+// bound to a namespace-scope reference lives as long as the reference
+// and is destroyed at exit, in the reverse order of completed
+// construction (`~D4 ~D3 ~D2 ~D1` below), like a block-scope `static`
+// reference's (#2175).
+#include <iostream>
+struct D {
+    int id;
+    ~D() { std::cout << "~D" << id << "\n"; }
+};
+struct W { D d; int k; };
+D mk(int i) { return D{i}; }
+const D& r = D{1};
+D o{2};
+D&& rr = mk(3);
+const int& d4 = W{D{4}, 5}.k;   // a member of the temporary: the whole W lives
+const int& ri = 7;              // a scalar temporary: nothing to destroy
+int main() {
+    if (r.id != 1 || rr.id != 3 || d4 != 5 || ri != 7) return 50;
+    std::cout << "main\n";
+    return 42;
+}

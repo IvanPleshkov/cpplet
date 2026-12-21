@@ -374,6 +374,11 @@ bool class_is_lambda_closure(const Class* c);
 // marked.
 bool mark_temps_the_reference_does_not_bind(const IrNode* init,
                                             const std::vector<Variable*>& frame);
+// #3228 — the temporaries a reference initialiser BINDS, through the
+// operand positions `wrap_static_local_once` reads (#2175): the bound
+// glvalue, a member of it, both arms of a conditional, a comma's tail.
+// Any other node ends the walk without an answer (one-sided).
+std::vector<Variable*> reference_bound_temps(const IrNode* init);
 // #2283 — no implicit conversion sequence takes an object of class `c`
 // (the caller has checked `c` has no conversion function) to class `p`:
 // unrelated by derivation, `p` declares no constructor template, and

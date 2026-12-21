@@ -3983,6 +3983,12 @@ static bool type_may_hold_binding(TypePtr t, int depth = 0) {
     }
 }
 
+std::vector<Variable*> reference_bound_temps(const IrNode* init) {
+    std::vector<Variable*> out;
+    collect_ref_bound_temps(init, out);
+    return out;
+}
+
 bool mark_temps_the_reference_does_not_bind(const IrNode* init,
                                             const std::vector<Variable*>& frame) {
     std::vector<Variable*> bound;
