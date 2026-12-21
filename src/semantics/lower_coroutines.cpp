@@ -4920,6 +4920,54 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     return d && d->ast_node == resume_fd ? d : nullptr;
 }
 
+// The tree `lower_coroutines` lowers, for `synth_namespace_frame`.
+Node* lowering_root = nullptr;
+
+// The statement list holding `target` as a direct child (or wrapped in
+// a DeclModifierList), searched through namespace bodies from `n`;
+// `at` is set to that child.
+Node* namespace_list_holding(Node& n, const Node* target, const Node*& at) {
+    for (const NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c.get() == target
+            || (c->kind == NodeKind::DeclModifierList && !c->children.empty()
+                && c->children.back().get() == target)) {
+            at = c.get();
+            return &n;
+        }
+        if (c->kind == NodeKind::NamespaceDecl)
+            for (const NodePtr& nc : c->children)
+                if (nc && nc->kind == NodeKind::NamespaceBody)
+                    if (Node* hit = namespace_list_holding(*nc, target, at)) return hit;
+    }
+    return nullptr;
+}
+
+// A namespace function defined out of line with a qualified name
+// (`Gen ns::q(int k) { … }`): `synth_walk` skips such a definition, so
+// its frame class and resume function are made here, in the namespace
+// the function belongs to — in front of its declaration there
+// (`namespace ns { Gen q(int); }`), where a definition written inside
+// the namespace would have had them.
+Declaration* synth_namespace_frame(SymbolTable& st, Node& fd, const Declaration& fn_decl,
+                                   Scope* ns, std::string_view frame_class_name,
+                                   std::string_view resume_fn_name) {
+    if (!ns || ns->kind != ScopeKind::Namespace || !lowering_root || !fn_decl.ast_node
+        || fn_decl.ast_node == &fd)
+        return nullptr;
+    const Node* before = nullptr;
+    Node* body = namespace_list_holding(*lowering_root, fn_decl.ast_node, before);
+    if (!body) return nullptr;
+    NodePtr frame = build_frame_class(st, fd, frame_class_name, *fd.children[0], {});
+    NodePtr resume = build_resume_fn(fd, resume_fn_name, frame_class_name);
+    Node* resume_fd = resume.get();
+    register_declaration(st, *frame, ns);
+    register_declaration(st, *resume, ns);
+    pending_member_frames.push_back({body, before, std::move(frame), std::move(resume)});
+    Declaration* d = find_resume_decl(ns, resume_fn_name);
+    return d && d->ast_node == resume_fd ? d : nullptr;
+}
+
 void splice_instance_member_frames() {
     for (PendingMemberFrame& p : pending_member_frames) {
         std::size_t i = 0;
@@ -4982,7 +5030,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                              && !fd.children[1]->children.empty()
                              && fd.children[1]->children.back()
                              && fd.children[1]->children.back()->kind == NodeKind::NameRef
-                             && func_scope->parent->kind == ScopeKind::Class;
+                             && (func_scope->parent->kind == ScopeKind::Class
+                                 || func_scope->parent->kind == ScopeKind::Namespace);
     if (out_of_line) fn_name = fd.children[1]->children.back()->text;
     if (!fn_name.empty()) {
         if (auto* hits = func_scope->parent->find_direct(fn_name)) {
@@ -5042,9 +5091,11 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // free `_2`, `_3` … suffix.
     else if ((out_of_line || in_class_instance(func_scope->parent)) && given_key.empty()) {
         const std::string base_key = synth_key;
-        for (int n = 2; func_scope->parent->find_direct(st.intern("__CoroFrame_" + synth_key));
+        for (int n = 2; func_scope->parent->find_direct(st.intern("__CoroFrame_" + synth_key))
+                        || synth_keys_used.count(synth_key);
              ++n)
             synth_key = base_key + "_" + std::to_string(n);
+        synth_keys_used.insert(synth_key);
     }
     std::string_view frame_class_name =
         st.intern("__CoroFrame_" + synth_key);
@@ -5054,6 +5105,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // Locate the synth'd resume function + its __frame param.
     Declaration* resume_decl =
         find_resume_decl(func_scope->parent, resume_fn_name);
+    if (!resume_decl && func_scope->parent->kind == ScopeKind::Namespace && out_of_line)
+        resume_decl = synth_namespace_frame(st, fd, *fn_decl, func_scope->parent,
+                                            frame_class_name, resume_fn_name);
     if (!resume_decl)
         resume_decl = synth_instance_member_frame(st, fd, *fn_decl, func_scope->parent,
                                                   frame_class_name, resume_fn_name);
@@ -5569,10 +5623,12 @@ void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
 }  // namespace
 
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
+    lowering_root = &root;
     walk(st, root, diag);
     lower_class_instance_member_coroutines(st, diag);
     splice_instance_member_frames();
     lower_coroutine_template_instances(st, root, diag);
+    lowering_root = nullptr;
 }
 
 // ============================================================

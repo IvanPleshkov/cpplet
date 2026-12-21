@@ -1,0 +1,74 @@
+// A namespace function coroutine defined out of line with a qualified
+// name runs through a frame class and resume function of its own, in
+// its namespace, as one defined inside the namespace does: it used to
+// reach the interpreter with its `co_yield` unlowered.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+
+namespace ns {
+    int bump(int k) { return k + 7; }
+    Gen q(int k);
+    Gen ov(int k);
+    Gen ov(long a, long b);
+}
+
+// A local across the suspend, and an unqualified call of a namespace
+// member from the body.
+Gen ns::q(int k) {
+    long loc = bump(k);
+    co_yield loc;
+    loc *= 2;
+    co_yield loc;
+}
+
+// Overloads, each defined out of line.
+Gen ns::ov(int k) { co_yield (long)k + 1000; }
+Gen ns::ov(long a, long b) { co_yield a + b + 2000; }
+
+// A coroutine of the same name at global scope.
+Gen q(int k) { co_yield (long)k + 3000; }
+
+namespace a {
+    namespace b { Gen r(int k); }
+    // Defined in the enclosing namespace.
+    Gen b::r(int k) { co_yield (long)k + 4000; }
+    namespace c { Gen s(int k); }
+}
+// Defined through two qualifiers.
+Gen a::c::s(int k) { co_yield (long)k + 5000; }
+
+int main() {
+    {
+        Gen g = ns::q(1);
+        if (g.next() != 8) return 50;
+        if (g.next() != 16) return 51;
+        if (g.next() != -1) return 52;
+        g.h.destroy();
+    }
+    {
+        Gen x = ns::ov(1), y = ns::ov(2L, 3L), z = q(4);
+        if (x.next() != 1001) return 53;
+        if (y.next() != 2005) return 54;
+        if (z.next() != 3004) return 55;
+        x.h.destroy(); y.h.destroy(); z.h.destroy();
+    }
+    {
+        Gen r = a::b::r(6), s = a::c::s(7);
+        if (r.next() != 4006 || s.next() != 5007) return 56;
+        r.h.destroy(); s.h.destroy();
+    }
+    return 42;
+}
