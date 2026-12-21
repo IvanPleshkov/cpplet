@@ -1,0 +1,43 @@
+// A `co_yield` / `co_await` statement whose operand holds a suspend point
+// of its own runs the inner one first: `co_yield co_await a;`, a `co_await`
+// in a `?:` arm or after a comma of a `co_yield` operand, and `co_await
+// co_await o;`. `trace`: 1 await_ready, 2 await_suspend, 3 await_resume
+// (4..6 for the outer awaiter of `co_await co_await`), 7 f().
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+long long trace = 0;
+void ev(int d) { trace = trace * 10 + d; }
+struct Aw { int v; bool await_ready() { ev(1); return false; } void await_suspend(std::coroutine_handle<>) { ev(2); } int await_resume() { ev(3); return v; } };
+struct Outer { bool await_ready() { ev(4); return false; } void await_suspend(std::coroutine_handle<>) { ev(5); } Aw await_resume() { ev(6); return Aw{9}; } };
+bool no() { return false; }
+bool yes() { return true; }
+int f() { ev(7); return 0; }
+int seen = 0;
+// Runs `g` to completion; returns its last yield.
+int run(Gen g) { while (!g.h.done()) g.h.resume(); int v = g.h.promise().cur; g.h.destroy(); return v; }
+Gen y1() { co_yield co_await Aw{3}; }
+Gen y2() { co_yield yes() ? co_await Aw{4} : 0; }
+Gen y3() { co_yield no() ? co_await Aw{4} : 7; }
+Gen y4() { co_yield (f(), co_await Aw{6}); }
+Gen y5() { co_await co_await Outer{}; co_yield 1; }
+Gen y6() { seen = co_await co_await Outer{}; co_yield seen; }
+int main() {
+  trace = 0; if (run(y1()) != 3 || trace != 123) return 50;
+  trace = 0; if (run(y2()) != 4 || trace != 123) return 51;
+  trace = 0; if (run(y3()) != 7 || trace != 0) return 52;
+  trace = 0; if (run(y4()) != 6 || trace != 7123) return 53;
+  trace = 0; if (run(y5()) != 1 || trace != 456123) return 54;
+  trace = 0; if (run(y6()) != 9 || trace != 456123) return 55;
+  return 42;
+}

@@ -1066,6 +1066,9 @@ std::string_view yield_spill_field;
 // by `process_funcdef`; cleared after the walk so non-coroutine
 // FuncDefs walked next don't accidentally inherit them.
 Node* coro_frame_body_for_spill = nullptr;
+// The frame class's scope, where each awaiter member is declared as it is
+// added (`declare_awaiter_member`). Set and cleared with the above.
+Scope* coro_frame_scope_for_spill = nullptr;
 const Scope* coro_user_body_scope = nullptr;
 // The resume function's scope: a spilled local is already
 // `__frame->member` when the awaiter is typed, and `__frame` is the
@@ -1332,6 +1335,22 @@ NodePtr make_lvalue_ref_type(const Node& t, const Node& src) {
 // LAST statement is always `<awaiter>.await_resume();`, so a caller
 // that needs the awaited *value* (the embedded forms below) can pop it
 // and reuse the call expression in the co_* node's place.
+// Declare the awaiter member `fld` just added to the frame class body in
+// the frame class's scope, as `spill_locals` declares a local's member:
+// the awaited value of a nested `co_await` (`co_await co_await o;`, `co_yield
+// co_await a;`) is `__frame->__awaiter_K.await_resume()`, which the outer
+// suspension can only spill (one evaluation of it, not three) once
+// `infer_type` can follow that member access.
+void declare_awaiter_member(SymbolTable& st, std::string_view fld) {
+    Scope* fs = coro_frame_scope_for_spill;
+    if (!fs || !coro_frame_body_for_spill || coro_frame_body_for_spill->children.empty()
+        || fs->find_direct(fld))
+        return;
+    Node* m = coro_frame_body_for_spill->children.back().get();
+    if (!m || m->kind != NodeKind::VarDecl) return;
+    st.make_declaration(fld, DeclKind::Variable, fs, m)->location = m->start_loc;
+}
+
 std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                                          Declaration* frame_decl) {
     std::vector<NodePtr> rep;
@@ -1369,6 +1388,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                 std::string_view fld = st.intern("__awaiter_" + std::to_string(state_K));
                 if (add_awaiter_field(st, coro_frame_body_for_spill, awaiter_type.get(), fld,
                                       co)) {
+                    declare_awaiter_member(st, fld);
                     const AwaitSuspend kind =
                         await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
                     return build_spilled_protocol(st, std::move(yield_call), frame_decl,
@@ -1436,6 +1456,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         std::string_view fld = st.intern(fld_raw);
         if (add_awaiter_field(st, coro_frame_body_for_spill,
                                 awaiter_type.get(), fld, co)) {
+            declare_awaiter_member(st, fld);
             rep = build_spilled_protocol(st, std::move(operand),
                                             frame_decl, state_K, fld, co,
                                             kStoreSlotNumber, kind);
@@ -1627,10 +1648,21 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         // `co_yield V;` / `co_await E;` as a whole statement: the
         // protocol sequence REPLACES the statement (its trailing
         // `await_resume()` call is the statement's own value, discarded).
+        // An operand that holds a suspend point of its own (`co_yield
+        // co_await a;`, `co_yield c ? co_await a : 0;`) takes the
+        // embedded hoist below instead, which hoists the inner one first:
+        // here it was left in the `yield_value` / awaiter argument (a
+        // Placeholder at run time).
+        auto operand_suspends = [&](const Node& co) {
+            for (const NodePtr& ch : co.children)
+                if (ch && has_suspend(*ch)) return true;
+            return false;
+        };
         if (c.kind == NodeKind::ExprStmt
             && !c.children.empty()
             && (c.children[0]->kind == NodeKind::CoYieldExpr
-                 || c.children[0]->kind == NodeKind::CoAwaitExpr)) {
+                 || c.children[0]->kind == NodeKind::CoAwaitExpr)
+            && !(node.kind == NodeKind::Block && operand_suspends(*c.children[0]))) {
             std::vector<NodePtr> rep =
                 build_co_sequence(st, *c.children[0], frame_decl);
             if (!rep.empty()) {
@@ -5476,6 +5508,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // Expose the frame's ClassBody so the walker can splice new
     // `__awaiter_K` fields for user-level `co_await E` spilling.
     coro_frame_body_for_spill = frame_body;
+    coro_frame_scope_for_spill = frame_class_scope(func_scope->parent, frame_class_name);
     coro_user_body_scope = func_scope;
     coro_resume_scope = resume_scope;
 
@@ -5588,6 +5621,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     yield_operator_operand = nullptr;
     coro_promise_cls = nullptr;
     coro_frame_body_for_spill = nullptr;
+    coro_frame_scope_for_spill = nullptr;
     coro_user_body_scope = nullptr;
     coro_resume_scope = nullptr;
 
