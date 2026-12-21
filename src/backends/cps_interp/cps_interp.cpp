@@ -1375,8 +1375,8 @@ private:
         // that destruction is part of the body, inside its handler
         // `catch (...) { promise.unhandled_exception(); }`
         // ([dcl.fct.def.coroutine]/5), as g++ and clang++ treat it. The
-        // other alive locals are destroyed under the exception, the handler
-        // runs, then the promise and the parameter copies end.
+        // other alive locals are destroyed under the exception, then the
+        // handler runs.
         if (coro_state(fr) != coroutine_frame::kStateDestroyed) {
             if (Machine rest(*this, Nested{});
                 enter(rest, coroutine_frame::kStateUnwind))
@@ -1387,10 +1387,17 @@ private:
             sub.unwinding_ = false;
             Machine s2(*this, Nested{});
             const bool handler_threw = coro_unhandled_exception(fr, o, s2);
-            if (Machine objs(*this, Nested{}); enter(objs, coroutine_frame::kStateDestroy)) {
-                if (handler_threw) terminate_after_throw(objs.uw_.thrown_type);
+            // [dcl.fct.def.coroutine]/5 — as after a resumption: the final
+            // await follows a handler that returned (the `kStateFinal`
+            // entry); one that exits by an exception leaves the coroutine
+            // at its final suspend point (/15). Either way g++ and clang++
+            // end the `destroy()` there: the promise and the parameter
+            // copies are not destroyed — unless a final awaiter that does
+            // not suspend lets control flow off the end (/11).
+            if (Machine fin(*this, Nested{});
+                !handler_threw && enter(fin, coroutine_frame::kStateFinal)) {
                 set_coro_done(fr);
-                propagate_nested_throw(objs);
+                propagate_nested_throw(fin);
             }
             set_coro_done(fr);
             propagate_nested_throw(s2);
