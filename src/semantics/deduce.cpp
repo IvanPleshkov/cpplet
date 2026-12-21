@@ -1763,6 +1763,9 @@ NodePtr infer_through_auto_init(const Declaration& d,
     // lvalue, not the decayed pointer `infer_type` reports.
     if (NodePtr lit = string_literal_lvalue_type(*vd->children[2]))
         inferred = std::move(lit);
+    // #1529 (round 2) — a reference through an alias is a reference.
+    inferred = expose_reference_alias(std::move(inferred), st, init_scope,
+                                      st.instance_registry());
     // #2740 — `auto&& r = <lvalue>;` deduces `auto = A&` and reads `A&`,
     // the rule `resolve_var_decl` applies later (same predicate).
     const bool fwd_lvalue = forwarding_auto_deduces_lvalue_ref(
@@ -3953,6 +3956,39 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
     return true;
 }
 
+// #1529 — [dcl.ref]/1: a cv-qualifier applied to a reference type
+// (which can only arrive through a typedef-name or a template type
+// argument) is IGNORED. `const GR rb = b;` with `using GR = G&;`
+// declares `rb` as `G&`, so the type of the expression `rb` is `G`, an
+// lvalue, never `const G`: deduction against `T&` / `const T&` gets
+// `T = G` from both and the less cv-qualified binding wins
+// ([over.ics.rank]/3.2.6), and `std::move(rb)` is a `G&&`. The declared
+// slot is `QualifiedType(const, NameRef GR)`; drop the cv layers when
+// what they wrap names a reference through its aliases.
+static void drop_cv_over_reference_in(NodePtr& ty, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* registry) {
+    if (!ty || ty->kind != NodeKind::QualifiedType) return;
+    const Node* inner = ast_helpers::peel_cv(ty.get());
+    if (!inner || inner == ty.get()) return;
+    // Only a NAME can stand for a reference type here; a written
+    // `const T*` / `const int` is never one.
+    if (inner->kind != NodeKind::NameRef
+        && inner->kind != NodeKind::QualifiedName
+        && inner->kind != NodeKind::TemplateId) return;
+    const Node* bare = ast_helpers::peel_cv(peel_type_alias_chain(
+        inner, st, scope, registry));
+    if (!bare || bare->kind != NodeKind::ReferenceType) return;
+    ty = deep_copy(*inner);
+}
+
+static void drop_cv_over_reference(NodePtr& ty, const Declaration& d,
+                                   SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* registry) {
+    drop_cv_over_reference_in(ty, st, d.owning_scope ? d.owning_scope : scope,
+                              registry);
+}
+
 // #3031 — see deduce.h.
 void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
                               SymbolTable& st, const Scope* scope,
@@ -5416,10 +5452,29 @@ static NodePtr composite_pointer_type(const Node& t, const Node& e,
     return out;
 }
 
+static NodePtr infer_type_as_spelled(const Node& expr, SymbolTable& st,
+                                     const Scope* scope,
+                                     const InstanceRegistry* registry);
+
+// #1529 (round 2) — [dcl.ref]/1 over EVERY answer, not only the three
+// arms that copy a declaration's slot: a function declared `const GR
+// fr()` (a call, `S{}.m()`), a conversion, a cast — wherever a spelled
+// type is handed back, a cv-qualifier over a reference alias is not
+// part of the type. The arms keep their own call (it peels in the
+// declaration's scope); this is the backstop in the asker's.
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
                     const InstanceRegistry* registry) {
+    NodePtr ty = infer_type_as_spelled(expr, st, scope, registry);
+    drop_cv_over_reference_in(ty, st, scope, registry);
+    return ty;
+}
+
+static NodePtr infer_type_as_spelled(const Node& expr,
+                                     SymbolTable& st,
+                                     const Scope* scope,
+                                     const InstanceRegistry* registry) {
     // A literal carrying a `ud_suffix` IS a call to the matching
     // literal operator ([lex.ext]/2), so its value type is that
     // operator's RETURN type, not the constant's own. `resolve_udl`
@@ -5738,6 +5793,7 @@ NodePtr infer_type(const Node& expr,
                     // `resolve_auto_types` (#667).
                     NodePtr ty = infer_through_auto_init(*d, st, scope);
                     if (!ty) ty = deep_copy(*t);
+                    drop_cv_over_reference(ty, *d, st, scope, registry);
                     // [dcl.fct]/5: a PARAMETER declared `T a[N]` /
                     // `T a[]` (directly or through an alias, `A10 a`)
                     // has type `T*`, and one declared with a function
@@ -5797,6 +5853,7 @@ NodePtr infer_type(const Node& expr,
             if (d) {
                 if (const Node* t = type_slot_of(*d)) {
                     NodePtr ty = deep_copy(*t);
+                    drop_cv_over_reference(ty, *d, st, scope, registry);
                     // #3031 — a constexpr variable is const.
                     qualify_constexpr_object(ty, *d, st, scope, registry);
                     return ty;
@@ -10210,6 +10267,7 @@ NodePtr infer_type(const Node& expr,
             if (!fd) fd = hit->front();
             if (const Node* t = type_slot_of(*fd)) {
                 NodePtr ret = deep_copy(*t);
+                drop_cv_over_reference(ret, *fd, st, scope, registry);
                 // CB-205: same gate as the picked_fn path — only
                 // repoint when the original Decl is a nested CLASS,
                 // not an alias.

@@ -1,0 +1,45 @@
+// #1529: [dcl.ref]/1 — a cv-qualifier applied to a reference type through
+// a typedef-name is ignored: `const GR rb = b;` with `using GR = G&;`
+// declares `rb` as `G&`, so the expression `rb` is a NON-const lvalue `G`.
+#include <utility>
+static int copies = 0, moves = 0;
+struct G { int v = 0; G() {} G(int x) : v(x) {}
+  G& operator=(const G& o) { v = o.v; ++copies; return *this; }
+  G& operator=(G&& o) { v = o.v; o.v = -1; ++moves; return *this; } };
+using GR = G&;
+typedef G& GRT;
+template<class T> int g(T&) { return 1; }
+template<class T> int g(const T&) { return 2; }
+int h(G&) { return 3; }
+int h(const G&) { return 4; }
+template<class T> constexpr bool is_const_v = false;
+template<class T> constexpr bool is_const_v<const T> = true;
+int byparam(const GR p) { return g(p); }
+template<class T> int via_tmpl(G& b) { const T x = b; return g(x); }
+struct S { const GR m; };
+namespace ns { G gb; const GR rg = gb; }
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+int main() {
+  G b(2), t;
+  const GR rb = b;
+  const GRT rt = b;
+  if (g(rb) != 1) return 50;
+  if (g(rt) != 1) return 51;
+  if (h(rb) != 3) return 52;
+  if (byparam(b) != 1) return 53;
+  if (is_const_v<std::remove_reference_t<decltype(rb)>>) return 54;
+  if (via_tmpl<G&>(b) != 1) return 58;
+  S s{b};
+  if (g(s.m) != 1) return 59;         // a member declared `const GR`
+  if (g(ns::rg) != 1) return 60;      // reached through a qualified name
+  if (!same<decltype(rb), G&>) return 61;
+  t = std::move(rb);                  // moves out of b
+  if (moves != 1 || copies != 0 || b.v != -1 || t.v != 2) return 55;
+  const G k(4);
+  t = std::move(k);                   // const: copies
+  if (k.v != 4 || copies != 1) return 56;
+  rb.v = 9;                           // rb is not const
+  if (b.v != 9) return 57;
+  return 42;
+}

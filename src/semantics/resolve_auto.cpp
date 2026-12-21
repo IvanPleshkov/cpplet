@@ -1391,6 +1391,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         // (deduce.cpp) asks the same predicate, so the two agree.
         // Anything not proven an lvalue keeps the written `&&`.
         fwd_slot = is_forwarding_placeholder(type);
+        inferred = expose_reference_alias(std::move(inferred), st, scope, reg);
         if (forwarding_auto_deduces_lvalue_ref(
                 type, inferred.get(), init,
                 DecltypeCategoryContext{&st, scope, reg})) {
@@ -1998,6 +1999,8 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         // An operand not proven an lvalue keeps the written `&&`.
         // `this` is a prvalue ([expr.prim.this]).
         fwd_slot = is_forwarding_placeholder(type);
+        inferred = expose_reference_alias(std::move(inferred), st,
+                                          returns[ref].scope, reg);
         if (forwarding_auto_deduces_lvalue_ref(
                 type, inferred.get(), *returns[ref].expr,
                 DecltypeCategoryContext{&st, returns[ref].scope, reg})) {
@@ -2163,6 +2166,25 @@ NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
             referent = deep_copy(*un);
     }
     return strip_pattern_cv(below, std::move(referent));
+}
+
+// #1529 (round 2) — see resolve_auto.h.
+NodePtr expose_reference_alias(NodePtr inferred, SymbolTable& st,
+                               const Scope* scope,
+                               const InstanceRegistry* reg) {
+    if (!inferred || inferred->kind == NodeKind::ReferenceType)
+        return inferred;
+    const Node* inner = ast_helpers::peel_cv(inferred.get());
+    if (!inner || (inner->kind != NodeKind::NameRef
+                   && inner->kind != NodeKind::QualifiedName
+                   && inner->kind != NodeKind::TemplateId))
+        return inferred;
+    const Node* un = peel_type_alias_chain(inner, st, scope, reg);
+    if (!un || un == inner) return inferred;
+    un = ast_helpers::peel_cv(un);
+    if (!un || un->kind != NodeKind::ReferenceType || un->children.size() != 1)
+        return inferred;
+    return deep_copy(*un);
 }
 
 NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,

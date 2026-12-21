@@ -1,0 +1,50 @@
+// A name declared through a reference alias (`using GR = G&;`,
+// `typedef G& GRT;`, under any cv — [dcl.ref]/1 ignores it) is an
+// lvalue of type G, and a function declared `const GR f()` returns an
+// lvalue of type G ([dcl.typedef]/2). A reference placeholder deduced
+// from either strips that reference: `auto& a = r;` and `auto&& a = r;`
+// declare `G& a` ([dcl.type.auto.deduct], [temp.deduct.call]/3), so
+// `g(a)` picks `g(T&)` over `g(const T&)`. g++ and clang++ return 42.
+#include <utility>
+struct G { int v = 0; };
+using GR = G&;
+typedef G& GRT;
+template<class T> int g(T&) { return 1; }
+template<class T> int g(const T&) { return 2; }
+template<class T> int fw(T&& x) { return g(std::forward<T>(x)); }
+template<class T> int f3(T&&) { return 3; }
+template<class T> int f3(const T&) { return 4; }
+G gb;
+const GR fr() { return gb; }
+struct S { const GR m() { return gb; } };
+auto& ar() { GR r = gb; return r; }
+auto&& fwr() { const GR r = gb; return r; }
+int main() {
+    G b;
+    GR r0 = b;
+    const GR r1 = b;
+    volatile GR r2 = b;
+    const GRT r3 = b;
+    { auto& a = r0; if (g(a) != 1) return 50; }
+    { auto&& a = r0; if (g(a) != 1) return 51; }
+    { auto& a = r1; if (g(a) != 1) return 52; }
+    { auto&& a = r1; if (g(a) != 1) return 53; }
+    { auto& a = r2; if (g(a) != 1) return 54; }
+    { auto&& a = r2; if (g(a) != 1) return 55; }
+    { auto& a = r3; if (g(a) != 1) return 56; }
+    { auto&& a = r3; if (g(a) != 1) return 57; }
+    { decltype(auto) a = r1; if (g(a) != 1) return 58; }
+    { const auto& a = r1; if (g(a) != 2) return 59; }
+    if (g(r1) != 1) return 60;
+    if (g(fr()) != 1) return 61;
+    if (g(S{}.m()) != 1) return 62;
+    if (fw(r1) != 1) return 63;
+    if (f3(r1) != 3) return 64;
+    { auto& a = r0; a.v = 7; if (b.v != 7) return 65; }
+    { auto&& a = r3; a.v = 8; if (b.v != 8) return 66; }
+    if (g(ar()) != 1) return 67;
+    if (g(fwr()) != 1) return 68;
+    ar().v = 9;
+    if (gb.v != 9) return 69;
+    return 42;
+}

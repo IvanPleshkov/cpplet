@@ -89,6 +89,17 @@ NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
                                    SymbolTable& st, const Scope* scope,
                                    const InstanceRegistry* reg);
 
+// #1529 (round 2) — [dcl.typedef]/2 + [dcl.ref]/1: an initializer's
+// inferred type that is a reference only through an alias (`GR`,
+// `volatile GR`, a `typedef G& GRT;`) is returned as the reference the
+// alias names, the cv over it dropped, so a reference placeholder's
+// "strip the top reference" step (`auto&` / `auto&&` / `const auto&`,
+// [temp.deduct.call]/3) and the forwarding predicate see it. Anything
+// else — a written reference included — comes back unchanged.
+NodePtr expose_reference_alias(NodePtr inferred, SymbolTable& st,
+                               const Scope* scope,
+                               const InstanceRegistry* reg);
+
 // #2740 — [dcl.type.auto.deduct]/2.1 + [temp.deduct.call]/3: whether
 // the slot `pattern`, a cv-free `auto&&` (a FORWARDING reference),
 // deduces `auto = A&` from `init` — an lvalue — so the declared type
