@@ -1,0 +1,24 @@
+// [dcl.ambig.res]/3 — in a parameter list, `int(x)` with `x` not a type
+// is a parenthesised declarator: a parameter `x` of type `int`, not an
+// unnamed parameter of function type `int(x)`. A template parameter or
+// a class named `x` keeps the function type.
+template <class T> struct O {
+    int h(int(x)) { return x; }
+};
+struct P { int h(int(x)) { return x + 1; } };
+int g(int(y)) { return y * 2; }
+
+template <class F> int via(int(F)) { return 1; }   // function type
+struct Q {};
+int fq(int(Q)) { return 2; }                       // function type
+
+int main() {
+    O<int> o;
+    P p;
+    if (o.h(40) != 40) return 50;
+    if (p.h(2) != 3) return 51;
+    if (g(21) != 42) return 52;
+    if (via<int>(nullptr) != 1) return 53;
+    if (fq(nullptr) != 2) return 54;
+    return 42;
+}

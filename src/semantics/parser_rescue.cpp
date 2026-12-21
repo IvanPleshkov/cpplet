@@ -912,6 +912,47 @@ void mark_deduced_function_instantiations(Node& node) {
     }
 }
 
+// ---- `int h(int(x))` — a parenthesised parameter NAME ----
+//
+// [dcl.ambig.res]/3: in a parameter-declaration-clause, `T(x)` declares
+// a parameter of function type `T(x)` only when `x` is a type-name;
+// otherwise the parentheses enclose the declarator, and `x` is a
+// parameter of type `T`. The parser cannot ask (func-param-rescue's
+// #968 arm builds the function-type reading from the token shape, as
+// `int h(void (T))` needs), so `int h(int(x)) { return x; }` got an
+// unnamed `int (*)(x)` parameter and `x` in the body was undeclared.
+// Undo it when nothing anywhere in the translation unit declares `x` a
+// type (`TypeNames`) — a template parameter `x` keeps the function
+// type. `void(x)` is left alone: it has no object reading.
+void rescue_parenthesized_param_name(Node& pd, const TypeNames& types) {
+    if (pd.kind != NodeKind::ParamDecl || pd.children.size() != 1) return;
+    Node* ptr = pd.children[0].get();
+    if (!ptr || ptr->kind != NodeKind::PointerType
+        || ptr->children.size() != 1) return;
+    Node* fn = ptr->children[0].get();
+    if (!fn || fn->kind != NodeKind::FunctionType
+        || fn->children.size() != 2 || !fn->children[0]
+        || !fn->children[1]) return;
+    const Node& ret = *fn->children[0];
+    if (ret.kind == NodeKind::BuiltinType
+        && ret.keyword_id == KeywordId::Void) return;
+    Node& list = *fn->children[1];
+    if (list.kind != NodeKind::ParamList || list.children.size() != 1
+        || !list.children[0]) return;
+    const Node& inner = *list.children[0];
+    if (inner.kind != NodeKind::ParamDecl || inner.children.size() != 1
+        || !inner.children[0]) return;
+    const Node& name = *inner.children[0];
+    if (name.kind != NodeKind::NameRef || name.text.empty()
+        || name.keyword_id != KeywordId::Invalid
+        || types.count(name.text)) return;
+    NodePtr type = std::move(fn->children[0]);
+    NodePtr id = std::move(list.children[0]->children[0]);
+    pd.children.clear();
+    pd.children.push_back(std::move(type));
+    pd.children.push_back(std::move(id));
+}
+
 void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                      const TypeNames& types, const TypeNames& values) {
     // A function's name belongs to the ENCLOSING scope, so it is
@@ -965,6 +1006,9 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                 absorb_call_comma_continuations(children, i, name);
                 c = children[i].get();
             }
+        }
+        if (c->kind == NodeKind::ParamDecl) {
+            rescue_parenthesized_param_name(*c, types);
         }
         // A ParenGroup is transparent for parameter ownership: a
         // requires-expression keeps its ParamList inside one,
