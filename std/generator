@@ -67,14 +67,19 @@ public:
 
     generator() = default;
     generator(const generator&) = delete;
+    // [coro.generator.members]/1 — `exchange(other.coroutine_, {})`: the
+    // source no longer owns the frame, so it is destroyed once.
     generator(generator&& other) noexcept {
         coro_ = other.coro_;
         current_ptr_ = other.current_ptr_;
+        other.coro_ = nullptr;
+        other.current_ptr_ = nullptr;
     }
+    // [coro.generator.members]/2 — `if (coroutine_) coroutine_.destroy();`:
+    // a generator destroyed while its coroutine is suspended ends the
+    // frame's live locals, as `coroutine_handle::destroy()` does.
     ~generator() {
-        // Heap-frame deallocation isn't wired in the tree-interp
-        // yet — frames live for the run. Future work: route through
-        // `__cpplet_coro_destroy(coro_)` and an actual heap free.
+        if (coro_) __cpplet_coro_destroy(coro_);
     }
 
     iterator begin() {

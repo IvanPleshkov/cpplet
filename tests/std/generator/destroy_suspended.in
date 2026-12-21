@@ -1,0 +1,35 @@
+// #3272 — [coro.generator.members]: `~generator()` destroys the coroutine
+// (`if (coroutine_) coroutine_.destroy();`), so a generator that goes out
+// of scope while suspended runs the destructors of the frame's live
+// locals, innermost first; the move constructor leaves the source empty
+// (`exchange(other.coroutine_, {})`), so the frame is destroyed once.
+#include <generator>
+int live = 0;
+int order = 0;
+struct Lc { int k; Lc(int k) : k(k) { ++live; } ~Lc() { --live; order = order * 10 + k; } };
+std::generator<int> gen() { Lc a{1}; co_yield 0; Lc b{2}; co_yield 10; }
+int main() {
+  {
+    auto g = gen();
+    auto it = g.begin();
+    if (*it != 0) return 50;
+    ++it;
+    if (*it != 10 || live != 2) return 51;
+  }
+  if (live != 0) return 52;                // ~b, then ~a
+  if (order != 21) return 53;
+  { auto g = gen(); }                      // never started: no locals
+  if (live != 0) return 54;
+  order = 0;
+  {
+    auto g = gen();
+    auto it = g.begin();                   // `a` is alive
+    std::generator<int> h(static_cast<std::generator<int>&&>(g));
+    if (live != 1) return 55;
+  }                                        // `h` destroys the frame, `g` holds none
+  if (live != 0 || order != 1) return 56;
+  int sum = 0;
+  for (int v : gen()) sum += v;            // run to completion, then destroyed
+  if (sum != 10 || live != 0) return 57;
+  return 42;
+}
