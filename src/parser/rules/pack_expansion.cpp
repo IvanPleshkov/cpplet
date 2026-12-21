@@ -146,6 +146,40 @@ public:
             }
         }
 
+        // Left-context guard #4 (#2812): an OPERATOR in front of the
+        // pattern still has to take it as its operand — in `cnt(-a...)`
+        // the pattern is `-a`, in `cnt(a * 2 ...)` it is `a * 2`, in
+        // `{&xs...}` it is `&xs` ([temp.variadic]/5: the whole
+        // initializer-clause before the ellipsis). This rule outranks
+        // the operator rules, so firing here expanded the operand alone
+        // and the operator then wrapped ONE element — `{-a...}` over
+        // three values was `{-1}`, and a call received an unexpanded
+        // pack. Stand down; the rule re-fires on the UnaryOp / BinaryOp
+        // the operator builds. `<` and `>` are left out (a template
+        // argument list opens and closes with them: `X<Ts...>`), as are
+        // `:` and the assignments; a lambda's capture list (`[&xs...]`,
+        // a by-reference pack capture) is not an expression.
+        if (is_expr_kind(pattern->kind) && sep
+            && sep->kind == NodeKind::TokenPunct
+            && p.kind != NodeKind::BracketGroup) {
+            switch (sep->punct_id) {
+                case PunctuatorId::Plus: case PunctuatorId::Minus:
+                case PunctuatorId::Star: case PunctuatorId::Slash:
+                case PunctuatorId::Percent: case PunctuatorId::Amp:
+                case PunctuatorId::Pipe: case PunctuatorId::Caret:
+                case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
+                case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+                case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+                case PunctuatorId::Spaceship: case PunctuatorId::LeftShift:
+                case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+                case PunctuatorId::ArrowStar: case PunctuatorId::DotStar:
+                    return {};
+                default:
+                    break;
+            }
+        }
+
         const Node* next = peek(p, i, 2);
         if (next) {
             if (next->kind != NodeKind::TokenPunct) return {};

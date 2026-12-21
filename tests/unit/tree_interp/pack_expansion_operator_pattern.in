@@ -1,0 +1,56 @@
+// #2812 — the pattern of a pack expansion is the whole clause before the
+// `...` ([temp.variadic]/5): `-a...` is `-a1, -a2, -a3`, `a * 2 ...` is
+// `a1 * 2, …`, `(long)-a...` is `(long)-a1, …`, `&xs...` is `&x1, …`.
+// The valid neighbours keep their meaning: a parenthesised pattern, a
+// fold expression, a template argument pack.
+template <class... T> int cnt(T... t) { return sizeof...(t); }
+template <class... T> int sum(T... t) { return (0 + ... + t); }
+template <class... T> struct Count { static constexpr int n = sizeof...(T); };
+
+template <class... A> int f(A... a) {
+  if (cnt((long)-a...) != 3) return 50;
+  int arr[] = {-a...};
+  if (sizeof(arr) / sizeof(int) != 3) return 51;
+  if (arr[0] != -1 || arr[2] != -3) return 52;
+  if (cnt(-a...) != 3) return 53;
+  if (sum(-a...) != -6) return 54;
+  if (sum(!a...) != 0) return 55;
+  if (sum(~a...) != -9) return 56;
+  if (sum(a * 2 ...) != 12) return 57;
+  if (sum(a + 1 ...) != 9) return 58;
+  int x = 10;
+  if (sum(x + a...) != 36) return 59;
+  if (sum((int)a + 1 ...) != 9) return 60;
+  int brr[] = {a * 2 ...};
+  if (sizeof(brr) / sizeof(int) != 3 || brr[1] != 4) return 61;
+  long crr[] = {(long)-a...};
+  if (sizeof(crr) / sizeof(long) != 3 || crr[2] != -3) return 62;
+  if (sum(*&a...) != 6) return 63;
+  // the neighbours
+  if (sum((-a)...) != -6) return 64;
+  if (sum((a * 2)...) != 12) return 65;
+  if ((a + ...) != 6) return 66;
+  if ((... * a) != 6) return 67;
+  if ((1 * ... * a) != 6) return 68;
+  if (Count<A...>::n != 3) return 69;
+  if (sum(&a != nullptr ...) != 3) return 70;
+  if (sum(a... ) != 6) return 71;
+  if (sum(a - 1 ..., 5) != 8) return 72;
+  return 42;
+}
+
+template <int... Ns> int neg_count() { int v[] = {-Ns...}; return sizeof(v) / sizeof(v[0]) * 10 + (v[0] == -1); }
+
+template <class... Ts> int addresses(Ts&... xs) {
+  void* p[] = {&xs...};
+  return sizeof(p) / sizeof(p[0]) + cnt(&xs...);
+}
+
+int main() {
+  int r = f(1, 2, 3);
+  if (r != 42) return r;
+  if (neg_count<1, 2, 3>() != 31) return 80;
+  int x = 1, y = 2;
+  if (addresses(x, y) != 4) return 81;
+  return 42;
+}
