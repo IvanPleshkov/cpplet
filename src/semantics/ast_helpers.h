@@ -336,10 +336,11 @@ inline const Node* field_decl_node_at(const Node& class_decl_ast,
 // 2). Readers that indexed
 // `children[1]` / `children[2]` by hand saw only the named shape.
 //
-// Known residue: an unnamed parameter whose default is a bare NameRef
-// (`class = D`, `template<class> class = Box`) is spelled exactly like
-// a named parameter with no default, so it reads as NAMED `D`; the
-// parser shape carries no discriminator for it.
+// One exception to the short shape (#1568): an unnamed type /
+// template-template parameter whose default is a bare NameRef (`class =
+// D`, `template<class> class = Box`) would be spelled exactly like a
+// named parameter with no default, so the parser gives it a `__tparamN`
+// placeholder name, as it does an unnamed non-type parameter.
 
 // The parameter's name node (a NameRef), or null when it is unnamed or
 // not a template parameter at all.

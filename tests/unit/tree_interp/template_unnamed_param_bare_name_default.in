@@ -1,0 +1,26 @@
+// #1568 — an UNNAMED type / template-template parameter whose default is a
+// bare name (`class = D`, `template<class> class = Box`) keeps its default
+// ([temp.param]/1: the identifier is optional); it is no parameter named
+// `D` / `Box` without one.
+struct D { static int v() { return 7; } };
+template <class T> struct Box { int v = 7; };
+template <class T, class = D> struct X { static int f() { return 3; } };
+template <template <class> class = Box> struct Y { static int f() { return 4; } };
+template <class = D> int g() { return 5; }
+template <class T, class U = D> struct Z { static int f() { return U::v(); } };
+
+int main() {
+    if (X<int>::f() != 3) return 50;
+    if (X<int, D>::f() != 3) return 51;
+    if (Y<>::f() != 4) return 52;
+    if (Y<Box>::f() != 4) return 53;
+    if (g() != 5) return 54;
+    if (g<int>() != 5) return 55;
+    // the default is the argument: one type either way
+    if (!__is_same(X<int>, X<int, D>)) return 56;
+    if (!__is_same(Y<>, Y<Box>)) return 57;
+    if (Z<int>::f() != 7) return 58;
+    auto l = []<class = D>() { return 6; };
+    if (l() != 6) return 59;
+    return 42;
+}

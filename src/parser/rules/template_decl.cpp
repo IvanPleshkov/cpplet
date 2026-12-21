@@ -411,6 +411,32 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
     }
     if (expect_param) return nullptr;
 
+    // #1568 — an UNNAMED type / template-template parameter whose default
+    // is a bare name (`template<class T, class = D>`, `template<class>
+    // class = Box`) would commit as `[NameRef D]` / `[TPL, NameRef Box]`:
+    // exactly the shape of a NAMED parameter `D` / `Box` with no default,
+    // so every reader (ast_helpers.h `template_param_name_node`) declared
+    // a parameter named `D` and dropped the default. Such a parameter gets
+    // a placeholder name, as an unnamed non-type parameter gets its
+    // `__nttpN` below; it is unreferenceable, and the position keeps it
+    // unique inside the head. Any other default (`class = int`,
+    // `class = W<int>`) is no NameRef and keeps the short shape.
+    auto default_is_bare_name = [&](const Slot& s) {
+        const Node* d = s.default_idx != SIZE_MAX ? peek(p, s.default_idx)
+                                                  : nullptr;
+        return d && d->kind == NodeKind::NameRef;
+    };
+    auto anon_type_param_name = [](const Node& at, std::size_t idx) {
+        // `Node::text` is a string_view: stable storage, one per position.
+        static std::deque<std::string> names;
+        while (names.size() <= idx) {
+            names.push_back("__tparam" + std::to_string(names.size()));
+        }
+        auto nm = fresh(NodeKind::NameRef, at, at);
+        nm->text = names[idx];
+        return nm;
+    };
+
     // Commit moves.
     auto param_list = fresh(NodeKind::TemplateParamList, start, *peek(p, gt_idx));
     for (const Slot& s : slots) {
@@ -431,6 +457,9 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 } else {
                     if (s.name_idx != SIZE_MAX) {
                         tp->children.push_back(std::move(p.children[s.name_idx]));
+                    } else if (default_is_bare_name(s)) {
+                        tp->children.push_back(anon_type_param_name(
+                            *tp, param_list->children.size()));
                     }
                     if (s.default_idx != SIZE_MAX) {
                         tp->children.push_back(std::move(p.children[s.default_idx]));
@@ -449,6 +478,9 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 tp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
                 if (s.name_idx != SIZE_MAX) {
                     tp->children.push_back(std::move(p.children[s.name_idx]));
+                } else if (default_is_bare_name(s)) {
+                    tp->children.push_back(anon_type_param_name(
+                        *tp, param_list->children.size()));
                 }
                 if (s.default_idx != SIZE_MAX) {
                     tp->children.push_back(std::move(p.children[s.default_idx]));
