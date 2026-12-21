@@ -63,6 +63,15 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// wave d20 F13 — the class (or class-template instance, or a class
+// nested in one: `V<int>::it`, through `V<int>::iterator`) a written
+// type names, read through its aliases AND its wrappers (cv, pointer,
+// reference are stripped — a caller asking for IDENTITY must check the
+// shape itself). Null when it names no class or cannot be resolved.
+const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
+                                             const Scope* scope,
+                                             const InstanceRegistry* registry);
+
 // #731 — an `auto` / `decltype(auto)` anchor under a Reference /
 // Qualified / Pointer wrapper chain: a type that carries no information
 // yet (an undeduced return read back as an expression's type).

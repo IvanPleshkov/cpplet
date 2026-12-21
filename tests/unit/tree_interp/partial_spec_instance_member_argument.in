@@ -1,0 +1,32 @@
+// A partial specialisation whose argument names a member of a class
+// template INSTANCE (`X<T, V<int>::iterator>`, `X<T, V<int>::it>`)
+// matches only that type ([temp.spec.partial.match]/2): nothing in the
+// argument is deduced. It used to match EVERY argument — an unpinned
+// qualified name read as a non-deduced wildcard — so `X<int, S>` and
+// `X<int, double>` were built from the specialisation. g++ and clang++
+// return 42.
+template<class T> struct V {
+    struct it {};
+    using iterator = it;
+};
+struct S {};
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, V<int>::iterator> { static int id() { return 4; } };
+template<class T, class U> struct Q { static int id() { return 1; } };
+template<class T> struct Q<T, V<int>::it> { static int id() { return 7; } };
+using VI = V<int>::it;
+int main() {
+    if (X<int, S>::id() != 1) return 50;
+    if (X<int, double>::id() != 1) return 51;
+    if (X<int, V<int>::it>::id() != 4) return 52;
+    if (X<int, V<int>::iterator>::id() != 4) return 53;
+    if (X<int, V<long>::it>::id() != 1) return 54;
+    if (X<int, V<int>::it*>::id() != 1) return 55;
+    if (X<int, const V<int>::it>::id() != 1) return 56;
+    if (X<char, VI>::id() != 4) return 57;
+    if (Q<int, S>::id() != 1) return 58;
+    if (Q<int, V<int>::it>::id() != 7) return 59;
+    if (Q<int, V<int>::iterator>::id() != 7) return 60;
+    if (Q<int, V<char>::it>::id() != 1) return 61;
+    return 42;
+}

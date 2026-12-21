@@ -3989,6 +3989,13 @@ static void drop_cv_over_reference(NodePtr& ty, const Declaration& d,
                               registry);
 }
 
+// wave d20 F13 — see deduce.h.
+const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
+                                             const Scope* scope,
+                                             const InstanceRegistry* registry) {
+    return resolve_class_decl_for_type(&t, st, scope, registry);
+}
+
 // #3031 — see deduce.h.
 void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
                               SymbolTable& st, const Scope* scope,
@@ -12397,10 +12404,43 @@ bool deduce_pattern(const Node& pattern,
              || arg.kind == NodeKind::QualifiedName)) {
         const Declaration* pd = pinned_leaf_decl(pattern);
         const Declaration* ad = pinned_leaf_decl(arg);
-        if (pd && ad) {
+        // wave d20 F13 — a member of a class-template INSTANCE
+        // (`V<int>::it`) pins its leaf to the PRIMARY's member, which
+        // every instance shares: `V<long>::it` is the same declaration
+        // and a different type. Two such names are one type only when
+        // their template-id qualifiers are one key.
+        auto instance_head = [](const Node& n) -> const Node* {
+            if (n.kind != NodeKind::QualifiedName || n.children.size() < 2)
+                return nullptr;
+            const Node* h = n.children[n.children.size() - 2].get();
+            return h && h->kind == NodeKind::TemplateId ? h : nullptr;
+        };
+        const Node* ph = instance_head(pattern);
+        const Node* ah = instance_head(arg);
+        bool heads_differ = false;
+        if (ph && ah) {
+            std::string pk, ak;
+            heads_differ =
+                canonical::spell(*ph, canonical::registry_key(ti), pk,
+                                 canonical::Pos::Arg)
+                && canonical::spell(*ah, canonical::registry_key(ti), ak,
+                                    canonical::Pos::Arg)
+                && pk.find("<expr>") == std::string::npos
+                && ak.find("<expr>") == std::string::npos
+                && pk != ak;
+        }
+        // Only a member CLASS differs per instance; a member alias may
+        // name one type for every instance (`using size_type = long;`).
+        const bool same_member_class =
+            pd && ad && (pd == ad || (pd->ast_node && pd->ast_node == ad->ast_node))
+            && pd->kind == DeclKind::Type && pd->ast_node
+            && pd->ast_node->kind == NodeKind::ClassDecl;
+        const bool instances_differ = heads_differ && same_member_class;
+        if (pd && ad && !instances_differ) {
             if (pd == ad) return true;
             if (pd->ast_node && pd->ast_node == ad->ast_node) return true;
         }
+        if (strict_partial_spec && instances_differ) return false;
     }
     // `size_t`-family equivalence: a concrete `size_t` / `size_type`
     // parameter (which resolves through `using size_t =

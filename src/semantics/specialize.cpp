@@ -1430,6 +1430,145 @@ bool try_match_spec_list(SymbolTable& st,
             if (same_decl(pattern, arg)) return true;
             return same_canonical_type(pattern, arg, st.target_info());
         }
+        // wave d20 F13 — a NON-dependent qualified pattern
+        // (`X<T, V<int>::iterator>`, `X<T, V<int>::it>`) names ONE type:
+        // nothing in it is deduced, so the argument must BE that type
+        // ([temp.spec.partial.match]/2). `deduce_pattern` accepts an
+        // unpinned QualifiedName as a non-deduced WILDCARD (CB-55 — the
+        // call leg's rank step checks the type later; the #351 strict
+        // exception needs a pin, which the member of an INSTANCE head
+        // does not carry), so the specialisation matched `X<int, S>`
+        // and `X<int, double>` alike. Decided here, where the symbol
+        // table is — but ONE-SIDED: this only ever proves a MISMATCH.
+        // Whenever it cannot (a side it cannot resolve, a qualifier it
+        // cannot key), the old answer below stands.
+        if (pattern.kind == NodeKind::QualifiedName
+            && !mentions_any_name(pattern, spec_tp)) {
+            const Scope* sc = spec.owning_scope;
+            const InstanceRegistry* reg = st.instance_registry();
+            auto top_named = [&](const Node* n) -> const Node* {
+                for (int hop = 0; n && hop < 8; ++hop) {
+                    if (n->kind != NodeKind::NameRef
+                        && n->kind != NodeKind::QualifiedName
+                        && n->kind != NodeKind::TemplateId) {
+                        return n;
+                    }
+                    const Node* t = peel_type_alias_chain(n, st, sc, reg);
+                    if (!t || t == n) return n;
+                    n = t;
+                }
+                return nullptr;
+            };
+            auto named = [](const Node* n) {
+                return n && (n->kind == NodeKind::NameRef
+                             || n->kind == NodeKind::QualifiedName
+                             || n->kind == NodeKind::TemplateId);
+            };
+            // The key of the class-template-id a `H::m` names its member
+            // of — `H` read through its aliases (`using VI = V<int>;
+            // VI::it`); empty when there is none or it cannot be keyed.
+            auto instance_head_key = [&](const Node& n) -> std::string {
+                std::string k;
+                if (n.kind != NodeKind::QualifiedName || n.children.size() != 2
+                    || !n.children[0]) {
+                    return k;
+                }
+                const Node* h = n.children[0].get();
+                if (h->kind != NodeKind::TemplateId) h = top_named(h);
+                if (!h || h->kind != NodeKind::TemplateId) return k;
+                if (!canonical::spell(*h,
+                                      canonical::registry_key(st.target_info()),
+                                      k, canonical::Pos::Arg)
+                    || k.find("<expr>") != std::string::npos) {
+                    k.clear();
+                }
+                return k;
+            };
+            // A plain class: not a template, not an instance of one.
+            auto plain_class = [](const Declaration* d) {
+                return d && d->kind == DeclKind::Type && !d->is_template
+                       && !d->specialization_of && d->ast_node
+                       && d->ast_node->kind == NodeKind::ClassDecl;
+            };
+            auto namespace_scope = [](const Declaration* d) {
+                return d && d->owning_scope
+                       && (d->owning_scope->kind == ScopeKind::Namespace
+                           || d->owning_scope->kind == ScopeKind::Global);
+            };
+            const Node* pt = top_named(&pattern);
+            const Declaration* pc =
+                named(pt) ? class_declaration_of_type(pattern, st, sc, reg)
+                          : nullptr;
+            // Whether the pattern provably names a CLASS even before its
+            // instance has a scope: its last hop is a name pinned to a
+            // class declaration (`iterator` -> the member `it`), or a
+            // template-id of a class template (`iterator` -> `TreeIt<K>`).
+            bool pattern_is_class = pc != nullptr;
+            bool pattern_is_member_class = false;
+            if (!pattern_is_class && pt) {
+                const Node* pin_node = pt;
+                if (pt->kind == NodeKind::QualifiedName && !pt->children.empty())
+                    pin_node = pt->children.back().get();
+                if (pt->kind == NodeKind::TemplateId && !pt->children.empty())
+                    pin_node = pt->children[0].get();
+                const Declaration* pd = pin_node ? pin_node->resolved_decl
+                                                 : nullptr;
+                if (pd && pd->kind == DeclKind::Type && pd->ast_node
+                    && pd->ast_node->kind == NodeKind::ClassDecl) {
+                    pattern_is_class = true;
+                    pattern_is_member_class =
+                        pt->kind != NodeKind::TemplateId && pd->owning_scope
+                        && pd->owning_scope->kind == ScopeKind::Class;
+                }
+            }
+            if (pattern_is_class) {
+                const Node* at = top_named(&arg);
+                if (at && !named(at)) {
+                    // A class is not a builtin, a pointer, a reference,
+                    // a cv-qualified type, an array or a function.
+                    if (at->kind != NodeKind::DecltypeExpr
+                        && at->kind != NodeKind::PackExpansion
+                        && !at->is_dependent) {
+                        return false;
+                    }
+                } else if (at) {
+                    const Declaration* ac =
+                        class_declaration_of_type(arg, st, sc, reg);
+                    // A member of a class template's PRIMARY stands for
+                    // every instance's: not a proof either way.
+                    auto primary_member = [](const Declaration* d) {
+                        for (const Scope* o = d ? d->owning_scope : nullptr;
+                             o; o = o->parent) {
+                            if (o->kind == ScopeKind::TemplateParams)
+                                return true;
+                            if (o->owning_decl && o->owning_decl->is_template)
+                                return true;
+                        }
+                        return false;
+                    };
+                    if (pc && ac && ac != pc
+                        && !(ac->ast_node && ac->ast_node == pc->ast_node)
+                        && !primary_member(ac) && !primary_member(pc)) {
+                        return false;   // two different classes
+                    }
+                    if (!pc && pattern_is_member_class && plain_class(ac)
+                        && namespace_scope(ac)) {
+                        return false;   // a member class is not `::S`
+                    }
+                    if (!pc && pt && pt->kind == NodeKind::TemplateId
+                        && plain_class(ac)) {
+                        return false;   // a specialisation is not `S`
+                    }
+                    // Same class declaration — the PRIMARY's member, for
+                    // every instance (`V<long>::it` is not `V<int>::it`):
+                    // two known instance keys that differ.
+                    const std::string hp = instance_head_key(pattern);
+                    std::string ha = instance_head_key(arg);
+                    if (ha.empty() && at != &arg) ha = instance_head_key(*at);
+                    if (!hp.empty() && !ha.empty() && hp != ha) return false;
+                }
+            }
+        }
         // `deduce_pattern_public` writes into `out.spec_mapping` /
         // `out.spec_pack_mapping` as it goes, so a FAILED attempt can
         // leave a partial binding behind. Snapshot and restore, or
