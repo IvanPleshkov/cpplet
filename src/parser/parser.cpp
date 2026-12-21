@@ -1187,10 +1187,21 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         case NodeKind::Block:
                         case NodeKind::BracketGroup:
                             return true;
-                        case NodeKind::TokenKw:
+                        case NodeKind::TokenKw: {
+                            // `template S* pk<S>(S*);` — an explicit
+                            // instantiation; `x.template f<…>` is not.
+                            if (pre->keyword_id == KeywordId::Template) {
+                                std::size_t k3 = 0;
+                                const Node* t = live_before(k2, k3);
+                                return !rules::is_punct(t, PunctuatorId::Dot)
+                                    && !rules::is_punct(t, PunctuatorId::Arrow)
+                                    && !rules::is_punct(
+                                           t, PunctuatorId::ScopeResolution);
+                            }
                             return pre->keyword_id >= KeywordId::Void
                                 && pre->keyword_id
                                        <= KeywordId::Explicit;
+                        }
                         case NodeKind::TokenPunct:
                             if (pre->punct_id == PunctuatorId::Semicolon)
                                 return true;
@@ -1318,6 +1329,52 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     }
                     if (have_pk && live_before(pk, bk)
                         && guarded_return_type_head(bk)) {
+                        decl_context = true;
+                    }
+                }
+                // #3254 — a declarator-id that is a TEMPLATE-ID: the
+                // explicit specialisation / instantiation / friend head
+                // `S* pk<S>(`, `int M::m<S>(`, `V<S> tk<S>(`. The slot
+                // before the `(` is the `>` of its argument list; what
+                // precedes the (qualified) name must be a return type,
+                // read as for a plain name above. No call wears this
+                // head: two operands never stand side by side.
+                if (!decl_context && decl_parent
+                    && (rules::is_punct(prev, PunctuatorId::Greater)
+                        || rules::is_punct(prev, PunctuatorId::RightShift))) {
+                    std::size_t z = 0, q = 0;
+                    for (z = sibs.size(); z-- > 0;) if (sibs[z]) break;
+                    const Node* b = prev;
+                    bool named = false, first = true;
+                    for (q = z;;) {
+                        if (rules::is_punct(b, PunctuatorId::Greater)
+                            || rules::is_punct(b, PunctuatorId::RightShift)) {
+                            const std::size_t lt =
+                                angle::skip_angle_span_back(sibs, q);
+                            if (lt == static_cast<std::size_t>(-1)) break;
+                            b = live_before(lt, q);
+                        }
+                        // `bool operator==<S>(S, S)`, `operator()<S>(S)`.
+                        for (int n = 0; n < 3 && b && first
+                             && (b->kind == NodeKind::TokenPunct
+                                 || b->kind == NodeKind::BracketGroup
+                                 || b->kind == NodeKind::ParenGroup); ++n) {
+                            z = q; b = live_before(z, q);
+                        }
+                        if (!b || (b->kind != NodeKind::TokenId
+                                   && b->kind != NodeKind::NameRef
+                                   && !(first && rules::is_kw(
+                                            b, KeywordId::Operator)))) break;
+                        first = false;
+                        z = q; b = live_before(z, q);
+                        if (!rules::is_punct(b, PunctuatorId::ScopeResolution)) {
+                            named = true;
+                            break;
+                        }
+                        z = q; b = live_before(z, q);
+                    }
+                    if (named && b
+                        && (is_type_shape(b) || guarded_return_type_head(q))) {
                         decl_context = true;
                     }
                 }

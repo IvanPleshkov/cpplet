@@ -3254,6 +3254,28 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     return paren_group_may_start_cast(before);
 }
 
+// #3254 — is the live slot after raw index `last` the parameter list of a
+// function declarator whose declarator-id ends at `last`? Prefold marks
+// the group behind `Type Name<args>` in a declaration scope only.
+inline bool is_declared_template_id_params(const Node& p, std::size_t last) {
+    if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return false;
+    const Node* pg = peek(p, last, 1);
+    return pg && pg->kind == NodeKind::ParenGroup && pg->is_pack;
+}
+
+// Is the TemplateId `off` live slots after the type at `t` a declarator-id:
+// of a function (above), or of a variable, `template <> S* vt<S> = p;`?
+inline bool is_declared_template_id(const Node& p, std::size_t t, long off) {
+    if (is_declared_template_id_params(p, index_alive_offset(p, t, off))) return true;
+    if (!is_decl_scope_kind(p.kind)
+        || !left_is_declaration_boundary(t > 0 ? peek(p, t, -1) : nullptr)) return false;
+    const Node* after = peek(p, t, off + 1);
+    return is_punct(after, PunctuatorId::Assign)
+        || is_punct(after, PunctuatorId::Semicolon)
+        || (after && (after->kind == NodeKind::Block
+                      || after->kind == NodeKind::InitList));
+}
+
 // #3215 — `bool r = x < y > z;`, `bool c = ca < int(cb) > 0;`: a
 // `<`…`>` span that follows a name in an EXPRESSION-ONLY slot (right
 // after an initializer's or an assignment's `=`, or after `return`,

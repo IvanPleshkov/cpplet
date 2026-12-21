@@ -1,0 +1,20 @@
+enum E { A = 2 };
+enum class F { X };
+struct S { int v; };
+namespace n { struct Q {}; }
+template <class T> int tk(T) { return 10; }
+template <> int tk<E>(E) { return 11; }
+template <> int tk<S>(S) { return 12; }
+template <> int tk<F>(F) { return 13; }
+template <> int tk<n::Q>(n::Q) { return 14; }
+template <> int tk(long) { return 15; }
+template <> int tk<int>(int) { return 16; }
+int main() {
+  if (tk(A) != 11) return 50;
+  if (tk(S{1}) != 12) return 51;
+  if (tk(F::X) != 13) return 52;
+  if (tk(n::Q{}) != 14) return 53;
+  if (tk(1L) != 15) return 54;
+  if (tk(1) != 16) return 55;
+  return 42;
+}

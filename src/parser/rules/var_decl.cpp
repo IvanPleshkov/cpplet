@@ -150,7 +150,8 @@ public:
                  || p.kind == NodeKind::NamespaceBody
                  || p.kind == NodeKind::ClassBody)
                 && (n->kind == NodeKind::NameRef
-                    || n->kind == NodeKind::QualifiedName)
+                    || n->kind == NodeKind::QualifiedName
+                    || n->kind == NodeKind::TemplateId)
                 && (is_vexing_param_paren_expr(third)
                      || is_array_declarator_paren_expr(third)
                      || (p.kind == NodeKind::ClassBody

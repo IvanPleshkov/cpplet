@@ -1,0 +1,116 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList)
+    (FuncDef
+      (BuiltinType int)
+      (TemplateId
+        (NameRef tk)
+        (TemplateArgList
+          (NameRef S)))
+      (ParamList
+        (ParamDecl
+          (NameRef S)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList)
+    (FuncDef
+      (PointerType
+        (NameRef S))
+      (TemplateId
+        (NameRef pk)
+        (TemplateArgList
+          (NameRef S)))
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef S))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (NameRef p)))))
+  (TokenKw template)
+  (FuncDecl
+    (ReferenceType
+      (NameRef S))
+    (TemplateId
+      (NameRef rk)
+      (TemplateArgList
+        (NameRef S)))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef S)))))
+  (TemplateDecl
+    (TemplateParamList)
+    (FuncDecl
+      (BuiltinType bool)
+      (TemplateId
+        (OperatorName operator==)
+        (TemplateArgList
+          (NameRef S)))
+      (ParamList
+        (ParamDecl
+          (NameRef S))
+        (ParamDecl
+          (NameRef S)))))
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw friend)
+        (FuncDecl
+          (ReferenceType
+            (QualifiedType const
+              (TemplateId
+                (NameRef V)
+                (TemplateArgList
+                  (NameRef S)))))
+          (TemplateId
+            (QualifiedName
+              (NameRef M)
+              (NameRef m))
+            (TemplateArgList
+              (NameRef S)))
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (NameRef S)))
+            (ParamDecl
+              (BuiltinType int)))))))
+  (TemplateDecl
+    (TemplateParamList)
+    (VarDecl
+      (PointerType
+        (NameRef S))
+      (TemplateId
+        (NameRef vt)
+        (TemplateArgList
+          (NameRef S)))
+      (NameRef p)))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef x)
+    (BinaryOp *
+      (NameRef a)
+      (Ambiguous
+        (CallExpr
+          (TemplateId
+            (NameRef b)
+            (TemplateArgList
+              (NameRef S)))
+          (ArgList
+            (NameRef c)))
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef b)
+            (NameRef S))
+          (ParenExpr
+            (NameRef c))))))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef y)
+    (BinaryOp <
+      (NameRef a)
+      (NameRef b))))

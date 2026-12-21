@@ -793,6 +793,20 @@ public:
                     unambig_leading = true;
                 }
             }
+            // #3254 — a DECLARATOR-ID: `template <> int tk<S>(S)`,
+            // `template int tk<S>(S);`, `friend int tk<T>(T);`. Where only
+            // declarations stand, a name right after a type is the
+            // declarator, and two operands never stand side by side.
+            // `tk<int>(int)` folded through `has_unambig_type`; a user
+            // type gave no signal, and the declaration read as a call.
+            if (before && is_type_kind(before->kind)
+                && (is_decl_scope_kind(p.kind)
+                    || p.kind == NodeKind::ClassBody)) {
+                unambig_leading = true;
+            }
+            // … and behind a ptr-operator, `S* pk<S>(S*)`, the marked
+            // parameter group (close_frame's silhouette) is the proof.
+            if (is_declared_template_id_params(p, gt_idx)) unambig_leading = true;
             // A prefix ! can also apply to the first comparison operand.
             // Keep that reading until lookup (#2263).
             // `requires … && P<T>` / `… || P<T>` — same reasoning one

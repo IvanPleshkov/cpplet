@@ -1,0 +1,8 @@
+template <> int tk<S>(S) { return 1; }
+template <> S* pk<S>(S* p) { return p; }
+template S& rk<S>(S&);
+template <> bool operator==<S>(S, S);
+struct A { friend const V<S>& M::m<S>(S&, int); };
+template <> S* vt<S> = p;
+int x = a * b<S>(c);
+int y = a < b;

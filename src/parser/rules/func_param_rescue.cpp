@@ -76,7 +76,11 @@ public:
         if (!name
             || (name->kind != NodeKind::NameRef
                 && name->kind != NodeKind::QualifiedName
-                && name->kind != NodeKind::OperatorName)) return {};
+                && name->kind != NodeKind::OperatorName
+                // `template <> int pk<S>(S* p)` (#3254); a variable
+                // template's `int vt<int>(a * b);` is decided by lookup
+                // like `int x(a * b);`.
+                && !(name->kind == NodeKind::TemplateId && type))) return {};
         if (!pe) return {};
         (void)type;
         // Unnamed reference/pointer-to-array param shape:

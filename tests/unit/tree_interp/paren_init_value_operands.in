@@ -1,0 +1,36 @@
+// [dcl.ambig.res]/1: `T x(a * b);` is a function only when `a` is a type.
+constexpr int k = 9, four = 4;
+namespace n { constexpr int q = 8; }
+struct S { int v; };
+template<class T> int vt = 1;
+template<> int vt<int>(k);
+template<> int vt<long>(n::q);
+template<> int vt<S>(5);
+template<> int vt<char>(k * four);
+template<> int vt<short>(-k);
+struct W { template<class T> static int m; };
+template<class T> int W::m = 1;
+template<> int W::m<int>(k);
+int x(k * four);
+bool y(k && four);
+int z(k & four);
+namespace n { int w(q * k); }
+struct A { static const int c = 3; static int s; };
+int A::s(c * four);
+int fn(S* four);                 // still a function: S is a type
+int fn(S*) { return 3; }
+int main() {
+  if (vt<int> != 9) return 50;
+  if (vt<long> != 8) return 51;
+  if (vt<S> != 5) return 52;
+  if (vt<char> != 36) return 53;
+  if (vt<short> != -9) return 54;
+  if (W::m<int> != 9) return 55;
+  if (x != 36) return 56;
+  if (y != true) return 57;
+  if (z != 0) return 58;
+  if (n::w != 72) return 59;
+  if (A::s != 12) return 60;
+  if (fn(nullptr) != 3) return 61;
+  return 42;
+}

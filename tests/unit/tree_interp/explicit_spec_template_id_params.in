@@ -1,0 +1,55 @@
+struct S { int v; };
+constexpr int a = 4, b = 5;
+template<class T> int vt = 1;
+template<> int vt<int>(a * b);
+template<class T> T* pk(T* p) { return p; }
+template S* pk<S>(S* p);
+template int* pk<int>(int*);
+template<class T> int q(T* p) { return 1; }
+template<> int q<S>(S* p);
+template<> int q<S>(S* p) { return 2; }
+template<class T> int r(T* p) { return 1; }
+template int r<S>(S* p);
+template<class T> struct H { int v; };
+template<class T> H<T> mh(H<T> h) { return h; }
+template<> H<S> mh<S>(H<S> h) { h.v++; return h; }
+template<class T> H<T>* ph(H<T>* h) { return h; }
+template<> H<S>* ph<S>(H<S>* h) { return h + 1; }
+template<class T> const H<T>& rh(const H<T>& h) { return h; }
+H<S> g{70};
+template<> const H<S>& rh<S>(const H<S>&) { return g; }
+namespace n { struct Q { int v; }; template<class T> int nf(T); template<> int nf<Q>(Q x) { return x.v; } }
+template<class T> bool operator==(H<T>, H<T>) { return false; }
+template<> bool operator==<S>(H<S>, H<S>) { return true; }
+struct F { template<class T> int operator()(T) { return 1; } template<class T> static T* st(T*); };
+template<> int F::operator()<S>(S s) { return s.v; }
+template<> S* F::st<S>(S* s) { return s + 2; }
+template<class T> auto au(T) { return 1; }
+template<> auto au<S>(S) { return 3; }
+template<class T> void fp(T (*)(int), int& r) { r = 1; }
+template<> void fp<S>(S (*f)(int), int& r) { r = f(8).v; }
+S ms(int x) { return S{x}; }
+template<class T, class U = int> unsigned long ul(T, U = 1) { return 1; }
+template<> unsigned long ul<S, int>(S, int) { return 6; }
+template<class T> [[nodiscard]] int nd(T) noexcept { return 1; }
+template<> [[nodiscard]] int nd<S>(S) noexcept { return 5; }
+int main() {
+  if (vt<int> != 20) return 50;
+  S s[3] = {{1},{2},{3}};
+  if (pk(s) != s) return 51;
+  if (q(s) != 2) return 52;
+  if (r(s) != 1) return 53;
+  H<S> h[2] = {{1}, {5}};
+  if (mh(h[0]).v != 2) return 54;
+  if (ph(h) != h + 1) return 55;
+  if (rh(h[0]).v != 70) return 56;
+  if (n::nf(n::Q{9}) != 9) return 57;
+  if (!(h[0] == h[1])) return 58;
+  if (F{}(S{6}) != 6 || F{}(1) != 1) return 59;
+  if (F::st(s) != s + 2) return 60;
+  if (au(S{}) != 3) return 61;
+  int z = 0; fp(ms, z); if (z != 8) return 62;
+  if (ul(S{}, 1) != 6 || ul(1) != 1) return 63;
+  if (nd(S{}) != 5) return 64;
+  return 42;
+}

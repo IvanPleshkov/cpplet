@@ -391,7 +391,10 @@ public:
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         if ((name && name->kind == NodeKind::OperatorName)
-            || declares_parenthesised_operator(p, i, name)) {
+            || declares_parenthesised_operator(p, i, name)
+            // #3254 — `S* pk<S>(S*)`: a template-id declarator-id.
+            || (name && name->kind == NodeKind::TemplateId
+                && is_declared_template_id(p, i, 2))) {
             // `Vec* operator+` — accept OperatorName in the name slot.
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));

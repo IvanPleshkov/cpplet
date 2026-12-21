@@ -531,6 +531,18 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         decl = decl->children.empty() ? nullptr
                                       : decl->children.back().get();
     }
+    // #3254 — `template <> int vt<int>(k);`: an explicit specialisation of
+    // a variable template (an empty template head adds no scope).
+    if (decl && decl->kind == NodeKind::TemplateDecl
+        && decl->children.size() == 2 && decl->children[0]
+        && decl->children[0]->kind == NodeKind::TemplateParamList
+        && decl->children[0]->children.empty()) {
+        decl = decl->children[1].get();
+        if (decl && decl->kind == NodeKind::DeclModifierList) {
+            decl = decl->children.empty() ? nullptr
+                                          : decl->children.back().get();
+        }
+    }
     if (!decl || decl->kind != NodeKind::FuncDecl) return;
     Node& fd = *decl;
     // Exactly (return type, declarator name, parameters): a trailing
@@ -547,7 +559,10 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         || fd.is_final) {
         return;
     }
-    const Node& name = *fd.children[1];
+    const bool is_specialization = fd.children[1]->kind == NodeKind::TemplateId
+        && !fd.children[1]->children.empty() && fd.children[1]->children[0];
+    const Node& name = is_specialization ? *fd.children[1]->children[0]
+                                         : *fd.children[1];
     if (name.kind != NodeKind::NameRef
         && name.kind != NodeKind::QualifiedName) {
         return;
@@ -566,6 +581,10 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         std::vector<std::string_view> prefix;
         for (std::size_t k = 0; k + 1 < name.children.size(); ++k) {
             const Node* c = name.children[k].get();
+            // The members of `X<int>` in `X<int>::m<long>(k)` are looked
+            // up in the primary template.
+            if (c && is_specialization && c->kind == NodeKind::TemplateId
+                && !c->children.empty()) c = c->children[0].get();
             if (!c || c->kind != NodeKind::NameRef) return;
             prefix.push_back(c->text);
         }
@@ -573,34 +592,66 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         if (!cls) return;
         from = cls;
     }
-    for (const auto& pd : params.children) {
-        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
-            || pd->children.size() != 1 || !pd->children[0]) {
-            return;
-        }
-        const Node& ty = *pd->children[0];
+    const auto names_value = [&](const Node& ty) {
         LookupRequest req;
         if (ty.kind == NodeKind::NameRef) {
             req.path.push_back(ty.text);
         } else if (ty.kind == NodeKind::QualifiedName) {
             for (const auto& c : ty.children) {
-                if (!c || c->kind != NodeKind::NameRef) return;
+                if (!c || c->kind != NodeKind::NameRef) return false;
                 req.path.push_back(c->text);
             }
         } else {
-            return;
+            return false;
         }
-        if (req.path.empty()) return;
+        if (req.path.empty()) return false;
         req.from_scope = from;
         req.kind = LookupKind::Ordinary;
         req.tu = fd.tu_index;
         apply_global_qualifier(st, ty, req);
         const LookupResult res = lookup(st, req);
-        if (res.is_ambiguous || !res.is_value_only()) return;
+        return !res.is_ambiguous && res.is_value_only();
+    };
+    // `int x(a * b);`, `(a & b)`, `(a && b)` fold as a named pointer or
+    // reference parameter (#713): the operator is the type's ptr-operator.
+    const auto is_operator_form = [](const Node& pd) {
+        return pd.children.size() == 2 && pd.children[0] && pd.children[1]
+            && (pd.children[0]->kind == NodeKind::PointerType
+                || pd.children[0]->kind == NodeKind::ReferenceType)
+            && pd.children[0]->children.size() == 1
+            && pd.children[0]->children[0]
+            && pd.children[1]->kind == NodeKind::NameRef;
+    };
+    for (const auto& pd : params.children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack) return;
+        if (is_operator_form(*pd)) {
+            if (!names_value(*pd->children[0]->children[0])
+                || !names_value(*pd->children[1])) return;
+        } else if (pd->children.size() != 1 || !pd->children[0]
+                   || !names_value(*pd->children[0])) {
+            return;
+        }
     }
     // Every parameter is a value: an object declaration.
     std::vector<NodePtr> args;
-    for (auto& pd : params.children) args.push_back(std::move(pd->children[0]));
+    for (auto& pd : params.children) {
+        if (!is_operator_form(*pd)) {
+            args.push_back(std::move(pd->children[0]));
+            continue;
+        }
+        Node& ty = *pd->children[0];
+        auto op = std::make_unique<Node>();
+        op->kind = NodeKind::BinaryOp;
+        op->punct_id = ty.kind == NodeKind::PointerType ? PunctuatorId::Star
+                                                        : ty.punct_id;
+        op->start_loc = pd->start_loc;
+        op->end_loc = pd->end_loc;
+        op->tu_index = pd->tu_index;
+        op->tu_order = pd->tu_order;
+        op->children.push_back(std::move(ty.children[0]));
+        op->children.push_back(std::move(pd->children[1]));
+        args.push_back(std::move(op));
+    }
     auto init = std::make_unique<Node>();
     init->start_loc = params.start_loc;
     init->end_loc = params.end_loc;
