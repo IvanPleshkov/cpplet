@@ -1,0 +1,27 @@
+// #1636 — a consteval call with an ENUMERATOR argument is evaluated at
+// compile time (it was "could not be evaluated"), and a folded consteval
+// call keeps its callee's return type: `twice(0x100000000LL)` of a
+// `consteval long long` is 0x200000000, not that value narrowed to `int` (0).
+enum S { A = 2 };
+enum Wide : long long { WA = 0x100000000LL };
+enum class W : long long { Big = 0x100000000LL, Small = 3 };
+struct Q { enum { K = 5 }; };
+consteval int t(int v) { return v * 2; }
+consteval long long twice(long long v) { return v * 2; }
+consteval unsigned um() { return 4000000000u; }
+consteval int scoped(W w) { return w == W::Big ? 7 : 8; }
+consteval char ch(int v) { return (char)(v + 1); }
+int main() {
+    if (t(A) != 4) return 50;
+    if (twice(WA) != 0x200000000LL) return 51;
+    if (twice(0x100000000LL) != 0x200000000LL) return 52;
+    if (um() != 4000000000u) return 53;
+    if (t(Q::K) != 10) return 54;
+    if (scoped(W::Big) != 7) return 55;
+    if (scoped(W::Small) != 8) return 56;
+    if (t(A + 1) != 6) return 57;
+    if (ch('A') != 'B') return 58;
+    long long big = twice(WA) / 2;
+    if (big != WA) return 59;
+    return 42;
+}

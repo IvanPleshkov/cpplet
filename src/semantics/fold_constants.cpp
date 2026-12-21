@@ -440,6 +440,13 @@ FoldedValue eval_unary(const target::TargetInfo& ti, const Node& expr, const Fol
         switch (expr.punct_id) {
             case PunctuatorId::LogicalNot:
                 return {FoldedValue::Bool, 0, !o.bool_val};
+            case PunctuatorId::Plus:
+            case PunctuatorId::Minus:
+            case PunctuatorId::Tilde:
+                // #1852 — the operand of unary `+`, `-` and `~` undergoes
+                // integral promotion ([expr.unary.op]/7, /8, /10): a `bool`
+                // is the `int` 0 or 1 ([conv.prom]/6), so `-true` is -1.
+                return eval_unary(ti, expr, bool_as_int(o.bool_val));
             default:
                 return {};
         }
@@ -1191,6 +1198,92 @@ const Node* through_pinned_aliases(const Node* t) {
     return t;
 }
 
+// #1852 — the exact type of an integral or `bool` PRVALUE expression
+// built from literals and built-in operators alone, the operand shapes
+// `sizeof (0 ? 'a' : 1L)` / `sizeof (1 + 2L)` / `sizeof -true` take: a
+// literal's own type ([lex.icon]/3, [lex.ccon], [lex.bool]), `+ - ~` the
+// promoted operand ([expr.unary.op]/7-10), `!` and the comparisons `bool`,
+// the arithmetic operators the usual arithmetic conversions
+// ([expr.arith.conv]), a shift its promoted LEFT operand ([expr.shift]/1),
+// a conditional the common type of its arms ([expr.cond]/7), a comma its
+// right operand, a cast to a builtin integral type that type. Unlike
+// `eval`'s `ity` (which is PROMOTED), `sizeof ('a')` must read `char`.
+// Anything else — a name (its declared type is another question), an
+// operator the resolver pinned to a function (a call), a floating
+// operand — has no answer here.
+std::optional<IntKind> prvalue_int_kind(const Node& e, const target::TargetInfo& ti,
+                                        int depth = 0) {
+    if (depth >= kMaxNameFoldDepth || e.is_dependent) return std::nullopt;
+    auto child = [&](std::size_t i) -> std::optional<IntKind> {
+        if (i >= e.children.size() || !e.children[i]) return std::nullopt;
+        return prvalue_int_kind(*e.children[i], ti, depth + 1);
+    };
+    switch (e.kind) {
+        case NodeKind::IntegerLit:
+            return integer_literal_kind_of(e, ti);
+        case NodeKind::CharLit:
+            if (!e.ud_suffix.empty()) return std::nullopt;
+            return character_literal_kind_of(e);
+        case NodeKind::BoolLit:
+            return IntKind::Bool;
+        case NodeKind::ParenExpr:
+            return e.children.size() == 1 ? child(0) : std::nullopt;
+        case NodeKind::CommaExpr:
+            if (e.resolved_decl || e.children.empty()) return std::nullopt;
+            return child(e.children.size() - 1);
+        case NodeKind::UnaryOp: {
+            if (e.children.size() != 1 || e.resolved_decl) return std::nullopt;
+            const std::optional<IntKind> k = child(0);
+            if (!k) return std::nullopt;
+            if (e.punct_id == PunctuatorId::LogicalNot) return IntKind::Bool;
+            if (e.punct_id == PunctuatorId::Plus || e.punct_id == PunctuatorId::Minus
+                || e.punct_id == PunctuatorId::Tilde)
+                return promoted_int_kind(*k, ti);
+            return std::nullopt;
+        }
+        case NodeKind::BinaryOp: {
+            if (e.children.size() != 2 || e.resolved_decl) return std::nullopt;
+            const std::optional<IntKind> l = child(0);
+            const std::optional<IntKind> r = child(1);
+            if (!l || !r) return std::nullopt;
+            switch (e.punct_id) {
+                case PunctuatorId::Less: case PunctuatorId::Greater:
+                case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+                case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+                    return IntKind::Bool;
+                case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+                    return promoted_int_kind(*l, ti);
+                case PunctuatorId::Plus: case PunctuatorId::Minus:
+                case PunctuatorId::Star: case PunctuatorId::Slash:
+                case PunctuatorId::Percent: case PunctuatorId::Amp:
+                case PunctuatorId::Pipe: case PunctuatorId::Caret:
+                    return usual_arithmetic_int_kind(*l, *r, ti);
+                default:
+                    return std::nullopt;
+            }
+        }
+        case NodeKind::TernaryExpr: {
+            if (e.children.size() != 3 || !child(0)) return std::nullopt;
+            const std::optional<IntKind> a = child(1);
+            const std::optional<IntKind> b = child(2);
+            if (!a || !b) return std::nullopt;
+            if (*a == *b) return a;
+            return usual_arithmetic_int_kind(*a, *b, ti);
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr: {
+            if (e.kind == NodeKind::NamedCast && e.keyword_id != KeywordId::StaticCast)
+                return std::nullopt;
+            if (e.children.size() != 2 || !e.children[0]) return std::nullopt;
+            const Node* t = nttp_param_builtin(*e.children[0]);
+            return t ? int_kind_of(*t) : std::nullopt;
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
 // #2893 — the operand of `+e` / `-e` / `~e` (an operand these promote,
 // [expr.unary.op]/7-10), or null.
 const Node* promoting_unary_operand(const Node& n) {
@@ -1651,6 +1744,16 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 sz = listed_enumerator_sizeof(expr, ctx, in_list);
                 if (sz < 0 && !in_list) sz = enum_sizeof_or_alignof(expr, ti);
             }
+            // #1852 — an integral prvalue operand built from literals and
+            // built-in operators (`sizeof (0 ? 'a' : 1L)`): its type's size.
+            if (sz < 0 && expr.kind == NodeKind::SizeofExpr && expr.children.size() == 1
+                && expr.children[0]) {
+                if (const std::optional<IntKind> k = prvalue_int_kind(*expr.children[0], ti)) {
+                    const target::ScalarRep rep = ti.int_rep(*k);
+                    if (rep.size)
+                        sz = expr.keyword_id == KeywordId::Alignof ? rep.align : rep.size;
+                }
+            }
             if (sz < 0) return {};
             // [expr.sizeof]/6, [expr.alignof]/2
             return int_of(ti, sz, ti.size_type);
@@ -1962,6 +2065,21 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 }
             }
             return v;
+        }
+        case NodeKind::CommaExpr: {
+            // #1802 — [expr.comma]/1: the left operands are evaluated and
+            // discarded, the value and type are the right operand's. Each
+            // left operand must itself be a constant ([expr.const]/5): one
+            // that does not fold leaves the whole unknown. A comma the
+            // resolver dispatched to a user `operator,` is a call (#782).
+            if (expr.children.empty() || expr.resolved_decl) return {};
+            for (std::size_t i = 0; i + 1 < expr.children.size(); ++i) {
+                if (!expr.children[i]
+                    || eval(*expr.children[i], depth, ctx).kind == FoldedValue::None)
+                    return {};
+            }
+            return expr.children.back() ? eval(*expr.children.back(), depth, ctx)
+                                        : FoldedValue{};
         }
         default:
             return {};
@@ -5000,7 +5118,8 @@ namespace {
 // from). Well-formed code never nests this deep.
 constexpr int kMaxFoldDepth = 32;
 
-ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth = 0);
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth = 0,
+                             bool call_operand = false);
 
 ir::Function* find_function_by_ast(ir::Module& m, const Node* fn_ast) {
     if (!fn_ast) return nullptr;
@@ -5122,7 +5241,35 @@ const Node* constant_var_initializer(const Node& name) {
     return var->children[2].get();
 }
 
-ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
+// #1636 — an operand the arms of `lower_for_fold` do not lower (an
+// enumerator, a character literal, `sizeof`, a cast, a conditional, a
+// comma) that the ONE integral folder evaluates: its value as a
+// constant, in the type the folder gives it (promoted, as it carries
+// every value; an argument is converted to its parameter's type when the
+// callee binds it). Anything the folder cannot evaluate stays unlowered.
+ir::IrNodePtr folded_constant_for_fold(const Node& expr, ir::Module& m) {
+    EvalCtx ctx(m.target.info);
+    ctx.leg = EnumLeg::Any;
+    const FoldedValue v = eval(expr, 0, ctx);
+    auto n = std::make_unique<ir::IrNode>();
+    n->start_loc = expr.start_loc;
+    if (v.kind == FoldedValue::Int) {
+        n->kind = ir::IrKind::IntConst;
+        n->int_value = v.int_val;
+        n->type = m.types.int_t(v.ity);
+        return n;
+    }
+    if (v.kind == FoldedValue::Bool) {
+        n->kind = ir::IrKind::BoolConst;
+        n->bool_value = v.bool_val;
+        n->type = m.types.bool_t();
+        return n;
+    }
+    return nullptr;
+}
+
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
+                             bool call_operand) {
     switch (expr.kind) {
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule, on the module's
@@ -5148,7 +5295,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
         case NodeKind::ParenExpr:
             return expr.children.empty()
                        ? nullptr
-                       : lower_for_fold(*expr.children[0], m, depth);
+                       : lower_for_fold(*expr.children[0], m, depth, call_operand);
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             // A `constexpr` variable named *inside* a larger NTTP
@@ -5159,16 +5306,20 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
             // constant objects: a mutable variable's initializer is not
             // its value at the point of use.
             if (depth >= kMaxFoldDepth) return nullptr;
+            // #1636 — an ENUMERATOR (`t(A)` for `enum S { A = 2 }`) is a
+            // constant of its enumeration, read by the ONE enumerator fold.
+            if (enumerator_decl(expr))
+                return call_operand ? folded_constant_for_fold(expr, m) : nullptr;
             const Node* init = constant_var_initializer(expr);
             if (!init) return nullptr;
-            return lower_for_fold(*init, m, depth + 1);
+            return lower_for_fold(*init, m, depth + 1, call_operand);
         }
         case NodeKind::BinaryOp: {
             if (expr.children.size() != 2) return nullptr;
             ir::BinOp op;
             if (!map_bin_op(expr.punct_id, op)) return nullptr;
-            auto l = lower_for_fold(*expr.children[0], m, depth);
-            auto r = lower_for_fold(*expr.children[1], m, depth);
+            auto l = lower_for_fold(*expr.children[0], m, depth, call_operand);
+            auto r = lower_for_fold(*expr.children[1], m, depth, call_operand);
             if (!l || !r) return nullptr;
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::BinaryOp;
@@ -5195,7 +5346,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
                             expr.kind == NodeKind::PostfixUnaryOp, op)) {
                 return nullptr;
             }
-            auto operand = lower_for_fold(*expr.children[0], m, depth);
+            auto operand = lower_for_fold(*expr.children[0], m, depth, call_operand);
             if (!operand) return nullptr;
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::UnaryOp;
@@ -5238,22 +5389,33 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
             if (args.kind != NodeKind::ArgList) return nullptr;
             for (const auto& a : args.children) {
                 if (!a) continue;
-                auto arg_ir = lower_for_fold(*a, m, depth);
+                auto arg_ir = lower_for_fold(*a, m, depth, true);
                 if (!arg_ir) return nullptr;
                 n->children.push_back(std::move(arg_ir));
             }
             return n;
         }
         default:
-            return nullptr;
+            // Only a call's operand: a template argument itself keeps the
+            // spelling the key leg gives it (`ebox<E(1)>`, `X<E::a>` keep
+            // their enumeration type, #1040 / #3143).
+            return call_operand ? folded_constant_for_fold(expr, m) : nullptr;
     }
 }
 
-NodePtr value_to_literal(const ir::Value& v, const Node& src, const target::TargetInfo& ti) {
+NodePtr value_to_literal(const ir::Value& v, const Node& src, const target::TargetInfo& ti,
+                         ir::TypePtr type) {
     // #2300 T5 — an integer register value is a `Wide`; a literal
     // carries the low 64 bits, the widest a literal's `int_value` holds.
     if (auto* i = ir::get_if<ir::Wide>(&v.payload)) {
-        return make_int_lit(ti, i->low_i64(), src);
+        // #1636 — in the type the evaluated expression HAS (the callee's
+        // return type): `twice(0x100000000L)` of a `consteval long` is a
+        // `long`, never the `int` it was narrowed to (0). An enumeration
+        // result keeps the old `int` literal.
+        IntKind k = IntKind::Int;
+        if (type && type->kind == ir::TypeKind::Int && !type->enum_of)
+            k = type->int_.kind;
+        return make_int_lit(ti, i->low_i64(), src, k);
     }
     if (auto* b = ir::get_if<bool>(&v.payload)) {
         return make_bool_lit(*b, src);
@@ -5476,7 +5638,7 @@ NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
     if (!ir_expr) return nullptr;
     try {
         ir::Value v = backend.evaluate_expr(*ir_expr);
-        return value_to_literal(v, expr, m.target.info);
+        return value_to_literal(v, expr, m.target.info, ir_expr->type);
     } catch (const std::exception&) {
         // Evaluation hit a Placeholder, undefined function, etc.
         // Leave the arg unfolded — caller falls back to the original

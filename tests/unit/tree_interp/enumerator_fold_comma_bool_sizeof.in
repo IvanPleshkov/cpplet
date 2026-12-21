@@ -1,0 +1,37 @@
+// #1802 #1852 — enumerator initialisers (and an array bound) the constant
+// folder evaluates: a comma expression ([expr.comma]/1: the right
+// operand's value and type), unary + - ~ over a bool (integral promotion,
+// [expr.unary.op]/7-10), and sizeof of an integral prvalue built from
+// literals and built-in operators ([expr.cond]/7, [expr.arith.conv]).
+constexpr int f(int a, int b) { return a + b; }
+enum E { A = f(1, 2), B = (1, 5), C = (A, B, 7) };
+enum { neg = -true, pos = +true, inv = ~false, nn = -(1 == 1) };
+enum { s1 = sizeof(0 ? 'a' : 1L), s2 = sizeof('a'), s3 = sizeof(1 + 2L),
+       s4 = sizeof(true ? 'a' : 'b'), s5 = sizeof(!1), s6 = sizeof(1 << 2L),
+       s7 = sizeof(-true), s8 = sizeof(1u + 1L), s9 = sizeof((short)1 + (char)2),
+       s10 = sizeof(true ? true : false), s11 = sizeof(1 ? 1u : 'a'),
+       s12 = sizeof(1ull >> 1) };
+int g[(2, 3)];
+int main() {
+    if (A != 3) return 50;
+    if (B != 5) return 51;
+    if (C != 7) return 52;
+    if (neg != -1) return 53;
+    if (pos != 1) return 54;
+    if (inv != -1) return 55;
+    if (nn != -1) return 56;
+    if (s1 != sizeof(long)) return 57;
+    if (s2 != 1) return 58;
+    if (s3 != sizeof(long)) return 59;
+    if (s4 != 1) return 60;
+    if (s5 != sizeof(bool)) return 61;
+    if (s6 != sizeof(int)) return 62;
+    if (s7 != sizeof(int)) return 63;
+    if (s8 != sizeof(long)) return 64;
+    if (s9 != sizeof(int)) return 65;
+    if (s10 != sizeof(bool)) return 66;
+    if (s11 != sizeof(unsigned)) return 67;
+    if (s12 != sizeof(unsigned long long)) return 68;
+    if (sizeof(g) != 3 * sizeof(int)) return 69;
+    return 42;
+}
