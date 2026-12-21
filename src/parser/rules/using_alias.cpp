@@ -24,26 +24,36 @@ public:
             // that consult the in-body alias.
             || k == NodeKind::Block;
     }
-    std::size_t lookforward() const override { return 7; }
+    static constexpr std::size_t kMaxAttrs = 4;
+    std::size_t lookforward() const override { return 7 + kMaxAttrs; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* n = peek(p, i, 1);
-        const Node* eq = peek(p, i, 2);
-        const Node* t = peek(p, i, 3);
-        const Node* s = peek(p, i, 4);
         if (!is_kw(k, KeywordId::Using)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
+        // #3237 — `using Q [[maybe_unused]] = int;`: an alias-declaration
+        // takes an attribute-specifier-seq between its identifier and the
+        // `=` ([dcl.pre]/1). It appertains to the alias and has no
+        // effect cpplet models, so it is consumed with the declaration.
+        // At most kMaxAttrs specifiers, so the peek window stays bounded
+        // (lookforward() below).
+        std::size_t eq_off = 2;
+        while (eq_off < 2 + kMaxAttrs && peek(p, i, eq_off)
+               && peek(p, i, eq_off)->kind == NodeKind::AttributeList)
+            ++eq_off;
+        const Node* eq = peek(p, i, eq_off);
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         // Dependent-name `typename` keyword: in `using Foo = typename
         // Cls<T>::type;`, the keyword is a parse-time hint to treat
         // the QualifiedName as a type. The using-alias rule swallows
         // it so the target slot still ends up holding the type node.
-        std::size_t target_off = 3;
+        std::size_t target_off = eq_off + 1;
+        const Node* t = peek(p, i, target_off);
         if (is_kw(t, KeywordId::Typename)) {
-            target_off = 4;
+            ++target_off;
             t = peek(p, i, target_off);
-            s = peek(p, i, target_off + 1);
         }
+        const Node* s = peek(p, i, target_off + 1);
         if (!t) return {};
 
         // Post-`expr-stmt` shape — `[using, NameRef, =, ExprStmt(T)]`

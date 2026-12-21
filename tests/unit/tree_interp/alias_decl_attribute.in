@@ -1,0 +1,48 @@
+// #3237 — an alias-declaration takes an attribute-specifier-seq between
+// its identifier and the `=` ([dcl.pre]/1): `using Q [[maybe_unused]] =
+// int;` declares Q whatever the target, at namespace, class, block and
+// template scope.
+struct C { int m; };
+template<class T> struct A { int v; };
+using P [[maybe_unused]] = int C::*;
+using Q [[maybe_unused]] = int;
+using R [[maybe_unused]] = A<int>;
+using Arr [[maybe_unused]] = int[3];
+using Fp [[maybe_unused]] [[deprecated("old")]] = int (*)(int);
+template<class T> using V [[maybe_unused]] = A<T>;
+struct H {
+  using type [[maybe_unused]] = long;
+  type get() const { return 9; }
+};
+template<class T> struct W {
+  using inner [[maybe_unused]] = typename T::type;
+  inner x = 11;
+};
+int twice(int a) { return 2 * a; }
+int main() {
+  P p = &C::m;
+  C c{7};
+  if (c.*p != 7) return 50;
+  Q q = 3;
+  if (q != 3) return 51;
+  R r{4};
+  if (r.v != 4) return 52;
+  Arr arr = {1, 2, 3};
+  if (sizeof(arr) != 3 * sizeof(int) || arr[2] != 3) return 53;
+  Fp fp = &twice;
+  if (fp(5) != 10) return 54;
+  V<int> vi{6};
+  if (vi.v != 6) return 55;
+  H h;
+  H::type t = h.get();
+  if (t != 9 || sizeof(H::type) != sizeof(long)) return 56;
+  W<H> w;
+  if (w.x != 11) return 57;
+  using L [[maybe_unused]] = short;
+  L l = 12;
+  if (sizeof(l) != sizeof(short) || l != 12) return 58;
+  using Plain = int;  // the attribute-free spelling next door
+  Plain pl = 13;
+  if (pl != 13) return 59;
+  return 42;
+}
