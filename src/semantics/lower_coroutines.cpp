@@ -2663,17 +2663,37 @@ Node* try_body(Node& s) {
     return b && b->kind == NodeKind::Block ? b : nullptr;
 }
 
+// The compound statement of each handler of the `try` statement `s` (a
+// CatchClause's last child), in order; none for any other statement.
+std::vector<NodePtr*> handler_bodies(Node& s) {
+    std::vector<NodePtr*> out;
+    if (s.kind != NodeKind::TryStmt) return out;
+    for (NodePtr& c : s.children) {
+        if (!c || c->kind != NodeKind::CatchClause || c->children.empty()) continue;
+        NodePtr& b = c->children.back();
+        if (b && b->kind == NodeKind::Block) out.push_back(&b);
+    }
+    return out;
+}
+
 void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
                            Declaration* frame_decl) {
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         if (!body.children[i]) continue;
-        // A `try` body's bindings were spilled there (`spill_locals`).
-        if (Node* tb = try_body(*body.children[i])) {
-            bind_spilled_bindings(*tb, stores, frame_decl);
+        // A `try` body's or a handler's bindings, and those of the blocks
+        // inside a handler, were spilled there (`spill_locals`).
+        const Node* c = body.children[i].get();
+        if (c->kind != NodeKind::StructuredBindingDecl || body.kind != NodeKind::Block) {
+            switch (c->kind) {
+                case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+                case NodeKind::DtorDef: case NodeKind::ClassDecl:
+                    break;
+                default:
+                    bind_spilled_bindings(*body.children[i], stores, frame_decl);
+                    break;
+            }
             continue;
         }
-        const Node* c = body.children[i].get();
-        if (c->kind != NodeKind::StructuredBindingDecl) continue;
         std::size_t at = i + 1;
         for (const BindingStore& b : stores) {
             if (b.sbd != c) continue;
@@ -2690,6 +2710,47 @@ void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
         }
         i = at - 1;
     }
+}
+
+void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
+                    Node* frame_body, Scope* frame_scope,
+                    Declaration* frame_decl,
+                    std::vector<SpilledLocal>& spilled,
+                    std::vector<BindingStore>& binding_stores,
+                    int& local_counter);
+
+// The locals of the compound statement `blk` inside a handler that holds
+// a `co_return` (`spill_locals`), and of every block nested in it that
+// holds one as well — a handler is not flattened, so those blocks are
+// still where the source put them. A block without a `co_return` keeps
+// plain locals: no jump to `__coro_final` leaves it.
+void spill_handler_locals(SymbolTable& st, Node& blk, Scope* search_root,
+                          Node* frame_body, Scope* frame_scope,
+                          Declaration* frame_decl,
+                          std::vector<SpilledLocal>& spilled,
+                          std::vector<BindingStore>& binding_stores,
+                          int& local_counter) {
+    spill_locals(st, blk, search_root, frame_body, frame_scope, frame_decl, spilled,
+                 binding_stores, local_counter);
+    std::function<void(Node&)> nested = [&](Node& n) {
+        switch (n.kind) {
+            case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+            case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            case NodeKind::TryStmt:   // `spill_locals` walked it
+                return;
+            default:
+                break;
+        }
+        for (NodePtr& c : n.children) {
+            if (!c || !body_has_co(*c)) continue;
+            if (c->kind == NodeKind::Block && header_decl(n) != c.get())
+                spill_handler_locals(st, *c, search_root, frame_body, frame_scope,
+                                     frame_decl, spilled, binding_stores, local_counter);
+            else
+                nested(*c);
+        }
+    };
+    nested(blk);
 }
 
 // Walk top-level user-body statements. For each VarDecl found,
@@ -2714,11 +2775,25 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
         }
         // The body of a `try` that holds a suspend point is a statement
         // list of its own that flattening leaves in place: its locals
-        // live across its suspend points like the top level's. (A handler
-        // holds none, [expr.await]/2: its locals stay plain ones.)
-        if (Node* tb = try_body(c); tb && body_has_co(*tb)) {
-            spill_locals(st, *tb, search_root, frame_body, frame_scope,
-                         frame_decl, spilled, binding_stores, local_counter);
+        // live across its suspend points like the top level's.
+        //
+        // A handler holds none ([expr.await]/2), but it may hold a
+        // `co_return`, whose `goto __coro_final` ends the locals it leaves
+        // in its own explicit order (`mark_local_lifetime_ends`), innermost
+        // first: a plain local of the handler would only die when that
+        // `goto` leaves its scope — after the frame locals around the
+        // `try` the jump has already ended. So the locals of a handler
+        // with a `co_return` in it, and of each block inside it on the way
+        // to one, are spilled too (`spill_handler_locals`).
+        if (c.kind == NodeKind::TryStmt) {
+            if (Node* tb = try_body(c); tb && body_has_co(*tb))
+                spill_locals(st, *tb, search_root, frame_body, frame_scope,
+                             frame_decl, spilled, binding_stores, local_counter);
+            for (NodePtr* hb : handler_bodies(c))
+                if (body_has_co(**hb))
+                    spill_handler_locals(st, **hb, search_root, frame_body, frame_scope,
+                                         frame_decl, spilled, binding_stores,
+                                         local_counter);
             continue;
         }
         if (c.kind != NodeKind::VarDecl) continue;
@@ -3107,7 +3182,42 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
         std::vector<Node*> inner_exits;
         route_resumes_into_tries(st, *body, frame_decl, resume_scope, flagged,
                                  targets, inside, inner_exits);
-        if (inside.empty()) continue;
+        // An exception that leaves the body or a handler destroys the
+        // objects it constructed first ([except.ctor]/1, the comment
+        // above), whether or not a suspend point lies in it: a `co_return`
+        // alone is reason enough to spill its locals. A handler has no
+        // handler of its own to stand the landing cleanup next to, so its
+        // compound statement becomes `{ try <it> <cleanup> }`, a `try`
+        // with no handler: the exception goes on once its locals end.
+        auto landing_cleanup = [&](const std::vector<std::string_view>& ms) {
+            auto ends = make_block(c);
+            ends->ends_spilled_local = true;
+            for (auto m = ms.rbegin(); m != ms.rend(); ++m)
+                ends->children.push_back(end_if_alive(st, frame_decl, *m, c));
+            return ends;
+        };
+        for (NodePtr* hb : handler_bodies(c)) {
+            std::vector<int> none;
+            std::vector<Node*> no_exits;
+            route_resumes_into_tries(st, **hb, frame_decl, resume_scope, flagged,
+                                     targets, none, no_exits);
+            std::vector<std::string_view> hm;
+            collect_flagged_members(**hb, flagged, hm);
+            if (hm.empty()) continue;
+            auto guarded = make_node(NodeKind::TryStmt, **hb);
+            auto wrap = make_block(**hb);
+            guarded->children.push_back(std::move(*hb));
+            guarded->children.push_back(landing_cleanup(hm));
+            wrap->children.push_back(std::move(guarded));
+            *hb = std::move(wrap);
+        }
+        std::vector<std::string_view> members;
+        collect_flagged_members(*body, flagged, members);
+        if (inside.empty()) {
+            if (!members.empty())
+                c.children.insert(c.children.begin() + 1, landing_cleanup(members));
+            continue;
+        }
         if (!targets.entry) {
             auto int_t = make_node(NodeKind::BuiltinType, c);
             int_t->keyword_id = KeywordId::Int;
@@ -3139,8 +3249,6 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
         const int n_try = ++targets.tries;
         std::string_view label = st.intern("__coro_try_" + std::to_string(n_try));
         std::string_view exit_label = st.intern("__coro_tryexit_" + std::to_string(n_try));
-        std::vector<std::string_view> members;
-        collect_flagged_members(*body, flagged, members);
         // This body's step of a `destroy()`: its alive locals end, in
         // reverse order, inside it; the entry reads 0 meanwhile, so a
         // handler that catches an exception of theirs runs on as usual.
@@ -3176,13 +3284,8 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
         for (std::size_t j = 0; j < head.size(); ++j)
             body->children.insert(body->children.begin() + static_cast<std::ptrdiff_t>(j),
                                   std::move(head[j]));
-        if (!members.empty()) {
-            auto ends = make_block(c);
-            ends->ends_spilled_local = true;
-            for (auto m = members.rbegin(); m != members.rend(); ++m)
-                ends->children.push_back(end_if_alive(st, frame_decl, *m, c));
-            c.children.insert(c.children.begin() + 1, std::move(ends));
-        }
+        if (!members.empty())
+            c.children.insert(c.children.begin() + 1, landing_cleanup(members));
         for (int k : inside) {
             targets.label[k] = label;
             states.push_back(k);
