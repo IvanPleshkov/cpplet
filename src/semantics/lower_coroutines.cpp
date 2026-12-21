@@ -1698,8 +1698,14 @@ struct OperandTemporaries {
         if (n.kind == NodeKind::LambdaExpr) return false;
         if (n.kind == NodeKind::CallExpr) {
             const Declaration* d = n.resolved_decl;
-            if (!d || d->kind != DeclKind::Type) return true;
-            if (construction_may_change_state(*d, depth)) return true;
+            // `B<int>{5}`: the call has no pin, its template-id names a class.
+            if (const Node* t = d ? nullptr : value_category::functional_cast_target(n)) {
+                d = class_named_by(st, t, coro_user_body_scope);
+                if (!d && t->kind != NodeKind::BuiltinType) return true;
+            } else if (!d || d->kind != DeclKind::Type) {
+                return true;
+            }
+            if (d && construction_may_change_state(*d, depth)) return true;
         }
         for (const NodePtr& c : n.children)
             if (c && may_change_state(*c, depth)) return true;
@@ -3650,6 +3656,13 @@ bool is_prvalue_init(const Node& e) {
             return false;
     }
     const Declaration* d = e.resolved_decl;
+    // `A<int>{5}`: the call has no pin, its template-id names the class.
+    if (!d)
+        if (const Node* t = value_category::functional_cast_target(e);
+            t && t->kind == NodeKind::TemplateId) {
+            const Declaration* c = t->children[0]->resolved_decl;
+            return c && c->ast_node && c->ast_node->kind == NodeKind::ClassDecl;
+        }
     if (!d) return false;
     if (d->kind == DeclKind::Type) return true;
     if (d->kind != DeclKind::Function) return false;
