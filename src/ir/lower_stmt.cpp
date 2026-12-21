@@ -2920,6 +2920,23 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     || k == NodeKind::CharLit
                     || k == NodeKind::NullPtrLit;
             };
+            // Whether a local's / parameter's DECLARED type is a
+            // reference. The written `&` (under any cv) answers on the
+            // AST face; a reference spelled through an alias
+            // (`using ref = G&; ref sr(ref x) { return x; }`, a class
+            // template's `typedef T& ref;`) only in the type the
+            // spelling names ([dcl.typedef]/2), so the lowered type is
+            // asked too — the check may only fire on a PROVEN
+            // by-value object, never on a spelling it cannot read.
+            auto declared_reference = [&](const Node& tn) {
+                if (tn.kind == NodeKind::ReferenceType
+                    || (tn.kind == NodeKind::QualifiedType
+                        && !tn.children.empty() && tn.children[0]
+                        && tn.children[0]->kind == NodeKind::ReferenceType))
+                    return true;
+                TypePtr lt = lower_type(tn);
+                return !lt || lt->kind == TypeKind::Reference;
+            };
             const char* reason = nullptr;
             if (expr_ast) {
                 if (is_literal_kind(expr_ast->kind)) {
@@ -2946,14 +2963,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         const bool fn_local =
                             os && (os->kind == ScopeKind::Block
                                     || os->kind == ScopeKind::Function);
-                        const Node& tn = *vast->children[0];
                         const bool is_ref_typed =
-                            tn.kind == NodeKind::ReferenceType
-                            || (tn.kind == NodeKind::QualifiedType
-                                 && !tn.children.empty()
-                                 && tn.children[0]
-                                 && tn.children[0]->kind
-                                         == NodeKind::ReferenceType);
+                            declared_reference(*vast->children[0]);
                         // `static`/`thread_local` locals outlive the
                         // frame — exempt them (#594).
                         if (fn_local && !is_ref_typed
@@ -2967,14 +2978,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         // the callee — returning a reference to
                         // them dangles after the frame pops.
                         // Reference parameters are caller-owned.
-                        const Node& tn = *vast->children[0];
                         const bool is_ref_typed =
-                            tn.kind == NodeKind::ReferenceType
-                            || (tn.kind == NodeKind::QualifiedType
-                                 && !tn.children.empty()
-                                 && tn.children[0]
-                                 && tn.children[0]->kind
-                                         == NodeKind::ReferenceType);
+                            declared_reference(*vast->children[0]);
                         if (!is_ref_typed) {
                             is_local_value = true;
                         }

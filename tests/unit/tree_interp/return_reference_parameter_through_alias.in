@@ -1,0 +1,32 @@
+// A parameter or local whose type is a reference spelled through an
+// alias ([dcl.typedef]/2) is a reference: returning it by reference
+// returns the caller's object, and the P2748 "reference to a local (or
+// by-value parameter)" check must not fire. Valid C++26; g++ and clang++
+// return 42.
+struct G { int v = 0; };
+using ref = G&;
+typedef const G& cref;
+ref sr(ref x) { return x; }
+cref sc(cref x) { return x; }
+ref sl(G& b) { ref y = b; return y; }
+const ref sq(const ref x) { return x; }   // cv over a reference: ignored
+template<class T> struct S {
+    typedef T& tref;
+    static tref get(tref x) { return x; }
+    static tref local(T& b) { tref y = b; return y; }
+};
+int main() {
+    G b;
+    sr(b).v = 4;
+    if (b.v != 4) return 50;
+    if (&sc(b) != &b) return 51;
+    sl(b).v = 5;
+    if (b.v != 5) return 52;
+    sq(b).v = 6;
+    if (b.v != 6) return 53;
+    S<G>::get(b).v = 8;
+    if (b.v != 8) return 54;
+    S<G>::local(b).v = 9;
+    if (b.v != 9) return 55;
+    return 42;
+}
