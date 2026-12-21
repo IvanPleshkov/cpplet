@@ -7654,6 +7654,21 @@
                   (TemplateArgList
                     (NameRef T))))))
           (ClassBody struct)))
+      (DeclModifierList
+        (TokenKw constexpr)
+        (FuncDef
+          (BuiltinType bool)
+          (NameRef is_constant_evaluated)
+          (ParamList)
+          (Block
+            (IfStmt
+              (BoolLit false)
+              (Block
+                (ReturnStmt
+                  (BoolLit true)))
+              (Block
+                (ReturnStmt
+                  (BoolLit false)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

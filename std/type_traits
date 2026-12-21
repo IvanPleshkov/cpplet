@@ -855,6 +855,15 @@ struct multi<void_t<typename common_reference<T1, T2>::type>, T1, T2, R...>
 template<class T> constexpr bool is_scoped_enum_v = __is_scoped_enum(T);
 template<class T> struct is_scoped_enum : bool_constant<is_scoped_enum_v<T>> {};
 
+// [meta.const.eval]: true exactly when the call is evaluated within a
+// manifestly constant-evaluated expression or conversion. `if consteval`
+// ([stmt.if]) asks the same question of the evaluation it sits in, which
+// is the evaluation of this call. Every mode cpplet accepts (-std=c++23 and
+// later) has `if consteval`.
+constexpr bool is_constant_evaluated() noexcept {
+    if consteval { return true; } else { return false; }
+}
+
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/types/is_within_lifetime
 template<class T> consteval bool is_within_lifetime(const T*) noexcept { throw 0; }

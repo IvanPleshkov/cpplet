@@ -1,0 +1,40 @@
+// [expr.const]: every invocation of a consteval function is an immediate
+// invocation, so its body — and everything it calls — is manifestly
+// constant-evaluated: `if consteval` takes its first branch and
+// `std::is_constant_evaluated()` is true there, also when the call has a
+// value-dependent argument in a template and so is evaluated per
+// specialization. Outside one, at run time, both answer false again.
+#include <type_traits>
+
+consteval int ic(int n) { if consteval { return n; } else { return -n; } }
+consteval int nc(int n) { if !consteval { return -n; } else { return n; } }
+constexpr int helper(int n) { if consteval { return n; } else { return -n; } }
+consteval int via_helper(int n) { return helper(n) + 1; }
+consteval int ce(int n) { return std::is_constant_evaluated() ? n : -n; }
+constexpr int cx(int n) { return std::is_constant_evaluated() ? n : -n; }
+
+template <int N> int t_ic() { return ic(N); }
+template <int N> int t_nc() { return nc(N); }
+template <int N> int t_helper() { return via_helper(N); }
+template <int N> int t_ce() { return ce(N); }
+template <class T> int t_size() { return ce(sizeof(T)); }
+
+int runtime_cx(int n) { return cx(n); }
+
+int main() {
+    if (t_ic<5>() != 5) return 50;
+    if (t_nc<6>() != 6) return 51;
+    if (t_helper<7>() != 8) return 52;
+    if (t_ce<9>() != 9) return 53;
+    if (t_size<double>() != 8) return 54;
+    if (ic(3) != 3) return 55;
+    // run time again after the immediate invocations returned
+    if (std::is_constant_evaluated()) return 56;
+    if (runtime_cx(4) != -4) return 57;
+    if (helper(2) != -2) return 58;
+    constexpr int c = cx(4);
+    if (c != 4) return 59;
+    static_assert(std::is_constant_evaluated());
+    static_assert(ce(11) == 11);
+    return 42;
+}

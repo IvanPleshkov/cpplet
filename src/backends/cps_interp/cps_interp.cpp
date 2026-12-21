@@ -4747,6 +4747,21 @@ private:
                                                             : lifetime_size(end.type));
             push(std::move(end));
         }
+        // [expr.const]/20 — every invocation of an immediate function is
+        // an immediate invocation, a manifestly constant-evaluated
+        // expression: `if consteval` and `std::is_constant_evaluated()`
+        // answer true in its body and in everything it calls. One whose
+        // argument was value-dependent in a template reaches the run
+        // time here (#3247 defers those); evaluate it as the constant
+        // evaluation it is, and restore the run-time answer when it
+        // returns (`KRestoreConstantEvaluation`, below the activation).
+        if (fn.is_consteval && !const_eval_) {
+            Ctrl restore = mk(Ctrl::KRestoreConstantEvaluation);
+            restore.flag = false;
+            restore.callee = &fn;
+            push(std::move(restore));
+            const_eval_ = true;
+        }
         envs_.push_back(std::move(e));
         Ctrl act = mk(Ctrl::FActivation);
         act.type = fn.return_type;
@@ -9628,6 +9643,10 @@ private:
                 break;
             case Ctrl::KRestoreConstantEvaluation:
                 const_eval_ = c.flag;
+                if (uw_.kind == Unwind::Throw && c.callee)
+                    boom("an exception escaped the immediate invocation of `"
+                         + std::string(c.callee->name)
+                         + "`: it is not a constant expression ([expr.const])");
                 if (uw_.kind == Unwind::Throw)
                     boom("constinit initializer is not a constant expression");
                 break;

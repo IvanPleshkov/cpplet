@@ -302,6 +302,18 @@
               (Convert
                 (LValueToRValue
                   (VarRef b)))))))))
+  (Function is_constant_evaluated constexpr
+    (Returns (Bool))
+    (Body
+      (Block
+        (If
+          (IsConstantEvaluated)
+          (Block
+            (Return
+              (BoolConst true)))
+          (Block
+            (Return
+              (BoolConst false)))))))
   (Function std::partial_ordering::partial_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct std::partial_ordering)))
