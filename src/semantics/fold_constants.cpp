@@ -6458,6 +6458,59 @@ NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
     return cast;
 }
 
+bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth);
+
+// wave d21 r2 — is `a` a constant AGGREGATE prvalue the fold's own lowering
+// (`lower_for_fold`, scalars only) cannot represent: `C{1}`, `D{0}`,
+// `C{{1, 2}, 3}` — an aggregate class initialised from operands that are
+// constant expressions the fold can lower. Aggregate initialisation runs
+// no constructor, so such an argument is a constant expression whenever
+// its operands are ([expr.const]).
+bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
+    if (depth > 8) return false;
+    if (a.kind == NodeKind::InitList) {
+        for (const auto& c : a.children)
+            if (!c || !constant_operand_for_fold(*c, m, depth + 1)) return false;
+        return true;
+    }
+    if (a.kind != NodeKind::CallExpr || a.children.size() < 2
+        || !a.children[0] || !a.children[1]
+        || a.children[1]->kind != NodeKind::InitList) return false;
+    const Node& head = *a.children[0];
+    if (head.kind != NodeKind::NameRef && head.kind != NodeKind::QualifiedName)
+        return false;
+    const Declaration* d = head.resolved_decl;
+    if (!d || d->kind != DeclKind::Type || !d->ast_node
+        || d->ast_node->kind != NodeKind::ClassDecl || !is_aggregate_class(d))
+        return false;
+    return constant_aggregate_operand(*a.children[1], m, depth + 1);
+}
+
+bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth) {
+    return lower_for_fold(a, m, 0, /*call_operand=*/true) != nullptr
+        || constant_aggregate_operand(a, m, depth);
+}
+
+// wave d21 r2 — the immediate invocation `call` the fold cannot evaluate
+// only because an argument is a constant aggregate (`cev(C{1})`): every
+// argument is a constant expression, and at least one is out of the
+// fold's reach. The call is left in place and runs as the constant
+// evaluation it is (the interpreter evaluates an immediate function's
+// body manifestly constant-evaluated, `enter_function`); a call with a
+// non-constant argument (`sq(n)`) is still diagnosed.
+bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
+    if (call.children.size() < 2 || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList) return false;
+    bool aggregate = false;
+    for (const auto& a : call.children[1]->children) {
+        if (!a) return false;
+        if (lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
+        if (!constant_aggregate_operand(*a, m, 0)) return false;
+        aggregate = true;
+    }
+    return aggregate;
+}
+
 bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                                  ir::Module& module,
                                  ir::Backend& backend, Diagnostics& diag,
@@ -6520,9 +6573,10 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                 changed = true;
                 continue;
             }
-            diag.error(loc_of_node(*slot),
-                "consteval function call could not be evaluated at"
-                " compile time");
+            if (!immediate_call_with_aggregate_args(*slot, module))
+                diag.error(loc_of_node(*slot),
+                    "consteval function call could not be evaluated at"
+                    " compile time");
         }
         if (enforce_consteval_calls_rec(*slot, st, module, backend, diag,
                                         in_template)) {

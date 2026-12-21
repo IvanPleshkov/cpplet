@@ -1,0 +1,28 @@
+// An immediate invocation whose argument is an aggregate built from
+// constant operands is a constant expression: `cev2(C{1})` with
+// `consteval int cev2(C c)` is 101, also through a hidden friend found by
+// argument-dependent lookup, a nested aggregate and a default member
+// initializer.
+struct C { int v = 0; int w = 7; friend consteval int cevc(C c) { return c.v + 100; } };
+consteval int cev2(C c) { return c.v + 100; }
+consteval int cevw(C c) { return c.w; }
+struct D { int v; friend consteval int cevi(D, int k) { return k + 1; } };
+struct P { C a; int b; };
+consteval int pair_sum(P p) { return p.a.v + p.a.w + p.b; }
+enum E { Two = 2 };
+constexpr int three = 3;
+consteval int ifc(C c) { if consteval { return c.v; } else { return -c.v; } }
+
+int main() {
+    if (cev2(C{1}) != 101) return 50;
+    if (cevi(D{0}, 4) != 5) return 51;
+    if (cevc(C{1}) != 101) return 52;
+    if (cevw(C{1}) != 7) return 53;
+    if (pair_sum(P{{1, 2}, 3}) != 6) return 54;
+    if (cev2(C{Two}) != 102) return 55;
+    if (cev2(C{three, 4}) != 103) return 56;
+    if (ifc(C{9}) != 9) return 57;
+    int r = cev2(C{5}) + cevw(C{0, 8});
+    if (r != 113) return 58;
+    return 42;
+}

@@ -1,0 +1,14 @@
+// The immediate invocations below are not constant expressions — the
+// aggregate argument is built from a local variable, and the lambda's call
+// operator reads a by-copy capture of one — so each is rejected, also now
+// that a constant aggregate argument (`cev2(C{1})`) and a lambda with a
+// value-dependent argument are evaluated where they run.
+struct C { int v = 0; };
+consteval int cev2(C c) { return c.v + 100; }
+consteval int sq(int n) { return n * n; }
+int main() {
+    int n = 5;
+    int a = cev2(C{n});
+    auto l = [n] { return sq(n); };
+    return a + l();
+}
