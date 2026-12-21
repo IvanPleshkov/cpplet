@@ -10,6 +10,7 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
@@ -3745,6 +3746,20 @@ const Declaration* resolve_promise_class(SymbolTable& st,
     const Node& head = *promise_type_node.children[0];
     const Node& tail = *promise_type_node.children[1];
     if (tail.kind != NodeKind::NameRef) return nullptr;
+    // A `promise_type` that is an alias (`using promise_type =
+    // detail::Promise<T>;`) names the class its target denotes
+    // ([dcl.typedef]/2) — in an instance, the substituted target, from
+    // the scope the alias was declared in (bounded, like every alias peel).
+    auto through_alias = [&](const Declaration* h) -> const Declaration* {
+        for (int hop = 0; hop < 8 && h && h->kind == DeclKind::Type && !h->introduced_scope
+                          && h->ast_node;
+             ++hop) {
+            const Node* target = ast_helpers::alias_target_of(*h->ast_node);
+            if (!target) return nullptr;
+            h = class_decl_for_type(*target, st, h->owning_scope, st.instance_registry());
+        }
+        return h && h->kind == DeclKind::Type && h->introduced_scope ? h : nullptr;
+    };
     // #397 — a class-template return type (`Gen<int>::promise_type`): the
     // promise is the nested class of the INSTANCE `Gen<int>`, whose member
     // functions carry the substituted signatures (`suspend_always
@@ -3764,7 +3779,7 @@ const Declaration* resolve_promise_class(SymbolTable& st,
         if (!r || !r->introduced_scope) return nullptr;
         if (auto* hits = r->introduced_scope->find_direct(tail.text)) {
             for (const Declaration* h : *hits)
-                if (h && h->kind == DeclKind::Type && h->introduced_scope) return h;
+                if (const Declaration* c = through_alias(h)) return c;
         }
         return nullptr;
     }
@@ -3781,11 +3796,15 @@ const Declaration* resolve_promise_class(SymbolTable& st,
             if (r_decl) break;
         }
     }
+    // A return type spelled through an alias (`using TI = Task<int>;
+    // TI c()`) is the class the alias names (#3157).
+    if (r_decl && !r_decl->introduced_scope) r_decl = through_alias(r_decl);
     if (!r_decl || !r_decl->introduced_scope) return nullptr;
     // Find `promise_type` inside R's scope.
     if (auto* hits = r_decl->introduced_scope->find_direct(tail.text)) {
         for (const Declaration* d : *hits) {
-            if (d && d->kind == DeclKind::Type) return d;
+            if (d && d->kind == DeclKind::Type)
+                return d->introduced_scope ? d : through_alias(d);
         }
     }
     return nullptr;

@@ -1,0 +1,99 @@
+// The promise type is `R::promise_type` for the TYPE R however both are
+// spelled ([dcl.fct.def.coroutine]/4): a `promise_type` that is an alias
+// to a namespace-scope class template, a return type written through an
+// alias, an alias template, or a member alias template of a class. Each
+// coroutine evaluates `initial_suspend()`, `final_suspend()` and every
+// `yield_value` once, and its final awaiter receives a real
+// `coroutine_handle<promise_type>`.
+#include <coroutine>
+
+int fin_calls = 0, init_calls = 0, ysum = 0;
+
+namespace detail {
+template <class T> struct Promise;
+struct Plain;
+}
+
+template <class T>
+struct Task {
+    using promise_type = detail::Promise<T>;
+    std::coroutine_handle<promise_type> h;
+};
+
+struct PlainTask {
+    using promise_type = detail::Plain;
+    std::coroutine_handle<promise_type> h;
+};
+
+namespace detail {
+template <class T> struct Promise {
+    T v{};
+    Task<T> get_return_object() { return Task<T>{std::coroutine_handle<Promise>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { ++init_calls; return {}; }
+    struct Fin {
+        bool await_ready() noexcept { return false; }
+        void await_suspend(std::coroutine_handle<Promise> h) noexcept {
+            if (!h.done()) fin_calls += 100;
+            ++fin_calls;
+        }
+        void await_resume() noexcept {}
+    };
+    Fin final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(T x) { ysum += (int)x; return {}; }
+    void return_value(T x) { v = x; }
+    void unhandled_exception() {}
+};
+struct Plain {
+    int v = 0;
+    PlainTask get_return_object() { return PlainTask{std::coroutine_handle<Plain>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { ++init_calls; return {}; }
+    struct Fin {
+        bool await_ready() noexcept { return false; }
+        void await_suspend(std::coroutine_handle<Plain> h) noexcept {
+            if (!h.done()) fin_calls += 100;
+            ++fin_calls;
+        }
+        void await_resume() noexcept {}
+    };
+    Fin final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int x) { ysum += x; return {}; }
+    void return_value(int x) { v = x; }
+    void unhandled_exception() {}
+};
+}
+
+namespace ns {
+template <class T> using TaskAlias = Task<T>;
+struct Q { template <class T> using R = Task<T>; };
+}
+using TI = Task<int>;
+using PT = PlainTask;
+
+Task<int> a() { co_yield 2; co_return 5; }
+ns::TaskAlias<long> b() { co_yield 3; co_return 6; }
+TI c() { co_return 7; }
+template <class T> Task<T> d(T x) { co_yield x; co_return x * 2; }
+ns::Q::R<int> e() { co_yield 1; co_return 9; }
+PlainTask f() { co_yield 4; co_return 10; }
+PT g() { co_return 11; }
+
+template <class TT> int drive(TT t) {
+    while (!t.h.done()) t.h.resume();
+    int r = (int)t.h.promise().v;
+    t.h.destroy();
+    return r;
+}
+
+int main() {
+    if (drive(a()) != 5) return 50;
+    if (drive(b()) != 6) return 51;
+    if (drive(c()) != 7) return 52;
+    if (drive(d(4)) != 8) return 53;
+    if (drive(e()) != 9) return 54;
+    if (drive(f()) != 10) return 55;
+    if (drive(g()) != 11) return 56;
+    if (ysum != 2 + 3 + 4 + 1 + 4) return 57;
+    if (init_calls != 7) return 58;
+    if (fin_calls != 7) return 59;
+    return 42;
+}

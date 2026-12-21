@@ -151,8 +151,12 @@ void walk_scope(SymbolTable& st, Scope* s, Diagnostics& diag) {
                 // G<std::suspend_never>;`) hops to the type it names,
                 // through the declaration's own AST, from the scope the
                 // alias was declared in (bounded, like every alias peel).
+                // An alias TEMPLATE (`template <class T> using R =
+                // Task<T>;`, a class member's included) has a scope of
+                // its own — its template parameters' — and is still an
+                // alias: the hop asks the declaration, not the scope.
                 for (int hop = 0; hop < 8 && cls && cls->ast_node
-                                  && !cls->introduced_scope;
+                                  && ast_helpers::alias_target_of(*cls->ast_node);
                      ++hop) {
                     const Node* target =
                         ast_helpers::alias_target_of(*cls->ast_node);
