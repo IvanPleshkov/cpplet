@@ -1,0 +1,72 @@
+// The value of an immediate invocation keeps the function's return type
+// when that type is an ENUMERATION ([expr.call]/14, [dcl.enum]/1): the
+// fold of `en()` is a prvalue of `E`, so `over(en())` calls `over(E)`,
+// exactly as the same function declared `constexpr` does — never the
+// `over(int)` an integral literal would pick.
+namespace N {
+enum class SC : short { s = 5, t = 9 };
+consteval SC nsc() { return SC::t; }
+}
+using N::nsc;
+enum E { A = 2, B = 3 };
+enum Flag : bool { Off, On };
+using EA = E;
+
+consteval E en(int) { return A; }
+consteval N::SC sc() { return N::SC::s; }
+consteval N::SC sc_raw() { return N::SC(9); }
+consteval auto au() { return B; }
+consteval EA alias_ret() { return B; }
+consteval Flag fl() { return On; }
+template <class T> consteval T id(T t) { return t; }
+constexpr E cen() { return A; }
+consteval int plain() { return 2; }
+
+int over(int) { return 1; }
+int over(E) { return 5; }
+int over(N::SC) { return 6; }
+int over(Flag) { return 7; }
+int over(bool) { return 8; }
+
+struct M {
+    enum K { k1 = 4 };
+    static consteval K mk() { return k1; }
+    static int ov(int) { return 1; }
+    static int ov(K) { return 12; }
+    int f() { return ov(mk()); }
+};
+
+template <class T> int tk(T) { return 10; }
+template <> int tk(E) { return 11; }
+
+int main() {
+    if (over(en(0)) != 5) return 50;
+    if (over(sc()) != 6) return 51;
+    if (over(cen()) != 5) return 52;
+    auto e = en(0);
+    if (over(e) != 5) return 53;
+    if (over(au()) != 5) return 54;
+    if (over(alias_ret()) != 5) return 55;
+    if (over(fl()) != 7) return 56;
+    if (over(id(B)) != 5) return 57;
+    if (over(sc_raw()) != 6) return 58;
+    if (sc_raw() != N::SC::t) return 59;
+    // the value is unchanged: arithmetic, comparison, conversion.
+    if (en(0) + 1 != 3) return 60;
+    if (sc() != N::SC::s) return 61;
+    if (static_cast<int>(sc()) != 5) return 62;
+    if (tk(en(0)) != 11) return 63;
+    if (tk(plain()) != 10) return 64;
+    if (over(plain()) != 1) return 65;
+    switch (au()) {
+    case B: break;
+    default: return 66;
+    }
+    E arr[2] = {en(0), au()};
+    if (arr[0] != A || arr[1] != B) return 67;
+    // spelled through a using-declaration and inside a class.
+    if (over(nsc()) != 6) return 68;
+    M m;
+    if (m.f() != 12) return 69;
+    return 42;
+}

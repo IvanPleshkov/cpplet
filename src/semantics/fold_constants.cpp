@@ -6316,6 +6316,37 @@ bool is_consteval_wrapper(const Node& n) {
     return false;
 }
 
+// The folded value of the immediate invocation `call` as a prvalue of the
+// function's return type when that type is an ENUMERATION: `(E)2`, never
+// the bare `2` — [expr.call]/14, the call's type is the return type, and
+// the enumeration is a type of its own ([dcl.enum]/1). The literal alone
+// made `over(en())` re-resolve to `over(int)` once the fold replaced the
+// call (an integral literal is an exact match for `int` only), while the
+// same function declared `constexpr` (never folded) called `over(E)`. The
+// cast's type is the function's own declared return type, already
+// resolved (an `auto` return reads as its deduced type by now); a
+// dependent or unspelled one keeps the literal.
+NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
+                                    ir::Module& m) {
+    const Node& callee = *call.children[0];
+    const Node* fdef = callee.resolved_decl->ast_node;
+    const ir::Function* fn = find_function_by_ast(m, fdef);
+    if (!fn || !fn->return_type || !fn->return_type->enum_of) return lit;
+    if (fdef->kind != NodeKind::FuncDef || fdef->children.empty()
+        || !fdef->children[0]) return lit;
+    const Node& rt = *fdef->children[0];
+    if (rt.is_dependent
+        || (rt.kind != NodeKind::NameRef && rt.kind != NodeKind::QualifiedName)
+        || !rt.resolved_decl) return lit;
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::CastExpr;
+    cast->start_loc = call.start_loc;
+    cast->end_loc = call.end_loc;
+    cast->children.push_back(deep_copy(rt));
+    cast->children.push_back(std::move(lit));
+    return cast;
+}
+
 }  // namespace
 
 bool enforce_consteval_calls(Node& n,
@@ -6336,7 +6367,8 @@ bool enforce_consteval_calls(Node& n,
             && is_consteval_callee(*slot, module)) {
             if (auto folded =
                     try_fold_via_backend(*slot, module, backend, diag)) {
-                slot = std::move(folded);
+                slot = enum_typed_consteval_result(std::move(folded),
+                                                   *slot, module);
                 changed = true;
                 continue;
             }
