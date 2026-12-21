@@ -1,0 +1,18 @@
+// #1622: the default `D = typename C::dur` with `C` a class NESTED in a
+// class-template specialisation (`O<long>::I`) is that class's member
+// type, so `TP<O<long>::I>` IS `TP<O<long>::I, long>`.
+template<class T> struct O { struct I { using dur = T; }; };
+template<class C, class D = typename C::dur> struct TP {
+  D v; static int& n() { static int k = 0; return k; }
+};
+int main() {
+  TP<O<long>::I> a; a.v = 1;
+  if (sizeof(a.v) != sizeof(long)) return 50;
+  TP<O<long>::I>::n() = 5;
+  if (TP<O<long>::I, long>::n() != 5) return 51;
+  if (TP<O<char>::I>::n() != 0) return 52;
+  TP<O<char>::I, char>::n() = 3;
+  if (TP<O<char>::I>::n() != 3) return 53;
+  if (sizeof(TP<O<char>::I>{}.v) != 1) return 54;
+  return 42;
+}

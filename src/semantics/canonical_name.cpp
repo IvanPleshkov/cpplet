@@ -800,7 +800,14 @@ bool append_member_expansion_key(const Node& qname, std::string& out) {
         // heads. A BARE head (nothing before it in the path) does not,
         // so the key is reported as NOT identifying and the guard
         // refuses to use it.
-        keyed = (n >= 3);
+        // #1622 — a QUALIFIED head spliced in whole (`typename C::dur`
+        // with `C = O<long>::I`, so the head is the QualifiedName
+        // `O<long>::I` and the path has two components) carries the
+        // same written qualifier as the flat `O<long>::I::dur`, and
+        // its shape below spells all of it.
+        keyed = (n >= 3)
+                || (head && head->kind == NodeKind::QualifiedName
+                    && head->children.size() >= 2);
         out += 'T';
         for (std::size_t i = 0; i + 1 < n; ++i) {
             if (qname.children[i]) append_member_shape(*qname.children[i], out);

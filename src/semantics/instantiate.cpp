@@ -2432,6 +2432,36 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     }
     const Node* head_p = qname.children[qname.children.size() - 2].get();
     const Node& leaf = *qname.children.back();
+    // #1622 — a QUALIFIED head spliced in whole: `typename C::dur` with
+    // `C = O<long>::I` substitutes to `QualifiedName(O<long>::I, dur)`,
+    // whose head is itself a QualifiedName that no arm below reads, so
+    // the default argument kept the spelling `O<long int>::I::dur` and
+    // `TP<O<long>::I>` filed a decoy beside `TP<O<long>::I, long>`. It
+    // names the member the flat `O<long>::I::dur` names; read it so
+    // (#3138's nested-class arm). Only a head that hangs off a
+    // template-id — a qualified CLASS name (`ns::Clk2::dur`) keeps its
+    // pinned-node route (c6f1p).
+    if (qname.children.size() == 2 && head_p
+        && head_p->kind == NodeKind::QualifiedName
+        && head_p->children.size() >= 2 && head_p->children.back()
+        && head_p->children.back()->kind == NodeKind::NameRef
+        && std::any_of(head_p->children.begin(), head_p->children.end(),
+                       [](const NodePtr& c) {
+                           return c && c->kind == NodeKind::TemplateId;
+                       })) {
+        NodePtr flat = std::make_unique<Node>();
+        flat->kind = NodeKind::QualifiedName;
+        flat->start_loc = qname.start_loc;
+        flat->end_loc = qname.end_loc;
+        flat->tu_index = qname.tu_index;
+        flat->is_global_qualified = head_p->is_global_qualified;
+        for (const auto& c : head_p->children) {
+            if (!c) return nullptr;
+            flat->children.push_back(deep_copy(*c));
+        }
+        flat->children.push_back(deep_copy(leaf));
+        return try_reduce_qname_member(*flat, st);
+    }
     // #3138 — `O<int>::I::type`: the head is a class NESTED (at any
     // depth, through plain names) in a class-template specialisation.
     // The flat-chain step above cannot help — `O<int>::I` names a
