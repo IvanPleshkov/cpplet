@@ -1,0 +1,94 @@
+// #3285 — a structured binding of the value of a `co_await` (`auto&& [a,
+// b] = co_await Aw<P>{3};`) has the names' types and, for a prvalue, an
+// object that lives in the frame; and a reference declared by the header
+// of an `if`, `switch` or `for` extends the temporary it binds, of a
+// `co_await` or of a call, across the suspensions in the statement.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() { ev("rv"); }
+    void unhandled_exception() { ev("unh"); }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+void run(G g) { while (!g.h.done()) g.h.resume(); g.h.destroy(); }
+void stop(G g, int n) { while (n--) g.h.resume(); ev("D"); g.h.destroy(); }   // destroy() after n resumes
+std::suspend_always sus() { return {}; }
+template<class T> struct Aw {
+  int v;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  T await_resume() { return T(v); }
+};
+struct S { int v; S(int x) : v(x) {} S(const S&) = delete; ~S() { ev("~S", v); } };
+struct P { int a, b; P(int x) : a(x), b(x + 1) {} ~P() { ev("~P", a); } };
+struct PL { P* p; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {} P& await_resume() { return *p; } };
+struct BB { int v; BB(int x) : v(x) {} BB(BB&&) = delete; ~BB() { ev("~BB", v); } explicit operator bool() const { return v > 0; } };
+S mk(int k) { return S(k); }
+G b1() { auto [a, b] = co_await Aw<P>{1}; co_await sus(); a = 5; ev("r", a + b); }
+G b2() { { const auto& [a, b] = co_await Aw<P>{2}; auto s = a + b; co_await sus(); ev("r", s); } ev("e"); }
+G b3() { auto&& [a, b] = co_await Aw<P>{3}; co_await sus(); ev("r", a + b); }
+G b4(P* p) { auto& [a, b] = co_await PL{p}; co_await sus(); a = 9; ev("r", b); }
+G b5(P* p) { auto [a, b] = co_await PL{p}; co_await sus(); a = 8; ev("r", b); }
+// a reference declared by a statement's header
+G h1() { if (const S& s = co_await Aw<S>{1}; s.v == 1) { co_await sus(); ev("r", s.v); } ev("e"); }
+G h2() { if (auto&& s = co_await Aw<BB>{0}) ev("no"); else { co_await sus(); ev("r", s.v); } ev("e"); }
+G h3() { for (auto&& s = co_await Aw<S>{0}; s.v < 5; ++s.v) { if (s.v == 1) continue; if (s.v == 3) break; co_await sus(); ev("r", s.v); } ev("e"); }
+G h4() { switch (S&& s = co_await Aw<S>{2}; s.v) { case 2: co_await sus(); ev("r", s.v); } ev("e"); }
+// the same with the temporary of a call
+G m1() { if (const S& s = mk(1); s.v == 1) { co_await sus(); ev("r", s.v); } ev("e"); }
+G m2(bool b) { if (b) for (S&& s = mk(0); s.v < 2; ++s.v) { co_await sus(); ev("r", s.v); if (s.v == 1) co_return; } ev("e"); }
+using CR = const S&;
+G m3() { CR s = mk(1); co_await sus(); ev("r", s.v); }
+int main() {
+  run(b1());
+  if (!logged("r7 ~P5 rv ")) return 50;
+  run(b2());
+  if (!logged("r5 ~P2 e rv ")) return 51;
+  run(b3());
+  if (!logged("r7 ~P3 rv ")) return 52;
+  { P p(7); run(b4(&p)); ev("a", p.a); }
+  if (!logged("r8 rv a9 ~P9 ")) return 53;
+  { P p(7); run(b5(&p)); ev("a", p.a); }
+  if (!logged("r8 ~P8 rv a7 ~P7 ")) return 54;
+  run(h1());
+  if (!logged("r1 ~S1 e rv ")) return 55;
+  run(h2());
+  if (!logged("r0 ~BB0 e rv ")) return 56;
+  run(h3());
+  if (!logged("r0 r2 ~S3 e rv ")) return 57;
+  run(h4());
+  if (!logged("r2 ~S2 e rv ")) return 58;
+  run(m1());
+  if (!logged("r1 ~S1 e rv ")) return 59;
+  run(m2(true));
+  if (!logged("r0 r1 rv ~S1 ")) return 60;
+  run(m2(false));
+  if (!logged("e rv ")) return 61;
+  run(m3());
+  if (!logged("r1 ~S1 rv ")) return 62;
+  stop(b3(), 2);
+  if (!logged("D ~P3 ")) return 63;
+  stop(h3(), 3);
+  if (!logged("r0 D ~S2 ")) return 64;
+  return 42;
+}

@@ -2644,6 +2644,10 @@ std::vector<Declaration*> binding_decls(Scope* root, const Node& sbd) {
     return out;
 }
 
+// Defined with `split_reference_temporary`.
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at);
+NodePtr awaited_prvalue_type(SymbolTable& st, const Node& init, const Scope* at);
+
 // The type of an initializer at the split: `infer_operand_type`, else —
 // for a name of a variable, which `infer_type` looks up from the function
 // scope and so misses in a nested block — the variable's declared type.
@@ -2743,19 +2747,37 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
         while (spec && spec->kind == NodeKind::QualifiedType && !spec->children.empty())
             spec = spec->children[0].get();
         if (!spec || spec->kind != NodeKind::BuiltinType
-            || spec->keyword_id != KeywordId::Auto || !is_prvalue_init(*sbd.children[2]))
+            || spec->keyword_id != KeywordId::Auto)
             return nullptr;
-        NodePtr t = operand_or_declared_type(*sbd.children[2], st);
-        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+        const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
+        if (names.empty() || !names[0]->owning_scope) return nullptr;
+        // A `co_await`'s names have no types yet (nothing could type their
+        // initializer): they take them from the temporary, or from the
+        // reference local a glvalue (`P& await_resume()`) is bound to.
+        NodePtr t = awaited_type(st, *sbd.children[2], names[0]->owning_scope);
+        const bool awaited = t != nullptr;
+        bool glvalue = false;
+        if (awaited) {
+            const Node* r = t.get();
+            for (int hop = 0; r && r->kind != NodeKind::ReferenceType && hop < 8; ++hop)
+                r = value_category::alias_hop_through_pin(r);
+            glvalue = r && r->kind == NodeKind::ReferenceType;
+            if (glvalue) t = deep_copy(*r);
+            else if (value_category::return_type_category(t.get())
+                     != value_category::OpCallCategory::PRValue)
+                return nullptr;
+        } else {
+            if (!is_prvalue_init(*sbd.children[2])) return nullptr;
+            t = operand_or_declared_type(*sbd.children[2], st);
+        }
+        while (!glvalue && t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
                && !t->children.empty()) {
             NodePtr inner = std::move(t->children[0]);
             t = std::move(inner);
         }
-        if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+        if (!t || (!glvalue && t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
                    && t->kind != NodeKind::QualifiedName))
             return nullptr;
-        const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
-        if (names.empty() || !names[0]->owning_scope) return nullptr;
         std::string_view name = st.intern("__sb_" + std::to_string(counter++));
         NodePtr vd = make_var_decl(std::move(t), name, std::move(sbd.children[2]), sbd);
         Declaration* e_decl = st.make_declaration(name, DeclKind::Variable,
@@ -2764,6 +2786,9 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
         auto use = make_name_ref(name, sbd);
         use->resolved_decl = e_decl;
         sbd.children[2] = std::move(use);
+        if (awaited)
+            type_structured_binding_names(sbd, st, names[0]->owning_scope,
+                                          st.instance_registry());
         return vd;
     }
     // `auto` / `const auto` / `volatile auto` …: the qualifiers of `e`.
@@ -2774,6 +2799,14 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
         return nullptr;
     const Node& init = *sbd.children[2];
     NodePtr t = operand_or_declared_type(init, st);
+    // `auto [a, b] = co_await e;`: `e` is initialized from the value of the
+    // `co_await`, whose type the walk above cannot read.
+    bool awaited = false;
+    if (!t) {
+        const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
+        t = awaited_type(st, init, names.empty() ? func_scope : names[0]->owning_scope);
+        awaited = t != nullptr;
+    }
     // A built-in `*p` / `a[i]` (a range-for's `*__begin` over an array):
     // the element type of the pointer / array operand.
     if (!t && !init.children.empty() && init.children[0]
@@ -2848,6 +2881,8 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
     auto use = make_name_ref(name, sbd);
     use->resolved_decl = e_decl;
     sbd.children[2] = std::move(use);
+    if (awaited)
+        type_structured_binding_names(sbd, st, names[0]->owning_scope, st.instance_registry());
     return vd;
 }
 
@@ -2958,6 +2993,19 @@ ConversionFunctions conversion_functions_of(SymbolTable& st, const Declaration* 
     return out;
 }
 
+// The class a type node names (never an enumeration), or null.
+const Declaration* class_named_by(SymbolTable& st, const Node* t, const Scope* at) {
+    if (!t || names_enum(t)
+        || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+            && t->kind != NodeKind::QualifiedName))
+        return nullptr;
+    const Declaration* d = class_decl_for_type(*t, st, at, st.instance_registry());
+    return d && d->kind == DeclKind::Type && d->ast_node
+                   && d->ast_node->kind == NodeKind::ClassDecl
+               ? d
+               : nullptr;
+}
+
 // #2490 — does binding a reference to `to` from an expression of type
 // `from` materialise a temporary of `to` through a conversion FUNCTION?
 // `from` names a class whose conversion functions all return values, and
@@ -2968,17 +3016,7 @@ ConversionFunctions conversion_functions_of(SymbolTable& st, const Declaration* 
 // false (the declaration is then left alone).
 bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const Node* to,
                                      const Scope* at) {
-    auto class_of = [&](const Node* t) -> const Declaration* {
-        if (!t || names_enum(t)
-            || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
-                && t->kind != NodeKind::QualifiedName))
-            return nullptr;
-        const Declaration* d = class_decl_for_type(*t, st, at, st.instance_registry());
-        return d && d->kind == DeclKind::Type && d->ast_node
-                       && d->ast_node->kind == NodeKind::ClassDecl
-                   ? d
-                   : nullptr;
-    };
+    auto class_of = [&](const Node* t) { return class_named_by(st, t, at); };
     if (!from || !to) return false;
     const Declaration* from_cls = class_of(from);
     if (!from_cls) return false;
@@ -3044,6 +3082,90 @@ bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const No
     return false;
 }
 
+// #3285 — the type of `co_await E` ([expr.await]/5: that of the awaiter's
+// `await_resume()`), read from the declarations before
+// `rewrite_co_constructs` turns the expression into that call, or null when
+// it is not known. The awaiter's type is found by `build_co_sequence`'s
+// steps: the one non-template `await_transform`, the operand's own type, a
+// selected `operator co_await`. `at` is the scope the names in it are read
+// from.
+NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at) {
+    if (co.kind == NodeKind::ParenExpr && co.children.size() == 1 && co.children[0])
+        return awaited_type(st, *co.children[0], at);
+    if (co.kind != NodeKind::CoAwaitExpr || co.children.empty() || !co.children[0])
+        return nullptr;
+    // The type of `static_cast<T&>(…).member(args)`: `T`'s lvalue is all a
+    // member call's type depends on.
+    auto call_on = [&](NodePtr type, std::string_view member, std::vector<NodePtr> args) {
+        auto obj = make_node(NodeKind::NamedCast, co);
+        obj->text = st.intern("static_cast");
+        obj->keyword_id = KeywordId::StaticCast;
+        obj->children.push_back(make_lvalue_ref_type(*type, co));
+        obj->children.push_back(make_name_ref(st.intern("__cpplet_awaiter"), co));
+        NodePtr call =
+            make_call(make_member_access(std::move(obj), member, co), std::move(args), co);
+        return infer_operand_type(*call, st);
+    };
+    NodePtr t;
+    const std::vector<const Declaration*> transforms =
+        class_own_functions(st, coro_promise_cls, "await_transform");
+    if (transforms.size() == 1 && !transforms[0]->is_template) {
+        const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*transforms[0]));
+        if (rt) t = deep_copy(*rt);
+    } else if (!transforms.empty()) {
+        if (body_has_co(*co.children[0])) return nullptr;
+        auto promise = make_name_ref(coro_promise_cls->name, co);
+        promise->resolved_decl = const_cast<Declaration*>(coro_promise_cls);
+        std::vector<NodePtr> args;
+        args.push_back(deep_copy(*co.children[0]));
+        t = call_on(std::move(promise), "await_transform", std::move(args));
+    } else {
+        const Node* e = co.children[0].get();
+        while (e->kind == NodeKind::ParenExpr && e->children.size() == 1 && e->children[0])
+            e = e->children[0].get();
+        t = e->kind == NodeKind::CoAwaitExpr ? awaited_type(st, *e, at)
+                                             : operand_or_declared_type(*e, st);
+        if (!t) t = infer_type(*e, st, at);
+    }
+    if (!t) return nullptr;
+    apply_operator_co_await(st, make_name_ref(st.intern("__cpplet_awaitable"), co), t, co);
+    while (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        NodePtr inner = std::move(t->children[0]);
+        t = std::move(inner);
+    }
+    if (!t || type_has_auto_placeholder(*t)) return nullptr;
+    return call_on(std::move(t), "await_resume", {});
+}
+
+// `awaited_type` of an initializer that is a `co_await` whose value is
+// provably a PRVALUE; null for any other.
+NodePtr awaited_prvalue_type(SymbolTable& st, const Node& init, const Scope* at) {
+    NodePtr t = awaited_type(st, init, at);
+    if (!t || value_category::return_type_category(t.get())
+                  != value_category::OpCallCategory::PRValue)
+        return nullptr;
+    return t;
+}
+
+// How a reference to `to` binds a prvalue of the class type `from`
+// ([dcl.init.ref]/5): `Direct` when `to` is that class or a base of it
+// (/5.3.1 — the prvalue's own object is extended), `Converted` when the
+// reference binds the result of a user-defined conversion, a temporary of
+// type `to` (/5.3.2, /5.4.1 — the class object is not extended), and
+// `Unknown` when neither is proved.
+enum class ClassPrvalueBinding { Direct, Converted, Unknown };
+ClassPrvalueBinding class_prvalue_binding(SymbolTable& st, const Node* from, const Node* to,
+                                          const Scope* at) {
+    const Declaration* from_cls = class_named_by(st, from, at);
+    if (!from_cls || !to) return ClassPrvalueBinding::Unknown;
+    if (binds_converted_class_temporary(st, from, to, at))
+        return ClassPrvalueBinding::Converted;
+    const Declaration* to_cls = class_named_by(st, to, at);
+    if (to_cls && (to_cls == from_cls || is_derived_from(from_cls, to_cls)))
+        return ClassPrvalueBinding::Direct;
+    return ClassPrvalueBinding::Unknown;
+}
+
 // #2490 — a reference local bound to a temporary (`const int& r = f();`,
 // `auto&& c = mk(3);`) extends the temporary's lifetime to its own
 // ([class.temporary]/6), across every suspend point in its scope. The
@@ -3057,9 +3179,15 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
                                   int& counter) {
     if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3 || !vd.children[0]
         || !vd.children[1] || !vd.children[2]
-        || vd.children[0]->kind != NodeKind::ReferenceType
-        || vd.children[0]->children.empty() || !vd.children[0]->children[0]
         || vd.children[1]->kind != NodeKind::NameRef)
+        return nullptr;
+    // The reference type the declaration names, through an alias of one
+    // (`using CR = const S&; CR r = mk();`).
+    const Node* ref = vd.children[0].get();
+    for (int hop = 0; ref && ref->kind != NodeKind::ReferenceType && hop < 8; ++hop)
+        ref = value_category::alias_hop_through_pin(ref);
+    if (!ref || ref->kind != NodeKind::ReferenceType || ref->children.empty()
+        || !ref->children[0])
         return nullptr;
     auto strip = [](NodePtr t) {
         while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
@@ -3072,10 +3200,41 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
     NodePtr t;
     Declaration* x = find_decl_for_vardecl(func_scope, &vd);
     const Scope* at = x && x->owning_scope ? x->owning_scope : func_scope;
-    NodePtr to = strip(deep_copy(*vd.children[0]->children[0]));
+    NodePtr to = strip(deep_copy(*ref->children[0]));
     const bool to_auto = to && to->kind == NodeKind::BuiltinType
                          && to->keyword_id == KeywordId::Auto;
-    if (is_prvalue_init(*vd.children[2])) {
+    if (NodePtr aw = awaited_prvalue_type(st, *vd.children[2], at)) {
+        // #3285 — the value of a `co_await`: the same three cases as a
+        // call's prvalue below, each taken only when proved. The type the
+        // reference refers to is read through its aliases (`using I = int;
+        // const I& r = co_await CA{4};` converts like `const int&`).
+        const bool constrained = to && to->kind == NodeKind::ConstrainedAutoType;
+        if (!to || (!to_auto && !constrained && type_has_auto_placeholder(*to)))
+            return nullptr;
+        NodePtr p = strip(std::move(aw));
+        const Node* from = strip_ref_cv_alias(p.get());
+        const Node* target = strip_ref_cv_alias(to.get());
+        if (!from || !target) return nullptr;
+        const bool from_scalar = from->kind == NodeKind::BuiltinType
+                                 || from->kind == NodeKind::PointerType || names_enum(from);
+        if (to_auto || constrained) {
+            if (!from_scalar && !class_named_by(st, from, at)) return nullptr;
+            t = std::move(p);
+        } else if (from_scalar) {
+            // [dcl.init.ref]/5.4: a temporary of the referenced type,
+            // through a converting constructor for a class one.
+            if (target->kind != NodeKind::BuiltinType && target->kind != NodeKind::PointerType
+                && !names_enum(target) && !class_named_by(st, target, at))
+                return nullptr;
+            t = std::move(to);
+        } else {
+            switch (class_prvalue_binding(st, from, target, at)) {
+                case ClassPrvalueBinding::Direct: t = std::move(p); break;
+                case ClassPrvalueBinding::Converted: t = std::move(to); break;
+                case ClassPrvalueBinding::Unknown: return nullptr;
+            }
+        }
+    } else if (is_prvalue_init(*vd.children[2])) {
         // A prvalue of NON-CLASS type binds a temporary of the REFERENCED
         // type ([dcl.init.ref]/5.4.2: `const long& r = 3;` → a `long`; a
         // same-type one is the same either way), so a deduced `auto`
@@ -3089,9 +3248,12 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         // (`const int& r = Cv{};`) binds the result of its conversion
         // function, a temporary of the referenced type ([dcl.init.ref]/5.3.2,
         // /5.4.1) — not the class object.
-        const bool to_non_class = to && !to_auto
-            && (to->kind == NodeKind::BuiltinType || to->kind == NodeKind::PointerType
-                || names_enum(to.get()));
+        // Its name may be an alias (`using I = int; const I& r = Cv{};`).
+        const Node* target = to_auto ? nullptr : strip_ref_cv_alias(to.get());
+        const bool to_non_class = target
+            && ((target->kind == NodeKind::BuiltinType
+                 && target->keyword_id != KeywordId::Auto)
+                || target->kind == NodeKind::PointerType || names_enum(target));
         // A class prvalue bound to a reference to a class it does not
         // derive from (`A&& r = B{7};` with `B::operator A()`) binds the
         // conversion function's result, a temporary of the referenced
@@ -3150,7 +3312,7 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
             && (t->keyword_id == KeywordId::Auto || t->keyword_id == KeywordId::Void)))
         return nullptr;
     std::string_view name = st.intern("__tmp_" + std::to_string(counter++));
-    const bool rvalue_ref = vd.children[0]->punct_id == PunctuatorId::LogicalAnd;
+    const bool rvalue_ref = ref->punct_id == PunctuatorId::LogicalAnd;
     NodePtr cast_type = rvalue_ref ? deep_copy(*t) : nullptr;
     NodePtr tmp = make_var_decl(std::move(t), name, std::move(vd.children[2]), vd);
     Declaration* td = st.make_declaration(name, DeclKind::Variable, x->owning_scope, tmp.get());
@@ -3208,8 +3370,39 @@ void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
         && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::Block && header_decl(n) && body_has_co(n))
         split_list(*n.children[0]);
-    for (NodePtr& c : n.children)
-        if (c) split_structured_bindings(st, *c, func_scope, counter);
+    // A reference bound to a temporary by an init-statement: `if (S&& s =
+    // mk(); …)` declares the temporary in the same header, `for (S&& s =
+    // mk(); …)` in a block around the loop. A condition declaration `if
+    // (S&& s = mk())` is `if (S&& s = mk(); s)` ([stmt.if]/3).
+    if ((n.kind == NodeKind::IfStmt || n.kind == NodeKind::SwitchStmt) && header_decl(n)
+        && n.children[0]->kind == NodeKind::VarDecl && body_has_co(n)) {
+        const bool init_stmt = n.children.size() >= 3 && n.children[1]
+                               && rules::is_expr_kind(n.children[1]->kind);
+        NodePtr cond = init_stmt ? nullptr : condition_decl_ref(st, n, *n.children[0]);
+        NodePtr tmp = init_stmt || cond
+            ? split_reference_temporary(st, *n.children[0], func_scope, counter) : nullptr;
+        if (tmp) {
+            if (cond) n.children.insert(n.children.begin() + 1, std::move(cond));
+            auto header = make_block(*n.children[0]);
+            header->children.push_back(std::move(tmp));
+            header->children.push_back(std::move(n.children[0]));
+            n.children[0] = std::move(header);
+        }
+    }
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::ForStmt && !c->children.empty() && c->children[0]
+            && c->children[0]->kind == NodeKind::VarDecl && body_has_co(*c)) {
+            if (NodePtr tmp =
+                    split_reference_temporary(st, *c->children[0], func_scope, counter)) {
+                auto around = make_block(*c);
+                around->children.push_back(std::move(tmp));
+                around->children.push_back(std::move(c));
+                c = std::move(around);
+            }
+        }
+        split_structured_bindings(st, *c, func_scope, counter);
+    }
 }
 
 // #2624 — a structured binding's name is an lvalue naming a subobject of

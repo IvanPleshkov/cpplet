@@ -1,0 +1,68 @@
+// A reference bound to the prvalue a `co_await` yields extends that
+// temporary to the reference's lifetime ([class.temporary]/6), across the
+// suspensions in its scope: `auto&& s = co_await SA{7};`, `const auto& t`,
+// a spelled `S&& u` / `const S& w`, a scalar `const long& l` over an `int`
+// (a temporary of the referenced type) and the hidden `auto&& __range` of
+// a range-for over `co_await RA{}` ([stmt.ranged]/1). The temporary is
+// destroyed where the reference's scope ends — or by `destroy()` at a
+// suspension inside it, in reverse order with the locals around it.
+#include <coroutine>
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+char log_[64];
+int n_ = 0;
+void ev(char c) { if (n_ < 63) log_[n_++] = c; }
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  return i == n_;
+}
+struct S { int v; ~S() { ev(static_cast<char>('0' + v)); } };
+struct SA { int k; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+            S await_resume() { return S{k}; } };
+struct V { int k; bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+           int await_resume() { return k; } };
+struct Rng { int a[3] = {1, 2, 3}; const int* begin() const { return a; } const int* end() const { return a + 3; }
+             ~Rng() { ev('R'); } };
+struct RA { bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) {}
+            Rng await_resume() { return {}; } };
+struct Lc { char c; ~Lc() { ev(c); } };
+int got = 0;
+G g1() { auto&& s = co_await SA{7}; got = s.v; ev('e'); }
+G g2() {
+  const auto& t = co_await SA{8};
+  S&& u = co_await SA{9};
+  co_await std::suspend_always{};
+  got = t.v * 10 + u.v;
+  ev('e');
+}
+G g3() { for (int v : co_await RA{}) { co_await std::suspend_always{}; got = got * 10 + v; } ev('e'); }
+G g4() {
+  {
+    const S& w = co_await SA{4};
+    const long& l = co_await V{5};
+    co_await std::suspend_always{};
+    got = w.v * 10 + static_cast<int>(l);
+  }
+  ev('e');
+}
+G g5() { Lc a{'a'}; const S& w = co_await SA{6}; Lc b{'b'}; co_await std::suspend_always{}; got = w.v; }
+int run(G c) { got = 0; n_ = 0; while (!c.h.done()) c.h.resume(); c.h.destroy(); return got; }
+int main() {
+  if (run(g1()) != 7 || !logged("e7")) return 50;      // `s` read at once, ~S at its scope's end
+  if (run(g2()) != 89 || !logged("e98")) return 51;    // read after a later suspension, reverse order
+  if (run(g3()) != 123 || !logged("Re")) return 52;    // the range-for's `__range`: ~Rng ends the loop
+  if (run(g4()) != 45 || !logged("4e")) return 53;     // spelled `const S&` / `const long&` in a block
+  n_ = 0;
+  { G c = g5(); c.h.resume(); c.h.resume(); c.h.destroy(); }
+  if (!logged("b6a")) return 54;                       // destroy() at the suspension: b, ~S, a
+  return 42;
+}

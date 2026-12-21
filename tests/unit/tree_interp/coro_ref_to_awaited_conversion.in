@@ -1,0 +1,122 @@
+// #3285 — what a reference bound to the class prvalue of a `co_await`
+// keeps alive ([dcl.init.ref]/5, [class.temporary]/6). When the reference
+// is to the class itself or a base of it, that object (d1-d6). When it
+// binds the result of a user-defined conversion (`const int& r = co_await
+// Aw<C>{4};` with `C::operator int()`), that result only: the class object
+// dies at the end of the full-expression (c1-cy). Either survives the
+// suspensions in the reference's scope.
+#include <coroutine>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {   // the name, then the number
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 100) log_[n_++] = static_cast<char>('0' + v / 100 % 10);
+  if (v >= 10) log_[n_++] = static_cast<char>('0' + v / 10 % 10);
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() { ev("rv"); }
+    void unhandled_exception() { ev("unh"); }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+void run(G g) { while (!g.h.done()) g.h.resume(); g.h.destroy(); }
+void stop(G g, int n) { while (n--) g.h.resume(); ev("D"); g.h.destroy(); }   // destroy() after n resumes
+std::suspend_always sus() { return {}; }
+template<class T> struct Aw {
+  int v;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  T await_resume() { return T(v); }
+};
+struct S { int v; S(int x) : v(x) {} S(const S&) = delete; ~S() { ev("~S", v); } };
+struct C { int v; C(int x) : v(x) {} ~C() { ev("~C", v); } operator int() const { return v * 10; } };
+struct B { int v; B(int x) : v(x) {} ~B() { ev("~B", v); } };
+struct CB { int v; CB(int x) : v(x) {} ~CB() { ev("~CB", v); } operator B() const { return B(v * 10); } };
+struct DB : B { DB(int x) : B(x) {} ~DB() { ev("~DB", v); } };
+struct DC : C { DC(int x) : C(x) {} ~DC() { ev("~DC", v); } };
+struct T { int v; T(const S& s) : v(s.v + 1) {} ~T() { ev("~T", v); } };
+enum class E { a, b, c };
+struct CE { int v; CE(int x) : v(x) {} ~CE() { ev("~CE", v); } operator E() const { return E(v); } };
+struct CP { int v; CP(int x) : v(x) {} ~CP() { ev("~CP", v); }
+            operator const int*() const { static const int q[3] = {7, 8, 9}; return q + v; } };
+S gs(77);
+struct CR { int v; CR(int x) : v(x) {} ~CR() { ev("~CR", v); } operator S&() const { return gs; } };
+template<class X> struct Box { X t; Box(int x) : t(x) {} ~Box() { ev("~X"); } };
+using I = int; typedef const int CI; using SS = S; using CSR = const S&; using BI = Box<int>;
+struct Y { int v; };
+Aw<C> operator co_await(Y y) { return {y.v}; }
+// the reference binds the result of a conversion: the class object dies at once
+G c1() { const int& r = co_await Aw<C>{4}; co_await sus(); ev("r", r); }
+G c2() { const long& r = co_await Aw<DC>{4}; co_await sus(); ev("r", static_cast<int>(r)); }
+G c3() { const I& r = co_await Aw<C>{4}; CI& q = co_await Aw<C>{5}; co_await sus(); ev("r", r + q); }
+G c4() { const B& r = co_await Aw<CB>{4}; co_await sus(); ev("r", r.v); }
+G c5() { const T& r = co_await Aw<S>{4}; co_await sus(); ev("r", r.v); }
+G c6() { const E& r = co_await Aw<CE>{2}; co_await sus(); ev("r", static_cast<int>(r)); }
+G c7() { const int* const& r = co_await Aw<CP>{1}; co_await sus(); ev("r", *r); }
+G c8() { const S& r = co_await Aw<CR>{4}; co_await sus(); ev("r", r.v); }        // operator S&: bound directly
+G c9() { const B& r = co_await Aw<int>{4}; co_await sus(); ev("r", r.v); }       // B(int)
+template<class X> G ct() { const X& r = co_await Aw<C>{4}; co_await sus(); ev("r", static_cast<int>(r)); }
+G cy() { const int& r = co_await Y{4}; co_await sus(); ev("r", r); }
+// the reference binds the class object itself: it lives as long as the reference
+G d1() { const B& r = co_await Aw<DB>{4}; co_await sus(); ev("r", r.v); }
+G d2() { SS&& r = co_await Aw<S>{4}; CSR q = co_await Aw<S>{5}; co_await sus(); ev("r", r.v + q.v); }
+G d3() { const BI& r = co_await Aw<Box<int>>{4}; auto&& q = (co_await Aw<Box<S>>{5}); co_await sus(); ev("r", r.t + q.t.v); }
+G d4() { const auto& r = co_await Y{4}; co_await sus(); ev("r", r.v); }
+G d5() { for (int i = 0; i < 2; ++i) { const S& r = co_await Aw<S>{i}; if (i == 0) continue; co_await sus(); ev("r", r.v); } }
+G d6() { B a(1); const S& r = co_await Aw<S>{4}; B b(2); co_await sus(); ev("r", r.v); throw 5; }
+int main() {
+  run(c1());
+  if (!logged("~C4 r40 rv ")) return 50;
+  run(c2());
+  if (!logged("~DC4 ~C4 r40 rv ")) return 51;
+  run(c3());
+  if (!logged("~C4 ~C5 r90 rv ")) return 52;
+  run(c4());
+  if (!logged("~CB4 r40 ~B40 rv ")) return 53;
+  run(c5());
+  if (!logged("~S4 r5 ~T5 rv ")) return 54;
+  run(c6());
+  if (!logged("~CE2 r2 rv ")) return 55;
+  run(c7());
+  if (!logged("~CP1 r8 rv ")) return 56;
+  run(c8());
+  if (!logged("~CR4 r77 rv ")) return 57;
+  run(c9());
+  if (!logged("r4 ~B4 rv ")) return 58;
+  run(ct<int>());
+  if (!logged("~C4 r40 rv ")) return 59;
+  run(ct<C>());
+  if (!logged("r40 ~C4 rv ")) return 60;
+  run(cy());
+  if (!logged("~C4 r40 rv ")) return 61;
+  run(d1());
+  if (!logged("r4 ~DB4 ~B4 rv ")) return 62;
+  run(d2());
+  if (!logged("r9 ~S5 ~S4 rv ")) return 63;
+  run(d3());
+  if (!logged("r9 ~X ~S5 ~X rv ")) return 64;
+  run(d4());
+  if (!logged("r4 ~C4 rv ")) return 65;
+  run(d5());
+  if (!logged("~S0 r1 ~S1 rv ")) return 66;
+  run(d6());
+  if (!logged("r4 ~B2 ~S4 ~B1 unh ")) return 67;
+  stop(d6(), 2);
+  if (!logged("D ~B2 ~S4 ~B1 ")) return 68;
+  stop(c1(), 2);
+  if (!logged("~C4 D ")) return 69;
+  return 42;
+}
