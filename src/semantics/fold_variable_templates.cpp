@@ -23,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -590,13 +591,14 @@ std::string_view class_decl_base_template_name(
 // definition is `: bool_constant<EXPR>` or `: integral_constant<T, EXPR>`,
 // and type aliases (`using name = ...;`) that map to a TemplateId so
 // `alias::value` can re-target onto the underlying class template.
-struct TargetMaps {
-    // T2 (#2300) — the target every fold this pass runs is computed on
-    // (the folder's `EvalCtx`, `substitute`, the NTTP stamps): the
-    // compilation's, from the SymbolTable the pass was given. Required —
-    // a maps object is only built from one.
-    explicit TargetMaps(const target::TargetInfo& t) : ti(&t) {}
-    const target::TargetInfo* ti;
+//
+// #3296 — filled by the collectors below and never written again: every
+// fold reads it through a pointer to const, so folds over the same
+// declarations can share one. What a fold changes is in `TargetMaps`.
+struct CollectedMaps {
+    // For the primary a redeclaration or a definition registered
+    // (`member_definition_owner`); may be null.
+    SymbolTable* st = nullptr;
     std::unordered_map<std::string_view, const Node*> var_templates;
     // Namespace-qualified spellings for the entries above, keyed by the
     // same bare name. `var_templates` is first-wins, so `a::V` and
@@ -678,8 +680,31 @@ struct TargetMaps {
     std::map<std::pair<const Declaration*, std::string>,
              std::vector<const Node*>>
         member_specializations;
-    // Nodes displaced by an in-place rewrite that one of the maps
-    // above may still point at: `type_aliases` stores the target slot
+
+    // False: no declaration a use could fold through.
+    bool names_a_target() const {
+        return !(var_templates.empty() && value_alias_classes.empty()
+                 && type_alias_classes.empty() && alias_templates.empty()
+                 && class_templates.empty());
+    }
+};
+
+// One fold's view of the collected maps, and the state it keeps while it
+// runs.
+struct TargetMaps {
+    // T2 (#2300) — the target every fold this pass runs is computed on
+    // (the folder's `EvalCtx`, `substitute`, the NTTP stamps): the
+    // compilation's, from the SymbolTable the pass was given. Required —
+    // a maps object is only built from one.
+    TargetMaps(const target::TargetInfo& t,
+               std::shared_ptr<const CollectedMaps> c)
+        : ti(&t), collected(std::move(c)), st(collected->st) {}
+    const target::TargetInfo* ti;
+    // Owned together with whoever else reads the same collection: a
+    // nested fold may make a cache drop it while this one still runs.
+    std::shared_ptr<const CollectedMaps> collected;
+    // Nodes displaced by an in-place rewrite that one of the collected
+    // maps may still point at: `type_aliases` stores the target slot
     // of a `UsingAliasDecl`, and the alias fixpoint in `rewrite`
     // overwrites exactly that slot. Parking the old node here keeps
     // the map's pointer valid for the rest of the pass instead of
@@ -818,7 +843,7 @@ struct TargetMaps {
 // needs these to peel `: true_type` / `: false_type` bases, so we
 // build the alias map up-front before deciding which class
 // templates are value-aliases.
-void collect_type_aliases(const Node& n, TargetMaps& out) {
+void collect_type_aliases(const Node& n, CollectedMaps& out) {
     if (n.kind == NodeKind::UsingAliasDecl && n.children.size() >= 2) {
         const Node& name = *n.children[0];
         const Node* target = n.children[1].get();
@@ -888,7 +913,7 @@ const Declaration* pinned_class_template(const Node& tid,
 // in order (the primary's member, not a partial specialisation's). An
 // unpinned `Oo` is not filed: a name alone cannot say WHICH `Oo`.
 void record_member_definition(const Node& tdecl, const Node& vd,
-                              TargetMaps& out) {
+                              CollectedMaps& out) {
     if (vd.children.size() < 3 || !vd.children[1] || !vd.children[2]) return;
     const Node& qn = *vd.children[1];
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2
@@ -932,7 +957,7 @@ void record_member_definition(const Node& tdecl, const Node& vd,
 // over a VarDecl whose declarator is `<qualifier>::C<args>::n`. Filed
 // under (the template `C`'s pin, `n`); see `member_specializations`.
 void record_member_specialization(const Node& tdecl, const Node& vd,
-                                  TargetMaps& out) {
+                                  CollectedMaps& out) {
     if (tdecl.children.empty() || !tdecl.children[0]
         || tdecl.children[0]->kind != NodeKind::TemplateParamList
         || !tdecl.children[0]->children.empty()) {
@@ -992,7 +1017,7 @@ void record_member_specialization(const Node& tdecl, const Node& vd,
 // empty at global scope). It only feeds `var_template_quals`, the
 // tie-break list a qualified use site consults when several
 // namespaces declare the same variable-template name (#377).
-void collect_templates(const Node& n, TargetMaps& out,
+void collect_templates(const Node& n, CollectedMaps& out,
                         bool in_class_body = false,
                         const std::string& ns_prefix = std::string()) {
     if (n.kind == NodeKind::TemplateDecl) {
@@ -1094,7 +1119,7 @@ void collect_templates(const Node& n, TargetMaps& out,
 // chain `A : B<…>; B : C<…>; C : bool_constant<…>;` registers all
 // three. Walks the AST a second time per iteration; cheap because
 // `value_alias_classes` is small relative to the AST.
-void collect_indirect_value_aliases(const Node& n, TargetMaps& out,
+void collect_indirect_value_aliases(const Node& n, CollectedMaps& out,
                                      bool& changed) {
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* cd = class_decl_from_template(n)) {
@@ -1178,8 +1203,8 @@ bool names_several_templates(std::string_view nm, const TargetMaps& maps) {
         if (!first) { first = key; return false; }
         return key != first;
     };
-    if (auto it = maps.class_templates_all.find(nm);
-        it != maps.class_templates_all.end() && maps.st) {
+    if (auto it = maps.collected->class_templates_all.find(nm);
+        it != maps.collected->class_templates_all.end() && maps.st) {
         for (const Node* cand : it->second) {
             const Declaration* d = member_definition_owner(
                 maps.st->primary_for_template_decl(cand), maps.st);
@@ -1189,8 +1214,8 @@ bool names_several_templates(std::string_view nm, const TargetMaps& maps) {
             }
         }
     }
-    if (auto it = maps.alias_templates_all.find(nm);
-        it != maps.alias_templates_all.end()) {
+    if (auto it = maps.collected->alias_templates_all.find(nm);
+        it != maps.collected->alias_templates_all.end()) {
         for (const Node* cand : it->second) {
             if (several(cand)) return true;
         }
@@ -1228,8 +1253,8 @@ const Node* class_template_for_use(
     if (mapped && owner(mapped) == pinned) return mapped;
     const Node* pick = nullptr;
     bool found = false;
-    if (auto it = maps.class_templates_all.find(template_id_name(tid));
-        it != maps.class_templates_all.end()) {
+    if (auto it = maps.collected->class_templates_all.find(template_id_name(tid));
+        it != maps.collected->class_templates_all.end()) {
         for (const Node* cand : it->second) {
             if (owner(cand) != pinned) continue;
             found = true;
@@ -1249,10 +1274,10 @@ const Node* class_template_for_use(
 // `class_template_for_use`; null when the use denotes none.
 const Node* value_alias_template_for_use(const Node& tid,
                                          const TargetMaps& maps) {
-    auto it = maps.value_alias_classes.find(template_id_name(tid));
-    if (it == maps.value_alias_classes.end()) return nullptr;
+    auto it = maps.collected->value_alias_classes.find(template_id_name(tid));
+    if (it == maps.collected->value_alias_classes.end()) return nullptr;
     return class_template_for_use(tid, it->second, maps,
-                                  &maps.value_alias_set);
+                                  &maps.collected->value_alias_set);
 }
 // The `::type` fold's class template: one carrying `using type = X;`,
 // else any class template (CB-52 / CB-53: an empty primary whose
@@ -1260,15 +1285,15 @@ const Node* value_alias_template_for_use(const Node& tid,
 const Node* type_alias_template_for_use(const Node& tid,
                                         const TargetMaps& maps) {
     std::string_view nm = template_id_name(tid);
-    if (auto it = maps.type_alias_classes.find(nm);
-        it != maps.type_alias_classes.end()) {
+    if (auto it = maps.collected->type_alias_classes.find(nm);
+        it != maps.collected->type_alias_classes.end()) {
         if (const Node* t = class_template_for_use(tid, it->second, maps,
-                                                   &maps.type_alias_set)) {
+                                                   &maps.collected->type_alias_set)) {
             return t;
         }
     }
-    auto cit = maps.class_templates.find(nm);
-    if (cit == maps.class_templates.end()) return nullptr;
+    auto cit = maps.collected->class_templates.find(nm);
+    if (cit == maps.collected->class_templates.end()) return nullptr;
     return class_template_for_use(tid, cit->second, maps, nullptr);
 }
 
@@ -1300,7 +1325,7 @@ const Node* type_alias_template_for_use(const Node& tid,
 bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
                           bool class_member_reads = true) {
     if (a.kind == NodeKind::TemplateId
-        && maps.var_templates.count(template_id_name(a)) != 0) {
+        && maps.collected->var_templates.count(template_id_name(a)) != 0) {
         return true;
     }
     if (a.kind == NodeKind::CallExpr && !a.children.empty()
@@ -1316,8 +1341,8 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
             if (!owner) continue;
             if (owner->kind == NodeKind::TemplateId) return true;
             if (owner->kind == NodeKind::NameRef) {
-                auto it = maps.type_aliases.find(owner->text);
-                if (it != maps.type_aliases.end() && it->second
+                auto it = maps.collected->type_aliases.find(owner->text);
+                if (it != maps.collected->type_aliases.end() && it->second
                     && (it->second->kind == NodeKind::TemplateId
                         || it->second->kind == NodeKind::QualifiedName)) {
                     return true;
@@ -1739,8 +1764,8 @@ std::string qualified_head_spelling(const Node& tid) {
 const Node* pick_var_template(const Node& tid, std::string_view nm,
                                const TargetMaps& maps,
                                const std::string& use_ns) {
-    auto it = maps.var_templates.find(nm);
-    const Node* fallback = it == maps.var_templates.end() ? nullptr
+    auto it = maps.collected->var_templates.find(nm);
+    const Node* fallback = it == maps.collected->var_templates.end() ? nullptr
                                                           : it->second;
     // The template the head is PINNED to (a bare `vt`, a qualified
     // `b::vt`, or a name a using-declaration brought in) answers first:
@@ -1759,8 +1784,8 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
         const Declaration* want =
             maps.st->primary_for_template_decl(pinned->template_decl_node);
         if (!want) want = pinned;
-        if (auto ait = maps.var_templates_all.find(nm);
-            ait != maps.var_templates_all.end()) {
+        if (auto ait = maps.collected->var_templates_all.find(nm);
+            ait != maps.collected->var_templates_all.end()) {
             for (const Node* td : ait->second) {
                 if (td == pinned->template_decl_node) return td;
             }
@@ -1771,8 +1796,8 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     }
     const std::string spelled = qualified_head_spelling(tid);
     if (spelled.empty() || !fallback) return fallback;
-    auto qit = maps.var_template_quals.find(nm);
-    if (qit == maps.var_template_quals.end()) return fallback;
+    auto qit = maps.collected->var_template_quals.find(nm);
+    if (qit == maps.collected->var_template_quals.end()) return fallback;
     // Enclosing scopes, innermost first: "x::y::", "x::", "".
     std::string scope = use_ns;
     for (;;) {
@@ -2022,9 +2047,9 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
     // A spelling shared by several aliases is no answer: leave the head
     // to the general path (instantiation, then the lowerer's qualified
     // walk), as for a head qualified by a template-id above.
-    if (maps.type_aliases_shared.count(head->text)) return head;
-    auto it = maps.type_aliases.find(head->text);
-    return it != maps.type_aliases.end() ? it->second : head;
+    if (maps.collected->type_aliases_shared.count(head->text)) return head;
+    auto it = maps.collected->type_aliases.find(head->text);
+    return it != maps.collected->type_aliases.end() ? it->second : head;
 }
 
 // Resolve a syntactic "head" into the TemplateId of a known value-
@@ -2046,7 +2071,7 @@ const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps,
         return head;
     }
     if (!value_alias_template_for_use(*head, maps)
-        && !maps.alias_templates.count(template_id_name(*head))) return nullptr;
+        && !maps.collected->alias_templates.count(template_id_name(*head))) return nullptr;
     return head;
 }
 
@@ -2932,7 +2957,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
-    const Node* expr = extract_value_expr(*cd, &maps.type_aliases);
+    const Node* expr = extract_value_expr(*cd, &maps.collected->type_aliases);
     // Fallback for the indirection chain `: AnotherValueAliasClass<...>`
     // — used by traits like `uses_allocator<T, A>` whose body is
     // `: __impl<T, A>` where `__impl` is itself a value-alias class
@@ -2943,7 +2968,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         for (const auto& c : cd->children) {
             if (!c || c->kind != NodeKind::BaseSpec) continue;
             if (c->children.empty()) break;
-            const Node* base = value_alias_base(c->children[0].get(), &maps.type_aliases);
+            const Node* base = value_alias_base(c->children[0].get(), &maps.collected->type_aliases);
             if (!base || base->kind != NodeKind::TemplateId) break;
             std::string_view base_name = template_id_name(*base);
             if (base_name.empty()) break;
@@ -2954,8 +2979,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             // map (they're handled by the path-A short-circuit
             // above) but they don't reach this fallback because
             // `extract_value_expr` already returned non-null.
-            if (!maps.value_alias_classes.count(base_name)
-                && !maps.alias_templates.count(base_name)) break;
+            if (!maps.collected->value_alias_classes.count(base_name)
+                && !maps.collected->alias_templates.count(base_name)) break;
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
             qn->start_loc = base->start_loc;
@@ -3337,14 +3362,14 @@ MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
                                           std::string_view leaf,
                                           const TargetMaps& maps,
                                           const Node*& out_vd) {
-    if (maps.member_specializations.empty()) return MemberSpecPick::None;
+    if (maps.collected->member_specializations.empty()) return MemberSpecPick::None;
     const std::string leaf_s(leaf);
     const Declaration* owner = member_definition_owner(
         maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr,
         maps.st);
     if (!owner) return MemberSpecPick::None;
-    auto it = maps.member_specializations.find(std::make_pair(owner, leaf_s));
-    if (it == maps.member_specializations.end()) return MemberSpecPick::None;
+    auto it = maps.collected->member_specializations.find(std::make_pair(owner, leaf_s));
+    if (it == maps.collected->member_specializations.end()) return MemberSpecPick::None;
     if (primary_tdecl.children.empty() || !primary_tdecl.children[0]
         || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
         return MemberSpecPick::Undecided;
@@ -3456,8 +3481,8 @@ NodePtr try_inline_class_member(
     }
     std::string_view tmpl_nm = template_id_name(head);
     if (tmpl_nm.empty()) return nullptr;
-    auto it = maps.class_templates.find(tmpl_nm);
-    if (it == maps.class_templates.end()) return nullptr;
+    auto it = maps.collected->class_templates.find(tmpl_nm);
+    if (it == maps.collected->class_templates.end()) return nullptr;
     // #2058 (round 2, F4; round 3, G1) — `class_templates` is keyed by
     // the BARE name (first wins), so `b::S<int>::v` found `a::S` when
     // both exist. The head's PIN is the resolver's namespace-correct
@@ -3547,11 +3572,11 @@ NodePtr try_inline_class_member(
             maps.st ? maps.st->primary_for_template_decl(primary_tdecl)
                     : nullptr,
             maps.st);
-        auto dit = owner ? maps.member_definitions.find(
+        auto dit = owner ? maps.collected->member_definitions.find(
                                std::make_pair(owner,
                                               std::string(leaf.text)))
-                         : maps.member_definitions.end();
-        if (dit != maps.member_definitions.end()) {
+                         : maps.collected->member_definitions.end();
+        if (dit != maps.collected->member_definitions.end()) {
             if (const Node* dvd = var_decl_from_template(*dit->second)) {
                 if (dvd->children.size() >= 3 && dvd->children[2]) {
                     init = dvd->children[2].get();
@@ -3609,9 +3634,9 @@ NodePtr try_inline_class_member(
         && head.children[0]->children[0]->kind == NodeKind::TemplateId) {
         const Node& outer_tid = *head.children[0]->children[0];
         std::string_view outer_nm = template_id_name(outer_tid);
-        auto oit = outer_nm.empty() ? maps.class_templates.end()
-                                    : maps.class_templates.find(outer_nm);
-        if (oit != maps.class_templates.end()
+        auto oit = outer_nm.empty() ? maps.collected->class_templates.end()
+                                    : maps.collected->class_templates.find(outer_nm);
+        if (oit != maps.collected->class_templates.end()
             && !(outer_tid.children.size() >= 2 && outer_tid.children[1]
                  && any_dependent_name_ref(*outer_tid.children[1]))) {
             SubstitutionMap outer_map;
@@ -4046,8 +4071,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
         }
     }
     std::string_view nm = template_id_name(tid);
-    auto it = maps.alias_templates.find(nm);
-    if (it == maps.alias_templates.end()) {
+    auto it = maps.collected->alias_templates.find(nm);
+    if (it == maps.collected->alias_templates.end()) {
         return nullptr;
     }
     const Node* tdecl = it->second;
@@ -4081,8 +4106,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     }
     if (head_decl && head_decl->ast_node && head_decl->ast_node != ad) {
         const Node* hit = nullptr;
-        if (auto ait = maps.alias_templates_all.find(nm);
-            ait != maps.alias_templates_all.end()) {
+        if (auto ait = maps.collected->alias_templates_all.find(nm);
+            ait != maps.collected->alias_templates_all.end()) {
             for (const Node* cand : ait->second) {
                 if (alias_decl_from_template(*cand) == head_decl->ast_node) {
                     hit = cand;
@@ -4112,8 +4137,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // `<iterator>` translation units that pin neither side of the
     // chain.
     const bool is_class_member =
-        pinned_other ? maps.class_member_alias_set.count(tdecl) > 0
-                     : maps.class_member_alias_templates.count(nm) > 0;
+        pinned_other ? maps.collected->class_member_alias_set.count(tdecl) > 0
+                     : maps.collected->class_member_alias_templates.count(nm) > 0;
     // The qualifier naming the outer class-template specialisation:
     // written directly (`Cls<X>::alias<U>`) or through an alias of it
     // (`using AT = allocator_traits<A>; AT::rebind_alloc<U>` — the
@@ -4176,7 +4201,7 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             }
         }
         // Fallback: look up the outer template name in
-        // `maps.class_templates` when the resolver hasn't pinned
+        // `maps.collected->class_templates` when the resolver hasn't pinned
         // `resolved_decl` yet. The map is keyed by bare leaf name
         // (`allocator_traits`), independent of any namespace
         // prefix the user wrote.
@@ -4196,8 +4221,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
                     outer_head_inner->children.back()->text;
             }
             if (!outer_nm.empty()) {
-                auto it_ct = maps.class_templates.find(outer_nm);
-                if (it_ct != maps.class_templates.end()) {
+                auto it_ct = maps.collected->class_templates.find(outer_nm);
+                if (it_ct != maps.collected->class_templates.end()) {
                     outer_tdecl = it_ct->second;
                 }
             }
@@ -4906,7 +4931,7 @@ std::string slot_fold_key(const Node& child, const TargetMaps& maps,
         if (!head || head->kind != NodeKind::TemplateId) return std::string();
     } else if (child.kind == NodeKind::TemplateId) {
         if (child.children.size() < 2
-            || !maps.var_templates.count(template_id_name(child))) {
+            || !maps.collected->var_templates.count(template_id_name(child))) {
             return std::string();
         }
     } else {
@@ -5129,7 +5154,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     changed = false;
                     Node* child = n.children[i].get();
                     if (!child) break;
-                    // `maps.type_aliases` registered THIS slot as the
+                    // `maps.collected->type_aliases` registered THIS slot as the
                     // alias's target, so the node being displaced must
                     // outlive the map, not the assignment (#377).
                     if (child->kind == NodeKind::TemplateId
@@ -5382,32 +5407,44 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     }
 }
 
-}  // namespace
-
-void fold_variable_templates(Node& root, SymbolTable* st) {
-    // #2171 — this pass evaluates its own picks (#2058):
-    // `pick_specialization_evaluating_args` stays off inside it.
-    NttpArgEvaluationGuard own_evaluation;
-    TargetMaps maps(st->target_info());
-    maps.st = st;
-    collect_type_aliases(root, maps);
-    collect_templates(root, maps);
+// The maps of a fold over `decl_sources`: the tree being rewritten itself
+// (`fold_variable_templates`), or declarations outside it (#371).
+std::shared_ptr<const CollectedMaps> collect_maps_from(
+        const std::vector<const Node*>& decl_sources, SymbolTable* st) {
+    auto maps = std::make_shared<CollectedMaps>();
+    maps->st = st;
+    // Aliases first — the class-template classifier peels `: true_type`
+    // bases through them.
+    for (const Node* src : decl_sources) {
+        if (src) collect_type_aliases(*src, *maps);
+    }
+    for (const Node* src : decl_sources) {
+        if (src) collect_templates(*src, *maps);
+    }
     // Fixpoint pass for transitive value-alias classes:
     // `A : B<…>; B : bool_constant<…>;` needs `A` registered too so
     // `A<X>::value` synthesises `<B<X>>::value` and the next fold
     // pass collapses through B. Bounded by depth of inheritance.
     for (int pass = 0; pass < 8; ++pass) {
         bool changed = false;
-        collect_indirect_value_aliases(root, maps, changed);
+        for (const Node* src : decl_sources) {
+            if (src) collect_indirect_value_aliases(*src, *maps, changed);
+        }
         if (!changed) break;
     }
-    if (maps.var_templates.empty()
-        && maps.value_alias_classes.empty()
-        && maps.type_alias_classes.empty()
-        && maps.alias_templates.empty()
-        && maps.class_templates.empty()) {
-        return;
-    }
+    return maps;
+}
+
+}  // namespace
+
+void fold_variable_templates(Node& root, SymbolTable* st) {
+    // #2171 — this pass evaluates its own picks (#2058):
+    // `pick_specialization_evaluating_args` stays off inside it.
+    NttpArgEvaluationGuard own_evaluation;
+    const std::shared_ptr<const CollectedMaps> collected =
+        collect_maps_from({&root}, st);
+    if (!collected->names_a_target()) return;
+    TargetMaps maps(st->target_info(), collected);
     // #2058 (round 2, N1) — before any pick compares two template-ids
     // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
     // parameter's type does.
@@ -5418,43 +5455,14 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     drain_var_template_objects(root, *st);
 }
 
-namespace {
-// The maps of `fold_variable_templates_in` (#371), over declarations
-// that are not the tree being rewritten. False: nothing to fold.
-bool collect_maps_from(const std::vector<const Node*>& decl_sources,
-                       TargetMaps& maps) {
-    // Same two-phase collection as `fold_variable_templates` (aliases
-    // first — the class-template classifier peels `: true_type` bases
-    // through them), but over the caller-supplied declarations rather
-    // than over the tree being rewritten.
-    for (const Node* src : decl_sources) {
-        if (src) collect_type_aliases(*src, maps);
-    }
-    for (const Node* src : decl_sources) {
-        if (src) collect_templates(*src, maps);
-    }
-    for (int pass = 0; pass < 8; ++pass) {
-        bool changed = false;
-        for (const Node* src : decl_sources) {
-            if (src) collect_indirect_value_aliases(*src, maps, changed);
-        }
-        if (!changed) break;
-    }
-    return !(maps.var_templates.empty()
-             && maps.value_alias_classes.empty()
-             && maps.type_alias_classes.empty()
-             && maps.alias_templates.empty()
-             && maps.class_templates.empty());
-}
-}  // namespace
-
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st) {
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
-    TargetMaps maps(st->target_info());
-    maps.st = st;
-    if (!collect_maps_from(decl_sources, maps)) return;
+    const std::shared_ptr<const CollectedMaps> collected =
+        collect_maps_from(decl_sources, st);
+    if (!collected->names_a_target()) return;
+    TargetMaps maps(st->target_info(), collected);
     normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
@@ -5562,9 +5570,10 @@ bool pick_specialization_evaluating_args(
     auto it = memo.find(key);
     if (it == memo.end()) {
         EvaluatedPick ep;
-        TargetMaps maps(st.target_info());
-        maps.st = &st;
-        if (collect_maps_from({tu_root}, maps)) {
+        const std::shared_ptr<const CollectedMaps> collected =
+            collect_maps_from({tu_root}, &st);
+        if (collected->names_a_target()) {
+            TargetMaps maps(st.target_info(), collected);
             Node holder;
             holder.kind = NodeKind::TemplateArgList;
             for (const Node* r : requested) {
@@ -5665,9 +5674,10 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     auto it = memo.find(key);
     if (it == memo.end()) {
         std::vector<NodePtr> values(requested.size());
-        TargetMaps maps(st.target_info());
-        maps.st = &st;
-        if (collect_maps_from({&tu_root}, maps)) {
+        const std::shared_ptr<const CollectedMaps> collected =
+            collect_maps_from({&tu_root}, &st);
+        if (collected->names_a_target()) {
+            TargetMaps maps(st.target_info(), collected);
             Node holder;
             holder.kind = NodeKind::TemplateArgList;
             for (const Node* r : requested) {
@@ -5835,9 +5845,10 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
                                          const Node* tu_root) {
     if (!tu_root || !mentions_object_var_template(body)) return;
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
-    TargetMaps maps(st.target_info());
-    maps.st = &st;
-    if (!collect_maps_from({tu_root}, maps)) return;
+    const std::shared_ptr<const CollectedMaps> collected =
+        collect_maps_from({tu_root}, &st);
+    if (!collected->names_a_target()) return;
+    TargetMaps maps(st.target_info(), collected);
     rewrite_object_var_templates(body, maps);
 }
 
