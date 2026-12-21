@@ -1,0 +1,89 @@
+// A coroutine lambda written in a member function of a class template
+// or in a function template runs: the closure made for each instance
+// gets its own frame class and resume function, as a closure in a
+// non-template function does, instead of reaching the interpreter with
+// its `co_yield` unlowered.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        long cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(long v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    long next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+
+template <class T> struct Q {
+    T base;
+    // Captures `this`; the closure outlives every resume.
+    long by_this(T k) {
+        auto l = [this](T x) -> Gen { co_yield (long)(x + base); co_yield (long)(x * base); };
+        Gen g = l(k);
+        long a = g.next(), b = g.next(), c = g.next();
+        g.h.destroy();
+        return a * 10000 + b * 10 + (c == -1 ? 1 : 0);
+    }
+    // Captures a parameter by copy, and a local across the suspend.
+    long by_copy(T k) {
+        auto l = [k](T x) -> Gen { T loc = x + k; co_yield (long)loc; loc *= 2; co_yield (long)loc; };
+        Gen g = l(3);
+        long a = g.next(), b = g.next();
+        g.h.destroy();
+        return a * 100 + b;
+    }
+    // No capture; the lambda is the member coroutine's own helper.
+    Gen outer(T k) {
+        auto l = [](T x) -> Gen { co_yield (long)(x + 1); };
+        Gen inner = l(k);
+        long v = inner.next();
+        inner.h.destroy();
+        co_yield v;
+    }
+    template <class U> struct In {
+        U u;
+        long run(T t) {
+            auto l = [this, t](U x) -> Gen { co_yield (long)(u + t + x); };
+            Gen g = l(100);
+            long v = g.next();
+            g.h.destroy();
+            return v;
+        }
+    };
+};
+
+template <class T> Gen ft(T k) {
+    auto l = [k](T x) -> Gen { co_yield (long)(x + k); };
+    Gen g = l(k);
+    long v = g.next();
+    g.h.destroy();
+    co_yield v;
+}
+
+int main() {
+    Q<int> qi{10};
+    Q<long> ql{3};
+    if (qi.by_this(2) != 12 * 10000 + 20 * 10 + 1) return 50;
+    if (ql.by_this(4) != 7 * 10000 + 12 * 10 + 1) return 51;
+    if (qi.by_copy(4) != 7 * 100 + 14) return 52;
+    {
+        Gen g = qi.outer(5);
+        if (g.next() != 6) return 53;
+        if (g.next() != -1) return 54;
+        g.h.destroy();
+    }
+    Q<int>::In<int> in{1000};
+    if (in.run(20) != 1120) return 55;
+    {
+        Gen a = ft(2), b = ft(5L);
+        if (a.next() != 4 || b.next() != 10) return 56;
+        a.h.destroy();
+        b.h.destroy();
+    }
+    return 42;
+}

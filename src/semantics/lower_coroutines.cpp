@@ -12,6 +12,7 @@
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/bind_capture_types.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
@@ -4865,8 +4866,12 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // The instance itself, or a class nested in one (`O<int>::I`) — or
     // any class, for a member defined out of line (`Gen O::f() { … }`),
     // which `synth_walk` never saw inside the class.
+    // Or the closure of a lambda in a template instance, which
+    // instantiation made after scopes were built (instantiate.cpp
+    // `synthesize_for_lambda`).
     const bool out_of_line = fd.children[1] && fd.children[1]->kind == NodeKind::QualifiedName;
-    if (!in_class_instance(owner) && !out_of_line) return nullptr;
+    if (!in_class_instance(owner) && !out_of_line && !is_closure_class_decl(*cls->ast_node))
+        return nullptr;
     Node* body = nullptr;
     for (const NodePtr& c : cls->ast_node->children)
         if (c && c->kind == NodeKind::ClassBody) body = c.get();
@@ -5493,11 +5498,15 @@ void lower_class_instance_member_coroutines(SymbolTable& st, Diagnostics& diag) 
     const std::size_t n_entries = registry->entries().size();
     for (std::size_t k = 0; k < n_entries; ++k) {
         Instance* inst = registry->entries()[k].get();
-        if (!inst || inst->pruned || inst->superseded_closure_decoy || !inst->tree
-            || inst->tree->kind != NodeKind::ClassDecl)
+        if (!inst || inst->pruned || inst->superseded_closure_decoy || !inst->tree)
             continue;
         // The member functions of the instance and of the classes nested
-        // in it (`O<int>::I::g`).
+        // in it (`O<int>::I::g`) — and the call operator of a closure
+        // instantiation made for a lambda in the instance, a class
+        // template's or a function template's: such a closure is
+        // appended to the instance's tree (instantiate.cpp
+        // `synthesize_for_lambda`), after scopes were built, so
+        // `synth_walk` never saw it.
         std::vector<Node*> members;
         std::function<void(const Node&)> collect = [&](const Node& cls) {
             for (const NodePtr& c : cls.children) {
@@ -5512,17 +5521,21 @@ void lower_class_instance_member_coroutines(SymbolTable& st, Diagnostics& diag) 
                         f = f->children.back().get();
                     if (f && f->kind == NodeKind::FuncDef && f->children.size() >= 4
                         && f->children[0] && f->children[3] && body_has_co(*f->children[3])
-                        && f->children[1] && f->children[1]->kind == NodeKind::NameRef)
+                        && !coroutine_name_of(*f).empty()
+                        && (f->children[1]->kind == NodeKind::NameRef
+                            || is_closure_class_decl(cls)))
                         members.push_back(f);
                 }
             }
         };
-        collect(*inst->tree);
+        if (inst->tree->kind == NodeKind::ClassDecl) collect(*inst->tree);
+        for (const NodePtr& c : inst->tree->children)
+            if (c && is_closure_class_decl(*c)) collect(*c);
         for (Node* f : members) {
             Scope* fs = st.scope_for(f);
             if (!fs || !fs->parent || fs->parent->kind != ScopeKind::Class) continue;
             Declaration* d = nullptr;
-            if (auto* hits = fs->parent->find_direct(f->children[1]->text))
+            if (auto* hits = fs->parent->find_direct(coroutine_name_of(*f)))
                 for (Declaration* h : *hits)
                     if (h && h->kind == DeclKind::Function && h->ast_node == f) d = h;
             if (!d) continue;
