@@ -1923,8 +1923,24 @@ std::vector<bool> Lowerer::arg_constness(
 callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
     using callable_select::Brace1Elem;
     if (!arg || arg->kind != NodeKind::InitList
-        || arg->children.size() != 1 || !arg->children[0]) {
+        || arg->children.empty() || !arg->children[0]) {
         return Brace1Elem::Unknown;
+    }
+    if (arg->children.size() > 1) {
+        // #3034 — `j({{1, 2}, {3, 4}})`: nothing but braced clauses;
+        // `v({1, 2})`: nothing but arithmetic literals.
+        bool lists = true, literals = true;
+        for (const auto& c : arg->children) {
+            if (!c) return Brace1Elem::Unknown;
+            lists = lists && c->kind == NodeKind::InitList;
+            literals = literals
+                && (c->kind == NodeKind::IntegerLit
+                    || c->kind == NodeKind::FloatLit
+                    || c->kind == NodeKind::CharLit
+                    || c->kind == NodeKind::BoolLit);
+        }
+        return lists ? Brace1Elem::BracedList
+             : literals ? Brace1Elem::Arithmetic : Brace1Elem::Unknown;
     }
     const Node& clause = *arg->children[0];
     switch (clause.kind) {

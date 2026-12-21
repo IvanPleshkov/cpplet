@@ -2650,7 +2650,13 @@ static const Type* il_element_type(const Type* t);
 // has no type: at an initializer_list of a CLASS E it list-initialises
 // the E, and scores 67 — above the conservative 1 an untyped argument
 // gets at every other parameter. The argument itself is built as an
-// initializer_list of one E by `build_deferred_brace_args`.
+// initializer_list of one E by `build_deferred_brace_args`. A list of
+// several braced lists (`j({{1, 2}, {3, 4}})`) or of several arithmetic
+// elements (`v({1, 2})`) is the same case, with no type in its slot.
+// An element that is an object of the class E or of one derived from it
+// (`V v({w})` over `V(initializer_list<W>)` beside `V(const W&)`) needs no
+// user-defined conversion, and the list still ranks above the reference
+// bound to it: 120, over every score of an exact class match.
 // Is `pv` spelled `[cv] [std::]initializer_list<E> [&|&&]` with E a
 // fundamental arithmetic type spelled as such (`int`, `unsigned char`,
 // `const double`) — never an enumeration, a class or an alias whose
@@ -2680,6 +2686,14 @@ static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
     if (elem_kind == Brace1Elem::BracedList && !elem_type) {
         return et && et->kind == TypeKind::Struct && et->class_def ? 67 : -2;
     }
+    if (et && et->kind == TypeKind::Struct && et->class_def) {
+        const Type* a = elem_type;
+        if (a && a->kind == TypeKind::Reference) a = a->pointee;
+        if (a && a->kind == TypeKind::Struct && a->class_def
+            && (a->class_def == et->class_def
+                || class_has_base(a->class_def, et->class_def)))
+            return 120;
+    }
     // The IR types an enumeration as an Int, but no implicit conversion
     // takes an `int` to an enumeration or a scoped enumeration to an
     // `int` ([conv.integral], [dcl.enum]/10): `std::vector<Color>
@@ -2694,6 +2708,8 @@ static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
          && elem_kind != Brace1Elem::UnscopedEnum)
         || !il_param_elem_spelled_arithmetic(pv))
         return -2;
+    if (!elem_type && elem_kind == Brace1Elem::Arithmetic)
+        return 67;   // several elements: `std::vector<int> v({1, 2})`
     if (elem_type && elem_type->kind == TypeKind::Reference)
         elem_type = elem_type->pointee;
     auto arithmetic = [](const Type* t) {
@@ -2833,7 +2849,11 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                            ? (*brace1_elems)[i] : Brace1Elem::Unknown);
             const int il1 =
                 arg_brace_elems && i < arg_brace_elems->size()
-                        && (*arg_brace_elems)[i] == 1 && i + 1 < m->params.size()
+                        && ((*arg_brace_elems)[i] == 1
+                            || ((*arg_brace_elems)[i] > 1 && brace1_elems
+                                && i < brace1_elems->size()
+                                && (*brace1_elems)[i] != Brace1Elem::Unknown))
+                        && i + 1 < m->params.size()
                         && m->params[i + 1]
                     ? brace1_initializer_list_score(
                           ti, *m->params[i + 1], arg_types[i],

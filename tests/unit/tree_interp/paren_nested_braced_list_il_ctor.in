@@ -1,0 +1,41 @@
+// #3034 -- one parenthesised braced list of braced lists, or of one object of
+// the element class, initialises through the `initializer_list` constructor.
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+struct W { int a; };
+struct P { int a, b; };
+struct V { int k; V(std::initializer_list<W>) : k(1) {} V(const W&) : k(2) {} };
+struct Vm { int k; Vm(const W&) : k(2) {} Vm(W&&) : k(3) {} Vm(std::initializer_list<W> l) : k(10 + (int)l.size()) {} };
+struct T { int k; T(std::initializer_list<P> l) : k((int)l.size()) {} T(std::initializer_list<P> l, unsigned long, int = 0) : k(-1) {} };
+struct Q { P x, y; };
+struct U { int k; U(const Q& q) : k(q.y.b) {} U(int) : k(-1) {} };
+struct M { T t; M() : t({{1, 2}, {3, 4}, {5, 6}}) {} };
+struct Dv : W {};
+int f(V v) { return v.k; }
+int main() {
+  W w{1}; const W cw{2};
+  V a({w}); V b({cw}); V c(w); V d({W{3}}); V e = {w}; V g{w};
+  if (a.k != 1 || b.k != 1 || c.k != 2 || d.k != 1 || e.k != 1 || g.k != 1) return 50;
+  Vm h({w}); Vm j(W{1}); Vm k({W{1}}); if (h.k != 11 || j.k != 3 || k.k != 11) return 51;
+  T t({{1, 2}, {3, 4}}); if (t.k != 2) return 52;
+  T* n = new T({{1, 2}, {3, 4}}); if (n->k != 2) return 53; delete n;
+  if (T({{1, 2}, {3, 4}}).k != 2 || M().t.k != 3) return 54;
+  U u({{1, 2}, {3, 4}}); if (u.k != 4) return 55;
+  std::unordered_map<int, int> m({{1, 2}, {3, 4}}); if (m.size() != 2 || m[3] != 4) return 56;
+  std::map<std::string, int> s({{"a", 1}, {"b", 2}}); if (s["b"] != 2) return 57;
+  std::vector<std::vector<int>> v({{1, 2}, {3, 4, 5}}); if (v.size() != 2 || v[1].size() != 3) return 58;
+  std::vector<std::string> vs({std::string("ab")}); if (vs.size() != 1 || vs[0] != "ab") return 59;
+  std::string str("cd"); std::vector<std::string> vt({str}); if (vt.size() != 1 || vt[0] != "cd") return 60;
+  std::set<std::string> ss({str}); if (ss.size() != 1) return 61;
+  std::vector<P> vp({{1, 2}, {3, 4}}); if (vp[1].b != 4) return 62;
+  std::vector<int> src{1, 2, 3}; std::vector<int> cp({src}); if (cp.size() != 3) return 63;
+  auto up = std::make_unique<T>(T({{1, 2}, {3, 4}})); if (up->k != 2) return 64;
+  V x(V{w}); if (x.k != 1) return 65;
+  std::vector<int> v2({1, 2}); if (v2.size() != 2 || v2[1] != 2) return 66;
+  return 42;
+}
