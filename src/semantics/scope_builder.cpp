@@ -1544,7 +1544,13 @@ void reread_typename_call_as_declaration(SymbolTable& st, const Node& parent,
     }
     const DeclarationOpening opening = declaration_opening(*first);
     if (opening.form != DeclarationOpening::Call || !opening.type
-        || opening.type->kind != NodeKind::QualifiedName) return;
+        || !(opening.type->kind == NodeKind::QualifiedName
+             // `typename T::template X<int>(b);` (#3295)
+             || (opening.type->kind == NodeKind::TemplateId
+                 && !opening.type->children.empty()
+                 && opening.type->children[0]
+                 && opening.type->children[0]->kind
+                     == NodeKind::QualifiedName))) return;
     std::vector<NodePtr> decls;
     if (!read_declaration(st, current, deep_copy(*stmt->children[0]), *stmt,
                           decls)) return;

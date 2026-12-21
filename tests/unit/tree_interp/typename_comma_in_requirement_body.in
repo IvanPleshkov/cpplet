@@ -1,0 +1,12 @@
+// #3295 neighbour: in a requirement-body the same list is an expression
+struct TS { using num = int; };
+struct TV { };
+template<class T> concept Q3 = requires(T t, int k) { typename T::num; { typename T::num(k) }; };
+template<class T> concept Q4 = requires(T t, int k) { typename T::num(k), k; };
+template<class T> concept Q6 = requires(T t, int k) { typename T::num; typename T::num(k), k; };
+int main() {
+  if (!Q3<TS> || Q3<TV>) return 52;
+  if (!Q4<TS> || Q4<TV>) return 53;
+  if (!Q6<TS> || Q6<TV>) return 54;
+  return 42;
+}

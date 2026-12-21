@@ -1,0 +1,40 @@
+// #3295: after `typename T::type`, a declarator in parentheses — headers, function pointers, typedef, specifiers
+struct S { int v = 7; S() = default; S(int k) : v(k) {} };
+struct TS { using type = S; using num = int; template<class V> struct X { V v = V(42); }; struct In { using deep = int; }; };
+int twice(int a) { return 2 * a; }
+int add(int a, int b) { return a + b; }
+template<class T> int h1() { int n = 0; for (typename T::type(x); x.v < 10; ++x.v) ++n; return n; }
+template<class T> int h2() { int n = 0; for (typename T::num(i) = 3; i < 10; ++i) ++n; return n; }
+template<class T> int h3() { int n = 0; for (typename T::num i = 3, j = 4; i < 10; ++i) n += j; return n; }
+template<class T> int h4() { if (typename T::num(k) = 4; k > 3) return k; return 0; }
+template<class T> int h5() { int n = 0; for (typename T::In::deep(i) = 0; i < 2; ++i) ++n; return n; }
+template<class T> int h6() { typename T::num(*p)(int) = twice; return p(4); }
+template<class T> int h7() { typename T::num(*p)(int, int) = add, (*q)(int) = twice; return p(4, 5) + q(1); }
+template<class T> int h8() { typedef typename T::type(Y); Y y; return y.v; }
+template<class T> int h9() { static typename T::num(c); return ++c; }
+template<class T> int i1() { const typename T::num(c) = 5; return c; }
+template<class T> int i2() { int k = 3; for (; typename T::num(k) < 5; ++k) ; return k; }
+template<class T> int i3() { int k = 3; if (typename T::num(k) == 3) return 1; return 0; }
+template<class T> int i4(int k) { while (typename T::num(k)) --k; return k; }
+template<class T> int i5() { int n = 0; for (typename T::template X<int> b; b.v > 40; --b.v) ++n; return n; }
+template<class T> int i6() { int n = 0, a[3] = {1, 2, 3}; for (typename T::num v : a) n += v; for (typename T::num& v : a) n += v; return n; }
+template<class T> int i7(typename T::num(k)) { switch (typename T::num(j) = k; j) { case 2: return 5; } return 0; }
+int main() {
+  if (h1<TS>() != 3) return 50;
+  if (h2<TS>() != 7) return 51;
+  if (h3<TS>() != 28) return 52;
+  if (h4<TS>() != 4) return 53;
+  if (h5<TS>() != 2) return 54;
+  if (h6<TS>() != 8) return 55;
+  if (h7<TS>() != 11) return 56;
+  if (h8<TS>() != 7) return 57;
+  if (h9<TS>() != 1 || h9<TS>() != 2) return 58;
+  if (i1<TS>() != 5) return 59;
+  if (i2<TS>() != 5) return 60;
+  if (i3<TS>() != 1) return 61;
+  if (i4<TS>(3) != 0) return 62;
+  if (i5<TS>() != 2) return 63;
+  if (i6<TS>() != 12) return 64;
+  if (i7<TS>(2) != 5) return 65;
+  return 42;
+}

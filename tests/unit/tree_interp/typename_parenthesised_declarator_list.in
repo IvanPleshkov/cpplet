@@ -1,0 +1,24 @@
+// #3295: a parenthesised declarator after `typename T::type`, in a list
+struct S { int v = 7; S() = default; S(int k) : v(k) {} };
+struct TS { using type = S; using num = int; template<class V> struct X { V v = V(42); }; };
+template<class T> int f0() { typename T::type(x); return x.v; }
+template<class T> int f1() { typename T::type(x), (y); return x.v + y.v; }
+template<class T> int f2() { typename T::type(x), y; return x.v * y.v; }
+template<class T> int f3() { typename T::num(n), m = 3; n = 39; return n + m; }
+template<class T> int f4() { typename T::template X<int>(b); return b.v; }
+template<class T> int f6() { int k = 5; typename T::num(&r) = k; r = 6; return k; }
+template<class T> int g4() { typename T::type x(3), y(4); return x.v * y.v; }
+template<class T> int g7() { typename T::num(a), *p = &a, q[2] = {1, 2}; a = 3; return *p + q[1]; }
+template<class T> int g8() { typename T::template X<int>(b), c; return b.v + c.v; }
+int main() {
+  if (f0<TS>() != 7) return 60;
+  if (f1<TS>() != 14) return 50;
+  if (f2<TS>() != 49) return 51;
+  if (f3<TS>() != 42) return 52;
+  if (f4<TS>() != 42) return 53;
+  if (f6<TS>() != 6) return 55;
+  if (g4<TS>() != 12) return 56;
+  if (g7<TS>() != 5) return 57;
+  if (g8<TS>() != 84) return 58;
+  return 42;
+}

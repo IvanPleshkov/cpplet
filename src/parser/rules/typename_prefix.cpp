@@ -74,7 +74,23 @@ public:
         const Node* k = peek(p, i);
         const Node* t = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Typename)) return {};
+        // #3295 — `typename T::num (*p)(int) = f;`: func-pointer-decl took
+        // the declaration from its type on.
+        if (t && p.kind == NodeKind::Block && t->kind == NodeKind::VarDecl) {
+            const std::size_t at = index_alive_offset(p, i, 1);
+            return {at + 1 - i, std::move(p.children[at])};
+        }
         if (!t || !is_type_kind(t->kind)) return {};
+        // The keyword is what proves the declaration to func-call and
+        // paren-declarator; drop it once the name is out of its parentheses.
+        if (typename_opens_declaration(p, i)) return {};
+        // `for (typename T::type(x); …)`: ask again when `T::type` is one
+        // node.
+        if (p.kind == NodeKind::ParenGroup
+            && (t->kind == NodeKind::NameRef
+                || t->kind == NodeKind::QualifiedName)
+            && is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution)
+            && !(i > 0 && peek(p, i, -1)) && is_statement_header(p)) return {};
 
         const auto enclosing = angle::find_enclosing_angle(
             p, i, angle::kBackTypenameArgument);

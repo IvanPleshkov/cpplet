@@ -3117,6 +3117,50 @@ inline bool is_paren_group_declarator(const Node* n) {
 
 inline bool type_starts_statement(const Node& p, std::size_t t);
 
+// #3295 — does the `typename` at `k` open a declaration whose first
+// declarator is parenthesised? The keyword makes the name behind it a type,
+// so [stmt.ambig]/1 needs only the shape of a declarator. One-sided: in a
+// block `typename T::type(x);` stays with the scope builder
+// (`reread_typename_call_as_declaration`), for a requires-body has the same
+// silhouette. Proven here
+//  * after `typedef` or a decl-specifier;
+//  * at the start of a `for` / `if` / `switch` header, whose rules drop the
+//    keyword;
+//  * by a parameter clause that is no argument list, `typename T::num
+//    (*p)(int) = f;`.
+inline bool typename_opens_declaration(const Node& p, std::size_t k) {
+    if (!is_kw(peek(p, k), KeywordId::Typename)) return false;
+    const Node* t = peek(p, k, 1);
+    if (!t || (t->kind != NodeKind::QualifiedName
+               && t->kind != NodeKind::TemplateId)
+        || !is_paren_group_declarator(peek(p, k, 2))) return false;
+    const Node* after = peek(p, k, 3);
+    if (!after) return false;
+    const bool ends = is_punct(after, PunctuatorId::Semicolon)
+        || is_punct(after, PunctuatorId::Comma)
+        || is_punct(after, PunctuatorId::Assign);
+    const Node* before = k > 0 ? peek(p, k, -1) : nullptr;
+    if (p.kind == NodeKind::ParenGroup) {
+        return ends && !before && is_statement_header(p);
+    }
+    if (p.kind != NodeKind::Block) return false;
+    if (is_kw(before, KeywordId::Typedef) || is_declarator_specifier_kw(before)) {
+        return ends || after->kind == NodeKind::ParenGroup
+            || after->kind == NodeKind::BracketGroup;
+    }
+    if (before && !is_punct(before, PunctuatorId::Semicolon)
+        && !is_stmt_kind(before->kind)) return false;
+    const Node* param = nullptr;
+    if (after->kind == NodeKind::ParenGroup) {
+        for (const auto& c : after->children) {
+            if (c) { param = c.get(); break; }
+        }
+    }
+    if (param && param->kind == NodeKind::ParamList) return true;
+    return param && param->kind == NodeKind::BuiltinType
+        && after->children.back().get() == param;
+}
+
 // Can the name at `t`, standing before a parenthesised declarator, only be
 // the type of a declaration? The parser has no lookup, so it answers for the
 // places where no expression fits:
@@ -3133,6 +3177,9 @@ inline bool type_starts_statement(const Node& p, std::size_t t);
 // (`reread_call_as_declaration`).
 inline bool only_a_declaration_fits(const Node& p, std::size_t t) {
     if (!is_paren_group_declarator(peek(p, t, 1))) return false;
+    if (is_kw(peek(p, t, -1), KeywordId::Typename)) {
+        return typename_opens_declaration(p, index_alive_offset(p, t, -1));
+    }
     const Node* after = peek(p, t, 2);
     const bool braced = after && (after->kind == NodeKind::Block
                                   || after->kind == NodeKind::InitList);

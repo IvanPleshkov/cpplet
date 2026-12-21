@@ -279,8 +279,34 @@ void rescue_new_brace_init(Node& n) {
     n.children.refresh_kind(last);
 }
 
+// ---- `requires { typename T::num(k), k; }` (#3295) ----
+//
+// `comma-stmt` folds the list behind a statement's `typename`, for a block
+// where it declares. A requirement-body holds no declarations: there it is a
+// simple-requirement, and the evaluator would read a loose `typename` as a
+// type-requirement ([expr.prim.req.type]) that no comma expression meets.
+void drop_typename_of_simple_requirement(Node& n) {
+    if (n.kind != NodeKind::RequiresExpr || n.children.empty()
+        || !n.children.back() || n.children.back()->kind != NodeKind::Block) {
+        return;
+    }
+    ChildList& body = n.children.back()->children;
+    for (std::size_t i = 0; i + 1 < body.size(); ++i) {
+        const Node* kw = body[i].get();
+        const Node* stmt = body[i + 1].get();
+        if (!kw || kw->kind != NodeKind::TokenKw
+            || kw->keyword_id != KeywordId::Typename || !stmt
+            || stmt->kind != NodeKind::ExprStmt || stmt->children.size() != 1
+            || !stmt->children[0]) continue;
+        if (stmt->children[0]->kind == NodeKind::CommaExpr) {
+            body.erase(body.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+}
+
 void walk(Node& node) {
     rescue_new_brace_init(node);
+    drop_typename_of_simple_requirement(node);
     // Rewrite orphan patterns at this container's level before
     // descending — once we fold, the children list shrinks and we
     // re-process the same index. Recursion happens after the

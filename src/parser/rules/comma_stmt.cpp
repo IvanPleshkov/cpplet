@@ -7,6 +7,26 @@ using namespace rules;
 
 namespace {
 
+// Is the `T::type(x)` at `i` the first piece of a statement opened by a
+// `typename`? Its callee has a nested-name-specifier, so the name after the
+// type of `typename T::type f(x), g;` does not qualify.
+bool follows_statement_typename(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Block
+        || !is_kw(peek(p, i, -1), KeywordId::Typename)) return false;
+    const Node* before = i > 1 ? peek(p, i, -2) : nullptr;
+    if (before && !is_stmt_kind(before->kind)) return false;
+    const Node* call = peek(p, i);
+    if (call->kind == NodeKind::BinaryOp && call->punct_id == PunctuatorId::Assign
+        && call->children.size() == 2) call = call->children[0].get();
+    if (!call || call->kind != NodeKind::CallExpr || call->children.empty()
+        || !call->children[0]) return false;
+    const Node* callee = call->children[0].get();
+    if (callee->kind == NodeKind::TemplateId && !callee->children.empty()) {
+        callee = callee->children[0].get();
+    }
+    return callee && callee->kind == NodeKind::QualifiedName;
+}
+
 // `Expr , Expr [, Expr]* ;` in a Block → ExprStmt(CommaExpr(...)).
 //
 // The comma operator in DISCARDED-VALUE position: `a = 1, b = 2;`.
@@ -64,6 +84,10 @@ public:
         // `delete` / `co_await` are deliberately NOT in the helper's
         // table — their operand is narrower than `expression`, so their
         // top-level comma is not theirs to take.
+        // Exception (#3295): `typename T::type(x), y;` — the keyword opens
+        // the statement, whose commas list declarators or operands; the
+        // scope builder reads the declaration
+        // (`reread_typename_call_as_declaration`).
         // Exception (#2751): a label's statement — `L: x = 1, x += 41;`.
         // The `:` of `L :` is no statement either, and the same
         // stranding followed; `closes_label_head` (rule_helpers.h) is
@@ -74,6 +98,7 @@ public:
             const Node* prev = peek(p, i, -1);
             if (prev && !is_stmt_kind(prev->kind)
                 && !opens_braceless_body(p, i, -1)
+                && !follows_statement_typename(p, i)
                 && !closes_label_head(p, i, -1)) return {};
         }
 

@@ -148,12 +148,16 @@ public:
                    && g->kind != NodeKind::UnaryOp) {
             return {};
         }
-        if (!is_declaration_container(p) || !type_starts_statement(p, i)) {
+        const bool after_typename = i > 0
+            && typename_opens_declaration(p, index_alive_offset(p, i, -1));
+        if (!after_typename
+            && (!is_declaration_container(p) || !type_starts_statement(p, i))) {
             return {};
         }
         // In a `for` / `if` / `switch` header only the init-statement
         // declares; the condition and the increment follow a `;` too.
-        if (p.kind == NodeKind::ParenGroup && peek_prev_alive(p, i)) {
+        if (p.kind == NodeKind::ParenGroup && !after_typename
+            && peek_prev_alive(p, i)) {
             return {};
         }
         // The declarator silhouette: `*` / `&` and subscript layers
