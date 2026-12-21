@@ -1347,30 +1347,54 @@ private:
                      long long state = coroutine_frame::kStateUnwind) {
         Value fp;
         fp.payload = fr.at;
-        auto enter = [&](Machine& sub) {
+        auto enter = [&](Machine& sub, long long entry) {
             std::vector<Value> rargs;
             const Function* rf = coro_resume_fn(fr, rargs);
             if (!rf) return false;
-            set_coro_state(fr, state);
+            set_coro_state(fr, entry);
             sub.coro_current_frame_ = coro_current_frame_;
             sub.coro_current_frame_.push_back(fp);
             Value ignored;
             return sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
         };
         Machine sub(*this, Nested{});
-        if (!enter(sub)) return;
+        if (!enter(sub, state)) return;
         // #3212 — a destructor exited by an exception. While the body's own
         // exception unwinds (`kStateUnwind`) that is std::terminate
-        // ([except.terminate]/(1.4)). Out of `destroy()` the exception goes
-        // on to its caller, and the objects not destroyed yet are destroyed
-        // under it ([except.ctor]/2): each clears its flag before its
-        // destructor runs, so entering again finds the rest — unless the
-        // promise and the parameter copies were reached (the state reads
-        // done), which are one cleanup. A second exception terminates.
+        // ([except.terminate]/(1.4)). Out of `destroy()`, the objects not
+        // destroyed yet are destroyed under it ([except.ctor]/2): each local
+        // clears its flag before its destructor runs, so entering again
+        // finds the rest. A second exception terminates. One out of the
+        // promise or a parameter copy (the state reads done: they are one
+        // cleanup) goes on to the caller of `destroy()`.
         if (state == coroutine_frame::kStateUnwind)
             terminate_after_throw(sub.uw_.thrown_type);
-        if (Machine rest(*this, Nested{}); coro_state(fr) == state && enter(rest))
-            terminate_after_throw(rest.uw_.thrown_type);
+        // Out of a LOCAL's destructor (the state's own objects, which the
+        // entry marks done before it destroys them, are not reached yet):
+        // that destruction is part of the body, inside its handler
+        // `catch (...) { promise.unhandled_exception(); }`
+        // ([dcl.fct.def.coroutine]/5), as g++ and clang++ treat it. The
+        // other alive locals are destroyed under the exception, the handler
+        // runs, then the promise and the parameter copies end.
+        if (coro_state(fr) == state) {
+            if (Machine rest(*this, Nested{});
+                enter(rest, coroutine_frame::kStateUnwind))
+                terminate_after_throw(rest.uw_.thrown_type);
+            ExcObject* o = sub.uw_.exc ? sub.uw_.exc
+                : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
+            sub.uw_ = Unwind{};
+            sub.unwinding_ = false;
+            Machine s2(*this, Nested{});
+            const bool handler_threw = coro_unhandled_exception(fr, o, s2);
+            if (Machine objs(*this, Nested{}); enter(objs, state)) {
+                if (handler_threw) terminate_after_throw(objs.uw_.thrown_type);
+                set_coro_done(fr);
+                propagate_nested_throw(objs);
+            }
+            set_coro_done(fr);
+            propagate_nested_throw(s2);
+            return;
+        }
         set_coro_done(fr);
         propagate_nested_throw(sub);
     }

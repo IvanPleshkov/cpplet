@@ -1,0 +1,73 @@
+// An exception out of a frame local's destructor while `destroy()`
+// destroys a coroutine suspended in its body is handed to
+// `promise.unhandled_exception()`, as g++ and clang++ do: that
+// destruction is part of the body, inside the handler `catch (...)` of
+// [dcl.fct.def.coroutine]/5. The other locals are destroyed first, in
+// reverse order, and `destroy()` itself does not throw. One that the
+// handler rethrows reaches the caller of `destroy()`.
+#include <coroutine>
+
+int unh = 0, rethrow = 0;
+char log_[16];
+int n_ = 0;
+void put(char c) { if (n_ < 15) log_[n_++] = c; }
+bool logged(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+    return i == n_;
+}
+
+struct Gen {
+    struct promise_type {
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() { ++unh; put('u'); if (rethrow) throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct T {
+    char c;
+    ~T() noexcept(false) { put(c); if (c == 't') throw 5; }
+};
+Gen b() { T x{'x'}; T t{'t'}; T y{'y'}; co_yield 1; }
+Gen nested() {
+    T x{'x'};
+    {
+        T t{'t'};
+        co_yield 1;
+    }
+}
+
+int main() {
+    {
+        Gen g = b();
+        g.h.resume();
+        int escaped = 0;
+        try { g.h.destroy(); } catch (int) { escaped = 1; }
+        if (escaped || unh != 1) return 50;
+        if (!logged("ytxu")) return 51;
+    }
+    {
+        unh = 0;
+        n_ = 0;
+        Gen g = nested();
+        g.h.resume();
+        int escaped = 0;
+        try { g.h.destroy(); } catch (int) { escaped = 1; }
+        if (escaped || unh != 1 || !logged("txu")) return 52;
+    }
+    {
+        unh = 0;
+        n_ = 0;
+        rethrow = 1;
+        Gen g = b();
+        g.h.resume();
+        int caught = 0;
+        try { g.h.destroy(); } catch (int e) { caught = e; }
+        if (caught != 5 || unh != 1 || !logged("ytxu")) return 53;
+    }
+    return 42;
+}
