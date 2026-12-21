@@ -1,0 +1,39 @@
+// #3263 — a member alias of a MEMBER-TEMPLATE specialisation of a
+// class-template specialisation (`O<int>::K<char>::dur`) is the type it
+// names: one instance for `TP<O<int>::K<char>>` and `TP<…, char>`, and
+// `same<…, char>` true, through the owner's parameters, a partial
+// specialisation of the owner, a value parameter, a namespace-qualified
+// owner and an alias of the specialisation.
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class T> struct O {
+  template<class U> struct K { using dur = U; using pr = T*; };
+  template<class U, int N> struct KN { using arr = U[N]; using own = T; };
+  struct I { template<class U> struct L { using both = same<T, U>; }; };
+};
+template<class T> struct O<T*> { template<class U> struct K { using dur = long; using pr = T; }; };
+template<class C, class D = typename C::dur> struct TP { static int& n() { static int k = 0; return k; } };
+template<class C> struct G { using type = typename C::dur; };
+template<class C> struct GP { using type = typename C::pr; };
+namespace ns { template<class T> struct Q { template<class U> struct K { using dur = const U; }; }; }
+using OK = O<int>::K<short>;
+int main() {
+  TP<O<int>::K<char>>::n() = 8;
+  if (TP<O<int>::K<char>, char>::n() != 8) return 50;
+  if (!same<O<int>::K<char>::dur, char>::v) return 51;
+  if (!same<G<O<int>::K<char>>::type, char>::v) return 52;
+  if (!same<O<int>::K<char>::pr, int*>::v) return 53;
+  if (!same<GP<O<int>::K<char>>::type, int*>::v) return 54;
+  if (!same<O<int*>::K<char>::dur, long>::v) return 55;
+  if (!same<O<int*>::K<char>::pr, int>::v) return 56;
+  if (!same<O<long>::KN<char, 3>::arr, char[3]>::v) return 57;
+  if (!same<O<long>::KN<char, 3>::own, long>::v) return 58;
+  if (!same<ns::Q<int>::K<char>::dur, const char>::v) return 59;
+  if (!same<OK::dur, short>::v) return 60;
+  if (same<O<int>::K<char>::dur, int>::v) return 61;
+  if (!same<O<int>::I::L<char>::both, same<int, char>>::v) return 62;
+  TP<O<int*>::K<char>>::n() = 3;
+  if (TP<O<int*>::K<char>, long>::n() != 3) return 63;
+  if (TP<O<int>::K<char>>::n() != 8) return 64;
+  return 42;
+}

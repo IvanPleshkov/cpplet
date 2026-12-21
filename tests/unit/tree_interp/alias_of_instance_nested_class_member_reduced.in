@@ -1,0 +1,33 @@
+// #3264 — a member alias read through an alias of a class NESTED in a
+// class-template specialisation (`using NP = V<int>::N;` then `NP::it`)
+// is the type it names, as the written-out `V<int>::N::it` is: no decoy
+// `Box<V<int>::N::it>` beside `Box<int>`, through a partial
+// specialisation, an explicit specialisation of the nested class, and a
+// class nested one level deeper.
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class T> struct V { struct N { using it = T; struct J { using jt = T*; }; }; };
+template<> struct V<long>::N { using it = short; };
+template<class T> struct V<T*> { struct N { using it = T**; }; };
+template<class It> struct Box { static int& n() { static int c = 0; return c; } };
+using NP = V<int>::N;
+using NL = V<long>::N;
+using NQ = V<char*>::N;
+using NJ = V<int>::N::J;
+int main() {
+  Box<int>::n() = 5;
+  if (Box<NP::it>::n() != 5) return 50;
+  if (!same<NP::it, int>::v) return 51;
+  if (!same<V<int>::N::it, int>::v) return 52;
+  if (!same<NL::it, short>::v) return 53;
+  if (!same<NQ::it, char**>::v) return 54;
+  if (!same<NJ::jt, int*>::v) return 55;
+  if (!same<NP::J::jt, int*>::v) return 56;
+  Box<short>::n() = 7;
+  if (Box<NL::it>::n() != 7) return 57;
+  Box<char**>::n() = 9;
+  if (Box<NQ::it>::n() != 9) return 58;
+  if (same<NP::it, long>::v) return 59;
+  if (Box<NP::it>::n() != 5) return 60;
+  return 42;
+}

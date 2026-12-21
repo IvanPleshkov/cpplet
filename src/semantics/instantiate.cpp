@@ -2462,6 +2462,57 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         flat->children.push_back(deep_copy(leaf));
         return try_reduce_qname_member(*flat, st);
     }
+    // #3263 — a MEMBER TEMPLATE of a class-template specialisation as
+    // the head: `O<int>::K<char>::dur` parses (and `typename C::dur`
+    // substitutes for `C = O<int>::K<char>`) as `QualifiedName(
+    // TemplateId(QualifiedName(O<int>, K), <char>), dur)`, whose
+    // template name `O<int>::K` carries no pin of its own, so the
+    // TemplateId arm below found no primary and the key kept the
+    // spelling `O<int>::K<char>::dur` — a decoy `TP<O<int>::K<char>,
+    // O<int>::K<char>::dur>` beside `TP<O<int>::K<char>, char>`. It
+    // names what the flat `O<int>::K<char>::dur` names: the member of
+    // the specialisation `K<char>` of the member template `K` of
+    // `O<int>` ([temp.mem]/1, [temp.mem.class]); read it so, through the
+    // nested-member walk below. Only when that walk decides — anything
+    // it declines keeps the route this head always had.
+    if (qname.children.size() == 2 && head_p
+        && head_p->kind == NodeKind::TemplateId
+        && head_p->children.size() >= 2 && head_p->children[0]
+        && head_p->children[0]->kind == NodeKind::QualifiedName
+        && head_p->children[1]
+        && head_p->children[1]->kind == NodeKind::TemplateArgList) {
+        const Node& tq = *head_p->children[0];
+        const bool shape_ok =
+            tq.children.size() >= 2 && tq.children.back()
+            && tq.children.back()->kind == NodeKind::NameRef
+            && std::all_of(tq.children.begin(), tq.children.end(),
+                           [](const NodePtr& c) { return c != nullptr; })
+            && std::any_of(tq.children.begin(), tq.children.end() - 1,
+                           [](const NodePtr& c) {
+                               return c->kind == NodeKind::TemplateId;
+                           });
+        if (shape_ok) {
+            NodePtr flat = std::make_unique<Node>();
+            flat->kind = NodeKind::QualifiedName;
+            flat->start_loc = qname.start_loc;
+            flat->end_loc = qname.end_loc;
+            flat->tu_index = qname.tu_index;
+            flat->is_global_qualified = tq.is_global_qualified;
+            for (std::size_t i = 0; i + 1 < tq.children.size(); ++i) {
+                flat->children.push_back(deep_copy(*tq.children[i]));
+            }
+            NodePtr member = std::make_unique<Node>();
+            member->kind = NodeKind::TemplateId;
+            member->start_loc = head_p->start_loc;
+            member->end_loc = head_p->end_loc;
+            member->tu_index = head_p->tu_index;
+            member->children.push_back(deep_copy(*tq.children.back()));
+            member->children.push_back(deep_copy(*head_p->children[1]));
+            flat->children.push_back(std::move(member));
+            flat->children.push_back(deep_copy(leaf));
+            if (NodePtr r = try_reduce_qname_member(*flat, st)) return r;
+        }
+    }
     // #3138 — `O<int>::I::type`: the head is a class NESTED (at any
     // depth, through plain names) in a class-template specialisation.
     // The flat-chain step above cannot help — `O<int>::I` names a
@@ -2471,7 +2522,52 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // in the nested class's body, which is what that specialisation's
     // `I` is ([temp.mem.class], [temp.inst]/3).
     std::vector<std::string_view> nested_path;
+    // #3263 — per step of `nested_path`, the TemplateId of a MEMBER
+    // TEMPLATE step (`K<char>` in `O<int>::K<char>::dur`), null for a
+    // nested class named plainly. Filled only by the member-template
+    // arm right below; every other head leaves it all null.
+    std::vector<const Node*> nested_args;
+    auto member_template_step = [](const Node* c) {
+        return c && c->kind == NodeKind::TemplateId && c->children.size() >= 2
+               && c->children[0] && c->children[0]->kind == NodeKind::NameRef
+               && c->children[1]
+               && c->children[1]->kind == NodeKind::TemplateArgList;
+    };
     if (qname.children.size() >= 3 && head_p
+        && member_template_step(head_p)) {
+        // The outer specialisation is the FIRST template-id of the
+        // chain (everything after a class names its members); the
+        // components between it and the leaf are nested classes and
+        // member templates, at least one of them a template-id here.
+        std::size_t first_tid = qname.children.size();
+        for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
+            if (qname.children[i]
+                && qname.children[i]->kind == NodeKind::TemplateId) {
+                first_tid = i;
+                break;
+            }
+        }
+        bool ok = first_tid + 2 < qname.children.size();
+        for (std::size_t i = 0; ok && i < first_tid; ++i) {
+            ok = qname.children[i]
+                 && qname.children[i]->kind == NodeKind::NameRef;
+        }
+        for (std::size_t j = first_tid + 1;
+             ok && j + 1 < qname.children.size(); ++j) {
+            const Node* c = qname.children[j].get();
+            ok = c && (c->kind == NodeKind::NameRef || member_template_step(c));
+        }
+        if (ok) {
+            for (std::size_t j = first_tid + 1; j + 1 < qname.children.size();
+                 ++j) {
+                const Node* c = qname.children[j].get();
+                const bool tmpl = c->kind == NodeKind::TemplateId;
+                nested_path.push_back(tmpl ? c->children[0]->text : c->text);
+                nested_args.push_back(tmpl ? c : nullptr);
+            }
+            head_p = qname.children[first_tid].get();
+        }
+    } else if (qname.children.size() >= 3 && head_p
         && head_p->kind == NodeKind::NameRef) {
         std::size_t k = qname.children.size() - 2;
         while (k > 0 && qname.children[k]
@@ -2506,6 +2602,44 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
                         joined->children[j]->resolved_decl = nullptr;
                 }
                 return try_reduce_qname_member(*joined, st);
+            }
+            // #3264 — `NP::J::jt` over `using NP = V<int>::N;`: the
+            // alias names a class nested in an instance, so the path is
+            // the flat `V<int>::N::J::jt` the nested-class walk reads.
+            // Only when that walk decides.
+            if (tgt && tgt->kind == NodeKind::QualifiedName
+                && tgt->children.size() >= 2 && tgt->children.back()
+                && tgt->children.back()->kind == NodeKind::NameRef
+                && std::all_of(tgt->children.begin(), tgt->children.end(),
+                               [](const NodePtr& c) { return c != nullptr; })
+                && std::any_of(tgt->children.begin(),
+                               tgt->children.end() - 1,
+                               [](const NodePtr& c) {
+                                   return c->kind == NodeKind::TemplateId;
+                               })) {
+                NodePtr flat = std::make_unique<Node>();
+                flat->kind = NodeKind::QualifiedName;
+                flat->start_loc = qname.start_loc;
+                flat->end_loc = qname.end_loc;
+                flat->tu_index = qname.tu_index;
+                flat->is_global_qualified = tgt->is_global_qualified;
+                for (const auto& c : tgt->children) {
+                    flat->children.push_back(deep_copy(*c));
+                }
+                bool all = true;
+                for (std::size_t j = 1; j < qname.children.size(); ++j) {
+                    if (!qname.children[j]) {
+                        all = false;
+                        break;
+                    }
+                    flat->children.push_back(deep_copy(*qname.children[j]));
+                    flat->children.back()->resolved_decl = nullptr;
+                }
+                if (all) {
+                    if (NodePtr r = try_reduce_qname_member(*flat, st)) {
+                        return r;
+                    }
+                }
             }
         }
     }
@@ -2662,6 +2796,57 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
                     return result;
                 }
             }
+        }
+        // #3264 — the alias target may instead name a CLASS nested in
+        // an instance (`using NP = V<int>::N;` then `NP::it`): it
+        // reduces to no type (it is one), so the step above declines,
+        // and the key kept `Box<V<int>::N::it>` — a decoy beside the
+        // `Box<int>` the written-out `V<int>::N::it` reduces to. The
+        // alias names that class ([dcl.typedef]/2), so `NP::it` is the
+        // flat `V<int>::N::it`: read it through the nested-class walk,
+        // as #1622 does for a qualified head spliced in whole. Only
+        // when that walk decides.
+        if (head_p->children.size() >= 2 && head_p->children.back()
+            && head_p->children.back()->kind == NodeKind::NameRef
+            && std::all_of(head_p->children.begin(), head_p->children.end(),
+                           [](const NodePtr& c) { return c != nullptr; })
+            && std::any_of(head_p->children.begin(),
+                           head_p->children.end() - 1,
+                           [](const NodePtr& c) {
+                               return c->kind == NodeKind::TemplateId;
+                           })) {
+            NodePtr flat = std::make_unique<Node>();
+            flat->kind = NodeKind::QualifiedName;
+            flat->start_loc = qname.start_loc;
+            flat->end_loc = qname.end_loc;
+            flat->tu_index = qname.tu_index;
+            flat->is_global_qualified = head_p->is_global_qualified;
+            for (const auto& c : head_p->children) {
+                flat->children.push_back(deep_copy(*c));
+            }
+            flat->children.push_back(deep_copy(leaf));
+            if (NodePtr result = try_reduce_qname_member(*flat, st)) {
+                return result;
+            }
+        }
+    }
+    // #3263 — the hops may leave on a member TEMPLATE's specialisation
+    // (`using OK = O<int>::K<short>;` then `OK::dur`): the `Head::member`
+    // shape read by the member-template arm above, one alias away.
+    if (!plain_class && head_p && nested_path.empty()
+        && head_p->kind == NodeKind::TemplateId
+        && head_p != qname.children[qname.children.size() - 2].get()
+        && !head_p->children.empty() && head_p->children[0]
+        && head_p->children[0]->kind == NodeKind::QualifiedName) {
+        NodePtr joined = std::make_unique<Node>();
+        joined->kind = NodeKind::QualifiedName;
+        joined->start_loc = qname.start_loc;
+        joined->end_loc = qname.end_loc;
+        joined->tu_index = qname.tu_index;
+        joined->children.push_back(deep_copy(*head_p));
+        joined->children.push_back(deep_copy(leaf));
+        if (NodePtr result = try_reduce_qname_member(*joined, st)) {
+            return result;
         }
     }
     // c6f1p — a head naming a NON-template class reduces through that
@@ -2919,6 +3104,14 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // `nested_class_member_specialized`), is not read.
     for (std::size_t step = 0; step < nested_path.size(); ++step) {
         const std::string_view nm = nested_path[step];
+        if (step < nested_args.size() && nested_args[step]
+            && nested_class_member_specialized(
+                   st, step == 0 ? primary : nullptr, nm)) {
+            // #3263 — an explicit specialisation of a member TEMPLATE
+            // (`template<> template<> struct O<int>::K<char>`) is not
+            // decided by the owner's arguments alone: not read.
+            return nullptr;
+        }
         if (nested_class_member_specialized(st, step == 0 ? primary : nullptr,
                                             nm)) {
             // Wave d13 residue — `O<long>::I::type` beside `template <>
@@ -3046,6 +3239,43 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         }
         if (!nested) return nullptr;
         body_decl = nested;
+        // #3263 — a member TEMPLATE step: the class is the member
+        // template's specialisation for the step's arguments
+        // ([temp.mem.class]), so its own parameters join the enclosing
+        // specialisation's mapping (a member template's parameter
+        // names cannot shadow the enclosing ones, [temp.local]/6).
+        // Decided only for a definition with no partial specialisation
+        // (which one the arguments select is not read here), complete
+        // and concrete arguments, and no pack.
+        const Node* step_tid =
+            step < nested_args.size() ? nested_args[step] : nullptr;
+        if (step_tid) {
+            const Node* td = nested->template_decl_node;
+            if (!td || td->kind != NodeKind::TemplateDecl
+                || td->children.empty() || !td->children[0]
+                || td->children[0]->kind != NodeKind::TemplateParamList
+                || !st.specializations_of(nested).empty()
+                || !args_are_concrete(*step_tid)) {
+                return nullptr;
+            }
+            const Node& params = *td->children[0];
+            const Node& args = *step_tid->children[1];
+            if (params.children.size() != args.children.size()) {
+                return nullptr;
+            }
+            for (const auto& p : params.children) {
+                if (!p || p->is_pack) return nullptr;
+            }
+            for (const auto& a : args.children) {
+                if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+            }
+            if (!build_mapping(*td, *step_tid, mapping, pack_mapping, st)) {
+                return nullptr;
+            }
+            stamp_nttp_arguments({td->children[0].get()}, mapping,
+                                 mapping_storage, st.target_info(),
+                                 &pack_mapping);
+        }
     }
     return reduce_member_in_class_body(qname, leaf, body_decl,
                                        /*plain_body=*/false, mapping,

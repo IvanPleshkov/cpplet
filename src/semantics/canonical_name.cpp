@@ -805,9 +805,17 @@ bool append_member_expansion_key(const Node& qname, std::string& out) {
         // `O<long>::I` and the path has two components) carries the
         // same written qualifier as the flat `O<long>::I::dur`, and
         // its shape below spells all of it.
+        // #3263 — likewise a member TEMPLATE's specialisation spliced
+        // in whole (`O<int>::K<char>::dur`, whose head is the TemplateId
+        // `K<char>` named by the QualifiedName `O<int>::K`): the written
+        // qualifier is the template name's.
         keyed = (n >= 3)
                 || (head && head->kind == NodeKind::QualifiedName
-                    && head->children.size() >= 2);
+                    && head->children.size() >= 2)
+                || (head && head->kind == NodeKind::TemplateId
+                    && !head->children.empty() && head->children[0]
+                    && head->children[0]->kind == NodeKind::QualifiedName
+                    && head->children[0]->children.size() >= 2);
         out += 'T';
         for (std::size_t i = 0; i + 1 < n; ++i) {
             if (qname.children[i]) append_member_shape(*qname.children[i], out);
@@ -944,6 +952,23 @@ const Node* instance_member_alias_target(const Node& qn) {
     }
     if (headn && headn->kind == NodeKind::NameRef) {
         const Node* peeled = peel_alias_target(*headn);
+        // #3264 — an alias of a class NESTED in an instance (`using NP
+        // = V<int>::N;` then `NP::it`) is the `Inst::Nested::member`
+        // shape one alias hop away, which the reducer reads through the
+        // nested-class walk: before, this leg declined it (the target is
+        // no TemplateId), the key spelled the alias out as `V<int>::N::
+        // it` and filed `Box<V<int>::N::it>` beside `Box<int>`. A target
+        // still naming a parameter declines exactly as a dependent
+        // TemplateId head does below; a reduction that does not decide
+        // keeps the spelling (`keep_reduced`).
+        if (peeled && peeled->kind == NodeKind::QualifiedName
+            && std::any_of(peeled->children.begin(), peeled->children.end(),
+                           [](const NodePtr& c) {
+                               return c && c->kind == NodeKind::TemplateId;
+                           })) {
+            if (subtree_has_unbound_template_param(*peeled)) return nullptr;
+            return keep_reduced(env, env.reduce(env.ctx, qn));
+        }
         if (!peeled || peeled->kind != NodeKind::TemplateId) return nullptr;
         headn = peeled;
     }
