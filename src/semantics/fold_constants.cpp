@@ -5945,6 +5945,20 @@ NodePtr value_to_literal(const ir::Value& v, const Node& src, const target::Targ
         IntKind k = IntKind::Int;
         if (type && type->kind == ir::TypeKind::Int && !type->enum_of)
             k = type->int_.kind;
+        // #3248 — an enumeration result keeps that `int` literal only
+        // while `int` holds its value: `enum class SC : long long { P =
+        // 1LL << 40 }` returned by a consteval function was folded to
+        // the `int` 0. A value outside `int` takes the enumeration's
+        // underlying type, which holds every value of the enumeration
+        // ([dcl.enum]/8); the fold's caller restores the enumeration
+        // type itself around the literal.
+        if (type && type->kind == ir::TypeKind::Int && type->enum_of) {
+            const std::int64_t v = i->low_i64();
+            const unsigned bits = ti.int_rep(IntKind::Int).width_bits;
+            const std::int64_t lo = -(std::int64_t{1} << (bits - 1));
+            const std::int64_t hi = (std::int64_t{1} << (bits - 1)) - 1;
+            if (v < lo || v > hi) k = type->int_.kind;
+        }
         return make_int_lit(ti, i->low_i64(), src, k);
     }
     if (auto* b = ir::get_if<bool>(&v.payload)) {

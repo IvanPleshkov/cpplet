@@ -1,0 +1,41 @@
+// #3248 — a folded immediate invocation returning an enumeration with a
+// 64-bit underlying type keeps its value: `(long long)sc()` is 1 << 40,
+// not the low 32 bits of it.
+enum class SC : long long { P = 1LL << 40, Q = -(1LL << 41) };
+consteval SC sc() { return SC::P; }
+consteval SC sq() { return SC::Q; }
+enum U : unsigned long long { Small = 3, Big = 0x8000000000000000ull };
+consteval U ub() { return Big; }
+consteval U us() { return Small; }
+enum UI : unsigned { H = 0x80000000u };
+consteval UI uh() { return H; }
+enum class SS : short { A = -7 };
+consteval SS ss() { return SS::A; }
+consteval SC pick(int i) { return i ? SC::P : SC::Q; }
+int over(SC) { return 1; }
+int over(long long) { return 2; }
+template <SC V> struct T { static constexpr long long v = (long long)V; };
+int main() {
+    SC v = sc();
+    long long l = (long long)v;
+    if (l != (1LL << 40)) return 50;
+    if ((long long)sc() != (1LL << 40)) return 51;
+    if (static_cast<long long>(sq()) != -(1LL << 41)) return 52;
+    if (ub() != Big || (unsigned long long)ub() != 0x8000000000000000ull) return 53;
+    if (us() != Small || (unsigned long long)us() != 3) return 54;
+    if (uh() != H || (unsigned)uh() != 0x80000000u) return 55;
+    if ((int)ss() != -7) return 56;
+    if (pick(1) != SC::P || pick(0) != SC::Q) return 57;
+    if (over(sc()) != 1) return 58;
+    constexpr SC c = sc();
+    static_assert((long long)c == (1LL << 40));
+    if (c != SC::P) return 59;
+    if (T<sc()>::v != (1LL << 40)) return 60;
+    SC arr[2] = {sc(), sq()};
+    if (arr[0] != SC::P || arr[1] != SC::Q) return 61;
+    switch (sc()) {
+        case SC::P: break;
+        default: return 62;
+    }
+    return 42;
+}
