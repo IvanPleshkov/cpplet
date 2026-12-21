@@ -1,0 +1,25 @@
+// #2680 — a member's trailing requires-clause may be a bare type-trait
+// intrinsic (`requires __is_same(T, int)`), as clang and g++ accept it: the
+// member is declared, and a constrained copy constructor is the one that
+// runs.
+template <class T> struct S {
+    int g() requires __is_same(T, int) { return 3; }
+    int g() requires (!__is_same(T, int)) { return 4; }
+    int h() const requires __is_same(T, int) && __is_class(S) { return 5; }
+};
+template <class T> struct O {
+    int tag = 0;
+    O() = default;
+    O(const O&) requires __is_constructible(T, const T&) : tag(7) {}
+};
+int main() {
+    S<int> a;
+    if (a.g() != 3) return 50;
+    S<long> b;
+    if (b.g() != 4) return 51;
+    if (a.h() != 5) return 52;
+    O<int> c;
+    O<int> d(c);
+    if (d.tag != 7) return 53;
+    return 42;
+}

@@ -319,7 +319,19 @@ public:
             //
             // The walk is `in_class_member_initializer` (rule_helpers.h),
             // shared with `subscript-expr` (#3046).
-            if (!in_class_member_initializer(p, i)) return {};
+            //
+            // #2680 — a type-trait INTRINSIC is never a declarator-id
+            // (`__is_same` names no member, ctor or type), so in a class
+            // body `__is_same(T, int)` is the call: the unparenthesised
+            // trailing requires-clause of a member, `int g() requires
+            // __is_same(T, int) { … }`, which clang and g++ accept as a
+            // primary expression there. Left unfolded, the member was
+            // never declared.
+            const Node* callee = peek(p, i);
+            const bool intrinsic_call = p.kind == NodeKind::ClassBody
+                && callee && callee->kind == NodeKind::NameRef
+                && is_intrinsic_callee_name(callee->text);
+            if (!intrinsic_call && !in_class_member_initializer(p, i)) return {};
         }
         // Never inside an `ArgList`. `arg-list` only fires once the
         // whole `( … )` folds into complete `Expr , Expr` elements, so
