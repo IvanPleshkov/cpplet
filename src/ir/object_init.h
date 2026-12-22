@@ -1,0 +1,69 @@
+#pragma once
+// What initialises each part of a class object: the decisions the executor
+// and the LIR builder must take alike (docs/design/codegen.md §4.1). Which
+// member is initialised by what is decided here; how a store is made is the
+// consumer's.
+
+#include <cstddef>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "ir/ir.h"
+
+namespace ir {
+
+// Who applies the default member initialisers of an object whose storage is
+// being set up.
+enum class NsdmiMode {
+    Eager,        // the storage build: no constructor follows
+    CtorOwned,    // the constructor that runs next applies those it owns
+    None,         // nobody: what follows writes the whole object
+};
+
+// The default initialisation of field `i` of an object of class `c`, whose
+// bytes are set already (indeterminate or zero).
+struct MemberDefault {
+    enum Kind {
+        Nothing,        // left as it is, or to the constructor
+        Initialiser,    // its default member initialiser
+        Zero,           // zeroed, then its type's own defaults (`T w{};`)
+        Type,           // its type's own defaults
+    } kind = Nothing;
+    NsdmiMode mode = NsdmiMode::Eager;   // for the type's own defaults
+    bool as_base = false;                // a base subobject: its virtual
+                                         // bases are not its own to initialise
+};
+MemberDefault member_default(const Class* c, std::size_t i, NsdmiMode mode);
+
+// The parts of an aggregate `Construct` of a class, in the order they are
+// initialised ([dcl.init.aggr]/5).
+struct AggregatePart {
+    enum Kind {
+        Child,          // the `child`-th non-null child
+        Initialiser,    // the default member initialiser of `field`
+        ValueInit,      // no initialiser: from `{}`
+        BaseValueInit,  // the same, a base subobject: only its members
+    } kind = ValueInit;
+    std::size_t field = 0;   // the member written (of a union: the one the
+                             // initialiser names)
+    std::size_t child = 0;
+};
+std::vector<AggregatePart> aggregate_parts(const IrNode& construct);
+
+// The object a scope's cleanup statement destroys (null: not a variable).
+Variable* cleanup_target(const IrNode* statement);
+
+// Positions, in source order, of the labels of a Block and of the
+// declarations of what its cleanup destroys: a backward goto destroys the
+// objects declared after its label ([stmt.jump]/2).
+struct BlockOrder {
+    std::unordered_map<std::string_view, std::uint32_t> labels;
+    std::unordered_map<const Variable*, std::uint32_t> decls;
+};
+BlockOrder block_order(const IrNode& block);
+
+// [class.dtor]/8: destroying an object of `c` does nothing.
+bool class_trivially_destructible(const Class* c);
+
+}  // namespace ir

@@ -166,6 +166,47 @@ bool pure_place(const IrNode& n) {
     return true;
 }
 
+const Variable* return_slot(const Function& fn) {
+    if (!fn.body || !fn.return_type || fn.return_type->kind != TypeKind::Struct) return nullptr;
+    const Variable* v = nullptr;
+    std::vector<const IrNode*> todo{fn.body.get()};
+    while (!todo.empty()) {
+        const IrNode* n = todo.back();
+        todo.pop_back();
+        if (n->kind == IrKind::Return) {
+            const Variable* r = n->var_ref;
+            if (!r || r->is_static || r->is_thread_local || r->type != fn.return_type || (v && v != r))
+                return nullptr;
+            v = r;
+        }
+        for (const auto& ch : n->children)
+            if (ch) todo.push_back(ch.get());
+    }
+    return v;
+}
+
+const Variable* in_place_init_var(const IrNode& init) {
+    const IrNode* c = &init;
+    while (c && c->kind == IrKind::LValueToRValue && c->children.size() == 1) c = c->children[0].get();
+    if (!c) return nullptr;
+    if ((c->kind == IrKind::Construct && c->callee) || c->kind == IrKind::Materialize) return c->var_ref;
+    // A prvalue conditional whose arms `elide_prvalue_into` retargeted at
+    // the variable: in place when EVERY arm is.
+    if (c->kind == IrKind::Ternary && c->children.size() >= 3) {
+        const Variable* a = c->children[1] ? in_place_init_var(*c->children[1]) : nullptr;
+        const Variable* b = c->children[2] ? in_place_init_var(*c->children[2]) : nullptr;
+        return a && a == b ? a : nullptr;
+    }
+    if ((c->kind != IrKind::ExprBlock && c->kind != IrKind::Block) || c->children.empty()) return nullptr;
+    const IrNode* tail = c->children.back().get();
+    while (tail && tail->kind == IrKind::LValueToRValue && tail->children.size() == 1)
+        tail = tail->children[0].get();
+    if (tail && tail->kind == IrKind::VarRef && tail->var_ref)
+        for (const auto& s : c->children)
+            if (s && s->kind == IrKind::VarDecl && s->var_ref == tail->var_ref) return tail->var_ref;
+    return nullptr;
+}
+
 bool assign_builds_in_place(const IrNode& assign) {
     if (assign.kind != IrKind::Assign || assign.children.size() < 2
         || !assign.children[0] || !assign.children[1])

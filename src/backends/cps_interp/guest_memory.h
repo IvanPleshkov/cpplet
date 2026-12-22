@@ -68,8 +68,6 @@ public:
     // class (`Class::byte_repr_verdict`).
     static bool class_repr(const ::target::Target& tg, const Class* c);
     static bool class_trivially_copyable(const Class* c);
-    // #2300 T7c-2d — [class.dtor]/8 (the array cookie's question).
-    static bool class_trivially_destructible(const Class* c);
 
     // ---- #2300 T7c — class objects in bytes ----------------------------
     // A whole object of byte-representable type `t` (a class, or an array)

@@ -23,6 +23,8 @@
 #include <vector>
 
 #include "backends/interp_ops.h"
+#include "ir/allocation.h"
+#include "ir/object_init.h"
 #include "ir/result_lend.h"
 #include "backends/cps_interp/guest_memory.h"
 #if !defined(__cpplet__)
@@ -1210,10 +1212,6 @@ private:
     // #2048 — `block_order`'s cache: per Block with a cleanup list, the
     // pre-order (source-order) position of every Label in its subtree and
     // of the declaration of each of its cleanup targets.
-    struct BlockOrder {
-        std::unordered_map<std::string_view, std::uint32_t> labels;
-        std::unordered_map<const Variable*, std::uint32_t> decls;
-    };
     std::unordered_map<const IrNode*, BlockOrder> block_order_;
     // #2116 — the next `envs_` / `ctrl_` sizes that print a
     // CPPLET_HEAP_STATS trajectory line (`enter_function`).
@@ -2244,7 +2242,6 @@ private:
     //               this value wholesale (the slot an `NsdmiInit` is
     //               about to fill), so any initializer evaluated here
     //               would be a pure duplicated side effect.
-    enum class NsdmiMode { Eager, CtorOwned, None };
 
     // #2300 T7e stage 2 — the value of no initialisation at all (a
     // parameter with no argument, a function that falls off its end): a
@@ -2305,16 +2302,6 @@ private:
         refuse_no_repr(t, what);
     }
 
-    // #2300 T7c-2c — the mode a class-typed MEMBER's storage build takes
-    // under its enclosing object's `mode`. `CtorOwned` promises that a
-    // constructor applies the member's default member initialisers — but
-    // the enclosing constructor default-initialises a member only by
-    // calling the member class's default constructor
-    // (`emit_implicit_field_default`), and a class whose implicit default
-    // constructor was never materialised has none to call: its
-    // initialisers then ran nowhere (`Box head_{}` inside std::variant's
-    // storage never constructed its Box; the cell model's zero cells hid
-    // it). Such a member is built eagerly.
     // #1144 — a class with NO default constructor at all: it declares a
     // constructor and none of them takes no argument (copy / move ones
     // included), so no default-initialisation of it is well-formed.
@@ -2334,12 +2321,6 @@ private:
     // where that diagnostic asks it too, stamped on the class.
     static bool class_lacks_default_ctor(const Class* c) {
         return c && c->lacks_default_ctor;
-    }
-    NsdmiMode member_nsdmi_mode(TypePtr ft, NsdmiMode mode) const {
-        if (mode != NsdmiMode::CtorOwned || !ft || ft->kind != TypeKind::Struct
-            || !ft->class_def)
-            return mode;
-        return member_ctor_owns_nsdmi(ft->class_def) ? mode : NsdmiMode::Eager;
     }
     // #2300 T7c — default-initialisation of an object of byte type `t`
     // at `g`, whose bytes the caller has already set (uninitialised for an
@@ -2372,66 +2353,40 @@ private:
         Class* c = t->class_def;
         for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();
              ++i) {
-            const bool own = (i < c->field_origin.size() && c->field_origin[i] == c);
             const std::int64_t fo = field_byte_offset(module_->target, c, i);
             if (fo < 0) continue;
             GuestAddr fg = g;
             fg.addr += static_cast<std::uint64_t>(fo);
             const Field& f = c->fields[i];
-            const bool has_init = i < c->field_init_ir.size() && c->field_init_ir[i];
-            if (own && mode == NsdmiMode::CtorOwned
-                && i < c->field_init_sibling.size() && c->field_init_sibling[i])
-                continue;   // #704 — the ctor re-evaluates it in place
-            if (own && mode == NsdmiMode::CtorOwned && c->nsdmi_ctor_owned
-                && has_init)
-                continue;   // #787 — the ctor's `NsdmiInit` applies it
-            if (own && has_init) {
-                Machine sub(*this, Nested{});
-                // #2300 T7c-2c review r1 F2 — the member is the result
-                // object of its initializer's producers.
-                Value fv = sub.eval_standalone(*c->field_init_ir[i],
-                                               c->field_init_this, &g,
-                                               f.bit_width < 0 ? &fg : nullptr,
-                                               f.type, field_init_cleanup(c, i));
-                propagate_nested_throw(sub);   // #2508
-                Place fp = byte_place(fg, f.type);
-                if (f.bit_width > 0) {
-                    fp.bit_shift = static_cast<std::uint8_t>(
-                        field_bit_shift(module_->target, c, i));
-                    fp.bit_width = static_cast<std::uint16_t>(f.bit_width);
+            const MemberDefault d = member_default(c, i, mode);
+            switch (d.kind) {
+                case MemberDefault::Nothing: break;
+                case MemberDefault::Initialiser: {
+                    Machine sub(*this, Nested{});
+                    // #2300 T7c-2c review r1 F2 — the member is the result
+                    // object of its initializer's producers.
+                    Value fv = sub.eval_standalone(*c->field_init_ir[i],
+                                                   c->field_init_this, &g,
+                                                   f.bit_width < 0 ? &fg : nullptr,
+                                                   f.type, field_init_cleanup(c, i));
+                    propagate_nested_throw(sub);   // #2508
+                    Place fp = byte_place(fg, f.type);
+                    if (f.bit_width > 0) {
+                        fp.bit_shift = static_cast<std::uint8_t>(
+                            field_bit_shift(module_->target, c, i));
+                        fp.bit_width = static_cast<std::uint16_t>(f.bit_width);
+                    }
+                    store_place(fp, std::move(fv));
+                    break;
                 }
-                store_place(fp, std::move(fv));
-                continue;
-            }
-            // A default member initializer with no IR is an EMPTY one
-            // (`T w{};`): value-initialisation, i.e. zero for a member
-            // with no constructor to run.
-            if (own && i < c->field_init_empty.size() && c->field_init_empty[i]
-                && f.bit_width < 0) {
-                const std::int64_t fs = type_byte_size(module_->target, f.type);
-                if (fs > 0)
-                    gmem().zero(f.type, fg, boom_fail());
-                init_bytes_nsdmi(fg, f.type, mode);
-                continue;
-            }
-            // A union member without an initialiser of its own: its
-            // storage is the union's, which no other initialiser reaches.
-            if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
-            if (own) {
-                TypePtr ft = f.type;
-                NsdmiMode sub = member_nsdmi_mode(ft, mode);
-                if (sub == NsdmiMode::CtorOwned && ft && ft->kind == TypeKind::Array) {
-                    TypePtr el = ft;
-                    while (el && el->kind == TypeKind::Array) el = el->array.elem;
-                    const bool elem_ctor_owns =
-                        c->array_fields_ctor_owned && el
-                        && el->kind == TypeKind::Struct && el->class_def
-                        && el->class_def->nsdmi_ctor_owned;
-                    if (!elem_ctor_owns) sub = NsdmiMode::Eager;
-                }
-                init_bytes_nsdmi(fg, ft, sub);
-            } else {
-                init_bytes_nsdmi(fg, f.type, mode, true);   // a base subobject
+                case MemberDefault::Zero:
+                    if (type_byte_size(module_->target, f.type) > 0)
+                        gmem().zero(f.type, fg, boom_fail());
+                    init_bytes_nsdmi(fg, f.type, d.mode);
+                    break;
+                case MemberDefault::Type:
+                    init_bytes_nsdmi(fg, f.type, d.mode, d.as_base);
+                    break;
             }
         }
     }
@@ -4857,15 +4812,6 @@ private:
         return nullptr;
     }
 
-    // The cleanup statement's primary VarRef target (the destroyed
-    // local), found by descending the first-child chain.
-    static Variable* cleanup_target(const IrNode* c) {
-        const IrNode* cur = c;
-        while (cur && cur->kind != IrKind::VarRef && !cur->children.empty())
-            cur = cur->children[0].get();
-        if (cur && cur->kind == IrKind::VarRef) return cur->var_ref;
-        return nullptr;
-    }
     // Is the cleanup statement's primary VarRef target live in the current
     // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
     // #2048 — THE predicate "is this object constructed here": its
@@ -4888,27 +4834,9 @@ private:
     // statement it labels (its child).
     const BlockOrder& block_order(const IrNode* block) {
         auto it = block_order_.find(block);
-        if (it != block_order_.end()) return it->second;
-        BlockOrder& bo = block_order_[block];
-        std::unordered_set<const Variable*> targets;
-        for (const auto& c : block->cleanup)
-            if (const Variable* v = c ? cleanup_target(c.get()) : nullptr)
-                targets.insert(v);
-        std::uint32_t pos = 0;
-        std::vector<const IrNode*> todo{block};
-        while (!todo.empty()) {
-            const IrNode* n = todo.back();
-            todo.pop_back();
-            ++pos;
-            if (n->kind == IrKind::Label) bo.labels.emplace(n->label_name, pos);
-            if (n->var_ref && targets.count(n->var_ref)
-                && (n->kind == IrKind::VarDecl || n->kind == IrKind::Materialize
-                    || n->kind == IrKind::Construct))
-                bo.decls.emplace(n->var_ref, pos);   // the first one wins
-            for (auto ch = n->children.rbegin(); ch != n->children.rend(); ++ch)
-                if (*ch) todo.push_back(ch->get());
-        }
-        return bo;
+        if (it == block_order_.end())
+            it = block_order_.emplace(block, ir::block_order(*block)).first;
+        return it->second;
     }
     // #2048 — the range of a scope's cleanup a backward goto destroys
     // ([stmt.jump]/2, "back past an initialized variable"): the objects
@@ -5020,29 +4948,9 @@ private:
     // caller that lends its destination gets it built there.
     const Variable* return_slot(const Function& fn) {
         auto it = return_slot_.find(&fn);
-        if (it != return_slot_.end()) return it->second;
-        const Variable* v = nullptr;
-        bool ok = fn.body != nullptr && fn.return_type
-                  && fn.return_type->kind == TypeKind::Struct;
-        std::vector<const IrNode*> todo;
-        if (ok) todo.push_back(fn.body.get());
-        while (ok && !todo.empty()) {
-            const IrNode* n = todo.back();
-            todo.pop_back();
-            if (n->kind == IrKind::Return) {
-                const Variable* r = n->var_ref;
-                if (!r || r->is_static || r->is_thread_local
-                    || r->type != fn.return_type || (v && v != r))
-                    ok = false;
-                else
-                    v = r;
-            }
-            for (const auto& ch : n->children)
-                if (ch) todo.push_back(ch.get());
-        }
-        if (!ok) v = nullptr;
-        return_slot_[&fn] = v;
-        return v;
+        if (it == return_slot_.end())
+            it = return_slot_.emplace(&fn, ir::result_lend::return_slot(fn)).first;
+        return it->second;
     }
     // #2300 T7c-2c — a constructing store of an object of class type `dt`
     // into bytes at `dst` is about to evaluate its initializer `e`: every
@@ -5256,38 +5164,7 @@ private:
         return true;
     }
     static const Variable* in_place_init_var(const IrNode& init) {
-        const IrNode* c = &init;
-        while (c && c->kind == IrKind::LValueToRValue && c->children.size() == 1
-               && c->children[0]) {
-            c = c->children[0].get();
-        }
-        if (!c) return nullptr;
-        if ((c->kind == IrKind::Construct && c->callee) || c->kind == IrKind::Materialize) {
-            return c->var_ref;
-        }
-        // A prvalue conditional whose arms `elide_prvalue_into` retargeted
-        // at the variable: in place when EVERY arm is.
-        if (c->kind == IrKind::Ternary && c->children.size() >= 3) {
-            const Variable* a = c->children[1] ? in_place_init_var(*c->children[1]) : nullptr;
-            const Variable* b = c->children[2] ? in_place_init_var(*c->children[2]) : nullptr;
-            return (a && a == b) ? a : nullptr;
-        }
-        if ((c->kind == IrKind::ExprBlock || c->kind == IrKind::Block)
-            && !c->children.empty() && c->children.back()) {
-            const IrNode* tail = c->children.back().get();
-            while (tail && tail->kind == IrKind::LValueToRValue
-                   && tail->children.size() == 1 && tail->children[0]) {
-                tail = tail->children[0].get();
-            }
-            if (tail && tail->kind == IrKind::VarRef && tail->var_ref) {
-                for (const auto& s : c->children) {
-                    if (s && s->kind == IrKind::VarDecl && s->var_ref == tail->var_ref) {
-                        return tail->var_ref;
-                    }
-                }
-            }
-        }
-        return nullptr;
+        return ir::result_lend::in_place_init_var(init);
     }
     void construct_enter(const IrNode& n, std::vector<Value>& childVals) {
         // #1184 — ONE predicate with the lowerer's stamping side
@@ -5376,27 +5253,6 @@ private:
             }
             boom("Construct missing class_ref");
         }
-        // #667 — `construct_covers_bases` says the children fill the
-        // positional ELEMENT list of an aggregate: its direct base
-        // subobjects in declaration order first, then its own members
-        // ([dcl.init.aggr]/2). Map them to their slots up front; every
-        // slot left unsupplied falls through to the same defaulting
-        // the own-members-only shape uses.
-        // w61 — the children are this construct's to consume: each is
-        // MOVED into its field (see KLToR's relocating read).
-        // #2431 — through the ONE child -> slot mapping
-        // (`aggregate_child_slots`, shared with `collect_aggregate_lends`
-        // and the lowering's verifiers): a union is one element, the bases
-        // come first when `construct_covers_bases`, and a NULL child (an
-        // element a designated list leaves out) keeps its position, so
-        // `P{.y = 4}` stores 4 into `y`, never into `x`.
-        std::vector<Value*> by_slot(cls->fields.size(), nullptr);
-        {
-            const std::vector<int> slots = aggregate_child_slots(n);
-            for (std::size_t k = 0; k < slots.size() && k < childVals.size(); ++k)
-                if (slots[k] >= 0 && static_cast<std::size_t>(slots[k]) < by_slot.size())
-                    by_slot[static_cast<std::size_t>(slots[k])] = &childVals[k];
-        }
         // Aggregate brace-init: own fields from children, base subobjects
         // default, field-init fallback for missing trailing own fields.
         // #2300 T7e stage 2 — assembled in BYTES, never as a register list:
@@ -5449,26 +5305,6 @@ private:
             }
             store_object(fd.type, fa, fv);
         };
-        // #2431 gap 2 — the member a supplied element `v` (a pointer into
-        // `childVals`) initialises: a union group is ONE element, and the
-        // lowering RECORDS which member its child initialises
-        // (`IrNodePayload::union_member`: the one a designator names); with
-        // no record it is the slot itself — the group's first member
-        // ([dcl.init.aggr]/16), the value converted to its type by the
-        // store. Never inferred from the value's type.
-        auto union_target = [&](std::size_t i, const Value* v) -> std::size_t {
-            if (!v || v < childVals.data() || v >= childVals.data() + childVals.size())
-                return i;
-            const IrNode* src = construct_arg(n, static_cast<std::size_t>(v - childVals.data()));
-            if (!src || src->union_member < 0) return i;
-            const std::size_t j = static_cast<std::size_t>(src->union_member);
-            if (j < cls->field_union_rep.size() && i < cls->field_union_rep.size()
-                && cls->field_union_rep[j] == static_cast<int>(i))
-                return j;
-            boom("internal: an aggregate element records union member "
-                 + std::to_string(j) + ", which is not in the group of its slot (#2431)");
-            return i;
-        };
         // A member (or base subobject) the list does not reach and that has
         // no default member initializer: copy-initialised from `{}`
         // ([dcl.init.aggr]/5.2) — value-initialised (zero, then its own
@@ -5491,63 +5327,34 @@ private:
                 default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
             }
         };
-        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            const bool is_own = (i < cls->field_origin.size())
-                                && cls->field_origin[i] == cls;
-            Value* supplied = by_slot[i];
-            // A member that shares a union's storage without owning
-            // its representative slot never consumes an element and
-            // is never written — its storage is the representative's,
-            // whose arm below picks up the group's default member
-            // initializer, if any (#675).
-            if (is_own && cls->is_element_gap(i)) continue;
-            if (is_own) {
-                // The initializer of ANY member of this union group
-                // initialises the shared slot ([class.union]/8 allows
-                // at most one), so a representative with no
-                // initializer of its own still looks for a sibling's.
-                const IrNode* own_init =
-                    (i < cls->field_init_ir.size() && cls->field_init_ir[i])
-                        ? cls->field_init_ir[i].get() : nullptr;
-                // #2431 gap 2 — the member that CARRIES the initializer is
-                // the one it initialises (`union { int i; double d = 2.5; }`
-                // makes `d` active), never the group's first.
-                std::size_t init_member = i;
-                if (!own_init && i < cls->field_union_rep.size()
-                    && cls->field_union_rep[i] == static_cast<int>(i)) {
-                    for (std::size_t j = i + 1; j < cls->fields.size(); ++j) {
-                        if (j >= cls->field_union_rep.size()
-                            || cls->field_union_rep[j]
-                                   != static_cast<int>(i)) continue;
-                        if (j < cls->field_init_ir.size()
-                            && cls->field_init_ir[j]) {
-                            own_init = cls->field_init_ir[j].get();
-                            init_member = j;
-                            break;
-                        }
-                    }
-                }
-                if (supplied) {
-                    store_member(union_target(i, supplied), std::move(*supplied));   // w61
-                } else if (own_init) {
+        // w61 — the children are this construct's to consume: each is
+        // MOVED into its field (see KLToR's relocating read).
+        for (const AggregatePart& part : aggregate_parts(n)) {
+            const std::size_t i = part.field;
+            switch (part.kind) {
+                case AggregatePart::Child:
+                    store_member(i, std::move(childVals[part.child]));
+                    break;
+                case AggregatePart::Initialiser: {
                     // #2300 T7c-2c review r1 F2 — the member is the result
                     // object of its default initializer's producers.
-                    const GuestAddr fat = member_at(init_member);
-                    const bool bit = cls->fields[init_member].bit_width >= 0;
+                    const GuestAddr fat = member_at(i);
+                    const bool bit = cls->fields[i].bit_width >= 0;
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
-                        *own_init, cls->field_init_this, &self_at,
-                        bit ? nullptr : &fat, cls->fields[init_member].type,
-                        field_init_cleanup(cls, init_member));
+                        *cls->field_init_ir[i], cls->field_init_this, &self_at,
+                        bit ? nullptr : &fat, cls->fields[i].type,
+                        field_init_cleanup(cls, i));
                     propagate_nested_throw(sub);   // #2508
-                    store_member(init_member, std::move(fv));
-                } else {
-                    value_init_member(i, /*as_base=*/false);
+                    store_member(i, std::move(fv));
+                    break;
                 }
-            } else if (supplied) {
-                store_member(i, std::move(*supplied));
-            } else {
-                value_init_member(i, /*as_base=*/true);
+                case AggregatePart::ValueInit:
+                    value_init_member(i, /*as_base=*/false);
+                    break;
+                case AggregatePart::BaseValueInit:
+                    value_init_member(i, /*as_base=*/true);
+                    break;
             }
         }
         // `T()` of a class without a user-provided default constructor
@@ -6344,41 +6151,6 @@ private:
     std::uint64_t int_rep_size_type() const {
         return tinfo().int_rep(tinfo().size_type).size;
     }
-    // #2300 T7c-2d — the array cookie of `new T[n]` for element type `t`
-    // (`CXXABI::array_cookie`): the facts the ABI reads, stated by the
-    // executor — the element's alignment, whether destroying it calls
-    // a destructor (a class, or an array of one, with a non-trivial one),
-    // and (#2512) whether the usual deallocation function is the class's
-    // SIZED `operator delete[]` (`class_array_dealloc_fn`).
-    ::target::CXXABI::ArrayCookie array_cookie_of(TypePtr t) {
-        ::target::CXXABI::ArrayCookieFacts f;
-        f.elem_align = static_cast<std::uint64_t>(type_byte_align(module_->target, t));
-        TypePtr e = t;
-        while (e && e->kind == TypeKind::Array) e = e->array.elem;
-        f.needs_dtor = e && e->kind == TypeKind::Struct
-                       && !GuestMemory::class_trivially_destructible(e->class_def);
-        bool sized = false;
-        f.sized_dealloc = class_array_dealloc_fn(t, &sized) && sized;
-        return module_->target.cxx_abi().array_cookie(f);
-    }
-    // #2512 — the class-scope allocation / deallocation functions of an
-    // array new / delete of element type `t` ([expr.new]/12, [expr.delete]/9:
-    // looked up in the scope of the class `T` when the element type is `T`
-    // or an array of it). Ordinary member lookup: the class's own
-    // declarations of the name, else the first base declaring it — the
-    // name hides the bases' and the global ones.
-    static const Class* array_elem_class(TypePtr t) {
-        while (t && t->kind == TypeKind::Array) t = t->array.elem;
-        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
-    }
-    // #2978 — [basic.align]/3: a type whose alignment exceeds
-    // `__STDCPP_DEFAULT_NEW_ALIGNMENT__` has new-extended alignment, and a
-    // new- / delete-expression of it selects the `std::align_val_t` forms
-    // ([expr.new]/19, [expr.delete]/10.2).
-    bool new_extended_align(TypePtr t) const {
-        return static_cast<std::uint64_t>(type_byte_align(module_->target, t))
-               > tinfo().default_new_align;
-    }
     // #2419 — the replaceable global (de)allocation functions the program
     // defines, found once per run.
     const ReplacedAllocFns& replaced_alloc_fns() {
@@ -6386,102 +6158,23 @@ private:
             shared_->replaced_alloc = find_replaced_global_alloc_fns(*module_);
         return *shared_->replaced_alloc;
     }
-    // #2419 — [new.delete.single], [new.delete.array]: the DEFAULT behaviour
-    // of a replaceable form calls another replaceable form —
-    //   `operator new(size[, al], nothrow)`      → `operator new(size[, al])`
-    //   `operator new[](size[, al], nothrow)`    → `operator new[](size[, al])`
-    //   `operator new[](size[, al])`             → `operator new(size[, al])`
-    //   `operator delete(p, size[, al])`         → `operator delete(p[, al])`
-    //   `operator delete(p[, al], nothrow)`      → `operator delete(p[, al])`
-    //   `operator delete[](p, size[, al])`       → `operator delete[](p[, al])`
-    //   `operator delete[](p[, al], nothrow)`    → `operator delete[](p[, al])`
-    //   `operator delete[](p[, al])`             → `operator delete(p[, al])`
-    // — so a call of the executor-served `fn` is a call of the first
-    // program's replacement down that chain, given `fargs` (the pointer or
-    // the size, and the alignment). Null: none on the chain, the executor
-    // serves `fn` itself. The nothrow allocation form's "returns a null
-    // pointer" when its callee throws is not modelled: the exception leaves.
+    AllocationRules alloc_rules() {
+        return AllocationRules(module_->target, replaced_alloc_fns());
+    }
+    // A call of the executor-served `fn` that is a call of the program's
+    // replacement of another form (`ir::forwarded_alloc_fn`), given
+    // `fargs`. The nothrow allocation form's "returns a null pointer" when
+    // its callee throws is not modelled: the exception leaves.
     const Function* forwarded_alloc_fn(const Function& fn, const std::vector<Value>& args,
                                        std::vector<Value>& fargs) {
-        const AllocFnForm form = alloc_fn_form(fn);
-        if (form.other || args.empty()) return nullptr;
-        const ReplacedAllocFns& r = replaced_alloc_fns();
-        const bool is_new = fn.intrinsic == Intrinsic::OperatorNew
-                            || fn.intrinsic == Intrinsic::OperatorNewArray;
-        const bool array = fn.intrinsic == Intrinsic::OperatorNewArray
-                           || fn.intrinsic == Intrinsic::OperatorDeleteArray;
-        const bool al = form.align;
-        // The alignment argument: after the size / the pointer, and after
-        // the size of a sized deallocation function.
-        const std::size_t al_idx = (!is_new && form.size) ? 2 : 1;
-        if (al && args.size() <= al_idx) return nullptr;
-        const Function* to = nullptr;
-        if (is_new) {
-            if (form.size) return nullptr;
-            if (form.nothrow) to = r.alloc[array][al];
-            if (!to && array) to = r.alloc[0][al];
-        } else {
-            if (form.size && form.nothrow) return nullptr;
-            if (form.size || form.nothrow) to = r.dealloc[array][al][0];
-            if (!to && array) to = r.dealloc[0][al][0];
-        }
-        if (!to) return nullptr;
+        std::size_t al = 0;
+        const Function* to =
+            args.empty() ? nullptr : ir::forwarded_alloc_fn(fn, replaced_alloc_fns(), al);
+        if (!to || al >= args.size()) return nullptr;
         fargs.clear();
         fargs.push_back(args[0]);
-        if (al) fargs.push_back(args[al_idx]);
+        if (al != 0) fargs.push_back(args[al]);
         return to;
-    }
-    // Does class-member lookup of `want` from the element class of `t`
-    // find a declaration ([expr.new]/12, [expr.delete]/9: then the global
-    // scope is not searched)?
-    static bool class_declares(TypePtr t, std::string_view want) {
-        std::vector<const Function*> fs;
-        class_alloc_overloads(array_elem_class(t), want, fs);
-        return !fs.empty();
-    }
-    // The usual `operator new[]` of a non-placement `new T[n]` (null: the
-    // executor's own allocation): the class's `(std::size_t)`, or for an
-    // over-aligned element type `(std::size_t, std::align_val_t)` when the
-    // class declares it ([expr.new]/19); a class declaring none reaches the
-    // global scope, where the program's replacement is called (#2419).
-    // `aligned`: it takes the alignment.
-    const Function* class_array_new_fn(TypePtr t, bool* aligned = nullptr) {
-        bool al = false;
-        const bool ext = new_extended_align(t);
-        const Function* f = find_usual_class_alloc_fn(array_elem_class(t), "operator new[]",
-                                                      ext, &al);
-        if (!f && !class_declares(t, "operator new[]")) {
-            f = replaced_alloc_fns().select_alloc(true, ext);
-            al = f && ext;
-        }
-        if (aligned) *aligned = al;
-        return f;
-    }
-    // The usual `operator delete[]` of `delete[]` / of a new-expression's
-    // cleanup ([expr.delete]/10: the `std::align_val_t` forms for an
-    // over-aligned element type, then of class-scope ones the one without a
-    // `std::size_t` parameter; the sized one when it is the only one).
-    // `sized` / `aligned`: the one selected takes the size / the alignment.
-    // CLASS scope only: the array cookie reads it (Itanium §2.7).
-    const Function* class_array_dealloc_fn(TypePtr t, bool* sized = nullptr,
-                                           bool* aligned = nullptr) {
-        return find_usual_class_dealloc_fn(array_elem_class(t), "operator delete[]", sized,
-                                           new_extended_align(t), aligned);
-    }
-    // #2419 — the same, reaching the global scope when the class declares
-    // no `operator delete[]`: the program's replacement, given the size
-    // only when the array cookie records it.
-    const Function* array_dealloc_fn(TypePtr t, bool* sized = nullptr,
-                                     bool* aligned = nullptr) {
-        if (const Function* f = class_array_dealloc_fn(t, sized, aligned)) return f;
-        if (class_declares(t, "operator delete[]")) return nullptr;
-        const bool ext = new_extended_align(t);
-        bool sz = false;
-        const Function* f = replaced_alloc_fns().select_dealloc(
-            true, ext, array_cookie_of(t).size != 0, &sz);
-        if (sized) *sized = f && sz;
-        if (aligned) *aligned = f && ext;
-        return f;
     }
     // The `std::align_val_t` argument of an aligned allocation /
     // deallocation function `fn` (its parameter `i`): the type's alignment.
@@ -6500,12 +6193,12 @@ private:
     // global `operator delete[]`, which takes only storage the global
     // `operator new[]` returned.
     void deallocate_class_array(GuestAddr base, TypePtr t, std::uint64_t count) {
-        bool sized = false, aligned = false;
-        if (const Function* ad = array_dealloc_fn(t, &sized, &aligned)) {
-            const ::target::CXXABI::ArrayCookie ck = array_cookie_of(t);
+        const Deallocation d = alloc_rules().array_delete(t);
+        if (const Function* ad = d.fn) {
+            const ::target::CXXABI::ArrayCookie ck = alloc_rules().array_cookie(t);
             std::vector<Value> args;
             args.push_back(gptr_val(ad->params[0] ? ad->params[0]->type : nullptr, base));
-            if (sized) {
+            if (d.sized) {
                 TypePtr st = ad->params[1] && ad->params[1]->type ? ad->params[1]->type
                                                                  : size_type();
                 const std::uint64_t es = static_cast<std::uint64_t>(
@@ -6513,7 +6206,7 @@ private:
                 args.push_back(make_int_value(tinfo(), st,
                                               Wide::from_u64(ck.size + es * count)));
             }
-            if (aligned) args.push_back(align_arg(*ad, args.size(), t));
+            if (d.aligned) args.push_back(align_arg(*ad, args.size(), t));
             Machine sub(*this, Nested{});
             sub.run_entry(*ad, std::move(args));
             return;
@@ -6809,11 +6502,11 @@ private:
         // takes it back.
         const IrNode* nw = new_init_allocation(blk);
         const bool placement = nw && nw->int_value == 6;
-        const bool class_storage = nw && !placement && class_array_new_fn(pe);
+        const bool class_storage = nw && !placement && alloc_rules().array_new(pe);
         ::target::CXXABI::ArrayCookie ck;
         std::uint64_t class_count = 0;
         if (class_storage) {
-            ck = array_cookie_of(pe);
+            ck = alloc_rules().array_cookie(pe);
             if (ck.size != 0) {
                 GuestAddr ca = g;
                 ca.addr = wrap_addr(g.addr - ck.size + ck.count_offset);
@@ -7976,10 +7669,10 @@ private:
                             // cookie (/16), and its result is the storage the
                             // elements are built in (continued at idx 3).
                             bool an_aligned = false;
-                            if (const Function* an = class_array_new_fn(pe, &an_aligned)) {
+                            if (const Function* an = alloc_rules().array_new(pe, &an_aligned)) {
                                 const std::uint64_t es = static_cast<std::uint64_t>(
                                     type_byte_size(module_->target, pe));
-                                const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                                const ::target::CXXABI::ArrayCookie ck = alloc_rules().array_cookie(pe);
                                 const std::uint64_t ucnt = static_cast<std::uint64_t>(cnt);
                                 if (es != 0 && ucnt > ((~std::uint64_t{0}) - ck.size) / es)
                                     boom("new[]: the array size overflows the address space");
@@ -8001,7 +7694,7 @@ private:
                                                static_cast<std::uint64_t>(cnt),
                                                /*array=*/true,
                                                nn.bool_value,
-                                               array_cookie_of(pe));   // #2300 T7c-2d
+                                               alloc_rules().array_cookie(pe));   // #2300 T7c-2d
                             // #2300 T7c — class elements: their default
                             // member initialisers, then the per-element
                             // constructor. The leading elements a braced
@@ -8083,7 +7776,7 @@ private:
                         // at its `count_offset` (#2300 T7c-2d); the elements
                         // follow it.
                         GuestAddr g = *r;
-                        const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                        const ::target::CXXABI::ArrayCookie ck = alloc_rules().array_cookie(pe);
                         if (ck.size != 0) {
                             GuestAddr ca = g;
                             ca.addr = wrap_addr(g.addr + ck.count_offset);
@@ -8155,7 +7848,7 @@ private:
                         Place bp;
                         if (c.idx == 1 && blk && blk->var_ref && blk->type
                             && blk->type->kind == TypeKind::Pointer
-                            && class_array_new_fn(blk->type->pointee)
+                            && alloc_rules().array_new(blk->type->pointee)
                             && var_bytes(blk->var_ref, bp) && !bp.bit_width
                             && c.base_idx + 2 <= ctrl_.size()) {
                             const Value pv = gmem().load(blk->var_ref->type,
@@ -8308,7 +8001,7 @@ private:
                         // program's replacement of the global `operator new[]`
                         // / `operator delete[]` provides / takes back.
                         if (c.flag && pe && byte_repr(pe)
-                            && (class_array_new_fn(pe) || array_dealloc_fn(pe))) {
+                            && (alloc_rules().array_new(pe) || alloc_rules().array_delete(pe).fn)) {
                             // #2512 — `delete[]` of an array of a class with
                             // its own `operator new[]` / `operator delete[]`
                             // ([expr.delete]/9: looked up in the class first):
@@ -8321,7 +8014,7 @@ private:
                             // storage goes to the deallocation function
                             // (`deallocate_class_array`) — never released here:
                             // it may be an arena of the program's.
-                            const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                            const ::target::CXXABI::ArrayCookie ck = alloc_rules().array_cookie(pe);
                             const std::uint64_t es = static_cast<std::uint64_t>(
                                 type_byte_size(module_->target, pe));
                             GuestAddr base = g;
@@ -8367,31 +8060,16 @@ private:
                             // deleted ([expr.delete]/11) — `pe` is the dynamic
                             // class here, so through a virtual destructor
                             // that is the most-derived object's size.
-                            bool sized = false, aligned = false;
-                            const Function* usual = c.flag
-                                ? nullptr
-                                : find_usual_class_dealloc_fn(pe->class_def,
-                                                              "operator delete", &sized,
-                                                              new_extended_align(pe),
-                                                              &aligned);
-                            Function* dealloc = usual
-                                ? const_cast<Function*>(usual)
-                                : find_class_alloc_fn(
-                                      pe->class_def, c.flag ? "operator delete[]"
-                                                            : "operator delete");
-                            if (!usual) sized = aligned = false;
-                            if (!dealloc && c.node && c.node->callee
-                                && c.node->callee->owning_class)
-                                dealloc = c.node->callee;
-                            // #2419 — no class-scope `operator delete`: the
-                            // global one, the program's replacement when it
-                            // has one ([expr.delete]/9).
-                            if (!dealloc && !c.flag && !class_declares(pe, "operator delete")) {
-                                dealloc = const_cast<Function*>(
-                                    replaced_alloc_fns().select_dealloc(
-                                        false, new_extended_align(pe), true, &sized));
-                                aligned = dealloc && new_extended_align(pe);
+                            Deallocation od;
+                            if (!c.flag) {
+                                od = alloc_rules().object_delete(pe, c.node ? c.node->callee : nullptr);
+                            } else {
+                                od.fn = find_class_alloc_fn(pe->class_def, "operator delete[]");
+                                if (!od.fn && c.node && c.node->callee
+                                    && c.node->callee->owning_class)
+                                    od.fn = c.node->callee;
                             }
+                            const Function* const dealloc = od.fn;
                             if (dealloc && dealloc->body) {
                                 // #2512 — a usual one took the branch above.
                                 if (c.flag)
@@ -8401,7 +8079,7 @@ private:
                                 destroy_bytes(g, pe, &dtor_threw);
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(pt, g));
-                                if (sized) {
+                                if (od.sized) {
                                     TypePtr st = dealloc->params.size() > 1 && dealloc->params[1]
                                                          && dealloc->params[1]->type
                                                      ? dealloc->params[1]->type : size_type();
@@ -8411,7 +8089,7 @@ private:
                                             type_byte_size(module_->target, pe)))));
                                 }
                                 // #2978 — [expr.delete]/10.2: and the alignment.
-                                if (aligned) args.push_back(align_arg(*dealloc, args.size(), pe));
+                                if (od.aligned) args.push_back(align_arg(*dealloc, args.size(), pe));
                                 Machine sub(*this, Nested{});
                                 sub.run_entry(*dealloc, std::move(args));
                                 reg_ = voidv;
@@ -8427,21 +8105,19 @@ private:
                             // #2419 — a scalar object (no destructor): the
                             // global `operator delete` takes the storage, the
                             // program's replacement when it has one.
-                            bool sized = false;
-                            const bool ext = new_extended_align(pe);
-                            if (const Function* rd = replaced_alloc_fns().select_dealloc(
-                                    false, ext, true, &sized)) {
+                            const Deallocation od = alloc_rules().object_delete(pe, nullptr);
+                            if (const Function* rd = od.fn) {
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(rd->params[0] ? rd->params[0]->type
                                                                       : pt, g));
-                                if (sized)
+                                if (od.sized)
                                     args.push_back(make_int_value(
                                         tinfo(),
                                         rd->params[1] && rd->params[1]->type
                                             ? rd->params[1]->type : size_type(),
                                         Wide::from_u64(static_cast<std::uint64_t>(
                                             type_byte_size(module_->target, pe)))));
-                                if (ext) args.push_back(align_arg(*rd, args.size(), pe));
+                                if (od.aligned) args.push_back(align_arg(*rd, args.size(), pe));
                                 Machine sub(*this, Nested{});
                                 sub.run_entry(*rd, std::move(args));
                                 reg_ = voidv;
@@ -8478,7 +8154,7 @@ private:
                         // the first element's, the cookie in front of it.
                         const ::target::CXXABI::ArrayCookie ck =
                             (pe && b->kind == mem::BlockKind::HeapArray)
-                                ? array_cookie_of(pe) : ::target::CXXABI::ArrayCookie{};
+                                ? alloc_rules().array_cookie(pe) : ::target::CXXABI::ArrayCookie{};
                         if (ck.size != 0 && b->base + ck.size != g.addr)
                             boom(std::string(c.flag ? "delete[]" : "delete") + " of a pointer no new-expression returned"
                                  + std::string(b->base == g.addr
@@ -9282,7 +8958,7 @@ private:
                 // (`c.callee`) returned goes to the matching deallocation
                 // function, the cookie in front of the elements included.
                 GuestAddr base = g;
-                base.addr = wrap_addr(g.addr - array_cookie_of(pe).size);
+                base.addr = wrap_addr(g.addr - alloc_rules().array_cookie(pe).size);
                 deallocate_class_array(base, pe, c.base_idx);
             } else if (c.flag) {
                 release_array_block(g);

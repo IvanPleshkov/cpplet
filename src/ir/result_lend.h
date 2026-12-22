@@ -55,6 +55,20 @@ bool has_producer(const IrNode* e, TypePtr dt);
 bool default_init_names_this(TypePtr t);
 bool default_init_names_this(const Class* c);
 
+// The ONE variable every `return` of `fn` hands back as its return object
+// (`Return::var_ref`: an NRVO local, an elided prvalue's temporary, the
+// slot a copy or move constructor built), of exactly the return type; null
+// when the returns name different ones or some return names none. It IS the
+// result object: a caller's destination is where it is built.
+const Variable* return_slot(const Function& fn);
+
+// Does this initialiser build its object IN the variable returned (null:
+// no)? A constructor call or a `Materialize` on it, or an `ExprBlock` that
+// declares it and yields it. Storing the yielded value over the object
+// again would replace it by a copy: a class that points into its own
+// storage must not be.
+const Variable* in_place_init_var(const IrNode& init);
+
 // A place expression with no side effect: evaluating it before the
 // initializer is unobservable.
 bool pure_place(const IrNode& n);

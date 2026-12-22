@@ -808,28 +808,6 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
 }
 
 
-// #2300 T7c-2d — [class.dtor]/8: the destructor of `c` is trivial when it
-// is not user-provided and not virtual and every base and member (an array
-// of class type: its element) has a trivial destructor. What the C++ ABI's
-// array cookie asks of an element type (`CXXABI::array_cookie`).
-bool GuestMemory::class_trivially_destructible(const Class* c) {
-    if (!c) return true;
-    for (const Function* m : c->methods) {
-        if (!m || !m->is_destructor || m->owning_class != c) continue;
-        if (m->is_virtual) return false;
-        if (m->is_compiler_defined) continue;
-        return false;   // user-provided
-    }
-    for (const Field& f : c->fields) {
-        TypePtr t = f.type;
-        while (t && t->kind == TypeKind::Array) t = t->array.elem;
-        if (t && t->kind == TypeKind::Struct && t->class_def != c
-            && !class_trivially_destructible(t->class_def))
-            return false;
-    }
-    return true;
-}
-
 // #2300 T7c — [class.prop]/1, over the class's OWN special members (a
 // base's or member's are checked by the caller's walk): no user-provided
 // copy / move constructor, copy / move assignment or destructor, and at
