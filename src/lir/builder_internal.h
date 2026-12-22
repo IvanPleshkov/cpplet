@@ -1,11 +1,16 @@
 #pragma once
 
+#include "ir/allocation.h"
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
+#include "ir/object_init.h"
 #include "lir/builder.h"
 #include "target/target.h"
 
 #include <deque>
+#include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -14,11 +19,17 @@
 // The Tree IR -> LIR builder. `ModuleBuilder` (builder.cpp) numbers
 // functions and data objects as they are first used and works through the
 // functions; `FunctionBuilder` translates one body: build_stmt.cpp
-// (control flow, declarations), build_expr.cpp (values and places),
-// build_scalar.cpp (arithmetic and conversions, the rules of
+// (control flow, declarations), build_scope.cpp (what the end of a scope
+// destroys), build_expr.cpp (values and places), build_object.cpp (class
+// objects and arrays: initialisation, copies, destruction, `new` and
+// `delete`), build_scalar.cpp (arithmetic and conversions, the rules of
 // interp_ops.cpp).
 //
 // Operands are emitted in the order the interpreter evaluates them.
+//
+// The calling convention: a scalar travels in a register; an object of
+// class type by the address of an object the caller owns, a result of class
+// type as a first parameter, the address it is built at. `this` follows it.
 namespace lir {
 
 using ir::IrKind;
@@ -50,6 +61,43 @@ struct Place {
     Reg addr = kNoReg;
     std::int64_t off = 0;
     TypePtr type = nullptr;
+    // A bit-field: `bits` bits from bit `shift` of the byte at `off`.
+    unsigned bits = 0;
+    unsigned shift = 0;
+    // A base or member subobject: bytes past its data may be another's.
+    bool sub = false;
+    const ir::Variable* object = nullptr;   // the variable this is, whole
+    // `c ? a : b` with a bit-field among them: which one is known at run
+    // time, and there is no address to join. Only `type` holds here.
+    Reg chosen = kNoReg;
+    std::shared_ptr<const Place> yes, no;
+};
+inline bool same_object(const Place& a, const Place& b) {
+    return (a.object && a.object == b.object)
+           || (a.addr != kNoReg && a.addr == b.addr && a.off == b.off && a.bits == b.bits);
+}
+
+// What the end of a scope runs for one object. `built` holds at run time
+// what `state` knows at build time.
+struct Cleanup {
+    const IrNode* stmt = nullptr;
+    const ir::Variable* target = nullptr;     // null: always runs
+    const ir::Variable* progress = nullptr;   // built when this construction
+    int index = 0;                            // step completes
+    enum class State { No, Yes, Maybe } state = State::No;
+    Reg built = kNoReg;
+    bool tested = false;   // some jump out finds it not built
+};
+struct Scope {
+    const IrNode* block = nullptr;            // null: a full-expression
+    std::vector<Cleanup> items;               // in the order of destruction
+    unsigned depth = 0;                       // `conditional_` at its start
+    // Jumps out of it go through one copy of its cleanup: `chain[i]` runs
+    // the items from i on, and `selector` says where to go after that.
+    std::vector<BlockId> chain;
+    Reg selector = kNoReg;
+    std::vector<BlockId> exits;
+    std::map<std::pair<std::size_t, std::size_t>, BlockId> entries;
 };
 
 // The rest of an expression that ends the program (a Placeholder) is never
@@ -58,6 +106,23 @@ struct Place {
 struct NeverReached {};
 
 TypePtr strip_ref(TypePtr t);
+inline bool is_object(TypePtr t) { return t && (t->kind == TypeKind::Struct || t->kind == TypeKind::Array); }
+inline const ir::Class* class_of(TypePtr t) { return t && t->kind == TypeKind::Struct ? t->class_def : nullptr; }
+inline TypePtr element_of(TypePtr t) {
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    return t;
+}
+// Does evaluating `n` as a value read the object it names? (Every other
+// node of reference type yields the address.)
+bool reads_object(const IrNode& n);
+// Does this Assign bind a reference member (a mem-initialiser)?
+bool binds_member(const IrNode& assign);
+
+// One step of the program's initialisation: a call, or a global whose
+// initialisation is complete.
+struct InitStep { std::uint32_t call = kNoReg; const ir::GlobalVar* completed = nullptr; };
+
+class FunctionBuilder;
 
 class ModuleBuilder {
 public:
@@ -75,13 +140,48 @@ public:
     Ty format(::target::FloatKind k) const;
     bool is_signed(TypePtr t) const;
     std::uint64_t size_of(TypePtr t, const IrNode* at) const;
+    std::uint64_t align_of(TypePtr t) const;
+    bool has_layout(TypePtr t) const;
+    // The bytes that are a subobject's own: none of an empty class's, and
+    // not the tail padding a derived class may use.
+    std::uint64_t own_size(TypePtr t, const IrNode* at) const;
+
+    // Facts of classes and functions, computed once.
+    bool has_defaults(TypePtr t, ir::NsdmiMode mode, bool as_base = false);
+    bool wants_zero(TypePtr t);            // a constructor zeroes a part
+    bool does_nothing(const ir::Function& dtor);
+    bool does_nothing(const IrNode& stmt);
+    bool asks_constant_evaluated(const IrNode& n);
+    const ir::Function* destructor(const ir::Class* c) const;
+    const ir::ReplacedAllocFns replaced;
+    const ir::AllocationRules alloc;
 
     // Ids, assigned on first use.
     std::uint32_t function(const ir::Function& f, const IrNode* at);
+    // What a pointer to `f` holds: `f`, or for a member function called as
+    // a plain one (a captureless closure's) a function without `this`.
+    std::uint32_t function_value(const ir::Function& f, const IrNode* at);
+    // The function that destroys the static object `key` (a Variable or a
+    // GlobalVar) at exit; kNoReg: nothing does.
+    std::uint32_t exit_function(const void* key);
+    // The once-flag that says when `v` is initialised (null: the
+    // declaration itself does).
+    const ir::Variable* exit_guard(const ir::Variable* v) const;
+    bool is_exit_guard(const ir::Variable* v) const { return exit_guards_.count(v) != 0; }
     std::uint32_t global(const ir::GlobalVar& g, const IrNode* at);
+    // The function to call before a use of the thread_local `g`; kNoReg:
+    // none, its bytes are ready.
+    std::uint32_t thread_init(const ir::GlobalVar& g) const;
     std::uint32_t string(const IrNode& literal, TypePtr elem);
-    std::uint32_t static_local(const ir::Variable& v, const IrNode* at);
-    std::uint32_t static_guard(const ir::Variable& v);
+    std::uint32_t static_local(const ir::Variable& v, const IrNode* at, bool per_thread = false);
+    std::uint32_t static_guard(const ir::Variable& v) { return guard(&v, v.name, v.is_thread_local); }
+    std::uint32_t thread_guard(const ir::GlobalVar& g) { return guard(&g, leaf(g.name), true); }
+    // Null when the bytes of the thread_local `g` are its initial value;
+    // else why evaluating its constant initialiser failed, or empty.
+    const std::string* initialised_by_code(const ir::GlobalVar& g) const {
+        const auto it = coded_.find(&g);
+        return it == coded_.end() ? nullptr : &it->second;
+    }
     std::uint32_t text(const std::string& s);   // characters, no terminator
 
     // The bits of a constant of type `t`; empty when it is no constant this
@@ -98,19 +198,25 @@ public:
     void report(const Unsupported& u);
 
 private:
+    static std::string leaf(std::string_view name);
+    std::uint32_t guard(const void* object, std::string_view name, bool per_thread);
     struct Job {
         std::uint32_t id;
-        const ir::Function* body;     // one of the two
-        const ir::GlobalVar* init;
-        std::string trap;             // `init` ends the program with this
+        std::function<Function(FunctionBuilder&)> build;
     };
+    std::uint32_t add_function(Function shell, std::function<Function(FunctionBuilder&)> build);
+    Function signature(const ir::Function& f, const IrNode* at, bool with_this);
+    bool constant_class(const IrNode& n, TypePtr t, Data& d, std::uint64_t at);
     bool constant_bytes(const IrNode& n, TypePtr t, Data& d, std::uint64_t at);
     void write(Data& d, std::uint64_t at, Ty t, const Wide& bits) const;
     bool constant_address(const IrNode& n, Reloc& r);
     std::uint32_t add_data(std::string name, TypePtr t, std::int64_t align, const IrNode* at);
     void build_init();
-    void initialise_early(const ir::GlobalVar* g, std::unordered_set<const ir::GlobalVar*>& early,
-                          std::vector<std::uint32_t>& order);
+    void initialise(const ir::GlobalVar& g, std::vector<InitStep>& order);
+    std::unordered_set<const ir::GlobalVar*> initialised_;
+    std::unordered_set<const void*> walked_;       // functions and classes
+    // The exit entries of each object with one.
+    std::unordered_map<const void*, std::vector<const ir::Module::StaticLocalDtor*>> exit_entries_;
 
     std::vector<Problem>& problems_;
     std::unordered_set<std::string> reported_;
@@ -118,9 +224,18 @@ private:
     std::unordered_map<const ir::Function*, std::uint32_t> functions_;
     std::unordered_map<const ir::GlobalVar*, std::uint32_t> globals_;
     std::unordered_map<const ir::GlobalVar*, std::uint32_t> init_functions_;
+    std::unordered_map<const ir::GlobalVar*, std::uint32_t> thread_inits_;
     std::unordered_map<const IrNode*, std::uint32_t> strings_;
     std::unordered_map<const ir::Variable*, std::uint32_t> statics_;
-    std::unordered_map<const ir::Variable*, std::uint32_t> guards_;
+    std::unordered_map<const void*, std::uint32_t> guards_;
+    std::unordered_map<const ir::GlobalVar*, std::string> coded_;   // thread_local ones
+    std::unordered_set<const ir::Variable*> exit_guards_;
+    std::unordered_map<const ir::Function*, std::uint32_t> plain_;
+    std::unordered_map<const void*, std::uint32_t> exits_;
+    mutable std::unordered_map<const ir::Class*, bool> has_layout_;
+    std::map<std::pair<const ir::Class*, int>, bool> has_defaults_;
+    std::unordered_map<const ir::Class*, bool> wants_zero_;
+    std::unordered_map<const ir::Function*, bool> does_nothing_;
 };
 
 class FunctionBuilder {
@@ -128,9 +243,15 @@ public:
     FunctionBuilder(ModuleBuilder& mb, Function shell) : mb_(mb), f_(std::move(shell)) {}
     Function body(const ir::Function& f);
     Function global_init(const ir::GlobalVar& g);
+    // The call of `f` with a null `this`.
+    Function without_this(const ir::Function& f);
+    Function run_at_exit(const std::vector<const ir::Module::StaticLocalDtor*>& entries);
+    // Initialises the calling thread's `all` on its first call.
+    Function thread_init(const std::vector<const ir::GlobalVar*>& all);
     Function trap_only(std::string text);
-    // The program's initialiser: a call of each function, in order.
-    Function call_all(const std::vector<std::uint32_t>& ids);
+    // The program's initialiser: a call of each function, in order, and
+    // the registration of the objects destroyed at exit.
+    Function initialise_all(const std::vector<InitStep>& steps);
 
 private:
     // ---- instructions ----
@@ -146,20 +267,74 @@ private:
     void jump(BlockId b);
     void branch(Reg cond, BlockId yes, BlockId no);
     void trap(std::string text);
+    void call_contract_handler(const IrNode& n, const ir::Function& h);
     void trap_if(Reg cond, std::string text);
     Function finish();
+    void drop_unread();
+    void call_runtime(const char* name, std::vector<Reg> args);
 
     // ---- build_stmt.cpp ----
     void stmt(const IrNode& n);
     void stmt_body(const IrNode& n);
     void statement_or_value(const IrNode* n);
     void var_decl(const IrNode& n);
-    void initialise(const Place& p, const IrNode& init);
+    void initialise(const Place& p, const IrNode& init, const ir::Variable* owned = nullptr);
     void zero(const Place& p, const IrNode* at);
     void loop(const IrNode& n);
+    void return_value(const IrNode& n, const IrNode& e);
     void find_addressed(const IrNode& n);
     enum class Use { Value, Direct, Address };
     void find_addressed(const IrNode& n, Use use);
+
+    // ---- build_scope.cpp ----
+    void open_scope(const IrNode* block, const std::vector<ir::IrNodePtr>& cleanup);
+    void close_scope();
+    // `v` exists now (`progress`: the construction step `n` is stamped
+    // for has completed).
+    void built(const ir::Variable* v);
+    void completed(const IrNode& n);
+    void set_built(Scope& s, Cleanup& c);
+    void run_cleanup(const Cleanup& c);
+    // The block to jump to that ends the scopes from `keep` on, as they
+    // are now, and goes on at `to`.
+    BlockId leave(std::size_t keep, BlockId to);
+    void go(std::string_view label);
+    void expect_built_in(const IrNode& loop);
+    // Runs `body`, a full-expression, then `cleanup` (a Block of
+    // destructor calls, or null).
+    void initialise_global(const ir::GlobalVar& g);
+    void full_expression(const IrNode* cleanup, const std::function<void()>& body);
+    void at_exit(const void* key, bool per_thread);
+    void guard_set(const ir::Variable& guard);
+
+    // ---- build_object.cpp ----
+    void build_object(const Place& p, const IrNode& n, const ir::Variable* owned);
+    void lend(const IrNode* n, const Place& p, const ir::Variable* owned,
+              std::vector<const ir::Variable*>& lent);
+    void copy_object(const Place& to, Place from, const IrNode* at);
+    Place temporary(TypePtr t, const IrNode* at);
+    Place object_value(const IrNode& n);       // of class or array type
+    bool discard_object(const IrNode& n);      // false: `n` is no object
+    Place construct(const IrNode& n);
+    void aggregate(const Place& p, const IrNode& n);
+    Place member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at);
+    void set_storage(const Place& p, ir::NsdmiMode mode, bool zeroed, const IrNode* at);
+    void defaults(const Place& p, ir::NsdmiMode mode, bool as_base, const IrNode* at);
+    void member_initialiser(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at);
+    void initialise_member(const Place& m, const IrNode& init);
+    void each_element(Reg base, TypePtr elem, Reg from, Reg to, bool backwards, const IrNode* at,
+                      const std::function<void(const Place&)>& body);
+    void destroy(const Place& p, const IrNode* at);
+    void call_constructor(const ir::Function& f, Reg object, const IrNode& n, std::size_t first);
+    Val new_object(const IrNode& n);
+    Val new_array(const IrNode& n);
+    void array_tail(const IrNode& n, Reg first, Reg count);
+    Val braced_new_array(const IrNode& n);
+    void delete_object(const IrNode& n);
+    Reg allocate(Reg size, TypePtr t);
+    void release(Reg p);
+    void call_deallocation(const ir::Deallocation& d, Reg p, Reg size, TypePtr t, const IrNode* at);
+    Reg convert_to_param(Reg v, const ir::Function& f, std::size_t i);
 
     // ---- build_expr.cpp ----
     Val value(const IrNode& n);         // may be a reference's address
@@ -172,9 +347,16 @@ private:
     Reg address_of(const Place& p);
     Val load(const Place& p, const IrNode* at);
     void store(const Place& p, Val v, const IrNode* at);
+    Place chosen(const IrNode& n);
+    void each_choice(const Place& p, const std::function<void(const Place&)>& f);
     Place assign(const IrNode& n, Val& stored);
     Place step(const IrNode& n, Val& result);
-    Val call(const IrNode& n);
+    // `built_at`: where a result of class type is built.
+    Val call(const IrNode& n, const Place* built_at = nullptr);
+    void emit_call(const ir::Function& f, std::vector<Reg> args, const IrNode* at);
+    Val fit(const Place& p, Val v);     // the value a bit-field then holds
+    Val load_bits(const Place& p);
+    void store_bits(const Place& p, Reg v);
     Val intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n);
     Val ternary(const IrNode& n);
     [[noreturn]] void never_reached(const IrNode& n);
@@ -197,13 +379,39 @@ private:
     Function f_;
     BlockId cur_ = 0;
     TypePtr returns_ = nullptr;
-    struct Loop { BlockId brk; BlockId cont; };
+    struct Loop { BlockId brk; BlockId cont; std::size_t scopes; };
     std::vector<Loop> loops_;
     std::unordered_map<std::string_view, BlockId> labels_;
     std::unordered_map<const ir::Variable*, Reg> var_regs_;
     std::unordered_map<const ir::Variable*, std::uint32_t> var_slots_;
     std::unordered_set<const ir::Variable*> addressed_;
     std::vector<Reg> entry_zeros_;
+    std::vector<Scope> scopes_;
+    unsigned conditional_ = 0;   // how many conditions the code being built
+                                 // depends on
+    struct Conditional {
+        explicit Conditional(unsigned& n) : n_(n) { ++n_; }
+        ~Conditional() { --n_; }
+        Conditional(const Conditional&) = delete;
+        Conditional& operator=(const Conditional&) = delete;
+        unsigned& n_;
+    };
+    // Registers of the builder's own; what writes one nobody reads goes.
+    std::unordered_set<Reg> bookkeeping_;
+    std::unordered_set<const ir::Variable*> params_;
+    // Variables whose object is not in a slot of its own.
+    std::unordered_map<const ir::Variable*, Place> placed_;
+    Place result_;                                   // of class type
+    const ir::Variable* result_slot_ = nullptr;      // built at `result_`
+    Reg return_reg_ = kNoReg;
+    BlockId return_block_ = kNoBlock;
+    bool static_temporaries_ = false;    // they live as long as the program
+    bool thread_temporaries_ = false;    // or the thread
+    std::unordered_set<const ir::Variable*> zero_filled_;   // by a `ZeroFill`
+    std::unordered_map<const ir::Variable*, int> guard_sets_;
+    std::vector<const ir::Variable*> reached_statics_;
+    struct ArrayTail { const IrNode* allocation; Reg first; Reg count; };
+    std::vector<ArrayTail> array_tails_;             // braced array news
 };
 
 }  // namespace lir

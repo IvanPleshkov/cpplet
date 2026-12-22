@@ -1,0 +1,42 @@
+func @0:main() -> i32
+  slot s0 size 8 align 4 ; s
+bb0:
+  %0 = const i32 0
+  %1 = const i32 0
+  %0 = copy i32 %1
+  br bb1
+bb1:
+  %2 = copy i32 %0
+  %3 = const i32 2
+  %4 = slt i32 %2, %3
+  cond_br %4, bb2, bb3
+bb2:
+  %5 = slot_addr s0
+  %6 = const i32 1
+  store i32 [%5], %6
+  %7 = const i32 2
+  store i32 [%5 + 4], %7
+  %8 = slot_addr s0
+  %9 = load i32 [%8 + 4]
+  %10 = copy i32 %0
+  %11 = eq i32 %9, %10
+  cond_br %11, bb5, bb6
+bb3:
+  %16 = const i32 0
+  ret %16
+bb4:
+  %13 = copy i32 %0
+  %14 = const i32 1
+  %15 = add i32 %13, %14
+  %0 = copy i32 %15
+  br bb1
+bb5:
+  %12 = const i32 1
+  ret %12
+bb6:
+  br bb4
+func @1:init()
+bb0:
+  ret
+init @1:init
+entry @0:main

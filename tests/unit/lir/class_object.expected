@@ -1,0 +1,55 @@
+func @0:main() -> i32
+  slot s0 size 16 align 8 ; p
+  slot s1 size 16 align 8 ; q
+  slot s2 size 16 align 8 ; tmp
+  slot s3 size 16 align 8 ; tmp
+bb0:
+  %0 = slot_addr s0
+  %1 = const i32 3
+  call @1:make(%0, %1)
+  %2 = slot_addr s1
+  %3 = slot_addr s0
+  mem_move %2, %3, 16
+  %4 = slot_addr s2
+  %5 = const i32 4
+  call @1:make(%4, %5)
+  %6 = slot_addr s1
+  mem_move %6, %4, 16
+  %7 = slot_addr s3
+  %8 = slot_addr s1
+  mem_move %7, %8, 16
+  %9 = call @2:use(%7)
+  %10 = slot_addr s0
+  %11 = call @3:sum(%10)
+  %12 = add i32 %9, %11
+  ret %12
+func @1:make(%0: ptr, %1: i32)
+bb0:
+  %2 = copy i32 %1
+  store i32 [%0], %2
+  %3 = const i32 2
+  %4 = sext i32 %3 to i64
+  store i64 [%0 + 8], %4
+  ret
+func @2:use(%0: ptr) -> i32
+bb0:
+  %1 = load i32 [%0]
+  %2 = const i32 1
+  %3 = add i32 %1, %2
+  store i32 [%0], %3
+  %4 = call @3:sum(%0)
+  ret %4
+func @3:sum(%0: ptr) -> i32
+bb0:
+  %1 = copy ptr %0
+  %2 = load i32 [%1]
+  %3 = copy ptr %0
+  %4 = load i64 [%3 + 8]
+  %5 = trunc i64 %4 to i32
+  %6 = add i32 %2, %5
+  ret %6
+func @4:init()
+bb0:
+  ret
+init @4:init
+entry @0:main

@@ -1,0 +1,99 @@
+data $0:total size 4 align 4 = 0
+data $1:global size 4 align 4 = 0
+data $2:table size 8 align 4 = 02 00 00 00 03 0..
+data $3:__static_guard_0 size 1 align 1 = 0
+data $4:local size 4 align 4 = 0
+func @0:main() -> i32
+bb0:
+  %0 = call @2:f()
+  %1 = data_addr $1:global
+  %2 = load i32 [%1]
+  %3 = add i32 %0, %2
+  %4 = data_addr $2:table
+  %5 = load i32 [%4 + 4]
+  %6 = add i32 %3, %5
+  ret %6
+func @1:init_global()
+bb0:
+  %0 = data_addr $1:global
+  %1 = const i32 1
+  call @3:S(%0, %1)
+  ret
+func @2:f() -> i32
+bb0:
+  %0 = data_addr $3:__static_guard_0
+  %1 = load i8 [%0]
+  %2 = const i8 0
+  %3 = const i8 0
+  %4 = ne i8 %1, %3
+  %5 = eq i8 %4, %2
+  cond_br %5, bb1, bb2
+bb1:
+  %6 = const i8 1
+  %7 = data_addr $3:__static_guard_0
+  %8 = const i8 0
+  %9 = ne i8 %6, %8
+  store i8 [%7], %9
+  %10 = data_addr $4:local
+  %11 = const i32 4
+  call @3:S(%10, %11)
+  %12 = const i8 1
+  %13 = data_addr $3:__static_guard_0
+  %14 = const i8 0
+  %15 = ne i8 %12, %14
+  store i8 [%13], %15
+  %16 = func_addr @4:exit
+  rt cpl_at_exit(%16)
+  br bb2
+bb2:
+  %17 = data_addr $4:local
+  %18 = load i32 [%17]
+  ret %18
+func @3:S(%0: ptr, %1: i32)
+bb0:
+  %3 = copy i32 %1
+  %4 = copy ptr %0
+  store i32 [%4], %3
+  ret
+func @4:exit()
+bb0:
+  %0 = data_addr $3:__static_guard_0
+  %1 = load i8 [%0]
+  %2 = const i8 0
+  %3 = ne i8 %1, %2
+  cond_br %3, bb1, bb2
+bb1:
+  %4 = data_addr $4:local
+  call @5:~S(%4)
+  br bb2
+bb2:
+  ret
+func @5:~S(%0: ptr)
+bb0:
+  %1 = const ptr null
+  %2 = const i32 0
+  %3 = copy ptr %0
+  %4 = load i32 [%3]
+  %2 = copy i32 %4
+  %5 = data_addr $0:total
+  %1 = copy ptr %5
+  %6 = copy ptr %1
+  %7 = load i32 [%6]
+  %8 = copy i32 %2
+  %9 = add i32 %7, %8
+  %10 = copy ptr %1
+  store i32 [%10], %9
+  ret
+func @6:exit()
+bb0:
+  %0 = data_addr $1:global
+  call @5:~S(%0)
+  ret
+func @7:init()
+bb0:
+  call @1:init_global()
+  %0 = func_addr @6:exit
+  rt cpl_at_exit(%0)
+  ret
+init @7:init
+entry @0:main

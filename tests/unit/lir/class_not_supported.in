@@ -1,3 +1,0 @@
-// Every construct without a translation is named, each once.
-struct S { int x; ~S() {} };
-int main() { S s; return 0; }

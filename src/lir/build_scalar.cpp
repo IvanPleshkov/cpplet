@@ -306,6 +306,7 @@ Place FunctionBuilder::step(const IrNode& n, Val& result) {
         after = convert({op(Op::Add, s.ty, resize(before, s.ty, s.sgn).reg, constant(s.ty, delta)), s.sgn},
                         p.type, &n);
     }
+    after = fit(p, after);
     store(p, after, &n);
     result = n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec ? after : before;
     return p;

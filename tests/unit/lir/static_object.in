@@ -1,0 +1,7 @@
+// A static object is registered for destruction once it is complete.
+int total = 0;
+struct S { int v; S(int a) : v(a) {} ~S() { total += v; } };
+S global(1);
+constexpr struct { int a, b; } table{2, 3};
+int f() { static S local(4); return local.v; }
+int main() { return f() + global.v + table.b; }

@@ -6,7 +6,8 @@
 # Three outcomes besides PASS and FAIL's usual meaning:
 #   TODO  the generator does not support something the program uses yet;
 #   DIFF  the test is on tests/backend-c.txt, with its reason, and differs;
-#   a listed test that agrees is a FAIL: its line is stale.
+#   a listed test that agrees is a FAIL: its line is stale (for the default
+#   target; another one may lack what makes it differ).
 
 backend_init() {
     BACKEND="${CPPLET_BACKEND:-interp}"
@@ -16,6 +17,11 @@ backend_init() {
         *) echo "CPPLET_BACKEND=${BACKEND}: interp or c" >&2; exit 2 ;;
     esac
     export BACKEND BACKEND_LIST
+    # For the generated programs: memory from the allocator starts as garbage,
+    # and a test may leak.
+    if [[ "${BACKEND}" == "c" ]]; then
+        export MALLOC_PERTURB_="${MALLOC_PERTURB_:-165}" ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+    fi
 }
 
 # The kinds that execute a program through `--execute`. $1 = kind.
@@ -65,7 +71,10 @@ backend_verdict() {
     fi
     reason="$(backend_listed_reason "${1#./}")"
     if [[ -n "${reason}" ]]; then
-        if [[ "${ok}" -eq 1 ]]; then echo "STALE"; else echo "DIFF ${reason}"; fi
+        # (another target may not have what makes it differ: padding, say)
+        if [[ "${ok}" -eq 0 ]]; then echo "DIFF ${reason}"
+        elif [[ -n "${TARGET_CANON}" ]]; then echo "PASS"
+        else echo "STALE"; fi
     elif [[ "${ok}" -eq 1 ]]; then echo "PASS"
     else echo "FAIL"; fi
 }

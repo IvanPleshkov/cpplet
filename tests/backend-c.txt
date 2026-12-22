@@ -5,6 +5,7 @@
 
 # --- An unspecified value the interpreter pins to its own.
 tests/unit/tree_interp/t7b_global_address_determinism.in pins the interpreter's own addresses
+tests/unit/tree_interp/t7a_heap_first_fit_quarantine.in pins the order the interpreter's heap reuses addresses in
 
 # --- Undefined or erroneous behaviour: the interpreter reports it, generated
 # --- code does what the processor does.
@@ -38,6 +39,57 @@ tests/unit/tree_interp/t7c2b_ub_indeterminate_subscript_diagnosed.in undefined: 
 tests/unit/tree_interp/t7c2b_ub_indeterminate_switch_diagnosed.in undefined: reads an uninitialised variable
 tests/unit/tree_interp/t7c2b_ub_indeterminate_to_integer_diagnosed.in undefined: reads an uninitialised variable
 tests/unit/tree_interp/t7c2b_ub_indeterminate_widen_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/class_conversion_indirect_nonconst_ref_diagnosed.in ill-formed: binds a B& to an object of another class
+tests/unit/tree_interp/heap_free_reuses_by_capacity_oob_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/heap_oob_pointer_arith_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/heap_oob_pointer_step_back_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/heap_oob_pointer_step_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/heap_oob_subscript_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/heap_oob_through_convert_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/memmove_count_above_int64_max_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/pointer_provenance_survives_value_shrink_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/t7a_ub_dangling_arith_diagnosed.in undefined: arithmetic on a dangling pointer
+tests/unit/tree_interp/t7a_ub_delete_mismatch_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7a_ub_double_delete_diagnosed.in undefined: deletes an object twice
+tests/unit/tree_interp/t7a_ub_invalid_bool_diagnosed.in undefined: reads a bool that is neither 0 nor 1
+tests/unit/tree_interp/t7a_ub_long_double_padding_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7a_ub_memcpy_keeps_uninit_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7a_ub_misaligned_diagnosed.in undefined: a misaligned access
+tests/unit/tree_interp/t7a_ub_oob_char_view_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/t7a_ub_placed_after_dtor_read_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7a_ub_placed_invalid_bool_diagnosed.in undefined: reads a bool that is neither 0 nor 1
+tests/unit/tree_interp/t7a_ub_placed_member_bytes_after_dtor_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7a_ub_ptr_diff_alloc_diagnosed.in undefined: subtracts pointers into different objects
+tests/unit/tree_interp/t7a_ub_uaf_exposed_quarantine_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7a_ub_uaf_reused_address_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7a_ub_uninit_read_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7a_ub_use_after_free_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7c2b_ub_bit_cast_indeterminate_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c2c_ub_dangling_returned_local_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7c2c_ub_reference_member_dangling_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7c2c_ub_reference_member_unbound_diagnosed.in undefined: uses an unbound reference member
+tests/unit/tree_interp/t7c2d_ub_array_cookie_corrupted_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7c2d_ub_delete_array_interior_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7c2d_ub_delete_array_through_base_diagnosed.in undefined: deletes a derived object through a base without a virtual destructor
+tests/unit/tree_interp/t7c2d_ub_delete_scalar_of_array_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7c2d_ub_delete_through_nonvirtual_base_diagnosed.in undefined: deletes a derived object through a base without a virtual destructor
+tests/unit/tree_interp/t7c2d_ub_no_cookie_read_before_array_diagnosed.in undefined: leaves the bounds of an object
+tests/unit/tree_interp/t7c_ub_aggregate_padding_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_bitfield_unwritten_bits_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_bitfield_unwritten_low_bits_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_byvalue_param_indeterminate_member_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_class_member_default_init_local_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_class_member_default_init_placement_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_class_member_default_init_read_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_copied_indeterminate_member_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c_ub_copied_pointer_member_dangling_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7c_ub_dangling_class_member_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7c_ub_defaulted_ctor_default_init_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7d2b_ub_delete_expression_form_mismatch_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7d2b_ub_operator_delete_form_mismatch_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7d2b_ub_operator_delete_wrong_size_diagnosed.in undefined: a deallocation that does not match the allocation
+tests/unit/tree_interp/t7e_aggregate_indeterminate_member_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7e_aggregate_padding_reset_diagnosed.in undefined: reads an uninitialised object
 
-@passed tests/unit 1475
-@passed tests/std 88
+@passed tests/unit 4067
+@passed tests/std 694

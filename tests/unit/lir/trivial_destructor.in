@@ -1,0 +1,10 @@
+// A destructor that does nothing is not called, nor tracked.
+struct M { int a; ~M() {} };
+struct S { M m; int b; };
+int main() {
+    for (int i = 0; i < 2; ++i) {
+        S s{{1}, 2};
+        if (s.b == i) return 1;
+    }
+    return 0;
+}

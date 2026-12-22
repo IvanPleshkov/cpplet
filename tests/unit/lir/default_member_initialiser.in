@@ -1,0 +1,9 @@
+// A constructor applies the default member initialisers of the members it
+// does not initialise; an aggregate applies them in place.
+struct A { int a = 1; int b = 2; A(int v) : a(v) {} };
+struct G { int c; int d = 5; };
+int main() {
+    A x(3);
+    G g{4};
+    return x.a + x.b + g.c + g.d;
+}

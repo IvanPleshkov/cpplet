@@ -1,2 +1,1 @@
-struct S { int x; ~S() {} };
-int main() { S s; return 0; }
+int main() { throw 1; }

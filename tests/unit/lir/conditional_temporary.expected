@@ -1,0 +1,64 @@
+data $0:total size 4 align 4 = 0
+func @0:main(%0: i32, %1: ptr) -> i32
+  slot s0 size 4 align 4 ; __tmp_0
+bb0:
+  %2 = const i8 0
+  %3 = const i32 0
+  %4 = copy i32 %0
+  %5 = const i32 1
+  %6 = slt i32 %5, %4
+  cond_br %6, bb1, bb2
+bb1:
+  %8 = slot_addr s0
+  %9 = slot_addr s0
+  %10 = const i32 3
+  call @1:S(%9, %10)
+  %2 = const i8 1
+  %11 = load i32 [%8]
+  %7 = copy i32 %11
+  br bb3
+bb2:
+  %12 = const i32 0
+  %7 = copy i32 %12
+  br bb3
+bb3:
+  %3 = copy i32 %7
+  cond_br %2, bb5, bb4
+bb4:
+  %14 = copy i32 %3
+  %15 = data_addr $0:total
+  %16 = load i32 [%15]
+  %17 = add i32 %14, %16
+  ret %17
+bb5:
+  %13 = slot_addr s0
+  call @2:~S(%13)
+  %2 = const i8 0
+  br bb4
+func @1:S(%0: ptr, %1: i32)
+bb0:
+  %3 = copy i32 %1
+  %4 = copy ptr %0
+  store i32 [%4], %3
+  ret
+func @2:~S(%0: ptr)
+bb0:
+  %1 = const ptr null
+  %2 = const i32 0
+  %3 = copy ptr %0
+  %4 = load i32 [%3]
+  %2 = copy i32 %4
+  %5 = data_addr $0:total
+  %1 = copy ptr %5
+  %6 = copy ptr %1
+  %7 = load i32 [%6]
+  %8 = copy i32 %2
+  %9 = add i32 %7, %8
+  %10 = copy ptr %1
+  store i32 [%10], %9
+  ret
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

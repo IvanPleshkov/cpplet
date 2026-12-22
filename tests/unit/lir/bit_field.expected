@@ -1,0 +1,100 @@
+func @0:main() -> i32
+  slot s0 size 4 align 4 ; x
+bb0:
+  %30 = const ptr null
+  %31 = const i32 0
+  %0 = slot_addr s0
+  %1 = const i32 5
+  %2 = const i32 29
+  %3 = shl i32 %1, %2
+  %4 = lshr i32 %3, %2
+  %5 = zext i32 %4 to i64
+  %6 = trunc i64 %5 to i8
+  %7 = load i8 [%0]
+  %8 = const i8 -8
+  %9 = and i8 %7, %8
+  %10 = const i8 7
+  %11 = and i8 %6, %10
+  %12 = or i8 %9, %11
+  store i8 [%0], %12
+  %13 = const i32 3
+  %14 = neg i32 %13
+  %15 = const i32 23
+  %16 = shl i32 %14, %15
+  %17 = ashr i32 %16, %15
+  %18 = zext i32 %17 to i64
+  %19 = const i64 3
+  %20 = shl i64 %18, %19
+  %21 = trunc i64 %20 to i16
+  %22 = load i16 [%0]
+  %23 = const i16 -4089
+  %24 = and i16 %22, %23
+  %25 = const i16 4088
+  %26 = and i16 %21, %25
+  %27 = or i16 %24, %26
+  store i16 [%0], %27
+  %28 = const i32 7
+  %29 = trunc i32 %28 to i8
+  store i8 [%0 + 2], %29
+  %32 = const i32 2
+  %31 = copy i32 %32
+  %33 = slot_addr s0
+  %30 = copy ptr %33
+  %34 = copy ptr %30
+  %35 = load i16 [%34]
+  %36 = zext i16 %35 to i64
+  %37 = const i64 52
+  %38 = shl i64 %36, %37
+  %39 = const i64 55
+  %40 = ashr i64 %38, %39
+  %41 = trunc i64 %40 to i32
+  %42 = copy i32 %31
+  %43 = add i32 %41, %42
+  %44 = const i32 23
+  %45 = shl i32 %43, %44
+  %46 = ashr i32 %45, %44
+  %47 = copy ptr %30
+  %48 = const i32 23
+  %49 = shl i32 %46, %48
+  %50 = ashr i32 %49, %48
+  %51 = const i32 23
+  %52 = shl i32 %50, %51
+  %53 = ashr i32 %52, %51
+  %54 = zext i32 %53 to i64
+  %55 = const i64 3
+  %56 = shl i64 %54, %55
+  %57 = trunc i64 %56 to i16
+  %58 = load i16 [%47]
+  %59 = const i16 -4089
+  %60 = and i16 %58, %59
+  %61 = const i16 4088
+  %62 = and i16 %57, %61
+  %63 = or i16 %60, %62
+  store i16 [%47], %63
+  %64 = slot_addr s0
+  %65 = load i8 [%64]
+  %66 = zext i8 %65 to i64
+  %67 = const i64 61
+  %68 = shl i64 %66, %67
+  %69 = const i64 61
+  %70 = lshr i64 %68, %69
+  %71 = trunc i64 %70 to i32
+  %72 = slot_addr s0
+  %73 = load i16 [%72]
+  %74 = zext i16 %73 to i64
+  %75 = const i64 52
+  %76 = shl i64 %74, %75
+  %77 = const i64 55
+  %78 = ashr i64 %76, %77
+  %79 = trunc i64 %78 to i32
+  %80 = add i32 %71, %79
+  %81 = slot_addr s0
+  %82 = load i8 [%81 + 2]
+  %83 = zext i8 %82 to i32
+  %84 = add i32 %80, %83
+  ret %84
+func @1:init()
+bb0:
+  ret
+init @1:init
+entry @0:main

@@ -6848,14 +6848,8 @@ private:
                 // A program may declare its own `__cpp_contracts_invoke`:
                 // one of another shape is refused, never served (#2300
                 // T7d-4 review r1 S3: it was labelled internal).
-                const std::string proto =
-                    "the contract-violation handler protocol of std/contracts is"
-                    " `void __cpp_contracts_invoke(int, int, int, const char*,"
-                    " const char*, int)`";
-                if (invoke->params.size() != 6)
-                    boom("`__cpp_contracts_invoke` takes "
-                         + std::to_string(invoke->params.size())
-                         + " parameters: " + proto + " (refused)");
+                if (const std::string why = contract_handler_refusal(module_->target, *invoke); !why.empty())
+                    boom(why);
                 auto param_t = [&](std::size_t i) -> TypePtr {
                     return invoke->params[i] ? invoke->params[i]->type : nullptr;
                 };
@@ -6866,11 +6860,6 @@ private:
                 auto mk_cstr = [&](std::size_t i, const std::string& s) {
                     TypePtr pt = param_t(i);
                     TypePtr ct = pointee_of(pt);
-                    if (!ct || ct->kind != TypeKind::Int || !byte_repr(ct)
-                        || type_byte_size(module_->target, ct) != 1)
-                        boom("`__cpp_contracts_invoke`'s parameter "
-                             + std::to_string(i + 1) + " is no `const char*`: "
-                             + proto + " (refused)");
                     auto key = std::make_pair(ct, s);
                     auto it = shared_->contract_texts.find(key);
                     if (it == shared_->contract_texts.end()) {
@@ -6882,10 +6871,9 @@ private:
                     }
                     return gptr_val(pt, it->second);
                 };
-                const int sem_tag = (sem == 1) ? 2 : (sem == 2) ? 3 : 4;
                 std::vector<Value> args;
                 args.push_back(mk_int(0, n.int_value + 1));
-                args.push_back(mk_int(1, sem_tag));
+                args.push_back(mk_int(1, contract_semantic_tag(sem)));
                 args.push_back(mk_int(2, predicate_threw ? 2 : 1));
                 args.push_back(mk_cstr(3, std::string(n.text)));
                 args.push_back(mk_cstr(4, module_->source_file_path));

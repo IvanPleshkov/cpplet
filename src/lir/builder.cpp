@@ -1,7 +1,9 @@
 #include "lir/builder_internal.h"
 
+#include "ir/result_lend.h"
 #include "ir/softfloat.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -15,11 +17,6 @@ TypePtr strip_ref(TypePtr t) {
 }
 
 namespace {
-
-std::string leaf(std::string_view name) {
-    const std::size_t at = name.rfind("::");
-    return std::string(at == std::string_view::npos ? name : name.substr(at + 2));
-}
 
 // The bits of an arithmetic value and the machine type they are in.
 bool encode(const ir::Value& v, Ty& t, Wide& bits) {
@@ -69,9 +66,20 @@ bool calls_something(const IrNode& n) {
 
 // ---- the module -------------------------------------------------------------
 
+std::string ModuleBuilder::leaf(std::string_view name) {
+    const std::size_t at = name.rfind("::");
+    return std::string(at == std::string_view::npos ? name : name.substr(at + 2));
+}
+
 ModuleBuilder::ModuleBuilder(const ir::Module& m, ir::ConstantEvaluator& ev, std::vector<Problem>& problems)
     : ir(m), tg(m.target), ti(m.target.info), evaluator(ev), out(std::make_unique<Module>(m.target)),
-      problems_(problems) {}
+      replaced(ir::find_replaced_global_alloc_fns(m)), alloc(m.target, replaced), problems_(problems) {
+    for (const auto& d : m.static_local_dtors) {
+        if (!d.stmt || does_nothing(*d.stmt)) continue;
+        exit_entries_[d.global ? static_cast<const void*>(d.global) : d.object].push_back(&d);
+        if (d.guard) exit_guards_.insert(d.guard);
+    }
+}
 
 std::string ModuleBuilder::where(const IrNode& n) const {
     std::string s;
@@ -122,37 +130,93 @@ bool ModuleBuilder::is_signed(TypePtr t) const {
     return t && t->kind == TypeKind::Int && ti.is_signed(t->int_.kind);
 }
 
+// Not a class with an array member of no or a zero bound, or one that was
+// never completed: the interpreter makes no such object either.
+bool ModuleBuilder::has_layout(TypePtr t) const {
+    for (; t && t->kind == TypeKind::Array; t = t->array.elem)
+        if (t->array.size == 0) return false;
+    const ir::Class* c = class_of(t);
+    if (!c) return true;
+    const auto [it, fresh] = has_layout_.emplace(c, false);
+    if (!fresh) return it->second;
+    bool ok = !c->incomplete && ir::class_data_size(tg, c) >= 0;
+    for (std::size_t i = 0; ok && i < c->fields.size(); ++i)
+        ok = c->fields[i].type && ir::field_byte_offset(tg, c, i) >= 0 && has_layout(c->fields[i].type);
+    return has_layout_[c] = ok;
+}
+
 std::uint64_t ModuleBuilder::size_of(TypePtr t, const IrNode* at) const {
-    TypePtr e = t;
-    while (e && e->kind == TypeKind::Array) e = e->array.elem;
-    if (e && e->kind == TypeKind::Struct) unsupported(at, "a class object");
+    const TypePtr e = element_of(t);
     if (e && e->member_of) unsupported(at, "a pointer to member");
+    if (!has_layout(t)) unsupported(at, "an object of a class or array type without a valid layout");
     const std::int64_t n = ir::type_byte_size(tg, t);
     if (n < 0) unsupported(at, "an object of incomplete type");
     return static_cast<std::uint64_t>(n);
 }
 
-std::uint32_t ModuleBuilder::function(const ir::Function& f, const IrNode* at) {
-    if (const auto it = functions_.find(&f); it != functions_.end()) return it->second;
-    if (f.owning_class && ir::takes_this(f)) unsupported(at, "a member function");
+// The shell of `f`: its registers for the parameters (see the calling
+// convention in builder_internal.h) and its result.
+Function ModuleBuilder::signature(const ir::Function& f, const IrNode* at, bool with_this) {
     Function shell;
     shell.name = leaf(f.name);
-    for (const auto& p : f.params) {
-        const Ty t = scalar(p->type);
-        if (t == Ty::None) unsupported(at, "a class object as an argument");
+    const auto param = [&](Ty t) {
         shell.params.push_back(static_cast<Reg>(shell.regs.size()));
         shell.regs.push_back(t);
-    }
+    };
     if (!f.return_type) unsupported(at, "a function without a return type");
-    if (f.return_type->kind != TypeKind::Void) {
+    if (f.return_type->kind == TypeKind::Struct) {
+        param(Ty::Ptr);
+    } else if (f.return_type->kind != TypeKind::Void) {
         shell.result = scalar(f.return_type);
-        if (shell.result == Ty::None) unsupported(at, "a class object as a result");
+        if (shell.result == Ty::None) unsupported(at, "a pointer to member");
     }
+    for (std::size_t i = with_this ? 0 : 1; i < f.params.size(); ++i) {
+        const TypePtr t = f.params[i]->type;
+        const Ty m = t && t->kind == TypeKind::Struct ? Ty::Ptr : scalar(t);
+        if (m == Ty::None) unsupported(at, "a pointer to member");
+        param(m);
+    }
+    return shell;
+}
+
+std::uint32_t ModuleBuilder::add_function(Function shell, std::function<Function(FunctionBuilder&)> build) {
     const auto id = static_cast<std::uint32_t>(out->functions.size());
     out->functions.push_back(std::move(shell));
-    functions_.emplace(&f, id);
-    jobs_.push_back({id, &f, nullptr, {}});
+    jobs_.push_back({id, std::move(build)});
     return id;
+}
+
+std::uint32_t ModuleBuilder::function(const ir::Function& f, const IrNode* at) {
+    if (const auto it = functions_.find(&f); it != functions_.end()) return it->second;
+    const std::uint32_t id = add_function(signature(f, at, true), [&f](FunctionBuilder& b) { return b.body(f); });
+    functions_.emplace(&f, id);
+    return id;
+}
+
+std::uint32_t ModuleBuilder::function_value(const ir::Function& f, const IrNode* at) {
+    if (!ir::takes_this(f)) return function(f, at);
+    if (const auto it = plain_.find(&f); it != plain_.end()) return it->second;
+    const std::uint32_t id =
+        add_function(signature(f, at, false), [&f](FunctionBuilder& b) { return b.without_this(f); });
+    plain_.emplace(&f, id);
+    return id;
+}
+
+std::uint32_t ModuleBuilder::exit_function(const void* key) {
+    const auto entries = exit_entries_.find(key);
+    if (entries == exit_entries_.end()) return kNoReg;
+    if (const auto it = exits_.find(key); it != exits_.end()) return it->second;
+    Function shell;
+    shell.name = "exit";
+    const auto& list = entries->second;
+    const std::uint32_t id = add_function(std::move(shell), [&list](FunctionBuilder& b) { return b.run_at_exit(list); });
+    exits_.emplace(key, id);
+    return id;
+}
+
+const ir::Variable* ModuleBuilder::exit_guard(const ir::Variable* v) const {
+    const auto it = exit_entries_.find(v);
+    return it == exit_entries_.end() ? nullptr : it->second.front()->guard;
 }
 
 std::uint32_t ModuleBuilder::add_data(std::string name, TypePtr t, std::int64_t align, const IrNode* at) {
@@ -171,37 +235,62 @@ std::uint32_t ModuleBuilder::global(const ir::GlobalVar& g, const IrNode* at) {
     if (!g.type) unsupported(at, "a variable without a type");
     const std::uint32_t id = add_data(leaf(g.name), g.type, g.align_req, at);
     globals_.emplace(&g, id);
-    if (g.init_cleanup) unsupported(g.init_cleanup.get(), "a destructor");
     out->data[id].per_thread = g.is_thread_local;
     std::string failure;
     if (g.init && (g.is_constexpr || g.is_constinit) && required_constant(*g.init, g.type, id, failure)) return id;
-    if (g.init && !constant_data(*g.init, g.type, id)) {
-        if (g.is_thread_local) unsupported(at, "a namespace-scope thread_local with a dynamic initialiser");
-        Function shell;
-        shell.name = "init_" + leaf(g.name);
-        const auto fn = static_cast<std::uint32_t>(out->functions.size());
-        out->functions.push_back(std::move(shell));
-        init_functions_.emplace(&g, fn);
-        jobs_.push_back({fn, nullptr, &g, failure});
+    if (g.init ? !constant_data(*g.init, g.type, id) : has_defaults(g.type, ir::NsdmiMode::Eager)) {
+        if ((g.is_constexpr || g.is_constinit) && g.init && asks_constant_evaluated(*g.init))
+            unsupported(at, "a constant class object whose value depends on being one");
+        if (g.is_thread_local) {
+            coded_.emplace(&g, failure);
+        } else {
+            Function shell;
+            shell.name = "init_" + leaf(g.name);
+            init_functions_.emplace(&g, add_function(std::move(shell), [&g, failure](FunctionBuilder& b) {
+                return failure.empty() ? b.global_init(g) : b.trap_only(failure);
+            }));
+        }
+    }
+    if (g.is_thread_local && (coded_.count(&g) != 0 || exit_entries_.count(&g) != 0)) {
+        // [basic.start.dynamic]/7: a use of one initialises them all, in
+        // order; a templated one is by itself.
+        const ir::GlobalVar* const key = g.definition_on_use ? &g : nullptr;
+        if (thread_inits_.count(key) == 0) {
+            Function shell;
+            shell.name = key ? "ready_" + leaf(g.name) : "ready";
+            thread_inits_.emplace(key, add_function(std::move(shell), [this, key](FunctionBuilder& b) {
+                std::vector<const ir::GlobalVar*> all;
+                if (key) all.push_back(key);
+                else for (const auto& t : ir.globals)
+                    if (t && t->is_thread_local && !t->definition_on_use && globals_.count(t.get()) != 0) all.push_back(t.get());
+                return b.thread_init(all);
+            }));
+        }
     }
     return id;
 }
 
-std::uint32_t ModuleBuilder::static_local(const ir::Variable& v, const IrNode* at) {
+std::uint32_t ModuleBuilder::static_local(const ir::Variable& v, const IrNode* at, bool per_thread) {
     if (const auto it = statics_.find(&v); it != statics_.end()) return it->second;
     const std::uint32_t id = add_data(std::string(v.name), v.type, v.align_req, at);
-    out->data[id].per_thread = v.is_thread_local;
+    out->data[id].per_thread = v.is_thread_local || per_thread;
     statics_.emplace(&v, id);
     return id;
 }
 
-std::uint32_t ModuleBuilder::static_guard(const ir::Variable& v) {
-    const auto [it, fresh] = guards_.emplace(&v, 0u);
+std::uint32_t ModuleBuilder::thread_init(const ir::GlobalVar& g) const {
+    if (!g.is_thread_local) return kNoReg;
+    const auto it = thread_inits_.find(g.definition_on_use ? &g : nullptr);
+    return it == thread_inits_.end() ? kNoReg : it->second;
+}
+
+std::uint32_t ModuleBuilder::guard(const void* object, std::string_view name, bool per_thread) {
+    const auto [it, fresh] = guards_.emplace(object, 0u);
     if (fresh) {
         Data d;
-        d.name = "guard_" + std::string(v.name);
+        d.name = "guard_" + std::string(name);
         d.size = 1;
-        d.per_thread = v.is_thread_local;
+        d.per_thread = per_thread;
         it->second = static_cast<std::uint32_t>(out->data.size());
         out->data.push_back(std::move(d));
     }
@@ -296,14 +385,52 @@ bool ModuleBuilder::constant_address(const IrNode& n, Reloc& r) {
             r.offset += index.int_value * static_cast<std::int64_t>(size_of(base.type->array.elem, &n));
             return true;
         }
+        case IrKind::FieldAccess: {
+            const TypePtr o = n.children.empty() || !n.children[0] ? nullptr : n.children[0]->type;
+            const ir::Class* c = class_of(o);
+            if (!c || n.class_ref != c || n.field_index >= c->fields.size()
+                || n.field_index < c->virtual_subobjects.size()) return false;
+            const ir::Field& f = c->fields[n.field_index];
+            const std::int64_t off = ir::field_byte_offset(tg, c, n.field_index);
+            if (off < 0 || f.bit_width >= 0 || !f.type || f.type->kind == TypeKind::Reference
+                || !constant_address(*n.children[0], r))
+                return false;
+            r.offset += off;
+            return true;
+        }
         default: return false;
     }
 }
 
+// An aggregate whose parts are all constants.
+bool ModuleBuilder::constant_class(const IrNode& n, TypePtr t, Data& d, std::uint64_t at) {
+    const ir::Class* c = n.class_ref;
+    if (n.kind != IrKind::Construct || n.callee || !c || c != class_of(t) || ir::class_data_size(tg, c) < 0) return false;
+    for (const ir::AggregatePart& p : ir::aggregate_parts(n)) {
+        const ir::Field& f = c->fields[p.field];
+        const std::int64_t off = ir::field_byte_offset(tg, c, p.field);
+        if (p.field < c->virtual_subobjects.size() || off < 0 || f.bit_width >= 0) return false;
+        const TypePtr e = element_of(f.type);
+        if (e && e->member_of) return false;
+        const IrNode* init = nullptr;
+        if (p.kind == ir::AggregatePart::Child) init = ir::result_lend::construct_arg(n, p.child);
+        else if (p.kind == ir::AggregatePart::Initialiser) init = c->field_init_ir[p.field].get();
+        else if (has_defaults(f.type, ir::NsdmiMode::Eager, p.kind == ir::AggregatePart::BaseValueInit)
+                 || size_of(f.type, &n) == 0)
+            return false;
+        if (init && !constant_bytes(*init, f.type, d, at + static_cast<std::uint64_t>(off))) return false;
+    }
+    return true;
+}
+
 bool ModuleBuilder::constant_bytes(const IrNode& n, TypePtr t, Data& d, std::uint64_t at) {
     if (!t) return false;
+    if (t->kind == TypeKind::Struct) return constant_class(n, t, d, at);
     if (t->kind == TypeKind::Array) {
         if (n.kind != IrKind::Construct || n.class_ref || n.callee || n.children.size() > t->array.size) return false;
+        if (const TypePtr e = element_of(t);
+            !e || e->member_of || (n.children.size() < t->array.size && has_defaults(e, ir::NsdmiMode::Eager)))
+            return false;
         const std::uint64_t es = size_of(t->array.elem, &n);
         for (std::size_t i = 0; i < n.children.size(); ++i)
             if (n.children[i] && !constant_bytes(*n.children[i], t->array.elem, d, at + i * es)) return false;
@@ -313,7 +440,8 @@ bool ModuleBuilder::constant_bytes(const IrNode& n, TypePtr t, Data& d, std::uin
         if (n.kind == IrKind::NullPtrConst) return true;
         Reloc r;
         r.at = at;
-        if (n.kind == IrKind::GlobalRef || n.kind == IrKind::Subscript) return false;   // a read of a pointer
+        // (a read of a pointer)
+        if (n.kind == IrKind::GlobalRef || n.kind == IrKind::Subscript || n.kind == IrKind::FieldAccess) return false;
         if (scalar(t) == Ty::None || !constant_address(n, r)) return false;
         d.relocs.push_back(r);
         return true;
@@ -361,18 +489,21 @@ std::unique_ptr<Module> ModuleBuilder::run() {
     for (const auto& g : ir.globals)
         if (g && !g->definition_on_use && !g->declared_only)
             attempt([&] { global(*g, g->init.get()); });
-    while (!jobs_.empty()) {
-        const Job j = jobs_.front();
+    const auto work = [&] {
+        while (!jobs_.empty()) {
+        const Job j = std::move(jobs_.front());
         jobs_.pop_front();
         attempt([&] {
             FunctionBuilder b(*this, out->functions[j.id]);
-            Function f = j.body ? b.body(*j.body)
-                       : j.trap.empty() ? b.global_init(*j.init) : b.trap_only(j.trap);
+            Function f = j.build(b);
             f.address_taken = out->functions[j.id].address_taken;   // set while it was built
             out->functions[j.id] = std::move(f);
         });
-    }
+        }
+    };
+    work();
     attempt([&] { build_init(); });
+    work();   // what the objects' destruction at exit calls
     if (!problems_.empty()) return nullptr;
     if (const std::string fault = verify(*out); !fault.empty()) {
         problems_.push_back({0, 0, "internal: malformed LIR: " + fault});
@@ -381,38 +512,54 @@ std::unique_ptr<Module> ModuleBuilder::run() {
     return std::move(out);
 }
 
-// Constant initialisers are in the data already. Then what may still be
-// constant (`ordered_dynamic_init` unset), each after the variables its
-// initialiser names, then the rest by position ([basic.start.dynamic]).
+// Constant initialisers are in the data already. Of the others, a
+// `constexpr` or `constinit` variable comes first, the rest by position
+// ([basic.start.dynamic]); one the lowering did not prove dynamic
+// (`ordered_dynamic_init` unset) may still be constant, so it is
+// initialised before whatever reads it.
 void ModuleBuilder::build_init() {
-    std::vector<std::uint32_t> order, rest;
-    std::unordered_set<const ir::GlobalVar*> early;
+    std::vector<InitStep> order;
+    for (const auto& g : ir.globals)
+        if (g && (g->is_constexpr || g->is_constinit)) initialise(*g, order);
     for (const auto& g : ir.globals) {
-        const auto it = init_functions_.find(g.get());
-        if (it == init_functions_.end()) continue;
-        if (g->ordered_dynamic_init || (!g->init_ordered && calls_something(*g->init))) rest.push_back(it->second);
-        else early.insert(g.get());
+        if (!g) continue;
+        initialise(*g, order);
+        // An object is destroyed in the reverse of this order, whenever its
+        // bytes were set ([basic.start.term]/3).
+        if (globals_.count(g.get()) != 0 && exit_entries_.count(g.get()) != 0) order.push_back({kNoReg, g.get()});
     }
-    for (const auto& g : ir.globals) initialise_early(g.get(), early, order);
-    order.insert(order.end(), rest.begin(), rest.end());
     Function shell;
     shell.name = "init";
     FunctionBuilder b(*this, std::move(shell));
+    Function init = b.initialise_all(order);
     out->init = static_cast<std::uint32_t>(out->functions.size());
-    out->functions.push_back(b.call_all(order));
+    out->functions.push_back(std::move(init));
 }
 
-void ModuleBuilder::initialise_early(const ir::GlobalVar* g, std::unordered_set<const ir::GlobalVar*>& early,
-                                     std::vector<std::uint32_t>& order) {
-    if (early.erase(g) == 0) return;
-    std::vector<const IrNode*> work{g->init.get()};
+void ModuleBuilder::initialise(const ir::GlobalVar& g, std::vector<InitStep>& order) {
+    const auto fn = init_functions_.find(&g);
+    if (fn == init_functions_.end() || !initialised_.insert(&g).second) return;
+    // What the initialiser reads, itself or in what it calls. (A function
+    // or class seen for an earlier global has nothing left to initialise.)
+    std::vector<const IrNode*> work;
+    const auto visit_class = [&](const ir::Class* c) {
+        if (!c || !walked_.insert(c).second) return;
+        for (const auto& i : c->field_init_ir) if (i) work.push_back(i.get());
+    };
+    if (g.init) work.push_back(g.init.get());
+    visit_class(class_of(element_of(g.type)));
     while (!work.empty()) {
         const IrNode* n = work.back();
         work.pop_back();
-        if (n->kind == IrKind::GlobalRef && n->global_ref) initialise_early(n->global_ref, early, order);
+        if (const ir::GlobalVar* r = n->kind == IrKind::GlobalRef ? n->global_ref : nullptr)
+            if (r->is_constexpr || r->is_constinit
+                || !(r->ordered_dynamic_init || (!r->init_ordered && r->init && calls_something(*r->init))))
+                initialise(*r, order);
+        if (n->callee && n->callee->body && walked_.insert(n->callee).second) work.push_back(n->callee->body.get());
+        visit_class(n->class_ref);
         for (const auto& c : n->children) if (c) work.push_back(c.get());
     }
-    order.push_back(init_functions_.at(g));
+    order.push_back({fn->second, nullptr});
 }
 
 std::unique_ptr<Module> build(const ir::Module& m, ir::ConstantEvaluator& evaluator,
@@ -483,13 +630,36 @@ Function FunctionBuilder::body(const ir::Function& f) {
         return finish();
     }
     find_addressed(*f.body);
-    for (std::size_t i = 0; i < f.params.size(); ++i) {
-        const ir::Variable& p = *f.params[i];
-        if (addressed_.count(&p) == 0 || p.type->kind == TypeKind::Reference) {
-            var_regs_.emplace(&p, f_.params[i]);
-            continue;
+    std::size_t next = 0;
+    if (is_object(returns_)) {
+        result_.addr = f_.params[next++];
+        result_.type = returns_;
+    }
+    for (const auto& param : f.params) {
+        const ir::Variable& p = *param;
+        const Reg r = f_.params[next++];
+        params_.insert(&p);
+        if (p.type->kind == TypeKind::Struct) {
+            Place o;
+            o.addr = r;
+            o.type = p.type;
+            o.object = &p;
+            placed_.emplace(&p, o);
+        } else if (addressed_.count(&p) == 0 || p.type->kind == TypeKind::Reference) {
+            var_regs_.emplace(&p, r);
+        } else {
+            store(variable(p, nullptr), {r}, nullptr);
         }
-        store(variable(p, nullptr), {f_.params[i]}, nullptr);
+    }
+    // The object every `return` names is built where the caller wants it.
+    if (result_.type) result_slot_ = ir::result_lend::return_slot(f);
+    if (result_slot_ && (result_slot_->is_static || result_slot_->is_thread_local || params_.count(result_slot_) != 0))
+        result_slot_ = nullptr;
+    if (result_slot_) placed_.emplace(result_slot_, result_);
+    if (f.most_derived_local) {   // (virtual bases are refused elsewhere)
+        const Reg r = constant(Ty::I8, 1);
+        bookkeeping_.insert(r);
+        var_regs_.emplace(f.most_derived_local, r);
     }
     stmt(*f.body);
     // Falling off the end: 0 from main ([basic.start.main]/5), nothing the
@@ -499,26 +669,80 @@ Function FunctionBuilder::body(const ir::Function& f) {
     return finish();
 }
 
+Function FunctionBuilder::without_this(const ir::Function& f) {
+    at(block());
+    std::vector<Reg> args = f_.params;
+    args.insert(args.begin() + (is_object(f.return_type) ? 1 : 0), constant(Ty::Ptr, 0));
+    const std::uint32_t id = mb_.function(f, nullptr);
+    const Reg r = f_.result == Ty::None ? kNoReg : reg(f_.result);
+    Inst& i = emit(Op::Call, f_.result, r);
+    i.id = id;
+    i.args = std::move(args);
+    emit(Op::Ret, f_.result, kNoReg, r);
+    return finish();
+}
+
 Function FunctionBuilder::global_init(const ir::GlobalVar& g) {
     at(block());
-    find_addressed(*g.init, g.type->kind == TypeKind::Reference ? Use::Address : Use::Value);
-    Place p;
-    p.type = g.type;
-    const std::uint32_t id = mb_.global(g, g.init.get());
-    if (g.type->kind == TypeKind::Reference) {
-        try {
-            const Reg a = address(*g.init);
-            p.addr = reg(Ty::Ptr);
-            emit(Op::DataAddr, Ty::Ptr, p.addr).id = id;
-            emit(Op::Store, Ty::Ptr, kNoReg, p.addr, a);
-        } catch (const NeverReached&) {}
-    } else {
-        p.addr = reg(Ty::Ptr);
-        emit(Op::DataAddr, Ty::Ptr, p.addr).id = id;
-        try { initialise(p, *g.init); } catch (const NeverReached&) {}
-    }
+    initialise_global(g);
     emit(Op::Ret, Ty::None, kNoReg);
     return finish();
+}
+
+// [basic.start.dynamic]/7: a thread initialises its own before its first
+// use of it, and destroys it when it ends.
+Function FunctionBuilder::thread_init(const std::vector<const ir::GlobalVar*>& all) {
+    at(block());
+    const Reg guard = reg(Ty::Ptr), done = reg(Ty::I8);
+    emit(Op::DataAddr, Ty::Ptr, guard).id = mb_.thread_guard(*all.front());
+    emit(Op::Load, Ty::I8, done, guard);
+    const BlockId first = block(), rest = block();
+    branch(done, rest, first);
+    at(first);
+    emit(Op::Store, Ty::I8, kNoReg, guard, constant(Ty::I8, 1));
+    thread_temporaries_ = true;
+    for (const ir::GlobalVar* g : all) {
+        if (const std::string* failure = mb_.initialised_by_code(*g)) {
+            if (failure->empty()) initialise_global(*g);
+            else trap(*failure);
+        }
+        at_exit(g, true);
+    }
+    jump(rest);
+    at(rest);
+    emit(Op::Ret, Ty::None, kNoReg);
+    return finish();
+}
+
+void FunctionBuilder::initialise_global(const ir::GlobalVar& g) {
+    static_temporaries_ = true;
+    const std::uint32_t id = mb_.global(g, g.init.get());
+    const auto here = [&] {
+        const Reg a = reg(Ty::Ptr);
+        emit(Op::DataAddr, Ty::Ptr, a).id = id;
+        return a;
+    };
+    Place p;
+    p.type = g.type;
+    if (!g.init) {
+        p.addr = here();
+        defaults(p, ir::NsdmiMode::Eager, false, nullptr);
+    } else {
+        const bool ref = g.type->kind == TypeKind::Reference;
+        find_addressed(*g.init, ref ? Use::Address : Use::Value);
+        if (g.init_cleanup) find_addressed(*g.init_cleanup);
+        full_expression(g.init_cleanup.get(), [&] {
+            try {
+                if (ref) {
+                    const Reg a = address(*g.init);
+                    emit(Op::Store, Ty::Ptr, kNoReg, here(), a);
+                } else {
+                    p.addr = here();
+                    initialise(p, *g.init, ir::construct_calls_ctor(*g.init) ? g.init->var_ref : nullptr);
+                }
+            } catch (const NeverReached&) {}
+        });
+    }
 }
 
 Function FunctionBuilder::trap_only(std::string text) {
@@ -527,11 +751,31 @@ Function FunctionBuilder::trap_only(std::string text) {
     return finish();
 }
 
-Function FunctionBuilder::call_all(const std::vector<std::uint32_t>& ids) {
+Function FunctionBuilder::initialise_all(const std::vector<InitStep>& steps) {
     at(block());
-    for (const std::uint32_t id : ids) emit(Op::Call, Ty::None, kNoReg).id = id;
+    for (const InitStep& s : steps) {
+        if (s.completed) at_exit(s.completed, false);
+        else emit(Op::Call, Ty::None, kNoReg).id = s.call;
+    }
     emit(Op::Ret, Ty::None, kNoReg);
     return finish();
+}
+
+// What the builder keeps for itself (which objects exist) and no jump asks.
+void FunctionBuilder::drop_unread() {
+    if (bookkeeping_.empty()) return;
+    std::unordered_set<Reg> read;
+    for (const Block& b : f_.blocks)
+        for (const Inst& i : b.insts) {
+            read.insert(i.a);
+            read.insert(i.b);
+            read.insert(i.args.begin(), i.args.end());
+        }
+    const auto unread = [&](Reg r) { return bookkeeping_.count(r) != 0 && read.count(r) == 0; };
+    for (Block& b : f_.blocks)
+        b.insts.erase(std::remove_if(b.insts.begin(), b.insts.end(),
+                                     [&](const Inst& i) { return i.op == Op::Const && unread(i.dst); }),
+                      b.insts.end());
 }
 
 // Variables start at zero (a loop may pass their declaration twice, a jump
@@ -572,6 +816,7 @@ Function FunctionBuilder::finish() {
         if (last.other != kNoBlock) last.other = number[last.other];
     }
     f_.blocks = std::move(kept);
+    drop_unread();
     return std::move(f_);
 }
 

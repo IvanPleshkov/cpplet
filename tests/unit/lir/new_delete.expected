@@ -1,0 +1,162 @@
+func @0:main() -> i32
+bb0:
+  %0 = const ptr null
+  %4 = const ptr null
+  %27 = const ptr null
+  %45 = const i32 0
+  %1 = const i64 4
+  %2 = const i64 16
+  %3 = rt cpl_allocate(%1, %2)
+  call @1:S(%3)
+  %0 = copy ptr %3
+  %5 = const i32 3
+  %6 = const i32 0
+  %7 = slt i32 %5, %6
+  cond_br %7, bb1, bb2
+bb1:
+  trap "new[]: negative element count"
+bb2:
+  %8 = sext i32 %5 to i64
+  %10 = const i64 4611686018427387901
+  %11 = ult i64 %10, %8
+  cond_br %11, bb4, bb5
+bb3:
+  %4 = copy ptr %9
+  %28 = const i32 4
+  %29 = const i32 0
+  %30 = slt i32 %28, %29
+  cond_br %30, bb9, bb10
+bb4:
+  trap "new[]: the array size overflows the address space"
+bb5:
+  %12 = const i64 8
+  %13 = const i64 4
+  %14 = mul i64 %8, %13
+  %15 = add i64 %14, %12
+  %16 = const i64 16
+  %17 = rt cpl_allocate(%15, %16)
+  store i64 [%17], %8
+  %18 = const i64 8
+  %19 = ptr_add ptr %17, %18
+  %20 = const i64 0
+  %21 = copy i64 %20
+  br bb6
+bb6:
+  %22 = ult i64 %21, %8
+  cond_br %22, bb7, bb8
+bb7:
+  %23 = const i64 1
+  %24 = const i64 4
+  %25 = mul i64 %21, %24
+  %26 = ptr_add ptr %19, %25
+  call @1:S(%26)
+  %21 = add i64 %21, %23
+  br bb6
+bb8:
+  %9 = copy ptr %19
+  br bb3
+bb9:
+  trap "new[]: negative element count"
+bb10:
+  %31 = sext i32 %28 to i64
+  %33 = const i64 4611686018427387903
+  %34 = ult i64 %33, %31
+  cond_br %34, bb12, bb13
+bb11:
+  %27 = copy ptr %32
+  %46 = copy ptr %0
+  %47 = load i32 [%46]
+  %48 = const i32 2
+  %49 = copy ptr %4
+  %50 = load i32 [%49 + 8]
+  %51 = add i32 %47, %50
+  %52 = const i32 3
+  %53 = copy ptr %27
+  %54 = load i32 [%53 + 12]
+  %55 = add i32 %51, %54
+  %45 = copy i32 %55
+  %56 = copy ptr %0
+  %57 = const ptr null
+  %58 = ne ptr %56, %57
+  cond_br %58, bb14, bb15
+bb12:
+  trap "new[]: the array size overflows the address space"
+bb13:
+  %35 = const i64 0
+  %36 = const i64 4
+  %37 = mul i64 %31, %36
+  %38 = add i64 %37, %35
+  %39 = const i64 16
+  %40 = rt cpl_allocate(%38, %39)
+  %41 = const i8 0
+  %42 = zext i8 %41 to i32
+  %43 = const i64 4
+  %44 = mul i64 %31, %43
+  rt cpl_memset(%40, %42, %44)
+  %32 = copy ptr %40
+  br bb11
+bb14:
+  call @2:~S(%56)
+  %59 = const i64 4
+  rt cpl_release(%56)
+  br bb15
+bb15:
+  %60 = copy ptr %4
+  %61 = const ptr null
+  %62 = ne ptr %60, %61
+  cond_br %62, bb16, bb17
+bb16:
+  %63 = const i64 0
+  %64 = const i64 -8
+  %65 = ptr_add ptr %60, %64
+  %66 = load i64 [%65]
+  %67 = const i64 0
+  %68 = copy i64 %66
+  br bb18
+bb17:
+  %78 = copy ptr %27
+  %79 = const ptr null
+  %80 = ne ptr %78, %79
+  cond_br %80, bb21, bb22
+bb18:
+  %69 = ult i64 %67, %68
+  cond_br %69, bb19, bb20
+bb19:
+  %70 = const i64 1
+  %68 = sub i64 %68, %70
+  %71 = const i64 4
+  %72 = mul i64 %68, %71
+  %73 = ptr_add ptr %60, %72
+  call @2:~S(%73)
+  br bb18
+bb20:
+  %74 = const i64 8
+  %75 = const i64 4
+  %76 = mul i64 %66, %75
+  %77 = add i64 %76, %74
+  rt cpl_release(%65)
+  br bb17
+bb21:
+  %81 = const i64 0
+  rt cpl_release(%78)
+  br bb22
+bb22:
+  %82 = copy i32 %45
+  ret %82
+func @1:S(%0: ptr)
+bb0:
+  %2 = copy ptr %0
+  %3 = const i32 1
+  store i32 [%2], %3
+  ret
+func @2:~S(%0: ptr)
+bb0:
+  %1 = const i32 0
+  %2 = copy ptr %0
+  store i32 [%2], %1
+  ret
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

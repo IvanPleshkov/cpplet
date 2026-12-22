@@ -1,5 +1,8 @@
 #include "lir/builder_internal.h"
 
+#include "ir/result_lend.h"
+
+#include <algorithm>
 #include <stdexcept>
 
 // Statements and declarations.
@@ -16,29 +19,88 @@ void FunctionBuilder::statement_or_value(const IrNode* n) {
     }
 }
 
+// std/contracts: `(int kind, int semantic, int detection, const char*
+// comment, const char* file, int line)`.
+void FunctionBuilder::call_contract_handler(const IrNode& n, const ir::Function& h) {
+    if (const std::string why = ir::contract_handler_refusal(mb_.tg, h); !why.empty()) {
+        trap(why);
+        return;
+    }
+    const auto number = [&](std::size_t i, std::int64_t v) {
+        const Ty t = mb_.scalar(h.params[i]->type);
+        if (!is_int(t)) unsupported(&n, "a contract-violation handler with this parameter");
+        return constant(t, v);
+    };
+    const auto text = [&](std::string s) {
+        s.push_back('\0');
+        const Reg p = reg(Ty::Ptr);
+        emit(Op::DataAddr, Ty::Ptr, p).id = mb_.text(s);
+        return p;
+    };
+    const int semantic = mb_.ir.contracts_semantic;
+    std::vector<Reg> args;
+    args.push_back(number(0, n.int_value + 1));
+    args.push_back(number(1, ir::contract_semantic_tag(semantic)));
+    args.push_back(number(2, 1));   // `predicate_false`
+    args.push_back(text(std::string(n.text)));
+    args.push_back(text(mb_.ir.source_file_path));
+    args.push_back(number(5, n.start_loc.line));
+    if (h.return_type && h.return_type->kind != TypeKind::Void)
+        unsupported(&n, "a contract-violation handler that returns a value");
+    const std::uint32_t id = mb_.function(h, &n);
+    Inst& c = emit(Op::Call, Ty::None, kNoReg);
+    c.id = id;
+    c.args = std::move(args);
+    if (semantic == 1) return;
+    // `enforce`: a handler that returns does not save the program.
+    trap(ir::contract_violation_text(n, &mb_.ir));
+}
+
 void FunctionBuilder::stmt(const IrNode& n) {
     try { stmt_body(n); } catch (const NeverReached&) {}
 }
 
 void FunctionBuilder::stmt_body(const IrNode& n) {
     const auto child = [&](std::size_t i) { return i < n.children.size() ? n.children[i].get() : nullptr; };
+    if (n.requires_constant_init && n.kind != IrKind::VarDecl) unsupported(&n, "a block-scope `constinit` class object");
     switch (n.kind) {
         case IrKind::Block:
-            if (!n.cleanup.empty()) unsupported(&n, "a destructor");
+            if (!n.cleanup.empty()) open_scope(&n, n.cleanup);
             for (const auto& c : n.children) if (c) stmt(*c);
+            if (!n.cleanup.empty()) close_scope();
             break;
         case IrKind::ExprStmt:
             if (child(0)) discard(*child(0));
+            completed(n);
             break;
         case IrKind::Return: {
             const IrNode* e = child(0);
-            if (!e || f_.result == Ty::None) {
-                if (e) discard(*e);
-                if (f_.result != Ty::None) unsupported(&n, "a return without a value");
-                emit(Op::Ret, Ty::None, kNoReg);
-            } else {
-                const Reg r = argument(*e, returns_);
+            Reg r = kNoReg;
+            if (e && result_.type) return_value(n, *e);
+            else if (e && f_.result != Ty::None) r = argument(*e, returns_);
+            else if (e) discard(*e);
+            else if (f_.result != Ty::None) unsupported(&n, "a return without a value");
+            // With objects to destroy: through one block for the function.
+            const bool plain = std::all_of(scopes_.begin(), scopes_.end(), [](const Scope& s) {
+                return std::all_of(s.items.begin(), s.items.end(),
+                                   [](const Cleanup& c) { return c.state == Cleanup::State::No; });
+            });
+            if (plain) {
                 emit(Op::Ret, f_.result, kNoReg, r);
+            } else {
+                if (return_block_ == kNoBlock) {
+                    return_block_ = block();
+                    const BlockId here = cur_;
+                    at(return_block_);
+                    if (r != kNoReg) {
+                        return_reg_ = reg(f_.result);
+                        entry_zeros_.push_back(return_reg_);
+                    }
+                    emit(Op::Ret, f_.result, kNoReg, return_reg_);
+                    at(here);
+                }
+                if (r != kNoReg) emit(Op::Copy, f_.result, return_reg_, r);
+                jump(leave(0, return_block_));
             }
             at(block());
             break;
@@ -48,6 +110,7 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             const BlockId yes = block(), no = block(), done = child(2) ? block() : no;
             if (!child(0)) unsupported(&n, "an `if` without a condition");
             branch(condition(*child(0)), yes, no);
+            const Conditional c(conditional_);
             at(yes);
             if (child(1)) stmt(*child(1));
             jump(done);
@@ -62,15 +125,18 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
         case IrKind::While: case IrKind::DoWhile: case IrKind::For: loop(n); break;
         case IrKind::Break: case IrKind::Continue:
             if (loops_.empty()) unsupported(&n, "a jump out of no loop");
-            jump(n.kind == IrKind::Break ? loops_.back().brk : loops_.back().cont);
+            jump(leave(loops_.back().scopes, n.kind == IrKind::Break ? loops_.back().brk : loops_.back().cont));
             at(block());
             break;
-        case IrKind::Goto: case IrKind::Label: {
+        case IrKind::Goto:
+            go(n.label_name);
+            at(block());
+            break;
+        case IrKind::Label: {
             const auto [it, fresh] = labels_.emplace(n.label_name, kNoBlock);
             if (fresh) it->second = block();
             const BlockId b = it->second;
             jump(b);
-            if (n.kind == IrKind::Goto) { at(block()); break; }
             at(b);
             if (child(0)) stmt(*child(0));
             break;
@@ -79,11 +145,23 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             trap(mb_.where(n));
             break;
         case IrKind::Throw: unsupported(&n, "`throw`");
-        case IrKind::Try: unsupported(&n, "`try`");
+        case IrKind::Try:
+            // A program with a `throw` is refused: no handler runs.
+            if (child(0)) stmt(*child(0));
+            break;
         case IrKind::ContractCheck: {
             if (mb_.ir.contracts_semantic == 0 || !child(0)) break;
-            if (mb_.ir.contract_violation_handler) unsupported(&n, "a contract-violation handler");
             const Reg ok = condition(*child(0));
+            if (const ir::Function* h = mb_.ir.contract_violation_handler;
+                h && h->body && mb_.ir.contracts_semantic != 3) {
+                const BlockId bad = block(), rest = block();
+                branch(ok, rest, bad);
+                at(bad);
+                call_contract_handler(n, *h);
+                jump(rest);
+                at(rest);
+                break;
+            }
             const std::string text = ir::contract_violation_text(n, &mb_.ir);
             if (mb_.ir.contracts_semantic != 1) {
                 trap_if(compare(Op::Eq, ok, constant(Ty::I8, 0)), text);
@@ -105,8 +183,19 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             at(rest);
             break;
         }
-        case IrKind::InitVPtrs: case IrKind::ZeroFill: case IrKind::NsdmiInit:
-            unsupported(&n, "the construction of a class object");
+        case IrKind::InitVPtrs: unsupported(&n, "a class with virtual functions or bases");
+        case IrKind::ZeroFill: break;   // see ModuleBuilder::wants_zero
+        case IrKind::NsdmiInit: {
+            const ir::Class* c = n.class_ref;
+            if (!c || !n.var_ref || !c->nsdmi_ctor_owned || n.field_index >= c->field_init_ir.size()
+                || !c->field_init_ir[n.field_index])
+                break;
+            Place object;
+            object.addr = load(variable(*n.var_ref, &n), &n).reg;
+            object.type = n.var_ref->type->pointee;
+            member_initialiser(object, c, n.field_index, &n);
+            break;
+        }
         default: discard(n);
     }
 }
@@ -115,6 +204,7 @@ void FunctionBuilder::loop(const IrNode& n) {
     const auto child = [&](std::size_t i) { return i < n.children.size() ? n.children[i].get() : nullptr; };
     const bool is_for = n.kind == IrKind::For;
     if (is_for && child(0)) stmt(*child(0));
+    expect_built_in(n);
     const IrNode* cond = child(is_for ? 1 : 0);
     const IrNode* body = child(is_for ? 3 : 1);
     const BlockId head = block(), inside = block(), done = block(), step = is_for ? block() : head;
@@ -122,8 +212,9 @@ void FunctionBuilder::loop(const IrNode& n) {
     at(head);
     if (cond) branch(condition(*cond), inside, done);
     else jump(inside);
+    const Conditional c(conditional_);
     at(inside);
-    loops_.push_back({done, step});
+    loops_.push_back({done, step, scopes_.size()});
     if (body) stmt(*body);
     loops_.pop_back();
     jump(step);
@@ -164,7 +255,12 @@ void FunctionBuilder::var_decl(const IrNode& n) {
             if (mb_.required_constant(*init, v.type, id, failure)) return;
             if (!failure.empty()) { trap(failure); return; }
         }
-        if (!init || mb_.constant_data(*init, v.type, id)) return;
+        if (n.requires_constant_init && is_object(v.type)) unsupported(&n, "a block-scope `constinit` class object");
+        const ir::NsdmiMode mode = n.ctor_init_storage ? ir::NsdmiMode::CtorOwned : ir::NsdmiMode::Eager;
+        const bool dynamic = init ? !mb_.constant_data(*init, v.type, id) : mb_.has_defaults(v.type, mode);
+        const bool ends = mb_.exit_function(&v) != kNoReg;
+        if (!dynamic && !ends) return;
+        if (!dynamic && mb_.exit_guard(&v)) { reached_statics_.push_back(&v); return; }
         const Reg guard = reg(Ty::Ptr), done = reg(Ty::I8);
         emit(Op::DataAddr, Ty::Ptr, guard).id = mb_.static_guard(v);
         emit(Op::Load, Ty::I8, done, guard);
@@ -172,80 +268,39 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         branch(done, rest, first);
         at(first);
         emit(Op::Store, Ty::I8, kNoReg, guard, constant(Ty::I8, 1));
-        if (ref) bind(*init);
-        else initialise(variable(v, &n), *init);
+        {
+            const Conditional c(conditional_);
+            if (dynamic && ref) bind(*init);
+            else if (dynamic && init) initialise(variable(v, &n), *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
+            else if (dynamic) defaults(variable(v, &n), mode, false, &n);
+            if (ends && mb_.exit_guard(&v)) reached_statics_.push_back(&v);
+            else if (ends) at_exit(&v, v.is_thread_local);
+        }
         jump(rest);
         at(rest);
         return;
     }
     if (ref) {
         if (init) bind(*init);
+        completed(n);
         return;
     }
     // [expr.const]/20 (#691) — the initialiser of a `constexpr` variable is
     // evaluated at compile time where it can be.
-    if (v.is_constexpr && init && ir::const_evaluable_init(*init, false) && ir::init_has_call(*init))
+    if (v.is_constexpr && init && !is_object(v.type) && ir::const_evaluable_init(*init, false) && ir::init_has_call(*init))
         if (const std::optional<Wide> bits = mb_.constant(*init, v.type)) {
             store(variable(v, &n), constant_value(v.type, *bits), &n);
             return;
         }
     const Place p = variable(v, &n);
-    if (init) initialise(p, *init);
-    else if (!n.children.empty() || n.bool_value) zero(p, &n);
-}
-
-void FunctionBuilder::zero(const Place& p, const IrNode* at) {
-    if (p.var != kNoReg || mb_.scalar(p.type) != Ty::None) {
-        store(p, constant_value(p.type, Wide{}), at);
-        return;
+    if (init) {
+        initialise(p, *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
+    } else {
+        const bool zeroed = !n.children.empty() || n.bool_value || zero_filled_.count(&v) != 0;
+        set_storage(p, n.ctor_init_storage ? ir::NsdmiMode::CtorOwned : ir::NsdmiMode::Eager, zeroed, &n);
     }
-    const Reg a = address_of(p), z = constant(Ty::I8, 0);
-    emit(Op::MemFill, Ty::None, kNoReg, a, z).imm = Wide::from_u64(mb_.size_of(p.type, at));
-}
-
-// Builds `init`'s value in `p`.
-void FunctionBuilder::initialise(const Place& p, const IrNode& init) {
-    if (!p.type) unsupported(&init, "an object without a type");
-    if (p.type->kind != TypeKind::Array) {
-        store(p, convert(scalar(init), p.type, &init), &init);
-        return;
-    }
-    const TypePtr elem = p.type->array.elem;
-    switch (init.kind) {
-        case IrKind::Construct: {
-            if (init.class_ref || init.callee) unsupported(&init, "a class object in an array");
-            const std::uint64_t size = mb_.size_of(elem, &init);
-            if (init.children.size() > p.type->array.size) unsupported(&init, "more initialisers than elements");
-            if (init.children.size() < p.type->array.size) zero(p, &init);
-            for (std::size_t i = 0; i < init.children.size(); ++i) {
-                if (!init.children[i]) continue;
-                Place e = p;
-                e.off += static_cast<std::int64_t>(i * size);
-                e.type = strip_ref(elem);
-                initialise(e, *init.children[i]);
-            }
-            return;
-        }
-        case IrKind::ExprBlock:
-            for (std::size_t i = 0; i + 1 < init.children.size(); ++i)
-                if (init.children[i]) stmt(*init.children[i]);
-            if (!init.children.empty() && init.children.back()) initialise(p, *init.children.back());
-            return;
-        case IrKind::Placeholder:
-            trap(mb_.where(init));
-            return;
-        default: {
-            // Another array's value: its bytes.
-            const IrNode& from = init.kind == IrKind::LValueToRValue && !init.children.empty() && init.children[0]
-                                     ? *init.children[0] : init;
-            const Place q = place(from);
-            if (!q.type || q.type->kind != TypeKind::Array
-                || mb_.size_of(q.type, &init) != mb_.size_of(p.type, &init) || mb_.size_of(elem, &init) == 0)
-                unsupported(&init, "an array initialised from this expression");
-            const Reg to = address_of(p), src = address_of(q);
-            emit(Op::MemMove, Ty::None, kNoReg, to, src).imm = Wide::from_u64(mb_.size_of(p.type, &init));
-        }
-    }
+    built(&v);
+    completed(n);
 }
 
 // Which variables need an address. `use` is how `n` is evaluated: for its
@@ -259,7 +314,45 @@ void FunctionBuilder::find_addressed(const IrNode& n, Use use) {
     const auto rest = [&](std::size_t from) {
         for (std::size_t i = from; i < n.children.size(); ++i) visit(i, Use::Value);
     };
+    for (const auto& c : n.cleanup) if (c) find_addressed(*c);
+    const auto arguments = [&](const std::vector<std::unique_ptr<ir::Variable>>& params, std::size_t first, std::size_t param) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (i < first || !n.children[i]) { visit(i, Use::Value); continue; }
+            const TypePtr t = param < params.size() ? params[param]->type : nullptr;
+            ++param;
+            visit(i, t && t->kind == TypeKind::Reference ? Use::Address : Use::Value);
+        }
+    };
     switch (n.kind) {
+        case IrKind::ZeroFill: {
+            const IrNode* o = n.children.empty() ? nullptr : n.children[0].get();
+            while (o && (o->kind == IrKind::FieldAccess || o->kind == IrKind::Subscript) && !o->children.empty())
+                o = o->children[0].get();
+            if (o && o->kind == IrKind::VarRef) zero_filled_.insert(o->var_ref);
+            break;
+        }
+        case IrKind::Construct:
+            if (n.callee) {
+                arguments(n.callee->params, 0, 1);
+            } else if (n.class_ref) {
+                const std::vector<int> slots = ir::result_lend::aggregate_child_slots(n);
+                std::size_t k = 0;
+                for (std::size_t i = 0; i < n.children.size(); ++i) {
+                    if (!n.children[i]) continue;
+                    const int f = k < slots.size() ? slots[k] : -1;
+                    ++k;
+                    const TypePtr t = f >= 0 && static_cast<std::size_t>(f) < n.class_ref->fields.size()
+                                          ? n.class_ref->fields[static_cast<std::size_t>(f)].type : nullptr;
+                    visit(i, t && t->kind == TypeKind::Reference ? Use::Address : Use::Value);
+                }
+            } else {
+                rest(0);
+            }
+            break;
+        case IrKind::New:
+            if (n.callee && (n.int_value == 3 || n.int_value == 4)) arguments(n.callee->params, n.int_value == 4 ? 1 : 0, 1);
+            else rest(0);
+            break;
         case IrKind::VarRef:
             if (use == Use::Address && n.var_ref) addressed_.insert(n.var_ref);
             break;
@@ -280,7 +373,8 @@ void FunctionBuilder::find_addressed(const IrNode& n, Use use) {
             break;
         case IrKind::Assign:
             visit(0, use == Use::Address ? Use::Address : Use::Direct);
-            visit(1, Use::Value);
+            visit(1, n.children.size() == 2 && n.children[0] && n.children[1] && binds_member(n)
+                         ? Use::Address : Use::Value);
             break;
         case IrKind::Subscript: visit(0, Use::Address); visit(1, Use::Value); break;
         case IrKind::FieldAccess: visit(0, Use::Address); break;

@@ -1,0 +1,16 @@
+// A store and an increment through conditionals, some nested, whose arms are
+// bit-fields of different widths or a whole member. The numbers are g++'s
+// (clang++ cannot compile such a conditional). Returns 42; a failing check its
+// number, from 50.
+struct B { unsigned a : 3; int b : 5; unsigned c : 4; unsigned u; };
+int main(int argc, char**) {
+    B x{1, 2, 3, 4};
+    bool t = argc > 0, f = !t;
+    (t ? x.a : f ? x.c : x.u) = 9u; if (x.a != 1 || x.c != 3 || x.u != 4) return 50;
+    (f ? x.a : t ? x.c : x.u) = 25u; if (x.a != 1 || x.c != 9 || x.u != 4) return 51;
+    (f ? x.a : f ? x.c : x.u) = 25u; if (x.a != 1 || x.c != 9 || x.u != 25) return 52;
+    unsigned v = (t ? x.a : x.c)++; if (v != 1 || x.a != 2) return 54;
+    if ((x.a = 10) != 2) return 55;
+    if (((t ? x.a : x.u) = 13u) != 5) return 56;
+    return 42;
+}

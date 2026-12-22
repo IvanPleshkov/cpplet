@@ -1,0 +1,13 @@
+// A class object is bytes in a slot: an aggregate builds each member at its
+// offset, a copy moves the class's own bytes, a class argument is the
+// address of the caller's copy, a class result is built where the caller
+// says.
+struct P { int x; long y; int sum() const { return x + static_cast<int>(y); } };
+P make(int a) { return P{a, 2}; }
+int use(P p) { p.x++; return p.sum(); }
+int main() {
+    P p = make(3);
+    P q = p;
+    q = make(4);
+    return use(q) + p.sum();
+}

@@ -1,3 +1,3 @@
 // What the code generator cannot translate is named and nothing runs.
-struct S { int x; ~S() {} };
-int main() { S s; return 0; }
+struct S { virtual int f() { return 1; } };
+int main() { S s; return s.f(); }

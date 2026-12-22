@@ -1,0 +1,811 @@
+#include "lir/builder_internal.h"
+
+#include "ir/result_lend.h"
+
+#include <algorithm>
+
+// Objects of class and array type. An initialiser is told where its object
+// is built, and passes that on: to a call as the address of its result, to
+// a constructor as `this`, to the elements of an aggregate as their own
+// addresses. Which initialisers build in place is the interpreter's rule
+// (ir/result_lend.h); what initialises a member that no initialiser names is
+// ir/object_init.h.
+namespace lir {
+
+using ir::AggregatePart;
+using ir::MemberDefault;
+using ir::NsdmiMode;
+using ir::UnOp;
+
+namespace {
+
+const IrNode* only_child(const IrNode& n) { return n.children.empty() ? nullptr : n.children[0].get(); }
+
+// Is `v` given its object inside `n`?
+bool builds(const IrNode& n, const ir::Variable* v) {
+    if (n.var_ref == v
+        && (n.kind == IrKind::VarDecl || n.kind == IrKind::Construct || n.kind == IrKind::Materialize))
+        return true;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const auto& c) { return c && builds(*c, v); });
+}
+
+}  // namespace
+
+// ---- facts ------------------------------------------------------------------
+
+std::uint64_t ModuleBuilder::align_of(TypePtr t) const {
+    return static_cast<std::uint64_t>(std::max<std::int64_t>(1, ir::type_byte_align(tg, t)));
+}
+
+std::uint64_t ModuleBuilder::own_size(TypePtr t, const IrNode* at) const {
+    const ir::Class* c = class_of(t);
+    if (!c) return size_of(t, at);
+    const std::int64_t n = ir::class_data_size(tg, c);
+    if (n < 0) unsupported(at, "an object of a class without a layout");
+    return c->layout.record.empty ? 0 : static_cast<std::uint64_t>(n);
+}
+
+bool ModuleBuilder::has_defaults(TypePtr t, NsdmiMode mode, bool as_base) {
+    t = element_of(t);
+    const ir::Class* c = class_of(t);
+    if (!c || mode == NsdmiMode::None) return false;
+    const auto [it, fresh] = has_defaults_.emplace(std::make_pair(c, static_cast<int>(mode) * 2 + as_base), false);
+    if (!fresh) return it->second;
+    bool any = false;
+    for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; !any && i < c->fields.size(); ++i) {
+        const MemberDefault d = ir::member_default(c, i, mode);
+        any = d.kind == MemberDefault::Initialiser || d.kind == MemberDefault::Zero
+              || (d.kind == MemberDefault::Type && has_defaults(c->fields[i].type, d.mode, d.as_base));
+    }
+    return has_defaults_[{c, static_cast<int>(mode) * 2 + as_base}] = any;
+}
+
+// `ZeroFill` zeroes what no initialiser has written ([dcl.init]/9), which
+// generated code cannot tell: an object one may reach starts out zero.
+bool ModuleBuilder::wants_zero(TypePtr t) {
+    const ir::Class* c = class_of(element_of(t));
+    if (!c) return false;
+    const auto [it, fresh] = wants_zero_.emplace(c, false);
+    if (!fresh) return it->second;
+    bool any = false;
+    for (const ir::Function* f : c->methods) {
+        if (any || !f || !f->is_constructor || f->owning_class != c || !f->body) continue;
+        std::vector<const IrNode*> work{f->body.get()};
+        while (!any && !work.empty()) {
+            const IrNode* n = work.back();
+            work.pop_back();
+            any = n->kind == IrKind::ZeroFill;
+            for (const auto& ch : n->children) if (ch) work.push_back(ch.get());
+        }
+    }
+    for (std::size_t i = 0; !any && i < c->fields.size(); ++i) any = wants_zero(c->fields[i].type);
+    return wants_zero_[c] = any;
+}
+
+bool ModuleBuilder::does_nothing(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::Block:
+            for (const auto* list : {&n.children, &n.cleanup})
+                for (const auto& c : *list) if (c && !does_nothing(*c)) return false;
+            return true;
+        case IrKind::ExprStmt: return !only_child(n) || does_nothing(*only_child(n));
+        case IrKind::Call:
+            return n.callee && n.callee->is_destructor && does_nothing(*n.callee)
+                   && std::all_of(n.children.begin(), n.children.end(),
+                                  [](const auto& c) { return !c || ir::result_lend::pure_place(*c); });
+        default: return false;
+    }
+}
+
+bool ModuleBuilder::does_nothing(const ir::Function& f) {
+    const auto [it, fresh] = does_nothing_.emplace(&f, false);
+    if (!fresh) return it->second;
+    const bool nothing = f.body && does_nothing(*f.body);
+    return does_nothing_[&f] = nothing;
+}
+
+const ir::Function* ModuleBuilder::destructor(const ir::Class* c) const {
+    if (c)
+        for (const ir::Function* m : c->methods)
+            if (m && m->is_destructor && m->owning_class == c && m->body) return m;
+    return nullptr;
+}
+
+// Does `e`, or anything it calls, ask whether it is being evaluated at
+// compile time?
+bool ModuleBuilder::asks_constant_evaluated(const IrNode& e) {
+    std::unordered_set<const ir::Function*> seen;
+    std::vector<const IrNode*> work{&e};
+    while (!work.empty()) {
+        const IrNode* n = work.back();
+        work.pop_back();
+        if (n->kind == IrKind::IsConstantEvaluated) return true;
+        if (n->callee && n->callee->body && seen.insert(n->callee).second) work.push_back(n->callee->body.get());
+        for (const auto& c : n->children) if (c) work.push_back(c.get());
+    }
+    return false;
+}
+
+// ---- copies and storage -----------------------------------------------------
+
+void FunctionBuilder::copy_object(const Place& to, Place from, const IrNode* at) {
+    if (same_object(to, from)) return;
+    // A derived object where its base is wanted ([class.copy], slicing).
+    const ir::Class *tc = class_of(to.type), *fc = class_of(from.type);
+    if (tc && fc && tc != fc) {
+        std::int64_t off = 0;
+        // (or one seen as another class through a cast: its bytes)
+        if (!ir::base_subobject_offset(mb_.tg, fc, tc, off) && mb_.size_of(to.type, at) != mb_.size_of(from.type, at))
+            unsupported(at, "an object initialised from one of another class");
+        from.off += off;
+    } else if (!tc != !fc || mb_.size_of(to.type, at) != mb_.size_of(from.type, at)) {
+        unsupported(at, "an object initialised from one of another type");
+    }
+    const std::uint64_t n = mb_.own_size(to.type, at);
+    if (n == 0) return;
+    const Reg a = address_of(to), b = address_of(from);
+    emit(Op::MemMove, Ty::None, kNoReg, a, b).imm = Wide::from_u64(n);
+}
+
+// All of a complete object, a subobject's own bytes.
+void FunctionBuilder::zero(const Place& p, const IrNode* at) {
+    if (p.var != kNoReg || p.bits != 0 || mb_.scalar(p.type) != Ty::None) {
+        store(p, constant_value(p.type, Wide{}), at);
+        return;
+    }
+    // A null pointer to member is not zero.
+    std::vector<TypePtr> work{p.type};
+    while (!work.empty()) {
+        const TypePtr t = element_of(work.back());
+        work.pop_back();
+        if (t && t->member_of) unsupported(at, "a pointer to member");
+        if (const ir::Class* c = class_of(t)) for (const ir::Field& f : c->fields) work.push_back(f.type);
+    }
+    const std::uint64_t n = p.sub ? mb_.own_size(p.type, at) : mb_.size_of(p.type, at);
+    if (n == 0) return;
+    const Reg a = address_of(p), z = constant(Ty::I8, 0);
+    emit(Op::MemFill, Ty::None, kNoReg, a, z).imm = Wide::from_u64(n);
+}
+
+Place FunctionBuilder::temporary(TypePtr t, const IrNode* at) {
+    Slot s;
+    s.size = mb_.size_of(t, at);
+    s.align = mb_.align_of(t);
+    s.name = "tmp";
+    Place p;
+    p.type = t;
+    p.addr = reg(Ty::Ptr);
+    emit(Op::SlotAddr, Ty::Ptr, p.addr).id = static_cast<std::uint32_t>(f_.slots.size());
+    f_.slots.push_back(std::move(s));
+    return p;
+}
+
+// Member `i` of `object`, the member itself: a reference member's own
+// bytes, not what it refers to.
+Place FunctionBuilder::member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at) {
+    if (!c || i >= c->fields.size()) unsupported(at, "a member of no class");
+    if (i < c->virtual_subobjects.size()) unsupported(at, "a virtual base");
+    const std::int64_t off = ir::field_byte_offset(mb_.tg, c, i);
+    if (off < 0) unsupported(at, "an object of a class without a layout");
+    const ir::Field& f = c->fields[i];
+    Place p;
+    p.addr = object.addr;
+    p.off = object.off + off;
+    p.type = f.type;
+    p.sub = true;
+    if (f.bit_width >= 0) {
+        p.bits = static_cast<unsigned>(f.bit_width);
+        p.shift = static_cast<unsigned>(std::max<std::int64_t>(0, ir::field_bit_shift(mb_.tg, c, i)));
+    }
+    return p;
+}
+
+// The storage of an object about to be initialised: zero where that is
+// asked for, then the default member initialisers `mode` leaves to it.
+void FunctionBuilder::set_storage(const Place& p, NsdmiMode mode, bool zeroed, const IrNode* at) {
+    if (!is_object(p.type)) {
+        if (zeroed) zero(p, at);
+        return;
+    }
+    if (zeroed || mb_.wants_zero(p.type)) zero(p, at);
+    defaults(p, mode, false, at);
+}
+
+void FunctionBuilder::defaults(const Place& p, NsdmiMode mode, bool as_base, const IrNode* at) {
+    if (!mb_.has_defaults(p.type, mode, as_base)) return;
+    if (p.type->kind == TypeKind::Array) {
+        const Ty pint = pointer_int(*mb_.out);
+        each_element(address_of(p), p.type->array.elem, constant(pint, 0), constant(pint, p.type->array.size), false,
+                     at, [&](const Place& e) { defaults(e, mode, false, at); });
+        return;
+    }
+    const ir::Class* c = p.type->class_def;
+    for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size(); ++i) {
+        const MemberDefault d = ir::member_default(c, i, mode);
+        switch (d.kind) {
+            case MemberDefault::Nothing: break;
+            case MemberDefault::Initialiser: member_initialiser(p, c, i, at); break;
+            case MemberDefault::Zero: {
+                const Place m = member(p, c, i, at);
+                zero(m, at);
+                defaults(m, d.mode, false, at);
+                break;
+            }
+            case MemberDefault::Type:
+                if (mb_.has_defaults(c->fields[i].type, d.mode, d.as_base))
+                    defaults(member(p, c, i, at), d.mode, d.as_base, at);
+                break;
+        }
+    }
+}
+
+// The default member initialiser of member `i`, a full-expression that may
+// name `this`.
+void FunctionBuilder::member_initialiser(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at) {
+    const IrNode& init = *c->field_init_ir[i];
+    const IrNode* cleanup = i < c->field_init_cleanup.size() ? c->field_init_cleanup[i].get() : nullptr;
+    const TypePtr t = c->fields[i].type;
+    find_addressed(init, t && t->kind == TypeKind::Reference ? Use::Address : Use::Value);
+    if (cleanup) find_addressed(*cleanup);
+    if (c->field_init_this) {
+        const Reg self = address_of(object);
+        // (the initialiser may build another object of the class)
+        if (addressed_.count(c->field_init_this) != 0) unsupported(at, "the address of `this`");
+        Reg& bound = var_regs_.emplace(c->field_init_this, kNoReg).first->second;
+        const Reg outer = bound;
+        bound = self;
+        full_expression(cleanup, [&] { initialise_member(member(object, c, i, at), init); });
+        var_regs_[c->field_init_this] = outer;
+        return;
+    }
+    full_expression(cleanup, [&] { initialise_member(member(object, c, i, at), init); });
+}
+
+void FunctionBuilder::initialise_member(const Place& m, const IrNode& init) {
+    if (m.type && m.type->kind == TypeKind::Reference) {
+        const Reg a = address(init);
+        emit(Op::Store, Ty::Ptr, kNoReg, m.addr, a).imm = Wide::from_i64(m.off);
+        return;
+    }
+    initialise(m, init, init.kind == IrKind::Construct && init.callee ? init.var_ref : nullptr);
+}
+
+void FunctionBuilder::each_element(Reg base, TypePtr elem, Reg from, Reg to, bool backwards, const IrNode* at_node,
+                                   const std::function<void(const Place&)>& body) {
+    const Ty pint = pointer_int(*mb_.out);
+    const Reg i = reg(pint);
+    emit(Op::Copy, pint, i, backwards ? to : from);
+    const BlockId head = block(), inside = block(), done = block();
+    jump(head);
+    at(head);
+    branch(compare(Op::ULt, backwards ? from : i, backwards ? i : to), inside, done);
+    at(inside);
+    const Reg one = constant(pint, 1);
+    if (backwards) emit(Op::Sub, pint, i, i, one);
+    Place e;
+    e.type = elem;
+    e.addr = op(Op::PtrAdd, Ty::Ptr, base,
+                op(Op::Mul, pint, i, constant(pint, static_cast<std::int64_t>(mb_.size_of(elem, at_node)))));
+    {
+        const Conditional c(conditional_);
+        try { body(e); } catch (const NeverReached&) {}
+    }
+    if (!backwards) emit(Op::Add, pint, i, i, one);
+    jump(head);
+    at(done);
+}
+
+// ---- initialisation ---------------------------------------------------------
+
+// Every slot in `n` that is the object `n` yields is `p` from here on, so
+// what is built in the slot is built there.
+void FunctionBuilder::lend(const IrNode* n, const Place& p, const ir::Variable* owned,
+                           std::vector<const ir::Variable*>& lent) {
+    const auto slot = [&](const ir::Variable* v) {
+        if (!v || v->type != p.type || v->is_static || v->is_thread_local || placed_.count(v) != 0
+            || (p.object && p.object == v))
+            return;
+        placed_.emplace(v, p);
+        lent.push_back(v);
+    };
+    while (n) {
+        const IrNode* c = only_child(*n);
+        switch (n->kind) {
+            case IrKind::LValueToRValue:
+                if (c && c->kind == IrKind::VarRef && c->var_ref
+                    && (c->var_ref->relocated_by_read || c->var_ref == owned))
+                    slot(c->var_ref);
+                return;
+            case IrKind::VarRef:
+                if (owned && n->var_ref == owned) slot(owned);
+                return;
+            case IrKind::ExprBlock: case IrKind::Block:
+                n = n->children.empty() ? nullptr : n->children.back().get();
+                continue;
+            case IrKind::Ternary:
+                if (n->children.size() < 3) return;
+                lend(n->children[1].get(), p, owned, lent);
+                n = n->children[2].get();
+                continue;
+            case IrKind::Construct:
+                if (n->callee && n->var_ref && (n->var_ref->relocated_by_read || n->var_ref == owned)) slot(n->var_ref);
+                return;
+            default: return;
+        }
+    }
+}
+
+void FunctionBuilder::build_object(const Place& p, const IrNode& n, const ir::Variable* owned) {
+    std::vector<const ir::Variable*> lent;
+    lend(&n, p, owned, lent);
+    struct Return {
+        std::unordered_map<const ir::Variable*, Place>& placed;
+        const std::vector<const ir::Variable*>& lent;
+        ~Return() { for (const ir::Variable* v : lent) placed.erase(v); }
+    } const give_back{placed_, lent};
+    const auto child = [&](std::size_t i) -> const IrNode& {
+        if (i >= n.children.size() || !n.children[i]) unsupported(&n, "a node with a missing operand");
+        return *n.children[i];
+    };
+    // An object of a derived class does not fit where its base goes.
+    const auto derived = [&] {
+        const ir::Class *to = class_of(p.type), *from = class_of(n.type);
+        return to && from && to != from;
+    };
+    switch (n.kind) {
+        case IrKind::LValueToRValue: {
+            const IrNode& c = child(0);
+            const bool result = (c.kind == IrKind::Call || c.kind == IrKind::VirtualCall)
+                                && !(c.type && c.type->kind == TypeKind::Reference);
+            if (result) build_object(p, c, owned);
+            else copy_object(p, place(c), &n);
+            return;
+        }
+        case IrKind::ExprBlock: case IrKind::Block:
+            if (n.children.empty()) unsupported(&n, "an empty expression block");
+            for (std::size_t i = 0; i + 1 < n.children.size(); ++i)
+                if (n.children[i]) stmt(*n.children[i]);
+            build_object(p, child(n.children.size() - 1), owned);
+            return;
+        case IrKind::Ternary: {
+            const BlockId a = block(), b = block(), done = block();
+            branch(condition(child(0)), a, b);
+            const Conditional c(conditional_);
+            for (const std::size_t i : {std::size_t{1}, std::size_t{2}}) {
+                at(i == 1 ? a : b);
+                try { build_object(p, child(i), owned); } catch (const NeverReached&) {}
+                jump(done);
+            }
+            at(done);
+            return;
+        }
+        case IrKind::Call: case IrKind::VirtualCall:
+            if (n.type && n.type->kind == TypeKind::Reference) copy_object(p, place(n), &n);
+            else if (derived()) copy_object(p, object_value(n), &n);
+            else call(n, &p);
+            return;
+        case IrKind::Construct:
+            if (ir::construct_calls_ctor(n)) copy_object(p, construct(n), &n);
+            else if (derived()) copy_object(p, object_value(n), &n);
+            else aggregate(p, n);
+            return;
+        case IrKind::Convert: {
+            const IrNode& e = child(0);
+            if (n.int_value == 1) {   // `__builtin_bit_cast`
+                const TypePtr from = strip_ref(e.type);
+                Place q;
+                if (is_object(from)) {
+                    q = object_value(e);
+                } else {
+                    q = temporary(from, &n);
+                    store(q, convert(scalar(e), from, &n), &n);
+                }
+                const Reg to = address_of(p), src = address_of(q);
+                emit(Op::MemMove, Ty::None, kNoReg, to, src).imm = Wide::from_u64(mb_.size_of(p.type, &n));
+                return;
+            }
+            if (n.type && n.type->kind == TypeKind::Reference) { copy_object(p, place(n), &n); return; }
+            if (n.int_value == 0) { build_object(p, e, owned); return; }
+            unsupported(&n, "this conversion of a class object");
+        }
+        case IrKind::Assign:
+            copy_object(p, place(n), &n);
+            return;
+        case IrKind::Placeholder: never_reached(n);
+        case IrKind::Throw: unsupported(&n, "`throw`");
+        default: copy_object(p, place(n), &n);
+    }
+}
+
+// The object an initialiser of class or array type yields.
+Place FunctionBuilder::object_value(const IrNode& n) {
+    if (n.kind == IrKind::LValueToRValue && only_child(n)) {
+        const IrNode& c = *only_child(n);
+        if ((c.kind != IrKind::Call && c.kind != IrKind::VirtualCall) || (c.type && c.type->kind == TypeKind::Reference))
+            return place(c);
+    }
+    if (reads_object(n) || (n.type && n.type->kind == TypeKind::Reference)) return place(n);
+    if (ir::construct_calls_ctor(n)) return construct(n);
+    const Place p = temporary(n.type, &n);
+    initialise(p, n);
+    return p;
+}
+
+bool FunctionBuilder::discard_object(const IrNode& n) {
+    if (n.kind == IrKind::Construct && (n.class_ref || n.callee)) {
+        if (ir::construct_calls_ctor(n)) { construct(n); return true; }
+        // (a discarded `(void)T{}` is typed `void`)
+        TypePtr t = n.type;
+        if (!is_object(t)) t = const_cast<ir::Module&>(mb_.ir).types.struct_of(n.class_ref);
+        aggregate(temporary(t, &n), n);
+        return true;
+    }
+    if (n.kind == IrKind::LValueToRValue && mb_.scalar(strip_ref(n.type)) == Ty::None && only_child(n)) {
+        discard(*only_child(n));
+        return true;
+    }
+    if (n.type && n.type->kind == TypeKind::Reference) return false;
+    if (n.kind == IrKind::ExprBlock && !n.children.empty() && n.children.back()
+        && !n.new_array_init_block) {
+        for (std::size_t i = 0; i + 1 < n.children.size(); ++i)
+            if (n.children[i]) stmt(*n.children[i]);
+        discard(*n.children.back());
+        return true;
+    }
+    if (!is_object(n.type)) return false;
+    if (n.kind == IrKind::Assign) return false;
+    object_value(n);
+    return true;
+}
+
+// A constructor call on the node's own variable.
+Place FunctionBuilder::construct(const IrNode& n) {
+    const ir::Function& f = *n.callee;
+    const Place p = variable(*n.var_ref, &n);
+    const bool no_args = ir::result_lend::construct_arg_count(n) == 0;
+    set_storage(p, f.body ? NsdmiMode::CtorOwned : NsdmiMode::Eager, no_args && f.is_compiler_defined, &n);
+    call_constructor(f, address_of(p), n, 0);
+    built(n.var_ref);
+    completed(n);
+    return p;
+}
+
+// `f(object, the children of n from the first-th on)`.
+void FunctionBuilder::call_constructor(const ir::Function& f, Reg object, const IrNode& n, std::size_t first) {
+    if (!f.undefined_ctor_reason.empty()) {
+        trap(f.undefined_ctor_reason);
+        throw NeverReached{};
+    }
+    std::vector<Reg> args{object};
+    std::size_t k = 0;
+    for (const auto& c : n.children) {
+        if (!c || k++ < first) continue;
+        const std::size_t i = args.size();
+        if (i < f.params.size()) args.push_back(argument(*c, f.params[i]->type));
+        else discard(*c);
+    }
+    if (args.size() < f.params.size()) unsupported(&n, "a constructor call with missing arguments");
+    emit_call(f, std::move(args), &n);
+}
+
+// [dcl.init.aggr]: each part in order, at its own address.
+void FunctionBuilder::aggregate(const Place& p, const IrNode& n) {
+    if (!n.class_ref) { initialise(p, n); return; }
+    // `T()`: zero first, the padding too.
+    if (n.bool_value || mb_.wants_zero(p.type)) zero(p, &n);
+    const ir::Class* c = n.class_ref;
+    if (ir::class_data_size(mb_.tg, c) < 0) unsupported(&n, "an object of a class without a layout");
+    for (const AggregatePart& part : ir::aggregate_parts(n)) {
+        switch (part.kind) {
+            case AggregatePart::Child:
+                initialise_member(member(p, c, part.field, &n), *ir::result_lend::construct_arg(n, part.child));
+                break;
+            case AggregatePart::Initialiser: member_initialiser(p, c, part.field, &n); break;
+            case AggregatePart::ValueInit: case AggregatePart::BaseValueInit: {
+                const Place m = member(p, c, part.field, &n);
+                zero(m, &n);
+                defaults(m, NsdmiMode::Eager, part.kind == AggregatePart::BaseValueInit, &n);
+                break;
+            }
+        }
+    }
+}
+
+// Builds `init`'s value in `p`.
+void FunctionBuilder::initialise(const Place& p, const IrNode& init, const ir::Variable* owned) {
+    if (!p.type) unsupported(&init, "an object without a type");
+    if (p.type->kind == TypeKind::Struct) { build_object(p, init, owned); return; }
+    if (p.type->kind != TypeKind::Array) {
+        store(p, convert(scalar(init), p.type, &init), &init);
+        return;
+    }
+    if (init.kind != IrKind::Construct || init.callee) { build_object(p, init, owned); return; }
+    if (init.class_ref) unsupported(&init, "an array initialised from a class object");
+    const TypePtr elem = p.type->array.elem;
+    const std::uint64_t size = mb_.size_of(elem, &init), n = p.type->array.size;
+    if (init.children.size() > n) unsupported(&init, "more initialisers than elements");
+    // An element the list does not reach is initialised from `{}`.
+    if (init.children.size() < n || mb_.wants_zero(elem)) zero(p, &init);
+    for (std::size_t i = 0; i < init.children.size(); ++i) {
+        if (!init.children[i]) continue;
+        Place e = p;
+        e.object = nullptr;
+        e.off += static_cast<std::int64_t>(i * size);
+        e.type = elem;
+        initialise_member(e, *init.children[i]);
+    }
+    if (init.children.size() < n && mb_.has_defaults(elem, NsdmiMode::Eager)) {
+        const Ty pint = pointer_int(*mb_.out);
+        each_element(address_of(p), elem, constant(pint, static_cast<std::int64_t>(init.children.size())),
+                     constant(pint, static_cast<std::int64_t>(n)), false, &init,
+                     [&](const Place& e) { defaults(e, NsdmiMode::Eager, false, &init); });
+    }
+}
+
+// The object a function returns, at the address its caller gave. The slot
+// the statement names is that object already, or is built by the operand.
+void FunctionBuilder::return_value(const IrNode& n, const IrNode& e) {
+    const ir::Variable* owned = n.var_ref && n.var_ref != result_slot_ && builds(e, n.var_ref) ? n.var_ref : nullptr;
+    build_object(result_, e, owned);
+    // The scope's cleanup does not destroy it.
+    if (n.var_ref)
+        for (Scope& s : scopes_)
+            for (Cleanup& c : s.items)
+                if (c.target == n.var_ref && c.state != Cleanup::State::No) {
+                    emit(Op::Const, Ty::I8, c.built);
+                    c.tested = true;
+                }
+}
+
+// ---- destruction ------------------------------------------------------------
+
+void FunctionBuilder::destroy(const Place& p, const IrNode* at_node) {
+    if (!p.type) return;
+    if (p.type->kind == TypeKind::Array) {
+        const ir::Function* f = mb_.destructor(class_of(element_of(p.type)));
+        if (!f || mb_.does_nothing(*f)) return;
+        const Ty pint = pointer_int(*mb_.out);
+        each_element(address_of(p), p.type->array.elem, constant(pint, 0), constant(pint, p.type->array.size), true,
+                     at_node, [&](const Place& e) { destroy(e, at_node); });
+        return;
+    }
+    const ir::Class* c = class_of(p.type);
+    if (!c) return;
+    if (!c->virtual_subobjects.empty()) unsupported(at_node, "a virtual base");
+    const ir::Function* f = mb_.destructor(c);
+    if (!f || mb_.does_nothing(*f)) return;
+    emit_call(*f, {address_of(p)}, at_node);
+}
+
+// ---- new and delete ---------------------------------------------------------
+
+void FunctionBuilder::call_runtime(const char* name, std::vector<Reg> args) {
+    Inst& i = emit(Op::CallRt, Ty::None, kNoReg);
+    i.text = name;
+    i.args = std::move(args);
+}
+
+Reg FunctionBuilder::allocate(Reg size, TypePtr t) {
+    const Reg align = constant(pointer_int(*mb_.out), static_cast<std::int64_t>(std::max<std::uint64_t>(mb_.align_of(t), mb_.ti.default_new_align)));
+    const Reg p = reg(Ty::Ptr);
+    Inst& i = emit(Op::CallRt, Ty::Ptr, p);
+    i.text = "cpl_allocate";
+    i.args = {size, align};
+    return p;
+}
+
+void FunctionBuilder::release(Reg p) { call_runtime("cpl_release", {p}); }
+
+Reg FunctionBuilder::convert_to_param(Reg v, const ir::Function& f, std::size_t i) {
+    if (i >= f.params.size() || !f.params[i]) unsupported(nullptr, "this allocation function");
+    return convert({v}, f.params[i]->type, nullptr).reg;
+}
+
+void FunctionBuilder::call_deallocation(const ir::Deallocation& d, Reg p, Reg size, TypePtr t, const IrNode* at_node) {
+    if (!d.fn) { release(p); return; }
+    std::vector<Reg> args{p};
+    if (d.sized) args.push_back(convert_to_param(size, *d.fn, args.size()));
+    if (d.aligned)
+        args.push_back(convert_to_param(constant(pointer_int(*mb_.out), static_cast<std::int64_t>(mb_.align_of(t))),
+                                        *d.fn, args.size()));
+    if (args.size() != d.fn->params.size()) unsupported(at_node, "this deallocation function");
+    emit_call(*d.fn, std::move(args), at_node);
+}
+
+Val FunctionBuilder::new_object(const IrNode& n) {
+    const TypePtr t = n.type && n.type->kind == TypeKind::Pointer ? n.type->pointee : nullptr;
+    if (!t) unsupported(&n, "`new` of no type");
+    const Ty pint = pointer_int(*mb_.out);
+    const std::int64_t mode = n.int_value;
+    if (mode == 6 || (mode < 2 && only_child(n))) return new_array(n);
+    const bool constructs = n.callee && n.callee->body;
+    const NsdmiMode storage = constructs ? NsdmiMode::CtorOwned : NsdmiMode::Eager;
+    Place p;
+    p.type = t;
+    if (mode == 4) {   // placement
+        mb_.size_of(t, &n);   // (refuses a class without a layout)
+        if (!only_child(n)) unsupported(&n, "a placement `new` without an address");
+        p.addr = scalar(*only_child(n)).reg;
+        trap_if(compare(Op::Eq, p.addr, constant(Ty::Ptr, 0)), "placement-new: null place pointer");
+        if (t->kind != TypeKind::Struct) return {p.addr};
+        set_storage(p, storage, n.bool_value, &n);
+        if (n.callee && (constructs || !n.callee->undefined_ctor_reason.empty()))
+            call_constructor(*n.callee, p.addr, n, 1);
+        return {p.addr};
+    }
+    p.addr = allocate(constant(pint, static_cast<std::int64_t>(mb_.size_of(t, &n))), t);
+    if (mode == 2 || mode == 5) {
+        if (!only_child(n)) unsupported(&n, "`new` without its initialiser");
+        initialise(p, *only_child(n));
+        return {p.addr};
+    }
+    // #1144 — the one object std/ creates without a usable constructor.
+    const ir::Class* c = class_of(t);
+    const bool no_default = mode == 3 && c && c->lacks_default_ctor && ir::result_lend::construct_arg_count(n) == 0;
+    set_storage(p, mode == 3 ? storage : NsdmiMode::Eager, n.bool_value || no_default, &n);
+    if (mode == 3 && n.callee && (constructs || !n.callee->undefined_ctor_reason.empty()))
+        call_constructor(*n.callee, p.addr, n, 0);
+    return {p.addr};
+}
+
+// Elements `n.new_array_init_count` on of an array the brace list does not
+// reach, `count` in all.
+void FunctionBuilder::array_tail(const IrNode& n, Reg first, Reg count) {
+    const TypePtr t = n.type->pointee;
+    const bool constructs = n.callee && n.callee->body;
+    const NsdmiMode mode = constructs ? NsdmiMode::CtorOwned : NsdmiMode::Eager;
+    if (!constructs && !mb_.has_defaults(t, mode) && !(n.bool_value || mb_.wants_zero(t))) return;
+    each_element(first, t, constant(pointer_int(*mb_.out), n.new_array_init_count), count, false, &n,
+                 [&](const Place& e) {
+                     set_storage(e, mode, n.bool_value, &n);
+                     if (constructs) {
+                         // (arguments: its default ones, for each element)
+                         call_constructor(*n.callee, e.addr, n, n.int_value == 6 ? 2 : 1);
+                     }
+                 });
+}
+
+Val FunctionBuilder::new_array(const IrNode& n) {
+    const TypePtr t = n.type->pointee;
+    const Ty pint = pointer_int(*mb_.out);
+    const bool placement = n.int_value == 6;
+    Reg first = kNoReg;
+    if (placement) {
+        if (n.children.size() < 2 || !n.children[1]) unsupported(&n, "a placement `new` without an address");
+        first = scalar(*n.children[1]).reg;
+    }
+    const Val written = scalar(*n.children[0]);
+    if (written.reg == kNoReg || !is_int(ty(written.reg))) unsupported(&n, "an array `new` of no count");
+    if (written.sgn) trap_if(compare(Op::SLt, written.reg, constant(ty(written.reg), 0)), "new[]: negative element count");
+    const Reg count = resize(written, pint, false).reg;
+    const std::uint64_t size = mb_.size_of(t, &n);
+    const auto cookie = placement ? ::target::CXXABI::ArrayCookie{} : mb_.alloc.array_cookie(t);
+    const BlockId done = block();
+    const Reg out = reg(Ty::Ptr);
+    if (placement) {
+        trap_if(compare(Op::Eq, first, constant(Ty::Ptr, 0)), "placement-new: null place pointer");
+    } else {
+        const std::uint64_t most = int_bits(pint) == 64 ? ~std::uint64_t{0} : 0xFFFFFFFFu;
+        if (size > 1 || cookie.size != 0)
+            trap_if(compare(Op::ULt, constant(pint, Wide::from_u64((most - cookie.size) / std::max<std::uint64_t>(size, 1))), count),
+                    "new[]: the array size overflows the address space");
+        const Reg bytes = op(Op::Add, pint, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(size))),
+                             constant(pint, static_cast<std::int64_t>(cookie.size)));
+        bool aligned = false;
+        if (const ir::Function* f = mb_.alloc.array_new(t, &aligned)) {
+            std::vector<Reg> args{convert_to_param(bytes, *f, 0)};
+            if (aligned)
+                args.push_back(convert_to_param(constant(pint, static_cast<std::int64_t>(mb_.align_of(t))), *f, 1));
+            const std::uint32_t id = mb_.function(*f, &n);
+            first = reg(Ty::Ptr);
+            Inst& i = emit(Op::Call, Ty::Ptr, first);
+            i.id = id;
+            i.args = std::move(args);
+            // [expr.new]/20: a non-throwing one that fails returns null, and
+            // so does the new-expression.
+            emit(Op::Copy, Ty::Ptr, out, first);
+            const BlockId got = block();
+            branch(compare(Op::Ne, first, constant(Ty::Ptr, 0)), got, done);
+            at(got);
+        } else {
+            first = allocate(bytes, t);
+        }
+        if (cookie.size != 0) {
+            emit(Op::Store, pint, kNoReg, first, count).imm = Wide::from_u64(cookie.count_offset);
+            first = op(Op::PtrAdd, Ty::Ptr, first, constant(pint, static_cast<std::int64_t>(cookie.size)));
+        }
+    }
+    if (!class_of(element_of(t))) {
+        // (a brace list of nested arrays leaves gaps anywhere: all of it first)
+        if (n.bool_value) {
+            const Reg a = first, z = constant(Ty::I8, 0);
+            call_runtime("cpl_memset", {a, resize({z}, Ty::I32, false).reg, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(size)))});
+        }
+    } else if (n.new_array_init_count > 0 && !array_tails_.empty() && array_tails_.back().allocation == &n) {
+        // [expr.new]/24: the elements a brace list leaves out come after
+        // the ones it initialises, which the enclosing block stores.
+        ArrayTail& tail = array_tails_.back();
+        emit(Op::Copy, Ty::Ptr, tail.first, first);
+        emit(Op::Copy, pint, tail.count, count);
+    } else {
+        array_tail(n, first, count);
+    }
+    emit(Op::Copy, Ty::Ptr, out, first);
+    jump(done);
+    at(done);
+    return {out};
+}
+
+// `new T[n]{…}`: the allocation, a store per initialiser, the other
+// elements; then the block's value, the pointer.
+Val FunctionBuilder::braced_new_array(const IrNode& n) {
+    const IrNode* a = n.children[0].get();
+    while (a && (a->kind == IrKind::ExprStmt || a->kind == IrKind::Materialize)) a = only_child(*a);
+    if (!a || a->kind != IrKind::New || !n.var_ref || n.children.size() < 2) unsupported(&n, "`new` with a brace list of this shape");
+    const Ty pint = pointer_int(*mb_.out);
+    const Reg first = reg(Ty::Ptr), count = reg(pint);
+    entry_zeros_.push_back(first);
+    entry_zeros_.push_back(count);
+    array_tails_.push_back({a, first, count});
+    stmt(*n.children[0]);
+    array_tails_.pop_back();
+    const BlockId got = block(), done = block();
+    branch(compare(Op::Ne, load(variable(*n.var_ref, &n), &n).reg, constant(Ty::Ptr, 0)), got, done);
+    at(got);
+    {
+        const Conditional c(conditional_);
+        for (std::size_t i = 1; i + 1 < n.children.size(); ++i)
+            if (n.children[i]) stmt(*n.children[i]);
+        if (class_of(element_of(a->type->pointee))) array_tail(*a, first, count);
+    }
+    jump(done);
+    at(done);
+    return value(*n.children.back());
+}
+
+void FunctionBuilder::delete_object(const IrNode& n) {
+    if (!only_child(n)) unsupported(&n, "`delete` of nothing");
+    TypePtr pt = strip_ref(only_child(n)->type);
+    const TypePtr t = pt && pt->kind == TypeKind::Pointer ? pt->pointee : nullptr;
+    const Ty pint = pointer_int(*mb_.out);
+    const Reg p = scalar(*only_child(n)).reg;
+    if (p == kNoReg || ty(p) != Ty::Ptr) unsupported(&n, "`delete` of no pointer");
+    const BlockId some = block(), done = block();
+    branch(compare(Op::Ne, p, constant(Ty::Ptr, 0)), some, done);
+    at(some);
+    const Conditional c(conditional_);
+    if (!t || t->kind == TypeKind::Void || t->kind == TypeKind::Function) unsupported(&n, "`delete` of this pointer");
+    const std::uint64_t size = mb_.size_of(t, &n);
+    if (n.int_value == 1) {
+        const auto cookie = mb_.alloc.array_cookie(t);
+        Reg base = p, bytes = constant(pint, 0);
+        if (cookie.size != 0) {
+            base = op(Op::PtrAdd, Ty::Ptr, p, constant(pint, -static_cast<std::int64_t>(cookie.size)));
+            const Reg count = reg(pint);
+            emit(Op::Load, pint, count, base).imm = Wide::from_u64(cookie.count_offset);
+            Place e;
+            e.type = t;
+            const ir::Function* f = mb_.destructor(class_of(element_of(t)));
+            if (f && !mb_.does_nothing(*f))
+                each_element(p, t, constant(pint, 0), count, true, &n, [&](const Place& x) { destroy(x, &n); });
+            bytes = op(Op::Add, pint, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(size))),
+                       constant(pint, static_cast<std::int64_t>(cookie.size)));
+        }
+        call_deallocation(mb_.alloc.array_delete(t), base, bytes, t, &n);
+    } else {
+        Place o;
+        o.addr = p;
+        o.type = t;
+        if (const ir::Class* cls = class_of(t))
+            for (const ir::Function* m : cls->methods)
+                if (m && m->is_destructor && m->is_virtual) unsupported(&n, "a virtual destructor");
+        destroy(o, &n);
+        ir::Deallocation d = mb_.alloc.object_delete(t, n.callee);
+        if (d.fn && !d.fn->body) d = {};
+        call_deallocation(d, p, constant(pint, static_cast<std::int64_t>(size)), t, &n);
+    }
+    jump(done);
+    at(done);
+}
+
+}  // namespace lir

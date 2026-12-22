@@ -1091,7 +1091,8 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
             out << "DIFF " << rel << "  " << known->second << '\n';
             return Grade::KnownDifference;
         }
-        if (known != backend_list().differs.end()) {
+        // (another target may not have what makes it differ: padding, say)
+        if (known != backend_list().differs.end() && g_target.empty()) {
             detail << "  " << backend_file() << " lists this test as one that differs, and it agrees:"
                       " remove the line\n";
             fail = true;
@@ -1406,6 +1407,12 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (g_native) {
+        // For the generated programs (tests/lib/backend.sh does the same):
+        // memory from the allocator starts as garbage, and a test may leak.
+        ::setenv("MALLOC_PERTURB_", "165", 0);
+        ::setenv("ASAN_OPTIONS", "detect_leaks=0", 0);
+    }
     g_default_triple = target::default_target().info.triple;
     if (!target_spelled.empty()) {
         const target::Target* t = target::lookup(target_spelled);

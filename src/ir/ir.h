@@ -2689,6 +2689,26 @@ inline std::string contract_violation_text(const IrNode& check, const Module* m)
          + " ([P2900], C++26) (at " + format_ir_loc(check, m) + ")";
 }
 
+// The value `__cpp_contracts_invoke` receives for the evaluation semantic
+// (std/contracts: 1 ignore, 2 observe, 3 enforce, 4 quick_enforce).
+inline int contract_semantic_tag(int semantic) { return semantic + 1; }
+
+// Why a program's `__cpp_contracts_invoke` cannot be called; empty: it can.
+inline std::string contract_handler_refusal(const ::target::Target& target, const Function& f) {
+    const std::string proto =
+        "the contract-violation handler protocol of std/contracts is"
+        " `void __cpp_contracts_invoke(int, int, int, const char*, const char*, int)` (refused)";
+    if (f.params.size() != 6)
+        return "`__cpp_contracts_invoke` takes " + std::to_string(f.params.size()) + " parameters: " + proto;
+    for (const std::size_t i : {std::size_t{3}, std::size_t{4}}) {
+        const Type* t = f.params[i] ? f.params[i]->type : nullptr;
+        const Type* c = t && t->kind == TypeKind::Pointer ? t->pointee : nullptr;
+        if (!c || c->kind != TypeKind::Int || type_byte_size(target, c) != 1)
+            return "`__cpp_contracts_invoke`'s parameter " + std::to_string(i + 1) + " is no `const char*`: " + proto;
+    }
+    return {};
+}
+
 // #787 / #3173 — the storage build's rule for a MEMBER of class `k` of an
 // object whose constructor owns its initialisation (`NsdmiMode::
 // CtorOwned`): `k`'s default member initialisers are left to a

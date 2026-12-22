@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #if defined(__has_include)
 #if __has_include(<unistd.h>)
@@ -33,6 +34,23 @@ DefaultRuntimeHost& host() {
 // entered, and why the program was ended (`NativeRunner`). Without a runner
 // the reason goes to stderr.
 int g_report_fd = -1;
+
+// Destructors of static objects, run last first after `main` returns.
+std::vector<void (*)()>& at_exit() {
+    static std::vector<void (*)()> v;
+    return v;
+}
+std::vector<void (*)()>& at_thread_exit() {
+    static thread_local std::vector<void (*)()> v;
+    return v;
+}
+void run_all(std::vector<void (*)()>& v) {
+    while (!v.empty()) {   // one may register another
+        void (*const f)() = v.back();
+        v.pop_back();
+        f();
+    }
+}
 
 bool report(const std::string& line) {
 #ifdef CPPLET_RT_POSIX
@@ -118,12 +136,24 @@ int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*e
     report("main\n");
     host().report_entered_main();
     const int rc = entry(argc, argv);
+    run_all(at_thread_exit());
+    run_all(at_exit());
     std::fflush(stdout);
     std::fflush(stderr);
     return rc & 0xff;
 }
 
+void cpl_at_exit(void (*f)()) { at_exit().push_back(f); }
+void cpl_at_thread_exit(void (*f)()) { at_thread_exit().push_back(f); }
+
 // ---- memory and streams ----
+
+void* cpl_allocate(std::size_t size, std::size_t align) {
+    void* const p = std::aligned_alloc(align, (size + align - (size == 0 ? 0 : 1)) / align * align);
+    if (!p) end_program("operator new: out of memory");
+    return p;
+}
+void cpl_release(void* p) { std::free(p); }
 
 void cpl_memcpy(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }
 void cpl_memmove(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }

@@ -1,0 +1,111 @@
+// The order of construction and destruction, folded into one number per
+// case, for every way out of a scope: its end, `return`, `break`,
+// `continue`, `goto` out and back, a conditional temporary, a short-circuit
+// operand, an array, a parameter, a returned local, a member and a static.
+// The numbers are g++'s and clang++'s (x86_64, i386).
+unsigned long long h = 0;
+void note(int x) { h = h * 1000003u + static_cast<unsigned>(x + 1000); }
+int next_id = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { note(id); }
+    S(const S& o) : id(o.id + 100) { note(id); }
+    S(S&& o) : id(o.id + 200) { note(id); }
+    S& operator=(const S& o) { id = o.id + 300; note(id); return *this; }
+    ~S() { note(-id); }
+    explicit operator bool() const { note(5); return id % 2; }
+    int get() const { note(7); return id; }
+};
+struct Counted { int n; Counted() : n(++next_id) { note(n * 10); } ~Counted() { note(-n * 10); } };
+struct Holder { Counted a; S b{3}; int c = next_id; Counted d[2]; Holder(int k) : b(k) {} };
+struct Agg { S x; int y = 4; S z{8}; };
+
+S pick(int k) {                       // two different returned objects
+    S a(1), b(2);
+    if (k == 0) return a;
+    { S c(3); if (k == 1) return b; if (k == 2) return S(c.id + 1); }
+    S d(5);
+    return k == 3 ? S(6) : d;
+}
+S named(int k) {                      // one returned object
+    S r(k);
+    for (int i = 0; i < 3; ++i) { S t(20 + i); if (i == k) return r; }
+    r.id += 50;
+    return r;
+}
+int by_value(S s, const S& r, S&& m) { S l(s.id + r.id + m.id); return l.get(); }
+void loops() {
+    for (S i(0); i.id < 6; ++i.id) {
+        S a(i.id + 30);
+        if (i.id == 1) continue;
+        S b(40);
+        while (true) {
+            S c(50);
+            if (i.id == 2) break;
+            { S d(60); if (i.id == 3) goto next; }
+            break;
+        }
+        if (i.id == 4) break;
+        { S e(70); }
+    next:;
+    }
+    int n = 0;
+    do { S x(n); if (n == 1) continue; S y(n + 9); } while (++n < 3);
+}
+int back(int n) {
+    S outer(80);
+again:
+    S inner(81 + n);
+    if (n-- > 0) goto again;
+    S last(90);
+    switch (inner.id) {
+        case 81: { S in(91); if (n < 0) break; return 1; }
+        default: return 2;
+    }
+    return 3;
+}
+int temporaries(bool c) {
+    int r = c ? S(11).get() : S(12).get();
+    r += (c && S(13).get() == 13) || S(14).get() == 0;
+    const S& kept = c ? S(15) : S(16);
+    if (S(17) && (c || S(18))) r += kept.id;
+    while (S(r > 60 ? 0 : 1)) r += 40;
+    return r + (S(19), S(21)).get();
+}
+int statics(int k) { static S s(k); static Counted c; return s.id + c.n; }
+int arrays() {
+    S a[3] = {1, S(2), S(3)};
+    Counted b[2];
+    S* p = new S[2]{S(7), 8};
+    int r = a[1].id + b[1].n + p[1].id;
+    delete[] p;
+    Counted* q = new Counted[3];
+    r += q[2].n;
+    delete[] q;
+    return r;
+}
+unsigned long long take() { unsigned long long v = h; h = 0; next_id = 0; return v; }
+int main() {
+    int sum = 0;
+    for (int k = 0; k < 5; ++k) { S s = pick(k); sum += s.id; }
+    if (sum != 518) return 50;
+    if (take() != 1969170701358099782ull) return 51;
+    for (int k = 0; k < 5; ++k) { S s(0); s = named(k); sum += s.id; }
+    if (take() != 5922966279299879892ull) return 52;
+    { S a(1), b(2), c(3); if (by_value(a, b, static_cast<S&&>(c)) != 106) return 53; }
+    if (take() != 9012949574859373149ull) return 54;
+    loops();
+    if (take() != 14437607867607796274ull) return 55;
+    if (back(2) != 3) return 56;
+    if (take() != 2473572235149972746ull) return 57;
+    if (temporaries(true) != 88) return 58;
+    if (temporaries(false) != 113) return 58;
+    if (take() != 15651482941385411306ull) return 59;
+    if (statics(5) != statics(6)) return 60;
+    if (take() != 1005004025u) return 61;
+    if (arrays() != 17) return 62;
+    if (take() != 15730923793189049418ull) return 63;
+    { Holder x(6); Holder* p = new Holder(7); delete p; Agg g{S(1)}, k = {S(2), 5, 6}; Agg copy = g; k = copy; }
+    if (take() != 428596443106168300ull) return 64;
+    return 42;
+}

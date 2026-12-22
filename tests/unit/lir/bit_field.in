@@ -1,0 +1,7 @@
+// Only the bytes a bit-field occupies are read and written.
+struct B { unsigned a : 3; int b : 9; unsigned char c; };
+int main() {
+    B x{5, -3, 7};
+    x.b += 2;
+    return x.a + x.b + x.c;
+}

@@ -1,0 +1,7 @@
+// A temporary made on one path only is destroyed if a byte says it exists.
+int total = 0;
+struct S { int v; S(int a) : v(a) {} ~S() { total += v; } };
+int main(int argc, char**) {
+    int r = argc > 1 ? S(3).v : 0;
+    return r + total;
+}

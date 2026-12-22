@@ -1,0 +1,13 @@
+// A function is given up at its first construct without a translation; the
+// others are still built, so each construct is named, once.
+struct B { virtual int f() { return 1; } };
+int call(B& b) { return b.f(); }
+int again(B& b) { return b.f() + 1; }
+int fail(int x) {
+    if (x) throw 1;
+    return 0;
+}
+int main() {
+    B b;
+    return call(b) + again(b) + fail(0);
+}

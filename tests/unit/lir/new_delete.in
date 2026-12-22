@@ -1,0 +1,13 @@
+// `new` and `delete`: an array of a class with a destructor keeps its count
+// in front of the elements, which are destroyed last to first.
+struct S { int v = 1; ~S() { v = 0; } };
+int main() {
+    S* p = new S;
+    S* a = new S[3];
+    int* n = new int[4]();
+    int r = p->v + a[2].v + n[3];
+    delete p;
+    delete[] a;
+    delete[] n;
+    return r;
+}

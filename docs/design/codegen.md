@@ -1,7 +1,7 @@
 # Code generation: a second backend (#303)
 
-Status: **IN PROGRESS**, 2026-12-22. Steps 0 and 1 (§9) have landed; §9.1
-has what step 1 measured. §0 lists the
+Status: **IN PROGRESS**, 2026-12-22. Steps 0 to 2 (§9) have landed; §9.1
+and §9.2 have what steps 1 and 2 showed. §0 lists the
 decisions: 1, 5 and 6 are made, the others are recommendations that everything
 after §0 assumes. Line numbers are those of 873ab0a1.
 
@@ -519,7 +519,7 @@ again.
 |---|---|---|---|
 | 0 | **Landed.** Preparation, no change in behaviour: split `Backend`; intrinsics as an enum on `Function`; AST-backed facts stamped on the Tree IR; direct links to the coroutine resume function; correct the #288 claim in build-system.md | all suites unchanged; cps_interp includes nothing from semantics/ except the reflection registry | M |
 | 1 | **Landed.** LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
-| 2 | Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
+| 2 | **Landed.** Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
 | 3 | Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
 | 4 | Exceptions | the 200 running tests that use `throw` | L |
 | 5 | Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
@@ -553,6 +553,31 @@ depends on. It should not move while we lean on it.
   cost of a large header (§11) is still open.
 - **i386 and aarch64 already pass the same 498 tests**, the latter under qemu.
   Step 7 is smaller than planned.
+
+### 9.2 What step 2 showed
+
+- **Unit suite through C: 4,067 tests pass** (1,475 after step 1), 83 differ for
+  a listed reason, 836 wait. **std suite: 694** (88), none differs, 511 wait. The
+  numbers are the same with gcc `-O0` and clang `-O2`, for the unit suite also
+  under the sanitizers; i386 has one fewer there, a test it skips.
+- **What waits** is almost all in later steps: `throw` first (304 unit and 336
+  std tests), then virtual functions and bases, pointers to members, coroutines.
+  About 20 unit tests name something else, each once or twice: a class without a
+  valid layout, a `constinit` class object at block scope, a constant class
+  object whose value depends on `if consteval`, array `new` through a
+  constructor whose default arguments the lowering leaves out.
+- **Time per test with containers**: 0.1 s more than in the interpreter, where
+  the test takes 1.1 to 2.3 s, nearly all of it in the front end. gcc needs 20 to
+  50 ms for the C of such a program, because only reachable functions are
+  emitted. The first risk of §11 did not come true.
+- **Two bugs the goldens alone did not show**: a derived result built where a
+  smaller base goes, and elements of `new T[n][2]{…}` left unzeroed. The
+  sanitizers and garbage in fresh heap memory did; the harness now always asks
+  the allocator for garbage (`MALLOC_PERTURB_`).
+- **The Tree IR had two type errors the interpreter tolerated**: a defaulted
+  `<=>` over a base returned a `partial_ordering` from a `strong_ordering`
+  function (fixed), and the initialiser count of a brace-elided nested array
+  `new` counts clauses, not elements (the builder does not rely on it).
 
 ## 10. Alternatives
 
