@@ -1,0 +1,34 @@
+// #888 — a template instance stores through, or binds a non-const reference or
+// pointer to, a const object: `*p = n;` with `T = const S*`. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct S{int x;};
+    template<class T> int go(T p){S n{42}; *p=n; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n1 {
+    struct S{int x; S& operator=(const S& o){x=o.x; return *this;}};
+    template<class T> int go(T p){S n{42}; p[0]=n; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n2 {
+    struct S{int x;};
+    template<class T> int go(T p){int& r=p->x; r=42; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n3 {
+    struct S{int x;};
+    template<class T> int go(T p){S& r=*p; r.x=42; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n4 {
+    struct S{int x;};
+    template<class T> int go(T p){p[0]=S{42}; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n5 {
+    template<class T> int go(T p){int* q=&p->x; return *q;}
+    struct S{int x;};
+    int run(){S s{42}; return go<const S*>(&s);}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run(); }

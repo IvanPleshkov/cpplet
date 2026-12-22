@@ -4,6 +4,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
@@ -444,32 +445,60 @@ struct Checker {
     // (/5.2-5.4 require a const reference), so the declaration is
     // ill-formed whatever `e`'s own type is; only its const is read. A
     // class `e` (a conversion function may yield a `T&`) is not judged.
-    void check_deduced_binding(const Node& var, Scope* s) const {
+    // #2498 — `T* p = &e;` is the same binding: `&e` of a const lvalue is a
+    // `const T*`, which does not convert to `T*` ([conv.qual]) — `int* q =
+    // &n;` for a data member `n` in a const member function.
+    // The operand `e` of an ill-formed declaration, or null.
+    const Node* const_lvalue_bound_by(const Node& var, const Scope* s) const {
         const Node* type = child_at(var, 0);
-        if (!type || type->kind != NodeKind::ReferenceType
-            || type->punct_id != PunctuatorId::Amp) {
-            return;
+        while (type && type->kind == NodeKind::QualifiedType) type = child_at(*type, 0);
+        const bool pointer = type && type->kind == NodeKind::PointerType;
+        if (!type || (!pointer
+                      && (type->kind != NodeKind::ReferenceType
+                          || type->punct_id != PunctuatorId::Amp))) {
+            return nullptr;
         }
         const Node* inner = child_at(*type, 0);
-        if (declared_const(inner)) return;
+        if (declared_const(inner)) return nullptr;
         const Node* bare = inner;
         while (bare && bare->kind == NodeKind::QualifiedType) bare = child_at(*bare, 0);
-        if (!bare || (bare->kind != NodeKind::PointerType && !concrete_builtin(bare))) {
-            return;
+        if (!bare || (bare->kind != NodeKind::PointerType && !concrete_builtin(bare))
+            || (pointer && bare->keyword_id == KeywordId::Void)) {
+            return nullptr;
         }
         const Node* src = ast_helpers::peel_parens(child_at(var, 2));
-        if (!src) return;
+        if (pointer) {
+            if (!src || src->kind != NodeKind::UnaryOp
+                || src->punct_id != PunctuatorId::Amp || src->children.size() != 1) {
+                return nullptr;
+            }
+            src = ast_helpers::peel_parens(child_at(*src, 0));
+        }
+        if (!src) return nullptr;
         const bool shape = src->kind == NodeKind::NameRef
             || src->kind == NodeKind::MemberAccess
             || ((src->kind == NodeKind::UnaryOp || src->kind == NodeKind::SubscriptExpr)
                 && builtin_indirection(*src, st, s));
-        if (!shape) return;
+        if (!shape) return nullptr;
         NodePtr t = infer_type(*src, st, s, st.instance_registry());
         bool is_const = false;
-        if (!builtin_scalar_type(t.get(), is_const)) return;
-        if (!is_const && !expression_object_provably_const(*src, st, s)) return;
-        if (diag.has_error_at(loc_of(*src))) return;
-        diag.error(loc_of(*src), "cannot bind non-const reference to a const lvalue");
+        if (!builtin_scalar_type(t.get(), is_const)) return nullptr;
+        if (!is_const && !expression_object_provably_const(*src, st, s)) return nullptr;
+        return src;
+    }
+
+    static const char* const_binding_message(const Node& var) {
+        const Node* type = child_at(var, 0);
+        while (type && type->kind == NodeKind::QualifiedType) type = child_at(*type, 0);
+        return type && type->kind == NodeKind::PointerType
+            ? "cannot bind pointer to non-const to a const lvalue"
+            : "cannot bind non-const reference to a const lvalue";
+    }
+
+    void check_deduced_binding(const Node& var, Scope* s) const {
+        const Node* src = const_lvalue_bound_by(var, s);
+        if (!src || diag.has_error_at(loc_of(*src))) return;
+        diag.error(loc_of(*src), const_binding_message(var));
     }
 
     // #2542 — `T& r = e;` / `T&& r = e;` with a WRITTEN reference type
@@ -510,6 +539,13 @@ struct Checker {
         diag.error(loc_of(*init), why);
     }
 
+    static bool has_keyword(const Node& mods, KeywordId keyword) {
+        for (const auto& m : mods.children) {
+            if (m && m->kind == NodeKind::TokenKw && m->keyword_id == keyword) return true;
+        }
+        return false;
+    }
+
     // #1797 — a block-scope `const T x;` / `constexpr T x;` with no
     // initializer, `T` a built-in scalar or a pointer: a const object of
     // non-class type is never const-default-constructible ([dcl.init]/7,
@@ -526,7 +562,17 @@ struct Checker {
                                    const Node* mods) const {
         if (var.children.size() != 2 || !s
             || (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function
-                && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global)) {
+                && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global
+                && s->kind != ScopeKind::Class)) {
+            return;
+        }
+        // #3199 — a static data member's in-class declaration is a
+        // definition only when `inline` ([class.static.data]/4); a member
+        // of a class template is instantiated on use.
+        if (s->kind == ScopeKind::Class
+            && (!mods || scope_inside_template(s)
+                || !has_keyword(*mods, KeywordId::Static)
+                || !has_keyword(*mods, KeywordId::Inline))) {
             return;
         }
         bool is_constexpr = false;
@@ -930,6 +976,32 @@ void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
                                       Node& root) {
     Checker ck{st, diag, true};
     ck.walk(root, &st.root(), false);
+}
+
+const Node* instance_binding_error(const Node& var, SymbolTable& st,
+                                   Scope* scope, Diagnostics& diag,
+                                   std::string& why) {
+    if (var.children.size() != 3 || tree_has_dependent_name_ref(var)) return nullptr;
+    const Checker ck{st, diag, true};
+    if (const Node* src = ck.const_lvalue_bound_by(var, scope)) {
+        why = Checker::const_binding_message(var);
+        return src;
+    }
+    const Node* type = child_at(var, 0);
+    const Node* name = child_at(var, 1);
+    const Node* init = child_at(var, 2);
+    if (!type || !name || !init || type->kind != NodeKind::ReferenceType
+        || name->kind != NodeKind::NameRef || init->kind == NodeKind::InitList
+        || var.is_tuple_like_binding) {
+        return nullptr;
+    }
+    const Declaration* decl = name->resolved_decl;
+    if (!decl) decl = ck.sole(name->text, scope, name->tu_order);
+    if (!decl || decl->kind != DeclKind::Variable || decl->ast_node != &var) {
+        return nullptr;
+    }
+    return reference_init_provably_ill_formed(*type, *init, *decl, st, scope, why)
+        ? init : nullptr;
 }
 
 std::string const_mutation_subject(const Node& target) {

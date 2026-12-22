@@ -1,0 +1,11 @@
+// #3199 — `static inline const int z;` defines a const object with no value. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct S{static inline const int z;};
+    int run(){return 42;}
+}
+namespace n1 {
+    struct S{static inline const int* const z;};
+    int run(){return 42;}
+}
+int main() { return n0::run() + n1::run(); }

@@ -1,0 +1,2 @@
+<unknown>:4:38: error: const variable 'z' requires an initializer
+<unknown>:8:45: error: const variable 'z' requires an initializer

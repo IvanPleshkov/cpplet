@@ -8,6 +8,7 @@
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
 #include "parser/rule_helpers.h"
+#include "semantics/validate_const_correctness.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
@@ -2567,6 +2568,30 @@ bool Lowerer::nrvo_scan(const Node& body) {
 
 InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
     return implicit_move_category(expr, /*throw_scope=*/false);
+}
+
+// #888 — a reference or pointer declared in a template instance and bound to
+// a const lvalue: `int& r = p->x;` with `T = const S*`. The semantic pass
+// judges the code outside templates; an instance is judged here, by the same
+// proof, and reported only when the program uses it.
+void Lowerer::report_instance_binding(const Node& var) {
+    if (var.children.size() != 3 || !var.children[0] || !current_fn_
+        || !cx_arm_proven_live() || !lowering_template_instance_body()) {
+        return;
+    }
+    const Node* type = var.children[0].get();
+    while (type && type->kind == NodeKind::QualifiedType && !type->children.empty()) {
+        type = type->children[0].get();
+    }
+    if (!type || (type->kind != NodeKind::ReferenceType
+                  && type->kind != NodeKind::PointerType)
+        || var.children[1]->text.substr(0, 2) == "__") {
+        return;
+    }
+    std::string why;
+    const Node* at = instance_binding_error(var, st_, current_scope_, diag_, why);
+    if (!at || !deleted_call_reported_.insert(NodeKey{&var}).second) return;
+    report_body_error(*at, std::move(why));
 }
 
 // An error in the body being lowered. In a template instance, or in a body
@@ -5893,6 +5918,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (name_n.kind != NodeKind::NameRef) {
         return placeholder(n, "var-decl name not NameRef");
     }
+    report_instance_binding(n);
     auto v = std::make_unique<Variable>();
     // #3152 — a static local a closure's body named before this
     // declaration was lowered: ADOPT the Variable it made

@@ -57,6 +57,14 @@ struct Scope;
 // unresolved-overload guard with builtin_selected.
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
                                           const Scope* scope, bool builtin_selected = false);
+// #888 — the binding checks of the root pass (`T& r = e;` / `T* p = &e;`
+// with `e` a const lvalue, a reference initialised by what it provably cannot
+// bind) for a declaration in a template INSTANCE, which that pass does not
+// walk: the ill-formed operand and the reason in `why`, or null.
+const Node* instance_binding_error(const Node& var, SymbolTable& st,
+                                   Scope* scope, Diagnostics& diag,
+                                   std::string& why);
+
 // #3096 — the object phrase of the diagnostic for a target returned
 // above: "const variable 'x'" for a name, "a const lvalue" for a
 // built-in `*p` / `p[i]`.

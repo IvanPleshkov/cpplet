@@ -1,0 +1,19 @@
+// #2498 — `int* q = &n;` for a data member `n` of a const `*this`. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct S{int n=42; int f() const {int* q=&n; return *q;}};
+    int run(){const S c; return c.f();}
+}
+namespace n1 {
+    struct S{int n=42; int f() const {auto l=[*this]() mutable {int* q=&n; return *q;}; return l();}};
+    int run(){S s; const S c; int main2=0; return c.f()+main2;}
+}
+namespace n2 {
+    struct S{int n=42; int f() const {auto l=[*this]{int* q=&n; return *q;}; return l();}};
+    int run(){const S c; return c.f();}
+}
+namespace n3 {
+    struct S { int a[2]; int f() const { int* p = &a[0]; return *p; } };
+    int run(){ S s{{1,2}}; return s.f(); }
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run(); }

@@ -1,0 +1,48 @@
+// #888 / #2498 — the valid twins. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+#include <memory>
+namespace n0 {
+    struct S{mutable int x; const S& operator=(const S& o)const{x=o.x; return *this;}};
+    template<class T> int go(T p){S n{42}; *p=n; p[0]=n; return p->x;}
+    int run(){S s{1}; return go<const S*>(&s);}
+}
+namespace n1 {
+    struct S{int x;};
+    template<class T> int go(T p){S n{42}; *p=n; int& r=p->x; S& q=*p; return r+q.x-42;}
+    int run(){S s{1}; return go<S*>(&s);}
+}
+namespace n2 {
+    int run(){const std::unique_ptr<int> p(new int(1)); *p=42; const auto q=std::make_shared<int>(1); *q=0; return *p+*q;}
+}
+namespace n3 {
+    struct S{int x;};
+    template<class T> struct W{T p; void set(){*p=S{1};} int get(){return p->x;}};
+    int run(){S s{42}; W<const S*> w{&s}; return w.get();}
+}
+namespace n4 {
+    template <class T> int f(T p) {     if constexpr (sizeof(*p) > 4) { int& r = *p; r = 1; return 0; }     else return *p; }
+    template <class T> int unused(T p) { int& r = *p; r = 1; return 0; }
+    template <class T> auto un2(T p) { return unused(p); }
+    template <class T> concept C = requires(T p) { *p = 1; };
+    int run() { const int k = 42; const int* p = &k; return C<const int*> ? 50 : f(p); }
+}
+namespace n5 {
+    int g = 1;
+    const int cg = 3;
+    struct S {     int n = 5; mutable int m = 6; static inline int s = 7; int* p = &g; int& r = g; int a[2] = {1, 2}; int* pa[2] = {&g, &g};     int c1() const { int* q = &m; *q = 8; return m; }     int c2() const { int* q = &s; return *q; }     int c3() const { int* q = &*p; return *q; }     int c4() const { int* q = &p[0]; return *q; }     int c5() const { int* q = &r; return *q; }     int c6() const { int* const* q = &p; return **q; }     int c7() const { const int* q = &n; const int* z = &a[1]; return *q + *z; }     int c8() { int* q = &n; int* z = &a[1]; return *q + *z; }     int c9() const { int n = 3; int* q = &n; return *q; }     int d1() const { int* const& q = p; return *q; }     int d2() const { int* q = pa[0]; int& z = *pa[1]; return *q + z; }     int d3() { return [this] { int* q = &n; return *q; }(); }     int d4() { return [*this]() mutable { int* q = &n; *q = 9; return *q; }(); }     int d5() const { int k = 4; return [&k] { int* q = &k; return *q; }(); }     int d6() const { int k = 4; return [&] { int* q = &k; int& z = k; return *q + z; }(); }     int d7() const { int k = 4; return [k]() mutable { int* q = &k; int& z = k; return *q + z; }(); }     int d8() const { S t; int* q = &t.n; int& z = t.n; return *q + z; } };
+    template <class T> int go(T p) { auto& r = *p; const int& c = r.n; const int* q = &r.n; int* z = &r.m; int& w = r.m; int*& e = const_cast<int*&>(r.p); return c + *q + *z + w + *e; }
+    template <class T> int rr(T&& v) { T&& w = static_cast<T&&>(v); auto&& z = v; const T& c = v; return w + z + c; }
+    template <class T> int arr(T& a) { T& b = a; auto* p = &a[0]; return b[0] + *p; }
+    template <class T> struct Box { T v; T& get() { T& r = v; return r; } const T& get() const { const T& r = v; T const* p = &v; return r + *p > 0 ? r : *p; } };
+    template <class T> int refs(T t) { int k = t; int& a = k; int* b = &a; auto f = [&] { int& c = a; int* d = &k; return c + *d; }; return f() + *b; }
+    int run() {     S s; const S cs;     int t = cs.c1() + cs.c2() + cs.c3() + cs.c4() + cs.c5() + cs.c6() + cs.c7() + s.c8() + cs.c9();     if (t != 8+7+1+1+1+1+7+7+3) return 50;     t = cs.d1() + cs.d2() + s.d3() + s.d4() + cs.d5() + cs.d6() + cs.d7() + cs.d8();     if (t != 1+2+5+9+4+8+8+10) return 51;     if (go(&s) != 5+5+6+6+1) return 52;     if (go<const S*>(&cs) != 5+5+8+8+1) return 53;     int i = 2; const int ci = 3;     if (rr(i) + rr(ci) + rr(4) != 6 + 9 + 12) return 54;     int a[2] = {1,2}; const int ca[2] = {3,4};     if (arr(a) + arr(ca) != 8) return 55;     Box<int> b{4}; const Box<const int> cb{5}; const Box<int> cc{6};     if (b.get() + cb.get() + cc.get() != 15) return 56;     if (refs(3) != 9) return 57;     return 42; }
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    return 42;
+}

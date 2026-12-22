@@ -1,0 +1,6 @@
+<unknown>:6:44: error: no eligible operator for these operands
+<unknown>:11:44: error: no eligible operator for these operands
+<unknown>:16:42: error: cannot bind non-const reference to a const lvalue
+<unknown>:21:40: error: binding reference 'n3::S&' to an lvalue of type 'const n3::S' discards qualifiers
+<unknown>:26:35: error: no eligible operator for these operands
+<unknown>:30:43: error: cannot bind pointer to non-const to a const lvalue
