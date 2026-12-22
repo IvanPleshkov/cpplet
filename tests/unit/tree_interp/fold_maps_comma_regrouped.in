@@ -1,0 +1,43 @@
+// #3296 — a comma expression with an overloaded `operator,` is taken out of
+// the program and put back regrouped while its operands are resolved. An
+// operand here is a lambda whose body declares an alias, so the program's
+// alias declarations are different before and after. The kept declaration
+// maps have to be dropped at both points: without that report this program
+// aborts under CPPLET_DBG_FOLD_MAPS=1 (`type_aliases_shared`). A plain run
+// computes the same values either way. Values: g++ and clang++.
+template <class T, T V> struct integral_constant { static constexpr T value = V; using type = integral_constant; };
+template <bool B> using bool_constant = integral_constant<bool, B>;
+using true_type = bool_constant<true>;
+using false_type = bool_constant<false>;
+template <class A, class B> struct is_same : false_type {};
+template <class A> struct is_same<A, A> : true_type {};
+template <class A, class B> constexpr bool is_same_v = is_same<A, B>::value;
+template <bool B, class T, class F> struct conditional { using type = T; };
+template <class T, class F> struct conditional<false, T, F> { using type = F; };
+template <bool B, class T, class F> using conditional_t = typename conditional<B, T, F>::type;
+template <class T, bool B = !is_same_v<T, int>> struct Pick { static constexpr int v = B ? 2 : 1; };
+
+struct C { int v; };
+template <class T, int N = Pick<T>::v, class V = conditional_t<(N > 1), char[8], char[4]>>
+C operator,(C c, T) { return C{c.v + (int)sizeof(V)}; }
+
+template <class T> int nested(T t) {
+    return (C{0},
+            [] { using PA = Pick<T>; return PA{}; }(),
+            (C{1}, [t] { using PB = conditional_t<is_same_v<T, int>, char, T>; return PB{}; }())).v;
+}
+
+int main() {
+    // int is the only operand type whose Pick is 1 (4 bytes); others add 8.
+    int a = (C{0},
+             [] { using PC = integral_constant<int, 1>; return PC{}; }(),
+             [] { using PD = bool_constant<true>; return 1; }()).v;
+    if (a != 12) return 50;
+    int b = (C{0},
+             (C{0}, [] { using PE = conditional<true, int, char>; struct Q { typename PE::type x; }; return Q{}; }()),
+             1, (void)0, C{7}).v;
+    if (b != 7) return 51;
+    if (nested(1) != 16) return 52;
+    if (nested('c') != 16) return 53;
+    return 42;
+}
