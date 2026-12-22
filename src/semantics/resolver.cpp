@@ -1989,7 +1989,20 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     && ((node.kind == NodeKind::BinaryOp
                          && node.punct_id == PunctuatorId::Assign)
                         || node.kind == NodeKind::CommaExpr));
-            mark_walk(st, *node.children[i], here, node.kind, i, &node,
+            // A name in a base-clause is looked up from the scope that
+            // ENCLOSES the class: the class's own scope is its member-
+            // specification ([basic.scope.class]/1), and the members of
+            // its bases are not known before the clause is read. From the
+            // class scope the lookup asked the class for its bases, whose
+            // keys ask what the names in the clause denote — for a
+            // `decltype` argument, that same lookup again, without end.
+            Scope* child_scope = here;
+            const NodeKind ck = node.children[i]->kind;
+            if (node.kind == NodeKind::ClassDecl && here && here->parent
+                && here->kind == ScopeKind::Class
+                && (ck == NodeKind::BaseSpec || ck == NodeKind::BaseSpecList))
+                child_scope = here->parent;
+            mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
         }
     }

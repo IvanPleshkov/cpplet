@@ -1,0 +1,72 @@
+// A template argument spelled `decltype(e)` over an operator, measured by
+// `sizeof` / `alignof` in the template, and one in a base-clause: the names
+// of a base-clause are looked up in the scope enclosing the class.
+int g;
+long long n = 0;
+struct Big { long long a, b; };
+Big big;
+Big operator+(const Big& x, int) { return x; }
+short operator-(const Big&, int) { return 1; }
+template <class T> struct P { static constexpr int v = sizeof(T); };
+template <class T> struct A { static constexpr int v = alignof(T); };
+template <class T> struct Arr { static constexpr int v = sizeof(T[3]); };
+template <int N> struct ic { static constexpr int value = N; };
+template <int N> struct ic2 { static constexpr int value2 = N; };
+template <class T, int N = sizeof(T)> struct S { static const int n; };
+template <class T, int N> const int S<T, N>::n = N * 3;
+template <class T> struct Holder { T t; static constexpr int size = sizeof(T); };
+
+struct Z : ic<P<decltype(g + 1LL)>::v> {};
+struct Z2 : ic<P<decltype(g + 1)>::v>, ic2<P<decltype(-n)>::v> {};
+// the member `n` of the class itself is not visible in its base-clause
+struct Z3 : ic<P<decltype(n)>::v> { char n; };
+struct Z4 : Holder<decltype(g + 1LL)> {};
+struct Z5 : Z4 { static constexpr int w = sizeof(decltype(g + 1LL)); };
+namespace ns {
+short g;
+struct Outer {
+    static char m;
+    struct Inner : ic<P<decltype(g)>::v> {};
+    struct Inner2 : ic<P<decltype(m)>::v> {};
+    struct Later;
+};
+struct Outer::Later : ic<P<decltype(m)>::v * 10 + P<decltype(g + 1LL)>::v> {};
+}
+template <class T> struct D : ic<P<decltype(T{} + g)>::v> {};
+template <class T> struct D2 : Holder<decltype(g + 1LL)> { T own; };
+template <class T> struct Crtp { int f() const { return static_cast<const T*>(this)->k; } };
+struct C : Crtp<C> { int k = 7; };
+template <class T> struct CT : Crtp<CT<T>> { T k = 9; };
+
+int main() {
+    if (P<decltype(g + 1LL)>::v != 8) return 50;
+    if (S<decltype(g + 1LL)>::n != 24) return 51;
+    if (Z::value != 8) return 52;
+    if (P<decltype(g)>::v != 4) return 53;
+    if (P<decltype((g))>::v != 4) return 54;
+    if (P<decltype(-g)>::v != 4) return 55;
+    if (P<decltype(1.0f * g)>::v != 4 || P<decltype(1.0 * g)>::v != 8) return 56;
+    if (P<decltype(&g)>::v != sizeof(int*)) return 57;
+    if (P<decltype(big + 1)>::v != 16) return 58;
+    if (P<decltype(big - 1)>::v != 2) return 59;
+    if (P<decltype(g == 1)>::v != 1) return 60;
+    if (A<decltype(g + 1LL)>::v != alignof(long long) || A<decltype(g + 1)>::v != 4) return 61;
+    if (Arr<decltype(g + 1LL)>::v != 24 || Arr<decltype(g)>::v != 12) return 62;
+    if (Z2::value != 4 || Z2::value2 != 8) return 63;
+    if (Z3::value != 8) return 64;
+    if (sizeof(Z4) != 8 || Z4::size != 8) return 65;
+    if (Z5::size != 8 || Z5::w != 8) return 66;
+    if (ns::Outer::Inner::value != 2) return 67;
+    if (ns::Outer::Inner2::value != 1) return 68;
+    if (ns::Outer::Later::value != 18) return 69;
+    if (D<long long>::value != 8 || D<char>::value != 4) return 70;
+    D2<char> d2;
+    d2.t = 5000000000LL;
+    if (d2.t / 1000000000LL != 5 || D2<char>::size != 8) return 71;
+    if (C{}.f() != 7 || CT<int>{}.f() != 9) return 72;
+    int local = 3;
+    if (P<decltype(local + 1LL)>::v != 8) return 73;
+    struct L : ic<P<decltype(local + 1LL)>::v> {};
+    if (L::value != 8) return 74;
+    return 42;
+}

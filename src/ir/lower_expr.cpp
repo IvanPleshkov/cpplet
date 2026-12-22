@@ -3224,6 +3224,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // post-substitution shapes of the arm below.
                     const bool substituted_type = base
                         && (base->kind == NodeKind::BuiltinType
+                            || base->kind == NodeKind::DecltypeExpr
                             || base->kind == NodeKind::PointerType
                             || base->kind == NodeKind::MemberPointerType
                             || base->kind == NodeKind::QualifiedType
@@ -3252,6 +3253,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         if (operand_ir) operand_type = operand_ir->type;
                     }
                 } else if (op.kind == NodeKind::BuiltinType
+                           || op.kind == NodeKind::DecltypeExpr
                            || op.kind == NodeKind::TemplateId
                            || op.kind == NodeKind::PointerType
                            || op.kind == NodeKind::MemberPointerType
