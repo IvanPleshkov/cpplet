@@ -1,0 +1,4 @@
+<unknown>:6:30: error: invalid application of 'sizeof' or 'alignof' to incomplete type 'X': the class is defined later
+<unknown>:12:36: error: invalid application of 'sizeof' or 'alignof' to incomplete type 'X': the class is defined later
+<unknown>:19:24: error: invalid application of 'sizeof' or 'alignof' to incomplete type 'X': the class is defined later
+<unknown>:25:29: error: invalid application of 'sizeof' or 'alignof' to incomplete type 'X': the class is defined later

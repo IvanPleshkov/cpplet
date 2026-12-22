@@ -172,6 +172,53 @@ bool is_void_call(const Node* e, Scope* from, const SymbolTable& st) {
     return is_void_type(declared_return_type(*fd->ast_node));
 }
 
+// #2340 — `sizeof(X)` / `alignof(X)` of an ordinary class that is only
+// DEFINED further down: `struct X; struct Y { char b[sizeof(X)]; }; struct X
+// { int a; };`. The class is incomplete there ([basic.types.general]/5), so
+// the expression is ill-formed ([expr.sizeof]/1); every later pass sees the
+// one completed class. Judged by document order (`tu_order`), in one
+// translation unit, outside templates. A member class is not judged: inside
+// a member function of its class it is complete whatever the order
+// ([class.mem.general]/7).
+void check_sizeof_operand(const Node& n, Scope* from, SymbolTable& st,
+                          Diagnostics& diag) {
+    const Node* t = n.children.size() == 1 ? n.children[0].get() : nullptr;
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::NameRef || t->text.empty() || t->tu_order == 0
+        || t->is_global_qualified || scope_inside_template(from)) {
+        return;
+    }
+    LookupRequest req;
+    req.path.push_back(t->text);
+    req.from_scope = from;
+    req.kind = LookupKind::Ordinary;
+    const LookupResult res = lookup_visible_at(st, req, t->tu_order);
+    if (res.is_ambiguous || res.candidates.size() != 1) return;
+    const Declaration* d = res.candidates[0];
+    if (!d || d->kind != DeclKind::Type || d->is_template || d->is_specialization
+        || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
+        || !d->owning_scope || d->owning_scope->kind == ScopeKind::Class) {
+        return;
+    }
+    const Node& cls = *d->ast_node;
+    bool defined = false;
+    for (const auto& c : cls.children) {
+        if (c && c->kind == NodeKind::ClassBody) defined = true;
+    }
+    if (!defined || cls.tu_order == 0 || cls.tu_order < t->tu_order
+        || cls.tu_index != t->tu_index
+        // The name was already declared here: `struct X;` above the use. A
+        // later `struct X { … };` alone leaves an OUTER `X` in force.
+        || d->first_decl_order == 0 || d->first_decl_order >= t->tu_order) {
+        return;
+    }
+    diag.error(loc_of(*t), "invalid application of 'sizeof' or 'alignof' to "
+                           "incomplete type '" + std::string(t->text)
+                               + "': the class is defined later");
+}
+
 // `void_ret` is the enclosing function's return-type slot when that
 // function is declared `void`, else null. Reset on every nested
 // function definition so a helper inside a class body inside a void
@@ -247,6 +294,8 @@ void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
                            + "' with an expression of type 'void'");
         }
     }
+
+    if (n.kind == NodeKind::SizeofExpr || n.kind == NodeKind::SizeofType) check_sizeof_operand(n, current, st, diag);
 
     for (auto& c : n.children) {
         if (c) walk(*c, child_scope, child_in_void_fn, st, diag);

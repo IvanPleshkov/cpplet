@@ -1,0 +1,41 @@
+// #2340 — the valid twins. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+namespace n0 {
+    struct X;
+    namespace n{struct X{char c[42];}; int k=sizeof(X);}
+    struct X{int a;};
+    int run(){return n::k;}
+}
+namespace n1 {
+    struct X;
+    struct X{int a;};
+    struct Y{char b[sizeof(X)]; int f(){return sizeof(I)+alignof(Y);} struct I{int q[2];};};
+    int run(){Y y; return sizeof(y.b)==4&&y.f()==9?42:50;}
+}
+namespace n2 {
+    struct X{char c[42];};
+    int run(){int r=sizeof(X); struct X{int a;}; return r;}
+}
+namespace n3 {
+    struct X;
+    template<class T> struct Z{static int k(){return sizeof(T);}};
+    struct X{char a[42];};
+    int run(){return Z<X>::k();}
+}
+namespace n4 {
+    struct X;
+    extern X* p;
+    int s=sizeof(p);
+    int t=sizeof(X*);
+    struct X{int a;};
+    X* p;
+    int run(){return s+t==2*(int)sizeof(void*)?42:50;}
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    return 42;
+}

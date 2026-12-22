@@ -1,0 +1,28 @@
+// #2340 — `sizeof(X)` / `alignof(X)` before the definition of `X`
+// ([expr.sizeof]/1): it read the size of the later definition. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct X;
+    struct Y{char buf[sizeof(X)];};
+    struct X{int a;};
+    int run(){return sizeof(Y)==4?42:50;}
+}
+namespace n1 {
+    struct X;
+    struct Y{int f(){return sizeof(X);}};
+    struct X{int a;};
+    int run(){Y y; return y.f();}
+}
+namespace n2 {
+    struct X;
+    int f(const X*);
+    int k=sizeof(const X);
+    struct X{int a;};
+    int run(){return k;}
+}
+namespace n3 {
+    struct X;
+    int run(){char b[sizeof(X)]; return sizeof(b);}
+    struct X{int a;};
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run(); }
