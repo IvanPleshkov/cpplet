@@ -1,0 +1,48 @@
+// A call through an object whose declared type is a `decltype` naming a
+// class runs that class's `operator()`, with its type.
+struct G { int k; int operator()() const { return k; } long operator()(int i) const { return k + i; } };
+template <class T> struct B { T v; T operator()(T x) const { return v + x; } };
+template <class T> struct Two { template <class U> U operator()(U u) const { return u + 2; } };
+struct D : G {};
+G g0{4};
+const G& ref() { return g0; }
+template <class T> int through(T t) {
+    decltype(T{}) c = t;
+    auto r = c();
+    return r;
+}
+int main() {
+    decltype(G{}) m{42};
+    auto x = m();
+    if (x != 42) return 50;
+    auto y = m(1);
+    if (sizeof(y) != sizeof(long) || y != 43) return 51;
+    const decltype(G{}) cm{7};
+    auto z = cm();
+    if (z != 7) return 52;
+    decltype(B<int>{}) b{5};
+    auto w = b(6);
+    if (w != 11) return 53;
+    decltype(ref()) r = g0;
+    auto q = r();
+    if (q != 4) return 54;
+    using A = decltype(G{});
+    A a{9};
+    auto s = a();
+    if (s != 9) return 55;
+    decltype(g0) h{8};
+    auto t = h();
+    if (t != 8) return 56;
+    decltype(D{}) d{{3}};
+    auto u = d();
+    if (u != 3) return 57;
+    decltype(Two<int>{}) two;
+    auto v = two(1.5);
+    if (v != 3.5) return 58;
+    if (through(G{6}) != 6) return 59;
+    auto lam = [](int i) { return i * 2; };
+    decltype(lam) lam2 = lam;
+    auto o = lam2(4);
+    if (o != 8) return 60;
+    return 42;
+}

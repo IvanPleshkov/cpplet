@@ -13033,6 +13033,22 @@ static bool collect_call_operators_of_type(
     }
     if (!t) return false;
     t = peel_object_type_alias(t, st, from, nullptr);
+    // `decltype(G{}) m{42};` — the class the specifier denotes
+    // ([dcl.type.decltype]/1), read where the object was declared. One
+    // that has no answer yet stays unknown, as before.
+    NodePtr denoted;
+    if (t && t->kind == NodeKind::DecltypeExpr) {
+        denoted = infer_decltype_type(*t, st, from, registry);
+        if (!denoted) return false;
+        t = denoted.get();
+        while (t && (t->kind == NodeKind::ReferenceType
+                      || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        t = peel_object_type_alias(t, st, from, nullptr);
+        if (!t) return false;
+    }
     // The type slot may be a bare `NameRef` (`Less cmp`) OR a
     // class-template instance `TemplateId(Cls, args)` (`Less
     // <int> cmp` or a deduced `Less<T>` inside a function

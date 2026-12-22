@@ -157,8 +157,8 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (CallExpr -> f@14:33
-            (NameRef f -> f@14:33)
+          (CallExpr -> operator()@22:24
+            (NameRef f -> operator()@22:24)
             (ArgList
               (NameRef x -> x@14:46))))))))
 
