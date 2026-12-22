@@ -14390,7 +14390,11 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
         while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) {
             e = e->children[0].get();
         }
-        if (e && e->kind == NodeKind::CallExpr)
+        //
+        // Or a cast to an lvalue reference, `c ? static_cast<B&>(i) : n`:
+        // the type it names says whether it is const.
+        if (e && (e->kind == NodeKind::CallExpr || e->kind == NodeKind::NamedCast
+                  || e->kind == NodeKind::CastExpr))
             return value_category::is_lvalue_expr_shape(*e);
         if (!e || e->kind != NodeKind::NameRef) return false;
         const Declaration* d = e->resolved_decl;

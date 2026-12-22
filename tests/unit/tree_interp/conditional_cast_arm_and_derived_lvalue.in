@@ -1,0 +1,44 @@
+// [expr.cond]/4.1: a cast to a base reference and an lvalue of a class
+// derived from that base make an lvalue of the base. The derived arm is
+// the base SUBOBJECT, not the first bytes of the derived object, also when
+// a const arm makes the conditional a copy.
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct I : A, B {};
+struct N : B {};
+struct M : A, B {};
+struct K { int b = 2; int copies = 0; K() = default; K(const K& o) : b(o.b), copies(o.copies + 1) {} };
+struct KD : A, K {};
+int f(B&) { return 1; }
+int f(const B&) { return 2; }
+struct Reader { virtual ~Reader() = default; virtual int read() = 0; };
+struct Runner { virtual ~Runner() = default; virtual int run() = 0; };
+struct Both : Reader, Runner { int read() override { return 1; } int run() override { return 42; } };
+struct Only : Runner { int run() override { return 60; } };
+int main() {
+    I i; N n; M m; B b; const B cb; bool c = true;
+    B& r = c ? static_cast<B&>(i) : n;
+    if (r.b != 2 || &r != static_cast<B*>(&i)) return 50;
+    B& s = !c ? static_cast<B&>(i) : m;
+    if (s.b != 2 || &s != static_cast<B*>(&m)) return 51;
+    B& t = c ? (B&)i : m;
+    if (&t != static_cast<B*>(&i)) return 52;
+    if ((c ? static_cast<B&>(i) : static_cast<B&>(m)).b != 2) return 53;
+    if ((c ? static_cast<B&>(i) : b).b != 2) return 54;
+    if ((!c ? *static_cast<B*>(&i) : m).b != 2) return 55;
+    const B& q = c ? static_cast<const B&>(i) : m;
+    if (q.b != 2) return 56;
+    if ((c ? i : cb).b != 2) return 57;
+    if ((!c ? cb : m).b != 2) return 58;
+    if (f(c ? static_cast<B&>(i) : m) != 1) return 59;
+    if (f(!c ? m : static_cast<const B&>(i)) != 2) return 60;
+    KD kd; K k;
+    K copy = c ? static_cast<K&>(kd) : k;
+    if (copy.b != 2 || copy.copies != 1) return 61;
+    Both both; Only only;
+    Runner& runner = c ? static_cast<Runner&>(both) : only;
+    if (runner.run() != 42) return 62;
+    Runner& other = !c ? static_cast<Runner&>(both) : only;
+    if (other.run() != 60) return 63;
+    return 42;
+}

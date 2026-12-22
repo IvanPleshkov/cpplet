@@ -2894,11 +2894,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // narrowed arm would alias a `const B` as a modifiable `B`
             // (`f(t ? d : cb)` picking `f(B&)` and writing `cb`). The
             // classifier asks the same predicate, so the two agree.
+            //
+            // A pair that keeps the prvalue path is narrowed all the same
+            // (`copied`): its value is a `B`, copied from the derived
+            // arm's base subobject ([expr.cond]/4.3), never the first
+            // bytes of the derived object.
+            bool copied = false;
             if (then_is_lv && else_is_lv && then_lv && else_lv
-                && then_lv->type && else_lv->type
-                && ternary_arm_category(*then_lv) == TernaryArmCategory::LValue
-                && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue
-                && ternary_arms_cv_free_base_derived_pair(n, st_)) {
+                && then_lv->type && else_lv->type) {
+                const bool lvalue_pair =
+                    ternary_arm_category(*then_lv) == TernaryArmCategory::LValue
+                    && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue
+                    && ternary_arms_cv_free_base_derived_pair(n, st_);
                 const TypePtr tt = peel_ref(then_lv->type);
                 const TypePtr et = peel_ref(else_lv->type);
                 if (tt && et && tt != et && tt->kind == TypeKind::Struct
@@ -2910,6 +2917,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                           ambig)
                         && !ambig && !path.empty()) {
                         slice_to_base_subobject(then_lv, et, *n.children[1]);
+                        copied = !lvalue_pair;
                     } else {
                         path.clear();
                         ambig = false;
@@ -2918,6 +2926,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             && !ambig && !path.empty()) {
                             slice_to_base_subobject(else_lv, tt,
                                                     *n.children[2]);
+                            copied = !lvalue_pair;
                         }
                     }
                 }
@@ -2965,7 +2974,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return out;
                 }
             }
-            if (then_is_lv && else_is_lv && same_type && same_category) {
+            if (then_is_lv && else_is_lv && same_type && same_category && !copied) {
                 auto out = make_node(IrKind::Ternary, n);
                 out->type = then_lv->type == else_lv->type
                                 ? then_lv->type
@@ -3075,7 +3084,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (e && e->type && e->type->kind == TypeKind::Reference
                     && e->type->pointee) {
                     const TypeKind rk = e->type->pointee->kind;
-                    if (rk == TypeKind::Struct || rk == TypeKind::Array) {
+                    // (`static_cast<const B&>(x)`: the address, not a read)
+                    const bool address = e->kind == IrKind::UnaryOp
+                                         && e->un_op == UnOp::AddrOf;
+                    if ((rk == TypeKind::Struct && !address) || rk == TypeKind::Array) {
                         e->type = e->type->pointee;
                     } else {
                         e = referent_value(std::move(e));
