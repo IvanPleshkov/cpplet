@@ -1,0 +1,19 @@
+// #3289 -- a thread_local reference's temporary is its thread's.
+#include <thread>
+#include <iostream>
+struct D { int id; D(int i) : id(i) {} D(const D& o) : id(o.id) {} ~D() { std::cout << "~" << id << " "; } };
+bool flag = true;
+struct W { D d; int k; }; using A = D[2];
+thread_local const D& tr = D{7};
+void f(bool t) { thread_local const D& c = t ? D{5} : D{6}; if (c.id == 0) std::cout << "?"; }
+int main() {
+  std::thread t([] { if (tr.id != 7) std::cout << "?"; });
+  t.join();
+  std::cout << "x ";
+  std::thread u([] { f(true); f(false); });
+  u.join();
+  std::thread v([] { f(false); });
+  v.join();
+  std::cout << "y ";
+  return 42;
+}

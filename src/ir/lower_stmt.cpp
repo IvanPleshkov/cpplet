@@ -245,7 +245,9 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     for (std::size_t t = locals_before;
                          t < current_fn_->locals.size(); ++t) {
                         Variable* v = current_fn_->locals[t].get();
-                        if (v && v->is_temp) init_temps.push_back(v);
+                        if (v && (v->is_temp
+                                  || callable_select::is_initializer_list_type(v->type)))
+                            init_temps.push_back(v);
                     }
                 }
                 // `static T x;` inside a function body — promote
@@ -3817,6 +3819,17 @@ static void collect_ref_bound_temps(const IrNode* e,
                 break;
             case IrKind::ExprBlock:
                 if (e->children.empty()) return;
+                if (const Variable* il = block_own_object(*e);
+                    il && callable_select::is_initializer_list_type(il->type)) {
+                    // `const auto& r = std::initializer_list<E>{a, b};`: the
+                    // list's array lives as long ([dcl.init.list]/6).
+                    for (const auto& c : e->children)
+                        if (c && c->kind == IrKind::VarDecl && c->var_ref
+                            && c->var_ref->is_temp && c->var_ref->type
+                            && c->var_ref->type->kind == TypeKind::Array)
+                            out.push_back(c->var_ref);
+                    return;
+                }
                 e = e->children.back().get();
                 break;
             case IrKind::Ternary:
@@ -4025,6 +4038,28 @@ static bool type_may_hold_binding(TypePtr t, int depth = 0) {
 std::vector<Variable*> reference_bound_temps(const IrNode* init) {
     std::vector<Variable*> out;
     collect_ref_bound_temps(init, out);
+    return out;
+}
+
+static void collect_arm_member_owners(const IrNode* e, bool in_arm,
+                                      std::vector<Variable*>& out) {
+    if (!e) return;
+    if (in_arm && e->kind == IrKind::FieldAccess)
+        collect_ref_bound_temps(e, out);
+    for (std::size_t i = 0; i < e->children.size(); ++i)
+        collect_arm_member_owners(e->children[i].get(),
+                                  in_arm || (e->kind == IrKind::Ternary && i > 0),
+                                  out);
+}
+
+// Contract in lower_internal.h.
+std::vector<Variable*> conditional_member_owners(const IrNode* init) {
+    const std::vector<Variable*> bound = reference_bound_temps(init);
+    std::vector<Variable*> read, out;
+    collect_arm_member_owners(init, false, read);
+    for (Variable* v : read)
+        if (std::find(bound.begin(), bound.end(), v) == bound.end())
+            out.push_back(v);
     return out;
 }
 
@@ -4339,29 +4374,46 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     // (`S{4}.get()`'s object) still dies at the end of the initialiser.
     const bool obj_is_ref =
         obj->type && obj->type->kind == TypeKind::Reference;
-    bool ref_exit_dtors = true;
+    // A slot no node of the declaration writes belongs to a lowering it
+    // dropped: no object is ever built there.
+    std::vector<std::pair<const Variable*, const IrNode*>> writers;
+    collect_temp_writers(*decl, writers);
+    const auto written = [&](const Variable* v) {
+        for (const auto& w : writers) if (w.first == v) return true;
+        return false;
+    };
+    std::unordered_map<Variable*, Variable*> arm_flags;
     if (obj_is_ref) {
         for (Variable* tmp : init_temps) {
-            if (!tmp || tmp == obj || !tmp->is_temp) continue;
+            if (!tmp || tmp == obj) continue;
+            if (tmp->is_temp ? !written(tmp)
+                             : !callable_select::is_initializer_list_type(tmp->type))
+                continue;
+            // An object another one is built out of (`W{D{8}, 9}`'s
+            // `D{8}`) keeps the slot its reader lends it.
+            if (tmp->relocated_by_read) continue;
             tmp->is_static = obj->is_static;
             tmp->is_thread_local = obj->is_thread_local;
         }
         std::vector<Variable*> bound;
+        IrNode* bound_init = nullptr;
         if (const IrNode* vd = declaration_of(*decl, obj);
-            vd && !vd->children.empty())
-            collect_ref_bound_temps(vd->children.back().get(), bound);
-        std::size_t bound_classes = 0;
+            vd && !vd->children.empty())   // `decl` is this function's own
+            bound_init = vd->children.back().get();
+        collect_ref_bound_temps(bound_init, bound);
+        std::vector<Variable*> bound_classes;
         for (Variable* tmp : bound) {
             if (tmp != obj
                 && std::find(init_temps.begin(), init_temps.end(), tmp)
                        != init_temps.end()) {
                 tmp->lives_with_declaration = true;
-                if (tmp->type && (tmp->type->kind == TypeKind::Struct
-                                  || tmp->type->kind == TypeKind::Array))
-                    ++bound_classes;
+                if (emit_local_dtor_call(tmp, src))
+                    bound_classes.push_back(tmp);
             }
         }
-        ref_exit_dtors = bound_classes <= 1;
+        if (bound_init && !bound_classes.empty())
+            flag_conditional_bound_temps(*bound_init, bound_classes, src,
+                                         arm_flags);
     }
 
     // A single `VarDecl` is already gated by the backend's own
@@ -4439,20 +4491,25 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
             // #2175 — a reference's bound temporary has no `VarDecl`
             // of its own, so it is never in the backend's record of
             // reached declarations: its exit-time destructor is filed
-            // under the REFERENCE, whose declaration is. Two bound
-            // class temporaries (`flag ? S{1} : S{2}`) mean only one
-            // was built, and nothing at exit can tell which (the
-            // #1184 progress marks are per activation) — those are
-            // left undestroyed rather than destroying an unbuilt one.
-            const bool ref_temp = obj_is_ref;
-            if (!ref_temp || ref_exit_dtors) {
-                if (auto d = emit_local_dtor_call(*it, src)) {
-                    module_->static_local_dtors.push_back(
-                        {ref_temp ? obj : *it, std::move(d), gp});
+            // under the REFERENCE, whose declaration is. One bound in an
+            // arm of a conditional (`flag ? S{1} : S{2}`) was built only
+            // when that arm ran, which its own flag records; the
+            // declaration's guard still says the initialisation completed.
+            if (auto d = emit_local_dtor_call(*it, src)) {
+                Variable* flag = gp;
+                if (auto af = arm_flags.find(*it); af != arm_flags.end()) {
+                    flag = af->second;
+                    auto guarded = make_node(IrKind::If, src);
+                    guarded->children.push_back(guard_read());
+                    guarded->children.push_back(std::move(d));
+                    d = std::move(guarded);
                 }
+                module_->static_local_dtors.push_back(
+                    {obj_is_ref ? obj : *it, std::move(d), flag});
             }
             continue;
         }
+        if ((*it)->is_temp && !written(*it)) continue;
         if (auto d = emit_local_dtor_call(*it, src))
             init->children.push_back(std::move(d));
     }
@@ -5404,6 +5461,68 @@ const Node& Lowerer::il_object_list(const Node& init, TypePtr il_type) {
         return init;
     }
     return *init.children[1];
+}
+
+// Contract in lower_internal.h.
+void Lowerer::flag_conditional_bound_temps(
+        IrNode& init, const std::vector<Variable*>& temps, const Node& src,
+        std::unordered_map<Variable*, Variable*>& flags) {
+    IrNode* e = &init;
+    while (e && e->kind != IrKind::Ternary) {
+        const bool through =
+            (e->kind == IrKind::UnaryOp && e->un_op == UnOp::AddrOf)
+            || e->kind == IrKind::FieldAccess || e->kind == IrKind::ExprBlock;
+        if (!through || e->children.empty()) return;
+        e = e->children.back().get();
+    }
+    if (!e || e->children.size() < 3) return;
+    std::vector<Variable*> of_arm[2];
+    for (int k = 0; k < 2; ++k) {
+        if (!e->children[k + 1]) return;
+        collect_ref_bound_temps(e->children[k + 1].get(), of_arm[k]);
+    }
+    const auto set = [&](Variable* tmp, bool to) -> IrNodePtr {
+        if (std::find(temps.begin(), temps.end(), tmp) == temps.end())
+            return nullptr;
+        Variable*& flag = flags[tmp];
+        if (!flag) {
+            flag = mint_temp(module_->types.bool_t(), src,
+                             SlotPolicy::ConsumerOwns,
+                             TempSpec{"__bound_", /*numbered=*/true,
+                                      /*is_temp=*/false});
+            flag->is_static = tmp->is_static;
+            flag->is_thread_local = tmp->is_thread_local;
+        }
+        auto lhs = make_node(IrKind::VarRef, src);
+        lhs->var_ref = flag;
+        lhs->type = flag->type;
+        auto rhs = make_node(IrKind::BoolConst, src);
+        rhs->bool_value = to;
+        rhs->type = flag->type;
+        auto assign = make_node(IrKind::Assign, src);
+        assign->type = flag->type;
+        assign->children.push_back(std::move(lhs));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(assign));
+        return stmt;
+    };
+    for (int k = 0; k < 2; ++k) {
+        IrNodePtr arm = std::move(e->children[k + 1]);
+        flag_conditional_bound_temps(*arm, temps, src, flags);
+        auto out = make_node(IrKind::ExprBlock, src);
+        out->type = arm->type;
+        for (int j = 0; j < 2; ++j)
+            for (Variable* tmp : of_arm[j])
+                if (IrNodePtr s = set(tmp, j == k))
+                    out->children.push_back(std::move(s));
+        if (out->children.empty()) {
+            e->children[k + 1] = std::move(arm);
+            continue;
+        }
+        out->children.push_back(std::move(arm));
+        e->children[k + 1] = std::move(out);
+    }
 }
 
 // Contract in lower_internal.h.

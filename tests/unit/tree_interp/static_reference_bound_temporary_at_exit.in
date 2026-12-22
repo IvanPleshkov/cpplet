@@ -1,0 +1,17 @@
+// #3289 -- the same for a block-scope `static` reference; a first
+// initialization that throws destroys nothing at exit.
+#include <iostream>
+struct D { int id; D(int i) : id(i) {} D(const D& o) : id(o.id) {} ~D() { std::cout << "~" << id << " "; } };
+bool flag = true;
+struct W { D d; int k; }; using A = D[2];
+int thr(int n) { if (n == 1) throw 1; return n; }
+const D& pick(int t) { static const D& c = t ? D{thr(t)} : D{20}; return c; }
+int main() {
+  static const A& ra = A{D{1}, D{2}};
+  static const D (&rb)[2] = {D{3}, D{4}};
+  static const int& k = W{D{8}, 9}.k;
+  static const D& c = flag ? D{5} : D{6};
+  try { pick(1); return 50; } catch (int) {}
+  if (pick(0).id != 20 || pick(7).id != 20) return 51;
+  return ra[1].id == 2 && rb[0].id == 3 && k == 9 && c.id == 5 ? 42 : 52;
+}

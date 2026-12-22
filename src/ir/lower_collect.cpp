@@ -4728,9 +4728,22 @@ void Lowerer::lower_global_initializers() {
                                  RefBind::Initialise, spelled_decl_type(&vd));
             }
             current_fn_ = saved_fn;
+            // `c ? W{D{1}, D{2}}.a : D{3}`: the arm copies the member, and
+            // nothing here destroys the `W` where the initializer ends. Its
+            // `D{1}` then stays a static slot, which the interpreter stops
+            // at, rather than have the program run without `~W`.
+            bool owner_not_destroyed = false;
+            for (Variable* owner : conditional_member_owners(bound.get()))
+                if (emit_local_dtor_call(owner, vd)) owner_not_destroyed = true;
             for (std::size_t t = temps_before;
                  t < module_->init_temps.size(); ++t) {
-                if (module_->init_temps[t]) module_->init_temps[t]->is_static = true;
+                Variable* tmp = module_->init_temps[t].get();
+                // An object another one is built out of (`W{D{8}, 9}`'s
+                // `D{8}`) keeps the slot its reader lends it.
+                if (!tmp || (tmp->relocated_by_read && !owner_not_destroyed))
+                    continue;
+                tmp->is_static = !gv->is_thread_local || tmp->relocated_by_read;
+                tmp->is_thread_local = gv->is_thread_local && !tmp->relocated_by_read;
             }
             if (bound && bound->kind != IrKind::Placeholder
                 && !block_locals_.empty()) {
@@ -4750,30 +4763,34 @@ void Lowerer::lower_global_initializers() {
             // `wrap_static_local_once`). `const D& r = D{1}; D o{2};`
             // runs `~D` on `o` and then on `r`'s object; before, the
             // bound temporary was registered nowhere and never destroyed.
-            // Two bound class temporaries (`flag ? S{1} : S{2}`) mean only
-            // one was built, which nothing at exit can tell: those stay
-            // undestroyed, as for the static reference. A thread_local
-            // reference keeps today's behaviour.
-            if (gv->init && gv->init->kind != IrKind::Placeholder
-                && !gv->is_thread_local) {
+            // One bound in an arm of a conditional (`flag ? S{1} : S{2}`)
+            // was built only when that arm ran, which its flag records
+            // (`flag_conditional_bound_temps`). A thread_local reference's
+            // temporaries are its thread's, destroyed at the thread's exit.
+            if (gv->init && gv->init->kind != IrKind::Placeholder) {
                 std::vector<Variable*> exit_temps;
-                std::size_t bound_classes = 0;
+                std::vector<IrNodePtr> exit_dtors;
                 for (Variable* tmp : reference_bound_temps(gv->init.get())) {
                     bool minted = false;
                     for (std::size_t t = temps_before;
                          t < module_->init_temps.size(); ++t)
                         if (module_->init_temps[t].get() == tmp) { minted = true; break; }
                     if (!minted || !tmp->type) continue;
-                    exit_temps.push_back(tmp);
-                    if (tmp->type->kind == TypeKind::Struct
-                        || tmp->type->kind == TypeKind::Array)
-                        ++bound_classes;
+                    if (IrNodePtr d = emit_local_dtor_call(tmp, vd)) {
+                        exit_temps.push_back(tmp);
+                        exit_dtors.push_back(std::move(d));
+                    }
                 }
-                if (bound_classes <= 1)
-                    for (Variable* tmp : exit_temps)
-                        if (IrNodePtr d = emit_local_dtor_call(tmp, vd))
-                            module_->static_local_dtors.push_back(
-                                {nullptr, std::move(d), nullptr, gv});
+                std::unordered_map<Variable*, Variable*> flags;
+                current_fn_ = nullptr;
+                flag_conditional_bound_temps(*gv->init, exit_temps, vd, flags);
+                current_fn_ = saved_fn;
+                for (std::size_t t = 0; t < exit_temps.size(); ++t) {
+                    auto f = flags.find(exit_temps[t]);
+                    module_->static_local_dtors.push_back(
+                        {nullptr, std::move(exit_dtors[t]),
+                         f == flags.end() ? nullptr : f->second, gv});
+                }
             }
             continue;
         }

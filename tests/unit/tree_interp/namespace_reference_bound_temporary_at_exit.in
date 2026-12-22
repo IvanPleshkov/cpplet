@@ -1,0 +1,24 @@
+// #3289 -- a temporary bound to a namespace-scope reference is destroyed at
+// exit in the reverse order of construction: an arm of a conditional, a
+// member of an aggregate, an array, a static data member's.
+#include <iostream>
+struct D { int id; D(int i) : id(i) {} D(const D& o) : id(o.id) {} ~D() { std::cout << "~" << id << " "; } };
+bool flag = true;
+struct W { D d; int k; }; using A = D[2];
+const D& a = false ? D{1} : flag ? D{2} : D{3};
+D x{4};
+const D& b = flag ? x : D{5};
+const int& c = (flag ? W{D{6}, 1} : W{D{7}, 2}).k;
+const int& k = W{D{8}, 9}.k;
+const A& ra = A{D{10}, D{11}};
+const D (&rb)[2] = {D{12}, 13};
+const W& w = {D{14}, 15};
+const int (&ri)[3] = {1, 2};
+struct S { static const D (&r)[2]; static inline const D& q = flag ? D{16} : D{17}; };
+const D (&S::r)[2] = {D{18}, D{19}};
+int main() {
+  if (a.id != 2 || b.id != 4 || c != 1 || k != 9) return 50;
+  if (ra[1].id != 11 || rb[1].id != 13 || w.k != 15 || w.d.id != 14) return 51;
+  if (ri[1] != 2 || ri[2] != 0 || S::r[1].id != 19 || S::q.id != 16) return 52;
+  return 42;
+}

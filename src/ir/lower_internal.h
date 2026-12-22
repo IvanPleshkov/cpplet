@@ -379,6 +379,11 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
 // glvalue, a member of it, both arms of a conditional, a comma's tail.
 // Any other node ends the walk without an answer (one-sided).
 std::vector<Variable*> reference_bound_temps(const IrNode* init);
+// `c ? W{D{1}, D{2}}.a : D{3}` copies the member into the conditional's
+// result ([expr.cond]/7), and the `W` dies at the end of the initializer
+// ([class.temporary]/4). The class temporaries an arm of a conditional in
+// `init` reads a member of, none of which `init` binds.
+std::vector<Variable*> conditional_member_owners(const IrNode* init);
 // #2283 — no implicit conversion sequence takes an object of class `c`
 // (the caller has checked `c` has no conversion function) to class `p`:
 // unrelated by derivation, `p` declares no constructor template, and
@@ -2421,6 +2426,16 @@ private:
     // ([dcl.init.general]/16.6.1), whose array lives as long as the object
     // ([dcl.init.list]/6).
     const Node& il_object_list(const Node& init, TypePtr il_type);
+    // `const D& r = c ? D{1} : D{2};` at namespace scope or `static`: the
+    // reference binds one of several temporaries, and its exit-time
+    // destruction has to know which arm built one. For every conditional on
+    // the path the reference binds through (`collect_ref_bound_temps`'s),
+    // each arm first sets the flag of its own bound temporary among `temps`
+    // and clears the other arm's; `flags` maps a temporary to its flag, of
+    // the temporary's storage class.
+    void flag_conditional_bound_temps(
+        IrNode& init, const std::vector<Variable*>& temps, const Node& src,
+        std::unordered_map<Variable*, Variable*>& flags);
     // Whether the braced list has ONE element that may itself be an object
     // of `target` (a class, or one derived from it; an array): its type is
     // that, or is not known. The element is lowered and dropped.

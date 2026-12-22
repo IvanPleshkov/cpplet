@@ -1,0 +1,19 @@
+// [dcl.init.list]/6 -- the array of an `initializer_list` a reference binds
+// lives as long as the reference (a `static` and a namespace-scope one too).
+#include <initializer_list>
+int live = 0;
+struct D { int v; D(int i) : v(i) { ++live; } D(const D& o) : v(o.v) { ++live; } ~D() { --live; } };
+const auto& g = std::initializer_list<D>{1, 2};
+int f() { static const auto& s = std::initializer_list<D>{3, 4, 5}; return s.begin()[2].v; }
+struct H { const std::initializer_list<D>& r; };
+int main() {
+  if (live != 2 || g.begin()[1].v != 2) return 50;
+  if (f() != 5 || f() != 5 || live != 5) return 51;
+  int n = 0;
+  for (const D& d : std::initializer_list<D>{1, 2}) { if (live != 7) return 52; n += d.v; }
+  if (n != 3 || live != 5) return 53;
+  for (D d : {D(4)}) { if (live != 7) return 54; n += d.v; }
+  if (n != 7 || live != 5) return 55;
+  const std::initializer_list<D>& c = {8, 9}; if (live != 7 || c.size() != 2) return 56;
+  return 42;
+}
