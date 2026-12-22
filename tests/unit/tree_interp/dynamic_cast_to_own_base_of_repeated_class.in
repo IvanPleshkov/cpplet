@@ -1,0 +1,29 @@
+// [expr.dynamic.cast]/5 — `dynamic_cast` to a base of the operand's static
+// class is the implicit conversion: it yields the operand's own `A`, also
+// where the whole object has two. cpplet ran the search of /8 over the whole
+// object, found two `A`s and answered null (the reference form threw).
+// 42; a failing check returns its number. g++ and clang++ agree.
+#include <typeinfo>
+struct A { int m = 1; virtual ~A() {} };
+struct B : A { int b = 2; };
+struct C : A { int c = 3; };
+struct D : B, C { int d = 4; };
+struct V : virtual A { int v = 5; };
+struct W : V, C { int w = 6; };
+int main() {
+    D x;
+    B* q = &x;
+    C* r = &x;
+    A* qa = q;
+    A* ra = r;
+    if (dynamic_cast<A*>(q) != qa || dynamic_cast<A*>(r) != ra || qa == ra) return 50;
+    if (&dynamic_cast<A&>(*r) != ra || &dynamic_cast<const A&>(*q) != qa) return 51;
+    if (dynamic_cast<B*>(q) != q || &dynamic_cast<C&>(*r) != r) return 52;
+    if (dynamic_cast<A*>(static_cast<B*>(nullptr)) != nullptr) return 53;
+    W w;
+    V* v = &w;
+    if (dynamic_cast<A*>(v) != static_cast<A*>(v) || &dynamic_cast<A&>(*v) != static_cast<A*>(v)) return 54;
+    if (dynamic_cast<C*>(qa) != r || dynamic_cast<D*>(ra) != &x) return 55;   // still searched
+    if (dynamic_cast<C*>(dynamic_cast<A*>(v)) != &w) return 56;
+    return 42;
+}

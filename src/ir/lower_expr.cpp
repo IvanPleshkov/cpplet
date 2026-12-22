@@ -687,6 +687,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                             == TypeKind::Struct
                                  ? target_type->pointee->class_def
                                  : nullptr;
+                    // [expr.dynamic.cast]/5 — a cast to a base (or to the
+                    // same class) asks nothing of the object: it is the
+                    // implicit conversion, to the operand's OWN base
+                    // however many the whole object has.
+                    if (src && tgt && (src == tgt || callable_select::class_is_base_of(tgt, src))) {
+                        auto up = make_node(IrKind::Convert, n);
+                        up->type = target_type;
+                        up->children.push_back(std::move(ptr));
+                        return up;
+                    }
                     if (src && !src->vtable.empty()) {
                         auto dc = make_node(IrKind::DynCast, n);
                         dc->type = target_type;
@@ -709,7 +719,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         return placeholder(n, "cast: operand didn't lower");
                     }
                     Class* src = static_class_of(operand_lv->type);
-                    if (src && !src->vtable.empty()) {
+                    // (/5 — to a base: the generic path's conversion.)
+                    const Class* tgt = target_type->pointee->class_def;
+                    if (src && src != tgt && !callable_select::class_is_base_of(tgt, src)
+                        && !src->vtable.empty()) {
                         // #2300 T7d-2b — bound as the SOURCE class: the
                         // executor reads the operand's dynamic type through
                         // its static class's vptr (the node's own type is
