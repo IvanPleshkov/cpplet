@@ -1,7 +1,7 @@
 # Code generation: a second backend (#303)
 
 Status: **PROPOSED**, 2026-12-22. Nothing here is implemented, and step 0 (§9)
-waits for the owner's go-ahead. §0 lists the decisions: 5 and 6 are made, the
+waits for the owner's go-ahead. §0 lists the decisions: 1, 5 and 6 are made, the
 others are recommendations that everything after §0 assumes. Line numbers are
 those of 873ab0a1.
 
@@ -9,7 +9,7 @@ those of 873ab0a1.
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Does a code generator read the Tree IR directly? | **No.** A new low-level IR (**LIR**, §3) sits between them. All C++ semantics end in the Tree IR → LIR lowering; a code generator only translates machine-level operations. |
+| 1 | Does a code generator read the Tree IR directly? | **Decided by the owner, 2026-12-22: no.** A new low-level IR (**LIR**, §3) sits between them. All C++ semantics end in the Tree IR → LIR lowering; a code generator only translates machine-level operations. |
 | 2 | First code generator | **C**, compiled by gcc or clang (C11 plus the GNU extensions both accept). WASM first comes from the same C through clang; a direct WASM or LLVM generator later reads the same LIR. |
 | 3 | Who evaluates constants? | **The interpreter, always.** `ir::Backend` splits into three interfaces (§2.2). A code generator never implements `evaluate_expr`. |
 | 4 | Exceptions in generated C | **A pending-exception check after each call that may throw** (§6.1). Not `setjmp`. |
@@ -99,6 +99,21 @@ AST ──ir::Lowerer──▶ Tree IR (ir::Module) ──┬──▶ cps_inter
 | src/backends/c/ | the C generator | lir/, target/ (scalar facts only) |
 | src/backends/cps_interp/ | the interpreter, as now | as now, minus semantics/ after step 0 |
 | src/rt/ | the runtime of generated programs | runtime/, ir/soft*, ir/wide.h, text_format.h, target/ |
+
+**What each IR is for.** The Tree IR stays a C++ representation on purpose. It
+is not a half-finished low-level IR, and making it simpler is not a goal.
+
+| | Tree IR | LIR |
+|---|---|---|
+| Already decided | names, overloads, templates, types, conversions | also object placement, lifetimes, layout, evaluation order |
+| Still visible | classes, objects and their lifetimes, references, constructors, scopes, source positions | registers, bytes, jumps, calls |
+| Needed for | constant evaluation, undefined-behaviour traps, checks on the finished program, diagnostics | translation to a machine or to C |
+
+A constant evaluation must say "this reads a member that was never initialised"
+at a source position. That needs the left column. A code generator needs none
+of it. So a new C++ feature adds to the Tree IR what the interpreter and the
+checks need to see, and to the builder how it is carried out; LIR itself should
+rarely change.
 
 **Two boundaries, both checked by a script in CI:**
 
