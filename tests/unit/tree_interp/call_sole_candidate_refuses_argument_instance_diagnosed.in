@@ -1,0 +1,53 @@
+// #892 / #1388 — the same calls inside a template instance or a generic lambda,
+// and `return m;` of an lvalue at the sole `Box(M&&)` there. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    template<class T> int t(T&& a){return a;}
+    template<class U> int g(U u){return t<U>(u);}
+    int run(){return g(42);}
+}
+namespace n1 {
+    template<class U> int g(U u){auto l=[](U&& a){return a;}; return l(u);}
+    int run(){return g(42);}
+}
+namespace n2 {
+    struct M{int v;};
+    int run(){auto l=[](auto& q){auto k=[](M&& m){return m.v;}; return k(q);}; M m{42}; return l(m);}
+}
+namespace n3 {
+    struct M { int v = 7; };
+    int ran = 0;
+    struct Box { int k; Box(M&& m) : k(m.v) { ran = 1; } };
+    int h(Box b) { return b.k; }
+    template<class T> int f(T& m) { return h(m); }
+    int run() { M m; int r = f(m); return ran ? 50 + r : 42; }
+}
+namespace n4 {
+    struct M { int v = 7; };
+    int ran = 0;
+    struct Box { int k; Box(M&& m) : k(m.v) { ran = 1; } };
+    struct S { int h(Box b) { return b.k; } };
+    template<class T> int f(T& m) { S s; return s.h(m); }
+    int run() { M m; int r = f(m); return ran ? 50 + r : 42; }
+}
+namespace n5 {
+    struct M { int v = 7; };
+    int ran = 0;
+    struct Box { int k; Box(M&& m) : k(m.v) { ran = 1; } };
+    template<class T> Box f(T& m) { return m; }
+    int run() { M m; f(m); return ran ? 50 : 42; }
+}
+namespace n6 {
+    struct M { int v = 7; };
+    int ran = 0;
+    struct Box { int k; Box(M&& m) : k(m.v) { ran = 1; } };
+    template<class T> Box f(M& m, T) { return m; }
+    int run() { M m; f(m, 1); return ran ? 50 : 42; }
+}
+namespace n7 {
+    struct M { int v = 7; };
+    int ran = 0;
+    struct Box { int k; Box(M&& m) : k(m.v) { ran = 1; } };
+    int run() { M m; auto l = [](auto& q) -> Box { return q; }; l(m); return ran ? 50 : 42; }
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run() + n6::run() + n7::run(); }

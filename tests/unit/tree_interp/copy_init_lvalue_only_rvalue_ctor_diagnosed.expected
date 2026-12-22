@@ -1,4 +1,3 @@
 <unknown>:11:17: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
 <unknown>:12:12: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
 <unknown>:15:5: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
-<unknown>:19:14: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)

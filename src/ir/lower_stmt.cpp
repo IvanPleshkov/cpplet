@@ -1069,6 +1069,9 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
             return r;
         };
         out->children.push_back(std::move(cond));
+        // The arms that are, or may be, discarded: bit 0 the first, bit 1
+        // the second (`ReachWalker::instantiated_only`).
+        out->int_value = undecided ? 3 : !known ? 0 : folded == 0 ? 1 : 2;
         out->children.push_back(
             lower_arm(*n.children[then_i], known && folded == 0));
         if (n.children.size() > then_i + 1 && n.children[then_i + 1]) {
@@ -2564,6 +2567,45 @@ bool Lowerer::nrvo_scan(const Node& body) {
 
 InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
     return implicit_move_category(expr, /*throw_scope=*/false);
+}
+
+// An error in the body being lowered. In a template instance, or in a body
+// that may come from one (`origin_unproven`: a lambda, a local class, a
+// coroutine), it is filed with the function: an instance only a discarded
+// statement calls is lowered too, and `drop_unreferenced_instance_bodies`
+// removes its error ([temp.inst]/5, [stmt.if]/2).
+// Without `needs_use_proof` (the ranker refused every candidate) it goes the
+// way every lowering-time error does.
+void Lowerer::report_body_error(const Node& at, std::string message,
+                                bool needs_use_proof) {
+    const DiagnosticLocation loc = diag_loc(at);
+    if (!needs_use_proof) {
+        report_lowering_error(loc, std::move(message));
+        return;
+    }
+    // An initialiser lowered under its own unit (`UnitScope`) is not the
+    // body of `current_fn_`; in an instance nothing proves its use.
+    if (!current_fn_ || !unit_override_.is_none()) {
+        if (unit_on_use(report_unit())
+            || (unit_override_.kind == UnitKey::Kind::Nsdmi
+                && origin_unproven(unit_override_.as_class()))) {
+            return;
+        }
+        report_lowering_error(loc, std::move(message));
+        return;
+    }
+    if (!lowering_template_instance_body() && !origin_unproven(current_fn_)) {
+        report_lowering_error(loc, std::move(message));
+        return;
+    }
+    Module::UntypedSite s;
+    s.line = loc.line;
+    s.column = loc.column;
+    s.tu_index = loc.tu_index;
+    s.fn = current_fn_;
+    s.needs_use_proof = true;
+    s.text = std::move(message);
+    module_->deferred_error_sites.push_back(std::move(s));
 }
 
 IrNodePtr Lowerer::lower_return(const Node& n) {

@@ -1,0 +1,2 @@
+<unknown>:11:12: error: no matching function for call to 'h' with argument types (const M); candidates: h(Box) [argument 1: no implicit conversion from 'const M' to 'Box']
+<unknown>:11:43: error: no matching function for call to 'h' with argument types (M); candidates: h(Box) [argument 1: no implicit conversion from 'M' to 'Box']

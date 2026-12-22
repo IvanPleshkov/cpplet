@@ -1,0 +1,9 @@
+// #1388 — `return m;` of an lvalue with only `Box(M&&)`, in a lambda of a member
+// that nothing calls of a local class in a used template instance (CWG1484).
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+template<class T> int f() {
+    struct L { int k() { auto l = [](M& m) -> Box { return m; }; (void)l; return 1; } };
+    L l; (void)l; return 1;
+}
+int main() { return f<int>(); }

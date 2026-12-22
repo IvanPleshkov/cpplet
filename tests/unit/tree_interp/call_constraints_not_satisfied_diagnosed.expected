@@ -1,0 +1,5 @@
+<unknown>:6:22: error: no matching function for call to 'k': associated constraints are not satisfied
+<unknown>:10:22: error: no matching function for call to 'S::s': associated constraints are not satisfied
+<unknown>:13:82: error: no matching function for call to 'l': associated constraints are not satisfied
+<unknown>:17:34: error: no matching member function for call to 'k' on a non-const lvalue object with argument types (); candidates: k() [its associated constraints are not satisfied]
+<unknown>:22:22: error: no matching function for call to 'k': associated constraints are not satisfied

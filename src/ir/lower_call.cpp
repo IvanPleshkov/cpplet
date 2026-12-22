@@ -3533,10 +3533,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         if (stamped && stamped->call_proven_unviable
             && cx_arm_proven_live()) {
             std::string name;
-            if (stamped->kind == NodeKind::NameRef) {
-                name = std::string(stamped->text);
-            } else if (stamped->kind == NodeKind::QualifiedName) {
-                for (const auto& q : stamped->children) {
+            const Node* spelled = stamped;
+            if (spelled->kind == NodeKind::TemplateId
+                && !spelled->children.empty() && spelled->children[0]) {
+                spelled = spelled->children[0].get();
+            }
+            if (spelled->kind == NodeKind::NameRef) {
+                name = std::string(spelled->text);
+            } else if (spelled->kind == NodeKind::QualifiedName) {
+                for (const auto& q : spelled->children) {
                     if (!q || q->text.empty()) continue;
                     if (!name.empty()) name += "::";
                     name += std::string(q->text);
@@ -3547,7 +3552,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 + "function for call to '" + name
                 + "': no candidate can accept the arguments";
             if (deleted_call_reported_.insert(NodeKey{stamped}).second)
-                report_lowering_error(diag_loc(*stamped), message);
+                report_body_error(*stamped, message,
+                                  stamped->unviable_needs_use_proof);
             return placeholder(n, message);
         }
     }

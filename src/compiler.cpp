@@ -2091,20 +2091,6 @@ int Compiler::run_pipeline(Stage stop) {
         if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
     }
 
-    // CPPLET_UNTYPED_STRICT=1 (C6 arming knob, docs/design/
-    // consolidation.md §5): the untyped census's NON-EXEMPT sites of the
-    // FINAL module — the one that runs — become errors in the one sink,
-    // so the gates below (static asserts / execute) exit 1 before the
-    // program runs (the consteval fold wave above has already evaluated
-    // on the backend — compile-time, not the program). Empty unless the
-    // knob is set.
-    for (const auto& site : module->strict_untyped_sites) {
-        DiagnosticLocation loc;
-        loc.line = site.line;
-        loc.column = site.column;
-        diagnostics_.error(loc, site.text);
-    }
-
     // [temp.inst]/3 (#1398) — the eager-instantiation boundary, applied
     // to the FINAL module: an instance member body cpplet materialised
     // eagerly and that nothing reachable can name leaves `functions`,
@@ -2127,6 +2113,7 @@ int Compiler::run_pipeline(Stage stop) {
     // vector<Node*>(Node*, Node*)`, a constructor-template probe whose
     // `construct(p, *first)` stores a `Node` into a `const Node*`) is
     // one a conforming compiler never instantiates.
+    bool body_error_reported = false;
     if (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty()) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
@@ -2139,7 +2126,25 @@ int Compiler::run_pipeline(Stage stop) {
                 loc.column = site.column;
                 loc.tu_index = site.tu_index;
                 diagnostics_.error(loc, site.text);
+                body_error_reported = true;
             }
+    }
+
+    // CPPLET_UNTYPED_STRICT=1 (C6 arming knob, docs/design/
+    // consolidation.md §5): the untyped census's NON-EXEMPT sites of the
+    // FINAL module — the one that runs — become errors in the one sink,
+    // so the gates below (static asserts / execute) exit 1 before the
+    // program runs (the consteval fold wave above has already evaluated
+    // on the backend — compile-time, not the program). Empty unless the
+    // knob is set. Silent beside an error above: the operand is untyped
+    // because its call was refused (the census's `after-error` rule).
+    if (!body_error_reported) {
+        for (const auto& site : module->strict_untyped_sites) {
+            DiagnosticLocation loc;
+            loc.line = site.line;
+            loc.column = site.column;
+            diagnostics_.error(loc, site.text);
+        }
     }
 
     // --dump-tree-ir: run compile-time static asserts, then print the module.

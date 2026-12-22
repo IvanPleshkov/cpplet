@@ -7206,9 +7206,22 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
         && tree_has_dependent_name_ref(*current_fn_->ast_back)) {
         return false;
     }
-    if (lowering_template_instance_body()) return false;
     TypePtr at = arg.type;
     if (at->kind == TypeKind::Reference) at = at->pointee;
+    // #1388 — in a template instance the operand's lowered type is a proof
+    // only where the substitution cannot have mistaken it (see
+    // `lowering_template_instance_body`): a named variable of an ordinary
+    // class or of no class, converted to an ordinary class (`template<class
+    // T> Box f(T& m) { return m; }` with only `Box(M&&)`).
+    if (lowering_template_instance_body()
+        && !(arg.kind == IrKind::VarRef && at
+             && (at->kind != TypeKind::Struct
+                 || (at->class_def
+                     && at->class_def->name.find('<') == std::string_view::npos))
+             && cls->name.find('<') == std::string_view::npos
+             && cx_arm_proven_live())) {
+        return false;
+    }
     // #2949 — a CLASS source too, when nothing but `cls`'s converting
     // constructors can convert it: a class other than `cls` and not
     // derived from it (those reach the copy / move constructor), with no
@@ -7273,6 +7286,7 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     st.column = loc.column;
     st.tu_index = loc.tu_index;
     st.fn = current_fn_;
+    st.needs_use_proof = lowering_template_instance_body();
     st.text = std::move(msg);
     module_->deferred_error_sites.push_back(std::move(st));
     return true;

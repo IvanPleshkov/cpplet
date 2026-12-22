@@ -100,6 +100,21 @@ ConstraintResult evaluate_associated_constraints(
     const SubstitutionPackMap& pack_mapping, SymbolTable& st,
     const Scope* scope);
 
+// #1518 — is a DECIDED "not satisfied" for `c` under this mapping a PROOF,
+// good enough to reject the call? The evaluator answers some decided `false`
+// wrongly (a `decltype` of another parameter, a base of a class still being
+// named by its own base list, a comparison of `common_reference_t`s), and
+// viability only needed a guess. True for a closed set of forms: literals,
+// arithmetic, comparison and logical operators over them, `sizeof` of a type,
+// a few `std::is_*_v` traits, and a concept whose body is again such a form —
+// every type operand being a built-in type, a pointer, reference or
+// cv-qualified form of one, or an ordinary complete class. Anything else
+// answers false: undecided for the verdict.
+bool unsatisfied_constraint_is_proof(const AssociatedConstraints& c,
+                                     const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_mapping,
+                                     const Scope* scope);
+
 // Does either root of `c` still name a dependent entity?
 bool associated_constraints_dependent(const AssociatedConstraints& c);
 

@@ -1,0 +1,4 @@
+<unknown>:25:42: error: no matching function for call to 'refuses': no candidate can accept the arguments
+<unknown>:17:63: error: no matching function for call to 'refuses': no candidate can accept the arguments
+<unknown>:21:73: error: no matching function for call to 'refuses': no candidate can accept the arguments
+<unknown>:29:64: error: no matching function for call to 'refuses': no candidate can accept the arguments

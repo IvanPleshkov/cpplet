@@ -1,0 +1,23 @@
+// #892 — a call the ranker refuses is reported wherever a used template
+// instance writes it: in a default member initializer, a default argument, a
+// static member initializer, or a member of a local class that nothing calls
+// ([temp.inst]/3, CWG1484). g++ and clang reject each namespace.
+int refuses(int&& a) { return a; }
+int g = 1;
+namespace n0 {
+    template<class T> struct H { int v = refuses(g); };
+    int run() { H<int> h; return h.v; }
+}
+namespace n1 {
+    template<class T> int f(T b, int a = refuses(g)) { return a; }
+    int run() { return f(1); }
+}
+namespace n2 {
+    template<class T> struct H { static inline int v = refuses(g); };
+    int run() { return H<int>::v; }
+}
+namespace n3 {
+    template<class T> int f() { struct L { int k() { int x = 1; return refuses(x); } }; L l; (void)l; return 1; }
+    int run() { return f<int>(); }
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run(); }

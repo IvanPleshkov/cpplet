@@ -1,0 +1,12 @@
+// #2949 / #1388 — an argument for a by-value `Box` whose only converting
+// constructor is `Box(M&&)`: a `const M` xvalue and an lvalue `M` bind no
+// `M&&` ([dcl.init.ref]/5), so each call has no viable candidate (g++ and
+// clang reject each).
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+int h(Box b) { return b.v; }
+int main() {
+    const M m(42);
+    M n(7);
+    return h(static_cast<const M&&>(m)) + h(n);
+}

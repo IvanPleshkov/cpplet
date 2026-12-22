@@ -1,0 +1,37 @@
+// #1518 — the valid twins: another candidate remains, the call is in a
+// discarded arm or in a member nothing uses. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+namespace n0 {
+    struct B{int k(){return 42;}};
+    template<class T> struct S:B{using B::k; int k() requires (sizeof(T)>100){return 1;}};
+    int run(){S<int> s; return s.k();}
+}
+namespace n1 {
+    template<class T> int k(T) requires (sizeof(T)>100){return 1;}
+    template<class U> int g(U u){if constexpr(requires{k(u);}) return k(u); else return 42;}
+    int run(){return g(1);}
+}
+namespace n2 {
+    template<class T> int k(T) requires (sizeof(T)>100){return 1;}
+    int k(long a){return a;}
+    int run(){return k(42);}
+}
+namespace n3 {
+    template<class T> struct S{int k() requires (sizeof(T)>100){return 42;} int j(){return 42;} int z(){return k();}};
+    int run(){S<int> s; return s.j();}
+}
+namespace n4 {
+    template <class T> concept no_ = false;
+    template <class T> struct S { int only() const requires no_<T> { return 3; } int v = 41; };
+    template <class U> int helper(U& u) { return u.only(); }
+    template <class U> int via_helper(U& u) { if constexpr (sizeof(U) > 100) return helper(u); else return u.v + 1; }
+    int run() { S<int> s; return via_helper(s); }
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    return 42;
+}

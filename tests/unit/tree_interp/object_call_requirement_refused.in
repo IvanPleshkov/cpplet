@@ -1,0 +1,34 @@
+// #892 — a requirement `f(x)` through an object whose one `operator()` cannot
+// take the argument is not satisfied ([expr.prim.req.simple]/1): the same
+// verdict the evaluated call gets, so `if constexpr` never selects an
+// ill-formed arm. It held for an `operator()(int&&)` and an lvalue. Returns
+// 42; a failing check returns its number, from 50 (g++ and clang agree).
+struct G { int operator()(int&& a) const { return a; } };
+struct Surr {
+    using P = int (*)(int&);
+    static int g(int& a) { return a; }
+    int operator()(int&& a) const { return a; }
+    operator P() const { return g; }
+};
+struct Two { int operator()(int&&) const { return 1; } int operator()(int&) const { return 2; } };
+template <class F, class X> concept by_value = requires(F f, X x) { f(static_cast<X&&>(x)); };
+template <class F, class X> concept by_ref = requires(F f, X&& x) { f(static_cast<X&&>(x)); };
+template <class F, class... X> concept by_pack = requires(F f, X&&... x) { f(static_cast<X&&>(x)...); };
+template <class F> concept takes_lvalue = requires(F f, int& x) { f(x); };
+template <class F> concept takes_long = requires(F f, long& x) { f(x); };
+template <class F> int call(F f, int& x) {
+    if constexpr (requires { f(x); }) return f(x);
+    else return 7;
+}
+auto lam = [](int&& a) { return a; };
+using L = decltype(lam);
+int main() {
+    if (by_value<G, int&> || by_ref<G, int&> || by_pack<G, int&> || takes_lvalue<G>) return 50;
+    if (by_value<L, int&> || by_ref<L, int&> || by_pack<L, int&> || takes_lvalue<L>) return 51;
+    if (!by_value<G, int> || !by_ref<G, int> || !by_pack<G, int> || !by_ref<L, int>) return 52;
+    if (!takes_long<G> || !takes_long<L>) return 53;        // a temporary `int`
+    if (!takes_lvalue<Surr> || !takes_lvalue<Two>) return 54;
+    int x = 3;
+    if (call(lam, x) != 7 || call(G{}, x) != 7 || call(Two{}, x) != 2) return 55;
+    return 42;
+}

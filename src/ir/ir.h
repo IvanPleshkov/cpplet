@@ -1740,6 +1740,10 @@ struct Class {
     // NSDMIs and its lambdas' bodies are instantiated only on use.
     // Stamped by `Lowerer::stamp_on_use_origin`.
     bool on_use = false;
+    // `Lowerer::origin_unproven`, stamped with it: instance code, or code
+    // whose origin the lowering cannot decide. No error in it is reported
+    // without a proof of use (`UntypedSite::needs_use_proof`).
+    bool origin_unproven = false;
     // The class's TYPE IDENTITY: the registry key
     // `Lowerer::qualify_class_names` spells through the one shared
     // prefix helper `canonical::spell_owner_class_prefix` (#1037 /
@@ -2140,6 +2144,12 @@ struct Function {
     // ([temp.inst]/3). Stamped by `Lowerer::stamp_on_use_origin`; read by
     // the deferred-diagnostic flush and `drop_unreferenced_instance_bodies`.
     bool on_use = false;
+    // As `Class::origin_unproven`: such a body is never a root of the walk
+    // that proves a use (`ReachWalker::instantiated_only`).
+    bool origin_unproven = false;
+    // The body of a lambda that is not generic: instantiated with its
+    // lambda-expression, so reached wherever a closure object is created.
+    bool plain_lambda_body = false;
     // #1283 C2 (b) — the AST node the declared return type was lowered
     // FROM. `return_type` alone can no longer answer "is the return a
     // reference?": since C2 a reference whose pointee did not lower is
@@ -2553,6 +2563,10 @@ struct Module {
         // driver reports it only if that body survives
         // `drop_unreferenced_instance_bodies` — [temp.inst]/3.
         const Function* fn = nullptr;
+        // Report only when the program provably instantiates `fn`
+        // (`ReachWalker::instantiated_only`); surviving the drop is no proof,
+        // it keeps every body the executor might enter.
+        bool needs_use_proof = false;
     };
     std::vector<UntypedSite> strict_untyped_sites;
     // #2300 T7d-2a review r2 — the one-sided internal check

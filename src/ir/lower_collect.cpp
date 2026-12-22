@@ -9943,12 +9943,76 @@ bool detail::Lowerer::function_on_use(const Function* f) const {
     return !f->ast_back && from_instance(f->owning_class);
 }
 
+bool detail::is_coroutine_resume_name(std::string_view name) {
+    return name.size() > 9 && name.substr(0, 2) == "__"
+        && name.substr(name.size() - 7) == "_resume";
+}
+
+bool detail::Lowerer::scope_origin_unproven(const Scope* s) const {
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
+            return false;
+        }
+        if (from_instance(s->ast_node)) return true;
+        if (s->kind == ScopeKind::Function) {
+            for (const auto& f : module_->functions) {
+                if (f && s->ast_node && f->ast_back == s->ast_node) {
+                    return origin_unproven(f.get());
+                }
+            }
+            return true;
+        }
+    }
+    return true;
+}
+
+bool detail::Lowerer::origin_unproven(const Class* c) const {
+    if (!c || !c->ast_back || from_instance(c) || is_closure_class(c)
+        || c->leaf.substr(0, 12) == "__CoroFrame_") {
+        return true;
+    }
+    const Scope* s = st_.scope_for(c->ast_back);
+    return !s || scope_origin_unproven(s->parent);
+}
+
+bool detail::Lowerer::origin_unproven(const Function* f) const {
+    if (!f || !f->ast_back || f->is_template_instance || function_on_use(f)
+        || is_coroutine_resume_name(f->name)) {
+        return true;
+    }
+    if (f->owning_class) return origin_unproven(f->owning_class);
+    const Scope* s = st_.scope_for(f->ast_back);
+    return !s || scope_origin_unproven(s->parent);
+}
+
+namespace {
+// Is `member` declared in the class body `n` other than as a template?
+bool declares_plain_member(const ::Node& n, const ::Node* member, int depth) {
+    for (const auto& c : n.children) {
+        if (!c || c->kind == NodeKind::TemplateDecl) continue;
+        if (c.get() == member) return true;
+        if (depth < 3 && declares_plain_member(*c, member, depth + 1)) return true;
+    }
+    return false;
+}
+}  // namespace
+
 void detail::Lowerer::stamp_on_use_origin() {
     for (const auto& c : module_->classes) {
-        if (c) c->on_use = from_instance(c.get());
+        if (!c) continue;
+        c->on_use = from_instance(c.get());
+        c->origin_unproven = origin_unproven(c.get());
     }
     for (const auto& f : module_->functions) {
-        if (f) f->on_use = function_on_use(f.get());
+        if (!f) continue;
+        f->on_use = function_on_use(f.get());
+        f->origin_unproven = origin_unproven(f.get());
+        f->plain_lambda_body = is_closure_class(f->owning_class)
+            && f->name == "operator()" && f->ast_back
+            && declares_plain_member(*f->owning_class->ast_back, f->ast_back, 0)
+            && std::all_of(f->params.begin(), f->params.end(),
+                           [](const auto& p) { return p && p->type; })
+            && !tree_has_dependent_name_ref(*f->ast_back);
     }
 }
 
@@ -10040,6 +10104,12 @@ void detail::ReachWalker::live_class(const Class* c) {
         if (fn && fn->is_destructor) root(fn);
     }
     for (Function* v : c->vtable) root(v);
+    if (instantiated_only) {
+        for (Function* fn : c->methods) if (fn && fn->plain_lambda_body) root(fn);
+        if (const auto it = frame_resume_.find(c); it != frame_resume_.end()) {
+            root(it->second);
+        }
+    }
     // docs/design/on-use-units.md (#2241) — an INSTANCE class whose
     // constructors own its default member initializers
     // (`nsdmi_ctor_owned`) evaluates an own slot only through the
@@ -10052,6 +10122,10 @@ void detail::ReachWalker::live_class(const Class* c) {
     for (std::size_t i = 0; i < c->field_init_ir.size(); ++i) {
         const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
         if (own && via_ctor_only) continue;
+        if (instantiated_only) {
+            const Class* origin = own ? c : c->field_origin[i];
+            if (!origin || origin->origin_unproven) continue;
+        }
         if (own) {
             reach_nsdmi(c, i);
         } else {
@@ -10074,6 +10148,14 @@ void detail::ReachWalker::reach_nsdmi(const Class* c, std::size_t slot) {
 }
 
 void detail::ReachWalker::tree(const IrNode& n) {
+    if (instantiated_only && n.kind == IrKind::If && n.int_value != 0) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            const bool discarded = i > 0 && i < 3 && (n.int_value >> (i - 1) & 1);
+            if (n.children[i] && !discarded) tree(*n.children[i]);
+        }
+        for (const auto& c : n.cleanup) if (c) tree(*c);
+        return;
+    }
     // c8 r6: a class becomes LIVE only where an object of it is
     // CREATED (the kinds below; the by-value parameter / return edges
     // are in `run()`), never from an arbitrary node's type — an lvalue
@@ -10228,9 +10310,8 @@ void drop_unreferenced_instance_bodies(Module& m) {
         return true;
     };
 
-    detail::ReachWalker walk(m);
-
     // ---- roots --------------------------------------------------------
+    detail::ReachWalker walk(m);
     // Everything that is NOT a candidate stays in the module, so its
     // body is a ROOT whether or not that function is itself live: the
     // question this pass answers is "can a body still be NAMED?", never
@@ -10255,6 +10336,43 @@ void drop_unreferenced_instance_bodies(Module& m) {
 
     // ---- fixpoint -----------------------------------------------------
     walk.run();
+
+    // ---- errors of bodies the program does not instantiate ------------
+    // The walk above keeps what the executor MIGHT enter: every method of a
+    // polymorphic instance, every default member initializer, the operand of
+    // a discarded arm. An error that needs a proof of use is asked of a
+    // narrower one: from the code that is always instantiated, through calls
+    // and through the destructors and virtual functions of the classes that
+    // code constructs. A body whose origin is lost (`origin_unproven`) is not
+    // a root: a lambda is reached with its closure object, a coroutine's
+    // resume function with its frame.
+    if (!m.deferred_error_sites.empty()) {
+        detail::ReachWalker used(m);
+        used.instantiated_only = true;
+        used.root(m.entry);
+        for (const auto& f : m.functions) {
+            if (!f) continue;
+            if (!f->origin_unproven) used.root(f.get());
+            if (detail::is_coroutine_resume_name(f->name)) used.attach_to_frame(f.get());
+        }
+        for (const auto& c : m.classes) {
+            if (c && !c->origin_unproven) used.root_own_nsdmis(c.get());
+        }
+        for (const auto& g : m.globals) {
+            if (g && !g->definition_on_use
+                && g->name.find('<') == std::string_view::npos) {
+                used.root_global(g.get());
+            }
+        }
+        used.run();
+        auto& sites = m.deferred_error_sites;
+        sites.erase(std::remove_if(sites.begin(), sites.end(),
+                                   [&](const Module::UntypedSite& s) {
+                                       return s.needs_use_proof && s.fn
+                                           && !used.reached(s.fn);
+                                   }),
+                    sites.end());
+    }
 
     // ---- drop ---------------------------------------------------------
     // Module order is preserved for the survivors (the dump and the

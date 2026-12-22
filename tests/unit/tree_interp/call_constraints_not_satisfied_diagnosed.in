@@ -1,0 +1,24 @@
+// #1518 — every candidate is dropped by its constraints ([over.match.viable]/3). Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    template<class T> concept no_=false;
+    template<class T> int k(T) requires no_<T> {return 42;}
+    int run(){return k(1);}
+}
+namespace n1 {
+    template<class T> struct S{ int k() requires (sizeof(T)>100) {return 42;} static int s() requires false {return 42;} };
+    int run(){return S<int>::s();}
+}
+namespace n2 {
+    int run(){auto l=[]<class T>(T) requires (sizeof(T)>100){return 42;}; return l(1);}
+}
+namespace n3 {
+    template<class T> struct S{int k() const requires (sizeof(T)>100){return 42;}};
+    int run(){S<int> s; return s.k();}
+}
+namespace n4 {
+    template<class T> int k(T) requires (sizeof(T)>100){return 42;}
+    template<class T> int k(T) requires (sizeof(T)>200){return 43;}
+    int run(){return k(1);}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run(); }

@@ -1572,6 +1572,10 @@ struct NodePayload {
     // examining the caller's dependent bases.
     bool unqualified_lookup_bound_at_definition = false;
     bool call_proven_unviable = false;
+    // …by a check that judges more than "the ranker refused every candidate"
+    // (#892, #1518, #888): reported only with a proof that the program
+    // instantiates the body (`Module::UntypedSite::needs_use_proof`).
+    bool unviable_needs_use_proof = false;
     // Proven operator ambiguity; diagnosed when its body is used.
     bool operator_proven_ambiguous = false;
     // A nameless NamespaceDecl produced by a braced language-linkage

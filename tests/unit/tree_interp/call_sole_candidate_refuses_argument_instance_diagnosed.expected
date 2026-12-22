@@ -1,0 +1,8 @@
+<unknown>:6:41: error: no matching function for call to 't': no candidate can accept the arguments
+<unknown>:10:70: error: no matching function for call to 'l': no candidate can accept the arguments
+<unknown>:15:72: error: no matching function for call to 'k': no candidate can accept the arguments
+<unknown>:22:44: error: no matching function for call to 'h': no candidate can accept the arguments
+<unknown>:30:51: error: no matching member function for call to 'h': no candidate can accept the arguments
+<unknown>:37:37: error: no viable conversion from 'n5::M' to 'n5::Box' in copy-initialization: no converting constructor of 'n5::Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:44:40: error: no viable conversion from 'n6::M' to 'n6::Box' in copy-initialization: no converting constructor of 'n6::Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:51:52: error: no viable conversion from 'n7::M' to 'n7::Box' in copy-initialization: no converting constructor of 'n7::Box' accepts it ([over.match.copy], [dcl.init.ref]/5)

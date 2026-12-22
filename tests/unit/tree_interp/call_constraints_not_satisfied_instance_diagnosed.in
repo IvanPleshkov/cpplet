@@ -1,0 +1,9 @@
+// #1518 — the same inside a template instance. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    template<class T> concept big=sizeof(T)>100;
+    template<class T> int k(T) requires big<T>{return 42;}
+    template<class U> int g(U u){return k(u);}
+    int run(){return g(1);}
+}
+int main() { return n0::run(); }

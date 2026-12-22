@@ -1,0 +1,65 @@
+// #892 / #2498 / #1388 — a call through a lambda, a function object or an
+// explicit template-id whose candidates all refuse an argument: an lvalue at
+// `T&&`, `const D*` at a class taking `B*`, an lvalue at `Box(M&&)`. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    int run(){int x=42; auto l=[](int&& a){return a;}; return l(x);}
+}
+namespace n1 {
+    template<class T> int t(T&& a){return a;}
+    int run(){int x=42; return t<int>(x);}
+}
+namespace n2 {
+    int x=42;
+    auto l=[](int&& a){return a;};
+    int f(int v=l(x)){return v;}
+    int run(){return f();}
+}
+namespace n3 {
+    struct F{int operator()(int&& a)const{return a;}};
+    int run(){F f; int x=42; return f(x);}
+}
+namespace n4 {
+    struct S{template<class T> int t(T&& a){return a;}};
+    int run(){S s;int x=42; return s.t<int>(x);}
+}
+namespace n5 {
+    int x=42;
+    auto l=[](int&& a){return a;};
+    struct S{int v=l(x);};
+    int run(){S s;return s.v;}
+}
+namespace n6 {
+    struct B{int v=42;};
+    struct D:B{};
+    struct H{int v; H(B* p):v(p->v){}};
+    int get(H h){return h.v;}
+    int run(){const D d; return get(&d);}
+}
+namespace n7 {
+    struct B{int v=42;};
+    struct D:B{};
+    struct H{int v; H(B* p):v(p->v){}};
+    int get(const H& h){return h.v;}
+    int run(){const D d; return get(&d);}
+}
+namespace n8 {
+    struct B{int v=42;};
+    struct D:B{};
+    struct H{int v; H(D* p):v(p->v){}};
+    int get(H h){return h.v;}
+    int run(){const D d; return get(&d);}
+}
+namespace n9 {
+    struct M{int v;};
+    struct Box{int v;Box(M&& m):v(m.v){}};
+    int h(const Box& b){return b.v;}
+    int run(){M m{42}; return h(m);}
+}
+namespace n10 {
+    struct M{int v;M(int x):v(x){}M(const M&)=delete;M(M&&)=default;};
+    struct Box{int v;Box(M&& m):v(m.v){}};
+    int h(Box b){return b.v;}
+    int run(){M m(42); return h(m);}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run() + n6::run() + n7::run() + n8::run() + n9::run() + n10::run(); }

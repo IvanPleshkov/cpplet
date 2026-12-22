@@ -1,0 +1,72 @@
+// #892 — an ill-formed call in a template body the program never instantiates
+// ([temp.inst]/3, /11): an uncalled member of a polymorphic instance, a default
+// member initializer every constructor used overrides, a member of an instance
+// that is a base; and a lambda, a member of a local class or a coroutine written
+// in an instance that only a discarded arm or an unused member names. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+#include <coroutine>
+#include <type_traits>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+template<class T> int refuses(T&& a) { return 1; }
+namespace n0 {
+    template<class T> int badcall(T& x) { auto l = [](int&& a) { return a; }; return l(x); }
+    template<class T> struct S { T t; int nsd = badcall(t); S(T x, int) : t(x), nsd(4) {} S(T x) : t(x) {} };
+    int run() { S<int> s(3, 1); return s.nsd == 4 ? 42 : 50; }
+}
+namespace n1 {
+    template<class T> int badcall(T& x) { auto l = [](int&& a) { return a; }; return l(x); }
+    template<class T> struct S { T t; S(T x) : t(x) {} int bad() { int i = 3; return badcall(i); } virtual int v() { return 42; } };
+    int run() { S<int> s{3}; return s.v(); }
+}
+namespace n2 {
+    template<class T> int bad(T& x) { auto l = [](int&& a) { return a; }; return l(x); }
+    template<class T> struct S { S(T x) : t(x) {} T t; ~S() {} int m() { return bad(t); } virtual int v() { return 42; } };
+    int run() { S<int> s(1); return s.v(); }
+}
+namespace n3 {
+    template<class T> struct S { int bad() { T i = 3; auto l = [](int&& a) { return a; }; return l(i); } int v() { return 42; } };
+    int run() { S<int> s; return s.v(); }
+}
+namespace n4 {
+    template<class T> int inner(T& x) { auto k = [&] { refuses<T>(x); return 1; }; return k(); }
+    template<class T> int arm(T& x) { if constexpr (sizeof(T) == 99) inner(x); return 21; }
+    template<class T> struct S { T* t; int used() { return 21; } void unused() { inner(*t); } };
+    int run() { int x = 1; return arm(x) + S<int>{&x}.used(); }
+}
+namespace n5 {
+    template<class T> int inner(T& x) { struct L { int g(T& y) { return refuses<T>(y); } }; return L().g(x); }
+    template<class T> int arm(T& x) { if constexpr (sizeof(T) == 99) inner(x); return 21; }
+    template<class T> struct S { T* t; int used() { return 21; } void unused() { inner(*t); } };
+    int run() { int x = 1; return arm(x) + S<int>{&x}.used(); }
+}
+namespace n6 {
+    template<class T> Task inner(T& x) { refuses<T>(x); co_return; }
+    template<class T> int arm(T& x) { if constexpr (sizeof(T) == 99) inner(x); return 21; }
+    template<class T> struct S { T* t; int used() { return 21; } void unused() { inner(*t); } };
+    int run() { int x = 1; return arm(x) + S<int>{&x}.used(); }
+}
+namespace n7 {
+    template<class T> Task inner(T& x) { auto k = [&] { refuses<T>(x); return 1; }; k(); co_return; }
+    template<class T> int arm(T& x) { if constexpr (sizeof(T) == 99) inner(x); return 21; }
+    template<class T> struct S { T* t; int used() { return 21; } void unused() { inner(*t); } };
+    int run() { int x = 1; return arm(x) + S<int>{&x}.used(); }
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    if (n6::run() != 42) return 56;
+    if (n7::run() != 42) return 57;
+    return 42;
+}

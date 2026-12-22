@@ -1573,7 +1573,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     if (n.call_proven_unviable && constexpr_if_depth_ == 0) {
         const std::string message = "no eligible operator for these operands";
         if (deleted_call_reported_.insert(NodeKey{&n}).second)
-            report_lowering_error(diag_loc(n), message);
+            report_body_error(n, message, n.unviable_needs_use_proof);
         return placeholder(n, message);
     }
     if (n.operator_proven_ambiguous && constexpr_if_depth_ == 0) {

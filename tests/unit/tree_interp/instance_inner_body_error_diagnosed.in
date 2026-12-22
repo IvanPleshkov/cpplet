@@ -1,0 +1,32 @@
+// #892 — an ill-formed call in a lambda, a member of a local class or a coroutine
+// written in a template instance is reported when the program uses that
+// instance: the inner body is reached with the closure object, through the call
+// or with the coroutine's frame. g++ and clang reject each namespace.
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+template<class T> int refuses(T&& a) { return 1; }
+namespace n0 {
+    template<class T> int inner(T& x) { auto k = [&] { return refuses<T>(x); }; return k(); }
+    int run() { int x = 1; inner(x); return 1; }
+}
+namespace n1 {
+    template<class T> int inner(T& x) { struct L { int g(T& y) { return refuses<T>(y); } }; return L().g(x); }
+    int run() { int x = 1; inner(x); return 1; }
+}
+namespace n2 {
+    template<class T> Task inner(T& x) { refuses<T>(x); co_return; }
+    int run() { int x = 1; inner(x); return 1; }
+}
+namespace n3 {
+    template<class T> Task inner(T& x) { auto k = [&] { return refuses<T>(x); }; k(); co_return; }
+    int run() { int x = 1; inner(x); return 1; }
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run(); }

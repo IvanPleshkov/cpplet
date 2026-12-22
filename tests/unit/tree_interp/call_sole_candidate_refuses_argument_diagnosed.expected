@@ -1,0 +1,11 @@
+<unknown>:6:63: error: no matching function for call to 'l' with argument types (int); candidates: operator()(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:10:32: error: no matching function for call to 't' with argument types (int): argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int'
+<unknown>:15:17: error: no matching function for call to 'l' with argument types (int); candidates: operator()(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:20:37: error: no matching function for call to 'f' with argument types (int); candidates: operator()(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:24:38: error: no matching function for call to 't' with argument types (int): argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int'
+<unknown>:29:20: error: no matching function for call to 'l' with argument types (int); candidates: operator()(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:37:33: error: no matching function for call to 'get' with argument types (const n6::D*); candidates: get(n6::H) [argument 1: no implicit conversion from 'const n6::D*' to 'n6::H']
+<unknown>:44:33: error: no matching function for call to 'get' with argument types (const n7::D*); candidates: get(const n7::H&) [argument 1: no implicit conversion from 'const n7::D*' to 'const n7::H']
+<unknown>:51:33: error: no matching function for call to 'get' with argument types (const n8::D*); candidates: get(n8::H) [argument 1: no implicit conversion from 'const n8::D*' to 'n8::H']
+<unknown>:57:31: error: no matching function for call to 'h' with argument types (n9::M); candidates: h(const n9::Box&) [argument 1: no implicit conversion from 'n9::M' to 'const n9::Box']
+<unknown>:63:31: error: no matching function for call to 'h' with argument types (n10::M); candidates: h(n10::Box) [argument 1: no implicit conversion from 'n10::M' to 'n10::Box']

@@ -1,0 +1,120 @@
+// #892 / #2498 / #1388 — the valid twins: a conversion makes the temporary an
+// `int&&` binds, another candidate (a base's, an overload, a conversion
+// function) takes the argument, or the template argument is a reference. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+#include <utility>
+namespace n0 {
+    struct A{int v;};
+    struct M:A{};
+    struct Box{int v;Box(M&&):v(1){} Box(A& a):v(a.v){}};
+    int h(Box b){return b.v;}
+    int run(){M m; m.v=42; return h(m);}
+}
+namespace n1 {
+    struct Box{int v;Box(int x):v(x){}};
+    struct D:Box{D():Box(42){}};
+    int h(Box b){return b.v;}
+    int run(){D d; return h(d);}
+}
+namespace n2 {
+    struct Box;
+    struct M{int v; operator Box(); };
+    struct Box{int v;Box(M&& m):v(1){} Box(int x):v(x){}};
+    M::operator Box(){return Box(v);}
+    int h(Box b){return b.v;}
+    int run(){M m{42}; return h(m);}
+}
+namespace n3 {
+    struct M{int v;};
+    struct Box{int v;Box(M&& m):v(1){} Box(const M& m):v(m.v){}};
+    int h(Box b){return b.v;}
+    int run(){M m{42}; return h(m);}
+}
+namespace n4 {
+    struct B{int v=42;};
+    struct D:B{};
+    struct H{int v; H(const B* p):v(p->v){} H(D*):v(1){}};
+    int get(H h){return h.v;}
+    int run(){const D d; return get(&d);}
+}
+namespace n5 {
+    struct S{int n=42; mutable int m=0; static int s; int* p=&s; int f() const {int* a=&m; int* b=&s; int* c=p; int* const* d=&p; auto l=[*this]() mutable {int* q=&m; const int* r=&n; return *q+*r;}; return l()+*a+*b+*c+**d;} int g(){auto l=[*this]() mutable {int* q=&n; return *q;}; auto k=[this]{int* q=&n; return *q;}; return l()+k()-42;}};
+    int S::s=0;
+    int run(){S c; return c.f()==42&&c.g()==42?42:50;}
+}
+namespace n6 {
+    struct Y;
+    struct X{int v; X(Y); X(int a):v(a){}};
+    struct Y{int v; Y(X x):v(x.v){} Y(int a):v(a){}};
+    X::X(Y y):v(y.v){}
+    int h(X x){return x.v;}
+    int run(){int n=42; return h(n);}
+}
+namespace n7 {
+    struct A{int v;};
+    struct F{int operator()(A&&)const{return 1;}};
+    struct G:F{using F::operator(); int operator()(A& a)const{return a.v;}};
+    int run(){G g; A a{42}; return g(a);}
+}
+namespace n8 {
+    struct B{int b:7;};
+    int run(){B b{42}; auto l=[](long&& a){return (int)a;}; return l(b.b);}
+}
+namespace n9 {
+    int run(){int x=42; auto l=[](long&& a){return (int)a;}; return l(x);}
+}
+namespace n10 {
+    template<class T> int t(T&& a){return (int)a;}
+    int run(){int x=42; return t<long>(x);}
+}
+namespace n11 {
+    template<class T> int t(T&& a){return a;}
+    template<class U> int g(U u){ if constexpr (requires{t<U>(u);}) return t<U>(u); else return 42;}
+    int run(){return g(1);}
+}
+namespace n12 {
+    enum E{a=42};
+    int run(){E e=a; auto l=[](int&& a){return a;}; return l(e);}
+}
+namespace n13 {
+    int run(){int x=42; auto l=[](int&& a){return a;}; return l(std::move(x));}
+}
+namespace n14 {
+    struct F{int operator()(int&&)const{return 1;} int operator()(const int& a)const{return a;}};
+    int run(){F f; int x=42; return f(x);}
+}
+namespace n15 {
+    template<class T> int t(T&& a){return 1;}
+    template<class T> int t(const T& a){return a;}
+    int run(){int x=42; return t<int>(x);}
+}
+namespace n16 {
+    template<class T> int t(T&& a){return a;}
+    template<class U> int g(U&& u){return t<U>(static_cast<U&&>(u));}
+    int run(){int x=21; return g(x)+g(21);}
+}
+namespace n17 {
+    template<class T> int t(T&& a){return a;}
+    int run(){int x=42; return t<int&>(x);}
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    if (n6::run() != 42) return 56;
+    if (n7::run() != 42) return 57;
+    if (n8::run() != 42) return 58;
+    if (n9::run() != 42) return 59;
+    if (n10::run() != 42) return 60;
+    if (n11::run() != 42) return 61;
+    if (n12::run() != 42) return 62;
+    if (n13::run() != 42) return 63;
+    if (n14::run() != 42) return 64;
+    if (n15::run() != 42) return 65;
+    if (n16::run() != 42) return 66;
+    if (n17::run() != 42) return 67;
+    return 42;
+}

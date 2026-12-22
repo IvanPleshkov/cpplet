@@ -83,6 +83,8 @@ bool yields_operand_lvalue(const IrNode& n);
 // its first declaration ([class.copy.ctor]/12, [class.dtor]/7,
 // [dcl.fct.def.default]/5), in any class.
 bool is_defined_on_use(const Function* f);
+// `__<key>_resume`, the name of a desugared coroutine's body.
+bool is_coroutine_resume_name(std::string_view name);
 
 // c8 r4 (#1735) — THE reach walker, one for both consumers of the
 // on-use origin (`Function::on_use`): `Lowerer::flush_deferred_deleted_diags` (roots:
@@ -145,6 +147,21 @@ public:
         attached_nsdmis_[owner].push_back(c);
     }
     void run();
+    // A coroutine's resume function has no `callee` edge: it is reached with
+    // its frame object, whose class its last parameter points to.
+    void attach_to_frame(Function* resume) {
+        TypePtr t = resume->params.empty() ? nullptr : resume->params.back()->type;
+        if (t && t->kind == TypeKind::Pointer && t->pointee
+            && t->pointee->kind == TypeKind::Struct && t->pointee->class_def) {
+            frame_resume_[t->pointee->class_def] = resume;
+        }
+    }
+    // Reach only what the program provably instantiates ([temp.inst]/3, /11):
+    // not an arm of an `if constexpr` that is, or may be, a discarded
+    // statement (`If::int_value`, stamped by `Lowerer::lower_if`), nor an
+    // instance's default member initializer outside a constructor that uses
+    // it. The caller seeds it narrowly; in doubt a body stays unreached.
+    bool instantiated_only = false;
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
     // docs/design/on-use-units.md — root every OWN default member
@@ -180,6 +197,7 @@ private:
     std::unordered_map<const Function*, std::vector<const Class*>>
         attached_nsdmis_;
     std::unordered_set<const Class*> live_;
+    std::unordered_map<const Class*, Function*> frame_resume_;
     std::vector<Function*> work_;
     std::unordered_set<const GlobalVar*> globals_;
     std::vector<const GlobalVar*> global_work_;
@@ -4665,6 +4683,8 @@ private:
     InitCategory throw_operand_category(const IrNode& expr) const {
         return implicit_move_category(expr, /*throw_scope=*/true);
     }
+    void report_body_error(const Node& at, std::string message,
+                           bool needs_use_proof = true);
     InitCategory implicit_move_category(const IrNode& expr,
                                         bool throw_scope) const;
     // #1149 — [class.copy.elision]/3: does `v`'s scope end with the
@@ -7835,6 +7855,13 @@ private:
     // (`from_instance`), it is defined only when odr-used
     // (`is_defined_on_use`), or it is synthesised for an instance class.
     bool function_on_use(const Function* f) const;
+    // Is it NOT proven that `f` / `c` is always instantiated? True for
+    // instance code and for a body desugared or hoisted out of the function
+    // it was written in, whose own origin is lost: a closure, a coroutine's
+    // frame and resume function, a local class of either.
+    bool origin_unproven(const Function* f) const;
+    bool origin_unproven(const Class* c) const;
+    bool scope_origin_unproven(const Scope* s) const;
     UnitKey report_unit() const { return current_unit(); }
     // #2243 — a default argument is lowered only at a call site that
     // OMITS it, so one no call omits was never checked (`int g(int a =
