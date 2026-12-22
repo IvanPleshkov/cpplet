@@ -20,7 +20,7 @@
 // ownership, not as a public API.
 class InstanceRegistry;
 struct ObjectCallRequestQueue;
-namespace semantics { class AstLayoutCache; }
+namespace semantics { class AstLayoutCache; class FoldMapCache; }
 
 class SymbolTable {
 public:
@@ -63,6 +63,13 @@ public:
     }
     void set_instance_registry(const InstanceRegistry* r) {
         instance_registry_ = r;
+    }
+
+    // #3296 — the TU root's collected fold maps
+    // (fold_variable_templates.h `FoldMapWindow`), held only while a pass
+    // that opened a window runs. Null until the first window.
+    std::shared_ptr<semantics::FoldMapCache>& fold_map_cache() {
+        return fold_map_cache_;
     }
 
     // #1618 — the DEFERRED request door of the object-call inference
@@ -509,6 +516,7 @@ private:
     // `nonstatic_data_member_at`). Real Declarations get ids ≥ 1.
     std::vector<const Declaration*> reflection_registry_{nullptr};
     const InstanceRegistry* instance_registry_ = nullptr;
+    std::shared_ptr<semantics::FoldMapCache> fold_map_cache_;
     const Node* tu_root_ = nullptr;
     std::shared_ptr<ObjectCallRequestQueue> object_call_requests_;
     std::unordered_map<const Declaration*, std::uint32_t>

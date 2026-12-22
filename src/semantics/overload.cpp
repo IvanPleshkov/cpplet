@@ -16,6 +16,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
@@ -10847,6 +10848,7 @@ void carry_default_args_forward(const Declaration* from,
         }
         if (dst->children.size() != 2) continue;
         dst->children.push_back(deep_copy(*src->children[2]));
+        bump_named_node_epoch();   // #3296 — a lambda declares in its body
     }
 }
 
@@ -19897,6 +19899,7 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
     std::vector<NodePtr> operands;
     for (auto& c : node.children) operands.push_back(std::move(c));
     node.children.clear();
+    bump_named_node_epoch();   // #3296 — the operands are detached
     std::vector<NodePtr> group;  // the current left operand, built-in
     group.push_back(std::move(operands[0]));
     bool dispatched = false;
@@ -19930,6 +19933,7 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
     } else {
         for (auto& k : group) node.children.push_back(std::move(k));
     }
+    bump_named_node_epoch();   // #3296 — and attached again
     if (dispatched) ++resolve_overloads_change_count;
 }
 
@@ -27154,6 +27158,11 @@ bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
                        Node& root) {
+    // #3296 — this pass writes expressions into the root, by moving the
+    // operands written there, by building nodes that declare nothing, or
+    // by copying a default argument or regrouping a comma expression (both
+    // `bump_named_node_epoch`: a lambda there has declarations in its body).
+    semantics::FoldMapWindow fold_maps(st, "resolve_overloads");
     resolve_overloads_change_count = 0;
     g_builtin_binops = 0;
     // #638 — the dedup memo must not survive across passes:

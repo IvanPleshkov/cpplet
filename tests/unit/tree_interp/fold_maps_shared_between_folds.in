@@ -1,0 +1,63 @@
+// #3296 — the declarations of the whole program are collected once and
+// reused by every template-argument fold of a pass. Each function below
+// makes a pass change those declarations BETWEEN two folds: a closure
+// class appended for a pack capture, a default argument copied onto a
+// redeclaration, a comma expression regrouped, a default template argument
+// written into the program. Every value is what g++ and clang++ compute.
+template <class T, T V> struct integral_constant { static constexpr T value = V; };
+template <bool B> using bool_constant = integral_constant<bool, B>;
+template <class T> struct is_int : bool_constant<false> {};
+template <> struct is_int<int> : bool_constant<true> {};
+template <class T> constexpr bool is_int_v = is_int<T>::value;
+
+// Its default is a value only after a fold over the whole program.
+template <class T, bool B = !is_int_v<T>> struct Pick { static constexpr int v = B ? 2 : 1; };
+template <class T> int pick() { return Pick<T>::v; }
+
+// A pack capture: one closure class per instance is appended to the
+// program, with the alias of its body.
+template <class... T> int packed(T... xs) {
+    auto l = [... ys = xs]() -> int {
+        using Two = bool_constant<(sizeof...(ys) == 2)>;
+        return (Two::value ? 10 : 20) + 3 + Pick<bool_constant<(sizeof...(ys) == 1)>>::v;
+    };
+    return l() + Pick<integral_constant<int, sizeof...(T)>>::v;
+}
+
+// The default argument is copied from the declaration to the definition,
+// the alias in its lambda with it.
+int dflt(int a, int b = [] { using One = bool_constant<true>; return One::value ? 7 : 0; }());
+int dflt(int a, int b) { return a + b; }
+
+// An overloaded comma: the operands are taken apart and regrouped.
+struct C { int v; };
+template <class T> int operator,(C c, T t) { return c.v * 100 + t + Pick<T>::v; }
+int comma() {
+    return (C{1}, [] { using Three = integral_constant<int, 3>; return Three::value; }());
+}
+int comma3() { return (0, C{2}, 4); }
+
+// A default template argument is written into the use, and the member
+// definitions of the template are read again.
+template <class T, class U = T, bool B = is_int_v<U>> struct D { static const int n; };
+template <class T, class U, bool B> const int D<T, U, B>::n = B ? 40 : 30;
+template <> const int D<char>::n = 5;
+
+int main() {
+    if (pick<int>() != 1) return 50;
+    if (pick<long>() != 2) return 51;
+    if (packed(1, 2) != 17) return 52;
+    if (packed(1) != 27) return 53;
+    if (packed('a', 2L) != 17) return 54;
+    if (dflt(1) != 8) return 55;
+    if (dflt(1, 2) != 3) return 56;
+    if (comma() != 104) return 57;
+    if (comma3() != 205) return 58;
+    if (D<int>::n != 40) return 59;
+    if (D<long>::n != 30) return 60;
+    if (D<char>::n != 5) return 61;
+    if (Pick<unsigned>::v + Pick<int>::v != 3) return 62;
+    if (packed() != 27) return 63;
+    if (pick<D<int>>() != 2) return 64;
+    return 42;
+}

@@ -1043,15 +1043,36 @@ std::uint64_t node_next_serial();
 // exact, so `CPPLET_PHASE_TIMING` can print the count after every pass and
 // `node_census` (compiler.cpp) can compare it with what is REACHABLE from
 // the root — the difference is what caches and registries hold.
+//
+// #3296 — the ticket also carries one mark: a cache that outlives the walk
+// that filled it stores the ADDRESS of this node (or a view into it). A
+// marked node that is destroyed, assigned over or moved from bumps
+// `named_node_epoch()`, and the cache is valid only while it reads the
+// epoch it was filled at. The mark belongs to the object at this address:
+// a copy or a move never carries it over. That covers the dangling
+// pointer and nothing else: a field or a child list edited in place, or a
+// new node the cache should have named, is the editing site's to report
+// (`edited`, `bump_named_node_epoch`).
 struct NodeLiveTicket {
     NodeLiveTicket() noexcept;
     NodeLiveTicket(const NodeLiveTicket&) noexcept;
-    NodeLiveTicket(NodeLiveTicket&&) noexcept;
-    NodeLiveTicket& operator=(const NodeLiveTicket&) noexcept = default;
-    NodeLiveTicket& operator=(NodeLiveTicket&&) noexcept = default;
+    NodeLiveTicket(NodeLiveTicket&& from) noexcept;
+    NodeLiveTicket& operator=(const NodeLiveTicket& from) noexcept;
+    NodeLiveTicket& operator=(NodeLiveTicket&& from) noexcept;
     ~NodeLiveTicket();
+    void name_in_cache() const noexcept { named_ = true; }
+    void edited() const noexcept;
+
+private:
+    mutable bool named_ = false;
 };
+static_assert(sizeof(NodeLiveTicket) == 1, "the ticket fills a padding byte");
 std::uint64_t nodes_alive();
+std::uint64_t named_node_epoch();
+// A pass added a declaration to the tree, or took a part of the tree out of
+// it: no marked node changed, and a cache of the tree's declarations is
+// stale all the same.
+void bump_named_node_epoch();
 
 // #682: stamp every node of a freshly parsed TU with its document
 // order (pre-order walk, so a later sibling outranks every descendant

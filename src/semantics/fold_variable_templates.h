@@ -112,4 +112,37 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
                                          const Node* tu_root);
 void drain_var_template_objects(Node& root, SymbolTable& st);
 
+// #3296 — the folds above take their declarations from the TU root, and
+// collecting them walks the whole program. While a window is open the
+// collection of the root (`InstanceRegistry::root_ast`) is kept and
+// shared by every fold; outside one, each fold collects afresh.
+//
+// A window is opened by the pass that owns the root for its duration,
+// after an audit of what that pass writes into the root:
+// `instantiate_all` and `resolve_overloads`. The kept maps go
+//   - when the outermost window opens and when it closes, so nothing is
+//     carried from one pass to the next;
+//   - when a node they name is destroyed, assigned over, moved from or
+//     reported as edited (`NodeLiveTicket`);
+//   - at `bump_named_node_epoch`, which a pass calls when it adds a
+//     declaration to the root or takes a part of the root out of it.
+// `CPPLET_DBG_FOLD_MAPS=1` collects afresh on every use as well and
+// aborts, naming the member, when the kept maps differ;
+// `CPPLET_DBG_FOLD_MAPS=stats` also prints one line per window.
+void open_fold_map_window(SymbolTable& st);
+void close_fold_map_window(SymbolTable& st, const char* pass);
+class FoldMapWindow {
+public:
+    FoldMapWindow(SymbolTable& st, const char* pass) : st_(st), pass_(pass) {
+        open_fold_map_window(st);
+    }
+    ~FoldMapWindow() { close_fold_map_window(st_, pass_); }
+    FoldMapWindow(const FoldMapWindow&) = delete;
+    FoldMapWindow& operator=(const FoldMapWindow&) = delete;
+
+private:
+    SymbolTable& st_;
+    const char* pass_;
+};
+
 }  // namespace semantics

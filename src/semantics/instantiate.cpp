@@ -3453,6 +3453,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // per-arg "this came from a default" signal alongside.
             filled->is_default_filled_arg = true;
             mut_args.children.push_back(std::move(filled));
+            mut_args.live_ticket_.edited();   // #3296
             // Unnamed param — nothing to bind in the
             // SubstitutionMap, but the synthesised arg still
             // contributes to the canonical TemplateArgList.
@@ -9913,6 +9914,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 
     // Move the ClassDecl into root so the IR collector visits it.
     root.children.push_back(std::move(class_decl));
+    bump_named_node_epoch();   // #3296 — with the aliases in its body
 
     // Repoint the LambdaExpr at the per-instance class.
     le.text = class_name;
@@ -12442,6 +12444,12 @@ int instantiate_all(SymbolTable& st,
                     Diagnostics& diagnostics,
                     Node& root,
                     int max_depth) {
+    // #3296 — this pass writes into the root only arguments (a filled
+    // default, a folded value: `edited` / a destroyed node reports the
+    // ones the maps read) and the closure classes of
+    // `synthesize_for_lambda` (`bump_named_node_epoch`); instances are
+    // filed in the registry, never under the root.
+    semantics::FoldMapWindow fold_maps(st, "instantiate_all");
     // CB-183.c — cache root on the registry so on-demand callers
     // can drain nested TemplateId requests without an explicit
     // root parameter.

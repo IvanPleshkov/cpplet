@@ -19,6 +19,8 @@
 #include "semantics/value_category.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -599,6 +601,9 @@ struct CollectedMaps {
     // For the primary a redeclaration or a definition registered
     // (`member_definition_owner`); may be null.
     SymbolTable* st = nullptr;
+    // The maps outlive the fold they were collected for: the walk marks
+    // every node it visits (`NodeLiveTicket`).
+    bool kept = false;
     std::unordered_map<std::string_view, const Node*> var_templates;
     // Namespace-qualified spellings for the entries above, keyed by the
     // same bare name. `var_templates` is first-wins, so `a::V` and
@@ -843,7 +848,12 @@ struct TargetMaps {
 // needs these to peel `: true_type` / `: false_type` bases, so we
 // build the alias map up-front before deciding which class
 // templates are value-aliases.
+//
+// The one walk that visits EVERY node of the sources, so it also marks
+// them when the maps are kept: whatever the collectors store, take a key's
+// spelling from or read to classify a declaration is among them.
 void collect_type_aliases(const Node& n, CollectedMaps& out) {
+    if (out.kept) n.live_ticket_.name_in_cache();
     if (n.kind == NodeKind::UsingAliasDecl && n.children.size() >= 2) {
         const Node& name = *n.children[0];
         const Node* target = n.children[1].get();
@@ -5410,9 +5420,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
 // The maps of a fold over `decl_sources`: the tree being rewritten itself
 // (`fold_variable_templates`), or declarations outside it (#371).
 std::shared_ptr<const CollectedMaps> collect_maps_from(
-        const std::vector<const Node*>& decl_sources, SymbolTable* st) {
+        const std::vector<const Node*>& decl_sources, SymbolTable* st,
+        bool kept = false) {
     auto maps = std::make_shared<CollectedMaps>();
     maps->st = st;
+    maps->kept = kept;
     // Aliases first — the class-template classifier peels `: true_type`
     // bases through them.
     for (const Node* src : decl_sources) {
@@ -5435,7 +5447,146 @@ std::shared_ptr<const CollectedMaps> collect_maps_from(
     return maps;
 }
 
+// CPPLET_DBG_FOLD_MAPS: check the kept maps on every use, and with
+// `stats` print what each window kept.
+bool fold_maps_checked() {
+    static const bool on = std::getenv("CPPLET_DBG_FOLD_MAPS") != nullptr;
+    return on;
+}
+bool fold_maps_stats() {
+    static const bool on = [] {
+        const char* v = std::getenv("CPPLET_DBG_FOLD_MAPS");
+        return v && std::string_view(v) == "stats";
+    }();
+    return on;
+}
+
+template <typename Map>
+bool same_entries(const Map& a, const Map& b) {
+    if (a.size() != b.size()) return false;
+    for (const auto& e : a) {
+        auto it = b.find(e.first);
+        if (it == b.end() || !(it->second == e.second)) return false;
+    }
+    return true;
+}
+template <typename Set>
+bool same_members(const Set& a, const Set& b) {
+    if (a.size() != b.size()) return false;
+    for (const auto& e : a) {
+        if (b.find(e) == b.end()) return false;
+    }
+    return true;
+}
+
+// The first member in which two collections of one root differ; null when
+// they are the same.
+const char* first_difference(const CollectedMaps& a, const CollectedMaps& b) {
+    if (!same_entries(a.var_templates, b.var_templates))
+        return "var_templates";
+    if (!same_entries(a.var_template_quals, b.var_template_quals))
+        return "var_template_quals";
+    if (!same_entries(a.var_templates_all, b.var_templates_all))
+        return "var_templates_all";
+    if (!same_entries(a.value_alias_classes, b.value_alias_classes))
+        return "value_alias_classes";
+    if (!same_entries(a.type_alias_classes, b.type_alias_classes))
+        return "type_alias_classes";
+    if (!same_entries(a.alias_templates, b.alias_templates))
+        return "alias_templates";
+    if (!same_members(a.class_member_alias_templates,
+                      b.class_member_alias_templates))
+        return "class_member_alias_templates";
+    if (!same_entries(a.type_aliases, b.type_aliases)) return "type_aliases";
+    if (!same_members(a.type_aliases_shared, b.type_aliases_shared))
+        return "type_aliases_shared";
+    if (!same_entries(a.class_templates, b.class_templates))
+        return "class_templates";
+    if (!same_entries(a.class_templates_all, b.class_templates_all))
+        return "class_templates_all";
+    if (!same_entries(a.alias_templates_all, b.alias_templates_all))
+        return "alias_templates_all";
+    if (!same_members(a.value_alias_set, b.value_alias_set))
+        return "value_alias_set";
+    if (!same_members(a.type_alias_set, b.type_alias_set))
+        return "type_alias_set";
+    if (!same_members(a.class_member_alias_set, b.class_member_alias_set))
+        return "class_member_alias_set";
+    if (!same_entries(a.member_definitions, b.member_definitions))
+        return "member_definitions";
+    if (!same_entries(a.member_specializations, b.member_specializations))
+        return "member_specializations";
+    return nullptr;
+}
 }  // namespace
+
+// The collected maps of one root while a `FoldMapWindow` is open.
+class FoldMapCache {
+public:
+    int open_windows = 0;
+    const Node* root = nullptr;
+    std::uint64_t epoch = 0;   // `named_node_epoch()` at the collection
+    std::shared_ptr<const CollectedMaps> maps;
+    long uses = 0;
+    long collections = 0;
+
+    void drop() {
+        root = nullptr;
+        maps.reset();
+    }
+};
+
+namespace {
+// The maps of the TU root: the kept ones while a window is open and they
+// are still valid, a fresh collection otherwise.
+std::shared_ptr<const CollectedMaps> root_maps(const Node& tu_root,
+                                               SymbolTable& st) {
+    FoldMapCache* cache = st.fold_map_cache().get();
+    if (!cache || cache->open_windows == 0) {
+        return collect_maps_from({&tu_root}, &st);
+    }
+    ++cache->uses;
+    if (!cache->maps || cache->root != &tu_root
+        || cache->epoch != named_node_epoch()) {
+        cache->drop();
+        ++cache->collections;
+        cache->maps = collect_maps_from({&tu_root}, &st, /*kept=*/true);
+        cache->root = &tu_root;
+        cache->epoch = named_node_epoch();
+    } else if (fold_maps_checked()) {
+        const std::shared_ptr<const CollectedMaps> fresh =
+            collect_maps_from({&tu_root}, &st);
+        if (const char* member = first_difference(*cache->maps, *fresh)) {
+            std::fprintf(stderr,
+                         "cpplet: CPPLET_DBG_FOLD_MAPS: the kept fold maps are "
+                         "stale: `%s` differs from a fresh collection\n",
+                         member);
+            std::abort();
+        }
+    }
+    return cache->maps;
+}
+}  // namespace
+
+void open_fold_map_window(SymbolTable& st) {
+    std::shared_ptr<FoldMapCache>& cache = st.fold_map_cache();
+    if (!cache) cache = std::make_shared<FoldMapCache>();
+    if (cache->open_windows++ == 0) {
+        cache->drop();
+        cache->uses = 0;
+        cache->collections = 0;
+    }
+}
+
+void close_fold_map_window(SymbolTable& st, const char* pass) {
+    FoldMapCache& cache = *st.fold_map_cache();
+    if (--cache.open_windows != 0) return;
+    if (cache.uses != 0 && fold_maps_stats()) {
+        std::fprintf(stderr, "[fold-maps] %s: uses=%ld collections=%ld\n",
+                     pass, cache.uses, cache.collections);
+    }
+    cache.drop();
+}
 
 void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2171 — this pass evaluates its own picks (#2058):
@@ -5459,8 +5610,13 @@ void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st) {
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
+    // The live TU root, as opposed to a few declarations of a constraint.
+    const InstanceRegistry* reg = st->instance_registry();
+    const bool whole_tu = decl_sources.size() == 1 && decl_sources[0]
+        && reg && reg->root_ast() == decl_sources[0];
     const std::shared_ptr<const CollectedMaps> collected =
-        collect_maps_from(decl_sources, st);
+        whole_tu ? root_maps(*decl_sources[0], *st)
+                 : collect_maps_from(decl_sources, st);
     if (!collected->names_a_target()) return;
     TargetMaps maps(st->target_info(), collected);
     normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
@@ -5571,7 +5727,7 @@ bool pick_specialization_evaluating_args(
     if (it == memo.end()) {
         EvaluatedPick ep;
         const std::shared_ptr<const CollectedMaps> collected =
-            collect_maps_from({tu_root}, &st);
+            root_maps(*tu_root, st);
         if (collected->names_a_target()) {
             TargetMaps maps(st.target_info(), collected);
             Node holder;
@@ -5675,7 +5831,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     if (it == memo.end()) {
         std::vector<NodePtr> values(requested.size());
         const std::shared_ptr<const CollectedMaps> collected =
-            collect_maps_from({&tu_root}, &st);
+            root_maps(tu_root, st);
         if (collected->names_a_target()) {
             TargetMaps maps(st.target_info(), collected);
             Node holder;
@@ -5846,7 +6002,7 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
     if (!tu_root || !mentions_object_var_template(body)) return;
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
     const std::shared_ptr<const CollectedMaps> collected =
-        collect_maps_from({tu_root}, &st);
+        root_maps(*tu_root, st);
     if (!collected->names_a_target()) return;
     TargetMaps maps(st.target_info(), collected);
     rewrite_object_var_templates(body, maps);

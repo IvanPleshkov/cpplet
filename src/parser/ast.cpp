@@ -16,12 +16,35 @@ std::uint64_t node_next_serial() {
     return ++counter;
 }
 
-namespace { std::uint64_t g_nodes_alive = 0; }
+namespace {
+std::uint64_t g_nodes_alive = 0;
+std::uint64_t g_named_node_epoch = 0;   // #3296
+}
 NodeLiveTicket::NodeLiveTicket() noexcept { ++g_nodes_alive; }
 NodeLiveTicket::NodeLiveTicket(const NodeLiveTicket&) noexcept { ++g_nodes_alive; }
-NodeLiveTicket::NodeLiveTicket(NodeLiveTicket&&) noexcept { ++g_nodes_alive; }
-NodeLiveTicket::~NodeLiveTicket() { --g_nodes_alive; }
+NodeLiveTicket::NodeLiveTicket(NodeLiveTicket&& from) noexcept {
+    ++g_nodes_alive;
+    from.edited();
+}
+NodeLiveTicket& NodeLiveTicket::operator=(const NodeLiveTicket&) noexcept {
+    edited();
+    return *this;
+}
+NodeLiveTicket& NodeLiveTicket::operator=(NodeLiveTicket&& from) noexcept {
+    edited();
+    from.edited();
+    return *this;
+}
+NodeLiveTicket::~NodeLiveTicket() {
+    --g_nodes_alive;
+    edited();
+}
+void NodeLiveTicket::edited() const noexcept {
+    if (named_) ++g_named_node_epoch;
+}
 std::uint64_t nodes_alive() { return g_nodes_alive; }
+std::uint64_t named_node_epoch() { return g_named_node_epoch; }
+void bump_named_node_epoch() { ++g_named_node_epoch; }
 
 // #682: TU document order. Pre-order so that a node's number is
 // smaller than every number in its subtree, and every node of an
