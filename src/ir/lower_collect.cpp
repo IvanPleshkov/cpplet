@@ -8552,7 +8552,9 @@ void Lowerer::lower_member_initializers() {
                 // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
                 // `bool b{7};` as an NSDMI: the member's implicit
                 // arithmetic conversion.
-                IrNodePtr e = to_rvalue(lower_expr(*ast));
+                // (`P b = A{1};` with `A::operator P()`: first, as at a
+                // declared object.)
+                IrNodePtr e = to_rvalue(convert_class_to_class(lower_expr(*ast), field_t, *ast));
                 // #1914 — a CLASS operand at a SCALAR member (`long m =
                 // S{};` with `operator T()`, `int f = Conv{8};`): the
                 // conversion function runs, as on every other scalar

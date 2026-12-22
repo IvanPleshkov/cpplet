@@ -3548,6 +3548,17 @@ bool Lowerer::is_registered_block_local(const Variable* v) const {
 }
 
 // #1050 B6 — see lower_internal.h. The assignment-RHS entry: an
+// (`val` unchanged when its class is `target`'s, or related to it, or has
+// no such conversion function.)
+IrNodePtr Lowerer::convert_class_to_class(IrNodePtr val, TypePtr target, const Node& src) {
+    if (!val || val->kind == IrKind::Placeholder || !val->type || !target
+        || target->kind != TypeKind::Struct || !target->class_def) return val;
+    const TypePtr from = val->type->kind == TypeKind::Reference ? val->type->pointee : val->type;
+    if (!from || from->kind != TypeKind::Struct || !from->class_def || from->class_def == target->class_def
+        || callable_select::class_is_base_of(target->class_def, from->class_def)) return val;
+    return apply_user_conversion(std::move(val), target, src);
+}
+
 // #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's
 // [class.copy.elision]/1 arm is what revokes the registration the
 // converting route stamps on the prvalue it builds, so the tail has to
@@ -3587,6 +3598,11 @@ IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
         // context ([dcl.init.aggr]/4), so `ConvInit::Copy` keeps
         // `explicit` ctors out of the candidate set and #1062's
         // diagnostics fire for the deleted / explicit-only shapes.
+        //
+        // A source class may convert itself (`P a[1] = {A{1}}` with
+        // `A::operator P()`, [over.match.copy]/1.2): tried first, as a
+        // declared object and a returned one do.
+        val = convert_class_to_class(std::move(val), target, src);
         maybe_convert_arg_via_ctor(val, target, src,
                                    /*bind_reference=*/false,
                                    /*allow_class_arg=*/true);

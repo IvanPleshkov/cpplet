@@ -1,0 +1,19 @@
+// [over.match.copy]/1.2: a member initializer, an array element and an
+// aggregate member of class type run the conversion function of a source
+// of another class.
+int live=0;
+struct P{int v; P(int x):v(x){++live;} P(const P&o):v(o.v){++live;} P(P&&o):v(o.v){++live;o.v=-1;} ~P(){--live;} };
+struct G{int v;};
+struct A{int v; ~A(){v=-7;} operator P()const{return P(v+1);} operator G()const{return G{v+2};}};
+struct RA{P p; operator const P&()const{return p;}};
+struct D{int v; D(const A&a):v(a.v+3){}};
+struct H1{P b=A{41};}; struct H2{G g=A{40}; P p=A{41}; D d=A{39}; }; struct H3{P b=A{41}; H3(){} }; struct H4{ P a[2]={A{41},A{42}}; G g[2]={A{1}}; };
+struct N{ H1 h; G g; int k; };
+struct T{ int z=1; P b = conv(); A conv() const { return A{z+40}; } };
+P f(A a){ return a; }
+int main(){
+  { H1 h; if(h.b.v!=42) return 50; H2 h2; if(h2.g.v!=42||h2.p.v!=42||h2.d.v!=42) return 51; H3 h3; if(h3.b.v!=42) return 52; H4 h4; if(h4.a[0].v!=42||h4.a[1].v!=43||h4.g[0].v!=3) return 53;
+    H1 h5{A{9}}; if(h5.b.v!=10) return 54; A a{5}; H1 h6{a}; if(h6.b.v!=6) return 55; N n{{a},a,3}; if(n.h.b.v!=6||n.g.v!=7||n.k!=3) return 56;
+    P arr[]={a,A{7},P(1)}; if(arr[0].v!=6||arr[1].v!=8||arr[2].v!=1) return 57; G* np=new G[2]{a,A{3}}; if(np[0].v!=7||np[1].v!=5) return 58; delete[] np;
+    RA r{P(4)}; H1 h7{r}; if(h7.b.v!=4||r.p.v!=4) return 59; T t; if(t.b.v!=42) return 60; H1* hp=new H1; if(hp->b.v!=42) return 61; delete hp; if(f(a).v!=6) return 62; H1 h8=H1{A{1}}; if(h8.b.v!=2) return 63; }
+  if(live!=0) return 64; return 42; }

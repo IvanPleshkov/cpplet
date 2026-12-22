@@ -4446,6 +4446,9 @@ private:
     // the raw `int` into a `T` slot. Non-class targets, and elements
     // for which no converting constructor is viable, are exactly
     // `own_aggregate_element`.
+    // [over.match.copy]/1.2: `val`, of an unrelated class, through its own
+    // conversion function to the class `target`.
+    IrNodePtr convert_class_to_class(IrNodePtr val, TypePtr target, const Node& src);
     IrNodePtr own_converted_aggregate_element(IrNodePtr val, TypePtr target,
                                               const Node& src);
     // #1050 B3 — the WHOLE-OBJECT entry, for [dcl.init.list]/3.2: a
