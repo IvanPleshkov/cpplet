@@ -1700,33 +1700,140 @@ struct OperandTemporaries {
                 return false;
         }
     }
-    // May evaluating `n` change what an expression before it has read: a
-    // mutation, a call, or a construction whose constructors are not all
-    // seen to do neither?
-    bool may_change_state(const Node& n, int depth = 0) const {
-        if (is_mutation(n)) return true;
-        if (n.kind == NodeKind::LambdaExpr) return false;
-        if (n.kind == NodeKind::CallExpr) {
-            const Declaration* d = n.resolved_decl;
-            // `B<int>{5}`: the call has no pin, its template-id names a class.
-            if (const Node* t = d ? nullptr : value_category::functional_cast_target(n)) {
-                d = class_named_by(st, t, coro_user_body_scope);
-                if (!d && t->kind != NodeKind::BuiltinType) return true;
-            } else if (!d || d->kind != DeclKind::Type) {
+    // Does evaluating `e` leave alone what an expression before it has read?
+    // Only the forms listed here are seen to: built-in operators on scalars,
+    // names, literals, and the construction of a class whose constructors do
+    // no more. Whatever may run a function — an overloaded operator, a
+    // conversion of a class operand, a copy, `new`, a call — does not count.
+    // `e` stands for its object here; `converts_quietly` is about its value.
+    bool is_harmless(const Node& e, int depth = 0) const {
+        const auto child = [&](std::size_t i) {
+            return i < e.children.size() ? e.children[i].get() : nullptr;
+        };
+        const auto scalar = [&](std::size_t i) {
+            return child(i) && is_harmless_scalar(*child(i), depth);
+        };
+        switch (e.kind) {
+            case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit:
+            case NodeKind::BoolLit: case NodeKind::NullPtrLit: case NodeKind::StringLit:
+                return e.ud_suffix.empty();
+            case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::ThisExpr:
+            case NodeKind::SizeofExpr: case NodeKind::NoexceptExpr:
                 return true;
+            case NodeKind::ParenExpr:
+                return e.children.size() == 1 && child(0) && is_harmless(*child(0), depth);
+            case NodeKind::MemberAccess:
+                if (!frame_member_named(&e).empty()) return true;
+                return e.punct_id == PunctuatorId::Dot ? child(0) && is_harmless(*child(0), depth)
+                                                       : scalar(0);
+            case NodeKind::SubscriptExpr: {
+                if (e.resolved_decl || e.children.size() != 2 || !child(0)) return false;
+                NodePtr t = operand_or_declared_type(*child(0), st);
+                const Node* core = t ? strip_ref_cv_alias(t.get()) : nullptr;
+                return core
+                       && (core->kind == NodeKind::PointerType
+                           || core->kind == NodeKind::ArrayType)
+                       && is_harmless(*child(0), depth) && scalar(1);
             }
-            if (d && construction_may_change_state(*d, depth)) return true;
+            case NodeKind::UnaryOp:
+                if (e.resolved_decl || is_mutation(e) || !child(0)) return false;
+                return e.punct_id == PunctuatorId::Amp ? is_harmless(*child(0), depth) : scalar(0);
+            case NodeKind::BinaryOp:
+                return !e.resolved_decl && !is_mutation(e) && scalar(0) && scalar(1);
+            case NodeKind::TernaryExpr:
+                return scalar(0) && scalar(1) && scalar(2);
+            case NodeKind::NamedCast:
+                return e.keyword_id == KeywordId::StaticCast && child(0) && child(1)
+                       && converts_quietly(*child(0), *child(1), depth);
+            case NodeKind::CallExpr: {
+                const Node* args = child(1);
+                const Node* target = value_category::functional_cast_target(e);
+                if (target && target->kind == NodeKind::BuiltinType)
+                    return args->children.size() <= 1
+                           && (args->children.empty()
+                               || (args->children[0]
+                                   && converts_quietly(*target, *args->children[0], depth)));
+                const Declaration* d = e.resolved_decl;
+                // `B<int>{5}`: the call has no pin, its template-id names a class.
+                if (!d && target) d = class_named_by(st, target, coro_user_body_scope);
+                return d && d->kind == DeclKind::Type && constructs_quietly(*d, args, depth);
+            }
+            default:
+                return false;
         }
-        for (const NodePtr& c : n.children)
-            if (c && may_change_state(*c, depth)) return true;
-        return false;
     }
-    bool construction_may_change_state(const Declaration& cls, int depth) const {
+    bool is_scalar(const Node* core) const {
+        return core && !type_has_auto_placeholder(*core)
+               && ((core->kind == NodeKind::BuiltinType && core->keyword_id != KeywordId::Void
+                    && core->keyword_id != KeywordId::Auto)
+                   || core->kind == NodeKind::PointerType || names_enum(core));
+    }
+    // The type of the scalar `e` is, or null.
+    NodePtr scalar_type(const Node& e) const {
+        NodePtr t = operand_or_declared_type(e, st);
+        const Node* core = t ? strip_ref_cv_alias(t.get()) : nullptr;
+        return is_scalar(core) ? deep_copy(*core) : nullptr;
+    }
+    bool is_harmless_scalar(const Node& e, int depth) const {
+        return is_harmless(e, depth)
+               && (e.kind == NodeKind::StringLit || e.kind == NodeKind::NullPtrLit
+                   || scalar_type(e));
+    }
+    // The same of initializing an object or a reference of type `to` with `e`.
+    bool converts_quietly(const Node& to, const Node& e, int depth) const {
+        const Node* core = strip_cv_alias(&to);
+        const bool reference = core && core->kind == NodeKind::ReferenceType;
+        if (reference)
+            core = core->children.empty() ? nullptr
+                                          : strip_ref_cv_alias(core->children[0].get());
+        if (!core) return false;
+        if (is_scalar(core)) {
+            if (e.kind != NodeKind::InitList) return is_harmless_scalar(e, depth);
+            return e.children.empty()
+                   || (e.children.size() == 1 && e.children[0]
+                       && e.children[0]->kind != NodeKind::InitList
+                       && is_harmless_scalar(*e.children[0], depth));
+        }
+        const Declaration* cls = class_named_by(st, core, coro_user_body_scope);
+        if (!cls) return false;
+        if (e.kind == NodeKind::InitList) return constructs_quietly(*cls, &e, depth);
+        NodePtr t;
+        const Declaration* from = prvalue_class(e, t);
+        if (!from && reference) {
+            t = operand_or_declared_type(e, st);
+            const Node* c = t ? strip_ref_cv_alias(t.get()) : nullptr;
+            from = c ? class_named_by(st, c, coro_user_body_scope) : nullptr;
+        }
+        // Another class converts; an object of this one is copied or moved.
+        return from && (from == cls || (reference && is_derived_from(from, cls)))
+               && is_harmless(e, depth);
+    }
+    // The same of constructing a `cls` from `args`.
+    bool constructs_quietly(const Declaration& cls, const Node* args, int depth) const {
         const Node* body = nullptr;
         if (cls.ast_node && cls.ast_node->kind == NodeKind::ClassDecl)
             for (const NodePtr& c : cls.ast_node->children)
                 if (c && c->kind == NodeKind::ClassBody) body = c.get();
-        if (!body || !cls.bases.empty() || depth > 3) return true;
+        if (!body || !cls.bases.empty() || depth > 3) return false;
+        const std::size_t n = args ? args->children.size() : 0;
+        if (n == 1 && args->children[0]) {
+            NodePtr t;
+            // Elided ([dcl.init.general]/16.6.1).
+            if (prvalue_class(*args->children[0], t) == &cls)
+                return is_harmless(*args->children[0], depth);
+        }
+        bool viable = n == 0;
+        for (const Slots& c : construction_slots(cls)) {
+            if (c.size() < n) continue;
+            viable = true;
+            for (std::size_t i = 0; i < n; ++i)
+                if (!c[i] || !args->children[i]
+                    || !converts_quietly(*c[i], *args->children[i], depth))
+                    return false;
+        }
+        if (!viable) return false;
+        std::unordered_map<std::string_view, const Node*> members;
+        std::vector<const Node*> ctors;
         for (const NodePtr& m : body->children) {
             const Node* c = m.get();
             if (c && c->kind == NodeKind::DeclModifierList && !c->children.empty())
@@ -1734,17 +1841,55 @@ struct OperandTemporaries {
             if (!c) continue;
             if (c->kind == NodeKind::CtorDecl || c->kind == NodeKind::TemplateDecl
                 || c->kind == NodeKind::UsingDecl)
-                return true;
-            if (c->kind == NodeKind::CtorDef && may_change_state(*c, depth + 1)) return true;
-            if (c->kind == NodeKind::VarDecl) {
-                const Node* t = c->children.empty() ? nullptr : strip_cv_alias(c->children[0].get());
-                if (!t || (t->kind != NodeKind::BuiltinType && t->kind != NodeKind::PointerType
-                           && t->kind != NodeKind::ReferenceType))
-                    return true;
-                if (may_change_state(*c, depth + 1)) return true;
-            }
+                return false;
+            if (c->kind == NodeKind::CtorDef) ctors.push_back(c);
+            if (c->kind != NodeKind::VarDecl) continue;
+            const Node* t = c->children.empty() ? nullptr : strip_cv_alias(c->children[0].get());
+            if (!t || (!is_scalar(t) && t->kind != NodeKind::ReferenceType)
+                || c->children.size() < 2 || !c->children[1])
+                return false;
+            if (c->children.size() > 2 && c->children[2]
+                && !converts_quietly(*c->children[0], *c->children[2], depth + 1))
+                return false;
+            members.emplace(c->children[1]->text, c->children[0].get());
         }
-        return false;
+        for (const Node* c : ctors)
+            for (const NodePtr& part : c->children)
+                if (part && !constructor_part_is_harmless(*part, members, depth + 1)) return false;
+        return true;
+    }
+    bool constructor_part_is_harmless(
+        const Node& part, const std::unordered_map<std::string_view, const Node*>& members,
+        int depth) const {
+        switch (part.kind) {
+            case NodeKind::NameRef: case NodeKind::NoexceptSpec:
+                return true;
+            case NodeKind::ParamList:
+                for (const Node* p : param_decls(part))   // default arguments
+                    if (p->children.size() > 2 && p->children[2]
+                        && !converts_quietly(*p->children[0], *p->children[2], depth))
+                        return false;
+                return true;
+            case NodeKind::MemInitList:
+                for (const NodePtr& m : part.children) {
+                    if (!m || m->children.size() != 2 || !m->children[0] || !m->children[1])
+                        return false;
+                    const auto to = members.find(m->children[0]->text);
+                    const Node& from = *m->children[1];
+                    if (to == members.end() || from.children.size() > 1) return false;
+                    if (!from.children.empty()
+                        && (!from.children[0]
+                            || !converts_quietly(*to->second, *from.children[0], depth)))
+                        return false;
+                }
+                return true;
+            case NodeKind::Block:
+                for (const NodePtr& c : part.children)
+                    if (c && c->kind != NodeKind::EmptyStmt) return false;
+                return true;
+            default:
+                return false;
+        }
     }
 
     // The class prvalue `e` names, or null.
@@ -1772,7 +1917,7 @@ struct OperandTemporaries {
         if (was_blocked || !coro_awaiter_ends || !coro_frame_body_for_spill
             || !coro_frame_scope_for_spill || !coro_user_body_scope)
             return;
-        if (!t || (was_loaded && may_change_state(*e))) return;
+        if (!t || (was_loaded && !converts_quietly(*t, *e, 0))) return;
         const bool is_class = class_named_by(st, t.get(), coro_user_body_scope) != nullptr;
         const NodePtr at = make_node(NodeKind::EmptyStmt, *e);
         const Node& src = *at;
@@ -1857,13 +2002,7 @@ struct OperandTemporaries {
         out.slot = &slot;
         out.settled = is_constant(*slot);
         if (out.settled) return out;
-        NodePtr t = operand_or_declared_type(*slot, st);
-        const Node* core = t ? strip_ref_cv_alias(t.get()) : nullptr;
-        if (core && !type_has_auto_placeholder(*core)
-            && ((core->kind == NodeKind::BuiltinType && core->keyword_id != KeywordId::Void
-                 && core->keyword_id != KeywordId::Auto)
-                || core->kind == NodeKind::PointerType || names_enum(core)))
-            out.type = deep_copy(*core);
+        out.type = scalar_type(*slot);
         return out;
     }
     // The value of `x` goes to a frame member, read before the statement

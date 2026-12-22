@@ -1,0 +1,72 @@
+// #3284 — a temporary of a later operand is not moved ahead of an operand
+// already read when constructing it may change what was read, however the
+// change is spelled: an overloaded operator, a conversion operator, `new`,
+// a copy constructor, a default member initializer, a mutation in a default
+// argument. The earlier operand here is a class value, which is not saved.
+// 42 under clang 18. g++ 13 returns 58: in a coroutine it reads the earlier
+// elements of a braced list late, against [dcl.init.list]/4.
+#include <coroutine>
+struct G {
+  struct promise_type {
+    G get_return_object() { return {}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void unhandled_exception() {}
+    void return_void() {}
+  };
+};
+int resumed = 0;
+struct A {
+  bool await_ready() { return true; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { return ++resumed; }
+};
+struct Cur {
+  int pos = 0;
+  Cur& operator>>(int& v) { v = ++pos; return *this; }
+  int operator+(int k) { return pos += k; }
+  operator int() { return ++pos; }
+  Cur* operator&() { ++pos; return this; }
+};
+bool operator<<(Cur c, int) { return c.pos == 0; }   // reads the first operand
+struct Counts { Counts(Cur& c) { ++c.pos; } };
+struct Copies {
+  Cur* c;
+  Copies(Cur& r) : c(__builtin_addressof(r)) {}
+  Copies(const Copies& o) : c(o.c) { ++c->pos; }
+};
+struct Extracts { int v = 0; Extracts(Cur& c) { c >> v; } };
+struct Adds { int v; Adds(Cur& c) : v(c + 1) {} };
+struct Converts { int v; Converts(Cur& c) : v(c) {} };
+struct Allocates { Counts* p; int v = 1; Allocates(Cur& c) : p(new Counts(c)) {} };
+struct Addresses { Cur* p; int v = 1; Addresses(Cur& c) : p(&c) {} };
+struct ByValue { int v; ByValue(Copies) : v(1) {} };
+Cur cur;
+struct Member { int v = cur + 1; };
+struct DefaultArg { int v; DefaultArg(int k = cur + 1) : v(k) {} };
+int failed = 0;
+void check(int n, bool b) { if (!failed && !b) failed = n; }
+struct Aw {
+  Cur at;
+  int v;
+  bool await_ready() { return true; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { return at.pos; }
+};
+G f() {
+  { Cur d; bool b = (d << Extracts(d).v) && co_await A{}; check(50, b && resumed == 1); }
+  { Cur d; bool b = (d << Adds(d).v) && co_await A{}; check(51, b && resumed == 2); }
+  { Cur d; bool b = (d << Converts(d).v) && co_await A{}; check(52, b && resumed == 3); }
+  { Cur d; bool b = (d << Allocates(d).v) && co_await A{}; check(53, b && resumed == 4); }
+  { Cur d; bool b = (d << Addresses(d).v) && co_await A{}; check(54, b && resumed == 5); }
+  { Cur d; Copies k(d); bool b = (d << ByValue(k).v) && co_await A{}; check(55, b && resumed == 6); }
+  { cur.pos = 0; bool b = (cur << Member().v) && co_await A{}; check(56, b && resumed == 7); }
+  { cur.pos = 0; bool b = (cur << DefaultArg().v) && co_await A{}; check(57, b && resumed == 8); }
+  { Cur d; check(58, co_await Aw{d, Extracts(d).v} == 0); }
+  { Cur d; check(59, co_await Aw{d, Converts(d).v} == 0); }
+  check(60, resumed == 8);
+}
+int main() {
+  f();
+  return failed ? failed : 42;
+}
