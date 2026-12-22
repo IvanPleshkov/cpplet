@@ -59,8 +59,8 @@ public:
             || operand->kind == NodeKind::TemplateId) {
             if (is_punct(after, PunctuatorId::ScopeResolution)
                 || (is_punct(after, PunctuatorId::Less)
-                    && angle::match_forward(p, index_alive_offset(p, i, 2),
-                         angle::kFwdExpressionAngle).matched)) return {};
+                    && angle::prefix_operand_is_template_id(
+                           p, index_alive_offset(p, i, 2)))) return {};
         }
         if (after && (after->kind == NodeKind::ParenGroup
                        || after->kind == NodeKind::ParenExpr

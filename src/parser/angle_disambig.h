@@ -571,6 +571,12 @@ bool comma_is_call_separator(const Node& p, std::size_t close_idx);
 // `B < 1` folds first and `| 2 >` is stranded. False means undecided.
 bool proven_argument_list(const Node& p, std::size_t lt_idx);
 
+// Must a prefix operator in front of the name before `lt_idx` wait for a
+// template-id? Yes when the `<` has a `>`, unless a bare operand follows it:
+// `!x < y > z` is `((!x) < y) > z`. A `>>` may close an outer list as well,
+// `X<&vt<1>> x;`, and keeps the answer.
+bool prefix_operand_is_template_id(const Node& p, std::size_t lt_idx);
+
 // #274 / #634 / #1722 — is slot `i` of `p` a position that can ONLY
 // hold a call ARGUMENT? True when it is the first live slot, when the live
 // slot in front of it is a `,`, or when that slot is an operator token

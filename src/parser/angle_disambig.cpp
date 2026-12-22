@@ -410,6 +410,13 @@ bool proven_argument_list(const Node& p, std::size_t lt_idx) {
     return argument_list_proof(p, lt_idx, false);
 }
 
+bool prefix_operand_is_template_id(const Node& p, std::size_t lt_idx) {
+    const Match m = match_forward(p, lt_idx, kFwdExpressionAngle);
+    if (!m.matched) return false;
+    return !is_punct(p.children[m.close_idx].get(), PunctuatorId::Greater)
+        || !rules::is_bare_operand(peek_next_alive(p, m.close_idx + 1));
+}
+
 bool in_argument_slot(const Node& p, std::size_t i) {
     const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
     // The FIRST slot of an expression paren has no callee in front of

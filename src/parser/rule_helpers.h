@@ -3412,6 +3412,22 @@ inline bool is_declared_template_id(const Node& p, std::size_t t, long off) {
                       || after->kind == NodeKind::InitList));
 }
 
+// A name, a literal or `this`: what no template-id can be followed by in an
+// expression.
+inline bool is_bare_operand(const Node* n) {
+    if (!n) return false;
+    switch (n->kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+        case NodeKind::IntegerLit: case NodeKind::FloatLit:
+        case NodeKind::CharLit: case NodeKind::StringLit:
+        case NodeKind::BoolLit: case NodeKind::NullPtrLit:
+        case NodeKind::ThisExpr:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // #3215 — `bool r = x < y > z;`, `bool c = ca < int(cb) > 0;`: a
 // `<`…`>` span that follows a name in an EXPRESSION-ONLY slot (right
 // after an initializer's or an assignment's `=`, or after `return`,
@@ -3430,20 +3446,26 @@ inline bool is_declared_template_id(const Node& p, std::size_t t, long off) {
 inline bool comparison_by_operand_after_angle(const Node& p,
                                               std::size_t head,
                                               std::size_t close) {
-    const Node* after = peek(p, close, 1);
-    if (!after) return false;
-    switch (after->kind) {
-        case NodeKind::NameRef: case NodeKind::QualifiedName:
-        case NodeKind::IntegerLit: case NodeKind::FloatLit:
-        case NodeKind::CharLit: case NodeKind::StringLit:
-        case NodeKind::BoolLit: case NodeKind::NullPtrLit:
-        case NodeKind::ThisExpr:
-            break;
-        default:
-            return false;
-    }
+    if (!is_bare_operand(peek(p, close, 1))) return false;
+    // `X<&vt<1>> x;`: a `>>` closes the outer list too.
+    if (!is_punct(p.children[close].get(), PunctuatorId::Greater)) return false;
     if (head == 0 || head == static_cast<std::size_t>(-1)) return false;
     const Node* before = peek(p, head, -1);
+    // An operand of a unary or arithmetic operator, `!x < y > z`, `9 - x < y
+    // > z`: no declaration has its type there, so nothing declares the name
+    // after the `>`.
+    if (is_punct(before, PunctuatorId::LogicalNot)
+        || is_punct(before, PunctuatorId::Tilde)
+        || is_punct(before, PunctuatorId::PlusPlus)
+        || is_punct(before, PunctuatorId::MinusMinus)
+        || is_punct(before, PunctuatorId::Plus)
+        || is_punct(before, PunctuatorId::Minus)
+        || is_punct(before, PunctuatorId::Star)
+        || is_punct(before, PunctuatorId::Slash)
+        || is_punct(before, PunctuatorId::Percent)
+        || is_punct(before, PunctuatorId::Amp)) {
+        return true;
+    }
     if (is_punct(before, PunctuatorId::Assign)) {
         // An alias-declaration's or a type parameter's `=` opens a
         // TYPE-id, where a template-id may be followed by a name:
@@ -3461,8 +3483,7 @@ inline bool comparison_by_operand_after_angle(const Node& p,
     if (is_punct(before, PunctuatorId::Question)) return true;
     if (p.kind == NodeKind::Block
         && (is_punct(before, PunctuatorId::LogicalAnd)
-            || is_punct(before, PunctuatorId::LogicalOr)
-            || is_punct(before, PunctuatorId::LogicalNot))) {
+            || is_punct(before, PunctuatorId::LogicalOr))) {
         return true;
     }
     if (is_punct(before, PunctuatorId::Colon)) {

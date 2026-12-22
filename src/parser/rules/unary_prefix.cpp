@@ -31,8 +31,8 @@ public:
             && op->punct_id == PunctuatorId::Amp) {
             const Node* maybe_lt = peek(p, i, 2);
             if (is_punct(maybe_lt, PunctuatorId::Less)
-                && angle::match_forward(p, index_alive_offset(p, i, 2),
-                     angle::kFwdExpressionAngle).matched) return {};
+                && angle::prefix_operand_is_template_id(
+                       p, index_alive_offset(p, i, 2))) return {};
         }
         // Postfix `++`/`--` binds tighter than prefix `*`/`&` —
         // `*p++` is `*(p++)`, not `(*p)++` (#613). Defer when the

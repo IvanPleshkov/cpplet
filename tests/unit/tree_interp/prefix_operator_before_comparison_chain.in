@@ -1,0 +1,45 @@
+// `!x < y > z` is `((!x) < y) > z`: a prefix operator takes the name, not the chain
+int f(int a) { return a; }
+template<class T> T id(T a) { return a; }
+template<int N> constexpr int vt = N;
+template<int N> int g(int a) { return N + a; }
+template<class T> struct X { int v = 5; };
+template<const int* P> struct Y { int v = *P; };
+const int A = 1, B = 2, C = 0;
+bool gw = !A < B > C;
+int gk = -A < B > C;
+struct S { bool m = !A < B > C; int n = ~A < B > C; };
+int main() {
+  int x = 1, y = 2, z = 0;
+  int* p = &x;
+  bool c = true;
+  bool w = !x < y > z;
+  if (!w) return 50;
+  int k = 0;
+  if (!x < y > z) k = 1;
+  if (k != 1) return 51;
+  if (!(-x < y > z)) return 52;
+  if (!(~x < y > z)) return 53;
+  int s = *p < y > z;
+  if (s != 1) return 54;
+  bool t = c && !x < y > z;
+  if (!t) return 55;
+  int u = f(!x < y > z);
+  if (u != 1) return 56;
+  bool l[] = {!x < y > z, -x < y > z};
+  if (!l[0] || !l[1]) return 57;
+  int r = 9 - x < y > z;
+  if (r != 0) return 58;
+  r = c ? !x < y > z : 0;
+  if (r != 1) return 59;
+  r = 2 * x < y > z;
+  if (r != 0) return 60;
+  if (!gw || gk != 1 || !S().m || S().n != 1) return 61;
+  int m = 5;
+  int q = -vt<3> - m;
+  if (q != -8) return 62;
+  if (!id<int>(z) != 1 || -g<2>(x) != -3) return 63;
+  X<X<int>> xx;
+  if (xx.v != 5) return 64;
+  return !x < y > z ? 42 : 65;
+}
