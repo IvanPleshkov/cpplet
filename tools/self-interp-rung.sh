@@ -323,7 +323,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
 # helpers and the default runtime host — the RUN block of run_pipeline.
 # driver: see the header — no probe, the whole src/ tree, cpplet's own main.
 driver) probe=
-        tus=($(find src -name '*.cpp' | sort)) ;;
+        tus=($(find src -name '*.cpp' -not -path 'src/rt/*' | sort)) ;;   # rt: generated programs' runtime
 execute) probe=$probes/execute_program.cpp
         tus=(src/parser/*.cpp
              src/parser/rules/*.cpp

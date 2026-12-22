@@ -44,7 +44,8 @@ outdir=${1:-${TMPDIR:-/tmp}/self-interp-ladder}
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
 mkdir -p "$outdir" || exit 1
 
-find src -name '*.cpp' | sort > "$outdir/tu-list.txt"
+# src/rt/ is the runtime of generated programs, not part of cpplet.
+find src -name '*.cpp' -not -path 'src/rt/*' | sort > "$outdir/tu-list.txt"
 
 t0=$(date +%s)
 # shellcheck disable=SC2046  # the TU list is deliberately word-split
