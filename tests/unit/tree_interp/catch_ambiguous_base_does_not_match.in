@@ -1,0 +1,25 @@
+// [except.handle]/3.2, /3.3: a handler of a base matches when that base is
+// UNAMBIGUOUS, for a class object and for a pointer to one; a virtual base
+// reached twice is one subobject.
+struct A { int v = 1; };
+struct L : A {};
+struct R : A {};
+struct D : L, R {};
+struct VL : virtual A {};
+struct VR : virtual A {};
+struct V : VL, VR {};
+int main() {
+    int seen = 0;
+    try {
+        try { throw D(); } catch (A&) { return 50; }
+    } catch (L& l) { seen += l.v; }
+    if (seen != 1) return 51;
+    D d;
+    try {
+        try { throw &d; } catch (A*) { return 52; }
+    } catch (R* r) { seen += r == static_cast<R*>(&d); }
+    if (seen != 2) return 53;
+    try { throw V(); } catch (A& a) { seen += a.v; }
+    if (seen != 3) return 54;
+    return 42;
+}

@@ -24,6 +24,7 @@
 
 #include "backends/interp_ops.h"
 #include "ir/allocation.h"
+#include "ir/exception_rules.h"
 #include "ir/object_init.h"
 #include "ir/result_lend.h"
 #include "backends/cps_interp/guest_memory.h"
@@ -140,39 +141,7 @@ inline Value char_cell(const ::target::TargetInfo& ti, TypePtr t,
     return c;
 }
 
-std::string render_type(const Type& t) {
-    switch (t.kind) {
-        case TypeKind::Void:  return "void";
-        case TypeKind::Bool:  return "bool";
-        // #2300 T3 — a scalar renders its KIND (`long` and `long long`
-        // never print alike; #2292).
-        case TypeKind::Int:
-        case TypeKind::Float:
-            // #2291 — a pointer to data member renders as itself.
-            if (t.member_of)
-                return (t.member_type ? render_type(*t.member_type)
-                                      : std::string("?"))
-                       + " " + std::string(t.member_of->name) + "::*";
-            return scalar_kind_spelling(&t);
-        case TypeKind::Pointer:
-            if (t.member_of)
-                return (t.pointee ? render_type(*t.pointee) : std::string("?"))
-                       + " " + std::string(t.member_of->name) + "::*";
-            if (t.is_nullptr_t) return "std::nullptr_t";   // #2511
-            return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
-        case TypeKind::Reference:
-            return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "&";
-        case TypeKind::Array:
-            return (t.array.elem ? render_type(*t.array.elem) : std::string("?"))
-                   + "[" + std::to_string(t.array.size) + "]";
-        case TypeKind::Struct:
-            return t.class_def ? std::string(t.class_def->name) : "<struct>";
-        default: return "<unknown>";
-    }
-}
-std::string render_type_or_unknown(TypePtr t) {
-    return t ? render_type(*t) : std::string("<unknown>");
-}
+std::string render_type_or_unknown(TypePtr t) { return type_name(t); }
 std::string loc_suffix(const IrNode& n) {
     return " (at " + format_ir_loc(n, g_loc_module) + ")";
 }
@@ -231,28 +200,6 @@ std::string vcall_target(const IrNode& vn) {
     return s;
 }
 
-// Is `base` reachable from `derived` through PUBLIC base edges only?
-// [except.handle]/3 lets a handler match a base of the thrown type
-// only when that base is public and unambiguous, so `catch (const B&)`
-// must not catch a `struct D : private B`. Accessibility is not
-// transitive through a non-public edge: a public base OF a private
-// base is not accessible from the most-derived class either, which is
-// why the recursion gates every edge on the way down.
-bool is_public_base_of(const Class* base, const Class* derived) {
-    if (!base || !derived) return false;
-    if (base == derived) return true;
-    for (std::size_t i = 0; i < derived->bases.size(); ++i) {
-        Class* b = derived->bases[i];
-        if (!b) continue;
-        // Missing access data (a class built by a path that predates
-        // the parallel vector) is treated as public, keeping the old
-        // behaviour rather than silently dropping a handler.
-        const bool pub = i >= derived->base_is_public.size()
-                       || derived->base_is_public[i];
-        if (pub && is_public_base_of(base, b)) return true;
-    }
-    return false;
-}
 // #2070 — is this `Assign` an ASSIGNMENT to a live class object (the
 // store `assign_in_place` serves), or a CONSTRUCTING store? The
 // lowering's assignment leg already answers it: `trivial_bitwise`
@@ -276,94 +223,6 @@ bool is_assignment_store(const IrNode& assign) {
 bool is_placement_store(const IrNode& assign) {
     return ir::result_lend::is_placement_store(assign);
 }
-// catch-handler match: `catch(...)` (null type) always; exact canonical
-// type; or base-of-derived (incl. pointer-to-base).
-// wave-d10 residue — may a thrown pointer whose pointee levels carry the
-// cv bits `t` (`Type::exc_cv`) reach a handler whose pointee levels carry
-// `h`? Through a qualification conversion ([conv.qual]/3) when `deep`:
-// no level loses a qualifier, and a level that gains one has const at
-// every level before it (`int**` reaches `const int* const*`, never
-// `const int**`); only level 0 when the pointer conversion to a base or
-// to `void*` replaced the pointee. An unread chain checks nothing.
-bool pointee_cv_reaches(std::uint32_t t, std::uint32_t h, bool deep) {
-    if (t == kExcCvUnknown || h == kExcCvUnknown) return true;
-    for (unsigned k = 0; k < 16; ++k) {
-        const std::uint32_t tk = (t >> (2 * k)) & 3u, hk = (h >> (2 * k)) & 3u;
-        if (tk & ~hk) return false;
-        if (!deep) return true;
-        if (tk != hk) {
-            for (unsigned j = 0; j < k; ++j)
-                if (!((h >> (2 * j)) & 1u)) return false;
-        }
-    }
-    return true;
-}
-
-bool catch_matches_carrier(TypePtr thrown_type, const IrNode& handler,
-                           std::uint32_t tcv, std::uint32_t hcv);
-
-bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
-    if (!handler.type) return true;
-    if (!thrown_type) return false;
-    // The cv records (`Type::exc_cv_of`) match as their carriers, with
-    // the pointee cv checked on the way.
-    std::uint32_t tcv = 0, hcv = 0;
-    if (thrown_type->exc_cv_of) {
-        tcv = thrown_type->exc_cv;
-        thrown_type = thrown_type->exc_cv_of;
-    }
-    if (handler.type->exc_cv_of) hcv = handler.type->exc_cv;
-    return catch_matches_carrier(thrown_type, handler, tcv, hcv);
-}
-
-bool catch_matches_carrier(TypePtr thrown_type, const IrNode& handler,
-                           std::uint32_t tcv, std::uint32_t hcv) {
-    TypePtr handler_type = handler.type->exc_cv_of ? handler.type->exc_cv_of
-                                                   : handler.type;
-    // The pointee cv as for a handler of type `cv T`, also for a `T*&`
-    // handler (`bool_value`): with g++ and clang (the Itanium ABI matches
-    // a reference handler as its referred type) `catch (const P*&)` takes
-    // a thrown `P*`, and `catch (P*&)` no thrown `const P*`.
-    if (handler_type == thrown_type)
-        return pointee_cv_reaches(tcv, hcv, /*deep=*/true);
-    // [except.handle]/3.3: a pointer handler `cv T` / `const T&` matches
-    // a thrown pointer convertible to it — to a public unambiguous base
-    // (below), or to `void*` from a pointer to an object. A handler of
-    // type `T*&` (a reference to a NON-const pointer, `bool_value`)
-    // takes no conversion: only the exact type, matched above.
-    if (handler.bool_value) return false;
-    // #2511 — [except.handle]/3.4: a handler of type `cv T` or `const T&`,
-    // T a pointer or pointer-to-member type, matches a thrown
-    // `std::nullptr_t` (the exception's own record, `Type::is_nullptr_t`).
-    // A `std::nullptr_t` handler, carrying the same record, matched above
-    // and matches nothing else: no conversion reaches it.
-    if (thrown_type->is_nullptr_t)
-        return handler_type->kind == TypeKind::Pointer || handler_type->member_of;
-    if (handler_type->is_nullptr_t) return false;
-    if (handler_type->kind == TypeKind::Pointer && handler_type->pointee
-        && handler_type->pointee->kind == TypeKind::Void
-        && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
-        && thrown_type->pointee->kind != TypeKind::Function
-        && !thrown_type->member_of)
-        return pointee_cv_reaches(tcv, hcv, /*deep=*/false);
-    if (handler.class_ref) {
-        // `handler.class_ref` is the class BEHIND the handler type, with
-        // any pointer already peeled by `class_of_catch_type` — so the
-        // handler's own kind decides which arm may fire. Without the
-        // Struct gate here `catch (const B*)` matched a thrown B VALUE
-        // (#568 stage A).
-        if (handler_type->kind == TypeKind::Struct
-            && thrown_type->kind == TypeKind::Struct
-            && is_public_base_of(handler.class_ref, thrown_type->class_def)) return true;
-        if (handler_type->kind == TypeKind::Pointer
-            && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
-            && thrown_type->pointee->kind == TypeKind::Struct
-            && is_public_base_of(handler.class_ref, thrown_type->pointee->class_def))
-            return pointee_cv_reaches(tcv, hcv, /*deep=*/false);
-    }
-    return false;
-}
-
 // #2857 — a set of the few keys one activation records (`Env::live`,
 // `Env::constructed`): membership and size only — nothing iterates it,
 // so no order of its elements can reach any output. Kept flat (an
@@ -601,15 +460,6 @@ struct HostHandle {
 // Process-level shared state (§3 partition). Every Machine — entry and
 // nested — points at one of these; nested machines see the same globals,
 // heap, and string pool as the top-level run.
-// #2300 T7d-3 — the path of a derived -> base conversion (Machine::up_path):
-// the last virtual base on it (null: none) and the static offset after it.
-// `found` false: no such base, or an ambiguous one.
-struct UpPathRec {
-    bool found = false;
-    const Class* vbase = nullptr;
-    std::int64_t rest = 0;
-};
-
 struct Shared {
     // #2582 — std::terminate has been entered (`Machine::terminate_now`):
     // a terminate inside the terminate handler does not call it again.
@@ -661,7 +511,7 @@ struct Shared {
     bool rtti_shape_checked = false;
     // #2300 T7d-3 — `Machine::up_path` per (from, to) class pair: the path
     // of a derived -> base conversion is a property of the two classes.
-    std::map<std::pair<const Class*, const Class*>, UpPathRec> up_paths;
+    std::map<std::pair<const Class*, const Class*>, BasePath> up_paths;
     // #2300 T7d-3 review r1 B0 — the objects UNDER CONSTRUCTION, keyed by
     // address: each complete object with virtual bases whose most-derived
     // constructor is running (registered at its entry, removed when that
@@ -2564,46 +2414,12 @@ private:
         return gmem().data_size(t);
     }
     // ---- #2300 T7d-3: the one run-time derived -> base conversion -------
-    // The unique `to` subobject below a `from` object, as a path: the last
-    // virtual base on it (null: none) and the static offset after it (from
-    // `from` when there is none). `found` false: no such subobject, or
-    // several (ambiguous).
-    using UpPath = UpPathRec;
-    static void up_paths(const Class* c, const Class* to, const Class* vb, std::int64_t acc,
-                         std::vector<UpPath>& out, int depth = 0) {
-        if (!c || depth > 64) return;
-        if (c == to) {
-            for (const UpPath& p : out)
-                if (p.vbase == vb && p.rest == acc) return;   // one subobject
-            UpPath p;
-            p.found = true;
-            p.vbase = vb;
-            p.rest = acc;
-            out.push_back(p);
-            return;
-        }
-        const ::target::RecordLayout& l = c->layout.record;
-        std::size_t j = 0;
-        for (std::size_t i = 0; i < c->bases.size(); ++i) {
-            const Class* b = c->bases[i];
-            if (!b) continue;
-            const std::int64_t bo = j < l.base_offsets.size() ? l.base_offsets[j] : -1;
-            ++j;
-            if (i < c->base_is_virtual.size() && c->base_is_virtual[i])
-                up_paths(b, to, b, 0, out, depth + 1);
-            else if (bo >= 0)
-                up_paths(b, to, vb, acc + bo, out, depth + 1);
-        }
-    }
+    using UpPath = BasePath;   // (ir/exception_rules.h `base_path`)
     const UpPath& up_path(const Class* from, const Class* to) {
         auto key = std::make_pair(from, to);
         auto it = shared_->up_paths.find(key);
         if (it != shared_->up_paths.end()) return it->second;
-        std::vector<UpPath> all;
-        up_paths(from, to, nullptr, 0, all);
-        UpPath p;
-        if (all.size() == 1) p = all[0];
-        return shared_->up_paths.emplace(key, p).first->second;
+        return shared_->up_paths.emplace(key, base_path(from, to)).first->second;
     }
     // The address of the virtual base `vb` of the `from` object at `a`:
     // `a` plus the vbase offset read from the object's vtable at `from`'s
@@ -6613,25 +6429,15 @@ private:
     // constructor with a body (copied as its bits by the caller).
     bool copy_construct_bytes(TypePtr t, GuestAddr dst, GuestAddr src) {
         if (!t || t->kind != TypeKind::Struct || !t->class_def) return false;
-        Class* sc = t->class_def;
-        for (const Function* m : sc->methods) {
-            if (!m || m->owning_class != sc || !m->is_constructor || !m->body
-                || m->params.size() != 2 || !m->params[1])
-                continue;
-            TypePtr pt = m->params[1]->type;
-            if (!pt || pt->kind != TypeKind::Reference || pt->ref_is_rvalue
-                || !pt->pointee || pt->pointee->kind != TypeKind::Struct
-                || pt->pointee->class_def != sc)
-                continue;
-            default_init_bytes(dst, t, NsdmiMode::CtorOwned, false);
-            std::vector<Value> args;
-            args.push_back(gptr_val(m->params[0]->type, dst));
-            args.push_back(gptr_val(pt, src));
-            Machine sub(*this, Nested{});
-            sub.run_entry(*m, std::move(args));
-            return true;
-        }
-        return false;
+        const Function* m = handler_copy_constructor(t->class_def);
+        if (!m) return false;
+        default_init_bytes(dst, t, NsdmiMode::CtorOwned, false);
+        std::vector<Value> args;
+        args.push_back(gptr_val(m->params[0]->type, dst));
+        args.push_back(gptr_val(m->params[1]->type, src));
+        Machine sub(*this, Nested{});
+        sub.run_entry(*m, std::move(args));
+        return true;
     }
     // #2810 — `escaped` non-null (a delete-expression's destruction): a
     // destructor that exits by an exception does not terminate; its
@@ -9107,7 +8913,7 @@ private:
                             run_cleanup_under_throw(cc->children[0].get());
                         break;
                     }
-                    if (!catch_matches(uw_.thrown_type, *cc)) continue;
+                    if (!handler_catches(uw_.thrown_type, *cc)) continue;
                     const bool by_ref = (cc->var_ref && cc->var_ref->type
                         && cc->var_ref->type->kind == TypeKind::Reference);
                     // #1149 — the exception object is a record of its
@@ -9156,7 +8962,7 @@ private:
                         // the handler exits (`KPopException` releases it),
                         // however long the exception object lives on (an
                         // `exception_ptr` from `current_exception()`).
-                        TypePtr hp = hc && hc->kind == TypeKind::Pointer ? hc : nullptr;
+                        TypePtr hp = hc && (hc->kind == TypeKind::Pointer || hc->member_of) ? hc : nullptr;
                         const Class* tpc = pointee_class_of(exc_rec->type);
                         const Class* hpc = hp ? pointee_class_of(hp) : nullptr;
                         // #2511 — a thrown `std::nullptr_t` caught as a
@@ -9164,14 +8970,9 @@ private:
                         // the handler's value is that type's null value,
                         // converted, never the object's bytes read as it (a
                         // pointer to member is not a null `void*`).
-                        const bool null_conv =
-                            exc_rec->type && exc_rec->type->is_nullptr_t
-                            && !(cc->type && cc->type->is_nullptr_t)
-                            && hc && (hc->kind == TypeKind::Pointer || hc->member_of);
-                        if (null_conv) hp = hc;
-                        const bool ptr_conv = null_conv
-                                              || (tpc && hpc && tpc != hpc
-                                                  && up_path(tpc, hpc).found);
+                        const HandlerValue::Kind how = handler_value(exc_rec->type, *cc).kind;
+                        const bool null_conv = hp && how == HandlerValue::Null;
+                        const bool ptr_conv = null_conv || (hp && how == HandlerValue::Pointer);
                         Value conv;
                         if (null_conv) {
                             conv = scalar_default(hp);
