@@ -6301,8 +6301,36 @@ Function* Lowerer::prefer_same_class_ctor_template(
     if (!arg_ir) return crowned;
     TypePtr at = arg_ir->type;
     while (at && at->kind == TypeKind::Reference) at = at->pointee;
-    if (!at || at->kind != TypeKind::Struct || at->class_def != cls)
+    if (!at || at->kind != TypeKind::Struct) return crowned;
+    if (at->class_def != cls) {
+        // The same #2938 choice for an xvalue of a const class DERIVED
+        // from `cls` (`S e(std::move(d))` with `const D d`): both
+        // `const S&` and `const S&&` bind its `S` subobject, and
+        // [over.ics.rank]/3.2.3 prefers the rvalue reference. Only the
+        // copy constructor already picked gives way, to the class's own
+        // `S(const S&&)`.
+        if (!crowned || !cls || !at->class_def
+            || !callable_select::class_is_base_of(cls, at->class_def)) {
+            return crowned;
+        }
+        const Node* only = nullptr;
+        for (const auto& c : args_holder.children) {
+            if (!c) continue;
+            if (only) return crowned;
+            only = c.get();
+        }
+        if (!only || only->kind == NodeKind::InitList) return crowned;
+        const value_category::MemberProof proof = member_proof_of(arg_ir);
+        if (arg_ir->type->kind == TypeKind::Reference
+            && arg_ir->type->ref_is_rvalue
+            && (first_arg_cat == InitCategory::ConstRvalue
+                || (first_arg_cat == InitCategory::AsWritten
+                    && !value_category::is_lvalue_expr_shape(*only, proof)
+                    && argument_is_const(*only, proof)))) {
+            return prefer_const_rvalue_ctor(cls, crowned, allow_explicit);
+        }
         return crowned;
+    }
     const Node* arg = single_self_class_arg(cls, args_holder);
     if (!arg) return crowned;
     // #2938 — an XVALUE of `const C` (`static_cast<const C&&>(a)`,

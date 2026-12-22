@@ -1,0 +1,138 @@
+// A const xvalue of a DERIVED class prefers `S(const S&&)` to `S(const S&)`
+// ([over.ics.rank]/3.2.3), as one of `S` itself does.
+#include <utility>
+int which = 0;
+struct S {
+    S() {}
+    S(const S&) { which = 1; }
+    S(const S&&) { which = 2; }
+};
+struct D : S {};
+struct E : D { int e = 3; };
+struct DD : S {
+    DD() {}
+    DD(const DD& o) : S(o) {}
+    DD(const DD&& o) : S(std::move(o)) {}
+};
+// the usual pair: a const rvalue copies
+struct M {
+    M() {}
+    M(const M&) { which = 1; }
+    M(M&&) { which = 2; }
+};
+struct MD : M {};
+// all three
+struct T3 {
+    T3() {}
+    T3(const T3&) { which = 1; }
+    T3(T3&&) { which = 2; }
+    T3(const T3&&) { which = 3; }
+};
+struct TD : T3 {};
+// a constructor taking the derived class itself is better than both
+struct F;
+struct G {
+    G() {}
+    G(const G&) { which = 1; }
+    G(const G&&) { which = 2; }
+    G(const F&);
+};
+struct F : G {};
+G::G(const F&) { which = 4; }
+// a second, defaulted parameter
+struct H {
+    H() {}
+    H(const H&) { which = 1; }
+    H(const H&&, int k = 5) { which = k; }
+};
+struct HD : H {};
+struct Holder {
+    S s;
+    Holder(const D& d) : s(std::move(d)) {}
+    Holder(const D& d, int) : s(d) {}
+};
+const D& lref(const D& d) { return d; }
+const D&& rref(const D& d) { return static_cast<const D&&>(d); }
+int take(S) { return which; }
+
+int main() {
+    const D d;
+    S a(std::move(d));
+    if (which != 2) return 50;
+    const DD dd;
+    which = 0;
+    DD f(std::move(dd));
+    if (which != 2) return 51;
+    which = 0;
+    S g = std::move(d);
+    if (which != 2) return 52;
+    which = 0;
+    S h{rref(d)};
+    if (which != 2) return 53;
+    which = 0;
+    S* p = new S(std::move(d));
+    if (which != 2) return 54;
+    delete p;
+    which = 0;
+    const E e;
+    S i(std::move(e));
+    if (which != 2) return 55;
+    which = 0;
+    Holder hr(d);
+    if (which != 2) return 56;
+    which = 0;
+    if (take(std::move(d)) != 2) return 57;
+    which = 0;
+    (void)S(std::move(d));
+    if (which != 2) return 58;
+
+    // lvalues still copy
+    which = 0;
+    S j(d);
+    if (which != 1) return 60;
+    which = 0;
+    S k(lref(d));
+    if (which != 1) return 61;
+    which = 0;
+    DD l(dd);
+    if (which != 1) return 62;
+    which = 0;
+    Holder hl(d, 0);
+    if (which != 1) return 63;
+    // a non-const rvalue
+    D nd;
+    which = 0;
+    S m(std::move(nd));
+    if (which != 2) return 64;
+
+    const MD md;
+    which = 0;
+    M n(std::move(md));
+    if (which != 1) return 65;
+    MD md2;
+    which = 0;
+    M o(std::move(md2));
+    if (which != 2) return 66;
+
+    const TD td;
+    which = 0;
+    T3 q(std::move(td));
+    if (which != 3) return 67;
+    TD td2;
+    which = 0;
+    T3 r(std::move(td2));
+    if (which != 2) return 68;
+    which = 0;
+    T3 s(td);
+    if (which != 1) return 69;
+
+    const F ff;
+    which = 0;
+    G t(std::move(ff));
+    if (which != 4) return 70;
+    const HD hd;
+    which = 0;
+    H u(std::move(hd));
+    if (which != 5) return 71;
+    return 42;
+}
