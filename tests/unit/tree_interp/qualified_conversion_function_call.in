@@ -1,0 +1,51 @@
+// `o.A::operator int()` calls the conversion function of the class named,
+// past the one a derived class declares ([class.qual]).
+struct T0 { int t; };
+struct A {
+    int v;
+    A(int v) : v(v) {}
+    operator int() const { return 99; }
+    operator const char*() const { return "a"; }
+    operator T0() const { return T0{v + 1}; }
+    virtual operator long() const { return 10; }
+    virtual ~A() {}
+};
+struct Own : A {
+    using A::A;
+    operator int() const { return 5; }
+    operator T0() const { return T0{0}; }
+    operator long() const override { return 20; }
+};
+struct B0 { operator int() const { return 9; } };
+struct B1 : B0 {
+    operator int() const { return 1; }
+    int twice() const { return this->B0::operator int() * 2; }
+};
+struct Out { operator int(); operator short*() const; };
+Out::operator int() { return 31; }
+Out::operator short*() const { return nullptr; }
+template <class T> struct P { T t; operator T() const { return t; } };
+struct Q : P<int> { operator int() const { return 1; } };
+template <class T> int get(const T& t) { return t.A::operator int() + t.T::operator int(); }
+int main() {
+    Own o(1);
+    if (int(o) != 5) return 50;
+    if (o.operator int() != 5) return 51;
+    if (o.A::operator int() != 99) return 52;
+    if (o.Own::operator int() != 5) return 53;
+    const Own* p = &o;
+    if (p->A::operator int() != 99) return 54;
+    if (*p->A::operator const char*() != 'a') return 55;
+    if (o.A::operator T0().t != 2) return 56;
+    // a qualified name suppresses the virtual call
+    const A& r = o;
+    if (r.operator long() != 20 || r.A::operator long() != 10) return 57;
+    if (o.A::operator int() + 1 != 100) return 58;
+    Out u;
+    if (u.Out::operator int() != 31 || u.Out::operator short*()) return 59;
+    Q q{{7}};
+    if (q.P<int>::operator int() != 7 || q.operator int() != 1) return 60;
+    if (get(o) != 104) return 61;
+    if (B1{}.twice() != 18) return 62;
+    return 42;
+}

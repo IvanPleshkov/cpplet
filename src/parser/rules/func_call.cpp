@@ -34,13 +34,25 @@ void spell_qualified_operator_callee(Node& callee) {
            && qn->children[0]) {
         qn = qn->children[0].get();
     }
+    bool member = false;
     if (qn->kind == NodeKind::MemberAccess && qn->children.size() == 2
         && qn->children[1]) {
         qn = qn->children[1].get();
+        member = true;
     }
     if (qn->kind != NodeKind::QualifiedName || qn->children.size() < 2) return;
     NodePtr& leaf = qn->children.back();
     if (!leaf || leaf->kind != NodeKind::OperatorName) return;
+    // `o.A::operator int()` — behind an object expression the name is no
+    // definition head, so the conversion-function-id gets the NameRef the
+    // unqualified member form has (member_access.cpp): the target tree
+    // stays under it and the resolver spells its text.
+    if (member && conv_target_of_operator_name(*leaf)) {
+        auto name = fresh(NodeKind::NameRef, *leaf, *leaf);
+        name->children.push_back(std::move(leaf));
+        leaf = std::move(name);
+        return;
+    }
     const std::string_view text = spell_operator_function_id(*leaf);
     if (text.empty()) return;
     auto name = fresh(NodeKind::NameRef, *leaf, *leaf);
