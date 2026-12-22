@@ -1,0 +1,291 @@
+// A `constexpr` local of a coroutine lives in the frame like a `const` one:
+// it has its value after a suspension, and one address before and after it.
+// Its name stays a constant expression on both sides.
+#include <coroutine>
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  void run() { while (!h.done()) h.resume(); h.destroy(); }
+};
+struct Ready {
+  int v;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { return v; }
+};
+struct P {
+  int x, y;
+  constexpr P(int a, int b) : x(a), y(b) {}
+  constexpr int sum() const { return x + y; }
+};
+struct Agg { int a; int b[2]; };
+enum class E { one = 1, two = 2 };
+template <int N> struct Num { static constexpr int value = N; };
+constexpr int twice(int k) { return k * 2; }
+consteval int next(int x) { return x + 1; }
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> concept Is = same<T, U>;
+int failed = 0;
+void check(int n, bool b) { if (!failed && !b) failed = n; }
+
+Task scalars() {
+  constexpr int k = 4;
+  const int c = 5;
+  constexpr long l = 1L << 20;
+  constexpr double d = 1.5;
+  constexpr bool t = true;
+  constexpr E e = E::two;
+  constexpr auto u = 7u;
+  constexpr int from = k * 2 + c;
+  static constexpr int s = 6;
+  check(50, k == 4 && c == 5 && s == 6);
+  int r = co_await Ready{k + s};
+  check(51, r == 10 && k == 4 && c == 5 && s == 6);
+  check(52, l == 1048576 && d == 1.5 && t && e == E::two && u == 7u && from == 13);
+  co_await Ready{1};
+  check(53, k + c + s + from == 28 && twice(k) == 8);
+}
+Task constants() {
+  constexpr int k = 3;
+  const int c = 2;
+  int before[k] = {1, 2, 3};
+  static_assert(k == 3 && c == 2);
+  co_await Ready{1};
+  static_assert(k == 3 && c == 2);
+  int after[k + c] = {1, 2, 3, 4, 5};
+  check(54, sizeof(after) == 5 * sizeof(int) && before[k - 1] == 3 && after[k] == 4);
+  check(55, Num<k>::value == 3 && Num<k * c>::value == 6);
+  int r = 0;
+  switch (co_await Ready{3}) {
+    case c: r = 1; break;
+    case k: r = 2; break;
+  }
+  check(56, r == 2);
+  if constexpr (k == 3) r = 7; else r = 8;
+  check(57, r == 7);
+  constexpr int n = k * 10 + c;
+  co_await Ready{1};
+  constexpr int m = n + k;
+  static_assert(m == 35);
+  check(58, n == 32 && m == 35);
+  auto f = [] { return k * 2; };
+  auto g = [&] { return k + r; };
+  co_await Ready{1};
+  check(59, f() == 6 && g() == 10);
+}
+Task objects() {
+  constexpr P p{1, 2};
+  constexpr P q(3, 4);
+  constexpr Agg g{1, {2, 3}};
+  constexpr int a[3] = {4, 5, 6};
+  constexpr const char* str = "abc";
+  constexpr char text[] = "xyz";
+  const P* before = &p;
+  co_await Ready{1};
+  check(60, p.x == 1 && p.y == 2 && p.sum() == 3 && q.sum() == 7 && before == &p && before->y == 2);
+  check(61, g.a == 1 && g.b[1] == 3);
+  int sum = 0;
+  for (int v : a) sum += v;
+  check(62, sum == 15 && a[1] == 5);
+  check(63, str[0] == 'a' && str[2] == 'c' && str[3] == 0 && text[1] == 'y' && sizeof(text) == 4);
+  constexpr int px = p.sum() + a[2];
+  static_assert(px == 9);
+  co_await Ready{1};
+  check(64, px == 9 && Num<p.x + 1>::value == 2);
+}
+Task addresses() {
+  constexpr int k = 4;
+  const int* p = &k;
+  const int& r = k;
+  check(65, *p == 4 && r == 4 && &r == p);
+  co_await Ready{1};
+  check(66, *p == 4 && r == 4 && p == &k && &r == &k);
+}
+Task blocks() {
+  int sum = 0;
+  for (int i = 0; i < 3; ++i) {
+    constexpr int step = 10;
+    constexpr P p{1, 1};
+    sum += co_await Ready{i};
+    sum += step + p.sum();
+  }
+  check(67, sum == 39);
+  constexpr int k = 1;
+  {
+    constexpr int k = 2;
+    co_await Ready{1};
+    check(68, k == 2);
+    { constexpr int k = 3; co_await Ready{1}; check(69, k == 3); }
+    check(70, k == 2);
+  }
+  check(71, k == 1);
+  if (k == 1) {
+    constexpr int w = 9;
+    co_await Ready{1};
+    check(72, w == 9);
+  }
+  int n = 0;
+  while (n < 2) {
+    constexpr int inc = 1;
+    co_await Ready{1};
+    n += inc;
+    if (n == 1) continue;
+    constexpr int late = 5;
+    co_await Ready{1};
+    check(73, late == 5);
+  }
+  try {
+    constexpr int v = 8;
+    co_await Ready{1};
+    check(74, v == 8);
+  } catch (...) {}
+  switch (n) {
+    case 2: {
+      constexpr int v = 11;
+      co_await Ready{1};
+      check(75, v == 11);
+    }
+  }
+}
+Task derived(int z) {   // constants made from constants of the frame
+  constexpr int k = 4;
+  constexpr P p{1, 2};
+  const int c = k + 1;
+  [[maybe_unused]] constexpr int mu = 3;
+  [[maybe_unused]] int mv = 3;
+  co_await Ready{1};
+  check(81, mu == 3 && mv == 3);
+  if (z) {   // no suspension in this block
+    constexpr int n = k + c;
+    static_assert(n == 9);
+    constexpr int q = p.sum() + n;
+    static_assert(q == 12);
+    check(82, n == 9 && q == 12 && Num<q>::value == 12);
+  }
+  static constexpr int t = k * 2;
+  static constexpr int t2 = t + k;
+  static_assert(t == 8 && t2 == 12);
+  enum En { a1 = k, b1 = k + 1 };
+  struct L { int a[k]; int g() const { return k; } } l{};
+  co_await Ready{1};
+  static_assert(b1 == 5);
+  check(83, t == 8 && t2 == 12 && a1 == 4 && b1 == 5 && sizeof(l.a) == 4 * sizeof(int) && l.g() == 4);
+  constexpr auto lam = [](int x) { return x + k; };
+  static_assert(lam(1) == 5);
+  auto by_value = [k, z] { return k + z; };
+  const int late = co_await Ready{z} + k;
+  co_await Ready{1};
+  check(84, lam(2) == 6 && by_value() == 5 && late == 5);
+}
+Task named_by_constants() {   // constant expressions that are no frame member
+  constexpr int k = 4;
+  constexpr P p{1, 2};
+  constexpr int a[2] = {3, 4};
+  constexpr auto o = P{5, 6};
+  constexpr int n = p.sum();
+  static constexpr int s1 = p.sum(), s2 = 7;
+  static constexpr int s3 = a[1];
+  static constexpr int s4 = o.x;
+  static constexpr int s5 = n;
+  static constexpr P s6 = p;
+  static const int s7 = k + 1;
+  static_assert(s1 == 3 && s3 == 4 && s4 == 5 && s5 == 3 && s6.sum() == 3 && s7 == 5);
+  if (constexpr int h = k; h > 3) {
+    static_assert(h == 4);
+    check(85, h == 4);
+  }
+  if (constexpr int h = p.sum(); h == 3) {
+    static_assert(h == 3);
+    check(86, h == 3);
+  }
+  check(87, next(k) == 5);
+  co_await Ready{1};
+  static_assert(s1 == 3 && s3 == 4 && s7 == 5);
+  if (constexpr int h = k; h > 3) {
+    static_assert(h == 4);
+    check(88, h == 4);
+  }
+  check(89, next(k) == 5 && k == 4 && n == 3);
+  check(90, s1 == 3 && s2 == 7 && s3 == 4 && s4 == 5 && s5 == 3 && s6.y == 2 && s7 == 5);
+}
+Task requirements() {   // the parts of a requires-expression
+  constexpr int k = 3;
+  constexpr int a[2] = {1, 2};
+  check(91, !requires { requires k == 4; } && requires { requires k == 3; });
+  check(92, requires(int x) { x + k; requires k < 4; typename Num<k>; { k + 1 } -> Is<int>; });
+  if (requires { requires a[0] == 2; }) check(93, false);
+  co_await Ready{1};
+  check(94, !requires { requires k == 4; } && requires { requires k + 1 == 4; });
+  check(95, k == 3);
+}
+Task labels(int z) {   // `case` of a class, an array and a closure constant
+  constexpr P p{1, 2};
+  constexpr int a[2] = {5, 6};
+  constexpr auto l = [](int x) { return x * 2; };
+  int r = 0;
+  switch (z) {
+    case p.x: r = 1; break;
+    case a[1]: r = 2; break;
+    case p.sum(): r = 3; break;
+    case l(4): r = 4; break;
+  }
+  co_await Ready{1};
+  check(96, r == (z == 1 ? 1 : z == 6 ? 2 : z == 3 ? 3 : 4));
+}
+Task closures() {   // a `constexpr` closure with a captured constant
+  constexpr int k = 3;
+  const int c = 5;
+  constexpr auto l = [k](int x) { return x + k; };
+  constexpr auto m = [=](int x) { return x * k; };
+  constexpr auto n = [c](int x) { return x + c; };
+  constexpr int z = l(39);
+  check(97, l(1) == 4 && m(2) == 6 && n(1) == 6 && z == 42);
+  co_await Ready{1};
+  check(98, z == 42 && c == 5);
+}
+template <class T, int N> Task generic(T x) {
+  constexpr T k = N;
+  constexpr auto twice_k = k * 2;
+  constexpr int size = sizeof(T);
+  co_await Ready{1};
+  check(76, k == N && twice_k == N * 2 && size == sizeof(T) && x == k);
+  static_assert(k == N);
+  check(77, Num<int(k)>::value == N);
+}
+struct Host {
+  int base = 100;
+  Task member() { constexpr int k = 5; co_await Ready{1}; check(78, base + k == 105); }
+};
+template <class T> struct Box {
+  Task member() { constexpr T k = 6; co_await Ready{1}; check(79, k == 6); }
+};
+int main() {
+  scalars().run();
+  constants().run();
+  objects().run();
+  addresses().run();
+  blocks().run();
+  derived(1).run();
+  named_by_constants().run();
+  requirements().run();
+  labels(1).run();
+  labels(3).run();
+  labels(6).run();
+  labels(8).run();
+  closures().run();
+  generic<int, 3>(3).run();
+  generic<long, 4>(4).run();
+  Host h;
+  h.member().run();
+  Box<int>().member().run();
+  auto lam = [](int x) -> Task { constexpr int k = 5; co_await Ready{1}; check(80, k + x == 7); };
+  lam(2).run();
+  return failed ? failed : 42;
+}
