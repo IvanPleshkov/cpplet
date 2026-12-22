@@ -10048,6 +10048,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (arg.kind == NodeKind::StringLit && parameter_core && parameter_core->kind == NodeKind::ArrayType
             && !(declared && declared->kind == NodeKind::ReferenceType))
             return unknown;
+        // A function template-id or an overloaded name converts to a pointer
+        // to function by [over.over], as at a parameter: `{a1, a3<int>}`.
+        // Only a match decides here; a mismatch keeps the reading below.
+        if (rank_function_set_argument(arg, param, st, ps, scope) == kRankExact) {
+            ListConversion matched;
+            matched.rank = kRankExact;
+            return matched;
+        }
         // There it keeps its array type: `infer_operand_type` decays it.
         const bool literal_to_array = arg.kind == NodeKind::StringLit && parameter_core
             && parameter_core->kind == NodeKind::ArrayType;
@@ -20795,6 +20803,30 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
     return changed;
 }
 
+// The clauses of a braced list that initialises an array, nested lists of
+// an array of arrays included.
+void select_array_elements_by_target(SymbolTable& st, InstanceRegistry& registry,
+                                     Diagnostics& diagnostics, Node& init,
+                                     const Node& type, const Scope* here) {
+    if (init.kind != NodeKind::InitList) return;
+    const Node* array = list_type_core(&type, st, here, &registry);
+    if (!array || array->kind != NodeKind::ArrayType || array->children.empty()
+        || !array->children[0]) {
+        return;
+    }
+    const Node& element = *array->children[0];
+    for (auto& c : init.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::InitList) {
+            select_array_elements_by_target(st, registry, diagnostics, *c,
+                                            element, here);
+        } else {
+            select_function_by_target(st, registry, diagnostics, *c, element,
+                                      here, here);
+        }
+    }
+}
+
 // w73 — the contexts that supply an [over.over] target.
 void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
                             Diagnostics& diagnostics, Node& node,
@@ -20804,6 +20836,11 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
         select_function_by_target(st, registry, diagnostics,
                                   *node.children[2], *node.children[0],
                                   here, here);
+        // Each element of an array initialises from its own clause
+        // ([dcl.init.aggr]/4.2), so the element type is its target.
+        select_array_elements_by_target(st, registry, diagnostics,
+                                        *node.children[2], *node.children[0],
+                                        here);
         return;
     }
     // `return e;` copy-initialises the result object of the function's

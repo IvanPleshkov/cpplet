@@ -1,0 +1,35 @@
+// The elements of an array of function pointers that name a function
+// template specialisation or an overloaded function convert by [over.over].
+template <class X> int a3() { return 40; }
+template <class X> int a4() { return sizeof(X); }
+template <class X, int N> int a5(int k) { return k * N; }
+template <class X> X gen(X x) { return x + 1; }
+int a1() { return 2; }
+int over() { return 5; }
+int over(int k) { return k + 100; }
+namespace ns { template <class T> int q() { return 7; } }
+struct S { template <class T> static int m() { return 9; } static int n() { return 8; } };
+using F = int (*)();
+int (*glob[])() = {a1, a3<int>, a4<char>, &a3<long>};
+static F const table[2] = {over, ns::q<int>};
+int main() {
+    int (*f[])() = {a1, a3<int>};
+    int s = 0;
+    for (auto g : f) s += g();
+    if (s != 42) return 50;
+    if (sizeof(f) / sizeof(f[0]) != 2) return 51;
+    if (glob[0]() != 2 || glob[1]() != 40 || glob[2]() != 1 || glob[3]() != 40)
+        return 52;
+    if (table[0]() != 5 || table[1]() != 7) return 53;
+    int (*h[3])(int) = {a5<int, 3>, over};
+    if (h[0](4) != 12 || h[1](1) != 101 || h[2] != nullptr) return 54;
+    F st[] = {S::m<int>, S::n, &S::m<char>, nullptr};
+    if (st[0]() != 9 || st[1]() != 8 || st[2]() != 9 || st[3]) return 55;
+    F two[2][2] = {{a3<int>, a1}, {over, ns::q<char>}};
+    if (two[0][0]() != 40 || two[0][1]() != 2 || two[1][0]() != 5
+        || two[1][1]() != 7)
+        return 56;
+    int (*d[])(int) = {gen, gen<int>};
+    if (d[0](1) != 2 || d[1](2) != 3) return 57;
+    return 42;
+}
