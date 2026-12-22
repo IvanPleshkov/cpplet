@@ -524,7 +524,9 @@ NodePtr make_cb_if_return(std::string_view pred, NodePtr ret,
 // `T = int`, partial for `T = double`), so `std::partial_ordering::
 // unordered` would not convert to it in every instance: there
 // (`reevaluate_unordered`) the unordered answer is the subobject's own
-// `<=>` again, which converts to the common category it is part of.
+// `<=>` again, which converts to the common category it is part of. The
+// same for an `auto` `<=>` over bases outside a template: the common
+// category is not known here.
 NodePtr make_three_way_step(const Node& lhs, const Node& rhs,
                             const Node& src, std::string_view ret_fn,
                             bool may_be_unordered, bool reevaluate_unordered) {
@@ -1483,7 +1485,8 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                      ret_may_be_partial, own_fields,
                                      /*reevaluate_unordered=*/
                                      per_instance_category
-                                         || !own_members.empty(),
+                                         || !own_members.empty()
+                                         || (auto_ret && !partial && !bases.empty()),
                                      arrays));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
