@@ -367,7 +367,8 @@ basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>& os, const u
 template<class CharT, class Traits, class T>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&& os, const T& v) {
     os << v;
-    return os;
+    // `return os;` would name an xvalue ([expr.prim.id.unqual]/4, P2266).
+    return static_cast<basic_ostream<CharT, Traits>&>(os);
 }
 
 template<class... Args>

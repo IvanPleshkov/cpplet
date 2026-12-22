@@ -687,7 +687,8 @@ basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>& is) {
 template<class CharT, class Traits, class T>
 basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&& is, T&& x) {
     is >> static_cast<T&&>(x);
-    return is;
+    // `return is;` would name an xvalue ([expr.prim.id.unqual]/4, P2266).
+    return static_cast<basic_istream<CharT, Traits>&>(is);
 }
 
 // [istream.extractors]/10-12 — one character (whitespace skipped by

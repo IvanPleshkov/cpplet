@@ -1,0 +1,45 @@
+// `>>` and `<<` on an rvalue stream ([istream.rvalue], [ostream.rvalue]):
+// the operator returns the stream it was given, so a chain goes on with it
+// and its state can be tested.
+#include <sstream>
+#include <string>
+#include <utility>
+
+int main() {
+    {   // 50: one extraction from a prvalue stream
+        int a = 0;
+        std::istringstream("5") >> a;
+        if (a != 5) return 50;
+    }
+    {   // 51: a chain
+        int b = 0, c = 0;
+        std::istringstream("6 7") >> b >> c;
+        if (b != 6 || c != 7) return 51;
+    }
+    {   // 52: an xvalue; the named stream has moved on
+        std::istringstream in("8 9");
+        int a = 0, b = 0;
+        std::move(in) >> a;
+        in >> b;
+        if (a != 8 || b != 9) return 52;
+    }
+    {   // 53, 54: the state of the result
+        int x = 0;
+        if (!(std::istringstream("1") >> x)) return 53;
+        if (std::istringstream("z") >> x) return 54;
+    }
+    {   // 55: insertion into an xvalue stream
+        std::ostringstream out;
+        std::move(out) << "a" << 1;
+        if (out.str() != "a1") return 55;
+    }
+    {   // 56: insertion into a prvalue stream
+        if (!(std::ostringstream() << 4 << "b")) return 56;
+    }
+    {   // 57: getline from a prvalue stream
+        std::string t;
+        std::getline(std::istringstream("p q\nr"), t);
+        if (t != "p q") return 57;
+    }
+    return 42;
+}
