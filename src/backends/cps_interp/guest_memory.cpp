@@ -5,7 +5,6 @@
 #include <string>
 #include <utility>
 
-#include "ir/callable_select.h"
 #include "ir/softfloat.h"
 #include "target/target.h"
 
@@ -818,9 +817,7 @@ bool GuestMemory::class_trivially_destructible(const Class* c) {
     for (const Function* m : c->methods) {
         if (!m || !m->is_destructor || m->owning_class != c) continue;
         if (m->is_virtual) return false;
-        if (m->implicitly_declared || (m->ast_back && m->ast_back == c->ast_back)
-            || detail::callable_select::is_explicitly_defaulted(m))
-            continue;
+        if (m->is_compiler_defined) continue;
         return false;   // user-provided
     }
     for (const Field& f : c->fields) {
@@ -861,15 +858,13 @@ bool GuestMemory::class_trivially_copyable(const Class* c) {
                            && pt->pointee->kind == TypeKind::Struct
                            && pt->pointee->class_def == c;
         }
-        const bool deleted = detail::callable_select::is_deleted_function(m);
+        const bool deleted = m->is_deleted;
         if (copy_or_move) {
             declared = true;
             if (ctor) ctor_declared = true;
             if (!deleted) eligible = true;
         }
-        if (m->implicitly_declared || (m->ast_back && m->ast_back == c->ast_back)
-            || detail::callable_select::is_explicitly_defaulted(m) || deleted)
-            continue;
+        if (m->is_compiler_defined || deleted) continue;
         if (m->is_destructor) return false;
         if (copy_or_move) return false;
     }
@@ -1361,7 +1356,7 @@ void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail, bool
         for (const Function* m : c->methods) {
             if (m && m->is_constructor && m->params.size() == 1
                 && !m->implicitly_declared && !m->synth_default_ctor_body
-                && !detail::callable_select::is_explicitly_defaulted(m))
+                && !m->is_explicitly_defaulted)
                 return;
         }
         for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();

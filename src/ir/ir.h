@@ -1,7 +1,7 @@
 #pragma once
 
 #include "lexer/source_location.h"
-#include "ir/softfloat.h"
+#include "ir/intrinsics.h"
 #include "ir/softfloat.h"
 #include "ir/wide.h"
 #include "target/cxx_abi.h"
@@ -1813,6 +1813,10 @@ struct Class {
     // bodies; the interpreter's default-value path evaluates this
     // to give `S s;` the declared defaults instead of zero-init.
     std::vector<IrNodePtr> field_init_ir;
+    // Parallel to `fields`; true when slot i has a default member
+    // initializer and it is an EMPTY one (`T w{};`), which has no
+    // `field_init_ir`: value-initialisation. `stamp_module_facts`.
+    std::vector<bool> field_init_empty;
     // Parallel to `fields` (shorter when no entry is set) — the
     // destructor calls of the temporaries `field_init_ir[i]`'s
     // full-expression creates ([class.temporary]/4: a default member
@@ -2047,6 +2051,17 @@ struct Class {
     std::vector<Function*> abi_virtual_fns;
     ::target::VTableLayout abi_vtables;
     bool abi_virtuals_built = false;
+    // ---- Stamped by `stamp_module_facts`, as on `Function`.
+    //
+    // Default-initialising an object of the class calls no usable
+    // constructor (`callable_select::class_lacks_default_ctor`).
+    bool lacks_default_ctor = false;
+    // A coroutine frame class: the function that runs the coroutine from
+    // its `state` (null when it has no body), and the promise's
+    // `unhandled_exception` (null when there is none to call).
+    const Function* coro_resume = nullptr;
+    const Function* coro_unhandled_exception = nullptr;
+    // ----
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
     // #785 — the class's own `alignas(N)` (0 = none), stamped by
@@ -2190,9 +2205,27 @@ struct Function {
     bool is_inline = false;
     // A bodyless stub `Lowerer::register_cpplet_intrinsic_stubs` synthesised
     // for a compiler-builtin function declaration (`__cpplet_*`,
-    // `__builtin_unreachable`, `__builtin_trap`): the interpreter
-    // intercepts it by name, and `--dump-tree-ir` hides it as scaffolding.
+    // `__builtin_unreachable`, `__builtin_trap`): `--dump-tree-ir` hides it
+    // as scaffolding. What the function DOES is `intrinsic` below.
     bool is_intrinsic_stub = false;
+    // ---- Stamped by `stamp_module_facts` at the end of lowering, for the
+    // consumers of the finished module. During lowering they are unset:
+    // ask `callable_select` there.
+    //
+    // The operation the implementation provides for a call of this function
+    // (`None`: its body, if it has one).
+    Intrinsic intrinsic = Intrinsic::None;
+    // Defined as deleted, by the program or implicitly.
+    bool is_deleted = false;
+    // `= default`, on the first declaration or outside the class.
+    bool is_explicitly_defaulted = false;
+    // The compiler provides the definition: implicitly declared, or
+    // explicitly defaulted.
+    bool is_compiler_defined = false;
+    // Non-empty for a constructor that is declared and has no definition
+    // here: the trap's text.
+    std::string undefined_ctor_reason;
+    // ----
     // C++ `virtual` modifier on the method's declaration. Carried to
     // backends so member-call sites can route through dynamic dispatch
     // instead of a static `Call`. Derived overrides retain the slot
@@ -2421,6 +2454,12 @@ struct Function {
     const ::Node* ast_back = nullptr;
 };
 
+// Does `f` take the hidden object parameter, as its first? (No parameter of
+// a program can be called `this`.)
+inline bool takes_this(const Function& f) {
+    return !f.params.empty() && f.params[0] && f.params[0]->name == "this";
+}
+
 // #1983 — the function type `&fn` names (ret, params incl. `this`,
 // and a non-static member's cv- / ref-qualifier bits). ir.cpp.
 // Function-pointer conversion may drop noexcept, never cv/ref qualifiers.
@@ -2541,6 +2580,12 @@ struct Module {
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;
+    // The hooks of std/ the implementation calls (`stamp_module_facts`);
+    // null when the program does not include their header.
+    // `__cpp_contracts_invoke` (std/contracts), and the pointer
+    // `std::set_terminate` sets (std/exception).
+    Function* contract_violation_handler = nullptr;
+    GlobalVar* terminate_handler = nullptr;
     // C++26 / P2900 (C2) — TU-level contract evaluation semantic.
     //   0 = ignore        — skip the predicate entirely.
     //   1 = observe       — eval; on failure, call the handler; continue.

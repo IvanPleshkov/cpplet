@@ -676,7 +676,7 @@ void dump_module(std::ostream& out, const Module& m) {
         if (!f) continue;
         // Hide synth coroutine intrinsic stubs (`__cpplet_coro_*`,
         // `__cpplet_current_frame`, `__cpplet_set_current_frame`)
-        // — they're scaffolding the interp intercepts by name, not
+        // — they're scaffolding the interp executes itself, not
         // user-observable IR. `is_intrinsic_stub` covers every stub
         // `register_cpplet_intrinsic_stubs` made (the `__builtin_*`
         // ones too); the name test keeps hiding a std-declared

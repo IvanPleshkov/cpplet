@@ -4614,7 +4614,7 @@ with no valid layout is refused loudly where its object would be created.
   not caught), and a message whose evaluation fails is reported as "must
   be produced by a constant expression" instead of dropped (N1).
 - *The coroutine frame.* Its state, promise and `__this` are read by
-  POSITION, a contract header (src/semantics/coroutine_frame_layout.h)
+  POSITION, a contract header (src/ir/coroutine_frame_layout.h)
   shared with the frame builder, which `static_assert`s it — not a stamp on
   the class: the frame class is cpplet's own, and its order is fixed by
   construction.

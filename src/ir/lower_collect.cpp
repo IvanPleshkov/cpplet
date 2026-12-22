@@ -3382,9 +3382,8 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
 // B3 Tier 2c — for each `__cpplet_coro_*` compiler-builtin
 // Declaration that scope-builder injected, synth a stub
 // `ir::Function` and register it in `fn_ast_to_ir_`. The stub's
-// body stays empty — the tree-interp's `Call` evaluator looks
-// at the callee's name and dispatches the intrinsic behaviour
-// before falling through to the body. Without this, lower_call
+// body stays empty — a call of it is the operation
+// `Function::intrinsic` names. Without this, lower_call
 // can't resolve a callee for the AST's `__cpplet_coro_*(...)`
 // expressions and emits a "call target unresolved" placeholder.
 void Lowerer::register_cpplet_intrinsic_stubs() {
@@ -3394,7 +3393,7 @@ void Lowerer::register_cpplet_intrinsic_stubs() {
             if (d->kind != DeclKind::Function) continue;
             // The two GCC / clang builtins that end the program
             // (`__builtin_unreachable`, `__builtin_trap`) take the same
-            // route: a void stub the interpreter intercepts by name.
+            // route: a void stub.
             const bool trap_builtin = d->name == "__builtin_unreachable"
                                    || d->name == "__builtin_trap";
             if (!trap_builtin
@@ -10304,12 +10303,10 @@ void drop_unreferenced_instance_bodies(Module& m) {
         if (f->is_destructor || f->is_virtual) return false;
         if (f->owning_class && polymorphic.count(f->owning_class)) return false;
         const std::string_view nm = f->name;
-        // The by-NAME lookups themselves, spelled exactly: the ramp's
-        // `__<fn>_resume` (cps_interp.cpp builds the name from the
-        // `__CoroFrame_` class and scans `Module::functions` for it),
-        // `__cpp_contracts_invoke`, the `__cpplet_*` intrinsic stubs
-        // the interpreter intercepts by name, and the promise's
-        // `unhandled_exception`. NOT every `__…` name — `__umap_node<
+        // The functions reached without a `callee` edge, spelled
+        // exactly: a frame's `__<fn>_resume` (`Class::coro_resume`),
+        // `__cpp_contracts_invoke`, the `__cpplet_*` intrinsic stubs,
+        // and the promise's `unhandled_exception`. NOT every `__…` name — `__umap_node<
         // K, V>`'s own constructor is spelled that way and is an
         // ordinary instance member.
         if (nm.size() >= 7 && nm.substr(nm.size() - 7) == "_resume") return false;

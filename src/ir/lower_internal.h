@@ -1144,6 +1144,7 @@ public:
         // a site in a TU whose sink already holds an error is exempt
         // (`after-error`), so the census has to see the final sink.
         verify_typed_operands();
+        stamp_module_facts(*module_);
         return std::move(module_);
     }
 

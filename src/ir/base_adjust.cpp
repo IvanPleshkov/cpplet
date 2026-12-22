@@ -646,8 +646,7 @@ private:
                 // member pointer of the class whose `this` the function
                 // takes, converted.
                 if (x.type && x.type->member_of && x.type->kind == TypeKind::Pointer
-                    && x.callee && !x.callee->params.empty() && x.callee->params[0]
-                    && x.callee->params[0]->name == "this" && x.type->pointee
+                    && x.callee && takes_this(*x.callee) && x.type->pointee
                     && x.type->pointee->kind == TypeKind::Function) {
                     TypePtr tp = x.callee->params[0]->type;
                     const Class* own = tp && tp->kind == TypeKind::Pointer && tp->pointee

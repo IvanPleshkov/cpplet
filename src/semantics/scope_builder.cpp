@@ -7295,7 +7295,7 @@ void inject_compiler_builtins(SymbolTable& st) {
     // GCC / clang builtins that end the program when reached:
     // `__builtin_unreachable()` (std::unreachable, [utility.unreachable]
     // — reaching it is UB, cpplet traps) and `__builtin_trap()`. Both
-    // are intercepted by name in the tree-interp's `try_intrinsic`,
+    // are intrinsics the interpreter executes (`try_intrinsic`),
     // which raises a loud trap naming the builtin and the call site.
     inject_fn("__builtin_unreachable");
     inject_fn("__builtin_trap");

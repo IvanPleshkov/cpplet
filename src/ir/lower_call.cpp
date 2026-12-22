@@ -8014,9 +8014,7 @@ void Lowerer::check_unlowered_default_args() {
     for (std::size_t fi = 0; fi < n_fns; ++fi) {
         Function* f = module_->functions[fi].get();
         if (!f || !f->ast_back) continue;
-        const std::size_t base =
-            !f->params.empty() && f->params[0] && f->params[0]->name == "this"
-                ? 1 : 0;
+        const std::size_t base = takes_this(*f) ? 1 : 0;
         for (std::size_t k = 0; base + k < f->params.size(); ++k) {
             const UnitKey u = UnitKey::default_arg(f, static_cast<int>(k));
             if (defargs_lowered_.count(u)) continue;

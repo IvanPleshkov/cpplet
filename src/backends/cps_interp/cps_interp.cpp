@@ -25,12 +25,11 @@
 #include "backends/interp_ops.h"
 #include "ir/result_lend.h"
 #include "backends/cps_interp/guest_memory.h"
-#include "semantics/coroutine_frame_layout.h"
 #if !defined(__cpplet__)
 #include <sys/resource.h>
 #endif
 #include "ir/arith_conv.h"
-#include "ir/callable_select.h"
+#include "ir/coroutine_frame_layout.h"
 #include "ir/softmath.h"
 #include "ir/dump.h"
 
@@ -1288,7 +1287,7 @@ private:
         return false;
     }
     // #2300 T7d-1 — a frame member by its POSITION (the lowering's
-    // contract, semantics/coroutine_frame_layout.h), never by its name;
+    // contract, ir/coroutine_frame_layout.h), never by its name;
     // -1 when the frame has no such member.
     std::size_t coro_field(const CoroFrame& f, std::size_t i) const {
         return i < f.cls->fields.size() ? i : static_cast<std::size_t>(-1);
@@ -1315,22 +1314,8 @@ private:
     // frame's `__this` for a member coroutine, then `__frame`); null when
     // the frame has none.
     const Function* coro_resume_fn(const CoroFrame& fr, std::vector<Value>& rargs) {
-        // #1037 — a coroutine in a MEMBER function synthesises its
-        // frame class INSIDE the owner (`Counter::__CoroFrame_
-        // Counter_run` since A6 qualified `Class::name`), while
-        // the resume function keeps the flat synth key. Match on
-        // the leaf.
-        std::string_view cls = fr.cls->leaf;
-        const std::string_view pfx = "__CoroFrame_";
-        if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
-            return nullptr;
-        std::string rn = "__"; rn.append(cls.substr(pfx.size()));
-        rn.append("_resume");
-        const Function* rf = nullptr;
-        if (module_)
-            for (auto& f : module_->functions)
-                if (f && f->name == rn) { rf = f.get(); break; }
-        if (!rf || !rf->body) return nullptr;
+        const Function* rf = fr.cls->coro_resume;
+        if (!rf) return nullptr;
         TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
         Value arg = gptr_val(pt, fr.at);
         // A member coroutine's resume fn is a non-static method of
@@ -1414,20 +1399,6 @@ private:
         set_coro_done(fr);
         propagate_nested_throw(sub);
     }
-    // The member function `name` of class `c`: its own, else the one its
-    // bases have ([class.member.lookup]); null when two bases each have one.
-    static Function* member_or_inherited(const Class* c, std::string_view name) {
-        for (Function* m : c->methods)
-            if (m && m->name == name && m->owning_class == c) return m;
-        Function* found = nullptr;
-        for (const Class* b : c->bases) {
-            Function* m = b ? member_or_inherited(b, name) : nullptr;
-            if (!m || m == found) continue;
-            if (found) return nullptr;
-            found = m;
-        }
-        return found;
-    }
     // [dcl.fct.def.coroutine]/5's `catch (...) { promise.unhandled_exception(); }`
     // around the body, entered with the exception `o` that escaped it. The
     // handler is ACTIVATED exactly as a matching `catch (...)` is in
@@ -1441,17 +1412,10 @@ private:
         exc().active.push_back(o);
         if (exc().uncaught > 0) --exc().uncaught;
         const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
-        Function* ueh = nullptr;
-        const Class* promise = nullptr;
-        if (pf != static_cast<std::size_t>(-1)) {
-            const auto& pft = fr.cls->fields[pf].type;
-            if (pft && pft->kind == TypeKind::Struct && pft->class_def) {
-                promise = pft->class_def;
-                ueh = member_or_inherited(promise, "unhandled_exception");
-            }
-        }
+        const Function* ueh = fr.cls->coro_unhandled_exception;
         bool threw = false;
         if (ueh && ueh->body) {
+            const Class* promise = fr.cls->fields[pf].type->class_def;
             Value ta = coro_field_ptr(fr, pf);
             if (ueh->owning_class != promise)
                 ta = gptr_val(nullptr, upcast(coro_field_at(fr, pf), promise,
@@ -2052,15 +2016,7 @@ private:
         throw std::runtime_error(msg);
     }
     void run_terminate_handler() {
-        const GlobalVar* hv = nullptr;
-        for (const auto& g : module_->globals) {
-            if (g && g->name == "__terminate_handler" && !g->is_thread_local && g->type
-                && g->type->kind == TypeKind::Pointer && g->type->pointee
-                && g->type->pointee->kind == TypeKind::Function) {
-                hv = g.get();
-                break;
-            }
-        }
+        const GlobalVar* hv = module_->terminate_handler;
         Place pl;
         if (!hv || !global_bytes(hv, pl) || pl.bit_width) return;
         const std::uint64_t n = static_cast<std::uint64_t>(
@@ -2374,10 +2330,10 @@ private:
     // initializes its storage the same way, a temporary bridge reverted
     // with the sentinel's fix. `allocator::allocate` is raw storage since
     // #2300 T7d-2b review r1 B2, and an array `new T[n]` of such a class is
-    // a compile-time error there; the predicate moved to callable_select,
-    // where that diagnostic asks it too.
+    // a compile-time error there; the predicate is callable_select's,
+    // where that diagnostic asks it too, stamped on the class.
     static bool class_lacks_default_ctor(const Class* c) {
-        return detail::callable_select::class_lacks_default_ctor(c);
+        return c && c->lacks_default_ctor;
     }
     NsdmiMode member_nsdmi_mode(TypePtr ft, NsdmiMode mode) const {
         if (mode != NsdmiMode::CtorOwned || !ft || ft->kind != TypeKind::Struct
@@ -2450,8 +2406,8 @@ private:
             // A default member initializer with no IR is an EMPTY one
             // (`T w{};`): value-initialisation, i.e. zero for a member
             // with no constructor to run.
-            if (own && !has_init && i < c->field_init_ast.size()
-                && c->field_init_ast[i] && f.bit_width < 0) {
+            if (own && i < c->field_init_empty.size() && c->field_init_empty[i]
+                && f.bit_width < 0) {
                 const std::int64_t fs = type_byte_size(module_->target, f.type);
                 if (fs > 0)
                     gmem().zero(f.type, fg, boom_fail());
@@ -3441,7 +3397,7 @@ private:
     }
     static Ctrl mk(Ctrl::Tag t) { Ctrl c; c.tag = t; return c; }
 
-    // Bodyless `__cpplet_*` stubs intercepted by name. coro_resume runs
+    // Bodyless `__cpplet_*` stubs, by `Function::intrinsic`. coro_resume runs
     // the resume function via a NESTED machine (a coroutine resume is a
     // self-contained sub-run; suspension across it is a later refinement).
     // #2300 T7c-2c — the mutex word `std::mutex` hands the intrinsics (its
@@ -3474,7 +3430,8 @@ private:
     void global_allocation_function(const Function& fn, const std::vector<Value>& args,
                                     Value& out) {
         const std::string_view nm = fn.name;
-        const bool array = nm.back() == ']';
+        const bool array = fn.intrinsic == Intrinsic::OperatorNewArray
+                           || fn.intrinsic == Intrinsic::OperatorDeleteArray;
         const AllocFnForm form = alloc_fn_form(fn);
         const std::uint64_t def_align = tinfo().default_new_align;
         const auto u64 = [](const Value& v) {
@@ -3482,7 +3439,8 @@ private:
         };
         out = Value{};
         out.type = fn.return_type;
-        if (nm.rfind("operator new", 0) == 0) {
+        if (fn.intrinsic == Intrinsic::OperatorNew
+            || fn.intrinsic == Intrinsic::OperatorNewArray) {
             if (args.empty()) boom("internal: `" + std::string(nm) + "` without a size");
             const std::uint64_t n = u64(args[0]);
             std::uint64_t al = def_align;
@@ -3563,19 +3521,18 @@ private:
     std::unordered_map<const Function*, AllocFnForm> alloc_fn_forms_;
     bool try_intrinsic(const Function& fn, const std::vector<Value>& args,
                        Value& out) {
-        const std::string_view nm = fn.name;
-        // #2857 — every name tested below begins with "__" (`__cpplet_…`,
-        // `__builtin_…`); the one other test is the allocation-function
-        // predicate. Any other function is answered by those two checks
-        // alone, without the chain of name compares.
-        if (nm.size() < 2 || nm[0] != '_' || nm[1] != '_') {
-            if (detail::callable_select::is_executor_served_allocation_fn(fn)) {
-                global_allocation_function(fn, args, out);
-                return true;
-            }
+        switch (fn.intrinsic) {
+        case Intrinsic::None:
             return false;
-        }
-        if (nm == "__cpplet_terminate") {
+        case Intrinsic::OperatorNew:
+        case Intrinsic::OperatorNewArray:
+        case Intrinsic::OperatorDelete:
+        case Intrinsic::OperatorDeleteArray:
+            // #2300 T7d-2b review r1 B2 — a call of a replaceable global
+            // allocation function the program did not replace.
+            global_allocation_function(fn, args, out);
+            return true;
+        case Intrinsic::Terminate: {
             // Silent termination — driver exits non-zero, no `cps-interp:`
             // prefix so the harness treats it as a real result, not UNSUP.
             throw std::runtime_error("");
@@ -3585,25 +3542,19 @@ private:
         // first, an abnormal termination for the second. cpplet never
         // continues past either; it traps LOUDLY with the builtin's name
         // and — through `boom` — the call site's line:col.
-        if (nm == "__builtin_unreachable" || nm == "__builtin_trap") {
-            boom(std::string(nm) + "() reached");
+        case Intrinsic::BuiltinUnreachable:
+        case Intrinsic::BuiltinTrap: {
+            boom(std::string(fn.name) + "() reached");
         }
         // #2300 T7d-2a review r5 — a generic lambda's conversion to a
         // function pointer that the lowering cannot perform (#1419): it
         // ends the program where the conversion executes, so no use of
         // the pointer (a call, a comparison, a test) ever reads a value.
-        if (nm == "__cpplet_unsupported_generic_closure_conversion") {
+        case Intrinsic::UnsupportedGenericClosureConversion: {
             boom("unsupported: conversion of a generic lambda to a function "
                  "pointer (#1419)");
         }
-        // #2300 T7d-2b review r1 B2 — the replaceable global allocation
-        // and deallocation functions std/new declares ([new.delete]): a
-        // call of one that the program did not replace (no body).
-        if (detail::callable_select::is_executor_served_allocation_fn(fn)) {
-            global_allocation_function(fn, args, out);
-            return true;
-        }
-        if (nm == "__cpplet_current_exception") {
+        case Intrinsic::CurrentException: {
             // signature: long __cpplet_current_exception().
             // Captures the exception currently being HANDLED into the
             // side table and returns a 1-based handle; 0 when called
@@ -3642,7 +3593,7 @@ private:
             out.payload = Wide::from_i64(static_cast<std::int64_t>(o->handle));
             return true;
         }
-        if (nm == "__cpplet_rethrow_exception") {
+        case Intrinsic::RethrowException: {
             // signature: void __cpplet_rethrow_exception(long handle).
             // Re-raises a captured exception with its original dynamic
             // type, so handler matching downstream is unchanged.
@@ -3662,7 +3613,7 @@ private:
             ++exc().uncaught;
             return true;
         }
-        if (nm == "__cpplet_exception_ptr_addref") {
+        case Intrinsic::ExceptionPtrAddref: {
             // signature: void __cpplet_exception_ptr_addref(long handle).
             // #1149 — std/exception's `exception_ptr` copy constructor
             // and copy assignment; a null handle is a no-op.
@@ -3670,7 +3621,7 @@ private:
             exc_addref(captured_object(args.empty() ? 0 : to_int(args[0])));
             return true;
         }
-        if (nm == "__cpplet_exception_ptr_release") {
+        case Intrinsic::ExceptionPtrRelease: {
             // signature: void __cpplet_exception_ptr_release(long handle).
             // #1149 — std/exception's `exception_ptr` destructor and the
             // overwritten side of its copy assignment: one holder lets
@@ -3684,7 +3635,7 @@ private:
             exc_release(captured_object(args.empty() ? 0 : to_int(args[0])));
             return true;
         }
-        if (nm == "__cpplet_uncaught_exceptions") {
+        case Intrinsic::UncaughtExceptions: {
             // signature: int __cpplet_uncaught_exceptions().
             // Backs `std::uncaught_exceptions()` ([except.uncaught]).
             out = Value{};
@@ -3692,10 +3643,10 @@ private:
             return true;
         }
         // ---- Phase 6 cooperative-scheduler intrinsics ----
-        if (nm == "__cpplet_thread_yield") {
+        case Intrinsic::ThreadYield: {
             suspended_ = true; out = Value{}; return true;
         }
-        if (nm == "__cpplet_thread_current_tid") {
+        case Intrinsic::ThreadCurrentTid: {
             // signature: int __cpplet_thread_current_tid().
             // Returns this Machine's tid as registered by the
             // Scheduler. -1 if not running under a Scheduler.
@@ -3703,7 +3654,7 @@ private:
             out.payload = Wide::from_i64(static_cast<std::int64_t>(self_tid_));
             return true;
         }
-        if (nm == "__cpplet_thread_spawn") {
+        case Intrinsic::ThreadSpawn: {
             // signature: int spawn(void(*fn)(void*), void* arg).
             out = Value{}; out.payload = Wide::from_i64(static_cast<std::int64_t>(-1));
             if (!sched_ || args.size() < 2) return true;
@@ -3713,7 +3664,7 @@ private:
             out.payload = Wide::from_i64(static_cast<std::int64_t>(tid));
             return true;
         }
-        if (nm == "__cpplet_thread_join") {
+        case Intrinsic::ThreadJoin: {
             // Block this thread until target finishes; scheduler clears
             // `wait_tid_` once that thread is done and resumes us.
             out = Value{};
@@ -3727,7 +3678,7 @@ private:
         // ---- mutex intrinsics (Phase 7 std/mutex backing) ----
         // Each std::mutex carries a single `int __state_` word; 0=free,
         // 1=held. The pointer the std header passes is `&__state_`.
-        if (nm == "__cpplet_mutex_lock") {
+        case Intrinsic::MutexLock: {
             out = Value{};
             if (args.empty()) return true;
             TypePtr wt = nullptr; GuestAddr wg;
@@ -3743,7 +3694,7 @@ private:
             }
             return true;   // a null pointer: no mutex word
         }
-        if (nm == "__cpplet_mutex_try_lock") {
+        case Intrinsic::MutexTryLock: {
             out = Value{}; out.payload = Wide::from_i64(0);
             if (args.empty()) return true;
             TypePtr wt = nullptr; GuestAddr wg;
@@ -3756,7 +3707,7 @@ private:
             }
             return true;   // a null pointer: no mutex word
         }
-        if (nm == "__cpplet_mutex_unlock") {
+        case Intrinsic::MutexUnlock: {
             out = Value{};
             if (args.empty()) return true;
             TypePtr wt = nullptr; GuestAddr wg;
@@ -3766,7 +3717,7 @@ private:
             }
             return true;   // a null pointer: no mutex word
         }
-        if (nm == "__cpplet_set_current_frame") {
+        case Intrinsic::SetCurrentFrame: {
             Value fv;
             if (!args.empty()) {
                 if (const GuestAddr* g = ir::get_if<GuestAddr>(&args[0].payload)) {
@@ -3780,20 +3731,20 @@ private:
             }
             coro_current_frame_.push_back(std::move(fv)); out = Value{}; return true;
         }
-        if (nm == "__cpplet_current_frame") {
+        case Intrinsic::CurrentFrame: {
             out = Value{};
             if (coro_current_frame_.empty()) out.payload = GuestAddr{};
             else out.payload = coro_current_frame_.back().payload;
             return true;
         }
-        if (nm == "__cpplet_coro_done") {
+        case Intrinsic::CoroDone: {
             bool done = false;
             CoroFrame f;
             if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty())
                 done = coro_state(f) == -1;
             out = Value{}; out.payload = done; return true;
         }
-        if (nm == "__cpplet_coro_promise") {
+        case Intrinsic::CoroPromise: {
             // #276 — `coroutine_handle<Promise>::promise()`. The frame
             // stores the promise object in its `promise` field (see
             // lower_coroutines' frame layout), so hand back a pointer
@@ -3807,7 +3758,7 @@ private:
             if (pf != static_cast<std::size_t>(-1)) out = coro_field_ptr(f, pf);
             return true;
         }
-        if (nm == "__cpplet_coro_destroy") {
+        case Intrinsic::CoroDestroy: {
             CoroFrame f;
             if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty()) {
                 // #2613 — [dcl.fct.def.coroutine]/12: destroying the
@@ -3833,7 +3784,7 @@ private:
             }
             out = Value{}; return true;
         }
-        if (nm == "__cpplet_coro_resume") {
+        case Intrinsic::CoroResume: {
             out = Value{};
             CoroFrame fr;
             if (args.empty() || !coro_frame_of(args[0], fr) || fr.cls->fields.empty())
@@ -3917,15 +3868,16 @@ private:
         // init bits and provenance (std/cstring). #2513 — memcpy is an
         // intrinsic of its own, because only memmove may be handed
         // overlapping ranges (C 7.24.2.1/2 through [cstring.syn]).
-        if (nm == "__cpplet_memmove" || nm == "__cpplet_memcpy"
-            || nm == "__cpplet_memset") {
+        case Intrinsic::Memmove:
+        case Intrinsic::Memcpy:
+        case Intrinsic::Memset: {
             out = Value{};
             out.type = fn.return_type;
-            const bool cp = nm == "__cpplet_memcpy";
-            const bool mv = cp || nm == "__cpplet_memmove";
+            const bool cp = fn.intrinsic == Intrinsic::Memcpy;
+            const bool mv = cp || fn.intrinsic == Intrinsic::Memmove;
             const char* what = cp ? "memcpy" : mv ? "memmove" : "memset";
             if (args.size() < 3)
-                boom("internal: " + std::string(nm) + " takes (dest, src / byte, count)");
+                boom("internal: " + std::string(fn.name) + " takes (dest, src / byte, count)");
             // #2513 — the count is a `size_t`: all of its 64 bits are a
             // magnitude. Read as signed, `(size_t)-1` was a negative
             // count and the call did nothing; it is a range far past the
@@ -3951,7 +3903,7 @@ private:
                            n, boom_fail());
             return true;
         }
-        if (nm == "__cpplet_static_assert_message") {
+        case Intrinsic::StaticAssertMessage: {
             // #2300 T7d-1 — P2741 ([dcl.pre]/12): a static_assert's message
             // is `M.data()` / `M.size()` of its message expression `M`
             // (desugar_static_assert_messages). Both operands are explicit:
@@ -3965,14 +3917,15 @@ private:
             have_static_assert_message_ = true;
             out = Value{}; return true;
         }
-        if (nm == "__cpplet_write_stdout" || nm == "__cpplet_write_stderr") {
+        case Intrinsic::WriteStdout:
+        case Intrinsic::WriteStderr: {
             if (args.size() >= 2
                 && ir::holds_alternative<GuestAddr>(args[0].payload)) {
                 std::int64_t count = to_int(args[1]);
                 if (to_bool(args[0]) && count > 0) {
                     const std::string buf = read_str(args[0], args[1]);
                     if (auto* h = shared_->runtime_host) {
-                        if (nm == "__cpplet_write_stderr")
+                        if (fn.intrinsic == Intrinsic::WriteStderr)
                             h->write_stderr(buf.data(), (std::int64_t)buf.size());
                         else
                             h->write_stdout(buf.data(), (std::int64_t)buf.size());
@@ -3980,7 +3933,7 @@ private:
                         // No host installed: fall back to direct host
                         // streams so constexpr eval / unit-test paths
                         // that don't wire a host still observe output.
-                        std::FILE* dest = (nm == "__cpplet_write_stderr")
+                        std::FILE* dest = (fn.intrinsic == Intrinsic::WriteStderr)
                                               ? stderr : stdout;
                         std::fwrite(buf.data(), 1, buf.size(), dest);
                         std::fflush(dest);
@@ -3989,7 +3942,7 @@ private:
             }
             out = Value{}; return true;
         }
-        if (nm == "__cpplet_read_stdin_byte") {
+        case Intrinsic::ReadStdinByte: {
             out = Value{};
             int byte = shared_->runtime_host
                 ? shared_->runtime_host->read_stdin_byte()
@@ -3997,7 +3950,7 @@ private:
             out.payload = Wide::from_i64(static_cast<std::int64_t>(byte));
             return true;
         }
-        if (nm == "__cpplet_time_now") {
+        case Intrinsic::TimeNow: {
             // signature: long long __cpplet_time_now().
             // Wall-clock seconds since the Unix epoch; backs
             // `std::time` in std/ctime (#841). Like the stdio arms
@@ -4011,7 +3964,7 @@ private:
                 : static_cast<std::int64_t>(std::time(nullptr)));
             return true;
         }
-        if (nm == "__cpplet_parse_double") {
+        case Intrinsic::ParseDouble: {
             // signature:
             //   double __cpplet_parse_double(const char* text, long long len,
             //                                int kind, long long* result)
@@ -4035,7 +3988,7 @@ private:
             out.payload = v;
             return true;
         }
-        if (nm == "__cpplet_parse_long_double") {
+        case Intrinsic::ParseLongDouble: {
             // signature (#2300 T5):
             //   long double __cpplet_parse_long_double(const char* text,
             //       long long len, long long* result)
@@ -4075,8 +4028,18 @@ private:
             store_result_pair(fn, 2, args[2], consumed, range_error);
             return true;
         }
-        const int mk = math_intrinsic_kind(nm);
-        if (mk >= 0) {
+        case Intrinsic::MathFloat:
+        case Intrinsic::MathDouble:
+        case Intrinsic::MathLongDouble:
+        case Intrinsic::MathFloat32:
+        case Intrinsic::MathFloat64:
+        case Intrinsic::MathFloat128:
+        case Intrinsic::MathFloatI:
+        case Intrinsic::MathDoubleI:
+        case Intrinsic::MathLongDoubleI:
+        case Intrinsic::MathFloat32I:
+        case Intrinsic::MathFloat64I:
+        case Intrinsic::MathFloat128I: {
             // signatures (#2300 T5 review B1, round 2 B5), F = float /
             // double / long double / _Float32 / _Float64 / _Float128 for
             // the f / d / ld / f32 / f64 / f128 prefix (#2572):
@@ -4086,8 +4049,10 @@ private:
             // of F by ir/softmath.h (op = a SoftMathOp number; `_i`
             // returns the integer result) and rounded once. Pure
             // computation: no host needed, so constant evaluation works.
-            const bool ires = (mk & 8) != 0;
-            const ::target::FloatKind fk = math_kind(mk & 7);
+            MathIntrinsic which;
+            (void)math_intrinsic(fn.intrinsic, which);
+            const bool ires = which.integer_result;
+            const ::target::FloatKind fk = which.kind;
             if (args.size() < (ires ? 4u : 5u)) return false;
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
@@ -4099,7 +4064,7 @@ private:
             SoftMathResult r;
             if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n,
                            tinfo().nan_rules(ff), r))
-                boom(std::string(nm) + ": unknown op "
+                boom(std::string(fn.name) + ": unknown op "
                      + std::to_string(to_int(args[0])));
             if (ires) {
                 out = Value{};
@@ -4110,8 +4075,9 @@ private:
             }
             return true;
         }
-        if (nm == "__cpplet_format_float" || nm == "__cpplet_format_double"
-            || nm == "__cpplet_format_long_double") {
+        case Intrinsic::FormatFloat:
+        case Intrinsic::FormatDouble:
+        case Intrinsic::FormatLongDouble: {
             // signature (#2300 T5 review B1, round 2 B5):
             //   long long __cpplet_format_<F>(F v, int conv, int prec,
             //       int flags, char* out, long long cap)
@@ -4122,8 +4088,8 @@ private:
             // shortest; flags = kSoftFmt*. Returns the full length.
             if (args.size() < 6) return false;
             const ::target::FloatKind fk =
-                nm == "__cpplet_format_float" ? ::target::FloatKind::Float
-                : nm == "__cpplet_format_double" ? ::target::FloatKind::Double
+                fn.intrinsic == Intrinsic::FormatFloat ? ::target::FloatKind::Float
+                : fn.intrinsic == Intrinsic::FormatDouble ? ::target::FloatKind::Double
                 : ::target::FloatKind::LongDouble;
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
@@ -4138,7 +4104,7 @@ private:
             out.payload = Wide::from_i64(write_str(text, args[4], args[5]));
             return true;
         }
-        if (nm == "__cpplet_env_get") {
+        case Intrinsic::EnvGet: {
             // signature:
             //   long long __cpplet_env_get(const char* name, long long len,
             //                              char* buf, long long cap)
@@ -4176,9 +4142,33 @@ private:
         // Filesystem intrinsics — all bail when no host installed
         // (constexpr / pre-execute paths shouldn't reach FS), surfacing
         // as Placeholder via the outer dispatch returning false.
-        if (nm.size() > 12 && nm.substr(0, 12) == "__cpplet_fs_"
-            && shared_->runtime_host) {
-            return dispatch_fs_intrinsic(nm, args, fn.return_type, out);
+        case Intrinsic::FsExists:
+        case Intrinsic::FsFileType:
+        case Intrinsic::FsFileSize:
+        case Intrinsic::FsLastWriteTime:
+        case Intrinsic::FsCreateDirectory:
+        case Intrinsic::FsCreateDirectories:
+        case Intrinsic::FsRemove:
+        case Intrinsic::FsRemoveAll:
+        case Intrinsic::FsRename:
+        case Intrinsic::FsCopyFile:
+        case Intrinsic::FsCurrentPathGet:
+        case Intrinsic::FsCurrentPathSet:
+        case Intrinsic::FsCanonical:
+        case Intrinsic::FsAbsolute:
+        case Intrinsic::FsDirOpen:
+        case Intrinsic::FsDirNext:
+        case Intrinsic::FsDirClose:
+        case Intrinsic::FsFileOpen:
+        case Intrinsic::FsFileClose:
+        case Intrinsic::FsFileRead:
+        case Intrinsic::FsFileWrite:
+        case Intrinsic::FsFileSeek:
+        case Intrinsic::FsFileTell:
+        case Intrinsic::FsFileEof:
+        case Intrinsic::FsFileFlush:
+            return shared_->runtime_host
+                   && dispatch_fs_intrinsic(fn, args, out);
         }
         return false;
     }
@@ -4189,35 +4179,6 @@ private:
     // NUL-terminated.
     //   read_str  — (ptr, len) → std::string  for path-style args.
     //   write_str — write `s` into (ptr, cap), returning actual length.
-    // The <cmath> intrinsics: -1 for another name, else bits 0-2 the
-    // type (0 float, 1 double, 2 long double, 3 `_Float32`, 4 `_Float64`,
-    // 5 `_Float128` — #2572: C++23's std::floatN_t overloads compute in
-    // their OWN type's format, never through a standard type's), bit 3
-    // the `_i` form.
-    static int math_intrinsic_kind(std::string_view nm) {
-        static constexpr std::string_view kPrefix[] = {
-            "__cpplet_fmath", "__cpplet_dmath", "__cpplet_ldmath",
-            "__cpplet_f32math", "__cpplet_f64math", "__cpplet_f128math",
-        };
-        for (int k = 0; k < 6; ++k) {
-            const std::string_view p = kPrefix[k];
-            if (nm.size() < p.size() || nm.substr(0, p.size()) != p) continue;
-            const std::string_view rest = nm.substr(p.size());
-            if (rest.empty()) return k;
-            if (rest == "_i") return k | 8;
-        }
-        return -1;
-    }
-    static ::target::FloatKind math_kind(int k) {
-        switch (k) {
-        case 0: return ::target::FloatKind::Float;
-        case 1: return ::target::FloatKind::Double;
-        case 3: return ::target::FloatKind::Float32;
-        case 4: return ::target::FloatKind::Float64;
-        case 5: return ::target::FloatKind::Float128;
-        default: return ::target::FloatKind::LongDouble;
-        }
-    }
     // A non-null data pointer?
     static bool is_data_ptr(const Value& v) { return is_gptr(v); }
     // `result[0] = a; result[1] = b` through the intrinsic's `long long*`
@@ -4269,57 +4230,69 @@ private:
     }
 
     // Filesystem intrinsic dispatch.
-    bool dispatch_fs_intrinsic(std::string_view nm,
-                               const std::vector<Value>& args, TypePtr ret,
-                               Value& out) {
+    bool dispatch_fs_intrinsic(const Function& fn,
+                               const std::vector<Value>& args, Value& out) {
+        const std::string_view nm = fn.name;   // for diagnostics
+        const TypePtr ret = fn.return_type;
         auto* host = shared_->runtime_host;
         out = Value{};
-        if (nm == "__cpplet_fs_exists" && args.size() >= 2) {
+        switch (fn.intrinsic) {
+        case Intrinsic::FsExists: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(host->fs_exists(read_str(args[0], args[1]))
                               ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_file_type" && args.size() >= 2) {
+        case Intrinsic::FsFileType: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(static_cast<std::int64_t>(
                 host->fs_file_type(read_str(args[0], args[1]))));
             return true;
         }
-        if (nm == "__cpplet_fs_file_size" && args.size() >= 2) {
+        case Intrinsic::FsFileSize: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(host->fs_file_size(read_str(args[0], args[1])));
             return true;
         }
-        if (nm == "__cpplet_fs_last_write_time" && args.size() >= 2) {
+        case Intrinsic::FsLastWriteTime: {
+            if (args.size() < 2) return false;
             out.payload =
                 Wide::from_i64(host->fs_last_write_time(read_str(args[0], args[1])));
             return true;
         }
-        if (nm == "__cpplet_fs_create_directory" && args.size() >= 2) {
+        case Intrinsic::FsCreateDirectory: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(host->fs_create_directory(read_str(args[0], args[1]))
                               ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_create_directories" && args.size() >= 2) {
+        case Intrinsic::FsCreateDirectories: {
+            if (args.size() < 2) return false;
             out.payload =
                 Wide::from_i64(host->fs_create_directories(read_str(args[0], args[1]))
                     ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_remove" && args.size() >= 2) {
+        case Intrinsic::FsRemove: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(host->fs_remove(read_str(args[0], args[1])));
             return true;
         }
-        if (nm == "__cpplet_fs_remove_all" && args.size() >= 2) {
+        case Intrinsic::FsRemoveAll: {
+            if (args.size() < 2) return false;
             out.payload = Wide::from_i64(host->fs_remove_all(read_str(args[0], args[1])));
             return true;
         }
-        if (nm == "__cpplet_fs_rename" && args.size() >= 4) {
+        case Intrinsic::FsRename: {
+            if (args.size() < 4) return false;
             out.payload =
                 Wide::from_i64(host->fs_rename(read_str(args[0], args[1]),
                                  read_str(args[2], args[3]))
                     ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_copy_file" && args.size() >= 5) {
+        case Intrinsic::FsCopyFile: {
+            if (args.size() < 5) return false;
             out.payload = Wide::from_i64(
                 host->fs_copy_file(read_str(args[0], args[1]),
                                     read_str(args[2], args[3]),
@@ -4327,7 +4300,8 @@ private:
                     ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_current_path_get" && args.size() >= 2) {
+        case Intrinsic::FsCurrentPathGet: {
+            if (args.size() < 2) return false;
             std::string buf(static_cast<std::size_t>(to_int(args[1])), '\0');
             std::int64_t got =
                 host->fs_current_path_get(buf.data(),
@@ -4338,13 +4312,15 @@ private:
             out.payload = Wide::from_i64(write_str(buf, args[0], args[1]));
             return true;
         }
-        if (nm == "__cpplet_fs_current_path_set" && args.size() >= 2) {
+        case Intrinsic::FsCurrentPathSet: {
+            if (args.size() < 2) return false;
             out.payload =
                 Wide::from_i64(host->fs_current_path_set(read_str(args[0], args[1]))
                     ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
-        if (nm == "__cpplet_fs_canonical" && args.size() >= 4) {
+        case Intrinsic::FsCanonical: {
+            if (args.size() < 4) return false;
             std::string in = read_str(args[0], args[1]);
             std::string buf(static_cast<std::size_t>(to_int(args[3])), '\0');
             std::int64_t got =
@@ -4356,7 +4332,8 @@ private:
             out.payload = Wide::from_i64(write_str(buf, args[2], args[3]));
             return true;
         }
-        if (nm == "__cpplet_fs_absolute" && args.size() >= 4) {
+        case Intrinsic::FsAbsolute: {
+            if (args.size() < 4) return false;
             std::string in = read_str(args[0], args[1]);
             std::string buf(static_cast<std::size_t>(to_int(args[3])), '\0');
             std::int64_t got =
@@ -4373,12 +4350,14 @@ private:
         // the run's host handle table, handed to the guest as the value
         // of its `__cpplet_DIR*` / `std::FILE*` (std/__cpplet_host): never
         // a host address, so an ILP32 pointer holds it whole.
-        if (nm == "__cpplet_fs_dir_open" && args.size() >= 2) {
+        case Intrinsic::FsDirOpen: {
+            if (args.size() < 2) return false;
             out = host_handle_value(ret, host->fs_dir_open(read_str(args[0], args[1])),
                                     HostHandle::Dir);
             return true;
         }
-        if (nm == "__cpplet_fs_dir_next" && args.size() >= 3) {
+        case Intrinsic::FsDirNext: {
+            if (args.size() < 3) return false;
             void* h = host_handle(args[0], HostHandle::Dir, nm);
             std::int64_t cap = to_int(args[2]);
             std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
@@ -4390,22 +4369,26 @@ private:
             out.payload = Wide::from_i64(write_str(buf, args[1], args[2]));
             return true;
         }
-        if (nm == "__cpplet_fs_dir_close" && args.size() >= 1) {
+        case Intrinsic::FsDirClose: {
+            if (args.size() < 1) return false;
             host->fs_dir_close(close_host_handle(args[0], HostHandle::Dir, nm));
             return true;
         }
-        if (nm == "__cpplet_fs_file_open" && args.size() >= 3) {
+        case Intrinsic::FsFileOpen: {
+            if (args.size() < 3) return false;
             out = host_handle_value(ret,
                                     host->file_open(read_str(args[0], args[1]),
                                                     static_cast<int>(to_int(args[2]))),
                                     HostHandle::File);
             return true;
         }
-        if (nm == "__cpplet_fs_file_close" && args.size() >= 1) {
+        case Intrinsic::FsFileClose: {
+            if (args.size() < 1) return false;
             host->file_close(close_host_handle(args[0], HostHandle::File, nm));
             return true;
         }
-        if (nm == "__cpplet_fs_file_read" && args.size() >= 3) {
+        case Intrinsic::FsFileRead: {
+            if (args.size() < 3) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
             std::int64_t cap = to_int(args[2]);
             std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
@@ -4415,34 +4398,41 @@ private:
             out.payload = Wide::from_i64(write_str(buf, args[1], args[2]));
             return true;
         }
-        if (nm == "__cpplet_fs_file_write" && args.size() >= 3) {
+        case Intrinsic::FsFileWrite: {
+            if (args.size() < 3) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
             std::string buf = read_str(args[1], args[2]);
             out.payload = Wide::from_i64(host->file_write(h, buf.data(),
                 static_cast<std::int64_t>(buf.size())));
             return true;
         }
-        if (nm == "__cpplet_fs_file_seek" && args.size() >= 3) {
+        case Intrinsic::FsFileSeek: {
+            if (args.size() < 3) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(host->file_seek(h, to_int(args[1]),
                                             static_cast<int>(to_int(args[2]))));
             return true;
         }
-        if (nm == "__cpplet_fs_file_tell" && args.size() >= 1) {
+        case Intrinsic::FsFileTell: {
+            if (args.size() < 1) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(host->file_tell(h));
             return true;
         }
-        if (nm == "__cpplet_fs_file_eof" && args.size() >= 1) {
+        case Intrinsic::FsFileEof: {
+            if (args.size() < 1) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(static_cast<std::int64_t>(host->file_eof(h)));
             return true;
         }
-        if (nm == "__cpplet_fs_file_flush" && args.size() >= 1) {
+        case Intrinsic::FsFileFlush: {
+            if (args.size() < 1) return false;
             host->file_flush(host_handle(args[0], HostHandle::File, nm));
             return true;
         }
-        return false;
+        default:
+            return false;
+        }
     }
     // ---- #2300 T7b — the host handle table (§1.5) ----------------------
     // A new host object as the guest's handle value: a fresh address of
@@ -4626,8 +4616,7 @@ private:
                     indeterminate_use("an argument of `" + std::string(fn.name) + "`");
         // #2419 — a replaceable form the program did not replace whose
         // default behaviour calls another form the program DID replace.
-        if (!fn.body && !fn.owning_class && replaced_alloc_fns().any
-            && detail::callable_select::is_executor_served_allocation_fn(fn)) {
+        if (is_allocation_intrinsic(fn.intrinsic) && replaced_alloc_fns().any) {
             std::vector<Value> fargs;
             if (const Function* to = forwarded_alloc_fn(fn, args, fargs)) {
                 pending_result_dst_ = result_dst;
@@ -4682,7 +4671,7 @@ private:
             }
             // #2300 T7d-4 — `this` is a byte address (or null): no class
             // object is a host cell.
-            if (i == 0 && fn.owning_class && p->name == "this") {
+            if (i == 0 && fn.owning_class && takes_this(fn)) {
                 this_val = val;
             }
             // #2300 T7e — every parameter is a frame slot: a by-value
@@ -5314,11 +5303,7 @@ private:
                 // object is zeroed first ([dcl.init]/9).
                 const Function* cf = n.callee;
                 const bool zero_first =
-                    childVals.empty() && cf
-                    && (cf->implicitly_declared
-                        || detail::callable_select::is_explicitly_defaulted(cf)
-                        || (cf->ast_back && cf->owning_class
-                            && cf->ast_back == cf->owning_class->ast_back));
+                    childVals.empty() && cf && cf->is_compiler_defined;
                 default_init_bytes(bp.gaddr(), bp.btype(),
                                    n.callee->body ? NsdmiMode::CtorOwned
                                                   : NsdmiMode::Eager,
@@ -6425,8 +6410,10 @@ private:
         const AllocFnForm form = alloc_fn_form(fn);
         if (form.other || args.empty()) return nullptr;
         const ReplacedAllocFns& r = replaced_alloc_fns();
-        const bool is_new = fn.name.rfind("operator new", 0) == 0;
-        const bool array = fn.name.back() == ']';
+        const bool is_new = fn.intrinsic == Intrinsic::OperatorNew
+                            || fn.intrinsic == Intrinsic::OperatorNewArray;
+        const bool array = fn.intrinsic == Intrinsic::OperatorNewArray
+                           || fn.intrinsic == Intrinsic::OperatorDeleteArray;
         const bool al = form.align;
         // The alignment argument: after the size / the pointer, and after
         // the size of a sized deallocation function.
@@ -6892,10 +6879,9 @@ private:
         // on a zero-filled object in silence. Trap instead, naming the
         // class; the body-less `= default` ctor #704/#1101 route here
         // keeps the yield below.
-        if (n.callee && detail::callable_select::ctor_is_declared_only(n.callee)) {
+        if (n.callee && !n.callee->undefined_ctor_reason.empty()) {
             std::string m = "new: ";
-            m += detail::callable_select::declared_only_ctor_reason(
-                n.callee->owning_class, n.callee);
+            m += n.callee->undefined_ctor_reason;
             m += " (lowering left the call to the interpreter)";
             boom(m);
         }
@@ -7173,9 +7159,7 @@ private:
         const bool terminate = (sem == 2 || sem == 3);
         bool handler_called = false;
         if (call_handler && module_) {
-            Function* invoke = nullptr;
-            for (auto& f : module_->functions)
-                if (f && f->name == "__cpp_contracts_invoke") { invoke = f.get(); break; }
+            Function* invoke = module_->contract_violation_handler;
             if (invoke && invoke->body) {
                 handler_called = true;
                 // `(int kind, int semantic, int detection, const char*
@@ -8944,9 +8928,7 @@ private:
                         start_call(*c.node, callee, std::move(seed));
                         break;
                     }
-                    if (callee->owning_class && !callee->params.empty()
-                        && callee->params[0]
-                        && callee->params[0]->name == "this")
+                    if (callee->owning_class && takes_this(*callee))
                         seed.push_back(Value{});
                     start_call(*c.node, callee, std::move(seed));
                     break;
@@ -10041,8 +10023,7 @@ private:
                     a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(pm->delta));
                     reg_.payload = a;
                     // It is a pointer to the function's class now.
-                    if (c.callee && !c.callee->params.empty() && c.callee->params[0]
-                        && c.callee->params[0]->name == "this")
+                    if (c.callee && takes_this(*c.callee))
                         reg_.type = c.callee->params[0]->type;
                 }
             }

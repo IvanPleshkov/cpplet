@@ -22,6 +22,13 @@ struct Module;
 // after the class layouts are computed.
 void make_base_adjustments_explicit(Module& m);
 
+// Stamp on the finished module what its consumers may not work out for
+// themselves (module_facts.cpp): which intrinsic a function is, whether it
+// is deleted or defined by the compiler, the resume function of a coroutine
+// frame, … A backend reads these and neither the AST nor a name. Run once,
+// at the very end of lowering: every body is in place.
+void stamp_module_facts(Module& m);
+
 // Lower a resolved AST into a Tree IR Module.
 //
 // Inputs (after the standard semantic prelude):
@@ -70,7 +77,7 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
 // condition and message, every static-local destructor. NEVER
 // candidates: destructors, virtuals, the `__…` coroutine / contract
 // helpers, `unhandled_exception` and the class allocation functions —
-// the five families cps_interp.cpp reaches BY NAME instead of through
+// the five families the interpreter reaches otherwise than through
 // a `callee` edge.
 //
 // The DRIVER calls it (compiler.cpp), not `lower_to_ir`, and only

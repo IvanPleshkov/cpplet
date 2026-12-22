@@ -1,4 +1,4 @@
-#include "semantics/coroutine_frame_layout.h"
+#include "ir/coroutine_frame_layout.h"
 #include "semantics/lower_coroutines.h"
 
 #include <algorithm>
@@ -6737,9 +6737,9 @@ std::vector<PendingMemberFrame> pending_member_frames;
 // `coro_synth_key` derives from it: the second one made takes the first
 // free `_2`, `_3` … suffix, and `process_funcdef` reads the key back
 // here instead of deriving it again. Keys are unique across the whole
-// translation unit, because the interpreter finds a frame's resume
-// function by name in the whole module (cps_interp.cpp
-// `coro_resume_fn`).
+// translation unit, because a frame class is linked to its resume
+// function by name over the whole module (src/ir/module_facts.cpp
+// `link_coroutine_frames`).
 std::unordered_map<const Node*, std::string> synth_key_of;
 std::unordered_set<std::string> synth_keys_used;
 

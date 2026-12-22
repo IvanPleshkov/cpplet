@@ -1,7 +1,7 @@
 # Code generation: a second backend (#303)
 
 Status: **IN PROGRESS**, 2026-12-22. The owner gave the go-ahead for step 0
-(§9), which is under way; nothing after it is implemented. §0 lists the
+(§9), which has landed; nothing after it is implemented. §0 lists the
 decisions: 1, 5 and 6 are made, the others are recommendations that everything
 after §0 assumes. Line numbers are those of 873ab0a1.
 
@@ -512,7 +512,7 @@ again.
 
 | Step | Content | Done when | Size |
 |---|---|---|---|
-| 0 | Preparation, no change in behaviour: split `Backend`; intrinsics as an enum on `Function`; AST-backed facts stamped on the Tree IR; direct links to the coroutine resume function; correct the #288 claim in build-system.md | all suites unchanged; cps_interp includes nothing from semantics/ except the reflection registry | M |
+| 0 | **Landed.** Preparation, no change in behaviour: split `Backend`; intrinsics as an enum on `Function`; AST-backed facts stamped on the Tree IR; direct links to the coroutine resume function; correct the #288 claim in build-system.md | all suites unchanged; cps_interp includes nothing from semantics/ except the reflection registry | M |
 | 1 | LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
 | 2 | Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
 | 3 | Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
