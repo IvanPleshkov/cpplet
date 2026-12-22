@@ -1,9 +1,9 @@
 # Code generation: a second backend (#303)
 
-Status: **PROPOSED**, 2026-12-22. Nothing here is implemented, and step 0 (§9)
-waits for the owner's go-ahead. §0 lists the decisions: 1, 5 and 6 are made, the
-others are recommendations that everything after §0 assumes. Line numbers are
-those of 873ab0a1.
+Status: **IN PROGRESS**, 2026-12-22. The owner gave the go-ahead for step 0
+(§9), which is under way; nothing after it is implemented. §0 lists the
+decisions: 1, 5 and 6 are made, the others are recommendations that everything
+after §0 assumes. Line numbers are those of 873ab0a1.
 
 ## 0. Decisions
 
@@ -32,8 +32,8 @@ Decision 1 is the one that is expensive to change later.
 - **A finished module.** After `drop_unreferenced_instance_bodies`
   (compiler.cpp) nothing adds functions to the `ir::Module` any more.
 
-The last point corrects docs/build-system.md, which calls #288 (lowering calls
-back into semantics) a hard prerequisite. It is a prerequisite for a clean
+The last point settles #288 (lowering calls back into semantics), which
+docs/build-system.md used to call a hard prerequisite. It is a prerequisite for a clean
 *front end*. A code generator starts from the finished module, after those
 calls are over, so #288 does not block it.
 

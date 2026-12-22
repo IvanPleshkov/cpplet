@@ -309,8 +309,8 @@ buffer, e.g. the 198-TU ladder under heaptrack) ·
 becomes the guest program's `argv[1..]`, with `argv[0]` = the primary
 input path. `int main()` and `int main(int, char**)` both work; any
 other arity — including a third `envp` — is a hard error. Marshalling
-into guest char cells lives in `CpsInterpBackend::evaluate_main`, not
-in the driver, because the cells must live in the backend's own heap —
+into guest memory lives in `CpsInterpBackend::run`, not
+in the driver, because the characters must live in the guest's own memory —
 #843. In a test's `.args` file a bare `--` line splits cpplet flags from the
 guest tail, which run-one.sh / run-unit.sh append after the input path.)
 

@@ -165,8 +165,8 @@ public:
     // argv[0] = this compilation's primary input path (the single-TU
     // input, or the first TU under `--program`) followed by this list;
     // `int main()` ignores it, and so does every dump mode. The
-    // marshalling into guest cells happens in the backend — see
-    // `CpsInterpBackend::evaluate_main`.
+    // marshalling into guest memory is the runner's — see
+    // `ProgramRunner::run`.
     void set_guest_args(std::vector<std::string> a) {
         guest_args_ = std::move(a);
     }

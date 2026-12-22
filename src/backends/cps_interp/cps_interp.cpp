@@ -59,7 +59,7 @@ const IrNode* g_step_node = nullptr;
 // #951 — the module whose `tu_paths` turn a node's `tu_index` into a
 // file name. Same reason as `g_step_node` above: these two reporters
 // are free functions and cannot reach interpreter state. Parked by
-// `compile_module`, and null until then, in which case every location
+// `load`, and null until then, in which case every location
 // falls back to the bare `line:col` a single-TU run already prints.
 const Module* g_loc_module = nullptr;
 
@@ -11427,8 +11427,8 @@ std::vector<Value> build_guest_argv(Shared& sh,
     }
 }
 
-// The shared tail of `evaluate` / `evaluate_main`: main is already
-// spawned as tid 0 on `sched`; run the program and latch its result.
+// main is already spawned as tid 0 on `sched`: run the program and latch
+// its result.
 Value run_spawned_program(Scheduler& sched, int main_tid,
                           ExecutionLiveness& live) {
     // [basic.start.dynamic] (#483) — `spawn` only pushes main's entry
@@ -11494,7 +11494,7 @@ Value run_spawned_program(Scheduler& sched, int main_tid,
 
 }  // namespace
 
-void CpsInterpBackend::compile_module(const Module& m) {
+void CpsInterpBackend::load(const Module& m) {
     module_ = &m;
     layout_frames(m);   // #2300 T7b
     // #951 — `boom` / `loc_suffix` are free functions with no path to
@@ -11503,30 +11503,35 @@ void CpsInterpBackend::compile_module(const Module& m) {
     g_loc_module = &m;
 }
 
-Value CpsInterpBackend::evaluate(const Function& fn,
-                                 const std::vector<Value>& args) {
-    Scheduler sched(module_, symbols_, runtime_host_);
-    const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
-    return run_spawned_program(sched, main_tid, liveness_);
-}
-
-// #843 — same run, but `main`'s two parameters are bound to a guest argv
-// built inside this Scheduler's memory first. Header has the contract.
-Value CpsInterpBackend::evaluate_main(const Function& fn,
-                                      const std::vector<std::string>& args) {
-    if (fn.params.size() != 2)
-        throw std::runtime_error(
-            "cps-interp: evaluate_main needs an `int main(int, char**)` entry");
-    Scheduler sched(module_, symbols_, runtime_host_);
-    // Must precede `spawn`: the pointers below have to name cells that
-    // already exist when main's frame binds its parameters.
-    std::vector<Value> argv = build_guest_argv(sched.shared(), module_->target, fn, args);
-    const int main_tid = sched.spawn(fn, argv);   // main thread = tid 0
-    return run_spawned_program(sched, main_tid, liveness_);
+RunResult CpsInterpBackend::run(const Module& m,
+                                const std::vector<std::string>& argv,
+                                RuntimeHost& host) {
+    if (module_ != &m) load(m);
+    RunResult out;
+    try {
+        if (!m.entry)
+            throw std::runtime_error("cps-interp: the module has no entry point");
+        const Function& fn = *m.entry;
+        Scheduler sched(module_, symbols_, &host);
+        // Must precede `spawn`: the pointers have to name guest memory
+        // that already exists when main's frame binds its parameters.
+        std::vector<Value> args;
+        if (fn.params.size() == 2)
+            args = build_guest_argv(sched.shared(), module_->target, fn, argv);
+        const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
+        const Value result = run_spawned_program(sched, main_tid, out.liveness);
+        const Wide* w = ir::get_if<Wide>(&result.payload);
+        out.exit_code = w ? static_cast<int>(w->lo & 0xff) : 0;
+    } catch (const std::exception& e) {
+        // An empty `what()` marks a termination whose diagnostic was
+        // already printed (C2 / P2900 P9 `__cpplet_terminate`).
+        out.failure = e.what();
+    }
+    return out;
 }
 
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
-    if (!module_) throw std::runtime_error("cps-interp: compile_module not called");
+    if (!module_) throw std::runtime_error("cps-interp: no module loaded");
     Machine machine(module_, symbols_);
     // Everything that reaches `evaluate_expr` is a compile-time
     // evaluation — static_assert conditions, NTTP folding, constexpr

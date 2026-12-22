@@ -23,8 +23,8 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)× to fixpoint (`--max-resolve-rounds`, default 8; hitting it = error) |
 | **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
 | **FINAL** | mark_dependent_names · fold_intrinsics · evaluate_if_constexpr (#876 — the INST-segment run cannot see instances the picker materialises during CHAIN/CB200, so a deduced-arg function template's `if constexpr` is folded only here) |
-| **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · fold_enum_constants_with_backend · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
-| **RUN** | backend.evaluate(main) |
+| **LOWER** | lower_to_ir · load_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · fold_enum_constants_with_backend · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
+| **RUN** | ProgramRunner::run |
 
 ### Error gates between segments (#299)
 

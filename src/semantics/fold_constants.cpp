@@ -2,6 +2,7 @@
 #include "parser/literal_value.h"
 
 #include "diagnostics/diagnostics.h"
+#include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 #include "ir/softfloat.h"
 #include "semantics/ast_helpers.h"
@@ -5637,7 +5638,7 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
 //
 // Lowers AST expressions to a small standalone ir::IrNode (no locals,
 // no this-pointer) referencing functions already collected in the
-// existing Module, then asks Backend.evaluate_expr for the value.
+// existing Module, then asks ConstantEvaluator::evaluate_expr for the value.
 // Only handles the shapes that actually appear in NTTP cond context:
 // literals, arithmetic, comparisons, logical, unary, and direct calls
 // to free functions whose ir::Function is in `module`.
@@ -6211,7 +6212,7 @@ void validate_floating_integral_nttp_args(const Node& tid, Diagnostics& diag,
 }
 
 NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
-                               ir::Backend& backend, Diagnostics& /*diag*/) {
+                               ir::ConstantEvaluator& backend, Diagnostics& /*diag*/) {
     auto ir_expr = lower_for_fold(expr, m);
     if (!ir_expr) return nullptr;
     try {
@@ -6244,7 +6245,7 @@ namespace {
 
 // Fold only calls within an enumerator initializer. The typed AST folder
 // remains responsible for arithmetic, sibling references and enum promotion.
-bool fold_enum_calls(Node& n, ir::Module& module, ir::Backend& backend,
+bool fold_enum_calls(Node& n, ir::Module& module, ir::ConstantEvaluator& backend,
                      Diagnostics& diag, bool in_initializer = false,
                      const Node* enum_decl = nullptr) {
     if (n.kind == NodeKind::EnumDecl) enum_decl = &n;
@@ -6295,7 +6296,7 @@ bool fold_enum_calls(Node& n, ir::Module& module, ir::Backend& backend,
 } // namespace
 
 bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
-                                      ir::Module& module, ir::Backend& backend,
+                                      ir::Module& module, ir::ConstantEvaluator& backend,
                                       Diagnostics& diag) {
     bool changed = fold_enum_calls(root, module, backend, diag);
     for (const auto& inst : registry.entries()) {
@@ -6322,7 +6323,7 @@ namespace {
 // it stops at the first parameter that is not a non-type one with a
 // default the backend folds.
 bool append_backend_folded_defaults(Node& call, ir::Module& module,
-                                    ir::Backend& backend, Diagnostics& diag) {
+                                    ir::ConstantEvaluator& backend, Diagnostics& diag) {
     if (call.kind != NodeKind::CallExpr || call.resolved_decl
         || call.children.empty() || !call.children[0]) return false;
     Node& tid = *call.children[0];
@@ -6382,7 +6383,7 @@ bool append_backend_folded_defaults(Node& call, ir::Module& module,
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   ir::Module& module,
-                                                  ir::Backend& backend,
+                                                  ir::ConstantEvaluator& backend,
                                                   Diagnostics& diag,
                                                   const Node* owner) {
     bool changed = false;
@@ -6432,7 +6433,7 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
 
 bool fold_template_arg_constants_with_backend(Node& n,
                                                 ir::Module& module,
-                                                ir::Backend& backend,
+                                                ir::ConstantEvaluator& backend,
                                                 Diagnostics& diag) {
     return fold_template_arg_constants_with_backend_rec(n, module, backend,
                                                         diag, nullptr);
@@ -6441,7 +6442,7 @@ bool fold_template_arg_constants_with_backend(Node& n,
 namespace {
 
 bool fold_instance_args_rec(Node& n, ir::Module& module,
-                                 ir::Backend& backend,
+                                 ir::ConstantEvaluator& backend,
                                  InstanceRegistry& registry,
                                  const Node* owner = nullptr) {
     bool changed = false;
@@ -6476,7 +6477,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
 
 bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
                                                    ir::Module& module,
-                                                   ir::Backend& backend) {
+                                                   ir::ConstantEvaluator& backend) {
     bool any = false;
     for (const auto& inst : registry.entries()) {
         if (!inst || inst->pruned || !inst->tree) continue;
@@ -6591,7 +6592,7 @@ bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
 
 bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                                  ir::Module& module,
-                                 ir::Backend& backend, Diagnostics& diag,
+                                 ir::ConstantEvaluator& backend, Diagnostics& diag,
                                  bool in_template) {
     if (is_consteval_wrapper(n)) return false;
     // #3247 r2 — the closure class `lower_lambdas` hoisted from a lambda
@@ -6669,7 +6670,7 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
 bool enforce_consteval_calls(Node& n,
                               const SymbolTable& st,
                               ir::Module& module,
-                              ir::Backend& backend,
+                              ir::ConstantEvaluator& backend,
                               Diagnostics& diag) {
     return enforce_consteval_calls_rec(n, st, module, backend, diag,
                                        /*in_template=*/false);

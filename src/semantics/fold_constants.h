@@ -15,7 +15,7 @@ struct Declaration;
 
 namespace ir {
 struct Module;
-class Backend;
+class ConstantEvaluator;
 }
 
 namespace semantics {
@@ -550,20 +550,20 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
                                             std::size_t from);
 
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built
-// ir::Module + Backend to evaluate `CallExpr`-bearing template args.
-// Run AFTER the first lower_to_ir + backend.compile_module so callee
+// ir::Module + ConstantEvaluator to evaluate `CallExpr`-bearing template args.
+// Run AFTER the first lower_to_ir + ConstantEvaluator::load so callee
 // Function*'s exist; the function returns true iff at least one
 // template-arg slot was replaced (caller then re-instantiates and
 // re-lowers to pick up the new specialisations).
 bool fold_template_arg_constants_with_backend(Node& root,
                                                ir::Module& module,
-                                               ir::Backend& backend,
+                                               ir::ConstantEvaluator& backend,
                                                Diagnostics& diag);
 
 // Evaluate constexpr calls in enumerator initializers after function bodies
 // exist. Arithmetic and enum identity still go through enumerator_value.
 bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
-                                      ir::Module& module, ir::Backend& backend,
+                                      ir::Module& module, ir::ConstantEvaluator& backend,
                                       Diagnostics& diag);
 
 // c6f1p r2 — the same backend fold over every INSTANCE tree. A template
@@ -584,7 +584,7 @@ bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
 // wave 1 on the unfolded argument. True iff any argument was replaced.
 bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
                                                    ir::Module& module,
-                                                   ir::Backend& backend);
+                                                   ir::ConstantEvaluator& backend);
 
 // Phase N v4 — `consteval` enforcement. Walks the AST and for every
 // CallExpr whose callee resolves to a `consteval` function:
@@ -603,7 +603,7 @@ bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
 bool enforce_consteval_calls(Node& root,
                               const SymbolTable& st,
                               ir::Module& module,
-                              ir::Backend& backend,
+                              ir::ConstantEvaluator& backend,
                               Diagnostics& diag);
 
 }  // namespace semantics

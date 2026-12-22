@@ -527,21 +527,23 @@ formatted-output path works today.
 ## Backend contract & ABI
 
 The Tree IR plus the intrinsics surface form the named contract a
-second backend implements. The `Backend` interface already exists
-(ir.h:1010): `compile_module` (ir.h:1017) ingests the module,
-`evaluate` (ir.h:1023) runs one function call — both `--execute` and
-the constexpr engine route through it — and `evaluate_expr`
-(ir.h:1032) materializes standalone expressions. The compile-time half
-of the intrinsics surface (`__is_*` traits and friends) folds away
-before IR, in `semantics::fold_intrinsics`
-(src/semantics/intrinsics.cpp, invoked from `run_pipeline`,
-compiler.cpp:805), so a backend only ever sees the runtime
-`__cpplet_*` half described under "C dependencies".
+second backend implements; the design of that backend is
+[design/codegen.md](design/codegen.md). What executes or consumes a
+module sits behind two interfaces since step 0 of that design:
+`ir::ConstantEvaluator` (src/ir/constant_evaluator.h) — constant
+expressions, always the interpreter, whatever generates the code — and
+`ProgramRunner` (src/backends/program_runner.h) — `--execute`. A code
+generator gets an interface of its own: it produces files and runs
+nothing. The compile-time half of the intrinsics surface (`__is_*`
+traits and friends) folds away before IR, in
+`semantics::fold_intrinsics` (src/semantics/intrinsics.cpp, invoked from
+`run_pipeline`), so a backend only ever sees the runtime `__cpplet_*`
+half described under "C dependencies".
 
 Exception handling is the model case, and it is already structural in
-the IR: `Throw` (ir.h:423), `Try` (ir.h:432), `Catch` (ir.h:438), plus
+the IR: `Throw`, `Try`, `Catch` (src/ir/ir.h), plus
 the per-scope `cleanup` vectors. The contract comment block above those
-kinds (ir.h:397-422) states the rule this axis generalizes: every EH
+kinds states the rule this axis generalizes: every EH
 semantic is representable in the tree — handler order is child order,
 matching is `Catch::type` + `Class::base_is_public`, slicing derives
 from class layout, ctor function-try-block mem-inits are spliced into
@@ -555,10 +557,11 @@ express is the one change to reject.
 The LLVM backend is an optional plugin — the core stays
 dependency-free. One program = one LLVM module = LTO by construction;
 still no linker (ORC JIT under the same `--execute` UX, or embedded
-LLD). Its hard prerequisites are #288 (lowering must consume a
-finished semantic product instead of calling back into semantics) and
-#290 (the backend must stop reaching through `Declaration` into the
-parser AST at execution time) — neither is stage-1 work.
+LLD). It needs #290 first: a backend must not reach through
+`Declaration` into the parser AST. #288 (lowering must consume a
+finished semantic product instead of calling back into semantics) is
+NOT a prerequisite: those calls happen while the Tree IR is built, and a
+code generator starts from the finished module.
 
 ABI is an abstract target descriptor with three consumer layers,
 ordered by how deep into the compiler they reach:

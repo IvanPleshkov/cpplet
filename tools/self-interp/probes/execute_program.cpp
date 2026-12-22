@@ -6,11 +6,10 @@
 //
 //     ir::CpsInterpBackend backend;
 //     backend.set_symbol_table(&st);
-//     DefaultRuntimeHost runtime_host;
-//     backend.set_runtime_host(&runtime_host);
-//     backend.compile_module(*module);
+//     backend.load(*module);
 //     ... evaluate_static_asserts ...
-//     backend.evaluate(*module->entry, {})     // `int main()`: arity 0
+//     DefaultRuntimeHost runtime_host;
+//     backend.run(*module, argv, runtime_host)
 //
 // then asserts the guest program's RESULT and the #901 / #906 liveness
 // record (the interpreter really entered main and took transitions).
@@ -35,8 +34,8 @@
 //     — no template argument, no consteval: they would fold nothing and
 //     the re-lower block would not run); the CPPLET_UNTYPED_STRICT
 //     sites (knob unset); drop_unreferenced_instance_bodies (no
-//     instance); the arity check (main() has 0 parameters, so
-//     `evaluate(entry, {})` is the driver's route, not evaluate_main).
+//     instance); the arity check (main() has 0 parameters, so `run`
+//     marshals no argv).
 //   - evaluate_static_asserts: CALLED (no static_assert — a no-op walk,
 //     but it is the one compile-time use of the backend the RUN block
 //     makes before the program starts).
@@ -164,37 +163,27 @@ int main() {
     // ---- the RUN block of Compiler::run_pipeline ----
     ir::CpsInterpBackend backend;
     backend.set_symbol_table(&st);
-    DefaultRuntimeHost runtime_host;
-    backend.set_runtime_host(&runtime_host);
-    backend.compile_module(*m);
+    backend.load(*m);
     ir::evaluate_static_asserts(*m, backend, d);
     if (d.has_errors()) return 62;              // 62: a static_assert "failed"
 
-    ir::Value result;
-    try {
-        result = backend.evaluate(*m->entry, {});
-    } catch (const std::exception& e) {
-        std::cout << "guest trapped: " << e.what() << "\n";
+    DefaultRuntimeHost runtime_host;
+    const RunResult result = backend.run(*m, {"probe"}, runtime_host);
+    const ExecutionLiveness& live = result.liveness;
+    if (!result.failure.empty()) {
+        std::cout << "guest trapped: " << result.failure << "\n";
         return 63;                              // 63: the guest program trapped
     }
-    // #2300 T5 — an integer register value is an `ir::Wide`. Since T7e
-    // stage 3 `Value::payload` is an `ir::Payload`, not a `std::variant`:
-    // its accessor is `ir::get_if` (#1951 — `std::get_if` stopped
-    // compiling on the host; cpplet's own over-permissive `std::get_if`
-    // kept accepting it).
-    const ir::Wide* rv = ir::get_if<ir::Wide>(&result.payload);
-    if (!rv) return 64;                         // 64: main's value is not an int
-    const ExecutionLiveness& live = backend.liveness();
     if (!live.entered_main) return 65;          // 65: the interpreter never entered main
     if (live.transitions == 0) return 66;       // 66: the interpreter took no step
     if (live.completion != ExecutionLiveness::Completion::Returned)
         return 67;                              // 67: the run did not complete by return
     if (d.has_errors()) return 68;              // 68: the run left a diagnostic
-    if (*rv != ir::Wide::from_i64(42)) return 69;   // 69: the guest returned the wrong value
+    if (result.exit_code != 42) return 69;          // 69: the guest returned the wrong value
 
     std::cout << "kids=" << root->children.size()
               << " functions=" << m->functions.size()
-              << " result=" << rv->low_i64()
+              << " result=" << result.exit_code
               << " steps=" << (live.transitions > 0 ? "nonzero" : "zero")
               << " errs=" << (d.has_errors() ? 1 : 0) << "\n";
     return 42;

@@ -69,12 +69,11 @@ compile-time eval site).
   `class_layout`). A pointer to member is a type of its own
   (`Type::member_of`), sized by the ABI (#2291). IR uses field indices
   for struct access.
-- **`ir::Backend` abstract interface** with `compile_module()` +
-  `evaluate(fn, args) → Value`. The interface is kept intentionally
-  small so swapping in an additional backend later is mechanical —
-  but no second backend is planned, and `CpsInterpBackend` is the
-  permanent home for both runtime execution and every compile-time
-  eval site.
+- **Two interfaces over a module**, both implemented by
+  `CpsInterpBackend`: `ir::ConstantEvaluator` (`load`, `evaluate_expr`,
+  `evaluate_to_string`; every compile-time evaluation) and
+  `ProgramRunner` (`run`; `--execute`). A code generator is neither —
+  see [design/codegen.md](design/codegen.md) §2.2.
 - **No optimisations** at any backend level. Keeps complexity low.
 - **No templates in IR.** Template instantiation already produces
   concrete declarations; lowering walks those instances directly.
@@ -84,17 +83,18 @@ compile-time eval site).
 ```
 src/ir/
   ir.h, ir.cpp        // Type, TypeArena, Value, IrNode, Variable,
-                      // Field, Class, Function, GlobalVar, Module,
-                      // Backend abstract interface.
+                      // Field, Class, Function, GlobalVar, Module.
+  constant_evaluator.h // ConstantEvaluator interface
   lower.h, lower.cpp  // AST + SymbolTable + InstanceRegistry → Module.
                       // The Lowerer is split across lower_*.cpp;
                       // lower_internal.h documents the phase order.
   dump.h, dump.cpp    // Module → s-expression text
   constexpr_eval.h, .cpp  // backend-agnostic compile-time eval passes
 src/backends/
+  program_runner.h     // ProgramRunner interface, RunResult
   interp_ops.h, .cpp   // backend-agnostic leaf ops over ir::Value
   cps_interp/
-    cps_interp.h, .cpp // CpsInterpBackend : ir::Backend
+    cps_interp.h, .cpp // CpsInterpBackend : ConstantEvaluator, ProgramRunner
 ```
 
 ## Phases / status
@@ -103,7 +103,7 @@ src/backends/
 ✅ done
 
 - [src/ir/ir.h](../src/ir/ir.h): Type, TypeArena, Value, IrNode,
-  Variable, Field, Class, Function, GlobalVar, Module, Backend.
+  Variable, Field, Class, Function, GlobalVar, Module.
 - [src/ir/ir.cpp](../src/ir/ir.cpp): TypeArena dedup stubs
   (linear-search; Phase 1 swaps in hash maps).
 - 506/506 tests still pass; build clean.
@@ -575,7 +575,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   exception handler` diagnostic.
   **Uncaught throw** propagates up out of `run_function` (frame
   popped via `try`/`catch (...)` guard) and reaches
-  [`CpsInterpBackend::evaluate`](../src/backends/cps_interp/cps_interp.cpp),
+  [`CpsInterpBackend::run`](../src/backends/cps_interp/cps_interp.cpp),
   which wraps it in `std::runtime_error("terminate called after
   throwing an instance of '<rendered type>'")`. A small
   source-form `render_type` helper prints types as `int`, `Foo`,
@@ -674,7 +674,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
 
 **v1 (`static_assert`) — ✅ done.**
 - [src/ir/ir.h](../src/ir/ir.h): `StaticAssert` struct + `Module`
-  vector. `Backend::evaluate_expr(IrNode&)` — new pure-virtual for
+  vector. `ConstantEvaluator::evaluate_expr(IrNode&)` — pure-virtual for
   standalone expression eval.
 - [src/ir/lower.cpp](../src/ir/lower.cpp): new Phase-D sweep
   collects `StaticAssertDecl` at root + namespace scope, lowers
@@ -742,7 +742,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
 
 **v2.5 (NTTP function-call folding) — ✅ done.**
 - Pipeline picks up a **second wave** after the first
-  `lower_to_ir` + `backend.compile_module`. Backend is now ready
+  `lower_to_ir` + `ConstantEvaluator::load`, which is then ready
   to evaluate arbitrary IR expressions referencing the lowered
   functions.
 - [src/semantics/fold_constants.cpp](../src/semantics/fold_constants.cpp):
@@ -750,10 +750,10 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   cheap AST folder, falls back to `try_fold_via_backend` which
   lowers the expression standalone (`lower_for_fold` — local mini
   lowerer handling literals / arith / unary / `CallExpr` to free
-  functions) and dispatches to `Backend.evaluate_expr`.
+  functions) and dispatches to `ConstantEvaluator::evaluate_expr`.
 - Caller (compiler.cpp): if anything new folded, re-runs
   `instantiate_all` + `evaluate_if_constexpr` + `resolve_auto_types`
-  + `resolve_overloads` + `lower_to_ir` + `backend.compile_module`
+  + `resolve_overloads` + `lower_to_ir` + `ConstantEvaluator::load`
   so the freshly-canonicalisable instances land in the Module.
 - Tests: `nttp_function_call` golden — `compute()`,
   `helper() * helper() + 1`, mixed expressions all resolve and

@@ -912,7 +912,7 @@ enum class IrKind {
                      // predicate `std::is_constant_evaluated()` asks).
                      // No children; `type` = bool. Evaluates to true
                      // exactly when the interpreter is running a
-                     // COMPILE-TIME evaluation (`Backend::evaluate_expr`
+                     // COMPILE-TIME evaluation (`ConstantEvaluator::evaluate_expr`
                      // — static_assert conditions, NTTP folding,
                      // manifestly-constant-evaluated initializers) and
                      // false during the `--execute` run.
@@ -2429,7 +2429,7 @@ TypePtr function_type_of(TypeArena& a, const Function& fn);
 
 // A single `static_assert(cond, "msg")` at top-level or inside a
 // namespace. The condition is fully lowered IR; the constexpr pass
-// hands it to a Backend's evaluate_expr() to materialise its value.
+// hands it to ConstantEvaluator::evaluate_expr() to materialise its value.
 struct StaticAssert {
     IrNodePtr        cond;
     // Fast-path: literal `static_assert(cond, "text")` — message slot was
@@ -2763,59 +2763,5 @@ struct ReplacedAllocFns {
     }
 };
 ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m);
-
-// =============================================================================
-// Backend interface
-// =============================================================================
-
-// Abstract target backend. Concrete impls (TreeInterp, future
-// WasmBackend, etc.) plug in here. Constexpr eval clients never see
-// a concrete backend — only this interface.
-class Backend {
-public:
-    virtual ~Backend() = default;
-
-    // AOT path: ingest the whole Module. For TreeInterp this is
-    // mostly bookkeeping (store the pointer, validate). For codegen
-    // backends this is where bytecode / native code is emitted.
-    virtual void compile_module(const Module& m) = 0;
-
-    // JIT path: execute one function call. Both `--execute main` and
-    // the constexpr engine route through here. Throws (or returns a
-    // sentinel Value, TBD) on hitting a Placeholder or unsupported
-    // node — backends should be conservative and never crash.
-    virtual Value evaluate(const Function& fn,
-                           const std::vector<Value>& args) = 0;
-
-    // NOTE (#843) — running `main(int argc, char** argv)` does NOT go
-    // through this method, and deliberately isn't part of this
-    // interface. A guest `char**` must point at storage the BACKEND
-    // owns (for the interpreter: `Value` cells in its own heap, one
-    // cell per `char`), and that storage does not exist until the
-    // backend has built its execution state — so the driver cannot
-    // hand `evaluate` a ready-made `std::vector<Value>` argv. Guest
-    // argv marshalling therefore lives on the concrete backend as
-    // `CpsInterpBackend::evaluate_main(fn, std::vector<std::string>)`,
-    // which takes HOST strings and does the cell-building inside.
-    // A future codegen backend needs the same entry point in its own
-    // storage model; promote it to a virtual here when there is a
-    // second implementation to share it with.
-
-    // Standalone expression evaluation. Used by the constexpr engine
-    // (static_assert, future NTTP arithmetic / `if constexpr`) to
-    // materialise the value of an expression without wrapping it in
-    // a synthetic Function. Backends interpret in an empty
-    // function-frame; only side-effect-free, locals-free expressions
-    // are meaningful here.
-    virtual Value evaluate_expr(const IrNode& expr) = 0;
-
-    // C14 / P2741 — the message of a failed static_assert: evaluate its
-    // message expression, `__cpplet_static_assert_message(M.data(),
-    // M.size())` (#2300 T7d-1, desugar_static_assert.h), and return the
-    // characters the intrinsic copied while `M` was alive. Throws when the
-    // evaluation fails (the message is not a constant expression).
-    virtual std::optional<std::string>
-    evaluate_to_string(const IrNode& expr) = 0;
-};
 
 }  // namespace ir

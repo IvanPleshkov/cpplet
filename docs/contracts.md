@@ -50,7 +50,7 @@ does not mandate a default. cpplet v1 ships `enforce`.
   P2900 moved to bare-keyword syntax, but the AST-hoist mechanism
   carries over directly.
 - **`static_assert` is the analogue.** C14 wired
-  `Backend::evaluate_to_string` and message-expression handling;
+  `ConstantEvaluator::evaluate_to_string` and message-expression handling;
   C2's `contract_assert` is the same shape (evaluate cond at
   runtime, format the violation). The IR path for `static_assert`
   is the model.
@@ -200,7 +200,7 @@ function body. Threading contract clause conditions through it:
 
 Concept / type-checking: cond must be contextually convertible
 to `bool`. `static_assert` already exercises this path through
-`Backend::evaluate_expr` → `value_to_bool`. We reuse the same
+`ConstantEvaluator::evaluate_expr` → `value_to_bool`. We reuse the same
 coercion logic at IR-lower time rather than building a new
 type-check pass.
 
@@ -433,5 +433,5 @@ semantics.
 - cpplet analogues:
   - [reflection.md](reflection.md) — phased-tracker template
   - [`src/parser/rules/static_assert_decl.cpp`](../src/parser/rules/static_assert_decl.cpp) — C14 / P2741 (closest sibling)
-  - [`src/ir/constexpr_eval.cpp`](../src/ir/constexpr_eval.cpp) — `evaluate_to_string` Backend extension
+  - [`src/ir/constexpr_eval.cpp`](../src/ir/constexpr_eval.cpp) — `evaluate_to_string`
   - [`src/ir/lower_stmt.cpp`](../src/ir/lower_stmt.cpp) — C11's `lower_return` site for `post` injection

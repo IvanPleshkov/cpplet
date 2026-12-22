@@ -1,6 +1,7 @@
 #include "ir/constexpr_eval.h"
 
 #include "diagnostics/diagnostics.h"
+#include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 
 #include <cstdint>
@@ -22,7 +23,7 @@ DiagnosticLocation loc_of(const StaticAssert& sa) {
 
 }  // namespace
 
-void evaluate_static_asserts(Module& module, Backend& backend,
+void evaluate_static_asserts(Module& module, ConstantEvaluator& evaluator,
                               Diagnostics& diag) {
     for (const StaticAssert& sa : module.static_asserts) {
         if (!sa.cond) {
@@ -31,7 +32,7 @@ void evaluate_static_asserts(Module& module, Backend& backend,
             continue;
         }
         try {
-            Value v = backend.evaluate_expr(*sa.cond);
+            Value v = evaluator.evaluate_expr(*sa.cond);
             if (value_truth(v)) continue;   // the executor's rule (ir.h)
             std::string msg = "static_assert failed";
             if (!sa.message.empty()) {
@@ -40,14 +41,14 @@ void evaluate_static_asserts(Module& module, Backend& backend,
             } else if (sa.message_expr) {
                 // C14 / P2741 — the message expression is
                 // `__cpplet_static_assert_message(M.data(), M.size())`
-                // (#2300 T7d-1): the backend evaluates it and hands back
+                // (#2300 T7d-1): the evaluator runs it and hands back
                 // the characters it copied. An empty message adds nothing.
                 // A message whose evaluation fails is not a constant
                 // expression ([dcl.pre]/12): said, never dropped silently.
                 std::string bad;
                 std::optional<std::string> text;
                 try {
-                    text = backend.evaluate_to_string(*sa.message_expr);
+                    text = evaluator.evaluate_to_string(*sa.message_expr);
                 } catch (const std::exception& e) {
                     bad = e.what();
                 }

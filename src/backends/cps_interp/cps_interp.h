@@ -1,10 +1,10 @@
 #pragma once
 
-#include "execution_liveness.h"
+#include "backends/program_runner.h"
+#include "ir/constant_evaluator.h"
 #include "ir/ir.h"
 
 class SymbolTable;
-class RuntimeHost;
 
 namespace ir {
 
@@ -27,56 +27,30 @@ namespace ir {
 // Nothing rides host recursion or host C++ exceptions, so the whole
 // machine can be paused and resumed at any point — the prerequisite for
 // cross-call suspension and the cooperative thread scheduler.
-class CpsInterpBackend : public Backend {
+class CpsInterpBackend : public ConstantEvaluator, public ProgramRunner {
 public:
-    void compile_module(const Module& m) override;
-    Value evaluate(const Function& fn,
-                   const std::vector<Value>& args) override;
-
-    // #843 — run the program's entry point with a guest `(argc, argv)`.
-    // `args` is the HOST-side argument vector, already including
-    // argv[0]; the marshalling into guest memory happens here because
-    // the cells `argv` points at must live in this backend's own heap,
-    // which does not exist until execution state is set up (see the
-    // note on `Backend::evaluate` in ir.h). Each string becomes a
-    // NUL-terminated block of one `Value` cell per `char` — the same
-    // encoding string literals get, so `strcmp`, `strlen` and friends
-    // walk it unchanged — and `argv` itself an `args.size() + 1` block
-    // of pointers whose last element is the null terminator C requires.
-    // Both blocks carry #452 provenance registered at their true cell
-    // count, so `argv[argc]` and each string's NUL read in bounds and a
-    // clearly out-of-range index is attributed to the right block.
-    //
-    // `fn` must declare exactly two parameters, shaped `(int, char**)`;
-    // anything else throws. The zero-parameter `int main()` form does
-    // not come here at all — the driver calls `evaluate(fn, {})`.
-    // Blocks live in the run's string pool and stay valid for the whole
-    // execution (the guest may write through `argv`, as C++ allows).
-    Value evaluate_main(const Function& fn,
-                        const std::vector<std::string>& args);
+    void load(const Module& m) override;
     Value evaluate_expr(const IrNode& expr) override;
     std::optional<std::string>
     evaluate_to_string(const IrNode& expr) override;
 
-    void set_symbol_table(const SymbolTable* st) { symbols_ = st; }
-    // Optional runtime bridge for `__cpplet_*` IO / filesystem
-    // intrinsics. When unset, stdio falls back to direct host
-    // streams and FS intrinsics surface as Placeholder.
-    void set_runtime_host(RuntimeHost* host) { runtime_host_ = host; }
+    // `m` is loaded first unless it is the loaded module already.
+    //
+    // For `int main(int, char**)` (#843) each argument becomes a
+    // NUL-terminated block of guest `char` and `argv` itself an
+    // `argv.size() + 1` block of pointers whose last element is the null
+    // pointer [basic.start.main]/2 requires; they stay valid for the
+    // whole execution (the guest may write through `argv`, as C++
+    // allows). A second parameter of another type ends the run with a
+    // failure.
+    RunResult run(const Module& m, const std::vector<std::string>& argv,
+                  RuntimeHost& host) override;
 
-    // #906 — what the last program run through `evaluate` /
-    // `evaluate_main` actually did. Valid after either returns AND after
-    // either throws: a trap latches the counts on its way out, because
-    // "ran, then trapped" and "never ran" are different verdicts.
-    // Untouched by `evaluate_expr` / `evaluate_to_string`, which are
-    // compile-time constant evaluation and not a program run.
-    const ExecutionLiveness& liveness() const { return liveness_; }
+    void set_symbol_table(const SymbolTable* st) { symbols_ = st; }
 
 private:
     const Module* module_ = nullptr;
     const SymbolTable* symbols_ = nullptr;
-    RuntimeHost* runtime_host_ = nullptr;
-    ExecutionLiveness liveness_;
 };
 
 }  // namespace ir

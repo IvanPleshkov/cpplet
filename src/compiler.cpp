@@ -2034,32 +2034,30 @@ int Compiler::run_pipeline(Stage stop) {
     // file regardless, so this is set unconditionally: the table is
     // the ANSWER, the stamp is the question.
     module->tu_paths = tu_paths;
-    ir::CpsInterpBackend backend;
+    // The one interpreter, in its two roles: the constant evaluator of every
+    // compilation, and under `--execute` the runner of the program.
+    ir::CpsInterpBackend interpreter;
     // C++26 reflection — let the interpreter route runtime metafunction calls
     // back through the SymbolTable's reflection registry.
-    backend.set_symbol_table(&st);
-    // `__cpplet_*` IO / filesystem intrinsics route through the host; only the
-    // executing run needs a live host (the dump path never evaluates).
-    DefaultRuntimeHost runtime_host;
-    if (stop == Stage::Execute)
-        backend.set_runtime_host(&runtime_host);
-    timed("compile_module", [&] { backend.compile_module(*module); });
+    interpreter.set_symbol_table(&st);
+    ir::ConstantEvaluator& evaluator = interpreter;
+    timed("load_module", [&] { evaluator.load(*module); });
 
     // Second wave: backend-aware NTTP fold (CallExpr in template args) AND
     // consteval enforcement (every consteval call must fold at compile time).
     // Either may rewrite the AST; if so, re-instantiate + re-lower.
     bool any_folded = false;
     timed("fold_template_arg_constants_with_backend", [&] {
-        any_folded = semantics::fold_template_arg_constants_with_backend(*root, *module, backend, diagnostics_);
-        if (semantics::fold_instance_template_args_with_backend(registry, *module, backend))
+        any_folded = semantics::fold_template_arg_constants_with_backend(*root, *module, evaluator, diagnostics_);
+        if (semantics::fold_instance_template_args_with_backend(registry, *module, evaluator))
             any_folded = true;
     });
     timed("enforce_consteval_calls", [&] {
-        any_folded = semantics::enforce_consteval_calls(*root, st, *module, backend, diagnostics_) || any_folded;
+        any_folded = semantics::enforce_consteval_calls(*root, st, *module, evaluator, diagnostics_) || any_folded;
     });
     timed("fold_enum_constants_with_backend", [&] {
         any_folded = semantics::fold_enum_constants_with_backend(
-            *root, registry, *module, backend, diagnostics_) || any_folded;
+            *root, registry, *module, evaluator, diagnostics_) || any_folded;
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
@@ -2074,11 +2072,11 @@ int Compiler::run_pipeline(Stage stop) {
         semantics::drain_var_template_objects(*root, st);
         timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, *target_, input_path_); });
         // Re-lowering builds a FRESH Module, so the driver-side fields
-        // have to be restamped before the backend sees it (#951).
+        // have to be restamped before the interpreter sees it (#951).
         module->contracts_semantic = static_cast<int>(contracts_semantic_);
         module->source_file_path = input_path_;
         module->tu_paths = tu_paths;
-        timed("compile_module#2", [&] { backend.compile_module(*module); });
+        timed("load_module#2", [&] { evaluator.load(*module); });
     }
 
     // Direct concept values may first be queried by lowering, after the
@@ -2135,7 +2133,7 @@ int Compiler::run_pipeline(Stage stop) {
     // FINAL module — the one that runs — become errors in the one sink,
     // so the gates below (static asserts / execute) exit 1 before the
     // program runs (the consteval fold wave above has already evaluated
-    // on the backend — compile-time, not the program). Empty unless the
+    // calls — compile-time, not the program). Empty unless the
     // knob is set. Silent beside an error above: the operand is untyped
     // because its call was refused (the census's `after-error` rule).
     if (!body_error_reported) {
@@ -2149,7 +2147,7 @@ int Compiler::run_pipeline(Stage stop) {
 
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
-        timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
+        timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, evaluator, diagnostics_); });
         if (dbg_timing) node_census(*root, st, registry, instance_alias_lookup.owned());
         timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
         diagnostics_.emit_to(std::cerr);
@@ -2163,7 +2161,7 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     }
     // Compile-time checks — abort the run if any static_assert fails.
-    ir::evaluate_static_asserts(*module, backend, diagnostics_);
+    ir::evaluate_static_asserts(*module, evaluator, diagnostics_);
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
         return 1;
@@ -2190,54 +2188,24 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
-    // #906 — latch what the run did into the Compiler however it ends. A
-    // trap leaves the block below by exception, and its liveness is
-    // exactly as interesting as a clean return's: "ran, then trapped" and
-    // "never ran" are different verdicts, and today's exit code 1 says
-    // neither. The earlier `return 1` for a bad entry arity is outside
-    // this scope on purpose — nothing ran there, and the default is
-    // already `entered_main == false`.
-    struct LivenessLatch {
-        const ir::CpsInterpBackend& backend;
-        ExecutionLiveness& out;
-        ~LivenessLatch() { out = backend.liveness(); }
-    } liveness_latch{backend, execution_liveness_};
-    try {
-        // ONE interpreter — `cps_interp` handles both compile-time constexpr
-        // and runtime `--execute`. Phase 4 lowering only supports int-returning
-        // mains; the returned value is the process exit code (clamped 0-255).
-        ir::Value result;
-        if (entry_arity == 0) {
-            result = backend.evaluate(*module->entry, {});
-        } else {
-            // argv[0] is this compilation's primary input path — the
-            // single-TU input, or the first TU under `--program` — and
-            // argv[1..] the CLI tail after `--`. Marshalling into guest
-            // cells is the backend's job (it owns the heap the pointers
-            // must point into); see `evaluate_main`.
-            std::vector<std::string> guest_argv;
-            guest_argv.reserve(guest_args_.size() + 1);
-            guest_argv.push_back(input_path_);
-            for (const std::string& a : guest_args_) guest_argv.push_back(a);
-            result = backend.evaluate_main(*module->entry, guest_argv);
-        }
-        if (auto* i = ir::get_if<ir::Wide>(&result.payload)) {
-            diagnostics_.emit_to(std::cerr);
-            return static_cast<int>(i->lo & 0xff);
-        }
-        diagnostics_.emit_to(std::cerr);
-        return 0;
-    } catch (const std::exception& e) {
-        // Empty `what()` is the marker the tree-interp uses to say
-        // "terminating cleanly, the diagnostic was already printed" — skip the
-        // "cpplet:" line in that case (C2 / P2900 P9 `__cpplet_terminate`).
-        const char* what = e.what();
-        if (what && *what) {
-            diagnostics_.tool_error(what);
-        }
-        diagnostics_.emit_to(std::cerr);
-        return 1;
-    }
+    // argv[0] is this compilation's primary input path — the single-TU
+    // input, or the first TU under `--program` — and argv[1..] the CLI tail
+    // after `--`.
+    std::vector<std::string> guest_argv;
+    guest_argv.reserve(guest_args_.size() + 1);
+    guest_argv.push_back(input_path_);
+    for (const std::string& a : guest_args_) guest_argv.push_back(a);
+    // `__cpplet_*` IO / filesystem intrinsics route through the host.
+    DefaultRuntimeHost runtime_host;
+    ProgramRunner& runner = interpreter;
+    const RunResult result = runner.run(*module, guest_argv, runtime_host);
+    // #906 — however the run ended: "ran, then trapped" and "never ran" are
+    // different verdicts. The `return 1`s above keep the default, which is
+    // already `entered_main == false`: nothing ran there.
+    execution_liveness_ = result.liveness;
+    if (!result.failure.empty()) diagnostics_.tool_error(result.failure);
+    diagnostics_.emit_to(std::cerr);
+    return result.exit_code;
 
     #undef STEP
 }
