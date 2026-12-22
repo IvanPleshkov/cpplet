@@ -1,0 +1,14 @@
+// #3277: `vt<1>++ * 2`, a multiplication by a literal behind a postfix increment
+template<int N> int vt = N;
+int main() {
+  int a = vt<1>++ * 2;
+  if (a != 2 || vt<1> != 2) return 50;
+  a = vt<5>-- * 3 + 1;
+  if (a != 16 || vt<5> != 4) return 51;
+  double d = vt<2>++ * 1.5;
+  if (d != 3.0) return 52;
+  int x = 1, y = 2, z = 4, *p = &z;
+  bool b = x < y > ++*p;
+  if (b || z != 5) return 53;
+  return 42;
+}

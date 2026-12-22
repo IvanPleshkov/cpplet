@@ -324,6 +324,11 @@ bool constraint_expr_leading_context(const Node& p, std::size_t i) {
 // When only a single NameRef-as-arg appears AND the trailing context
 // could be either a call or a comparison-chain, this rule defers;
 // `template-id-ambig` (step 6) will produce an Ambiguous instead.
+bool is_arithmetic_literal(const Node* n) {
+    return n && (n->kind == NodeKind::IntegerLit || n->kind == NodeKind::FloatLit
+                 || n->kind == NodeKind::CharLit || n->kind == NodeKind::BoolLit);
+}
+
 class TemplateIdTypedRule : public Rule {
 public:
     std::string_view name() const override { return "template-id-typed"; }
@@ -669,7 +674,10 @@ public:
                                 && nx->punct_id != PunctuatorId::LeftParen
                                 && nx->punct_id != PunctuatorId::PlusPlus
                                 && nx->punct_id != PunctuatorId::MinusMinus
-                                && nx->punct_id != PunctuatorId::ScopeResolution)) {
+                                && nx->punct_id != PunctuatorId::ScopeResolution)
+                            // `vt<1>++ * 2`: no literal is dereferenced.
+                            || (is_punct(nx, PunctuatorId::Star)
+                                && is_arithmetic_literal(peek(p, gt_idx, 3)))) {
                             unambig_trailing = true;
                         }
                         break;
