@@ -1,0 +1,20 @@
+// Two labels of one value ([stmt.switch]/2): the cast is part of the value.
+int f(bool q) {
+    switch (q) {
+    case true: return 1;
+    case bool(1): return 2;
+    }
+    return 0;
+}
+int g(int q) {
+    switch (q) {
+    case (bool)3: return 1;
+    case 1: return 2;
+    case 4: return 3;
+    case static_cast<unsigned char>(260): return 4;
+    case int(3): return 5;
+    case bool(0): return 6;
+    }
+    return 0;
+}
+int main() { return f(true) + g(1); }

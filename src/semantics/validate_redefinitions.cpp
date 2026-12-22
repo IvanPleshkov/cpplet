@@ -403,6 +403,20 @@ struct Checker {
                 r.known = true;
                 return r;
             }
+            // `bool(3)`, `(bool)3`, `static_cast<char>(260)`: the operand
+            // converted to a builtin type ([expr.static.cast]/4), as the
+            // constant folder computes it; what it cannot fold is unknown.
+            case NodeKind::CallExpr:
+            case NodeKind::CastExpr:
+            case NodeKind::NamedCast: {
+                const Node* target = child_at(*e, 0);
+                if (!target || target->kind != NodeKind::BuiltinType) return r;
+                if (const auto v = semantics::nttp_value(*e, st.target_info())) {
+                    r.value = *v;
+                    r.known = true;
+                }
+                return r;
+            }
             default:
                 return r;
         }

@@ -551,7 +551,10 @@ public:
                         || is_punct(prev, PunctuatorId::Comma)
                         || is_punct(prev, PunctuatorId::Question)
                         || is_punct(prev, PunctuatorId::Colon)
-                        || is_kw(prev, KeywordId::Return)) {
+                        || is_kw(prev, KeywordId::Return)
+                        // `case bool(3):` — a constant-expression
+                        // ([stmt.label]/1), never a declaration.
+                        || is_kw(prev, KeywordId::Case)) {
                         ok_context = true;
                     }
                 }

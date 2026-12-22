@@ -1,0 +1,53 @@
+// A functional cast to a builtin type as a `case` label: the label's value
+// is the operand converted to that type.
+enum E { e0, e1, e5 = 5 };
+constexpr int k = 7;
+int f(bool q) { switch (q) { case bool(3): return 1; } return 0; }
+int g(int q) {
+    switch (q) {
+    case int(3): return 1;
+    case char(4): return 2;
+    case bool(5): return 3;
+    case int(e5): return 4;
+    case int(k) + 1: return 5;
+    case int('a'): return 6;
+    case int(): return 7;
+    case (bool)9 + 9: return 8;
+    case static_cast<bool>(9) + 10: return 9;
+    case int(2.5): { int x(6); return x + 4; }
+    default: int y(11); return y;
+    }
+}
+int fall(int q) {
+    int r = 0;
+    switch (q) {
+    case int(1):
+    case int(2): r += 1;
+    case long(3): r += 10; break;
+    case short(4): r = 0;
+    }
+    return r;
+}
+template <class T, int N> int t(int q) {
+    switch (q) { case int(N): return 1; case int(sizeof(T)) + 10: return 2; }
+    return 0;
+}
+int main() {
+    if (f(true) != 1 || f(false) != 0) return 50;
+    if (g(3) != 1) return 51;
+    if (g(4) != 2) return 52;
+    if (g(1) != 3) return 53;
+    if (g(5) != 4) return 54;
+    if (g(8) != 5) return 55;
+    if (g(97) != 6) return 56;
+    if (g(0) != 7) return 57;
+    if (g(10) != 8) return 58;
+    if (g(11) != 9) return 59;
+    if (g(2) != 10) return 60;
+    if (g(77) != 11) return 61;
+    if (fall(1) != 11 || fall(2) != 11 || fall(3) != 10) return 62;
+    if (fall(4) != 0 || fall(5) != 0) return 63;
+    if (t<short, 6>(6) != 1 || t<short, 6>(12) != 2 || t<short, 6>(2) != 0)
+        return 64;
+    return 42;
+}
