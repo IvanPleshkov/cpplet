@@ -3630,6 +3630,53 @@ inline bool declared_as_variable_earlier(const Node& p, std::size_t i,
     return false;
 }
 
+// #3275 — `a * b, mk(3).v;`, `a * b, add(2, 3) * 4;`: does the comma list of
+// the statement at `i` hold an item no init-declarator spells? A member
+// access behind `name` or `name(…)`, or a binary operator behind `name(…)`,
+// makes the whole statement an expression and `a` a value. `&` and `&&` are
+// ref-qualifiers; a `=` or a `<` in front leaves the comma undecided
+// (`T *p = q<a, f(1) + 2>;`).
+inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Block || !type_starts_statement(p, i)) return false;
+    bool item_starts = false;
+    for (long off = 1; ; ++off) {
+        const Node* n = peek(p, i, off);
+        if (!n || is_punct(n, PunctuatorId::Semicolon)
+            || is_punct(n, PunctuatorId::Assign)
+            || is_punct(n, PunctuatorId::Less)) return false;
+        if (is_punct(n, PunctuatorId::Comma)) {
+            item_starts = true;
+            continue;
+        }
+        if (!item_starts) continue;
+        item_starts = false;
+        if (n->kind == NodeKind::MemberAccess) return true;
+        if (n->kind != NodeKind::NameRef) continue;
+        const Node* args = peek(p, i, off + 1);
+        if (is_punct(args, PunctuatorId::Dot)
+            || is_punct(args, PunctuatorId::Arrow)) return true;
+        const Node* op = peek(p, i, off + 2);
+        if (!args || (args->kind != NodeKind::ParenGroup
+                      && args->kind != NodeKind::ParenExpr)
+            || !op || op->kind != NodeKind::TokenPunct) continue;
+        switch (op->punct_id) {
+            case PunctuatorId::Dot: case PunctuatorId::Arrow:
+            case PunctuatorId::Plus: case PunctuatorId::Minus:
+            case PunctuatorId::Star: case PunctuatorId::Slash:
+            case PunctuatorId::Percent: case PunctuatorId::Pipe:
+            case PunctuatorId::Caret: case PunctuatorId::LogicalOr:
+            case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+            case PunctuatorId::Less: case PunctuatorId::LessEqual:
+            case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
+            case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+            case PunctuatorId::Question:
+                return true;
+            default:
+                break;
+        }
+    }
+}
+
 // Is the slot at `i` of a CLASS body inside a member's initializer —
 // after the `=` of a default member initializer or a static member's
 // initializer, in a bit-field width, or in a template argument list —

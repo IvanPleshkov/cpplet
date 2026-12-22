@@ -1,0 +1,14 @@
+// #3275: a member access or an operator behind a call in the comma tail of `a * b, …;`
+int n = 0; struct K { int v; int m[2]; K* self() { return this; } }; K operator*(K a, K b) { ++n; return {a.v * b.v}; } K operator/(K a, int) { return a; } K mk(int k) { n += 10; return {k, {k, k}}; } 
+K* pk(K& k) { n += 100; return &k; } int fn(int x) { n += x; return x; } int add(int a, int b) { n += a + b; return a; }
+void f(K a, K b) { a * b, mk(3).v; }
+void g(K a, K b) { a * b, add(2, 3) * 4; }
+void h(K a, K b) { a * b, mk(3).m[1] == 3; }
+void i(K a, K b) { a * b, pk(a)->v, fn(1) + 1; }
+void j(K a, K b) { a * b, fn(1), fn(2) - 1, a.v; }
+void k(K a, K b) { a * b, a.self()->v = 4; }
+void l(K a, K b) { a * b, fn(2) ? fn(3) : fn(4); }
+void m(K a, K b) { a * b, fn(2) << 1, mk(1).self()->m[0]; }
+int main() {
+  K a{1}, b{2}; f(a, b); g(a, b); h(a, b); i(a, b); j(a, b); k(a, b); l(a, b); m(a, b);
+  return n == 11 + 6 + 11 + 102 + 4 + 1 + 6 + 13 ? 42 : 50; }

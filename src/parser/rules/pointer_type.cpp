@@ -216,7 +216,8 @@ public:
                 }
             }
             if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
-                && declared_as_variable_earlier(p, i, *t)) return {};
+                && (declared_as_variable_earlier(p, i, *t)
+                    || comma_item_proves_expression(p, i))) return {};
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev) {
@@ -295,7 +296,8 @@ public:
                 }
                 if (ok && t->kind == NodeKind::NameRef
                     && p.kind == NodeKind::Block
-                    && declared_as_variable_earlier(p, i, *t)) ok = false;
+                    && (declared_as_variable_earlier(p, i, *t)
+                    || comma_item_proves_expression(p, i))) ok = false;
                 if (ok && prev) {
                     if (is_expr_kind(prev->kind)) ok = false;
                     else if (prev->kind == NodeKind::TokenPunct
@@ -575,7 +577,8 @@ public:
         // failed parse. The sibling evidence is one-sided: it never
         // fires for a name that only ever appeared in type position.
         if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
-            && declared_as_variable_earlier(p, i, *t)) {
+            && (declared_as_variable_earlier(p, i, *t)
+                    || comma_item_proves_expression(p, i))) {
             return {};
         }
 
