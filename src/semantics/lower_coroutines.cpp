@@ -2282,7 +2282,28 @@ const Node* switch_value_type(SymbolTable& st, const Node& e, NodePtr& holder) {
     if (!t) return nullptr;
     if (t->kind == NodeKind::BuiltinType)
         return t->keyword_id == KeywordId::Auto || t->keyword_id == KeywordId::Void ? nullptr : t;
-    return names_enum(t) ? t : nullptr;
+    if (names_enum(t)) return t;
+    // A class is converted by its one conversion function
+    // ([stmt.switch]/2), whose own type the value has.
+    const Declaration* cls = class_named_by(st, t, coro_user_body_scope);
+    const Scope* members = cls && cls->bases.empty() ? class_member_scope(st, cls) : nullptr;
+    const Declaration* conversion = nullptr;
+    if (members)
+        for (const auto& kv : members->by_name) {
+            if (kv.first.substr(0, 9) != "operator " || kv.first == "operator new"
+                || kv.first == "operator new[]" || kv.first == "operator delete"
+                || kv.first == "operator delete[]" || kv.first == "operator co_await")
+                continue;
+            if (conversion || kv.second.size() != 1) return nullptr;
+            conversion = kv.second[0];
+        }
+    const Node* fn = conversion && !conversion->is_template ? conversion->ast_node : nullptr;
+    if (!fn || fn->children.empty()) return nullptr;
+    const Node* to = strip_ref_cv_alias(value_category::decl_return_slot(*conversion));
+    if (!to) return nullptr;
+    const bool integral = to->kind == NodeKind::BuiltinType && to->keyword_id != KeywordId::Auto
+                          && to->keyword_id != KeywordId::Void;
+    return integral || names_enum(to) ? to : nullptr;
 }
 
 // `__frame-><fld> = <cond>;`, the condition of a `switch` in a frame member
