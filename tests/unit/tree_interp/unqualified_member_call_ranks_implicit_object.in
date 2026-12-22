@@ -1,0 +1,19 @@
+// [over.call.func]/3: `f()` in a member function is `(*this).f()`, so the
+// cv of `*this` picks among overloads that differ in cv alone ([over.load]/2.3)
+// and the picked one gives `auto` its type.
+struct R{int v;}; struct S{int v;}; struct T{int v;}; struct U{int v;};
+int is(R){return 1;} int is(S){return 2;} int is(T){return 3;} int is(U){return 4;}
+struct Base { R f(){return{};} S f()const{return{};} T f()volatile{return{};} U f()const volatile{return{};} R g()&{return{};} S g()const&{return{};}
+  template<class X> R t(X){return{};} template<class X> S t(X)const{return{};}
+  static S s(long){return{};} R s(int){return{};} };
+struct D : Base { int nc(){ return is(f())*1000+is(g())*100+is(t(1))*10+is(Base::f()); }
+ int c()const{ return is(f())*1000+is(g())*100+is(t(1))*10+is(Base::f()); }
+ int v()volatile{ return is(f()); } int cv()const volatile{ return is(f()); }
+ int st()const{ auto x = s(1); return is(x); }        // the non-static one is not viable
+ int ou()const; decltype(auto) da()const{ return f(); }
+ template<class Q> int tm(Q)const{ auto a=f(); auto b=t(2); return is(a)*10+is(b); }
+ D(){ x=is(f()); } int x; };
+int D::ou()const{ auto y=f(); auto z=Base::g(); return is(y)*10+is(z); }
+template<class Z> struct TD : Base { int c()const{ auto a=this->f(); auto b=Base::f(); return is(a)*10+is(b);} };
+int main(){ D d; if(d.nc()!=1111) return 50; if(d.c()!=2222) return 51; if(d.v()!=3) return 52; if(d.cv()!=4) return 53; if(d.st()!=2) return 54;
+ if(d.ou()!=22) return 55; if(is(d.da())!=2) return 56; if(d.tm(1)!=22) return 57; if(d.x!=1) return 58; TD<int> t; if(t.c()!=22) return 59; return 42; }

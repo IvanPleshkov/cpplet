@@ -1,0 +1,39 @@
+// [range.access.begin]: `ranges::begin(d)` on a const object whose class has
+// only a non-const `begin()` is ill-formed. The `std::begin` that
+// argument-dependent lookup finds through a template argument from `std` is
+// `-> decltype(c.begin())`, so it does not help.
+#include <iterator>
+#include <ranges>
+#include <vector>
+
+template<class D> struct Base {
+    const D& self() const { return static_cast<const D&>(*this); }
+    bool none() const requires requires(const D& d) { std::ranges::begin(d) == std::ranges::end(d); } {
+        return std::ranges::begin(self()) == std::ranges::end(self());
+    }
+    int none() const { return 7; }
+};
+template<class X> struct Mutable : Base<Mutable<X>> {
+    int a[1] = {1};
+    int* begin() { return a; }
+    int* end() { return a + 1; }
+};
+template<class X> struct Const : Base<Const<X>> {
+    int a[1] = {1};
+    const int* begin() const { return a; }
+    const int* end() const { return a + 1; }
+};
+
+int main() {
+    Mutable<std::vector<int>> m;
+    Const<std::vector<int>> c;
+    if (m.begin() == m.end()) return 50;
+    if (m.none() != 7) return 51;
+    if (c.none() != 0) return 52;
+    std::vector<int> v{1, 2, 3};
+    const auto r = v | std::views::reverse;
+    auto it = r.begin();
+    if (*it != 3) return 53;
+    if (std::ranges::begin(r) != it) return 54;
+    return 42;
+}

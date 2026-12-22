@@ -11079,6 +11079,11 @@ void drop_forward_redeclarations(
             ? ti : nullptr;
     };
     auto same_parameters = [&identity_target](const Declaration* a, const Declaration* b) {
+        // [over.load]/2.3: members that differ in the cv or the reference
+        // qualifier of `*this` are two functions.
+        if (a->is_const_method != b->is_const_method || member_ref_qual(a) != member_ref_qual(b)
+            || (a->ast_node && b->ast_node
+                && a->ast_node->is_volatile_method != b->ast_node->is_volatile_method)) return false;
         return function_param_lists_equal(a, b, identity_target(a, b));
     };
     // For each candidate, find a sibling that:
@@ -13707,6 +13712,12 @@ struct CallCandidates {
     // whole associated set.
     bool adl_at_call = false;
 };
+// [over.call.func]/3 — the object of a call `f(x)` / `B::f(x)` whose
+// candidates are members is `(*this)`: an lvalue with the cv of the
+// function it stands in. False when that cv is not known, or when a
+// candidate is no member.
+bool implicit_this_object(const CallCandidates& cc, const Scope* scope, ObjectArg& object);
+
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
                              const InstanceRegistry* registry,
@@ -14029,6 +14040,8 @@ void resolve_callee(SymbolTable& st,
                 break;
             }
         }
+    } else {
+        object_known = implicit_this_object(cc, scope, object);
     }
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
                                  nullptr, &probe, object_known ? &object : nullptr,
@@ -14984,6 +14997,18 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
         default:
             return RecvCat::Unknown;
     }
+}
+
+bool implicit_this_object(const CallCandidates& cc, const Scope* scope, ObjectArg& object) {
+    if (cc.went_callable_object || cc.functions.empty()) return false;
+    for (const Declaration* d : cc.functions)
+        if (!d || !d->owning_scope || d->owning_scope->kind != ScopeKind::Class) return false;
+    const RecvCv cv = this_pointee_cv(scope);
+    if (cv == RecvCv::Unknown) return false;
+    object.is_const = receiver_cv_has(cv, 1u);
+    object.is_volatile = receiver_cv_has(cv, 2u);
+    object.is_rvalue = false;
+    return true;
 }
 
 // #2043 — the receiver of `member_access` as an `ObjectArg`; false when
@@ -24388,9 +24413,11 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
         cc.functions = std::move(kept);
     }
     PickProbe probe;
+    ObjectArg object;
+    const bool object_known = implicit_this_object(cc, scope, object);
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
-                                nullptr, &probe);
+                                nullptr, &probe, object_known ? &object : nullptr);
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
@@ -24893,9 +24920,11 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // by the one unevaluated ranker (#2136), as `decltype` types it.
     UnevaluatedOperandScope unevaluated(scope);
     PickProbe probe;
+    ObjectArg object;
+    const bool object_known = implicit_this_object(cc, scope, object);
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
-                                nullptr, &probe);
+                                nullptr, &probe, object_known ? &object : nullptr);
     // A winner decides nothing here unless it is DELETED: the proof
     // below then still has to show every non-deleted candidate is not
     // viable (the best viable function, whatever the ranker thinks,
@@ -27928,8 +27957,10 @@ const char* call_braced_initialization_error(SymbolTable& st,
     if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)
         || cc.went_callable_object || cc.res.is_ambiguous) return nullptr;
     PickProbe probe;
+    ObjectArg object;
+    const bool object_known = implicit_this_object(cc, scope, object);
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
-        explicit_template_args_of(callee), nullptr, &probe);
+        explicit_template_args_of(callee), nullptr, &probe, object_known ? &object : nullptr);
     const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
     if (probe.undecided || probe.ambiguous) return nullptr;
     if (!winner) return probe.arity_matches > 0 && probe.viable == 0

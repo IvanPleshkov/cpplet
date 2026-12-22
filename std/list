@@ -827,9 +827,9 @@ list(from_range_t, R&&, Allocator = Allocator()) -> list<typename R::value_type,
 template<class T, class Allocator>
 bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {
     if (a.size() != b.size()) return false;
-    __list_iterator<T> ait = a.begin();
-    __list_iterator<T> bit = b.begin();
-    __list_iterator<T> aend = a.end();
+    __list_const_iterator<T> ait = a.begin();
+    __list_const_iterator<T> bit = b.begin();
+    __list_const_iterator<T> aend = a.end();
     while (ait != aend) {
         if (!(*ait == *bit)) return false;
         ++ait;
@@ -843,10 +843,10 @@ bool operator!=(const list<T, Allocator>& a, const list<T, Allocator>& b) {
 }
 template<class T, class Allocator>
 auto operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
-    __list_iterator<T> ait = a.begin();
-    __list_iterator<T> bit = b.begin();
-    __list_iterator<T> aend = a.end();
-    __list_iterator<T> bend = b.end();
+    __list_const_iterator<T> ait = a.begin();
+    __list_const_iterator<T> bit = b.begin();
+    __list_const_iterator<T> aend = a.end();
+    __list_const_iterator<T> bend = b.end();
     while (ait != aend && bit != bend) {
         if (*ait < *bit) return strong_ordering::less;
         if (*bit < *ait) return strong_ordering::greater;

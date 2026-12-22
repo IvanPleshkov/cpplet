@@ -1,0 +1,29 @@
+// [dcl.spec.auto.general]/12: a member of a class template deduces its
+// `auto` when it is instantiated. The template's own body cannot type
+// `wrap(b_.get())`, and `wrap`'s parameter `I` must not leak into it, or an
+// instance made later (here by `make`) inherits a return type `R<I>`.
+template<class I> struct R { I i; };
+namespace n { template<class I> R<I> wrap(I i) { return R<I>{i}; } }
+using n::wrap;
+struct V { int p = 7; int get() const { return p; } const int* at() const { return &p; } };
+template<class X> struct A {
+    X b_;
+    auto begin() const { return wrap(b_.get()); }
+    auto end() const { return n::wrap(b_.get() + 1); }
+    auto local() const { auto g = b_.get(); return wrap(g + 2); }
+    auto pointer() const { auto g = b_.at(); return wrap(g); }
+    auto var() { auto w = wrap(b_.get()); return w; }
+};
+template<class T> auto make(T t) { return A<T>{t}; }
+int main() {
+    V v;
+    const auto a = make(v);
+    if (a.begin().i != 7) return 50;
+    if (a.end().i != 8) return 51;
+    if (a.local().i != 9) return 53;
+    if (*a.pointer().i != 7) return 54;
+    auto b = make(v);
+    b.b_.p = 40;
+    if (b.var().i + 2 != 42) return 52;
+    return 42;
+}

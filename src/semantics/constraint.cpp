@@ -1093,6 +1093,35 @@ ConstraintResult eval_requires_expr(const Node& re,
         return d->is_static_member || d->is_const_method
             || ast_helpers::has_explicit_object_parameter(fn);
     };
+    // The free `nm(x)` of the standard ranges is no way around that: it is
+    // `-> decltype(x.nm())`, or takes an array ([iterator.range]) or a
+    // `std::initializer_list` ([support.initlist.range]).
+    auto takes_no_such_object = [](const Declaration* d, std::string_view nm) -> bool {
+        const Node* fn = d ? d->ast_node : nullptr;
+        if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+        if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl) || fn->children.size() < 3
+            || !fn->children[0] || !fn->children[2] || fn->children[2]->children.size() != 1) return false;
+        const Node* param = fn->children[2]->children[0].get();
+        if (!param || param->kind != NodeKind::ParamDecl || param->children.size() < 2
+            || !param->children[0] || !param->children[1]) return false;
+        const Node& type = *param->children[0];
+        if (type.kind == NodeKind::ReferenceType && !type.children.empty() && type.children[0]
+            && type.children[0]->kind == NodeKind::ArrayType) return true;
+        if (type.kind == NodeKind::TemplateId && !type.children.empty() && type.children[0]) {
+            const Node* head = type.children[0].get();
+            if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+                head = head->children.back().get();
+            if (head->kind == NodeKind::NameRef && head->text == "initializer_list") return true;
+        }
+        const Node& ret = *fn->children[0];
+        const Node* call = ret.kind == NodeKind::DecltypeExpr && !ret.children.empty() ? ret.children[0].get() : nullptr;
+        if (!call || call->kind != NodeKind::CallExpr || call->children.empty()) return false;
+        const Node* member = call->children[0].get();
+        return member && member->kind == NodeKind::MemberAccess && member->children.size() == 2
+            && member->children[0] && member->children[0]->kind == NodeKind::NameRef
+            && member->children[0]->text == param->children[1]->text
+            && member->children[1] && member->children[1]->text == nm;
+    };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         if (const_builtin_mutation_target(e, st, eval_scope)
@@ -1218,7 +1247,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                             // ([range.access.begin]/2.6): any
                             // function of that name ADL can reach (a
                             // hidden friend, one in an associated
-                            // namespace) leaves the call unrefused.
+                            // namespace) leaves the call unrefused,
+                            // unless it needs the member itself.
                             if (hit && !hit->empty()
                                 && object_type_is_const(arg_ty.get())
                                 && std::none_of(hit->begin(), hit->end(),
@@ -1226,9 +1256,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 const AdlAssociated assoc = associated_entities(
                                     {e.children[1]->children[0].get()}, st,
                                     eval_scope);
-                                if (adl_lookup_functions(nm, assoc.namespaces,
-                                                         assoc.classes)
-                                        .empty()) {
+                                const auto free = adl_lookup_functions(nm, assoc.namespaces, assoc.classes);
+                                if (std::all_of(free.begin(), free.end(), [&](const Declaration* d) {
+                                        return takes_no_such_object(d, nm);
+                                    })) {
                                     return false;
                                 }
                             }

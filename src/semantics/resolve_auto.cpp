@@ -17,6 +17,8 @@
 #include "semantics/value_category.h"
 #include "diagnostics/diagnostics.h"
 
+#include <algorithm>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -1795,6 +1797,50 @@ bool reduce_or_keep(NodePtr& inferred, const LocalAliasSet& s,
     return false;
 }
 
+// Does `type` hold a dependent name that nothing around `scope` declares,
+// or (`R<auto>`, of an argument not deduced yet) a placeholder?
+bool names_foreign_parameter(const Node& type, const Scope* scope) {
+    if (is_auto_builtin(type)) return true;
+    if (type.kind == NodeKind::NameRef && type.is_dependent && !type.resolved_decl) {
+        bool declared = false;
+        for (const Scope* s = scope; s && !declared; s = s->parent) {
+            const auto* found = s->find_direct(type.text);
+            declared = found && !found->empty();
+        }
+        if (!declared) return true;
+    }
+    return std::any_of(type.children.begin(), type.children.end(),
+                       [&](const auto& c) { return c && names_foreign_parameter(*c, scope); });
+}
+
+// Does `type` name a template parameter of a function template that `expr`
+// calls?
+bool names_callee_parameter(const Node& type, const Node& expr) {
+    if (!tree_has_dependent_name_ref(type)) return false;
+    if (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]) {
+        const Node* callee = expr.children[0].get();
+        const Declaration* d = callee->resolved_decl;
+        while ((callee->kind == NodeKind::MemberAccess || callee->kind == NodeKind::QualifiedName)
+               && !callee->children.empty() && callee->children.back()) callee = callee->children.back().get();
+        if (callee->kind == NodeKind::TemplateId && !callee->children.empty() && callee->children[0])
+            callee = callee->children[0].get();
+        if (callee->resolved_decl) d = callee->resolved_decl;
+        const Node* tmpl = d && d->is_template && d->kind == DeclKind::Function ? d->template_decl_node : nullptr;
+        if (tmpl && tmpl->kind == NodeKind::TemplateDecl && !tmpl->children.empty() && tmpl->children[0]) {
+            std::unordered_set<std::string_view> names;
+            for (const auto& p : tmpl->children[0]->children)
+                if (p) for (const auto& c : p->children) if (c && c->kind == NodeKind::NameRef) names.insert(c->text);
+            const std::function<bool(const Node&)> named = [&](const Node& n) {
+                if (n.kind == NodeKind::NameRef && n.is_dependent && names.count(n.text) != 0) return true;
+                return std::any_of(n.children.begin(), n.children.end(), [&](const auto& c) { return c && named(*c); });
+            };
+            if (named(type)) return true;
+        }
+    }
+    return std::any_of(expr.children.begin(), expr.children.end(),
+                       [&](const auto& c) { return c && names_callee_parameter(type, *c); });
+}
+
 NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg) {
     if (fd.children.size() < 4) return nullptr;
@@ -1929,6 +1975,11 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // that is a self-confirming no-op that keeps the fixpoint loop
     // reporting progress forever.
     if (contains_auto_anchor(*inferred)) return nullptr;
+    // [dcl.spec.auto.general]/12: in a template, `return mk(b.f());` types
+    // as `mk`'s own `R<I>` while its argument has no type yet. That `I` is
+    // `mk`'s parameter, not this template's: each instance deduces instead.
+    if (names_foreign_parameter(*inferred, returns[ref].scope)
+        || names_callee_parameter(*inferred, *returns[ref].expr)) return nullptr;
     // Consistency: every additional return statement must infer to the
     // same type. If one disagrees we leave the `auto` unresolved —
     // that surfaces the conflict in downstream consumers instead of
