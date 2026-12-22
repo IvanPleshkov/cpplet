@@ -1,2 +1,1 @@
-<unknown>:3:26: error: the code generator does not support a virtual call yet
-<unknown>:2:1: error: the code generator does not support a class with virtual functions or bases yet
+<unknown>:2:23: error: the code generator does not support `throw` yet

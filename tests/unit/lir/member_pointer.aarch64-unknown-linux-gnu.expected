@@ -1,0 +1,161 @@
+data $0:none size 8 align 8 = ff ff ff ff ff ff ff ff
+data $1:held size 16 align 8 = 00 00 00 00 00 00 00 00 ff ff ff ff ff ff ff ff
+data $2:table size 32 align 8 = 0 [0: @1:f]
+const $3:vtable_S size 24 align 8 = 0 [8: $4:type_S] [16: @6:g]
+const $4:type_S size 24 align 8 = 0 [8: $5:text]
+const $5:text size 2 align 1 = 53 0..
+func @0:main() -> i32
+  slot s0 size 16 align 8 ; s
+  slot s1 size 16 align 8 ; tmp
+bb0:
+  %39 = const i32 0
+  %1 = slot_addr s0
+  %2 = slot_addr s0
+  call @2:S(%2)
+  %3 = const i32 1
+  %4 = slot_addr s0
+  store i32 [%4 + 8], %3
+  %5 = const i32 2
+  %6 = slot_addr s0
+  store i32 [%6 + 12], %5
+  %7 = slot_addr s0
+  %8 = const i64 12
+  %9 = call @3:get(%7, %8)
+  %10 = slot_addr s0
+  %11 = slot_addr s1
+  %12 = const i64 0
+  %13 = const i64 1
+  store i64 [%11], %12
+  store i64 [%11 + 8], %13
+  %14 = call @4:call(%10, %11)
+  %15 = add i32 %9, %14
+  %16 = const i32 0
+  %17 = data_addr $2:table
+  %18 = load i64 [%17]
+  %19 = load i64 [%17 + 8]
+  %20 = const i8 0
+  %21 = const i64 1
+  %22 = and i64 %19, %21
+  %23 = or i64 %18, %22
+  %24 = const i64 0
+  %25 = ne i64 %23, %24
+  %26 = eq i8 %25, %20
+  cond_br %26, bb1, bb2
+bb1:
+  trap "call through a null pointer to member function"
+bb2:
+  %27 = slot_addr s0
+  %28 = const i64 1
+  %29 = ashr i64 %19, %28
+  %30 = ptr_add ptr %27, %29
+  %32 = const i64 0
+  %33 = and i64 %19, %28
+  %34 = ne i64 %33, %32
+  cond_br %34, bb3, bb4
+bb3:
+  %35 = load ptr [%30]
+  %36 = ptr_add ptr %35, %18
+  %31 = load ptr [%36]
+  br bb5
+bb4:
+  %31 = inttoptr ptr %18
+  br bb5
+bb5:
+  %37 = call_ptr %31(%30)
+  %38 = add i32 %15, %37
+  %39 = copy i32 %38
+  br bb9
+bb6:
+  ret %39
+bb7:
+  %42 = slot_addr s0
+  call @5:~S(%42)
+  br bb8
+bb8:
+  br bb6
+bb9:
+  br bb7
+func @1:f(%0: ptr) -> i32
+bb0:
+  %1 = copy ptr %0
+  %2 = load i32 [%1 + 12]
+  ret %2
+func @2:S(%0: ptr)
+bb0:
+  %2 = copy ptr %0
+  %3 = data_addr $3:vtable_S + 16
+  store ptr [%2], %3
+  ret
+func @3:get(%0: ptr, %1: i64) -> i32
+bb0:
+  %2 = const i64 -1
+  %3 = copy i64 %1
+  %4 = ne i64 %3, %2
+  cond_br %4, bb1, bb2
+bb1:
+  %6 = copy i64 %1
+  %7 = const i64 -1
+  %8 = eq i64 %6, %7
+  cond_br %8, bb4, bb5
+bb2:
+  %11 = const i32 0
+  %5 = copy i32 %11
+  br bb3
+bb3:
+  ret %5
+bb4:
+  trap "access through a null pointer to member"
+bb5:
+  %9 = ptr_add ptr %0, %6
+  %10 = load i32 [%9]
+  %5 = copy i32 %10
+  br bb3
+func @4:call(%0: ptr, %1: ptr) -> i32
+bb0:
+  %2 = load i64 [%1]
+  %3 = load i64 [%1 + 8]
+  %4 = const i8 0
+  %5 = const i64 1
+  %6 = and i64 %3, %5
+  %7 = or i64 %2, %6
+  %8 = const i64 0
+  %9 = ne i64 %7, %8
+  %10 = eq i8 %9, %4
+  cond_br %10, bb1, bb2
+bb1:
+  trap "call through a null pointer to member function"
+bb2:
+  %11 = const i32 3
+  %12 = const i64 1
+  %13 = ashr i64 %3, %12
+  %14 = ptr_add ptr %0, %13
+  %16 = const i64 0
+  %17 = and i64 %3, %12
+  %18 = ne i64 %17, %16
+  cond_br %18, bb3, bb4
+bb3:
+  %19 = load ptr [%14]
+  %20 = ptr_add ptr %19, %2
+  %15 = load ptr [%20]
+  br bb5
+bb4:
+  %15 = inttoptr ptr %2
+  br bb5
+bb5:
+  %21 = call_ptr %15(%14, %11)
+  ret %21
+func @5:~S(%0: ptr)
+bb0:
+  %1 = copy ptr %0
+  %2 = data_addr $3:vtable_S + 16
+  store ptr [%1], %2
+  ret
+func @6:g(%0: ptr, %1: i32) -> i32
+bb0:
+  %2 = copy i32 %1
+  ret %2
+func @7:init()
+bb0:
+  ret
+init @7:init
+entry @0:main

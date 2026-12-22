@@ -1,0 +1,191 @@
+// #303 step 3 — virtual functions and bases, RTTI and pointers to members
+// where the generated code has something of its own to get right: which
+// vtables a base has while a larger object is built around it, thunks for
+// `this` and for a covariant result, deleting destructors, a conversion of
+// `this` before the bases exist, null pointers to members inside objects.
+// 42; a failing check returns its number.
+#include <cstddef>
+#include <typeinfo>
+
+int log_[64], logged = 0;
+void note(int x) { log_[logged++] = x; }
+bool saw(const int* want, int n) {
+    bool ok = logged == n;
+    for (int i = 0; ok && i < n; ++i) ok = log_[i] == want[i];
+    logged = 0;
+    return ok;
+}
+
+// --- Construction: each level sees its own overriders, through every base.
+struct V {
+    long v = 1;
+    V() { note(who()); }
+    virtual ~V() { note(-who()); }
+    virtual int who() const { return 1; }
+};
+int ask(const V& v) { return v.who(); }
+struct L : virtual V {
+    int l;
+    L(const V* self) : l(self ? 7 : 0) { note(ask(*this)); }
+    ~L() override { note(-ask(*this)); }
+    int who() const override { return 2; }
+};
+struct R : virtual V {
+    int r;
+    R() : r(8) { note(ask(*this)); }
+    ~R() override { note(-ask(*this)); }
+    int who() const override { return 3; }
+};
+struct D : L, R {
+    int d;
+    D() : L(this), R(), d(9) { note(ask(*this)); }
+    ~D() override { note(-ask(*this)); }
+    int who() const override { return 4; }
+};
+// One level more, and a delegating constructor of a class with a virtual
+// base, built as a base subobject.
+struct M : D {
+    M() : M(5) {}
+    M(int k) : V(), D(), m(k) { note(ask(*this)); }
+    ~M() override { note(-ask(*this)); }
+    int who() const override { return 5; }
+    int m;
+};
+struct Z : M, virtual R { int z = 3; int who() const override { return 6; } };
+
+// --- Thunks.
+struct A1 { virtual ~A1() {} virtual int f(int x) { return x; } int a1 = 10; };
+struct A2 { virtual ~A2() { note(20); } virtual int g(int x) { return x + 1; } virtual A2* self() { return this; } int a2 = 20; };
+struct Big { double x, y, z; };
+struct A3 { virtual Big big(double d) { return {d, 0, 0}; } virtual A2& ref() = 0; int a3 = 30; };
+struct T : A1, A2, A3 {
+    int t = 40;
+    int f(int x) override { return x + t; }
+    int g(int x) override { return x * t; }
+    T* self() override { return this; }
+    Big big(double d) override { return {d, d + t, d * t}; }
+    A2& ref() override { return *this; }
+    ~T() override { note(21); }
+};
+struct W1 { virtual W1* same() { return this; } virtual ~W1() {} int w = 1; };
+struct W2 : virtual W1 { W2* same() override { return this; } int w2 = 2; };
+struct W3 : A1, W2 { W3* same() override { return this; } int w3 = 3; };
+
+// --- The storage goes back through the object's own class.
+int freed = 0;
+std::size_t freed_size = 0;
+struct Pool : A2 {
+    char pad[40];
+    static void* operator new(std::size_t n) { return ::operator new(n); }
+    static void operator delete(void* p, std::size_t n) { ++freed; freed_size = n; ::operator delete(p); }
+};
+
+// --- dynamic_cast.
+struct P { virtual ~P() {} };
+struct Q { virtual ~Q() {} int q = 1; };
+struct PL : P { int pl = 1; }; struct PR : P { int pr = 2; };
+struct J : PL, PR, Q { int j = 3; };
+struct H : private P, Q { P* p() { return this; } };
+struct S1 : virtual P { int s1 = 1; }; struct S2 : virtual P { int s2 = 2; };
+struct S : S1, S2 { int s = 3; };
+
+// --- Pointers to members.
+struct N { int a = 1; int b = 2; int f() { return a; } virtual int vf(int k) { return b + k; } };
+struct O { int o = 5; virtual int of() { return o; } };
+struct NO : O, N { int c = 3; int vf(int k) override { return c * k; } Big big() { return {1, 2, double(c)}; } };
+struct Holder { int x; int N::*data; int (N::*fn)(); int N::*list[3]; };
+struct Tail { Holder h; int y; };
+Holder global_holder;
+int N::*global_null;
+int N::*const table[] = {&N::b, nullptr, &N::a};
+int (N::*const fns[])() = {&N::f, nullptr};
+int (N::*pick(bool b))(int) { return b ? &N::vf : nullptr; }
+int through(N& n, int (N::*f)(int), int k) { return f ? (n.*f)(k) : -1; }
+template <class C, class T> std::size_t at(T C::*m) { C c; return std::size_t(reinterpret_cast<char*>(&(c.*m)) - reinterpret_cast<char*>(&c)); }
+
+int main() {
+    {
+        D d;
+        const int built[] = {1, 2, 3, 4};
+        if (!saw(built, 4) || d.l != 7 || d.r != 8 || d.d != 9) return 50;
+        V* v = &d;
+        if (ask(*v) != 4 || static_cast<R&>(d).who() != 4 || static_cast<L&>(d).v != 1) return 51;
+    }
+    const int gone[] = {-4, -3, -2, -1};
+    if (!saw(gone, 4)) return 52;
+    V* m = new M;
+    const int built_m[] = {1, 2, 3, 4, 5};
+    if (!saw(built_m, 5)) return 53;
+    delete m;
+    const int gone_m[] = {-5, -4, -3, -2, -1};
+    if (!saw(gone_m, 5)) return 54;
+    {
+        Z z;
+        const int built_z[] = {1, 3, 2, 3, 4, 5};
+        if (!saw(built_z, 6) || z.m != 5 || ask(z) != 6) return 55;
+        logged = 0;
+    }
+    logged = 0;
+
+    T t;
+    A2* a2 = &t; A3* a3 = &t; A1* a1 = &t;
+    if (a1->f(2) != 42 || a2->g(3) != 120 || a2->self() != a2 || &a3->ref() != a2) return 56;
+    const Big b = a3->big(2);
+    if (b.x != 2 || b.y != 42 || b.z != 80) return 57;
+    W3 w3; W1* w1 = &w3; W2* w2 = &w3;
+    if (w1->same() != w1 || w2->same() != w2 || w3.same() != &w3) return 58;
+    A2* heap = new T;
+    delete heap;
+    const int gone_t[] = {21, 20};
+    if (!saw(gone_t, 2)) return 59;
+    A2* pool = new Pool;
+    delete pool;
+    if (freed != 1 || freed_size != sizeof(Pool)) return 60;
+    delete static_cast<A2*>(nullptr);
+    logged = 0;
+
+    J j; PL* pl = &j; PR* pr = &j; Q* q = &j;
+    if (dynamic_cast<J*>(pl) != &j || dynamic_cast<PR*>(pl) != pr || dynamic_cast<Q*>(pr) != q) return 61;
+    if (dynamic_cast<P*>(q) != nullptr || dynamic_cast<void*>(q) != &j) return 62;
+    if (dynamic_cast<PL*>(static_cast<P*>(pr)) != pl) return 63;
+    H h;
+    if (dynamic_cast<Q*>(h.p()) != nullptr || dynamic_cast<P*>(static_cast<Q*>(&h)) != nullptr) return 64;
+    S s; P* p = &s;
+    if (dynamic_cast<S*>(p) != &s || dynamic_cast<S2*>(p) != static_cast<S2*>(&s)
+        || dynamic_cast<S1*>(static_cast<S2*>(&s)) != static_cast<S1*>(&s)) return 65;
+    S1 lone; P* pp = &lone;
+    if (dynamic_cast<S*>(pp) || dynamic_cast<S2*>(pp) || !dynamic_cast<S1*>(pp)) return 66;
+    if (dynamic_cast<S*>(static_cast<P*>(nullptr)) != nullptr) return 67;
+    P& rp = s;
+    if (typeid(rp) != typeid(S) || typeid(rp) == typeid(P) || typeid(int) == typeid(long)) return 68;
+    A2& r2 = t;
+    if (typeid(r2) != typeid(T) || typeid(const T) != typeid(T)) return 69;
+
+    N n; NO no;
+    int N::*da = &N::a; int NO::*dn = &N::b; int NO::*dc = &NO::c;
+    if (n.*da != 1 || no.*dn != 2 || no.*dc != 3 || (&no)->*da != 1) return 70;
+    if (at(&N::a) != offsetof(N, a) || at(dn) == at(&N::b)) return 71;
+    da = nullptr; dn = da;
+    if (da || dn || dn != nullptr || !(dc && dc != dn)) return 72;
+    if (static_cast<int N::*>(static_cast<int NO::*>(&N::b)) != &N::b) return 73;
+    Holder zero{}; Holder all[2] = {}; Tail* tail = new Tail();
+    if (zero.data || zero.fn || zero.list[2] || all[1].data || all[1].list[0] || tail->h.data || tail->h.x || tail->y) return 74;
+    delete tail;
+    if (global_null || global_holder.data || global_holder.list[1] || global_holder.fn || global_holder.x) return 75;
+    static int N::*st; static Holder sh;
+    if (st || sh.data) return 76;
+    if (n.*table[0] != 2 || table[1] || (n.*fns[0])() != 1 || fns[1]) return 77;
+    int (N::*vf)(int) = &N::vf; int (NO::*nf)(int) = &N::vf; int (NO::*f)() = &N::f;
+    if (through(n, vf, 4) != 6 || through(no, vf, 4) != 12 || (no.*nf)(5) != 15 || (no.*f)() != 1) return 78;
+    if (through(n, pick(false), 1) != -1 || through(no, pick(true), 2) != 6) return 79;
+    if (vf == nullptr || nf != &N::vf || vf != pick(true) || pick(false) != nullptr) return 80;
+    int (NO::*null_fn)(int) = pick(false);
+    if (null_fn || null_fn != nullptr || static_cast<int (N::*)(int)>(nf) != vf) return 81;
+    Big (NO::*bf)() = &NO::big;
+    if ((no.*bf)().z != 3 || ((&no)->*bf)().y != 2) return 82;
+    int (O::*of)() = &O::of;
+    if ((no.*of)() != 5) return 83;
+    n.*(true ? &N::a : &N::b) = 11;
+    if (n.a != 11) return 84;
+    return 42;
+}

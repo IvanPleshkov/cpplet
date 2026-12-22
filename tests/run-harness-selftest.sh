@@ -949,6 +949,28 @@ FAIL wrong_exit.in
 PASS agrees.in
 PASS trap.in
 TODO unsupported.in"
+# A line for `<test>.in@i386-unknown-linux-gnu` counts in a run for that
+# target alone, and there it may not be stale; a plain one may.
+backend_expected_i386="DIFF listed.in
+DIFF wrong_exit.in
+FAIL agrees.in
+FAIL late_trap.in
+FAIL signal.in
+PASS stale.in
+PASS trap.in
+TODO unsupported.in"
+check_backend_target() {
+    local verdicts
+    verdicts="$(grep -E '^(PASS|FAIL|TODO|DIFF|SKIP) ' <<< "$2" | awk '{print $1, $2}' \
+                | sed 's# .*/# #' | LC_ALL=C sort)"
+    if [[ "${verdicts}" == "${backend_expected_i386}" ]]; then
+        echo "ok   [$1 backend] differences listed for one target"
+    else
+        echo "FAIL [$1 backend] differences listed for one target"
+        diff <(echo "${backend_expected_i386}") <(echo "${verdicts}")
+        failures=$((failures + 1))
+    fi
+}
 # $1 runner, $2 its output, $3 its exit code
 check_backend_invariants() {
     local verdicts
@@ -972,6 +994,14 @@ echo
 out="$(CPPLET_BACKEND=c CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
        UNIT_DIR=${BACKEND_FIXTURES} tests/run-unit.sh 2>&1)"
 check_backend_invariants "bash" "${out}" "$?"
+if [[ -f build/rt/i386-unknown-linux-gnu/libcpplet_rt.a ]]; then
+    check_backend_target "bash" "$(CPPLET_BACKEND=c CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
+        CPPLET_TARGET=i386-unknown-linux-gnu UNIT_DIR=${BACKEND_FIXTURES} tests/run-unit.sh 2>&1)"
+    [[ ! -x ./cpplet-test ]] || check_backend_target "cpplet-test" "$(CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
+        ./cpplet-test --backend=c --target=i386-unknown-linux-gnu --suite ${BACKEND_FIXTURES} 2>/dev/null)"
+else
+    echo "skip [backend] differences listed for one target: no i386 runtime (make rt)"
+fi
 if [[ -x ./cpplet-test ]]; then
     out="$(CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
            ./cpplet-test --backend=c --suite ${BACKEND_FIXTURES} 2>/dev/null)"

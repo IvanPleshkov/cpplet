@@ -250,6 +250,8 @@ Val FunctionBuilder::binary(BinOp o, Val l, TypePtr lt, Val r, TypePtr rt,
 // Unary `-`, `~` and `!`.
 Val FunctionBuilder::unary(const IrNode& n) {
     const IrNode& operand = *n.children[0];
+    if (n.un_op == UnOp::LogicalNot && is_member_pointer(strip_ref(operand.type)))
+        return flag(compare(Op::Eq, member_truth(operand), constant(Ty::I8, 0)));
     const Val v = scalar(operand);
     if (v.reg == kNoReg) unsupported(&n, "an operand without a value");
     if (n.un_op == UnOp::LogicalNot) return flag(compare(Op::Eq, truth(v), constant(Ty::I8, 0)));

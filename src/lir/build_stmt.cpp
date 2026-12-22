@@ -111,12 +111,14 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             if (!child(0)) unsupported(&n, "an `if` without a condition");
             branch(condition(*child(0)), yes, no);
             const Conditional c(conditional_);
+            // An arm `if constexpr` discards ([stmt.if]/2) need not make sense.
+            const auto arm = [&](std::size_t i) { if (child(i) && n.int_value != static_cast<std::int64_t>(i)) stmt(*child(i)); };
             at(yes);
-            if (child(1)) stmt(*child(1));
+            arm(1);
             jump(done);
             if (child(2)) {
                 at(no);
-                stmt(*child(2));
+                arm(2);
                 jump(done);
             }
             at(done);
@@ -183,7 +185,9 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             at(rest);
             break;
         }
-        case IrKind::InitVPtrs: unsupported(&n, "a class with virtual functions or bases");
+        case IrKind::InitVPtrs:
+            if (child(0) && n.class_ref) store_vptrs(scalar(*child(0)).reg, n.class_ref, &n);
+            break;
         case IrKind::ZeroFill: break;   // see ModuleBuilder::wants_zero
         case IrKind::NsdmiInit: {
             const ir::Class* c = n.class_ref;
@@ -378,6 +382,13 @@ void FunctionBuilder::find_addressed(const IrNode& n, Use use) {
             break;
         case IrKind::Subscript: visit(0, Use::Address); visit(1, Use::Value); break;
         case IrKind::FieldAccess: visit(0, Use::Address); break;
+        case IrKind::MemberPtrAccess: visit(0, Use::Address); visit(1, Use::Value); break;
+        // (their operand is a pointer, or a reference to the object)
+        case IrKind::TypeId: case IrKind::DynCast:
+            visit(0, !n.children.empty() && n.children[0] && n.children[0]->type
+                             && n.children[0]->type->kind == TypeKind::Reference ? Use::Address : Use::Value);
+            rest(1);
+            break;
         case IrKind::Ternary: {
             const bool ref = n.type && n.type->kind == TypeKind::Reference;
             const Use arm = use == Use::Value && !ref ? Use::Value : Use::Address;
@@ -406,7 +417,7 @@ void FunctionBuilder::find_addressed(const IrNode& n, Use use) {
         case IrKind::Return:
             visit(0, returns_ && returns_->kind == TypeKind::Reference ? Use::Address : Use::Value);
             break;
-        case IrKind::Call:
+        case IrKind::Call: case IrKind::VirtualCall:
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 TypePtr t = nullptr;
                 if (n.callee) t = i < n.callee->params.size() ? n.callee->params[i]->type : nullptr;

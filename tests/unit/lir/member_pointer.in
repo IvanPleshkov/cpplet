@@ -1,0 +1,16 @@
+// A pointer to data member is the member's offset, -1 when null, also in
+// zero-initialised storage. One to a member function is two words in
+// memory: the function, or a marked vtable offset, and what to add to
+// `this`.
+struct S { int a, b; int f() { return b; } virtual int g(int x) { return x; } };
+int S::*none;
+struct H { int x; int S::*m; } held;
+int (S::*const table[])() = {&S::f, nullptr};
+int get(S& s, int S::*m) { return m ? s.*m : 0; }
+int call(S& s, int (S::*f)(int)) { return (s.*f)(3); }
+int main() {
+    S s;
+    s.a = 1;
+    s.b = 2;
+    return get(s, &S::b) + call(s, &S::g) + (s.*table[0])();
+}

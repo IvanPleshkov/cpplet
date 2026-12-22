@@ -87,6 +87,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -281,6 +282,7 @@ const std::string& backend_file() {
 }
 struct BackendList {
     std::map<std::string, std::string> differs;       // test path -> reason
+    std::set<std::string> this_target;                // listed for `--target` alone
     std::map<std::string, std::size_t> least_passed;  // suite directory -> count
 };
 const BackendList& backend_list() {
@@ -303,6 +305,16 @@ const BackendList& backend_list() {
             std::string reason;
             std::getline(words, reason);
             reason = second + reason;
+            if (const std::size_t at = first.rfind(".in@"); at != std::string::npos) {
+                // `<test>.in@<triple>`: a difference of that target alone.
+                const std::string triple = first.substr(at + 4);
+                first.resize(at + 3);
+                if (triple != g_target) {
+                    if (!file_exists(first) || reason.empty()) die(backend_file() + ": '" + line + "': no such test, or no reason");
+                    continue;
+                }
+                l.this_target.insert(first);
+            }
             if (!file_exists(first) || reason.empty() || !l.differs.emplace(first, reason).second)
                 die(backend_file() + ": '" + line + "': a line is `<test>.in <reason>`,"
                     " once per existing test");
@@ -1092,7 +1104,8 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
             return Grade::KnownDifference;
         }
         // (another target may not have what makes it differ: padding, say)
-        if (known != backend_list().differs.end() && g_target.empty()) {
+        if (known != backend_list().differs.end()
+            && (g_target.empty() || backend_list().this_target.count(path) != 0)) {
             detail << "  " << backend_file() << " lists this test as one that differs, and it agrees:"
                       " remove the line\n";
             fail = true;

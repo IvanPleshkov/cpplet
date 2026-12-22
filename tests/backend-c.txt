@@ -1,6 +1,7 @@
 # What `./cpplet-test --backend=c` may see differ from the goldens
 # (docs/design/codegen.md §8). `<test>.in <reason>`: the program is graded and
 # must differ; one that agrees fails the run, so no line outlives its reason.
+# `<test>.in@<triple> <reason>`: only in a run for that target.
 # `@passed <suite> <count>`: at least that many tests of the suite pass.
 
 # --- An unspecified value the interpreter pins to its own.
@@ -90,6 +91,30 @@ tests/unit/tree_interp/t7d2b_ub_operator_delete_form_mismatch_diagnosed.in undef
 tests/unit/tree_interp/t7d2b_ub_operator_delete_wrong_size_diagnosed.in undefined: a deallocation that does not match the allocation
 tests/unit/tree_interp/t7e_aggregate_indeterminate_member_diagnosed.in undefined: reads an uninitialised object
 tests/unit/tree_interp/t7e_aggregate_padding_reset_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7c2_ub_member_function_pointer_forged_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7c2_ub_member_function_pointer_virtual_form_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7c2_ub_member_pointer_forged_offset_diagnosed.in undefined: an access through bytes that are no pointer to member
+tests/unit/tree_interp/t7c2_ub_member_pointer_misaligned_offset_diagnosed.in undefined: an access through bytes that are no pointer to member
+tests/unit/tree_interp/t7d1_ub_virtual_member_pointer_destructor_slot_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7d1_ub_virtual_member_pointer_forged_offset_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7d1_ub_virtual_member_pointer_misaligned_offset_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7d1_ub_virtual_member_pointer_negative_offset_diagnosed.in undefined: calls through bytes that are no pointer to member function
+tests/unit/tree_interp/t7d2b_ub_delete_base_without_virtual_destructor_diagnosed.in undefined: deletes an object through a base without a virtual destructor
+tests/unit/tree_interp/t7d2b_ub_read_through_vptr_diagnosed.in undefined: reads a vtable as data
+tests/unit/tree_interp/t7d2b_ub_storage_reused_diagnosed.in undefined: a virtual call on storage that holds no object of the class
+tests/unit/tree_interp/t7d2b_ub_virtual_call_after_destructor_diagnosed.in undefined: uses an object after its lifetime
+tests/unit/tree_interp/t7d2b_ub_virtual_call_on_raw_storage_diagnosed.in undefined: a virtual call on storage that holds no object of the class
+tests/unit/tree_interp/t7d2b_ub_vptr_overwritten_diagnosed.in undefined: a virtual call on storage that holds no object of the class
+tests/unit/tree_interp/t7d2b_ub_wrong_base_virtual_call_diagnosed.in undefined: a virtual call on storage that holds no object of the class
+tests/unit/tree_interp/t7d3_ub_base_value_init_partial_diagnosed.in undefined: reads an uninitialised object
+tests/unit/tree_interp/t7d3_ub_complete_destructor_on_base_subobject_diagnosed.in undefined: destroys a base subobject as a complete object
+tests/unit/tree_interp/t7d3_ub_corrupt_vptr_under_construction_diagnosed.in undefined: a conversion on storage that holds no object of the class
+tests/unit/tree_interp/t7d3_ub_trivial_vbase_after_explicit_destructor_diagnosed.in undefined: uses an object after its lifetime
+tests/unit/tree_interp/t7d3_ub_vbase_member_after_destructor_diagnosed.in undefined: uses an object after its lifetime
+tests/unit/tree_interp/t7d3_ub_vbase_member_after_explicit_destructor_diagnosed.in undefined: uses an object after its lifetime
+tests/unit/tree_interp/t7d3_ub_vbase_member_wrong_type_diagnosed.in undefined: an access to storage that holds no object of the class
+tests/unit/tree_interp/t7d3_ub_vcall_after_explicit_destructor_diagnosed.in undefined: uses an object after its lifetime
+tests/unit/tree_interp/target_t6s5_member_function_pointer_arm_odd_code.in@aarch64-unknown-linux-gnu undefined there: calls through bytes that are no pointer to member function
 
-@passed tests/unit 4067
-@passed tests/std 694
+@passed tests/unit 4334
+@passed tests/std 725

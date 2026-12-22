@@ -115,7 +115,8 @@ Ty ModuleBuilder::format(::target::FloatKind k) const {
 }
 
 Ty ModuleBuilder::scalar(TypePtr t) const {
-    if (!t || t->member_of) return Ty::None;
+    if (!t || is_member_function_pointer(t)) return Ty::None;
+    if (is_data_member_pointer(t)) return pointer_int(*out);
     switch (t->kind) {
         case TypeKind::Bool: return Ty::I8;
         case TypeKind::Int: return int_of_bits(ti.int_rep(t->int_.kind).size * 8u);
@@ -146,8 +147,6 @@ bool ModuleBuilder::has_layout(TypePtr t) const {
 }
 
 std::uint64_t ModuleBuilder::size_of(TypePtr t, const IrNode* at) const {
-    const TypePtr e = element_of(t);
-    if (e && e->member_of) unsupported(at, "a pointer to member");
     if (!has_layout(t)) unsupported(at, "an object of a class or array type without a valid layout");
     const std::int64_t n = ir::type_byte_size(tg, t);
     if (n < 0) unsupported(at, "an object of incomplete type");
@@ -156,7 +155,7 @@ std::uint64_t ModuleBuilder::size_of(TypePtr t, const IrNode* at) const {
 
 // The shell of `f`: its registers for the parameters (see the calling
 // convention in builder_internal.h) and its result.
-Function ModuleBuilder::signature(const ir::Function& f, const IrNode* at, bool with_this) {
+Function ModuleBuilder::signature(const ir::Function& f, const IrNode* at, bool with_this, bool with_table) {
     Function shell;
     shell.name = leaf(f.name);
     const auto param = [&](Ty t) {
@@ -164,17 +163,18 @@ Function ModuleBuilder::signature(const ir::Function& f, const IrNode* at, bool 
         shell.regs.push_back(t);
     };
     if (!f.return_type) unsupported(at, "a function without a return type");
-    if (f.return_type->kind == TypeKind::Struct) {
+    if (by_address(f.return_type)) {
         param(Ty::Ptr);
     } else if (f.return_type->kind != TypeKind::Void) {
         shell.result = scalar(f.return_type);
-        if (shell.result == Ty::None) unsupported(at, "a pointer to member");
+        if (shell.result == Ty::None) unsupported(at, "a function with this return type");
     }
     for (std::size_t i = with_this ? 0 : 1; i < f.params.size(); ++i) {
         const TypePtr t = f.params[i]->type;
-        const Ty m = t && t->kind == TypeKind::Struct ? Ty::Ptr : scalar(t);
-        if (m == Ty::None) unsupported(at, "a pointer to member");
+        const Ty m = by_address(t) ? Ty::Ptr : scalar(t);
+        if (m == Ty::None) unsupported(at, "a parameter of this type");
         param(m);
+        if (i == 0 && with_table && takes_table(f)) param(Ty::Ptr);
     }
     return shell;
 }
@@ -226,6 +226,7 @@ std::uint32_t ModuleBuilder::add_data(std::string name, TypePtr t, std::int64_t 
     const std::int64_t natural = t->kind == TypeKind::Reference
                                      ? static_cast<std::int64_t>(d.size) : ir::type_byte_align(tg, t);
     d.align = static_cast<std::uint64_t>(std::max(align, natural));
+    null_members(d, t, 0);
     out->data.push_back(std::move(d));
     return static_cast<std::uint32_t>(out->data.size() - 1);
 }
@@ -410,8 +411,6 @@ bool ModuleBuilder::constant_class(const IrNode& n, TypePtr t, Data& d, std::uin
         const ir::Field& f = c->fields[p.field];
         const std::int64_t off = ir::field_byte_offset(tg, c, p.field);
         if (p.field < c->virtual_subobjects.size() || off < 0 || f.bit_width >= 0) return false;
-        const TypePtr e = element_of(f.type);
-        if (e && e->member_of) return false;
         const IrNode* init = nullptr;
         if (p.kind == ir::AggregatePart::Child) init = ir::result_lend::construct_arg(n, p.child);
         else if (p.kind == ir::AggregatePart::Initialiser) init = c->field_init_ir[p.field].get();
@@ -425,11 +424,12 @@ bool ModuleBuilder::constant_class(const IrNode& n, TypePtr t, Data& d, std::uin
 
 bool ModuleBuilder::constant_bytes(const IrNode& n, TypePtr t, Data& d, std::uint64_t at) {
     if (!t) return false;
+    if (is_member_pointer(t)) return constant_member(n, t, d, at);
     if (t->kind == TypeKind::Struct) return constant_class(n, t, d, at);
     if (t->kind == TypeKind::Array) {
         if (n.kind != IrKind::Construct || n.class_ref || n.callee || n.children.size() > t->array.size) return false;
         if (const TypePtr e = element_of(t);
-            !e || e->member_of || (n.children.size() < t->array.size && has_defaults(e, ir::NsdmiMode::Eager)))
+            !e || (n.children.size() < t->array.size && has_defaults(e, ir::NsdmiMode::Eager)))
             return false;
         const std::uint64_t es = size_of(t->array.elem, &n);
         for (std::size_t i = 0; i < n.children.size(); ++i)
@@ -631,6 +631,7 @@ Function FunctionBuilder::body(const ir::Function& f) {
     }
     find_addressed(*f.body);
     std::size_t next = 0;
+    Reg table = kNoReg;
     if (is_object(returns_)) {
         result_.addr = f_.params[next++];
         result_.type = returns_;
@@ -639,7 +640,8 @@ Function FunctionBuilder::body(const ir::Function& f) {
         const ir::Variable& p = *param;
         const Reg r = f_.params[next++];
         params_.insert(&p);
-        if (p.type->kind == TypeKind::Struct) {
+        if (param == f.params.front() && takes_table(f)) table = f_.params[next++];
+        if (by_address(p.type)) {
             Place o;
             o.addr = r;
             o.type = p.type;
@@ -656,7 +658,9 @@ Function FunctionBuilder::body(const ir::Function& f) {
     if (result_slot_ && (result_slot_->is_static || result_slot_->is_thread_local || params_.count(result_slot_) != 0))
         result_slot_ = nullptr;
     if (result_slot_) placed_.emplace(result_slot_, result_);
-    if (f.most_derived_local) {   // (virtual bases are refused elsewhere)
+    if (table != kNoReg) {
+        enter_table(f, f_.params[0], table);
+    } else if (f.most_derived_local) {
         const Reg r = constant(Ty::I8, 1);
         bookkeeping_.insert(r);
         var_regs_.emplace(f.most_derived_local, r);

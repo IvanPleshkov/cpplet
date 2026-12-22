@@ -1,7 +1,7 @@
 # Code generation: a second backend (#303)
 
-Status: **IN PROGRESS**, 2026-12-22. Steps 0 to 2 (§9) have landed; §9.1
-and §9.2 have what steps 1 and 2 showed. §0 lists the
+Status: **IN PROGRESS**, 2026-12-22. Steps 0 to 3 (§9) have landed; §9.1
+to §9.3 have what steps 1 to 3 showed. §0 lists the
 decisions: 1, 5 and 6 are made, the others are recommendations that everything
 after §0 assumes. Line numbers are those of 873ab0a1.
 
@@ -284,8 +284,8 @@ the builder.
 - **Virtual dispatch.** Load the vptr, load the entry, call. Thunks become
   small functions, vtable groups data objects; both come from
   `Class::abi_vtables`. Virtual-base offsets are read from the vtable.
-- **`dynamic_cast` and handler matching.** Runtime calls over a table of public
-  bases per class, emitted next to its `type_info`.
+- **`dynamic_cast` and handler matching.** Runtime calls over the list of bases
+  that follows each class's `type_info` (docs/maps/codegen.md).
 
 **Evaluation order** is fixed here and nowhere else. The builder emits operands
 in the order the interpreter evaluates them (arguments left to right, the right
@@ -520,7 +520,7 @@ again.
 | 0 | **Landed.** Preparation, no change in behaviour: split `Backend`; intrinsics as an enum on `Function`; AST-backed facts stamped on the Tree IR; direct links to the coroutine resume function; correct the #288 claim in build-system.md | all suites unchanged; cps_interp includes nothing from semantics/ except the reflection registry | M |
 | 1 | **Landed.** LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
 | 2 | **Landed.** Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
-| 3 | Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
+| 3 | **Landed.** Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
 | 4 | Exceptions | the 200 running tests that use `throw` | L |
 | 5 | Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
 | 5t | Threads: the intrinsics and std/ changes of §6.3 (land first, on the interpreter), then OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
@@ -578,6 +578,35 @@ depends on. It should not move while we lean on it.
   `<=>` over a base returned a `partial_ordering` from a `strong_ordering`
   function (fixed), and the initialiser count of a brace-elided nested array
   `new` counts clauses, not elements (the builder does not rely on it).
+
+### 9.3 What step 3 showed
+
+- **Unit suite through C: 4,334 tests pass** (4,067 after step 2), 106 differ
+  for a listed reason, 551 wait. **std suite: 725** (694), none differs,
+  481 wait. i386, aarch64, clang `-O2` and the sanitizers agree.
+- **What waits**: `throw` in 359 unit and about 400 std tests, coroutines in
+  about 140, floating-point functions and text in about 60, threads, files. So
+  step 4 opens the most tests by far.
+- **LIR needed nothing new.** Vtables, RTTI objects and thunks are data and small
+  functions; a virtual call is a load and a `call_ptr`.
+- **No VTT.** A constructor of a class with virtual bases takes one pointer to a
+  list of (vtable, vptr offset) pairs, null for a complete object. It replaces
+  the hidden "most derived" flag of step 2 and the two constructor variants of
+  the Itanium ABI. Nothing outside the program sees it, because the calling
+  convention is private (§4.3); the layout of objects and vtables is still the
+  ABI's.
+- **Random class hierarchies** found what the goldens did not. A script writes a
+  program with bases, virtual bases, covariant results, casts and pointers to
+  members, and compares its output with g++. It found two bugs in the builder
+  and one in the front end; the last 300 programs agree, on the three targets
+  and under the sanitizers.
+- **The builder refuses what the interpreter let pass.** An object initialised
+  from one of an unrelated class with the same layout ran before. Refusing it
+  exposed wrong code in the front end, now fixed: a `dynamic_cast` to the
+  operand's own base searched the whole object; `f()` in a `const` member
+  function had the type of the overload without `const`; `B b = A{};` as a member
+  initializer or an array element skipped `A::operator B()`; an `auto` member of
+  a class template could keep a type that names a parameter of another template.
 
 ## 10. Alternatives
 

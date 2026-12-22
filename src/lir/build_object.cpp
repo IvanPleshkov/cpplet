@@ -37,10 +37,10 @@ std::uint64_t ModuleBuilder::align_of(TypePtr t) const {
     return static_cast<std::uint64_t>(std::max<std::int64_t>(1, ir::type_byte_align(tg, t)));
 }
 
-std::uint64_t ModuleBuilder::own_size(TypePtr t, const IrNode* at) const {
+std::uint64_t ModuleBuilder::own_size(TypePtr t, bool base, const IrNode* at) const {
     const ir::Class* c = class_of(t);
     if (!c) return size_of(t, at);
-    const std::int64_t n = ir::class_data_size(tg, c);
+    const std::int64_t n = base && has_virtual_bases(c) ? c->layout.record.nvsize : ir::class_data_size(tg, c);
     if (n < 0) unsupported(at, "an object of a class without a layout");
     return c->layout.record.empty ? 0 : static_cast<std::uint64_t>(n);
 }
@@ -141,7 +141,7 @@ void FunctionBuilder::copy_object(const Place& to, Place from, const IrNode* at)
     } else if (!tc != !fc || mb_.size_of(to.type, at) != mb_.size_of(from.type, at)) {
         unsupported(at, "an object initialised from one of another type");
     }
-    const std::uint64_t n = mb_.own_size(to.type, at);
+    const std::uint64_t n = mb_.own_size(to.type, to.base, at);
     if (n == 0) return;
     const Reg a = address_of(to), b = address_of(from);
     emit(Op::MemMove, Ty::None, kNoReg, a, b).imm = Wide::from_u64(n);
@@ -150,21 +150,15 @@ void FunctionBuilder::copy_object(const Place& to, Place from, const IrNode* at)
 // All of a complete object, a subobject's own bytes.
 void FunctionBuilder::zero(const Place& p, const IrNode* at) {
     if (p.var != kNoReg || p.bits != 0 || mb_.scalar(p.type) != Ty::None) {
-        store(p, constant_value(p.type, Wide{}), at);
+        if (is_data_member_pointer(p.type)) null_members(p, at);
+        else store(p, constant_value(p.type, Wide{}), at);
         return;
     }
-    // A null pointer to member is not zero.
-    std::vector<TypePtr> work{p.type};
-    while (!work.empty()) {
-        const TypePtr t = element_of(work.back());
-        work.pop_back();
-        if (t && t->member_of) unsupported(at, "a pointer to member");
-        if (const ir::Class* c = class_of(t)) for (const ir::Field& f : c->fields) work.push_back(f.type);
-    }
-    const std::uint64_t n = p.sub ? mb_.own_size(p.type, at) : mb_.size_of(p.type, at);
+    const std::uint64_t n = p.sub ? mb_.own_size(p.type, p.base, at) : mb_.size_of(p.type, at);
     if (n == 0) return;
     const Reg a = address_of(p), z = constant(Ty::I8, 0);
     emit(Op::MemFill, Ty::None, kNoReg, a, z).imm = Wide::from_u64(n);
+    null_members(p, at);
 }
 
 Place FunctionBuilder::temporary(TypePtr t, const IrNode* at) {
@@ -182,17 +176,22 @@ Place FunctionBuilder::temporary(TypePtr t, const IrNode* at) {
 
 // Member `i` of `object`, the member itself: a reference member's own
 // bytes, not what it refers to.
-Place FunctionBuilder::member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at) {
+Place FunctionBuilder::member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at, bool complete) {
     if (!c || i >= c->fields.size()) unsupported(at, "a member of no class");
-    if (i < c->virtual_subobjects.size()) unsupported(at, "a virtual base");
     const std::int64_t off = ir::field_byte_offset(mb_.tg, c, i);
     if (off < 0) unsupported(at, "an object of a class without a layout");
     const ir::Field& f = c->fields[i];
     Place p;
-    p.addr = object.addr;
-    p.off = object.off + off;
+    if (i < c->virtual_subobjects.size() && !complete && !(object.object && class_of(object.type) == c)) {
+        // Its place depends on the object this one is a base of.
+        p.addr = virtual_base(address_of(object), c, class_of(f.type), at);
+    } else {
+        p.addr = object.addr;
+        p.off = object.off + off;
+    }
     p.type = f.type;
     p.sub = true;
+    p.base = is_base_slot(c, i);
     if (f.bit_width >= 0) {
         p.bits = static_cast<unsigned>(f.bit_width);
         p.shift = static_cast<unsigned>(std::max<std::int64_t>(0, ir::field_bit_shift(mb_.tg, c, i)));
@@ -226,14 +225,14 @@ void FunctionBuilder::defaults(const Place& p, NsdmiMode mode, bool as_base, con
             case MemberDefault::Nothing: break;
             case MemberDefault::Initialiser: member_initialiser(p, c, i, at); break;
             case MemberDefault::Zero: {
-                const Place m = member(p, c, i, at);
+                const Place m = member(p, c, i, at, true);
                 zero(m, at);
                 defaults(m, d.mode, false, at);
                 break;
             }
             case MemberDefault::Type:
                 if (mb_.has_defaults(c->fields[i].type, d.mode, d.as_base))
-                    defaults(member(p, c, i, at), d.mode, d.as_base, at);
+                    defaults(member(p, c, i, at, true), d.mode, d.as_base, at);
                 break;
         }
     }
@@ -348,10 +347,22 @@ void FunctionBuilder::build_object(const Place& p, const IrNode& n, const ir::Va
         return *n.children[i];
     };
     // An object of a derived class does not fit where its base goes.
+    // (A call may be typed as the base it is read as.)
+    const TypePtr yields = (n.kind == IrKind::Call || n.kind == IrKind::VirtualCall) && n.callee && class_of(n.type)
+                               ? n.callee->return_type : n.type;
     const auto derived = [&] {
-        const ir::Class *to = class_of(p.type), *from = class_of(n.type);
+        const ir::Class *to = class_of(p.type), *from = class_of(yields);
         return to && from && to != from;
     };
+    const auto slice = [&](Place from) {
+        std::int64_t off = 0;
+        if (!ir::base_subobject_offset(mb_.tg, class_of(yields), class_of(p.type), off))
+            unsupported(&n, "an object initialised from one of another type");
+        from.off += off;
+        from.type = p.type;
+        copy_object(p, from, &n);
+    };
+    if (is_member_function_pointer(p.type) && build_member_fn(p, n)) return;
     switch (n.kind) {
         case IrKind::LValueToRValue: {
             const IrNode& c = child(0);
@@ -381,12 +392,17 @@ void FunctionBuilder::build_object(const Place& p, const IrNode& n, const ir::Va
         }
         case IrKind::Call: case IrKind::VirtualCall:
             if (n.type && n.type->kind == TypeKind::Reference) copy_object(p, place(n), &n);
-            else if (derived()) copy_object(p, object_value(n), &n);
+            else if (derived()) {
+                const Place whole = temporary(yields, &n);
+                if (n.kind == IrKind::VirtualCall) virtual_call(n, &whole);
+                else call(n, &whole);
+                slice(whole);
+            } else if (n.kind == IrKind::VirtualCall) virtual_call(n, &p);
             else call(n, &p);
             return;
         case IrKind::Construct:
             if (ir::construct_calls_ctor(n)) copy_object(p, construct(n), &n);
-            else if (derived()) copy_object(p, object_value(n), &n);
+            else if (derived()) slice(object_value(n));
             else aggregate(p, n);
             return;
         case IrKind::Convert: {
@@ -498,11 +514,11 @@ void FunctionBuilder::aggregate(const Place& p, const IrNode& n) {
     for (const AggregatePart& part : ir::aggregate_parts(n)) {
         switch (part.kind) {
             case AggregatePart::Child:
-                initialise_member(member(p, c, part.field, &n), *ir::result_lend::construct_arg(n, part.child));
+                initialise_member(member(p, c, part.field, &n, true), *ir::result_lend::construct_arg(n, part.child));
                 break;
             case AggregatePart::Initialiser: member_initialiser(p, c, part.field, &n); break;
             case AggregatePart::ValueInit: case AggregatePart::BaseValueInit: {
-                const Place m = member(p, c, part.field, &n);
+                const Place m = member(p, c, part.field, &n, true);
                 zero(m, &n);
                 defaults(m, NsdmiMode::Eager, part.kind == AggregatePart::BaseValueInit, &n);
                 break;
@@ -514,7 +530,7 @@ void FunctionBuilder::aggregate(const Place& p, const IrNode& n) {
 // Builds `init`'s value in `p`.
 void FunctionBuilder::initialise(const Place& p, const IrNode& init, const ir::Variable* owned) {
     if (!p.type) unsupported(&init, "an object without a type");
-    if (p.type->kind == TypeKind::Struct) { build_object(p, init, owned); return; }
+    if (by_address(p.type)) { build_object(p, init, owned); return; }
     if (p.type->kind != TypeKind::Array) {
         store(p, convert(scalar(init), p.type, &init), &init);
         return;
@@ -571,7 +587,6 @@ void FunctionBuilder::destroy(const Place& p, const IrNode* at_node) {
     }
     const ir::Class* c = class_of(p.type);
     if (!c) return;
-    if (!c->virtual_subobjects.empty()) unsupported(at_node, "a virtual base");
     const ir::Function* f = mb_.destructor(c);
     if (!f || mb_.does_nothing(*f)) return;
     emit_call(*f, {address_of(p)}, at_node);
@@ -796,9 +811,16 @@ void FunctionBuilder::delete_object(const IrNode& n) {
         Place o;
         o.addr = p;
         o.type = t;
-        if (const ir::Class* cls = class_of(t))
-            for (const ir::Function* m : cls->methods)
-                if (m && m->is_destructor && m->is_virtual) unsupported(&n, "a virtual destructor");
+        const ir::Function* dtor = nullptr;
+        if (const ir::Class* c = class_of(t))
+            for (const ir::Function* m : c->methods)
+                if (m && m->is_destructor && m->is_virtual && (!dtor || m->owning_class == c)) dtor = m;
+        if (dtor) {
+            delete_virtual(p, *dtor, n);
+            jump(done);
+            at(done);
+            return;
+        }
         destroy(o, &n);
         ir::Deallocation d = mb_.alloc.object_delete(t, n.callee);
         if (d.fn && !d.fn->body) d = {};

@@ -1,3 +1,2 @@
-<unknown>:3:1: error: the code generator does not support a class with virtual functions or bases yet
-<unknown>:4:25: error: the code generator does not support a virtual call yet
-<unknown>:7:12: error: the code generator does not support `throw` yet
+<unknown>:5:12: error: the code generator does not support `throw` yet
+<unknown>:13:5: error: the code generator does not support the runtime function `__cpplet_thread_yield` yet

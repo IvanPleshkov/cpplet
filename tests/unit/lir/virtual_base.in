@@ -1,0 +1,14 @@
+// A constructor of a class with virtual bases takes a construction table
+// after `this`: null when the object is complete, and then the class's own
+// table is used and the virtual bases are constructed. A base with virtual
+// bases gets its part of the table. A virtual base is found through the
+// vptr, except in an object known to be complete.
+struct V { int v = 1; };
+struct A : virtual V { int a = 2; };
+struct B : A { int b = 3; };
+int read(A& a) { return a.v; }
+V* up(A* a) { return a; }
+int main() {
+    B b;
+    return b.v + read(b) + up(&b)->v;
+}

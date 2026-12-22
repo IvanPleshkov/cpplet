@@ -75,6 +75,67 @@ bool report(const std::string& line) {
     std::_Exit(1);
 }
 
+// The object `typeid` yields, as src/lir/build_poly.cpp (`rtti`) lays it
+// out: `std::type_info`, then the direct bases of a class.
+struct Rtti {
+    struct Base {
+        const Rtti* type;
+        std::intptr_t offset;    // of a virtual base: where, from the
+                                 // address point, the vtable holds it
+        std::uintptr_t flags;    // 1 public, 2 virtual
+    };
+    const void* vptr;
+    const char* name;
+    std::uintptr_t base_count;
+    const Base* bases() const { return reinterpret_cast<const Base*>(this + 1); }
+};
+
+const char* base_at(const char* object, const Rtti::Base& b) {
+    if ((b.flags & 2) == 0) return object + b.offset;
+    const char* vptr;
+    std::memcpy(&vptr, object, sizeof vptr);
+    std::intptr_t offset;
+    std::memcpy(&offset, vptr + b.offset, sizeof offset);
+    return object + offset;
+}
+
+// Is the `want` at `where` a public base of the `type` at `object`?
+bool has_public_base(const char* object, const Rtti* type, const char* where, const Rtti* want) {
+    if (type == want && object == where) return true;
+    for (std::uintptr_t i = 0; i < type->base_count; ++i) {
+        const Rtti::Base& b = type->bases()[i];
+        if ((b.flags & 1) != 0 && has_public_base(base_at(object, b), b.type, where, want)) return true;
+    }
+    return false;
+}
+
+// The `target` subobjects of an object: distinct ones of a class have
+// distinct addresses.
+struct CastSearch {
+    const char* source;
+    const Rtti* source_type;
+    const Rtti* target;
+    const char* down = nullptr;   // one the source is a public base of
+    const char* any = nullptr;    // one
+    bool many_down = false, many = false, any_public = false;
+
+    void visit(const char* object, const Rtti* type, bool is_public) {
+        if (type == target) {
+            many = many || (any && any != object);
+            any = object;
+            any_public = any_public || is_public;
+            if (has_public_base(object, type, source, source_type)) {
+                many_down = many_down || (down && down != object);
+                down = object;
+            }
+        }
+        for (std::uintptr_t i = 0; i < type->base_count; ++i) {
+            const Rtti::Base& b = type->bases()[i];
+            visit(base_at(object, b), b.type, is_public && (b.flags & 1) != 0);
+        }
+    }
+};
+
 struct Soft { std::uint64_t lo, hi; };
 
 target::FloatFormat format_of(int n) {
@@ -154,6 +215,20 @@ void* cpl_allocate(std::size_t size, std::size_t align) {
     return p;
 }
 void cpl_release(void* p) { std::free(p); }
+
+// [expr.dynamic.cast]/8: `object`, a `source` whose vptr is `vptr`,
+// converted to the `target` it is a part of, or null.
+const void* cpl_dynamic_cast(const char* object, const char* vptr, const Rtti* source, const Rtti* target) {
+    std::intptr_t to_top;
+    const Rtti* type;
+    std::memcpy(&to_top, vptr - 2 * sizeof(void*), sizeof to_top);
+    std::memcpy(&type, vptr - sizeof(void*), sizeof type);
+    const char* const top = object + to_top;
+    CastSearch s{object, source, target};
+    s.visit(top, type, true);
+    if (s.down && !s.many_down) return s.down;
+    return s.any && !s.many && s.any_public && has_public_base(top, type, object, source) ? s.any : nullptr;
+}
 
 void cpl_memcpy(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }
 void cpl_memmove(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }

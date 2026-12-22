@@ -5,14 +5,17 @@
 #include "ir/ir.h"
 #include "ir/object_init.h"
 #include "lir/builder.h"
+#include "target/cxx_abi.h"
 #include "target/target.h"
 
+#include <array>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -22,14 +25,18 @@
 // (control flow, declarations), build_scope.cpp (what the end of a scope
 // destroys), build_expr.cpp (values and places), build_object.cpp (class
 // objects and arrays: initialisation, copies, destruction, `new` and
-// `delete`), build_scalar.cpp (arithmetic and conversions, the rules of
-// interp_ops.cpp).
+// `delete`), build_poly.cpp (virtual functions and bases, RTTI),
+// build_member_ptr.cpp (pointers to members), build_scalar.cpp (arithmetic
+// and conversions, the rules of interp_ops.cpp).
 //
 // Operands are emitted in the order the interpreter evaluates them.
 //
 // The calling convention: a scalar travels in a register; an object of
 // class type by the address of an object the caller owns, a result of class
-// type as a first parameter, the address it is built at. `this` follows it.
+// type as a first parameter, the address it is built at. `this` follows it,
+// and in a constructor or destructor of a class with virtual bases the
+// construction table (build_poly.cpp). A pointer to member function travels
+// as a class object does.
 namespace lir {
 
 using ir::IrKind;
@@ -66,6 +73,7 @@ struct Place {
     unsigned shift = 0;
     // A base or member subobject: bytes past its data may be another's.
     bool sub = false;
+    bool base = false;                      // a base subobject
     const ir::Variable* object = nullptr;   // the variable this is, whole
     // `c ? a : b` with a bit-field among them: which one is known at run
     // time, and there is no address to join. Only `type` holds here.
@@ -106,12 +114,20 @@ struct Scope {
 struct NeverReached {};
 
 TypePtr strip_ref(TypePtr t);
-inline bool is_object(TypePtr t) { return t && (t->kind == TypeKind::Struct || t->kind == TypeKind::Array); }
+bool is_member_function_pointer(TypePtr t);
+bool is_data_member_pointer(TypePtr t);
+inline bool is_member_pointer(TypePtr t) { return t && t->member_of; }
+bool by_address(TypePtr t);     // a class object or a pointer to member function
+inline bool is_object(TypePtr t) { return by_address(t) || (t && t->kind == TypeKind::Array); }
 inline const ir::Class* class_of(TypePtr t) { return t && t->kind == TypeKind::Struct ? t->class_def : nullptr; }
 inline TypePtr element_of(TypePtr t) {
     while (t && t->kind == TypeKind::Array) t = t->array.elem;
     return t;
 }
+bool is_base_slot(const ir::Class* c, std::size_t i);
+bool has_virtual_bases(const ir::Class* c);
+bool names_this(const IrNode& n);
+bool takes_table(const ir::Function& f);   // the construction table
 // Does evaluating `n` as a value read the object it names? (Every other
 // node of reference type yields the address.)
 bool reads_object(const IrNode& n);
@@ -144,7 +160,7 @@ public:
     bool has_layout(TypePtr t) const;
     // The bytes that are a subobject's own: none of an empty class's, and
     // not the tail padding a derived class may use.
-    std::uint64_t own_size(TypePtr t, const IrNode* at) const;
+    std::uint64_t own_size(TypePtr t, bool base, const IrNode* at) const;
 
     // Facts of classes and functions, computed once.
     bool has_defaults(TypePtr t, ir::NsdmiMode mode, bool as_base = false);
@@ -194,6 +210,26 @@ public:
     // initialiser is evaluated whatever it contains, and `failure` says why
     // it is no constant expression.
     bool required_constant(const IrNode& n, TypePtr t, std::uint32_t d, std::string& failure);
+
+    // ---- build_poly.cpp ----
+    struct VTables {
+        std::uint32_t data = 0;
+        ::target::VTableLayout layout;
+    };
+    const VTables& vtables(const ir::Class* complete, const ir::Class* c, std::int64_t offset, const IrNode* at);
+    std::uint32_t construction_table(const ir::Class* complete, const ir::Class* c, std::int64_t offset,
+                                     const IrNode* at);
+    std::int64_t vptr_offset(const ::target::VTable& t, const IrNode* at);
+    std::int64_t vbase_position(const ir::Class* c, const ir::Class* vbase, const IrNode* at) const;
+    // `type_info`: the class `std::type_info` (null: looked up by name).
+    std::uint32_t rtti(const std::string& name, const ir::Class* type_info, const IrNode* at);
+
+    // ---- build_member_ptr.cpp ----
+    bool holds_data_member_pointer(TypePtr t);
+    bool virtual_bit_in_adj(const IrNode* at) const;
+    // The two words of `&C::f`, `f` virtual.
+    std::array<std::int64_t, 2> virtual_member_words(const ir::Function& f, const IrNode* at) const;
+
     std::string where(const IrNode& n) const;
     void report(const Unsupported& u);
 
@@ -205,7 +241,15 @@ private:
         std::function<Function(FunctionBuilder&)> build;
     };
     std::uint32_t add_function(Function shell, std::function<Function(FunctionBuilder&)> build);
-    Function signature(const ir::Function& f, const IrNode* at, bool with_this);
+    Function signature(const ir::Function& f, const IrNode* at, bool with_this, bool with_table = true);
+    void word(Data& d, std::uint64_t at, std::int64_t v) const;   // pointer-wide
+    void address(Data& d, std::uint64_t at, bool function, std::uint32_t id, std::int64_t offset = 0);
+    std::uint32_t reserve_data(std::string name, std::uint64_t size);   // read-only
+    void fill_data(std::uint32_t id, Data d);
+    std::uint32_t vtable_function(const ::target::VTableEntry& e, const IrNode* at);
+    std::array<std::int64_t, 2> member_words(const ::target::MemberPointer& v, const IrNode* at) const;
+    bool constant_member(const IrNode& n, TypePtr t, Data& d, std::uint64_t at);
+    void null_members(Data& d, TypePtr t, std::uint64_t at);
     bool constant_class(const IrNode& n, TypePtr t, Data& d, std::uint64_t at);
     bool constant_bytes(const IrNode& n, TypePtr t, Data& d, std::uint64_t at);
     void write(Data& d, std::uint64_t at, Ty t, const Wide& bits) const;
@@ -236,6 +280,16 @@ private:
     std::map<std::pair<const ir::Class*, int>, bool> has_defaults_;
     std::unordered_map<const ir::Class*, bool> wants_zero_;
     std::unordered_map<const ir::Function*, bool> does_nothing_;
+    std::unordered_map<const ir::Class*, bool> holds_member_pointer_;
+    using Subobject = std::tuple<const ir::Class*, const ir::Class*, std::int64_t>;
+    std::map<Subobject, VTables> vtables_;
+    std::map<Subobject, std::uint32_t> tables_;
+    std::map<std::string, std::uint32_t> trap_functions_;
+    std::map<std::tuple<const ir::Function*, const ir::Function*, int, std::int64_t, std::int64_t, std::int64_t>,
+             std::uint32_t> entries_;
+    std::unordered_map<const ::target::RecordShape*, const ir::Class*> by_shape_;
+    std::unordered_map<std::string, const ir::Class*> classes_by_name_;
+    std::unordered_map<std::string, std::uint32_t> rtti_;
 };
 
 class FunctionBuilder {
@@ -249,6 +303,9 @@ public:
     // Initialises the calling thread's `all` on its first call.
     Function thread_init(const std::vector<const ir::GlobalVar*>& all);
     Function trap_only(std::string text);
+    // What the vtable entry `e` holds when it is not `f` itself: `f` with
+    // `this` and the result adjusted, or a complete or deleting destructor.
+    Function vtable_entry(const ir::Function& f, const ::target::VTableEntry& e, const ir::Function* slot);
     // The program's initialiser: a call of each function, in order, and
     // the registration of the objects destroyed at exit.
     Function initialise_all(const std::vector<InitStep>& steps);
@@ -317,7 +374,8 @@ private:
     bool discard_object(const IrNode& n);      // false: `n` is no object
     Place construct(const IrNode& n);
     void aggregate(const Place& p, const IrNode& n);
-    Place member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at);
+    // `complete`: the object is no base subobject.
+    Place member(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at, bool complete = false);
     void set_storage(const Place& p, ir::NsdmiMode mode, bool zeroed, const IrNode* at);
     void defaults(const Place& p, ir::NsdmiMode mode, bool as_base, const IrNode* at);
     void member_initialiser(const Place& object, const ir::Class* c, std::size_t i, const IrNode* at);
@@ -336,6 +394,36 @@ private:
     void call_deallocation(const ir::Deallocation& d, Reg p, Reg size, TypePtr t, const IrNode* at);
     Reg convert_to_param(Reg v, const ir::Function& f, std::size_t i);
 
+    // ---- build_poly.cpp ----
+    Reg data_address(std::uint32_t id, std::int64_t offset = 0);
+    Reg load_at(Ty t, Reg p, std::int64_t offset);
+    Reg moved(Reg p, std::int64_t by);
+    Reg unless_null(Reg p, const std::function<Reg()>& f);
+    void enter_table(const ir::Function& f, Reg self, Reg table);
+    void store_vptrs(Reg self, const ir::Class* c, const IrNode* n);
+    const IrNode* base_access(const IrNode& call);
+    Reg table_argument(const IrNode& call, const ir::Function& f);
+    Reg virtual_base(Reg object, const ir::Class* c, const ir::Class* vbase, const IrNode* n);
+    Reg to_base(Reg p, const ir::Class* from, const ir::Class* to, const IrNode* n);
+    Val convert_to_virtual_base(const IrNode& n, const IrNode& e);
+    Val virtual_call(const IrNode& n, const Place* built_at = nullptr);
+    void delete_virtual(Reg p, const ir::Function& dtor, const IrNode& n);
+    Val type_id(const IrNode& n);
+    Val dynamic_cast_(const IrNode& n);
+
+    // ---- build_member_ptr.cpp ----
+    struct MemberFn { Reg code = kNoReg; Reg adj = kNoReg; };
+    MemberFn load_member_fn(const Place& p);
+    void store_member_fn(const Place& p, const MemberFn& m);
+    Reg names_member_fn(const MemberFn& m, const IrNode* n);
+    bool build_member_fn(const Place& p, const IrNode& n);
+    void null_members(const Place& p, const IrNode* n);
+    Val convert_data_member(const IrNode& n, const IrNode& e);
+    Reg member_truth(const IrNode& n);
+    Val compare_members(const IrNode& n, const IrNode& l, const IrNode& r);
+    Place member_access(const IrNode& n, const IrNode& object, const IrNode& pointer);
+    Val member_call(const IrNode& n, const Place* built_at);
+
     // ---- build_expr.cpp ----
     Val value(const IrNode& n);         // may be a reference's address
     Val scalar(const IrNode& n);        // the value itself
@@ -353,6 +441,11 @@ private:
     Place step(const IrNode& n, Val& result);
     // `built_at`: where a result of class type is built.
     Val call(const IrNode& n, const Place* built_at = nullptr);
+    // A result by address goes first; the value of the finished call `i`.
+    void result_argument(TypePtr result, std::vector<Reg>& args, const Place* built_at, const IrNode& n);
+    Val returned(Inst& i, TypePtr result);
+    // (a constructor or destructor of a complete object, or any other
+    // function that returns nothing)
     void emit_call(const ir::Function& f, std::vector<Reg> args, const IrNode* at);
     Val fit(const Place& p, Val v);     // the value a bit-field then holds
     Val load_bits(const Place& p);
@@ -396,6 +489,13 @@ private:
         Conditional& operator=(const Conditional&) = delete;
         unsigned& n_;
     };
+    // In a constructor or destructor of a class with virtual bases: the
+    // class, its construction table, and the one the caller gave.
+    const ir::Class* class_ = nullptr;
+    Reg table_ = kNoReg;
+    Reg given_table_ = kNoReg;
+    const IrNode* complete_base_ = nullptr;   // an access to a virtual base
+                                              // of a complete object
     // Registers of the builder's own; what writes one nobody reads goes.
     std::unordered_set<Reg> bookkeeping_;
     std::unordered_set<const ir::Variable*> params_;

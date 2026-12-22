@@ -1,3 +1,3 @@
-// `--emit-c` writes a whole program or nothing.
-struct S { virtual int f() { return 1; } };
-int main() { S s; return s.f(); }
+// No C is written for a program the generator does not support as a whole.
+int f(int x) { if (x) throw 1; return 0; }
+int main() { return f(0); }

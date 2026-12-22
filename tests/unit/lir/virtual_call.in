@@ -1,0 +1,15 @@
+// A vtable group is data: per vtable the offset to the top, the RTTI object,
+// then the functions. A constructor stores the address points, a call loads
+// the vptr and the entry, and an override in a second base's vtable is
+// reached through a thunk that moves `this`. `delete` calls the deleting
+// destructor, the entry after the complete one.
+struct A { virtual int f() { return 1; } int a; };
+struct B { virtual int g(int x) { return x; } virtual ~B() {} int b; };
+struct C : A, B { int g(int x) override { return x + b; } };
+int call(B& b) { return b.g(2); }
+void drop(B* b) { delete b; }
+int main() {
+    drop(new C);
+    C c;
+    return call(c);
+}

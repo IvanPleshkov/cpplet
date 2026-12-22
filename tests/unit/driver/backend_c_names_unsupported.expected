@@ -1,2 +1,1 @@
-cpplet: 3:26: the code generator does not support a virtual call yet
-2:1: the code generator does not support a class with virtual functions or bases yet
+cpplet: 3:23: the code generator does not support `throw` yet

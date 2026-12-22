@@ -1,8 +1,7 @@
 # Code generation — module map (2026-12-22)
 
-Design and reasons: docs/design/codegen.md. State: step 2 (everything but
-virtual functions and bases, RTTI, pointers to members, exceptions, coroutines,
-threads and files). A construct without a translation is
+Design and reasons: docs/design/codegen.md. State: step 3 (everything but
+exceptions, coroutines, threads and files). A construct without a translation is
 refused by name, never approximated.
 
 ## Flow
@@ -31,7 +30,9 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   arithmetic and conversions · build_stmt.cpp statements, declarations,
   contract checks · build_object.cpp class and array objects: where a result is
   built, copies, aggregates, default member initialisers, constructors, `new`
-  and `delete` · build_scope.cpp cleanups: what each way out of a scope destroys.
+  and `delete` · build_poly.cpp vtables, thunks, construction tables, RTTI,
+  virtual calls, conversions to bases · build_member_ptr.cpp pointers to
+  members · build_scope.cpp cleanups: what each way out of a scope destroys.
 - src/ir/object_init.h, allocation.h, result_lend.h — the decisions about
   objects that the interpreter and the builder must take alike. Both call them;
   change a rule there, never in one backend.
@@ -64,7 +65,38 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   `cpl_at_thread_exit`; all namespace-scope `thread_local`s share one function,
   called before each use.
 
+## Virtual functions and bases
+
+- **Vtables** are read-only data, one group per (complete class, base, offset),
+  laid out by `Class::abi_vtables`: virtual-base and vcall offsets, offset to
+  top, RTTI, entries. An entry that must adjust `this` or the result is its own
+  small function (`thunk_…`, `destroy_…`, `delete_…`).
+- **Construction table.** Constructors and destructors of a class with virtual
+  bases take one more `ptr` after `this`. Null: the object is complete, so the
+  function also builds or destroys the virtual bases, and uses its class's own
+  table. Otherwise the object is a base, and the table lists the vtables of that
+  base inside the complete class: first the tables to pass on to its own
+  non-virtual bases, then pairs of vtable address and vptr offset, then null.
+- **Vptrs are stored** where the Tree IR has `InitVPtrs`, and earlier in one
+  case: an argument of a base's constructor names `this`, whose conversion to a
+  virtual base reads the vptr ([class.cdtor]/3).
+- **Where a virtual base is**: a constant offset when the object is known to be
+  a complete one of that class, or in a call from its constructor or destructor
+  to a base's; otherwise read from the vtable.
+- **RTTI object**: a `std::type_info` followed by the number of bases and, for
+  each, its RTTI object, its offset (or where the vtable keeps it) and flags
+  (1 public, 2 virtual). `cpl_dynamic_cast` in src/rt/runtime.cpp walks it; keep
+  `struct Rtti` there and `ModuleBuilder::rtti` in step.
+- **Pointers to members** are the target's own encoding
+  (`CXXABI::encode_member_pointer`). A pointer to data member is an integer with
+  -1 for null, so zeroed storage is not null: `null_members` stores the -1s after
+  every zeroing. A pointer to member function is two words and travels like a
+  class object, by address.
+
 ## Landmines
+
+- `typeid` and a reference `dynamic_cast` with a `Throw` child are refused until
+  step 4.
 
 - Boundaries are checked by `tools/check-layers.sh` (CI): src/lir/ includes no
   parser/ or semantics/, src/backends/c/ no ir/.
@@ -93,6 +125,6 @@ set by the runner for the program: it reports `main`, then `trap <text>`.
 
 `./cpplet-test --backend=c <test>` or `--suite`, `CPPLET_BACKEND=c` for the bash
 runners (tests/lib/backend.sh). Verdicts besides PASS and FAIL: TODO, not
-supported yet; DIFF, listed in tests/backend-c.txt with its reason. A listed
+supported yet; DIFF, listed in tests/backend-c.txt with its reason (`<test>.in@<triple>`: for that target alone). A listed
 test that agrees FAILs. `@passed` there pins how many tests pass: raise it with
 each landing.

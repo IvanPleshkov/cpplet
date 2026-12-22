@@ -1,0 +1,14 @@
+// The RTTI object of a class: what `std::type_info` reads, then its direct
+// bases for `dynamic_cast` (each: its object, its offset, 1 public,
+// 2 virtual). `dynamic_cast<void*>` needs only the offset to the top.
+#include <typeinfo>
+struct A { virtual ~A() {} int a; };
+struct B { virtual ~B() {} };
+struct C : A, private B { int c; };
+bool same(A& a) { return typeid(a) == typeid(C); }
+C* down(A* a) { return dynamic_cast<C*>(a); }
+void* whole(B* b) { return dynamic_cast<void*>(b); }
+int main() {
+    C c;
+    return same(c) + (down(&c) == &c) + (whole(nullptr) != nullptr);
+}

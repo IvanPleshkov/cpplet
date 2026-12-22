@@ -1,3 +1,4 @@
-// What the code generator cannot translate is named and nothing runs.
-struct S { virtual int f() { return 1; } };
-int main() { S s; return s.f(); }
+// What the C generator does not support yet is named with its place, and
+// nothing runs.
+int f(int x) { if (x) throw 1; return 0; }
+int main() { return f(0); }

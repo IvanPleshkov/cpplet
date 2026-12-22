@@ -60,6 +60,7 @@ Val FunctionBuilder::scalar(const IrNode& n) {
 
 Reg FunctionBuilder::condition(const IrNode& n) {
     try {
+        if (is_member_pointer(strip_ref(n.type))) return member_truth(n);
         const Val v = scalar(n);
         if (v.reg == kNoReg) unsupported(&n, "a condition without a value");
         return truth(v);
@@ -108,7 +109,7 @@ Val FunctionBuilder::value(const IrNode& n) {
         }
         case IrKind::IsConstantEvaluated: return constant_value(n.type, Wide{});
         case IrKind::NullPtrConst:
-            if (mb_.scalar(n.type) == Ty::None) unsupported(&n, "a null pointer to member");
+            if (is_data_member_pointer(n.type)) return {constant(pointer_int(*mb_.out), -1)};
             return {constant(Ty::Ptr, 0)};
         case IrKind::StringConst: {
             if (!n.type || n.type->kind != TypeKind::Pointer) unsupported(&n, "a string literal of this type");
@@ -128,7 +129,7 @@ Val FunctionBuilder::value(const IrNode& n) {
             return load(p, &n);
         }
         case IrKind::FuncAddr: {
-            if (!n.callee || (n.type && n.type->member_of)) unsupported(&n, "a pointer to member function");
+            if (!n.callee || is_member_pointer(n.type)) unsupported(&n, "a pointer to member function as a value");
             const Reg r = reg(Ty::Ptr);
             const std::uint32_t id = mb_.function_value(*n.callee, &n);
             mb_.out->functions[id].address_taken = true;
@@ -146,8 +147,9 @@ Val FunctionBuilder::value(const IrNode& n) {
                 p.object = nullptr;
                 return load(p, &n);
             }
-            if (n.type && n.type->member_of) unsupported(&n, "a pointer to member");
-            if (n.int_value == 6) unsupported(&n, "a virtual base");
+            if (is_data_member_pointer(n.type)) return convert_data_member(n, e);
+            if (n.type && n.type->kind == TypeKind::Bool && is_member_pointer(strip_ref(e.type))) return flag(member_truth(e));
+            if (n.int_value == 6) return convert_to_virtual_base(n, e);
             if (n.int_value == 2 || n.int_value == 3) {
                 // Derived to base, or back: the subobject's offset. A null
                 // pointer stays null; a reference is never null.
@@ -190,6 +192,7 @@ Val FunctionBuilder::value(const IrNode& n) {
                 at(done);
                 return flag(out);
             }
+            if (is_member_pointer(strip_ref(l.type)) || is_member_pointer(strip_ref(r.type))) return compare_members(n, l, r);
             const Val a = scalar(l);
             const Val b = scalar(r);
             return binary(n.bin_op, a, l.type, b, r.type, n.type, n);
@@ -208,7 +211,7 @@ Val FunctionBuilder::value(const IrNode& n) {
                 case UnOp::AddrOf:
                     if (n.type && n.type->kind == TypeKind::Reference)
                         return {address_of(place(child(n, 0))), false, n.type->pointee};
-                    if (n.type && n.type->member_of) unsupported(&n, "a pointer to member");
+                    if (is_member_pointer(n.type)) unsupported(&n, "the address of this member");
                     return {address_of(place(child(n, 0)))};
                 case UnOp::Deref: return load(place(n), &n);
             }
@@ -227,6 +230,8 @@ Val FunctionBuilder::value(const IrNode& n) {
             }
             if (n.class_ref || n.callee || mb_.scalar(n.type) == Ty::None)
                 unsupported(&n, "a class object or an array as a value");
+            if (is_data_member_pointer(n.type))
+                return n.children.empty() ? Val{constant(pointer_int(*mb_.out), -1)} : convert_data_member(n, child(n, 0));
             if (n.children.empty()) return constant_value(n.type, Wide{});
             return convert(scalar(child(n, 0)), n.type, &n);
         case IrKind::ExprBlock:
@@ -236,13 +241,13 @@ Val FunctionBuilder::value(const IrNode& n) {
                 if (n.children[i]) stmt(*n.children[i]);
             return value(child(n, n.children.size() - 1));
         case IrKind::Call: return call(n);
-        case IrKind::VirtualCall: unsupported(&n, "a virtual call");
+        case IrKind::VirtualCall: return virtual_call(n);
         case IrKind::New: return new_object(n);
         case IrKind::Delete: delete_object(n); return {};
         case IrKind::Throw: unsupported(&n, "`throw`");
-        case IrKind::DynCast: unsupported(&n, "`dynamic_cast`");
-        case IrKind::TypeId: unsupported(&n, "`typeid`");
-        case IrKind::MemberOffsetConst: unsupported(&n, "a pointer to data member");
+        case IrKind::DynCast: return dynamic_cast_(n);
+        case IrKind::TypeId: return type_id(n);
+        case IrKind::MemberOffsetConst: return {constant(pointer_int(*mb_.out), n.int_value)};
         case IrKind::Placeholder: never_reached(n);
         default: unsupported(&n, "a statement where a value is expected");
     }
@@ -525,7 +530,8 @@ Val FunctionBuilder::fit(const Place& p, Val v) {
 Place FunctionBuilder::place(const IrNode& n) {
     // A class prvalue is an object of its own.
     if (is_object(n.type) && (n.kind == IrKind::Call || n.kind == IrKind::VirtualCall || n.kind == IrKind::Construct
-                              || n.kind == IrKind::LValueToRValue || n.kind == IrKind::Convert))
+                              || n.kind == IrKind::LValueToRValue || n.kind == IrKind::Convert
+                              || n.kind == IrKind::NullPtrConst || n.kind == IrKind::FuncAddr))
         return object_value(n);
     const auto at_address = [](Reg a, TypePtr t) {
         Place p;
@@ -603,7 +609,8 @@ Place FunctionBuilder::place(const IrNode& n) {
                 return step(n, v);
             }
             unsupported(&n, "this unary operation as an lvalue");
-        case IrKind::Call: case IrKind::Convert: case IrKind::FuncAddr:
+        case IrKind::Call: case IrKind::VirtualCall: case IrKind::Convert: case IrKind::FuncAddr:
+        case IrKind::DynCast: case IrKind::TypeId:
             if (n.type && n.type->kind == TypeKind::Reference) return at_address(value(n).reg, n.type);
             unsupported(&n, "a value where an object is expected");
         case IrKind::Ternary: {
@@ -638,7 +645,7 @@ Place FunctionBuilder::place(const IrNode& n) {
         case IrKind::FieldAccess: {
             const Place o = place(child(n, 0));
             const ir::Class* c = n.class_ref ? n.class_ref : class_of(o.type);
-            Place p = member(o, c, n.field_index, &n);
+            Place p = member(o, c, n.field_index, &n, n.bool_value || &n == complete_base_);
             if (p.type && p.type->kind == TypeKind::Reference) {
                 const Reg target = reg(Ty::Ptr);
                 emit(Op::Load, Ty::Ptr, target, p.addr).imm = Wide::from_i64(p.off);
@@ -646,10 +653,7 @@ Place FunctionBuilder::place(const IrNode& n) {
             }
             return p;
         }
-        case IrKind::MemberPtrAccess: unsupported(&n, "a pointer-to-member access");
-        case IrKind::VirtualCall: unsupported(&n, "a virtual call");
-        case IrKind::DynCast: unsupported(&n, "`dynamic_cast`");
-        case IrKind::TypeId: unsupported(&n, "`typeid`");
+        case IrKind::MemberPtrAccess: return member_access(n, child(n, 0), child(n, 1));
         case IrKind::Throw: unsupported(&n, "`throw`");
         default: unsupported(&n, "a value where an object is expected");
     }
@@ -675,7 +679,7 @@ Place FunctionBuilder::assign(const IrNode& n, Val& stored) {
         initialise(p, r);
         return p;
     }
-    if (t && t->kind == TypeKind::Struct) {
+    if (by_address(t)) {
         namespace rl = ir::result_lend;
         if (!rl::is_assignment_store(n) && (rl::is_placement_store(n) || rl::pure_place(l))) {
             Place p = place(l);
@@ -704,15 +708,16 @@ Place FunctionBuilder::assign(const IrNode& n, Val& stored) {
 // The value of an argument for a parameter of type `param`.
 Reg FunctionBuilder::argument(const IrNode& n, TypePtr param) {
     if (param && param->kind == TypeKind::Reference) return address(n);
-    if (const ir::Class* c = class_of(param)) {
+    if (by_address(param)) {
         // Its class says who makes the parameter's object: the lowering
         // (the argument is its address) or this call.
-        if (c->passed_by_address == 1 && n.type && n.type->kind == TypeKind::Reference) return address(n);
+        const ir::Class* c = class_of(param);
+        if (c && c->passed_by_address == 1 && n.type && n.type->kind == TypeKind::Reference) return address(n);
         const Place p = temporary(param, &n);
         initialise(p, n);
         return address_of(p);
     }
-    if (!param || mb_.scalar(param) == Ty::None) unsupported(&n, "a pointer to member");
+    if (!param || mb_.scalar(param) == Ty::None) unsupported(&n, "an argument of this type");
     const Val v = convert(scalar(n), param, &n);
     if (v.reg == kNoReg) unsupported(&n, "an argument without a value");
     return v.reg;
@@ -720,30 +725,32 @@ Reg FunctionBuilder::argument(const IrNode& n, TypePtr param) {
 
 void FunctionBuilder::emit_call(const ir::Function& f, std::vector<Reg> args, const IrNode* at) {
     const std::uint32_t id = mb_.function(f, at);
+    if (takes_table(f) && args.size() == f.params.size()) args.insert(args.begin() + 1, constant(Ty::Ptr, 0));
     Inst& i = emit(Op::Call, Ty::None, kNoReg);
     i.id = id;
     i.args = std::move(args);
 }
 
+Val FunctionBuilder::returned(Inst& i, TypePtr result) {
+    // `i` was emitted without its result; void has none.
+    if (!result || result->kind == TypeKind::Void || by_address(result)) return {};
+    const Ty t = mb_.scalar(result);
+    i.ty = t;
+    i.dst = static_cast<Reg>(f_.regs.size());
+    f_.regs.push_back(t);
+    const bool ref = result->kind == TypeKind::Reference;
+    return {i.dst, !ref && mb_.is_signed(result), ref ? result->pointee : nullptr};
+}
+
+void FunctionBuilder::result_argument(TypePtr result, std::vector<Reg>& args, const Place* built_at, const IrNode& n) {
+    if (!result) unsupported(&n, "a call of a function without a return type");
+    if (by_address(result)) args.push_back(address_of(built_at ? *built_at : temporary(result, &n)));
+    else if (result->kind != TypeKind::Void && mb_.scalar(result) == Ty::None)
+        unsupported(&n, "a function with this return type");
+}
+
 Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
     std::vector<Reg> args;
-    TypePtr result = nullptr;
-    const auto returned = [&](Inst& i) -> Val {
-        // `i` was emitted without its result; void has none.
-        if (!result || result->kind == TypeKind::Void || result->kind == TypeKind::Struct) return {};
-        const Ty t = mb_.scalar(result);
-        i.ty = t;
-        i.dst = static_cast<Reg>(f_.regs.size());
-        f_.regs.push_back(t);
-        const bool ref = result->kind == TypeKind::Reference;
-        return {i.dst, !ref && mb_.is_signed(result), ref ? result->pointee : nullptr};
-    };
-    const auto check_result = [&] {
-        if (!result) unsupported(&n, "a call of a function without a return type");
-        if (result->kind == TypeKind::Struct) args.push_back(address_of(built_at ? *built_at : temporary(result, &n)));
-        else if (result->kind != TypeKind::Void && mb_.scalar(result) == Ty::None)
-            unsupported(&n, "a pointer to member");
-    };
     // An argument for the `...` of a function is evaluated and dropped:
     // nothing in std/ or the language here reads it.
     const auto extra = [&](TypePtr param, const IrNode& e) {
@@ -751,14 +758,14 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
         else discard(e);
     };
     if (!n.callee) {
-        if (n.int_value == 1) unsupported(&n, "a call through a pointer to member function");
+        if (n.int_value == 1) return member_call(n, built_at);
         const IrNode& target = child(n, 0);
         TypePtr ft = strip_ref(target.type);
         if (ft && ft->kind == TypeKind::Pointer) ft = ft->pointee;
         if (!ft || ft->kind != TypeKind::Function) unsupported(&n, "an indirect call of no function type");
         if (n.children.size() - 1 < ft->param_types.size()) unsupported(&n, "a call with missing arguments");
-        result = ft->return_type;
-        check_result();
+        const TypePtr result = ft->return_type;
+        result_argument(result, args, built_at, n);
         // A function lvalue, or a pointer.
         const Val v = value(target);
         Reg p = v.reg;
@@ -774,7 +781,7 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
             extra(i - 1 < ft->param_types.size() ? ft->param_types[i - 1] : nullptr, child(n, i));
         Inst& i = emit(Op::CallPtr, Ty::None, kNoReg);
         i.args = std::move(args);
-        return returned(i);
+        return returned(i, result);
     }
     const ir::Function& f = *n.callee;
     if (f.is_destructor && mb_.does_nothing(f)) {
@@ -785,8 +792,17 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
         trap(f.undefined_ctor_reason);
         throw NeverReached{};
     }
-    result = f.return_type;
-    check_result();
+    const TypePtr result = f.return_type;
+    result_argument(result, args, built_at, n);
+    // Only a complete object constructs or destroys its virtual bases; the
+    // vptr may be one of theirs meanwhile.
+    if (class_ && (f.is_constructor || f.is_destructor))
+        if (const IrNode* b = base_access(n); b && b->class_ref == class_) complete_base_ = b;
+    // [class.cdtor]/3: an argument of a base's constructor may convert
+    // `this`, whose vptr is not stored yet or another base's.
+    if (class_ && f.is_constructor && base_access(n))
+        for (std::size_t i = 1; i < n.children.size(); ++i)
+            if (n.children[i] && names_this(*n.children[i])) { store_vptrs(f_.params[0], class_, &n); break; }
     if (f.is_consteval) {
         // [expr.const]/20: an immediate invocation is a constant expression;
         // one with a value-dependent argument arrives here still a call.
@@ -817,7 +833,7 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
             Inst& i = emit(Op::Call, Ty::None, kNoReg);
             i.id = id;
             i.args = std::move(passed);
-            return returned(i);
+            return returned(i, result);
         }
         if (frees) { release(args[0]); return {}; }
         const Ty pint = pointer_int(*mb_.out);
@@ -832,10 +848,11 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
     }
     if (f.intrinsic != ir::Intrinsic::None) return intrinsic(f, args, n);
     const std::uint32_t id = mb_.function(f, &n);
+    if (takes_table(f)) args.insert(args.begin() + 1, table_argument(n, f));
     Inst& i = emit(Op::Call, Ty::None, kNoReg);
     i.id = id;
     i.args = std::move(args);
-    return returned(i);
+    return returned(i, result);
 }
 
 Val FunctionBuilder::intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n) {
