@@ -11365,6 +11365,22 @@ bool adl_allowed(const LookupResult& ordinary) {
     return true;
 }
 
+// The same for a call `f(...)`, whose ordinary lookup finds member
+// functions too: a class member, or a function declared at block scope
+// (no using-declaration), leaves the associated namespaces out
+// ([basic.lookup.argdep]/1). An operator's operands do not
+// ([over.match.oper]/3.2: member functions are ignored there). Hidden
+// friends are in no scope's name table, so a function a class owns is a
+// member.
+bool call_adl_allowed(const LookupResult& ordinary) {
+    for (const Declaration* d : ordinary.candidates) {
+        if (d->kind != DeclKind::Function || !d->owning_scope) continue;
+        const ScopeKind k = d->owning_scope->kind;
+        if (k == ScopeKind::Class || k == ScopeKind::Block || k == ScopeKind::Function) return false;
+    }
+    return adl_allowed(ordinary);
+}
+
 // #1394 — spell one type node for the verdict message. The
 // registry-key contract is the speller that qualifies an owner class
 // (#657) and a namespace (#989), which is exactly what makes
@@ -13869,7 +13885,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // resolver's mark_walk unwrapped the parentheses and stamped the
     // name (`NodePayload::is_adl_suppressed`).
     if (!callee.is_adl_suppressed && path.size() == 1 && !global_qualified
-        && adl_allowed(res)) {
+        && call_adl_allowed(res)) {
         // #1931 — the ADL-only range-for call hands the registry through
         // so the range's class-template INSTANCE contributes its hidden
         // friends, the same set `rewrite_range_for_to_adl` saw.

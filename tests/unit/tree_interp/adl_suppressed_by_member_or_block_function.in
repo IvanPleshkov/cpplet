@@ -1,0 +1,61 @@
+// [basic.lookup.argdep]/1: when ordinary lookup of an unqualified call
+// finds a class member, or a function declared at block scope, the
+// associated namespaces of the arguments are not searched. Such a call was
+// rejected as ambiguous when a namespace function took the argument by
+// reference and the member by value, and could pick a better match among
+// the namespace functions. An operator, a hidden friend and a
+// using-declaration keep the search. Checked with g++ and clang++.
+namespace n {
+struct W { long v; };
+struct Sub : W {};
+int byref(int, const W&) { return 1; }
+int better(const Sub&) { return 2; }
+int only(const W&) { return 3; }
+int operator+(const W& a, const W& b) { return static_cast<int>(a.v + b.v); }
+struct F { int v; friend int friendly(const F& f) { return f.v; } };
+int swapped(const W&, int) { return 4; }
+}
+using n::W;
+struct A {
+    int byref(int, W) { return 10; }
+    int byref(int, long) { return 11; }
+    int better(const W&) { return 12; }
+    static int only(const W&) { return 13; }
+    int operator+(int) { return 14; }
+    int f() { return byref(1, W{0}); }
+    int g() { return better(n::Sub{}); }
+    static int h() { return only(W{0}); }
+    int plus() { return W{4} + W{5}; }
+};
+struct B : A {
+    int f() { return byref(1, W{0}) + better(n::Sub{}); }
+};
+template <class T> struct C {
+    int better(const W&) { return 20; }
+    int g() { return better(T{}); }
+};
+int hidden(const W&) { return 30; }
+int block() {
+    int hidden(const W&);
+    int better(const W&);
+    return better(n::Sub{});
+}
+int better(const W&) { return 31; }
+int named() {
+    using n::byref;
+    return byref(1, W{0}) + swapped(W{0}, 1);
+}
+int main() {
+    A a;
+    if (a.f() != 10) return 50;
+    if (a.g() != 12) return 51;
+    if (A::h() != 13) return 52;
+    if (a.plus() != 9) return 53;
+    B b;
+    if (b.f() != 22) return 54;
+    if (C<n::Sub>().g() != 20) return 55;
+    if (block() != 31) return 56;
+    if (named() != 5) return 57;
+    if (friendly(n::F{6}) != 6) return 58;
+    return 42;
+}
