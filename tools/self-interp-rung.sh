@@ -129,6 +129,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/instantiate.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
+             src/semantics/lower_coroutines.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
@@ -180,6 +181,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/instantiate.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
+             src/semantics/lower_coroutines.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
@@ -230,6 +232,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/instantiate.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
+             src/semantics/lower_coroutines.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
@@ -282,6 +285,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/instantiate.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
+             src/semantics/lower_coroutines.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
@@ -334,6 +338,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/instantiate.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
+             src/semantics/lower_coroutines.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
