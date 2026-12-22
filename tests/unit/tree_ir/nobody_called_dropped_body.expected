@@ -9,7 +9,7 @@
   (Class Q<int>
     (Methods ~Q<int>))
   (Class Q<int>::G<char>
-    (Methods g ~G<char>))
+    (Methods g k k<char> ~G<char>))
   (Function h no-body
     (Returns (Int int))
     (Param  (Int int)))
@@ -39,12 +39,17 @@
         (VarDecl qg)
         (Return
           (BinaryOp Add
-            (Call g
+            (BinaryOp Add
+              (Call g
+                (UnaryOp AddrOf
+                  (VarRef pf)))
+              (Call g
+                (UnaryOp AddrOf
+                  (VarRef qg))))
+            (Call k<char>
               (UnaryOp AddrOf
-                (VarRef pf)))
-            (Call g
-              (UnaryOp AddrOf
-                (VarRef qg)))))
+                (VarRef qg))
+              (IntConst 97))))
         (Cleanup
           (ExprStmt
             (Call ~G<char>
@@ -61,9 +66,17 @@
       (Block
         (Return
           (IntConst 42)))))
-  (Function Q<int>::G<char>::g no-body-called
+  (Function Q<int>::G<char>::g
     (Returns (Int int))
-    (Param this (Pointer (Struct Q<int>::G<char>))))
+    (Param this (Pointer (Struct Q<int>::G<char>)))
+    (Body
+      (Block
+        (Return
+          (IntConst 42)))))
+  (Function Q<int>::G<char>::k<char> no-body-called
+    (Returns (Int int))
+    (Param this (Pointer (Struct Q<int>::G<char>)))
+    (Param  (Int char)))
   (Function B::operator=
     (Returns (Reference (Struct B)))
     (Param this (Pointer (Struct B)))
