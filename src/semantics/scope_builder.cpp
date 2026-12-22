@@ -505,6 +505,81 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
 Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
                       Scope* parent, const Node& name_node);
 
+NodePtr binary_node(PunctuatorId op, NodePtr l, NodePtr r) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::BinaryOp;
+    n->punct_id = op;
+    n->start_loc = l->start_loc;
+    n->end_loc = r->end_loc;
+    n->tu_index = l->tu_index;
+    n->tu_order = l->tu_order;
+    n->children.push_back(std::move(l));
+    n->children.push_back(std::move(r));
+    return n;
+}
+
+// Joins `head <` in front of the expression `e`, or `> tail` behind it, as the
+// grammar would have: under every operator of `e` that binds looser than a
+// relational one. `<` also goes under a relational operator, which associates
+// to the left.
+void join_comparison(NodePtr& e, NodePtr operand, bool in_front) {
+    NodePtr* at = &e;
+    for (;;) {
+        Node& n = **at;
+        if (n.kind == NodeKind::TernaryExpr && n.children.size() == 3) {
+            at = &n.children[in_front ? 0 : 2];
+            continue;
+        }
+        if (n.kind != NodeKind::BinaryOp || n.children.size() != 2) break;
+        bool descend = false;
+        switch (n.punct_id) {
+            case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+            case PunctuatorId::Amp: case PunctuatorId::Caret:
+            case PunctuatorId::Pipe: case PunctuatorId::LogicalAnd:
+            case PunctuatorId::LogicalOr:
+                descend = true;
+                break;
+            case PunctuatorId::Less: case PunctuatorId::LessEqual:
+            case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
+                descend = in_front;
+                break;
+            default:
+                break;
+        }
+        if (!descend) break;
+        at = &n.children[in_front ? 0 : 1];
+    }
+    *at = in_front ? binary_node(PunctuatorId::Less, std::move(operand),
+                                 std::move(*at))
+                   : binary_node(PunctuatorId::Greater, std::move(*at),
+                                 std::move(operand));
+}
+
+// The initializer expressions a parameter `a<b | c> d` / `a<b, c> *d` spells
+// when `a` is a value: `a < b | c > d`, and `a < b`, `c > *d`.
+void comparison_operands(Node& pd, std::vector<NodePtr>& out) {
+    NodePtr ty = std::move(pd.children[0]);
+    NodePtr tail = std::move(pd.children[1]);
+    if (ty->kind != NodeKind::TemplateId) {
+        auto un = std::make_unique<Node>();
+        un->kind = NodeKind::UnaryOp;
+        un->punct_id = ty->kind == NodeKind::PointerType ? PunctuatorId::Star
+                                                         : PunctuatorId::Amp;
+        un->start_loc = tail->start_loc;
+        un->end_loc = tail->end_loc;
+        un->tu_index = tail->tu_index;
+        un->tu_order = tail->tu_order;
+        un->children.push_back(std::move(tail));
+        tail = std::move(un);
+        NodePtr inner = std::move(ty->children[0]);
+        ty = std::move(inner);
+    }
+    auto& list = ty->children[1]->children;
+    join_comparison(list[0], std::move(ty->children[0]), true);
+    join_comparison(list[list.size() - 1], std::move(tail), false);
+    for (auto& e : list) out.push_back(std::move(e));
+}
+
 // #2932 / #1546 — [dcl.ambig.res]/1 resolves `T x(v);` toward a
 // declaration only when `(v)` CAN be a parameter-declaration-clause.
 // At namespace scope prefold marks the `Type Name (` group as a
@@ -532,11 +607,13 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
                                       : decl->children.back().get();
     }
     // #3254 — `template <> int vt<int>(k);`: an explicit specialisation of
-    // a variable template (an empty template head adds no scope).
+    // a variable template (an empty template head adds no scope). The names a
+    // non-empty head declares are asked for before lookup, below.
+    const Node* head = nullptr;
     if (decl && decl->kind == NodeKind::TemplateDecl
         && decl->children.size() == 2 && decl->children[0]
-        && decl->children[0]->kind == NodeKind::TemplateParamList
-        && decl->children[0]->children.empty()) {
+        && decl->children[0]->kind == NodeKind::TemplateParamList) {
+        if (!decl->children[0]->children.empty()) head = decl->children[0].get();
         decl = decl->children[1].get();
         if (decl && decl->kind == NodeKind::DeclModifierList) {
             decl = decl->children.empty() ? nullptr
@@ -583,7 +660,8 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
             const Node* c = name.children[k].get();
             // The members of `X<int>` in `X<int>::m<long>(k)` are looked
             // up in the primary template.
-            if (c && is_specialization && c->kind == NodeKind::TemplateId
+            if (c && (is_specialization || head)
+                && c->kind == NodeKind::TemplateId
                 && !c->children.empty()) c = c->children[0].get();
             if (!c || c->kind != NodeKind::NameRef) return;
             prefix.push_back(c->text);
@@ -592,11 +670,35 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         if (!cls) return;
         from = cls;
     }
+    const auto head_parameter = [head](std::string_view n) -> const Node* {
+        if (!head) return nullptr;
+        for (const auto& tp : head->children) {
+            if (tp && !tp->children.empty() && tp->children[0]
+                && tp->children.back()
+                && tp->children.back()->kind == NodeKind::NameRef
+                && tp->children.back()->text == n) return tp.get();
+            if (tp && tp->children.size() >= 2 && tp->children[1]
+                && tp->children[1]->kind == NodeKind::NameRef
+                && tp->children[1]->text == n) return tp.get();
+            if (tp && !tp->children.empty() && tp->children[0]
+                && tp->children[0]->kind == NodeKind::NameRef
+                && tp->children[0]->text == n) return tp.get();
+        }
+        return nullptr;
+    };
     const auto names_value = [&](const Node& ty) {
         LookupRequest req;
         if (ty.kind == NodeKind::NameRef) {
+            if (const Node* tp = head_parameter(ty.text)) {
+                // `C1 N` may be a constrained type parameter.
+                return tp->kind == NodeKind::TemplateNonTypeParam
+                    && tp->children[0]->kind == NodeKind::BuiltinType
+                    && tp->children[0]->keyword_id != KeywordId::Auto;
+            }
             req.path.push_back(ty.text);
         } else if (ty.kind == NodeKind::QualifiedName) {
+            if (!ty.children.empty() && ty.children[0]
+                && head_parameter(ty.children[0]->text)) return false;
             for (const auto& c : ty.children) {
                 if (!c || c->kind != NodeKind::NameRef) return false;
                 req.path.push_back(c->text);
@@ -622,9 +724,34 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
             && pd.children[0]->children[0]
             && pd.children[1]->kind == NodeKind::NameRef;
     };
+    // `int x(a < b | c > d);` folds as a parameter `d` of type `a<b | c>`: the
+    // parser reads the list, an argument looser than `<` proves nothing
+    // before lookup.
+    const auto comparison_head = [](const Node& pd) -> const Node* {
+        if (pd.children.size() != 2 || !pd.children[0] || !pd.children[1]
+            || pd.children[1]->kind != NodeKind::NameRef) return nullptr;
+        const Node* ty = pd.children[0].get();
+        if ((ty->kind == NodeKind::PointerType
+             || ty->kind == NodeKind::ReferenceType)
+            && ty->children.size() == 1
+            && (ty->kind == NodeKind::PointerType
+                || ty->punct_id == PunctuatorId::Amp)) {
+            ty = ty->children[0].get();
+        }
+        if (!ty || ty->kind != NodeKind::TemplateId || ty->children.size() != 2
+            || !ty->children[0] || !ty->children[1]
+            || ty->children[1]->kind != NodeKind::TemplateArgList
+            || ty->children[1]->children.empty()) return nullptr;
+        for (const auto& a : ty->children[1]->children) {
+            if (!a) return nullptr;
+        }
+        return ty->children[0].get();
+    };
     for (const auto& pd : params.children) {
         if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack) return;
-        if (is_operator_form(*pd)) {
+        if (const Node* head = comparison_head(*pd)) {
+            if (!names_value(*head)) return;
+        } else if (is_operator_form(*pd)) {
             if (!names_value(*pd->children[0]->children[0])
                 || !names_value(*pd->children[1])) return;
         } else if (pd->children.size() != 1 || !pd->children[0]
@@ -635,6 +762,10 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
     // Every parameter is a value: an object declaration.
     std::vector<NodePtr> args;
     for (auto& pd : params.children) {
+        if (comparison_head(*pd)) {
+            comparison_operands(*pd, args);
+            continue;
+        }
         if (!is_operator_form(*pd)) {
             args.push_back(std::move(pd->children[0]));
             continue;

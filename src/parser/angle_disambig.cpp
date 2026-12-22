@@ -241,6 +241,53 @@ bool comma_is_call_separator(const Node& p, std::size_t close_idx) {
 
 namespace {
 
+// Can every slot of the group be a parameter? Not one with a literal, a
+// parenthesised or computed operand, or an arithmetic operator outside a
+// template-argument list and a default argument: `int x(a < b | c > d, 5)`,
+// `(a < b | c > d + 1)`, `(a < b | c > d == e)`.
+bool slots_may_be_parameters(const Node& p) {
+    bool in_default = false;
+    for (std::size_t k = 0; k < p.children.size(); ++k) {
+        const Node* n = p.children[k].get();
+        if (!n) continue;
+        if (is_punct(n, PunctuatorId::Comma)) {
+            in_default = false;
+            continue;
+        }
+        if (in_default) continue;
+        if (is_punct(n, PunctuatorId::Assign)) {
+            in_default = true;
+            continue;
+        }
+        if (is_punct(n, PunctuatorId::Less)) {
+            const Match m = match_forward(p, k, kFwdExpressionAngle);
+            if (!m.matched) return false;
+            k = m.close_idx;
+            continue;
+        }
+        if (is_literal_operand(*n)) return false;
+        switch (n->kind) {
+            case NodeKind::BinaryOp: case NodeKind::TernaryExpr:
+            case NodeKind::ParenExpr:
+                return false;
+            case NodeKind::TokenPunct:
+                switch (n->punct_id) {
+                    case PunctuatorId::Star: case PunctuatorId::Amp:
+                    case PunctuatorId::LogicalAnd:
+                    case PunctuatorId::Ellipsis:
+                    case PunctuatorId::ScopeResolution:
+                        break;
+                    default:
+                        return false;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
 // `closes_two`: the list ends with the second half of a `>>`.
 bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
     const Node* lt = lt_idx < p.children.size() ? p.children[lt_idx].get() : nullptr;
@@ -307,9 +354,24 @@ bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
     }
     // A declarator follows: is this where a declaration's type stands?
     if (p.kind == NodeKind::ParenGroup && p.is_pack) {
+        // `is_pack` says `Type Name (` in a declaration scope, which is also
+        // `int x(a < b | c > d);`. As the only reading left for each slot is
+        // a parameter's, that one folds as a function, and the scope builder
+        // asks lookup (`reread_value_paren_declarator`).
+        // A parameter's name is unqualified: `int x(a < b | c > N::d);`.
+        long name = 1;
+        while (is_punct(peek(p, m.close_idx, name), PunctuatorId::Star)
+               || is_punct(peek(p, m.close_idx, name), PunctuatorId::Amp)) ++name;
+        if (after->kind == NodeKind::QualifiedName
+            || is_punct(peek(p, m.close_idx, name + 1),
+                        PunctuatorId::ScopeResolution)) return false;
+        // No rule folds a conditional argument of a parameter's type.
+        for (std::size_t k = lt_idx + 1; k < m.close_idx; ++k)
+            if (is_punct(p.children[k].get(), PunctuatorId::Question)) return false;
         const Node* before = peek_prev_alive(p, rules::index_alive_offset(p, lt_idx, -1));
-        return !before || is_punct(before, PunctuatorId::Comma)
-            || rules::is_kw(before, KeywordId::Const);
+        return (!before || is_punct(before, PunctuatorId::Comma)
+                || rules::is_kw(before, KeywordId::Const))
+            && slots_may_be_parameters(p);
     }
     const std::size_t at = rules::index_alive_offset(p, lt_idx, -1);
     const Node* before = peek_prev_alive(p, at);
