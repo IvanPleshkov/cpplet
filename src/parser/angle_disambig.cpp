@@ -308,7 +308,10 @@ bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
         const Match om = match_forward(p, outer.lt_idx, kFwdExpressionAngle);
         if (!om.matched) return false;
         // Our `>` is the first half of a `>>` the outer list closes with.
-        if (m.split_close) return argument_list_proof(p, outer.lt_idx, true);
+        // A template-parameter-list ends at its first `>` that no list inside
+        // it takes: `template<class T = B<1 | 2>> struct Q`.
+        if (m.split_close) return rules::is_kw(outer.head, KeywordId::Template)
+                               || argument_list_proof(p, outer.lt_idx, true);
     } else if (m.split_close) {
         return false;   // `a < b | c >> d`
     }
