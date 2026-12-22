@@ -1765,7 +1765,10 @@ struct OperandTemporaries {
     // `e`, already walked, initializes the temporary of type `t` a
     // reference binds: it moves to a frame member of its own. `was_blocked`
     // / `was_loaded` are the states before `e`.
-    void bind(NodePtr& e, NodePtr t, bool was_blocked, bool was_loaded) {
+    // With `parameter`, `e` initializes the by-value parameter itself
+    // ([expr.call]/7), which the callee is given (ast.h `is_init_assign`).
+    void bind(NodePtr& e, NodePtr t, bool was_blocked, bool was_loaded,
+              bool parameter = false) {
         if (was_blocked || !coro_awaiter_ends || !coro_frame_body_for_spill
             || !coro_frame_scope_for_spill || !coro_user_body_scope)
             return;
@@ -1801,6 +1804,7 @@ struct OperandTemporaries {
         cast->keyword_id = KeywordId::StaticCast;
         cast->children.push_back(std::move(rr));
         cast->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
+        cast->is_init_assign = parameter;
         e = std::move(cast);
         blocked = was_blocked;
         loaded = was_loaded;
@@ -1890,7 +1894,7 @@ struct OperandTemporaries {
     // does not keep the next from moving in front of it. Those in braces
     // are evaluated in order ([dcl.init.list]/4): a scalar one before the
     // one a temporary moves out of is evaluated, and saved, first.
-    void walk_arguments(Node& list, const std::vector<Slots>& candidates) {
+    void walk_arguments(Node& list, const std::vector<Slots>& candidates, bool function) {
         const bool before = blocked;
         const bool loaded_before = loaded;
         bool after = blocked, after_loaded = loaded;
@@ -1916,7 +1920,24 @@ struct OperandTemporaries {
             const std::size_t mark = pre.size();
             const bool was = blocked, was_loaded = loaded;
             walk(*a);
-            bind(a, temporary_type(candidates, i, list.children.size(), *a), was, was_loaded);
+            NodePtr t = temporary_type(candidates, i, list.children.size(), *a);
+            bool parameter = false;
+            if (!t && function && by_value && candidates.size() == 1) {
+                // A class prvalue is the by-value parameter of its class; a
+                // glvalue of it initializes one by a copy or a move.
+                const Node* slot = strip_cv_alias(candidates[0][i]);
+                const Declaration* want = class_named_by(st, slot, coro_user_body_scope);
+                const Declaration* cls = want ? prvalue_class(*a, t) : nullptr;
+                if (want && !cls && a->kind != NodeKind::InitList) {
+                    NodePtr from = operand_or_declared_type(*a, st);
+                    const Node* core = from ? strip_ref_cv_alias(from.get()) : nullptr;
+                    cls = core ? class_named_by(st, core, coro_user_body_scope) : nullptr;
+                    t = deep_copy(*slot);
+                }
+                parameter = cls && cls == want;
+                if (!parameter) t = nullptr;
+            }
+            bind(a, std::move(t), was, was_loaded, parameter);
             if (pre.size() > mark) {
                 std::size_t at = mark;
                 for (Earlier& e : done)
@@ -1999,6 +2020,7 @@ struct OperandTemporaries {
                 if (e.children.empty() || !e.children[0]) { blocked = true; return; }
                 Node* args = e.children.size() > 1 ? e.children[1].get() : nullptr;
                 std::vector<Slots> candidates;
+                bool function = false;
                 if (e.resolved_decl && e.resolved_decl->kind == DeclKind::Type) {
                     NodePtr t;
                     if (const Declaration* cls = prvalue_class(e, t)) {
@@ -2022,13 +2044,14 @@ struct OperandTemporaries {
                         && (callee.children[0]->kind == NodeKind::NameRef
                             || !frame_member_named(callee.children[0].get()).empty()))
                         loaded = was_loaded;
+                    function = true;
                     for (const Declaration* f : callees(e))
                         if (const Node* pl = function_param_list(*f))
                             candidates.push_back(parameter_slots(*pl));
                         else
                             candidates.push_back(Slots(args ? args->children.size() : 0, nullptr));
                 }
-                if (args) walk_arguments(*args, candidates);
+                if (args) walk_arguments(*args, candidates, function);
                 blocked = true;
                 return;
             }
