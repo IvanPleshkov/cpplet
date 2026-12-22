@@ -1,0 +1,16 @@
+// [class.temporary]/6.9 -- a temporary bound to a constructor's parameter
+// ends with the full-expression; the object the reference binds lives on.
+int live=0;
+struct D { int v; D(int i):v(i){++live;} D(const D&o):v(o.v){++live;} ~D(){--live;} };
+struct X { int v; X(const D& d):v(d.v){} X(D d, int k):v(d.v+k){} };
+struct Sub { D d; Sub(const D& a, const D& b):d(a.v+b.v){} };
+int main(){
+  const X& a = X{D(1)}; if (a.v!=1||live) return 50;
+  const X& b = X(D(2)); if (b.v!=2||live) return 51;
+  const X& c = X(D(2),3); if (c.v!=5||live) return 52;
+  { X&& d = X(D(4)); if (d.v!=4||live) return 53; }
+  { const Sub& s = Sub(D(1),D(2)); if (s.d.v!=3||live!=1) return 54; } if (live) return 55;
+  { const D& e = D(D(6)); if (e.v!=6||live!=1) return 56; } if (live) return 57;
+  { D x(7); const D& g = D(x); if (g.v!=7||live!=2) return 58; } if (live) return 59;
+  bool t = true; { const Sub& s = t ? Sub(D(1),D(2)) : Sub(D(3),D(4)); if (s.d.v!=3||live!=1) return 60; } if (live) return 61;
+  return 42; }

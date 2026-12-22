@@ -1,0 +1,21 @@
+// An explicit constructor that is not the chosen one leaves the list valid,
+// and so does an explicit constructor called by name.
+struct M { int v; explicit M(double) : v(7) {} M(int a) : v(a) {} };
+template <class T> struct C { T v; explicit(sizeof(T) > 4) C(T a) : v(a) {} };
+struct K { int v; K(int a) : v(a) {} explicit K(const K&) = default; };
+struct X { int v; explicit X(int a) : v(a) {} };
+const M& g = {5};
+int main() {
+    const M& a = {4};
+    if (a.v != 4) return 50;
+    const C<int>& b = {6};
+    if (b.v != 6) return 51;
+    const K& c = {8};
+    if (c.v != 8) return 52;
+    const X& d = {X(9)};
+    if (d.v != 9) return 53;
+    X&& e = X{10};
+    if (e.v != 10) return 54;
+    if (g.v != 5) return 55;
+    return 42;
+}

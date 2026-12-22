@@ -1,0 +1,50 @@
+// [over.match.list]/1: an initializer-list constructor whose element type the
+// elements do not convert to is not viable, and the second phase takes the
+// elements as arguments. A reference bound to such a list.
+#include <functional>
+#include <initializer_list>
+#include <string>
+struct W {};
+struct Ex { explicit Ex(int) {} };
+struct FromPtr { FromPtr(const char*) {} };
+struct FromStr { FromStr(std::string) {} };
+struct S {};
+struct T {};
+struct FromS { FromS(S) {} };
+struct Tpl { template <class U> explicit Tpl(U) {} };
+template <class E> struct V {
+    int k;
+    V(std::initializer_list<E>) : k(1) {}
+    V(int) : k(2) {}
+    V(T) : k(4) {}
+    V(const char*) : k(5) {}
+};
+int main() {
+    const V<W>& a = {3};
+    if (a.k != 2) return 50;
+    const V<W>& b = {W()};
+    if (b.k != 1) return 51;
+    const V<Ex>& c = {3};
+    if (c.k != 2) return 52;
+    const V<FromPtr>& d = {3};
+    if (d.k != 2) return 53;
+    const V<FromPtr>& e = {"x"};
+    if (e.k != 1) return 54;
+    const V<FromStr>& f = {3};
+    if (f.k != 2) return 55;
+    const V<FromStr>& g = {std::string("x")};
+    if (g.k != 1) return 56;
+    const V<FromS>& h = {T()};
+    if (h.k != 4) return 57;
+    const V<FromS>& i = {S()};
+    if (i.k != 1) return 58;
+    const V<Tpl>& j = {3};
+    if (j.k != 2) return 59;
+    const V<std::string>& k = {3};
+    if (k.k != 2) return 60;
+    const V<std::string>& l = {"x"};
+    if (l.k != 1) return 61;
+    const V<std::function<int()>>& m = {3};
+    if (m.k != 2) return 62;
+    return 42;
+}

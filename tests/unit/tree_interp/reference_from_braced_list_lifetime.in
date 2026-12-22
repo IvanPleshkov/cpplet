@@ -1,0 +1,19 @@
+// [dcl.init.list]/3.10 -- the temporary a reference binds lives with it, the
+// temporaries among its constructor's arguments end with the declaration.
+int live=0, made=0, dead=0;
+struct D { int v; D(int i):v(i){++live;++made;} D(const D&o):v(o.v){++live;++made;} ~D(){--live;++dead;} };
+struct X { int v; X(const D& d):v(d.v){} X(D d, int k):v(d.v+k){} };
+struct G { D d; int k; };
+int f(){ return ++made; }
+int main(){
+  { const X& r = {D(1)}; if (r.v!=1) return 50; if (live) return 51; }
+  if (made!=1||dead!=1) return 52;
+  { const X& r = {D(1), 4}; if (r.v!=5) return 53; }
+  if (live||made!=2) return 54;
+  { const G& g = {D(3)}; if (g.d.v!=3||g.k||live!=1) return 55; }
+  if (live||made!=3||dead!=3) return 56;
+  { D&& g = {f()}; if (g.v!=4||live!=1) return 57; }
+  if (live||made!=5) return 58;
+  { const D (&a)[2] = {D(1), {2}}; if (a[1].v!=2||live!=2) return 59; }
+  if (live||made!=7) return 60;
+  return 42; }

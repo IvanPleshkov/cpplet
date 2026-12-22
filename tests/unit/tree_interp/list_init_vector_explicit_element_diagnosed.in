@@ -1,0 +1,14 @@
+// [over.match.list]/1, [dcl.init.list]/3.7: `3` does not become an `Id`,
+// whose constructor from int is explicit, so `initializer_list<Id>` is not
+// viable; the constructor the second phase finds, `vector(size_type)`, is
+// explicit too. Ill-formed, never a vector of three default `Id`s.
+#include <vector>
+struct Id {
+    int k = 0;
+    Id() = default;
+    explicit Id(int a) : k(a) {}
+};
+int main() {
+    std::vector<Id> v = {3};
+    return (int)v.size();
+}

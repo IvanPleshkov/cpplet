@@ -1,0 +1,26 @@
+// [over.match.list]/1: the temporary a reference binds is copy-list-
+// initialised; an explicit constructor is a candidate, and choosing it is
+// ill-formed. Every line marked BAD is rejected by g++ and clang.
+#include <initializer_list>
+struct X { int v; explicit X(int a) : v(a) {} explicit X(int a, int b) : v(a + b) {} };
+struct L { int v; explicit L(std::initializer_list<int>) : v(1) {} L(int, int) : v(2) {} };
+struct E { int v; explicit E() : v(3) {} };
+struct M { int v; explicit M(int a) : v(a) {} M(double) : v(7) {} };
+template <class T> struct C { T v; explicit(sizeof(T) > 4) C(T a) : v(a) {} };
+struct B { int v; explicit B(int a) : v(a) {} };
+struct I : B { using B::B; };
+struct S { static const X& r; };
+const X& S::r = {1};            // BAD
+const X& g = {2};               // BAD
+int main() {
+    const X& a = {1};           // BAD
+    X&& b = {1};                // BAD
+    const X& c = {1, 2};        // BAD
+    static const X& d = {1};    // BAD
+    const L& e = {1, 2};        // BAD
+    const E& f = {};            // BAD
+    const M& h = {1};           // BAD
+    const C<long long>& i = {1};  // BAD
+    const I& j = {1};           // BAD
+    return 0;
+}

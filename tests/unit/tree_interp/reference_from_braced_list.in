@@ -1,0 +1,47 @@
+// #3291 #3292 -- `const X& r = {...};` binds a temporary list-initialised from
+// the list ([dcl.init.list]/3.10).
+#include <initializer_list>
+#include <vector>
+#include <string>
+#include <map>
+#include <utility>
+int made = 0, live = 0;
+struct D { int id; D(int i) : id(i) { ++made; ++live; } D(const D& o) : id(o.id) { ++made; ++live; } ~D() { --live; } };
+struct X { D d{4}; int v; X(int a) : v(a) {} X(int a, int b) : v(a * 10 + b) {} };
+struct L { int v; L(int a) : v(a) {} L(std::initializer_list<int> l) : v(-(int)l.size()) {} };
+struct Y { int a, b; };
+struct Base { int q = 1; }; struct Der : Base { int z = 2; };
+struct E0 { int k = 6; E0() {} };
+struct C { int v; operator X() const { return X(v); } };
+const X& gx = {1, 2};
+const L& gl = {5};
+const Y& gy = {3, 4};
+template<class T> int tf() { const T& t = {7, 8}; T&& u = {1, 2}; return t.a + u.b; }
+struct M { std::vector<int> v{1}; int f() const { const std::vector<int>& r = {4, 5}; return (int)r.size() + (int)v.size(); } };
+int main() {
+  if (gx.v != 12 || gl.v != -1 || gy.b != 4) return 50;
+  made = live = 0;
+  { const X& a = {1, 2}; if (a.v != 12 || made != 1 || live != 1) return 51; X&& b = {3}; if (b.v != 3 || made != 2 || live != 2) return 52; b.v = 9; if (b.v != 9) return 53; }
+  if (live) return 54;
+  const L& l1 = {9}; L&& l2 = {9, 8}; const L& l3 = 9; if (l1.v != -1 || l2.v != -2 || l3.v != 9) return 55;
+  const Y& y = {3}; if (y.a != 3 || y.b != 0) return 56;
+  const Y& y2 = {.b = 7}; if (y2.a != 0 || y2.b != 7) return 57;
+  Y yo{5, 6}; const Y& y3 = {yo}; yo.a = 8; if (y3.a != 8) return 58;
+  Der der; const Base& bb = {der}; der.q = 11; if (bb.q != 11) return 59;
+  const E0& e = {}; if (e.k != 6) return 60;
+  const std::vector<int>& v = {1, 2, 3}; std::vector<int>&& v1 = {5}; if (v.size() != 3 || v1.size() != 1 || v1[0] != 5) return 61;
+  const std::pair<int, int>& p = {1, 2}; if (p.second != 2) return 62;
+  const std::string& s = {"abc"}; if (s != "abc") return 63;
+  const std::map<int, int>& m = {{1, 2}, {3, 4}}; if (m.size() != 2) return 64;
+  const std::initializer_list<int>& il = {1, 2, 3}; if (il.size() != 3) return 65;
+  if (tf<Y>() != 9 || M{}.f() != 3) return 66;
+  C c{31}; const X& cx = {c}; if (cx.v != 31) return 67;
+  const std::vector<std::string>& vs = {"a", "b"}; if (vs[1] != "b") return 68;
+  static const Y& sy = {1, 2}; if (sy.b != 2) return 69;
+  auto lam = [] { const Y& w = {8, 9}; return w.b; }; if (lam() != 9) return 70;
+  const int (&ar)[2] = {4, 5}; const int& sc = {3}; int&& sr = {4}; if (ar[1] != 5 || sc != 3 || sr != 4) return 71;
+  const X& pp = {(1, 2)}; if (pp.v != 2) return 72;
+  const Y yy[1] = {{1, 2}}; const Y& ye = {yy[0]}; if (&ye != &yy[0]) return 73;
+  int i = 2; const std::vector<int>& vv = {i, i + 1}; if (vv[1] != 3) return 74;
+  return 42;
+}

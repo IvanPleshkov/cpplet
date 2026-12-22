@@ -2581,6 +2581,13 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                                      TypePtr cls_type,
                                      bool allow_il_ctor) {
     if (!cls_type || !cls_type->class_def) return nullptr;
+    // [dcl.init.list]/3.7 — `std::initializer_list<E>{a, b}` is the list's
+    // own object over its backing array, the one an argument builds.
+    if (args.kind == NodeKind::InitList && !args.children.empty()
+        && callable_select::is_initializer_list_type(cls_type)
+        && !lone_element_is_object_of(args, cls_type)) {
+        return build_il_call_arg_block(args, cls_type);
+    }
     // Try ctor-call path first. Designated-init
     // (`T{.field = val}`) stays in aggregate-init
     // territory per [dcl.init.aggr]/3, so skip the
@@ -4063,6 +4070,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // live in `build_class_init_prvalue` — the call-argument
             // site shares them for the bare `f({args})` form.
             TypePtr cls_type = lower_type(callee);
+            // `A{e0, e1}` with `using A = E[2];` — a temporary array
+            // ([expr.type.conv]/2, list-initialised).
+            if (cls_type && cls_type->kind == TypeKind::Array
+                && cls_type->array.size > 0
+                && n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::InitList) {
+                return array_list_temporary(*n.children[1], cls_type);
+            }
             if (cls_type && cls_type->kind == TypeKind::Struct
                 && cls_type->class_def
                 && n.children.size() >= 2 && n.children[1]) {
@@ -7348,6 +7363,7 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
         // element and copies it.
         bool copy_init_single = false;
         if (list.children.size() == 1 && list.children[0]) {
+            FullExprFrame dropped(*this, FrameKind::Speculative);
             IrNodePtr probe = lower_expr(*list.children[0]);
             if (probe && probe->type
                 && probe->type->kind == TypeKind::Struct

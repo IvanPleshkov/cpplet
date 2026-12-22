@@ -6785,6 +6785,140 @@ static bool class_may_convert(const Class* c, int depth = 0) {
     return false;
 }
 
+// Contract in lower_internal.h.
+Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
+                                              int depth) {
+    if (to && to->kind == TypeKind::Reference) to = to->pointee;
+    if (!to || depth > 8) return ElemConv::Unknown;
+    // An arithmetic type that is no enumeration and no pointer to data
+    // member, whose IR kind is an integer's too.
+    auto arith = [](const TypePtr& t) {
+        return !t->enum_of && !t->member_of
+            && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                || t->kind == TypeKind::Bool);
+    };
+    Class* const e = to->kind == TypeKind::Struct ? to->class_def : nullptr;
+    if (elem.kind == NodeKind::DesignatedInit) return ElemConv::Unknown;
+    if (elem.kind == NodeKind::InitList) {
+        std::vector<const Node*> items;
+        for (const auto& c : elem.children) if (c) items.push_back(c.get());
+        auto all = [&](auto type_of) {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const TypePtr t = type_of(i);
+                if (!t || element_conversion(t, *items[i], depth + 1) != ElemConv::Yes)
+                    return false;
+            }
+            return true;
+        };
+        if (!e) {
+            return arith(to) && items.size() == 1
+                    && all([&](std::size_t) { return to; })
+                ? ElemConv::Yes : ElemConv::Unknown;
+        }
+        if (items.empty() || !e->ast_back) return ElemConv::Unknown;
+        if (!class_has_declared_ctor(e)) {
+            return e->bases.empty() && items.size() <= e->fields.size()
+                    && all([&](std::size_t i) { return e->fields[i].type; })
+                ? ElemConv::Yes : ElemConv::Unknown;
+        }
+        for (const Function* m : e->methods) {
+            if (!m || !m->is_constructor || m->owning_class != e || m->is_explicit
+                || !callable_select::ctor_accepts_arity(*m, items.size())
+                || m->params.size() < items.size() + 1) {
+                continue;
+            }
+            if (all([&](std::size_t i) {
+                    return m->params[i + 1] ? m->params[i + 1]->type : nullptr;
+                })) {
+                return ElemConv::Yes;
+            }
+        }
+        return ElemConv::Unknown;
+    }
+    TypePtr a = nullptr;
+    {
+        FullExprFrame probe(*this, FrameKind::Speculative);   // dropped
+        const IrNodePtr ir = lower_expr(elem);
+        if (ir && ir->kind != IrKind::Placeholder) a = ir->type;
+    }
+    while (a && a->kind == TypeKind::Reference) a = a->pointee;
+    if (!a) return ElemConv::Unknown;
+    if (a == to) return ElemConv::Yes;
+    const bool ptr = (a->kind == TypeKind::Pointer && !a->member_of)
+                  || a->kind == TypeKind::Array;
+    auto standard = [&](const TypePtr& t) {
+        if (a == t) return true;
+        if (arith(a) && arith(t)) return true;
+        if (!ptr || t->kind != TypeKind::Pointer || t->member_of) return false;
+        const TypePtr from = a->kind == TypeKind::Array ? a->array.elem : a->pointee;
+        return from && from == t->pointee;
+    };
+    if (!e) {
+        if (standard(to)) return ElemConv::Yes;
+        if (arith(to) && to->kind != TypeKind::Bool
+            && (ptr || (a->kind == TypeKind::Struct && a->class_def
+                        && !class_may_convert(a->class_def)))) {
+            return ElemConv::No;
+        }
+        return ElemConv::Unknown;
+    }
+    if (a->kind == TypeKind::Struct && a->class_def
+        && callable_select::class_is_base_of(e, a->class_def)) {
+        return ElemConv::Yes;
+    }
+    // [over.match.copy]/1.1 — a converting constructor whose parameter
+    // takes the element by a standard conversion.
+    for (const Function* m : e->methods) {
+        if (!m || !m->is_constructor || m->owning_class != e || m->is_explicit
+            || m->is_template_instance
+            || !callable_select::ctor_accepts_arity(*m, 1)
+            || m->params.size() < 2 || !m->params[1] || !m->params[1]->type) {
+            continue;
+        }
+        TypePtr q = m->params[1]->type;
+        if (q->kind == TypeKind::Reference) q = q->pointee;
+        if (!q) continue;
+        if (standard(q)) return ElemConv::Yes;
+        if (a->kind == TypeKind::Struct && q->kind == TypeKind::Struct
+            && a->class_def && q->class_def
+            && callable_select::class_is_base_of(q->class_def, a->class_def)) {
+            return ElemConv::Yes;
+        }
+    }
+    return ElemConv::Unknown;
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::list_init_phase_known(const Node& list, Class* cls) {
+    if (!cls || list.children.empty()) return true;
+    TypePtr il_t = nullptr;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls
+            || m->params.size() < 2 || !m->params[1] || !m->params[1]->type) {
+            continue;
+        }
+        TypePtr t = m->params[1]->type;
+        if (t->kind == TypeKind::Reference) t = t->pointee;
+        if (!callable_select::is_initializer_list_type(t)
+            || !callable_select::ctor_accepts_arity(*m, 1)) {
+            continue;
+        }
+        if (il_t) return false;   // several: ranked by their conversions
+        il_t = t;
+    }
+    if (!il_t) return true;
+    IlFields f;
+    if (!resolve_il_fields(il_t->class_def, f) || !f.elem_type) return false;
+    bool all_yes = true;
+    for (const auto& c : list.children) {
+        if (!c) continue;
+        const ElemConv k = element_conversion(f.elem_type, *c);
+        if (k == ElemConv::No) return true;
+        if (k != ElemConv::Yes) all_yes = false;
+    }
+    return all_yes;
+}
+
 // See lower_internal.h. Can no implicit conversion sequence take an
 // object of class `c` (which has no conversion function) to the class
 // `p`? Only through one of

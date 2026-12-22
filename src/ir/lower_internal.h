@@ -2415,6 +2415,37 @@ private:
                                           const Node& decl,
                                           ConvInit init_ctx,
                                           const Node* init_ast);
+    // The braced list that initialises an object of type `il_type` (an
+    // `initializer_list<E>`) itself: `init`, or the list of `init` spelled
+    // `std::initializer_list<E>{a, b}`, a prvalue that IS the object
+    // ([dcl.init.general]/16.6.1), whose array lives as long as the object
+    // ([dcl.init.list]/6).
+    const Node& il_object_list(const Node& init, TypePtr il_type);
+    // Whether the braced list has ONE element that may itself be an object
+    // of `target` (a class, or one derived from it; an array): its type is
+    // that, or is not known. The element is lowered and dropped.
+    bool lone_element_is_object_of(const Node& list, TypePtr target);
+    // The `Block` that declares the array `v_ptr` and list-initialises it
+    // from `init_list`: storage, one constructing statement per element the
+    // list reaches, the default constructor for the rest. `element_marks`:
+    // the scope-exit destruction of `v_ptr` follows which elements are
+    // complete (`ladder_aggregate_init`). The caller registers `v_ptr`.
+    IrNodePtr build_array_list_init(Variable* v_ptr, const Node& init_list,
+                                    const Node& n, bool element_marks);
+    // A temporary array of type `arr_type` (its bound known) list-
+    // initialised from `list`: its place, in an `ExprBlock` that declares
+    // it, one slot whose elements are built in place and destroyed with it.
+    IrNodePtr array_list_temporary(const Node& list, TypePtr arr_type);
+    // [dcl.init.list]/3.10 — `const X& r = {1, 2};`: a reference to a class
+    // or an array initialised from a braced list binds a temporary, copy-
+    // list-initialised from the list (a class through an `initializer_list`
+    // constructor first, another one, or as an aggregate), the way an
+    // argument at such a parameter does. The temporary (a prvalue
+    // `bind_ref` binds), or null when the list is not such an initializer:
+    // another referent, a provably non-const lvalue reference, or a lone
+    // element the reference binds directly (/3.9).
+    IrNodePtr reference_list_temporary(const Node& init, TypePtr ref_t,
+                                       const Node& decl);
     // wave-d10 — the #1944 leg (`prefer_better_ctor_template`) for a
     // route that picked through the four-argument `pick_constructor`
     // above, with the same [dcl.init.ref]/5 veto: `new C(ch)` and
@@ -2547,6 +2578,19 @@ private:
     bool il_elems_convertible(const Node& args,
                               const std::vector<TypePtr>& arg_types,
                               Class* il_cls);
+    // Does copy-initialisation of an object of type `to` from the braced
+    // list's element `elem` exist (a nested list: copy-list-initialisation)?
+    // `Yes` and `No` are proofs, of the shapes whose types the IR tells
+    // apart; every other one is `Unknown`. The element is lowered for its
+    // type only, and dropped.
+    enum class ElemConv { Yes, No, Unknown };
+    ElemConv element_conversion(TypePtr to, const Node& elem, int depth = 0);
+    // [over.match.list]/1 for a class `cls` and the non-empty `list`: is it
+    // known which phase chooses the constructor? Without an initializer-list
+    // constructor it is the second; with one, each element's conversion to
+    // its element type must be known. `select_il_ctor` admits an element it
+    // cannot judge, so a caller with another lowering to keep asks first.
+    bool list_init_phase_known(const Node& list, Class* cls);
 
     // #859/#860 — THE "does the initializer_list ctor win?" predicate.
     // Every spelling of list-initialisation must answer this question

@@ -1,0 +1,21 @@
+// `std::initializer_list<E>{a, b}` as an expression, over its own array.
+#include <initializer_list>
+#include <vector>
+int live = 0;
+struct D { int v; D(int i) : v(i) { ++live; } D(const D& o) : v(o.v) { ++live; } ~D() { --live; } };
+int sum(std::initializer_list<D> l) { int s = 0; for (const D& d : l) s += d.v; return s; }
+using IL = std::initializer_list<int>;
+struct H { std::vector<int> v; H() : v(IL{1, 2, 3}) {} };
+int main() {
+    int t = sum(std::initializer_list<D>{1, 2, 3}); if (t != 6 || live) return 50;
+    IL a{4, 5}; IL b = IL{a}; if (b.size() != 2 || b.begin() != a.begin()) return 51;
+    std::vector<int> v(IL{1, 2, 3}); if (v.size() != 3) return 52;
+    if (H().v.size() != 3) return 53;
+    if (IL{}.size() != 0) return 54;
+    { std::initializer_list<D> l = std::initializer_list<D>{1, 2}; if (live != 2) return 55; }
+    if (live) return 56;
+    { auto&& r = std::initializer_list<D>{1, 2}; if (live != 2 || r.begin()[1].v != 2) return 57; }
+    if (live) return 58;
+    t = std::initializer_list<D>{7}.begin()->v; if (t != 7 || live) return 59;
+    return 42;
+}

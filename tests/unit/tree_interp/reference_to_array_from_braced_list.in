@@ -1,0 +1,13 @@
+// #3289 -- a reference to an array initialised from a braced list.
+int live=0;
+struct D { int v; D(int i):v(i){++live;} D(const D&o):v(o.v){++live;} ~D(){--live;} };
+const D (&ga)[2] = {D(1), {2}};
+int main(){ if (live!=2||ga[1].v!=2||ga[0].v!=1) return 50;
+ const int (&m)[2][2] = {{1,2},{3}}; if (m[1][0]!=3||m[1][1]) return 51;
+ const char (&s)[4] = {"abc"}; if (s[2]!='c') return 52;
+ const char* const (&p)[2] = {"a","bc"}; if (p[1][1]!='c') return 53;
+ int (&&q)[3] = {1}; q[2]=5; if (q[0]+q[1]+q[2]!=6) return 54;
+ { static const D (&sa)[2] = {D(3), D(4)}; if (sa[1].v!=4||live!=4) return 55; }
+ if (live!=4) return 56;
+ for (int i=0;i<2;++i) { const D (&l)[1] = {D(i)}; if (l[0].v!=i||live!=5) return 57; }
+ return live==4?42:58; }

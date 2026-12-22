@@ -4466,9 +4466,11 @@ void Lowerer::lower_global_initializers() {
         // aggregate path would slot elements into begin_/size_.
         if (gv->type && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
-            && vd.children.size() >= 3 && vd.children[2]
-            && vd.children[2]->kind == NodeKind::InitList) {
-            if (auto out = build_global_il_init(*gv, *vd.children[2],
+            && vd.children.size() >= 3 && vd.children[2]) {
+            const Node& il_list = il_object_list(*vd.children[2], gv->type);
+            if (auto out = il_list.kind != NodeKind::InitList
+                               ? nullptr
+                               : build_global_il_init(*gv, il_list,
                                                 pending_il_globals)) {
                 gv->init = std::move(out);
                 continue;
@@ -4707,7 +4709,8 @@ void Lowerer::lower_global_initializers() {
             IrNodePtr bound;
             {
                 TargetTypeScope tts(*this, gv->type);
-                bound = lower_expr(init_ast);
+                bound = reference_list_temporary(init_ast, gv->type, vd);
+                if (!bound) bound = lower_expr(init_ast);
             }
             if (bound && bound->kind != IrKind::Placeholder) {
                 bound = apply_user_conversion(std::move(bound), gv->type,

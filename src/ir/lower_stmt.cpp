@@ -3774,6 +3774,23 @@ static const IrNode* declaration_of(const IrNode& node, const Variable* obj) {
     return nullptr;
 }
 
+// The object an `ExprBlock` declares itself and yields, when that is no
+// temporary slot (`std::initializer_list<E>{a, b}` over its array).
+static const Variable* block_own_object(const IrNode& block) {
+    const IrNode* obj = block.children.empty() ? nullptr
+                                               : block.children.back().get();
+    if (obj && obj->kind == IrKind::UnaryOp && obj->un_op == UnOp::AddrOf
+        && !obj->children.empty())
+        obj = obj->children[0].get();
+    if (!obj || obj->kind != IrKind::VarRef || !obj->var_ref
+        || obj->var_ref->is_temp)
+        return nullptr;
+    for (const auto& c : block.children)
+        if (c && c->kind == IrKind::VarDecl && c->var_ref == obj->var_ref)
+            return obj->var_ref;
+    return nullptr;
+}
+
 // #2175 — the temporaries a reference initialiser BINDS
 // ([class.temporary]/6): walk the operand positions through which the
 // reference reaches an object — the bound glvalue itself, a member
@@ -3845,9 +3862,12 @@ static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
         case IrKind::DynCast:
             if (e->children.empty()) return false;
             return proven_bound_temps(e->children[0].get(), out, depth + 1);
-        case IrKind::ExprBlock:
+        case IrKind::ExprBlock: {
             if (e->children.empty()) return false;
+            // What the object refers to lives as long as it does.
+            if (block_own_object(*e)) return false;
             return proven_bound_temps(e->children.back().get(), out, depth + 1);
+        }
         case IrKind::Ternary:
             if (e->children.size() < 3) return false;
             return proven_bound_temps(e->children[1].get(), out, depth + 1)
@@ -3885,6 +3905,7 @@ static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
 // temporary alive to block exit, the previous rule; only an operand
 // whose value is computed — an arithmetic operation, a call's result —
 // cuts the flow). False when a class-typed node is not placed.
+static bool converts_from_another_type(const IrNode& construct);
 static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
                                int depth = 0) {
     if (!e) return true;
@@ -3921,6 +3942,7 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
                 && value_source_temps(e->children[2].get(), out, depth + 1);
         case IrKind::Construct:
             if (e->var_ref && e->var_ref->is_temp) out.push_back(e->var_ref);
+            if (converts_from_another_type(*e)) return true;
             for (const auto& c : e->children)
                 if (!value_source_temps(c.get(), out, depth + 1)) return false;
             return true;
@@ -3931,6 +3953,23 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
         default:
             return not_an_object(e->type);
     }
+}
+
+// A constructor whose first parameter is not an object of its own class
+// (`X(const D&)`, `X(int, D)`) builds the slot from its arguments, never
+// out of their storage: the temporaries among them are bound to its
+// parameters and end with the full-expression ([class.temporary]/6.9). A
+// copy or move constructor's source may be the object the source program
+// has only one of, a copy the IR did not elide.
+static bool converts_from_another_type(const IrNode& construct) {
+    const Function* f = construct.kind == IrKind::Construct
+                            ? construct.callee : nullptr;
+    if (!f || f->params.size() < 2 || !f->params[1]) return false;
+    TypePtr p = f->params[1]->type;
+    if (p && p->kind == TypeKind::Reference) p = p->pointee;
+    if (!p) return false;
+    return p->kind != TypeKind::Struct
+        || (p->class_def && f->owning_class && p->class_def != f->owning_class);
 }
 
 static const IrNode* member_place_root(const IrNode* e);
@@ -4006,7 +4045,7 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
             if (w->kind == IrKind::Assign) {
                 ok = w->children.size() >= 2
                     && value_source_temps(w->children[1].get(), more);
-            } else {
+            } else if (!converts_from_another_type(*w)) {
                 for (const auto& c : w->children)
                     if (!value_source_temps(c.get(), more)) ok = false;
             }
@@ -5354,6 +5393,218 @@ IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
     return init;
 }
 
+// Contract in lower_internal.h.
+const Node& Lowerer::il_object_list(const Node& init, TypePtr il_type) {
+    if (init.kind != NodeKind::CallExpr || init.children.size() != 2
+        || !init.children[0] || !init.children[1]
+        || init.children[1]->kind != NodeKind::InitList
+        || !callable_select::is_initializer_list_type(il_type)
+        || lower_type(*init.children[0]) != il_type
+        || lone_element_is_object_of(*init.children[1], il_type)) {
+        return init;
+    }
+    return *init.children[1];
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::lone_element_is_object_of(const Node& list, TypePtr target) {
+    if (list.children.size() != 1 || !list.children[0]
+        || list.children[0]->kind == NodeKind::InitList
+        || list.children[0]->kind == NodeKind::DesignatedInit) {
+        return false;
+    }
+    if (target->kind == TypeKind::Array
+        && string_lit_for_array_init(*list.children[0], target))
+        return true;   // `{"abc"}`: an lvalue array
+    TypePtr t = nullptr;
+    {
+        // Lowered for its type only: what it registers is dropped (#1012).
+        FullExprFrame probe(*this, FrameKind::Speculative);
+        const IrNodePtr ir = lower_expr(*list.children[0]);
+        t = ir ? ir->type : nullptr;
+    }
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (!t) return true;
+    if (target->kind == TypeKind::Array) return t->kind == TypeKind::Array;
+    return t->kind == TypeKind::Struct
+        && (!t->class_def || t->class_def == target->class_def
+            || callable_select::class_is_base_of(target->class_def,
+                                                 t->class_def));
+}
+
+// The constructor that builds the object a class prvalue `e` yields: the
+// `Construct` itself, or the one the block writes its yielded slot with.
+// Null for an aggregate, a call's result, anything else.
+static const Function* result_constructor(const IrNode* e) {
+    while (e && e->kind == IrKind::Materialize && e->children.size() == 1)
+        e = e->children[0].get();
+    if (!e) return nullptr;
+    if (e->kind == IrKind::Construct) return e->callee;
+    if (e->kind != IrKind::ExprBlock || e->children.empty()) return nullptr;
+    const IrNode* tail = e->children.back().get();
+    while (tail && !tail->children.empty()
+           && (tail->kind == IrKind::LValueToRValue
+               || (tail->kind == IrKind::UnaryOp && tail->un_op == UnOp::AddrOf)))
+        tail = tail->children[0].get();
+    if (!tail) return nullptr;
+    if (tail->kind != IrKind::VarRef || !tail->var_ref)
+        return result_constructor(tail);
+    for (const auto& c : e->children) {
+        const IrNode* s = c.get();
+        if (!s || s->kind != IrKind::ExprStmt || s->children.size() != 1) continue;
+        s = s->children[0].get();
+        if (!s || !s->callee) continue;
+        if (s->kind == IrKind::Construct && s->var_ref == tail->var_ref)
+            return s->callee;
+        if (s->kind != IrKind::Call || !s->callee->is_constructor
+            || s->children.empty() || !s->children[0]) continue;
+        const IrNode* self = s->children[0].get();
+        if (self->kind == IrKind::UnaryOp && self->un_op == UnOp::AddrOf
+            && !self->children.empty() && self->children[0]
+            && self->children[0]->kind == IrKind::VarRef
+            && self->children[0]->var_ref == tail->var_ref)
+            return s->callee;
+    }
+    return nullptr;
+}
+
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::reference_list_temporary(const Node& init, TypePtr ref_t,
+                                            const Node& decl) {
+    if (init.kind != NodeKind::InitList || !ref_t
+        || ref_t->kind != TypeKind::Reference || !ref_t->pointee) {
+        return nullptr;
+    }
+    TypePtr referent = ref_t->pointee;
+    const bool is_array = referent->kind == TypeKind::Array
+                       && referent->array.size > 0;
+    if (!is_array
+        && (referent->kind != TypeKind::Struct || !referent->class_def)) {
+        return nullptr;
+    }
+    if (!ref_t->ref_is_rvalue
+        && declared_reference_constness(class_reference_decl_type(decl))
+               == RefConst::NonConst) {
+        return nullptr;
+    }
+    if (lone_element_is_object_of(init, referent)) return nullptr;
+    if (is_array) return array_list_temporary(init, referent);
+    if (!list_init_phase_known(init, referent->class_def)) return nullptr;
+    IrNodePtr built = build_brace_list_for_param(init, ref_t);
+    // [over.match.list]/1 — the temporary is COPY-list-initialised, for
+    // `r{1}` as for `r = {1}`: an explicit constructor takes part in the
+    // overload resolution, and choosing it is ill-formed.
+    if (const Function* ctor = result_constructor(built.get());
+        ctor && ctor->is_explicit && ctor->owning_class == referent->class_def
+        && !deleted_call_reported_.count(NodeKey{&decl})) {
+        deleted_call_reported_.insert(NodeKey{&decl});
+        report_lowering_error(diag_loc(decl),
+                              "the chosen constructor is explicit in "
+                              "copy-list-initialization of the temporary a "
+                              "reference binds");
+    }
+    return built;
+}
+
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::array_list_temporary(const Node& list, TypePtr arr_type) {
+    Variable* tmp = mint_temp(arr_type, list, SlotPolicy::FullExpr,
+                              TempSpec{"__arr_tmp", /*numbered=*/true,
+                                       /*is_temp=*/true});
+    IrNodePtr built = build_array_list_init(tmp, list, list,
+                                            /*element_marks=*/true);
+    auto out = make_node(IrKind::ExprBlock, list);
+    out->type = arr_type;
+    for (auto& c : built->children) out->children.push_back(std::move(c));
+    auto vr = make_node(IrKind::VarRef, list);
+    vr->var_ref = tmp;
+    vr->type = arr_type;
+    out->children.push_back(std::move(vr));
+    return out;
+}
+
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
+                                         const Node& n, bool element_marks) {
+    auto block = make_node(IrKind::Block, n);
+    // 1. The VarDecl gives us the array's storage, VALUE-initialised
+    //    (`bool_value`, #2300 T7b): the elements the list does not
+    //    reach are value-initialised ([dcl.init.aggr]/5), i.e. zero
+    //    for a scalar element — an array in bytes otherwise starts
+    //    uninitialised, as a default-initialised one must.
+    auto vd = make_node(IrKind::VarDecl, n);
+    vd->var_ref = v_ptr;
+    vd->bool_value = true;
+    IrNode* vd_raw = vd.get();
+    block->children.push_back(std::move(vd));
+    // 2. Per-element Assigns: subscript[i] = init_list[i].
+    //    Standard rule [dcl.init.aggr]/4: missing trailing
+    //    elements value-initialise — `default_value` already
+    //    zero-inits all slots, so we only emit assigns for
+    //    elements actually present.
+    // Build a `Subscript(VarRef(v), k)` lvalue prefix for
+    // each top-level element. Nested InitList → recursive
+    // subscript chain handled by `emit_array_assigns`.
+    auto make_var_ref = [&]() {
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = v_ptr;
+        vr->type = v_ptr->type;
+        return vr;
+    };
+    // [dcl.init.aggr]/16 — with brace elision into an element that
+    // is itself an array (`int n[3][2] = {1, 2, 3};`).
+    // #2383 — brace elision into a CLASS element first restores the
+    // braces it elided (`S a[2] = {1, 2, 3, 4}`).
+    normalize_brace_elision(init_list, v_ptr->type);
+    std::size_t clause_pos = 0;
+    // #3173 — this declaration's storage build skips a
+    // constructor-owned element class's default member initialisers
+    // (`ctor_init_storage` below), so a braced element applies them.
+    const bool saved_skips = array_storage_skips_nsdmi_;
+    array_storage_skips_nsdmi_ = true;
+    const std::size_t reached = emit_array_elements(
+        *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
+    array_storage_skips_nsdmi_ = saved_skips;
+    // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
+    // member by member (`P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}`)
+    // has no constructor call to mark it complete, so the scope-exit
+    // destruction ran over it whole, its never-built members
+    // included. The ladder unwinds the inside of the element being
+    // built and marks each element complete (`element_marks`). A
+    // block-scope static / thread_local has no scope-exit guard
+    // (`guard_ctor_progress`); its elements get handlers instead, so
+    // the once-guard's retry starts from nothing (#1145's shape).
+    ladder_aggregate_init(*block, 1, v_ptr, n, element_marks);
+    // 3. Elements the brace list did not reach value-initialise.
+    //    For a class element that means running its default ctor
+    //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`
+    //    both leave the tail to this loop (#629).
+    {
+        const std::size_t covered = reached;
+        const bool ctored = emit_array_default_ctors(
+            *block, *make_var_ref(), v_ptr->type, covered, n);
+        // #787 — the tail elements get a real ctor call, which
+        // applies their default member initialisers itself, and
+        // the leading ones are overwritten wholesale by the
+        // assigns above (a class with a constructor is not an
+        // aggregate, so a brace element for it is a complete
+        // object, never a member subset). Either way the storage
+        // build must not evaluate the initialisers here — and
+        // that holds when the list covers EVERY element too, so
+        // `emit_array_default_ctors` had nothing left to emit
+        // (`S a[3] = {S(), S(), S()}` applied the initializer
+        // three times in the temporaries and three more times
+        // here). The element class's own flag is the test: an
+        // aggregate element (`A a[2] = {{1}}`) never sets it, so
+        // its members keep the eager pass that fills the slots
+        // the brace list left out.
+        if (ctored || array_elem_nsdmi_ctor_owned(v_ptr->type)) {
+            vd_raw->ctor_init_storage = true;
+        }
+    }
+    return block;
+}
+
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // The final semantic root pass cannot diagnose eagerly materialized
     // template members. Use its same proof under the existing on-use owner.
@@ -5936,91 +6187,15 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && n.children.size() >= 3
         && n.children[2]
         && n.children[2]->kind == NodeKind::InitList) {
-        const Node& init_list = *n.children[2];
-        auto block = make_node(IrKind::Block, n);
-        // 1. The VarDecl gives us the array's storage, VALUE-initialised
-        //    (`bool_value`, #2300 T7b): the elements the list does not
-        //    reach are value-initialised ([dcl.init.aggr]/5), i.e. zero
-        //    for a scalar element — an array in bytes otherwise starts
-        //    uninitialised, as a default-initialised one must.
-        auto vd = make_node(IrKind::VarDecl, n);
-        vd->var_ref = v_ptr;
-        vd->bool_value = true;
-        IrNode* vd_raw = vd.get();
-        block->children.push_back(std::move(vd));
-        // 2. Per-element Assigns: subscript[i] = init_list[i].
-        //    Standard rule [dcl.init.aggr]/4: missing trailing
-        //    elements value-initialise — `default_value` already
-        //    zero-inits all slots, so we only emit assigns for
-        //    elements actually present.
-        TypePtr elem_type = v_ptr->type->array.elem;
-        // Build a `Subscript(VarRef(v), k)` lvalue prefix for
-        // each top-level element. Nested InitList → recursive
-        // subscript chain handled by `emit_array_assigns`.
-        auto make_var_ref = [&]() {
-            auto vr = make_node(IrKind::VarRef, n);
-            vr->var_ref = v_ptr;
-            vr->type = v_ptr->type;
-            return vr;
-        };
-        // [dcl.init.aggr]/16 — with brace elision into an element that
-        // is itself an array (`int n[3][2] = {1, 2, 3};`).
-        (void)elem_type;
-        // #2383 — brace elision into a CLASS element first restores the
-        // braces it elided (`S a[2] = {1, 2, 3, 4}`).
-        normalize_brace_elision(init_list, v_ptr->type);
-        std::size_t clause_pos = 0;
-        // #3173 — this declaration's storage build skips a
-        // constructor-owned element class's default member initialisers
-        // (`ctor_init_storage` below), so a braced element applies them.
-        const bool saved_skips = array_storage_skips_nsdmi_;
-        array_storage_skips_nsdmi_ = true;
-        const std::size_t reached = emit_array_elements(
-            *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
-        array_storage_skips_nsdmi_ = saved_skips;
-        // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
-        // member by member (`P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}`)
-        // has no constructor call to mark it complete, so the scope-exit
-        // destruction ran over it whole, its never-built members
-        // included. The ladder unwinds the inside of the element being
-        // built and marks each element complete (`element_marks`). A
-        // block-scope static / thread_local has no scope-exit guard
-        // (`guard_ctor_progress`); its elements get handlers instead, so
-        // the once-guard's retry starts from nothing (#1145's shape).
-        ladder_aggregate_init(*block, 1, v_ptr, n,
-                              /*element_marks=*/!static_local_vars_.count(&n));
-        // 3. Elements the brace list did not reach value-initialise.
-        //    For a class element that means running its default ctor
-        //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`
-        //    both leave the tail to this loop (#629).
-        {
-            const std::size_t covered = reached;
-            const bool ctored = emit_array_default_ctors(
-                *block, *make_var_ref(), v_ptr->type, covered, n);
-            // #787 — the tail elements get a real ctor call, which
-            // applies their default member initialisers itself, and
-            // the leading ones are overwritten wholesale by the
-            // assigns above (a class with a constructor is not an
-            // aggregate, so a brace element for it is a complete
-            // object, never a member subset). Either way the storage
-            // build must not evaluate the initialisers here — and
-            // that holds when the list covers EVERY element too, so
-            // `emit_array_default_ctors` had nothing left to emit
-            // (`S a[3] = {S(), S(), S()}` applied the initializer
-            // three times in the temporaries and three more times
-            // here). The element class's own flag is the test: an
-            // aggregate element (`A a[2] = {{1}}`) never sets it, so
-            // its members keep the eager pass that fills the slots
-            // the brace list left out.
-            if (ctored || array_elem_nsdmi_ctor_owned(v_ptr->type)) {
-                vd_raw->ctor_init_storage = true;
-            }
-            // This path returns early, so it also owns the scope-exit
-            // registration the generic tail would otherwise do.
-            if (array_element_needs_dtor_call(v_ptr->type)
-                && !block_locals_.empty()) {
-                register_with_frame(v_ptr);
-            }
+        // The static / thread_local variable has no scope-exit guard.
+        auto block = build_array_list_init(
+            v_ptr, *n.children[2], n,
+            /*element_marks=*/!static_local_vars_.count(&n));
+        // This path returns early, so it also owns the scope-exit
+        // registration the generic tail would otherwise do.
+        if (array_element_needs_dtor_call(v_ptr->type)
+            && !block_locals_.empty()) {
+            register_with_frame(v_ptr);
         }
         return block;
     }
@@ -6261,16 +6436,18 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return nullptr;
         };
         const Node* il_leaf = template_head_leaf(ty_probe);
+        const Node* il_list = il_leaf && il_leaf->text == "initializer_list"
+            ? &il_object_list(init_ast, v_ptr->type) : &init_ast;
         const bool il_var = il_leaf
             && il_leaf->text == "initializer_list"
-            && init_ast.kind == NodeKind::InitList
-            && init_ast.children.size() >= 1;
+            && il_list->kind == NodeKind::InitList
+            && il_list->children.size() >= 1;
         if (il_var
             && v_ptr->type
             && v_ptr->type->kind == TypeKind::Struct
             && v_ptr->type->class_def) {
             if (auto block = build_il_var_init_block(
-                    n, v_ptr, init_ast)) {
+                    n, v_ptr, *il_list)) {
                 register_with_frame(v_ptr);
                 return block;
             }
@@ -6282,7 +6459,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             IrNodePtr init;
             if (!empty_paren_init) {   // `()`: value-initialised, as `{}`
                 TargetTypeScope tts(*this, v_ptr->type);
-                init = lower_expr(*n.children[2]);
+                init = reference_list_temporary(init_ast, v_ptr->type, n);
+                if (!init) init = lower_expr(*n.children[2]);
             }
             if (IrNodePtr fp = closure_to_fn_ptr_arg(init, v_ptr->type, init_ast)) {
                 init = std::move(fp);
