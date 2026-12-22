@@ -1,0 +1,60 @@
+// #3199 / #810 / #2636 — an ill-formed declaration, return or reference in a
+// body the program never instantiates ([temp.inst]/3, /11) is no error: an
+// uncalled member of a polymorphic instance, an unused default member
+// initializer, a variable template named only in `sizeof`, an unused static
+// member. An out-of-class `= default` of a class template is user-provided
+// ([dcl.fct.def.default]/5), so `const Q<int> q;` is well-formed. Every
+// namespace is well-formed on its own (g++ and clang agree); returns 42, a
+// failing one returns 50 + its number.
+namespace n0 {
+    template<class T> struct Q { T x; Q(); };
+    template<class T> Q<T>::Q() = default;
+    const Q<int> q;
+    int run() { return q.x == 0 ? 42 : 50; }
+}
+namespace n1 {
+    struct No { int v; No(int x) : v(x) {} };
+    template<class T> struct Fac { T t; Fac(T x) : t(x) {} virtual ~Fac() {} virtual int v() { return 42; } T mk() { T n; return n; } };
+    int run() { Fac<No> f(No(3)); return f.v(); }
+}
+namespace n2 {
+    struct A { int a = 1; };
+    struct B { int b = 2; };
+    template<class T> struct P { T t; virtual ~P() {} virtual int v() { return 42; } B conv() { return t; } int& rf(T&& r) { return r; } int cw(const P& p) { int& q = p.t; return q; } };
+    int run() { P<int> p; P<A>* q = nullptr; return p.v() + (q ? 1 : 0); }
+}
+namespace n3 {
+    struct No { int v; No(int x) : v(x) {} };
+    template<class T> int cnt() { T t; return 1; }
+    template<class T> struct S { int n = cnt<T>(); S(int k) : n(k) {} S() {} };
+    int run() { S<No> s(42); return s.n; }
+}
+namespace n4 {
+    struct No { int v; No(int x) : v(x) {} };
+    template<class T> int cnt() { T t; return 1; }
+    template<class T> struct S { static int n;  int g() { return 42; } };
+    template<class T> int S<T>::n = cnt<T>();
+    int run() { S<No> s; return s.g(); }
+}
+namespace n5 {
+    struct No { int v; No(int x) : v(x) {} };
+    template<class T> int cnt() { T t; return 1; }
+    template<class T> struct S { static inline int m = cnt<T>(); int g() { return 42; } };
+    int run() { S<No> s; return s.g(); }
+}
+namespace n6 {
+    struct No { int v; No(int x) : v(x) {} };
+    template<class T> int cnt() { T t; return 1; }
+    template<class T> int gv = cnt<T>();
+    int run() { return 38 + (int)sizeof(gv<No>); }
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    if (n6::run() != 42) return 56;
+    return 42;
+}

@@ -1,0 +1,82 @@
+// #810 — a class object copy-initialising an object of an UNRELATED class: a
+// return value, a default argument, a lambda's argument, a default member
+// initializer, a namespace-scope variable. The bytes were copied. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct A{int v;};
+    struct B{int v;};
+    B r(A a){return a;}
+    int run(){return r(A{42}).v;}
+}
+namespace n1 {
+    struct A{int v;};
+    struct B{int v;};
+    int t(B b=A{42}){return b.v;}
+    int run(){return t();}
+}
+namespace n2 {
+    struct A{int v;};
+    struct B{int v;};
+    struct H{B b=A{42};};
+    int run(){H h; return h.b.v;}
+}
+namespace n3 {
+    struct A{int v;};
+    struct B{int v;};
+    int run(){A a{42}; return [](B b){return b.v;}(a);}
+}
+namespace n4 {
+    struct A{int v;};
+    struct B{int v;};
+    A m(){return A{42};}
+    B r(){return m();}
+    int run(){return r().v;}
+}
+namespace n5 {
+    struct A{int v;};
+    struct B3{int v; B3(double d):v((int)d){}};
+    B3 r(A a){return a;}
+    int run(){return r(A{42}).v;}
+}
+namespace n6 {
+    struct A{int v;};
+    struct B{int v;};
+    A a{42};
+    B b=a;
+    int run(){return b.v;}
+}
+namespace n7 {
+    struct A{int v;};
+    struct B{int v;};
+    int run(){A a{42}; return [&]()->B{return a;}().v;}
+}
+namespace n8 {
+    struct A{int v;};
+    struct B{int v;};
+    struct Q{int t(B b=A{42}){return b.v;}};
+    int run(){Q q; return q.t();}
+}
+namespace n9 {
+    struct A{int v;};
+    struct B{int v;};
+    struct H{B b=A{42}; H(){}};
+    int run(){H h; return h.b.v;}
+}
+namespace n10 {
+    struct A{int v; ~A(){}};
+    struct B{int v; ~B(){}};
+    int run(){A a{42}; return [](B b){return b.v;}(a);}
+}
+namespace n11 {
+    struct A{int v;};
+    struct B{int v;};
+    B r(A a,A b,bool c){return c?a:b;}
+    int run(){return r(A{42},A{1},true).v;}
+}
+namespace n12 {
+    struct A{int v;};
+    struct B{int v;};
+    template<class T> B f(T t){return t;}
+    int run(){return f(A{42}).v;}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run() + n6::run() + n7::run() + n8::run() + n9::run() + n10::run() + n11::run() + n12::run(); }

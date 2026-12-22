@@ -370,6 +370,12 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
 bool ir_value_type_is_certain(const IrNode* v);
 bool class_converts_somehow(const Class* c);
 bool class_is_lambda_closure(const Class* c);
+// #810 — file a `Module::deferred_error_sites` entry for each class object
+// handed to a slot of an unrelated class at a `return`, a by-value
+// argument, a default member initializer or a namespace-scope variable
+// (class_slot_check.cpp).
+void record_unrelated_class_slots(
+    Module& m, const std::function<bool(const Class*)>& origin_unproven);
 // #3141 — [class.temporary]/6 and /4: of the temporaries a reference
 // declaration's initialiser materialises, only the one the reference
 // BINDS (or whose subobject it binds) is extended; every other one —
@@ -1077,6 +1083,10 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        // #810 — the positions the next check does not walk
+        // (class_slot_check.cpp).
+        record_unrelated_class_slots(
+            *module_, [this](const Class* c) { return origin_unproven(c); });
         verify_class_into_scalar_stores();     // always on — a class
                                                // object stored into a
                                                // non-class slot is an
@@ -4683,8 +4693,15 @@ private:
     InitCategory throw_operand_category(const IrNode& expr) const {
         return implicit_move_category(expr, /*throw_scope=*/true);
     }
+    // The cast `lower_expr` is inside of (it re-enters itself once to mark
+    // the result, ir.h `from_cast`).
+    const Node* cast_being_lowered_ = nullptr;
+    void report_invalid_default_init(const Node& var, TypePtr type,
+                                     Function* fn, bool const_rule);
     void report_body_error(const Node& at, std::string message,
                            bool needs_use_proof = true);
+    void report_move_eligible_lvalue_ref_return(const Node& operand,
+                                                const IrNode& expr);
     InitCategory implicit_move_category(const IrNode& expr,
                                         bool throw_scope) const;
     // #1149 — [class.copy.elision]/3: does `v`'s scope end with the

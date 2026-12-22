@@ -2608,6 +2608,121 @@ void Lowerer::report_body_error(const Node& at, std::string message,
     module_->deferred_error_sites.push_back(std::move(s));
 }
 
+// #3199 — `T x;` default-initialises `x`: a class with no default
+// constructor makes it ill-formed ([dcl.init.general]/7, `N g;` with only
+// `N(int)`), and so does a const-qualified type that is not const-default-
+// constructible (/8, `const N g;` of an aggregate with an uninitialised
+// member). Both refusals are proofs over the class's complete member list.
+// `fn` is the function the declaration is in (null for a namespace-scope
+// variable or static data member): an instance body the program never uses is
+// not judged.
+// `const_rule` asks /8, which a defaulted constructor does not satisfy
+// either; otherwise /7, asked where no constructor was found to run.
+void Lowerer::report_invalid_default_init(const Node& var, TypePtr type,
+                                          Function* fn, bool const_rule) {
+    while (type && type->kind == TypeKind::Array) type = type->array.elem;
+    if (!type || type->kind != TypeKind::Struct || !type->class_def
+        || type->class_def->incomplete || class_is_lambda_closure(type->class_def)
+        || var.children.size() != 2 || !var.children[0] || !var.children[1]
+        || var.children[1]->text.substr(0, 2) == "__") {
+        return;
+    }
+    if (fn && ((fn->ast_back && tree_has_dependent_name_ref(*fn->ast_back))
+               || !cx_arm_proven_live())) {
+        return;
+    }
+    const Class* cls = type->class_def;
+    std::string text;
+    if (callable_select::class_lacks_default_ctor(cls)) {
+        if (const_rule) return;
+        text = "no matching constructor for default-initialization of '"
+            + std::string(cls->name) + "': it has no default constructor";
+    } else if (const_rule
+               && value_category::is_cv_qualified_type(var.children[0].get(),
+                                                       KeywordId::Const, {})
+               && callable_select::class_not_const_default_constructible(cls)) {
+        text = "default-initialization of an object of const type 'const "
+            + std::string(cls->name)
+            + "' without a user-provided default constructor";
+    } else {
+        return;
+    }
+    if (!deleted_call_reported_.insert(NodeKey{&var}).second) return;
+    Module::UntypedSite s;
+    const DiagnosticLocation loc = diag_loc(var);
+    s.line = loc.line;
+    s.column = loc.column;
+    s.tu_index = loc.tu_index;
+    s.fn = fn;
+    s.needs_use_proof = true;
+    s.text = std::move(text);
+    module_->deferred_error_sites.push_back(std::move(s));
+}
+
+// #2636 — P2266 ([expr.prim.id.unqual]/4): the name of an implicitly
+// movable entity in a `return` is an XVALUE, and a non-const lvalue
+// reference cannot bind one ([dcl.init.ref]/5.4): `int& f(int&& r)
+// { return r; }`. A local or by-value parameter returned this way is
+// already refused (P2748), so only a reference is judged here, and only where
+// the return type is written as such a reference to a type the operand is
+// related to — the same class, a base of it, or both not classes — so no
+// conversion function can be meant. An instance body the program never uses is not judged
+// (`deferred_error_sites`), nor an `if constexpr` arm not proven taken.
+void Lowerer::report_move_eligible_lvalue_ref_return(const Node& operand,
+                                                     const IrNode& expr) {
+    if (!current_fn_ || !current_fn_->return_type || !current_fn_->ret_type_ast
+        || current_fn_->return_type->kind != TypeKind::Reference
+        || current_fn_->return_type->ref_is_rvalue) {
+        return;
+    }
+    const Node& written = *current_fn_->ret_type_ast;
+    if (written.kind != NodeKind::ReferenceType
+        || written.punct_id != PunctuatorId::Amp || written.children.empty()
+        || !written.children[0] || tree_has_dependent_name_ref(written)) {
+        return;
+    }
+    const Node* referent = written.children[0].get();
+    if (value_category::is_cv_qualified_type(referent, KeywordId::Const, {})
+        || value_category::is_cv_qualified_type(referent, KeywordId::Volatile, {})
+        || (referent->kind == NodeKind::BuiltinType
+            && referent->keyword_id == KeywordId::Auto)
+        || referent->kind == NodeKind::DecltypeExpr) {
+        return;
+    }
+    const InitCategory cat = return_operand_category(expr);
+    if ((cat != InitCategory::Rvalue && cat != InitCategory::ConstRvalue)
+        || expr.var_ref->type->kind != TypeKind::Reference) {
+        return;
+    }
+    TypePtr to = current_fn_->return_type->pointee;
+    TypePtr from = expr.var_ref->type->pointee;
+    if (!to || !from) return;
+    if (to->kind == TypeKind::Struct || from->kind == TypeKind::Struct) {
+        if (to->kind != from->kind || !to->class_def || !from->class_def
+            || (to->class_def != from->class_def
+                && !callable_select::class_is_base_of(to->class_def,
+                                                      from->class_def))) {
+            return;
+        }
+    }
+    if ((current_fn_->ast_back && tree_has_dependent_name_ref(*current_fn_->ast_back))
+        || !cx_arm_proven_live()
+        || !deleted_call_reported_.insert(NodeKey{&operand}).second) {
+        return;
+    }
+    Module::UntypedSite s;
+    const DiagnosticLocation loc = diag_loc(operand);
+    s.line = loc.line;
+    s.column = loc.column;
+    s.tu_index = loc.tu_index;
+    s.fn = current_fn_;
+    s.needs_use_proof = true;
+    s.text = "cannot bind the non-const lvalue reference returned to '"
+        + std::string(expr.var_ref->name) + "': the name of an rvalue "
+          "reference in a return statement is an xvalue";
+    module_->deferred_error_sites.push_back(std::move(s));
+}
+
 IrNodePtr Lowerer::lower_return(const Node& n) {
     // Bare Return node. Cleanup for every live local on the way
     // out fires automatically: each enclosing Block runs its
@@ -2756,6 +2871,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             TargetTypeScope tts(*this, ret_t);
             expr = lower_expr(operand);
         }
+        if (expr) report_move_eligible_lvalue_ref_return(operand, *expr);
         // #790 — `return b;` in a function returning a scalar / pointer
         // when `b` is class-typed is a copy-initialisation of the return
         // value ([stmt.return]/2), so a user conversion operator applies
@@ -6370,6 +6486,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Array
         && n.children.size() == 2) {
+        report_invalid_default_init(n, v_ptr->type, current_fn_, true);
         auto block = make_node(IrKind::Block, n);
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
@@ -6391,6 +6508,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         }
         // No class element to construct — fall through to the plain
         // VarDecl emission so the IR shape stays unchanged.
+        report_invalid_default_init(n, v_ptr->type, current_fn_, false);
     }
 
     // Default-init for class-typed variables with no initializer:
@@ -6410,11 +6528,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         empty_init.kind = NodeKind::InitList;
         empty_init.start_loc = n.start_loc;
         empty_init.end_loc = n.end_loc;
+        report_invalid_default_init(n, v_ptr->type, current_fn_, true);
         if (auto block = build_class_ctor_call_block(
                 n, v_ptr, empty_init)) {
             register_with_frame(v_ptr);
             return block;
         }
+        report_invalid_default_init(n, v_ptr->type, current_fn_, false);
     }
     // CB-126 (`T q = name;`), CB-188 (`T t = ref_call();`) and CB-187
     // (`T t = static_cast<T&&>(x);`) used to be three AST-shape-keyed

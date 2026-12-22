@@ -1,0 +1,167 @@
+// #3199 — the valid twins. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+#include <initializer_list>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+namespace n0 {
+    struct N{int a; int b=2;};
+    N g;
+    static N h;
+    int run(){static N l; const N c{1}; const N d={}; return g.a+h.a+l.a+c.a+d.a+41;}
+}
+namespace n1 {
+    struct N{int v; N(int a):v(a){}};
+    struct S{static N n; static const int k; static const N c;};
+    N S::n(42);
+    const int S::k=1;
+    int run(){return S::n.v;}
+}
+namespace n2 {
+    struct N{int v; N(int a=42):v(a){}};
+    N g;
+    const N h;
+    int run(){return g.v==h.v?42:50;}
+}
+namespace n3 {
+    struct N{int v; N(...):v(42){}};
+    N g;
+    int run(){return g.v;}
+}
+namespace n4 {
+    struct E{};
+    const E e;
+    struct F{int v=42;};
+    const F f;
+    struct G:F{};
+    const G g;
+    int run(){return g.v;}
+}
+namespace n5 {
+    struct N{int v; N(int a):v(a){}};
+    extern N g;
+    N g(42);
+    extern const N h;
+    int run(){return g.v;}
+}
+namespace n6 {
+    struct N{int v; N(std::initializer_list<int> l={}):v(42){}};
+    N g;
+    int run(){return g.v;}
+}
+namespace n7 {
+    struct B{int v; B(int a=42):v(a){}};
+    struct D:B{using B::B;};
+    D g;
+    int run(){return g.v;}
+}
+namespace n8 {
+    struct B{int v; B(int a):v(a){} B():v(42){}};
+    struct D:B{using B::B;};
+    D g;
+    int run(){return g.v;}
+}
+namespace n9 {
+    auto l=[]{return 42;};
+    decltype(l) k;
+    const decltype(l) ck;
+    int run(){return k();}
+}
+namespace n10 {
+    struct N{int v; N(int a):v(a){}};
+    int run(){extern N g; return g.v;}
+    N g(42);
+}
+namespace n11 {
+    struct N{mutable int v;};
+    const int k=1;
+    volatile int z;
+    const volatile int y=1;
+    int run(){return 42;}
+}
+namespace n12 {
+    struct E{E(){}};
+    struct F{E e; int v=42;};
+    const F f;
+    int run(){return f.v;}
+}
+namespace n13 {
+    struct N{int v=42; N(); N(int);};
+    N::N()=default;
+    N g;
+    const N c;
+    int run(){return c.v;}
+}
+namespace n14 {
+    struct N{int v; N(); N(int);};
+    N::N(){v=42;}
+    N g;
+    const N c;
+    int run(){return c.v;}
+}
+namespace n15 {
+    struct N{int v; template<class... A> N(A...):v(42){}};
+    N g;
+    int run(){return g.v;}
+}
+namespace n16 {
+    struct N{int v; N(int a):v(a){}};
+    int run(){N a[2]={N(21),N(21)}; int s=0; for(N n:a) s+=n.v; N* q; N& r=a[0]; auto [z]=a[1]; return s+r.v-z;}
+}
+namespace n17 {
+    const std::string s;
+    std::vector<int> v;
+    const std::vector<int> cv;
+    std::map<int,int> m;
+    std::mutex mx;
+    struct S{static inline const std::string n; static inline std::mutex q;};
+    int run(){return s.empty()&&cv.empty()&&m.empty()?42:50;}
+}
+namespace n18 {
+    struct N{int v; N(int a):v(a){}};
+    template<class T> struct W{T t; W():t(42){} void bad(){T x;}};
+    int run(){W<N> w; return w.t.v;}
+}
+namespace n19 {
+    struct N{int v; N(int a):v(a){}};
+    template<class T> struct W{static inline T t; static int k(){return 42;}};
+    int run(){return W<N>::k();}
+}
+namespace n20 {
+    template<class T> struct N{int v; N(T a):v(a){} N() requires true:v(42){}};
+    N<int> g;
+    int run(){return g.v;}
+}
+namespace n21 {
+    union U{int a; float b;};
+    U u;
+    struct A{union{int x; float y;};};
+    A a;
+    int run(){return 42;}
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    if (n6::run() != 42) return 56;
+    if (n7::run() != 42) return 57;
+    if (n8::run() != 42) return 58;
+    if (n9::run() != 42) return 59;
+    if (n10::run() != 42) return 60;
+    if (n11::run() != 42) return 61;
+    if (n12::run() != 42) return 62;
+    if (n13::run() != 42) return 63;
+    if (n14::run() != 42) return 64;
+    if (n15::run() != 42) return 65;
+    if (n16::run() != 42) return 66;
+    if (n17::run() != 42) return 67;
+    if (n18::run() != 42) return 68;
+    if (n19::run() != 42) return 69;
+    if (n20::run() != 42) return 70;
+    if (n21::run() != 42) return 71;
+    return 42;
+}

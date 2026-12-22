@@ -3671,6 +3671,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             gv->ast_back = &n;
             gv->is_thread_local = is_thread_local;
             gv->align_req = align_req;
+            gv->declared_only = d->is_extern_decl;
             // #691 — a `constexpr` global's initializer is manifestly
             // constant-evaluated ([expr.const]/20).
             gv->is_constexpr = d->is_constexpr;
@@ -4459,6 +4460,14 @@ void Lowerer::lower_global_initializers() {
             member_access.emplace(*this, member_it->second);
         }
         const Node& vd = *gv->ast_back;
+        // #3199 — a static member of a class-template instance is defined
+        // only on use: not judged.
+        const bool judge_default_init = !gv->declared_only
+            && !gv->definition_on_use
+            && gv->name.find('<') == std::string_view::npos;
+        if (judge_default_init) {
+            report_invalid_default_init(vd, gv->type, nullptr, true);
+        }
         // initializer_list global (`constexpr auto a = {1, 2};`,
         // #495) — must claim the InitList BEFORE the generic
         // class-typed paths: the ctor path never matches (the
@@ -4617,6 +4626,10 @@ void Lowerer::lower_global_initializers() {
                 std::size_t none = 0;
                 gv->init = build_array_value(synth_empty_init_list(vd), none,
                                              gv->type, vd);
+            }
+            if (judge_default_init
+                && (!gv->init || gv->init->kind == IrKind::Placeholder)) {
+                report_invalid_default_init(vd, gv->type, nullptr, false);
             }
             continue;
         }
@@ -10359,7 +10372,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
             if (c && !c->origin_unproven) used.root_own_nsdmis(c.get());
         }
         for (const auto& g : m.globals) {
-            if (g && !g->definition_on_use
+            if (g && !g->definition_on_use && !g->declared_only
                 && g->name.find('<') == std::string_view::npos) {
                 used.root_global(g.get());
             }

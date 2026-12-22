@@ -462,6 +462,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             report_lowering_error(diag_loc(*arrow), message);
         return placeholder(n, message);
     }
+    if ((n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast)
+        && cast_being_lowered_ != &n) {
+        // #810 — mark what the cast lowers to (ir.h `from_cast`), down to
+        // the operand a consumer may peel out of it.
+        const Node* outer = cast_being_lowered_;
+        cast_being_lowered_ = &n;
+        IrNodePtr out = lower_expr(n);
+        cast_being_lowered_ = outer;
+        for (IrNode* v = out.get(); v;
+             v = v->children.empty() ? nullptr : v->children[0].get()) {
+            v->from_cast = true;
+        }
+        return out;
+    }
     if (IrNodePtr udl = try_lower_udl(n)) return udl;
     switch (n.kind) {
         case NodeKind::IntegerLit: {

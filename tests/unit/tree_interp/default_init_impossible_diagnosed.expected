@@ -1,0 +1,13 @@
+<unknown>:28:15: error: no matching constructor for default-initialization of 'n4::N': it has no default constructor
+<unknown>:32:15: error: default-initialization of an object of const type 'const n5::N' without a user-provided default constructor
+<unknown>:68:15: error: no matching constructor for default-initialization of 'n12::N': it has no default constructor
+<unknown>:63:31: error: no matching constructor for default-initialization of 'n11::N': it has no default constructor
+<unknown>:7:5: error: no matching constructor for default-initialization of 'n0::N': it has no default constructor
+<unknown>:12:5: error: default-initialization of an object of const type 'const n1::N' without a user-provided default constructor
+<unknown>:17:5: error: no matching constructor for default-initialization of 'n2::N': it has no default constructor
+<unknown>:23:5: error: no matching constructor for default-initialization of 'n3::D': it has no default constructor
+<unknown>:36:5: error: default-initialization of an object of const type 'const n6::N' without a user-provided default constructor
+<unknown>:41:28: error: no matching constructor for default-initialization of 'n7::N': it has no default constructor
+<unknown>:47:5: error: no matching constructor for default-initialization of 'n8::W': it has no default constructor
+<unknown>:53:5: error: no matching constructor for default-initialization of 'n9::N': it has no default constructor
+<unknown>:58:5: error: no matching constructor for default-initialization of 'n10::N': it has no default constructor

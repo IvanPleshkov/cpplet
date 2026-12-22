@@ -1,0 +1,7 @@
+<unknown>:5:28: error: cannot bind the non-const lvalue reference returned to 'r': the name of an rvalue reference in a return statement is an xvalue
+<unknown>:10:24: error: cannot bind the non-const lvalue reference returned to 'r': the name of an rvalue reference in a return statement is an xvalue
+<unknown>:16:24: error: cannot bind the non-const lvalue reference returned to 'm': the name of an rvalue reference in a return statement is an xvalue
+<unknown>:25:57: error: cannot bind the non-const lvalue reference returned to 'r': the name of an rvalue reference in a return statement is an xvalue
+<unknown>:28:44: error: cannot bind the non-const lvalue reference returned to 'r': the name of an rvalue reference in a return statement is an xvalue
+<unknown>:21:34: error: no viable conversion from '(Int int)' to 'n3::R' in copy-initialization: no converting constructor of 'n3::R' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:32:42: error: cannot bind the non-const lvalue reference returned to 'r': the name of an rvalue reference in a return statement is an xvalue

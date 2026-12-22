@@ -4762,6 +4762,57 @@ bool is_executor_served_allocation_fn(const Function& f) {
             || f.name == "operator delete" || f.name == "operator delete[]");
 }
 
+// #3199 — [dcl.init.general]/8: is `c` PROVABLY not const-default-
+// constructible? A user-provided default constructor makes any class so (a
+// constructor template or an arity-0 candidate counts); otherwise every
+// base and every member without a default member initializer must be.
+// Variant members have a rule of their own: silent.
+bool class_not_const_default_constructible(const Class* c, int depth) {
+    if (!c || depth > 32 || c->incomplete) return false;
+    for (const Function* m : c->methods) {
+        if (!m || !m->is_constructor || m->owning_class != c) continue;
+        if (m->params.size() != 1 && !ctor_accepts_arity(*m, 0)) continue;
+        // `N<T>::N() = default;` outside the class is user-provided
+        // ([dcl.fct.def.default]/5), and an instance's constructor does not
+        // say where its `= default` was written: silent.
+        if (m->defaulted_out_of_line
+            || (!m->implicitly_declared && m->ast_back
+                && (m->ast_back->kind == NodeKind::CtorDef
+                    || m->ast_back->kind == NodeKind::CtorDecl)
+                && (!m->ast_back->is_defaulted
+                    || c->name.find('<') != std::string_view::npos))) {
+            return false;
+        }
+    }
+    if (ctor_template_callable_without_args(c)) return false;
+    for (std::size_t i = 0; i < c->field_union_rep.size(); ++i) {
+        if (c->field_union_rep[i] >= 0) return false;
+    }
+    for (const Class* b : c->bases) {
+        if (b && class_not_const_default_constructible(b, depth + 1)) return true;
+    }
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+        if (c->fields[i].bit_unnamed) continue;
+        if ((i < c->field_init_ir.size() && c->field_init_ir[i])
+            || (i < c->field_init_ast.size() && c->field_init_ast[i])) {
+            continue;
+        }
+        TypePtr ft = c->fields[i].type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (!ft) continue;
+        if (ft->kind == TypeKind::Int || ft->kind == TypeKind::Bool
+            || ft->kind == TypeKind::Float || ft->kind == TypeKind::Pointer) {
+            return true;
+        }
+        if (ft->kind == TypeKind::Struct
+            && class_not_const_default_constructible(ft->class_def, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool class_lacks_default_ctor(const Class* c, int depth) {
     if (!c || depth > 32) return false;
     const Function* dflt = nullptr;

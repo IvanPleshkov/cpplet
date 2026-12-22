@@ -1,0 +1,70 @@
+// #3199 — `N g;` of a class without a default constructor, at namespace scope,
+// as a static member, as a local and as a local array, and `const N g;` that leaves a member
+// uninitialised ([dcl.init.general]/7, /8). Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    struct N{int v; N(int a):v(a){}};
+    N g;
+    int run(){return 42;}
+}
+namespace n1 {
+    struct N{int v;};
+    const N g;
+    int run(){return 42;}
+}
+namespace n2 {
+    struct N{int v; N(int a):v(a){}};
+    N g[2];
+    int run(){return 42;}
+}
+namespace n3 {
+    struct N{int v; N(int a):v(a){}};
+    struct D:N{};
+    D g;
+    int run(){return 42;}
+}
+namespace n4 {
+    struct N{int v; N(int a):v(a){}};
+    int run(){N n; return 42;}
+}
+namespace n5 {
+    struct N{int v;};
+    int run(){const N n; return 42;}
+}
+namespace n6 {
+    struct N{int v; N()=default;};
+    const N g;
+    int run(){return 42;}
+}
+namespace n7 {
+    struct N{int v; N(int a):v(a){}};
+    struct S{static inline N n;};
+    int run(){return 42;}
+}
+namespace n8 {
+    struct N{int v; N(int a):v(a){}};
+    struct W{N n;};
+    W g;
+    int run(){return 42;}
+}
+namespace n9 {
+    struct N{int v; N(int a):v(a){}};
+    struct S{static N n;};
+    N S::n;
+    int run(){return 42;}
+}
+namespace n10 {
+    struct N{int& r;};
+    N g;
+    int run(){return 42;}
+}
+namespace n11 {
+    struct N{int v; N(int a):v(a){}};
+    template<class T> int f(){T t; return 42;}
+    int run(){return f<N>();}
+}
+namespace n12 {
+    struct N{int v; N(int a):v(a){}};
+    int run(){N n[2]; const int* p=&n[0].v; return p?42:1;}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run() + n6::run() + n7::run() + n8::run() + n9::run() + n10::run() + n11::run() + n12::run(); }

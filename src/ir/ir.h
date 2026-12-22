@@ -1426,6 +1426,11 @@ struct IrNodePayload {
     bool ctor_init_storage = false;
     // The whole local constinit declaration, including class construction.
     bool requires_constant_init = false;
+    // #810 — produced by lowering a cast EXPRESSION. A cast to a reference
+    // to another class (`reinterpret_cast<B&>(a)`) lowers to its operand,
+    // whose type is still the operand's own: `type` is no proof of what the
+    // source expression is.
+    bool from_cast = false;
     bool bool_value = false;  // BoolConst; on a New: value-initialise;
                               // on an aggregate Construct: `T()`,
                               // zero-initialised (padding too);
@@ -2113,6 +2118,9 @@ struct GlobalVar {
     // `Variable::align_req` of a namespace-scope variable or a static data
     // member.
     std::int64_t align_req = 0;
+    // The program only DECLARES it (`extern const T g;`): no object is
+    // initialised by the declaration.
+    bool declared_only = false;
     // `constexpr T g = init;` — same [expr.const]/20 rule as
     // `Variable::is_constexpr` (#691): the initializer is manifestly
     // constant-evaluated, so the sub-Machine that computes it runs in

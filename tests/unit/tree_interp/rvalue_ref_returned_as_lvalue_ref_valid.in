@@ -1,0 +1,42 @@
+// #2636 — the valid twins. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+namespace n0 {
+    int run(){int x=42; auto l=[x]() mutable ->int&{return x;}; auto k=[&x]()->int&{return x;}; int& a=k(); return l()+a-42;}
+}
+namespace n1 {
+    const int& f(int&& r){return r;}
+    int&& g(int&& r){return r;}
+    int run(){return f(21)+g(21);}
+}
+namespace n2 {
+    template<class T> T& f(T&& r){return static_cast<T&>(r);}
+    template<class T> int& h(T&& r){return r;}
+    int run(){int x=21; return h(x)+f(21);}
+}
+namespace n3 {
+    int& f(int& r){return r;}
+    template<class T> T& g(T& t){return t;}
+    template<class T> decltype(auto) h(T&& t){return (t);}
+    int& s(){static int x=0; return x;}
+    int gl;
+    int& q(){return gl;}
+    int run(){int x=42; s()=0; q()=0; return f(x)+s()-gl-x+g(x);}
+}
+namespace n4 {
+    struct S{int v; int& f(){return v;} S& me(){return *this;}};
+    struct T{int& r; int& g(){return r;}};
+    int run(){S s{42}; T t{s.v}; return t.g()+s.me().f()-42;}
+}
+namespace n5 {
+    template<class T> struct W{T& f(T&& r){return r;} int g(){return 42;}};
+    int run(){W<int> w; return w.g();}
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    return 42;
+}

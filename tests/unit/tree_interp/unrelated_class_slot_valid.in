@@ -1,0 +1,96 @@
+// #810 — the valid twins: a converting constructor, a conversion function, a
+// derived class, a cast, a discarded arm, an unused member. Every namespace is well-formed on its
+// own (g++ and clang agree); returns 42, a failing one returns 50 + its number.
+#include <bit>
+#include <type_traits>
+namespace n0 {
+    struct A{int v;};
+    struct B{int v;};
+    B r(A a){return std::bit_cast<B>(a);}
+    int run(){return r(A{42}).v;}
+}
+namespace n1 {
+    struct A{int v;};
+    struct B{A a;};
+    B r(A a){return {a};}
+    int t(B b){return b.a.v;}
+    int run(){return r(A{42}).a.v+t({A{0}});}
+}
+namespace n2 {
+    struct A{int v;};
+    struct B{int v;};
+    B r(A& a){return reinterpret_cast<B&>(a);}
+    B k(A& a){return (B&)a;}
+    int t(B b){return b.v;}
+    int run(){A a{14}; B q=reinterpret_cast<B&>(a); return t(reinterpret_cast<B&>(a))+t((B&)a)+t(*reinterpret_cast<B*>(&a))+t(static_cast<B&&>(q))+ t(*(B*)(void*)&a)-28;}
+}
+namespace n3 {
+    struct A{int v;};
+    struct B{int v;};
+    B r(A& a){return reinterpret_cast<B&>(a);}
+    B q(A& a){return (B&)a;}
+    B z(A* a){return *(B*)a;}
+    int t(B b){return b.v;}
+    int run(){A a{14}; return r(a).v+q(a).v+z(&a).v==42 && t(reinterpret_cast<B&>(a))==14 ? 42:50;}
+}
+namespace n4 {
+    struct B{int v;};
+    struct A{int v; operator B()const{return B{v};}};
+    B r(A a){return a;}
+    int t(B b=A{42}){return b.v;}
+    struct H{B b=A{42};};
+    int run(){H h; return r(A{42}).v==42&&t()==42&&h.b.v==42&&[](B b){return b.v;}(A{42})==42?42:50;}
+}
+namespace n5 {
+    struct A{int v;};
+    struct B{int v; B(const A& a):v(a.v){}};
+    B r(A a){return a;}
+    int t(B b=A{42}){return b.v;}
+    struct H{B b=A{42};};
+    int run(){H h; return r(A{42}).v==42&&t()==42&&h.b.v==42&&[](B b){return b.v;}(A{42})==42?42:50;}
+}
+namespace n6 {
+    struct A{int v;};
+    struct B{int v;};
+    template<class T> B f(T t){if constexpr(std::is_same_v<T,B>) return t; else return B{t.v};}
+    int run(){return f(A{42}).v;}
+}
+namespace n7 {
+    struct B{int v;};
+    struct A:B{};
+    B r(A a){return a;}
+    int t(B b){return b.v;}
+    int run(){A a; a.v=42; return r(a).v+t(a)-42;}
+}
+namespace n8 {
+    template<class T> struct W{struct I{T v;}; I mk(T t){return I{t};}};
+    W<int>::I f(W<int>::I i){return i;}
+    int run(){W<int> w; return f(w.mk(42)).v;}
+}
+namespace n9 {
+    struct A{int v;};
+    struct B{int v;};
+    union U{A a; B b;};
+    B r(U u){return u.b;}
+    int run(){U u; u.a=A{42}; return r(u).v;}
+}
+namespace n10 {
+    struct A{int v;};
+    struct B{int v;};
+    template<class T> struct W{T t; B f(){return t;} int g(){return t.v;}};
+    int run(){W<A> w{{42}}; return w.g();}
+}
+int main() {
+    if (n0::run() != 42) return 50;
+    if (n1::run() != 42) return 51;
+    if (n2::run() != 42) return 52;
+    if (n3::run() != 42) return 53;
+    if (n4::run() != 42) return 54;
+    if (n5::run() != 42) return 55;
+    if (n6::run() != 42) return 56;
+    if (n7::run() != 42) return 57;
+    if (n8::run() != 42) return 58;
+    if (n9::run() != 42) return 59;
+    if (n10::run() != 42) return 60;
+    return 42;
+}

@@ -1,0 +1,35 @@
+// #2636 — `return r;` of an rvalue reference is an xvalue (P2266, C++23): it
+// binds no `T&`, and copy-initialises from a const xvalue. Each namespace is ill-formed on its
+// own (g++ and clang reject each).
+namespace n0 {
+    int& f(int&& r){return r;}
+    int run(){return f(42);}
+}
+namespace n1 {
+    struct M{int v;};
+    M& f(M&& r){return r;}
+    int run(){return f(M{42}).v;}
+}
+namespace n2 {
+    struct B{int v;};
+    struct M:B{};
+    B& f(M&& m){return m;}
+    int run(){M m; f(static_cast<M&&>(m)); return 42;}
+}
+namespace n3 {
+    struct R{int k; R(const volatile int&):k(42){} R(int&&):k(2){} R(volatile int&&):k(3){}};
+    template<class T> R f(T&& r){return r;}
+    int run(){const int c=1; return f(static_cast<const int&&>(c)).k;}
+}
+namespace n4 {
+    int run(){int x=42; auto l=[](int&& r)->int&{return r;}; return l(42);}
+}
+namespace n5 {
+    struct S{int v; int& f(int&& r){return r;}};
+    int run(){S s; return s.f(42);}
+}
+namespace n6 {
+    template<class T> T& f(T&& r){return r;}
+    int run(){return f(42);}
+}
+int main() { return n0::run() + n1::run() + n2::run() + n3::run() + n4::run() + n5::run() + n6::run(); }

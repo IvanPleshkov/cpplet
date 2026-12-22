@@ -770,6 +770,9 @@ bool is_explicitly_defaulted(const Function* f);
 // single `new X` of such a class zero-fills its storage) and the
 // lowering's `new T[n]` diagnostic (#2300 T7d-2b review r1 B2).
 bool class_lacks_default_ctor(const Class* c, int depth = 0);
+// #3199 — PROVABLY not const-default-constructible ([dcl.init.general]/8):
+// `const N n;` with no initializer is ill-formed.
+bool class_not_const_default_constructible(const Class* c, int depth = 0);
 
 // #2300 T7d-2b review r1 B2 — a replaceable global allocation or
 // deallocation function ([new.delete]) the program did not define: a
