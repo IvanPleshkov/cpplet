@@ -1,0 +1,5 @@
+// A trap of the generated program is the driver's diagnosis and exit code 1;
+// what the program wrote before it stays first.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+int div(int a, int b) { return a / b; }
+int main() { __cpplet_write_stdout("before\n", 7); return div(1, 0); }

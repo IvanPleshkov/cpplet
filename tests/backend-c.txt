@@ -1,0 +1,43 @@
+# What `./cpplet-test --backend=c` may see differ from the goldens
+# (docs/design/codegen.md §8). `<test>.in <reason>`: the program is graded and
+# must differ; one that agrees fails the run, so no line outlives its reason.
+# `@passed <suite> <count>`: at least that many tests of the suite pass.
+
+# --- An unspecified value the interpreter pins to its own.
+tests/unit/tree_interp/t7b_global_address_determinism.in pins the interpreter's own addresses
+
+# --- Undefined or erroneous behaviour: the interpreter reports it, generated
+# --- code does what the processor does.
+tests/unit/tree_interp/indeterminate_var_read.in erroneous: reads an indeterminate variable
+tests/unit/tree_interp/trap_backtrace.in undefined: writes through a null pointer (the golden is the interpreter's backtrace)
+tests/unit/tree_interp/memcpy_overlap_diagnosed.in undefined: memcpy of overlapping objects
+tests/unit/tree_interp/memcpy_count_above_int64_max_diagnosed.in undefined: memcpy past both objects
+tests/unit/tree_interp/memset_count_above_int64_max_diagnosed.in undefined: memset past the object
+tests/unit/tree_interp/t7a_ub_forged_fn_ptr_diagnosed.in undefined: calls a pointer that names no function
+tests/unit/tree_interp/t7a_ub_read_code_as_data_diagnosed.in undefined: reads a function's code
+tests/unit/tree_interp/t7a_ub_write_string_literal_diagnosed.in undefined: writes to a string literal
+tests/unit/tree_interp/t7b_ub_dangling_local_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7b_ub_dangling_local_reused_frame_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7b_ub_uninit_local_read_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_arith_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_bit_cast_copy_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_bool_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_cast_copy_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_compare_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_bool_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_double_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_enum_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_int_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_long_long_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_pointer_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_short_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_convert_signed_char_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_enum_copy_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_signed_char_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_subscript_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_switch_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_to_integer_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2b_ub_indeterminate_widen_diagnosed.in undefined: reads an uninitialised variable
+
+@passed tests/unit 1475
+@passed tests/std 88

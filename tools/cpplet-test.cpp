@@ -155,6 +155,9 @@ struct TestSpec {
     // The kind runs under `--target=` and so may carry per-target
     // overrides: every kind but `driver`, `build` and `rule_probe`.
     bool takes_target = true;
+    // The kind executes a program in this process: it runs under
+    // `--backend=c` too.
+    bool takes_backend = false;
     // Two kinds must fork AND exec rather than link:
     //   `rule_probe` runs ./rule-probe, which has its own main();
     //   `driver` pins what only the real ./cpplet binary has — argv
@@ -262,6 +265,52 @@ std::string cpplet_binary() {
 // default, with no flag) and the default target's, set once in main.
 std::string g_target;
 std::string g_default_triple;
+
+// `--backend=c` (docs/design/codegen.md §8): every behavioural test runs as
+// generated C and is graded against the same golden. What cannot agree is
+// named, with its reason, in backend_file(); a construct the generator does not
+// support yet is counted apart, and the number of passing tests of a suite
+// may not fall below the one pinned there.
+bool g_native = false;
+const std::string& backend_file() {
+    static const std::string f = [] {
+        const char* e = std::getenv("CPPLET_BACKEND_LIST");   // run-harness-selftest.sh
+        return std::string(e && *e ? e : "tests/backend-c.txt");
+    }();
+    return f;
+}
+struct BackendList {
+    std::map<std::string, std::string> differs;       // test path -> reason
+    std::map<std::string, std::size_t> least_passed;  // suite directory -> count
+};
+const BackendList& backend_list() {
+    static const BackendList list = [] {
+        BackendList l;
+        std::istringstream in(read_file(backend_file()));
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream words(line);
+            std::string first, second;
+            words >> first >> second;
+            if (first == "@passed") {
+                std::size_t n = 0;
+                words >> n;
+                if (!g_target.empty()) continue;   // pinned for the default target
+                l.least_passed[second] = n;
+                continue;
+            }
+            std::string reason;
+            std::getline(words, reason);
+            reason = second + reason;
+            if (!file_exists(first) || reason.empty() || !l.differs.emplace(first, reason).second)
+                die(backend_file() + ": '" + line + "': a line is `<test>.in <reason>`,"
+                    " once per existing test");
+        }
+        return l;
+    }();
+    return list;
+}
 
 // The golden / exit file a test is graded against: the selected target's
 // override when the kind takes one and it exists, else the default.
@@ -487,9 +536,11 @@ TestSpec build_spec(const fs::path& input) {
     const std::string& kind = s.kind;
     if (is_std) {
         // --execute -I std
+        s.takes_backend = true;
     } else if (kind == "tree_interp" || kind == "multi_input"
                || kind == "program" || kind == "build") {
         // --execute; extra inputs / flags come from .args
+        s.takes_backend = kind != "build";
     } else if (kind == "rule_probe") {
         s.needs_spawn = true;
         s.spawn_binary = probe_binary();
@@ -525,6 +576,8 @@ TestSpec build_spec(const fs::path& input) {
         dump_flag = "--dump-instance-symbols";
     } else if (kind == "tree_ir") {
         dump_flag = "--dump-tree-ir";
+    } else if (kind == "lir") {
+        dump_flag = "--dump-lir";
     } else {
         s.spec_error = "unknown test kind '" + kind + "'";
         return s;
@@ -534,6 +587,7 @@ TestSpec build_spec(const fs::path& input) {
 
     s.argv.push_back(s.needs_spawn ? s.spawn_binary : std::string("cpplet"));
     if (!g_target.empty() && s.takes_target) s.argv.push_back("--target=" + g_target);
+    if (g_native && s.takes_backend) s.argv.push_back("--backend=c");
     for (const auto& a : extra) s.argv.push_back(a);
     if (kind == "build" || kind == "driver") {
         // The whole invocation lives in .args (for `build`, the subcommand
@@ -906,7 +960,21 @@ void print_diff(const std::string& expected, const std::string& actual,
     }
 }
 
-enum class Grade { Pass, Fail, Skip };
+enum class Grade { Pass, Fail, Skip, Unsupported, KnownDifference };
+
+// Did both backends end the program at the same point of its output? The
+// golden has the interpreter's words ("cpplet: cps-interp: …" and a
+// backtrace), the generated program its own.
+bool trap_agrees(const std::string& golden, const std::string& output) {
+    const std::string mark = "cpplet: cps-interp: ";
+    std::size_t at = golden.rfind(mark, 0) == 0 ? 0 : golden.find("\n" + mark);
+    if (at == std::string::npos) return false;
+    if (at != 0) ++at;
+    const std::string own = "cpplet: ";
+    return output.compare(0, at, golden, 0, at) == 0 && output.compare(at, own.size(), own) == 0
+        && output.find("the generated program was ended by signal", at) == std::string::npos
+        && output.find("cannot start the generated program", at) == std::string::npos;
+}
 
 // Grade one finished test and write the human-facing detail into `out`.
 // Did the run ENTER main? The interpreter's `entered_main` latch, read
@@ -1001,6 +1069,31 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
         if (r.exit_code != expected_exit) {
             detail << "  exit: expected " << expected_exit << ", got "
                    << r.exit_code << '\n';
+            fail = true;
+        }
+    }
+
+    if (g_native && spec.takes_backend) {
+        const std::string path = spec.input.lexically_normal().generic_string();
+        if (r.output.find("the code generator does not support ") != std::string::npos) {
+            out << "TODO " << rel << "  " << r.output.substr(0, r.output.find('\n')) << '\n';
+            return Grade::Unsupported;
+        }
+        // A trap is worded by whoever traps: the interpreter's diagnosis is
+        // matched by a program that ended itself, not by a signal.
+        if (fail && r.outcome == Outcome::Trapped && file_exists(expected_path)
+            && file_exists(exit_path) && r.exit_code == parse_exit(read_file(exit_path))
+            && trap_agrees(read_file(expected_path), r.output)) {
+            fail = false;
+        }
+        const auto known = backend_list().differs.find(path);
+        if (known != backend_list().differs.end() && fail) {
+            out << "DIFF " << rel << "  " << known->second << '\n';
+            return Grade::KnownDifference;
+        }
+        if (known != backend_list().differs.end()) {
+            detail << "  " << backend_file() << " lists this test as one that differs, and it agrees:"
+                      " remove the line\n";
             fail = true;
         }
     }
@@ -1265,6 +1358,8 @@ int main(int argc, char** argv) {
         else if (a == "--list" && i + 1 < argc) list_file = argv[++i];
         else if (a.rfind("--list=", 0) == 0) list_file = a.substr(7);
         else if (a.rfind("--target=", 0) == 0) target_spelled = a.substr(9);
+        else if (a == "--backend=c") g_native = true;
+        else if (a == "--backend=interp") g_native = false;
         else if (a == "-j" && i + 1 < argc) jobs = std::atoi(argv[++i]);
         else if (a.rfind("-j", 0) == 0 && a.size() > 2) jobs = std::atoi(a.c_str() + 2);
         else if (a[0] == '-') die("unknown option " + a);
@@ -1298,6 +1393,9 @@ int main(int argc, char** argv) {
             "  --list F  run the tests named in F (one path per line)\n"
             "  --target=T  run for target T (its <name>.<T>.expected/.exit\n"
             "            overrides; not the driver/build/rule_probe kinds)\n"
+            "  --backend=c  run the behavioural tests as generated C, against the\n"
+            "            same goldens (differences: tests/backend-c.txt); a suite\n"
+            "            leaves the other kinds out\n"
             "  --bless   overwrite .expected/.exit from the actual run\n"
             "  --force   run a parked test (`.skip`, or the target's\n"
             "            `<name>.<T>.skip`) anyway (CPPLET_FORCE=1 does the same)\n"
@@ -1323,6 +1421,8 @@ int main(int argc, char** argv) {
         if (fv == "1") do_force = true;
         else if (fv != "0" && !fv.empty()) die("CPPLET_FORCE=" + fv + ": 0 or 1");
     }
+
+    if (g_native && do_bless) die("--bless takes the interpreter's run: a golden is not written for --backend=c");
 
     const bool suite_mode = !suite_dir.empty() || !list_file.empty();
     if (suite_mode && (do_bless || do_cmd || do_force || do_entered_main))
@@ -1426,6 +1526,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> skip_reasons;
     for (const auto& in : inputs) {
         TestSpec spec = build_spec(in);
+        if (g_native && spec.spec_error.empty() && !spec.takes_backend) continue;
         std::string reason;
         if (spec.spec_error.empty() && skipped(spec, reason)) {
             if (!override_problems(spec).empty()) {
@@ -1447,11 +1548,12 @@ int main(int argc, char** argv) {
     // Printed in DISCOVERY order, not completion order, so two runs of the
     // same corpus are diffable against each other and against the bash
     // runner's output.
-    std::size_t passed = 0, failed = 0, overridden = 0;
+    std::size_t passed = 0, failed = 0, overridden = 0, unsupported = 0, differing = 0;
     for (std::size_t i = 0; i < specs.size(); ++i) {
         std::ostringstream line;
         const Grade g = grade(specs[i], results[i], timeout_seconds, line);
-        if (g == Grade::Pass) ++passed; else ++failed;
+        ++(g == Grade::Pass ? passed : g == Grade::Unsupported ? unsupported
+           : g == Grade::KnownDifference ? differing : failed);
         const std::string text = line.str();
         if (g == Grade::Pass && text.find(" override]") != std::string::npos)
             ++overridden;
@@ -1467,5 +1569,17 @@ int main(int argc, char** argv) {
     if (!g_target.empty())
         std::cout << "target " << g_target << ": " << overridden
                   << " passed against a per-target override\n";
+    if (g_native) {
+        std::cout << "backend c: " << unsupported << " not supported yet, " << differing
+                  << " known differences (" << backend_file() << ")\n";
+        const auto& pins = backend_list().least_passed;
+        const auto pin = pins.find(fs::path(suite_dir).lexically_normal().generic_string());
+        if (pin != pins.end() && passed < pin->second) {
+            std::cout << "FAIL: " << passed << " tests pass, " << backend_file() << " pins "
+                      << pin->second << ": a test that passed no longer does\n";
+            return 1;
+        }
+        if (specs.empty()) die("no behavioural test here");
+    }
     return failed ? 1 : 0;
 }

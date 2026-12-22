@@ -14,6 +14,8 @@ modes (pick one; default runs the incomplete phases-4-7 stub):
   --dump-instantiations         AST + template instances
   --dump-instance-symbols       symbol table after instantiation
   --dump-tree-ir                lowered Tree IR module
+  --dump-lir                    the program in LIR, the code generators' input
+  --emit-c                      the program as C, to -o <file> or stdout
   --dump-target                 the selected target as a C++ file of
                                 static_asserts (no input)
   --dump-predefined-macros      the predefined macros, one sorted #define
@@ -31,7 +33,9 @@ options:
   -I <dir>                      add an include search directory
   -nostdinc++                   do not search cpplet's own std/ (the std/ next
                                 to the binary, searched after every -I)
-  -o <file>                     output path (inert; no codegen yet)
+  -o <file>                     where --emit-c writes (default: stdout)
+  --backend=<interp|c>          what --execute runs the program with: the
+                                interpreter (default), or C built with cc
   -std=c++23 | -std=c++26       select the language standard (default c++26)
   --target=<triple>             x86_64-unknown-linux-gnu (default; the others: every dump mode, no --execute yet)
                                 i386-unknown-linux-gnu

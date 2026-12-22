@@ -1,0 +1,4 @@
+// An immediate invocation left in the Tree IR is evaluated here.
+consteval int square(int n) { return n * n; }
+template <int N> int f() { return square(N); }
+int main() { return f<6>(); }

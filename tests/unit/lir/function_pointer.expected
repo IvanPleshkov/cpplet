@@ -1,0 +1,28 @@
+func @0:main() -> i32
+bb0:
+  %0 = func_addr @1:twice
+  %1 = const i32 21
+  %2 = call @2:apply(%0, %1)
+  %3 = func_addr @1:twice
+  %4 = const ptr null
+  %5 = eq ptr %3, %4
+  %6 = zext i8 %5 to i32
+  %7 = add i32 %2, %6
+  ret %7
+func @1:twice(%0: i32) -> i32
+bb0:
+  %1 = const i32 2
+  %2 = copy i32 %0
+  %3 = mul i32 %1, %2
+  ret %3
+func @2:apply(%0: ptr, %1: i32) -> i32
+bb0:
+  %2 = copy ptr %0
+  %3 = copy i32 %1
+  %4 = call_ptr %2(%3)
+  ret %4
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

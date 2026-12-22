@@ -1,0 +1,8 @@
+long widen(int i) { return i; }
+unsigned long widen_unsigned(unsigned i) { return i; }
+double to_double(int i) { return i; }
+double unsigned_to_double(unsigned long i) { return i; }
+int to_int(double d) { return static_cast<int>(d); }
+float narrow(double d) { return static_cast<float>(d); }
+bool to_bool(double d) { return d; }
+int main() { return int(widen(1) + widen_unsigned(2)) + to_int(to_double(3) + unsigned_to_double(4)) + int(narrow(5)) + to_bool(6); }

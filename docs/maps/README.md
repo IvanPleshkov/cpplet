@@ -14,6 +14,7 @@ structures, landmines, debug recipe, hotspots with file:line.
 | coroutines-lambdas.md | lower_coroutines/lambdas, bind_capture_types | desugar |
 | lowerer.md | src/ir/ (Lowerer, 9 files) | AST → Tree IR |
 | driver-interp.md | compiler.cpp, main.cpp, cps_interp/, intrinsics | drive/run |
+| codegen.md | src/lir/, src/backends/c/, native_runner, src/rt/ | Tree IR → LIR → C |
 | std.md | std/ headers, conventions, coverage | library |
 
 Maintenance: maps are snapshots — when a landmine listed here is defused

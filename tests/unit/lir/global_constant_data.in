@@ -1,0 +1,7 @@
+// Constant initialisers are data; an address in one is a relocation.
+int answer = 42;
+int zeroed;
+int table[3] = {1, 2};
+int* pointer = &table[1];
+const char* name = "x";
+int main() { return answer + zeroed + *pointer - 2 + (name[0] == 'y'); }

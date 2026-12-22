@@ -1,0 +1,75 @@
+func @0:main() -> i32
+  slot s0 size 1 align 1 ; c
+  slot s1 size 1 align 1 ; u
+bb0:
+  %3 = const ptr null
+  %4 = const i32 0
+  %17 = const ptr null
+  %18 = const i32 0
+  %30 = const i32 0
+  %32 = const i32 0
+  %0 = slot_addr s0
+  %1 = const i32 100
+  %2 = trunc i32 %1 to i8
+  store i8 [%0], %2
+  %5 = const i32 1000
+  %4 = copy i32 %5
+  %6 = slot_addr s0
+  %3 = copy ptr %6
+  %7 = copy ptr %3
+  %8 = load i8 [%7]
+  %9 = copy i32 %4
+  %10 = sext i8 %8 to i32
+  %11 = add i32 %10, %9
+  %12 = trunc i32 %11 to i8
+  %13 = copy ptr %3
+  store i8 [%13], %12
+  %14 = slot_addr s1
+  %15 = const i32 200
+  %16 = trunc i32 %15 to i8
+  store i8 [%14], %16
+  %19 = const i32 1
+  %18 = copy i32 %19
+  %20 = slot_addr s1
+  %17 = copy ptr %20
+  %21 = copy ptr %17
+  %22 = load i8 [%21]
+  %23 = copy i32 %18
+  %24 = zext i8 %22 to i32
+  %25 = const i32 32
+  %26 = ule i32 %25, %23
+  cond_br %26, bb1, bb2
+bb1:
+  trap "shift count is out of range for a 32-bit operand ([expr.shift]/1: undefined behaviour) (at 6:5)"
+bb2:
+  %27 = shl i32 %24, %23
+  %28 = trunc i32 %27 to i8
+  %29 = copy ptr %17
+  store i8 [%29], %28
+  %31 = const i32 5
+  %30 = copy i32 %31
+  %33 = copy i32 %30
+  %34 = const i32 1
+  %35 = add i32 %33, %34
+  %30 = copy i32 %35
+  %36 = copy i32 %30
+  %37 = const i32 1
+  %38 = add i32 %36, %37
+  %30 = copy i32 %38
+  %39 = add i32 %33, %38
+  %32 = copy i32 %39
+  %40 = slot_addr s0
+  %41 = load i8 [%40]
+  %42 = slot_addr s1
+  %43 = load i8 [%42]
+  %44 = sext i8 %41 to i32
+  %45 = zext i8 %43 to i32
+  %46 = add i32 %44, %45
+  %47 = copy i32 %32
+  %48 = add i32 %46, %47
+  ret %48
+func @1:init()
+bb0:
+  ret
+init @1:init
+entry @0:main

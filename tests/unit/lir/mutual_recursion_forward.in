@@ -1,0 +1,5 @@
+// A function's number is the order in which the builder met it.
+bool odd(int n);
+bool even(int n) { return n == 0 || odd(n - 1); }
+bool odd(int n) { return n != 0 && even(n - 1); }
+int main() { return even(10); }

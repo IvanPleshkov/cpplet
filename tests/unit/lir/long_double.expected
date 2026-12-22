@@ -1,0 +1,18 @@
+func @0:main() -> i32
+bb0:
+  %0 = const f80 0x4005a800000000000000
+  %1 = call @1:half(%0)
+  %2 = fptosi f80 %1 to i32
+  ret %2
+func @1:half(%0: f80) -> f80
+bb0:
+  %1 = copy f80 %0
+  %2 = const i32 2
+  %3 = sitofp i32 %2 to f80
+  %4 = fdiv f80 %1, %3
+  ret %4
+func @2:init()
+bb0:
+  ret
+init @2:init
+entry @0:main

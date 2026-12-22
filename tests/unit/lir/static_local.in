@@ -1,0 +1,4 @@
+int get();
+int get() { return 7; }
+int once() { static int value = get(); return value++; }
+int main() { once(); return once(); }

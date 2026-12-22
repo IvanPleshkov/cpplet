@@ -2464,6 +2464,11 @@ inline bool takes_this(const Function& f) {
 // and a non-static member's cv- / ref-qualifier bits). ir.cpp.
 // Function-pointer conversion may drop noexcept, never cv/ref qualifiers.
 bool function_pointer_type_compatible(TypePtr from, TypePtr to);
+// #2514 — do pointers to functions of these two types have a composite
+// pointer type ([expr.type]/4), so that a relational comparison of them is
+// well-formed ([expr.rel]/2)? The noexcept bit is ignored: a function
+// pointer conversion reaches the composite type.
+bool function_pointers_ordered(TypePtr a, TypePtr b);
 TypePtr function_type_of(TypeArena& a, const Function& fn);
 
 // A single `static_assert(cond, "msg")` at top-level or inside a
@@ -2674,6 +2679,14 @@ inline std::string format_ir_loc(const IrNode& n, const Module* m) {
     out += ':';
     out += std::to_string(n.start_loc.column);
     return out;
+}
+
+// The report of a contract violation when the program has no handler
+// (std/contracts is not included).
+inline std::string contract_violation_text(const IrNode& check, const Module* m) {
+    return std::string("contract violation: ")
+         + (check.int_value == 0 ? "pre" : check.int_value == 1 ? "post" : "contract_assert")
+         + " ([P2900], C++26) (at " + format_ir_loc(check, m) + ")";
 }
 
 // #787 / #3173 — the storage build's rule for a MEMBER of class `k` of an

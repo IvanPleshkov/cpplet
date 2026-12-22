@@ -1,0 +1,3 @@
+// An x87 value is an f80 register; its arithmetic is the runtime's.
+long double half(long double x) { return x / 2; }
+int main() { return static_cast<int>(half(84.0L)); }

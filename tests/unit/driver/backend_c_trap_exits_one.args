@@ -1,0 +1,3 @@
+--backend=c
+--execute
+tests/unit/driver/backend_c_trap_exits_one.in

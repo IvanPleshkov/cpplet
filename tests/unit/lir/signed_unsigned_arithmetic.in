@@ -1,0 +1,4 @@
+// Integers have no sign in the LIR: the operation carries it.
+int s(int a, int b) { return a / b + a % b + (a >> b) + (a < b); }
+unsigned u(unsigned a, unsigned b) { return a / b + a % b + (a >> b) + (a < b); }
+int main() { return s(7, 2) + int(u(7, 2)); }

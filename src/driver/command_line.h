@@ -20,7 +20,7 @@ namespace driver {
 // passes against a command line production never runs.
 struct CommandLine {
     std::vector<std::string> inputs;
-    std::string output = "out.wasm";
+    std::string output;
 
     bool dump_pp_tokens = false;
     bool dump_preprocessed_tokens = false;
@@ -33,7 +33,10 @@ struct CommandLine {
     bool dump_instantiations = false;
     bool dump_instance_symbols = false;
     bool dump_tree_ir = false;
+    bool dump_lir = false;
+    bool emit_c = false;       // to `output` when -o was given, else stdout
     bool execute = false;
+    bool native = false;       // --backend=c: --execute builds and runs C
     // #2300 — print the selected target description as a C++ file of
     // static_asserts (the oracle bridge, tools/target-oracle.sh) and stop.
     // Takes no input.

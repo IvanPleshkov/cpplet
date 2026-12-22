@@ -1,0 +1,5 @@
+// A bool is one byte, 0 or 1.
+bool from_int(int i) { return i; }
+bool from_pointer(int* p) { return p; }
+bool negate(bool b) { return !b; }
+int main() { int x = 0; return from_int(2) + from_pointer(&x) + negate(false); }

@@ -19,15 +19,36 @@ PROBE     := rule-probe
 # See tools/cpplet-test.cpp and the design in #901.
 HARNESS   := cpplet-test
 
-SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
+# src/rt/ is the runtime of generated programs, not part of the compiler.
+SRCS := $(shell find $(SRC_DIR) -name '*.cpp' -not -path '$(SRC_DIR)/rt/*')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 PROBE_OBJ := $(BUILD_DIR)/tools/rule-probe.o
 HARNESS_OBJ := $(BUILD_DIR)/tools/cpplet-test.o
-DEPS := $(OBJS:.o=.d) $(PROBE_OBJ:.o=.d) $(HARNESS_OBJ:.o=.d)
 
-.PHONY: all clean test test-unit test-std compdb bench
+# The runtime library `--execute --backend=c` links, one per target
+# (docs/design/codegen.md §5): the runtime itself plus the compiler's own
+# numeric code and host services. `all` builds the x86_64 one; `make rt` the
+# others too, which need their cross compilers.
+RT_SRCS := $(shell find $(SRC_DIR)/rt $(SRC_DIR)/target -name '*.cpp') \
+           $(addprefix $(SRC_DIR)/,runtime/default_runtime_host.cpp ir/softmath.cpp ir/softtrans.cpp)
+RT_DIR  := $(BUILD_DIR)/rt
+RT_X86_64  := $(RT_DIR)/x86_64-unknown-linux-gnu/libcpplet_rt.a
+RT_I386    := $(RT_DIR)/i386-unknown-linux-gnu/libcpplet_rt.a
+RT_AARCH64 := $(RT_DIR)/aarch64-unknown-linux-gnu/libcpplet_rt.a
+RT_ALL     := $(RT_X86_64) $(RT_I386) $(RT_AARCH64)
+$(RT_X86_64):  RT_CXX := $(CXX)
+# <asm/…> of the x86_64 kernel headers serves both; Debian links it for -m32
+# only in the gcc-multilib metapackage.
+$(RT_I386):    RT_CXX := $(CXX) -m32 -msse2 -mfpmath=sse -idirafter /usr/include/x86_64-linux-gnu
+$(RT_AARCH64): RT_CXX := aarch64-linux-gnu-g++
 
-all: $(TARGET) $(PROBE) $(HARNESS)
+DEPS := $(OBJS:.o=.d) $(foreach l,$(RT_ALL),$(patsubst $(SRC_DIR)/%.cpp,$(dir $(l))%.d,$(RT_SRCS))) $(PROBE_OBJ:.o=.d) $(HARNESS_OBJ:.o=.d)
+
+.PHONY: all rt clean test test-unit test-std compdb bench
+
+all: $(TARGET) $(PROBE) $(HARNESS) $(RT_X86_64)
+
+rt: $(RT_ALL)
 
 test: test-unit test-std
 
@@ -75,6 +96,17 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 	@mkdir -p $(dir $@)
 	@echo "  CXX  $<"
 	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+
+define RT_RULES
+$(dir $(1))%.o: $(SRC_DIR)/%.cpp
+	@mkdir -p $$(dir $$@)
+	@echo "  CXX  $$< ($(notdir $(patsubst %/,%,$(dir $(1)))))"
+	$$(Q)$$(RT_CXX) $$(CPPFLAGS) $$(CXXFLAGS) -MMD -MP -c -o $$@ $$<
+$(1): $(patsubst $(SRC_DIR)/%.cpp,$(dir $(1))%.o,$(RT_SRCS))
+	@echo "  AR   $$@"
+	$$(Q)ar rcs $$@ $$^
+endef
+$(foreach l,$(RT_ALL),$(eval $(call RT_RULES,$(l))))
 
 -include $(DEPS)
 

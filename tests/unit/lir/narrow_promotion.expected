@@ -1,0 +1,24 @@
+func @0:main() -> i32
+bb0:
+  %0 = const i32 1
+  %1 = neg i32 %0
+  %2 = trunc i32 %1 to i8
+  %3 = const i32 43
+  %4 = trunc i32 %3 to i8
+  %5 = call @1:add(%2, %4)
+  %6 = sext i16 %5 to i32
+  ret %6
+func @1:add(%0: i8, %1: i8) -> i16
+bb0:
+  %2 = copy i8 %0
+  %3 = copy i8 %1
+  %4 = sext i8 %2 to i32
+  %5 = zext i8 %3 to i32
+  %6 = add i32 %4, %5
+  %7 = trunc i32 %6 to i16
+  ret %7
+func @2:init()
+bb0:
+  ret
+init @2:init
+entry @0:main

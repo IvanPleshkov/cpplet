@@ -1,0 +1,89 @@
+func @0:main() -> i32
+bb0:
+  %0 = const i32 7
+  %1 = const i32 2
+  %2 = call @1:s(%0, %1)
+  %3 = const i32 7
+  %4 = const i32 2
+  %5 = call @2:u(%3, %4)
+  %6 = add i32 %2, %5
+  ret %6
+func @1:s(%0: i32, %1: i32) -> i32
+bb0:
+  %2 = copy i32 %0
+  %3 = copy i32 %1
+  %4 = const i32 0
+  %5 = eq i32 %3, %4
+  cond_br %5, bb1, bb2
+bb1:
+  trap "division by zero (at 2:30)"
+bb2:
+  %6 = sdiv i32 %2, %3
+  %7 = copy i32 %0
+  %8 = copy i32 %1
+  %9 = const i32 0
+  %10 = eq i32 %8, %9
+  cond_br %10, bb3, bb4
+bb3:
+  trap "modulo by zero (at 2:38)"
+bb4:
+  %11 = srem i32 %7, %8
+  %12 = add i32 %6, %11
+  %13 = copy i32 %0
+  %14 = copy i32 %1
+  %15 = const i32 32
+  %16 = ule i32 %15, %14
+  cond_br %16, bb5, bb6
+bb5:
+  trap "shift count is out of range for a 32-bit operand ([expr.shift]/1: undefined behaviour) (at 2:47)"
+bb6:
+  %17 = ashr i32 %13, %14
+  %18 = add i32 %12, %17
+  %19 = copy i32 %0
+  %20 = copy i32 %1
+  %21 = slt i32 %19, %20
+  %22 = zext i8 %21 to i32
+  %23 = add i32 %18, %22
+  ret %23
+func @2:u(%0: i32, %1: i32) -> i32
+bb0:
+  %2 = copy i32 %0
+  %3 = copy i32 %1
+  %4 = const i32 0
+  %5 = eq i32 %3, %4
+  cond_br %5, bb1, bb2
+bb1:
+  trap "division by zero (at 3:45)"
+bb2:
+  %6 = udiv i32 %2, %3
+  %7 = copy i32 %0
+  %8 = copy i32 %1
+  %9 = const i32 0
+  %10 = eq i32 %8, %9
+  cond_br %10, bb3, bb4
+bb3:
+  trap "modulo by zero (at 3:53)"
+bb4:
+  %11 = urem i32 %7, %8
+  %12 = add i32 %6, %11
+  %13 = copy i32 %0
+  %14 = copy i32 %1
+  %15 = const i32 32
+  %16 = ule i32 %15, %14
+  cond_br %16, bb5, bb6
+bb5:
+  trap "shift count is out of range for a 32-bit operand ([expr.shift]/1: undefined behaviour) (at 3:62)"
+bb6:
+  %17 = lshr i32 %13, %14
+  %18 = add i32 %12, %17
+  %19 = copy i32 %0
+  %20 = copy i32 %1
+  %21 = ult i32 %19, %20
+  %22 = zext i8 %21 to i32
+  %23 = add i32 %18, %22
+  ret %23
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

@@ -1,0 +1,11 @@
+int main() {
+    int n = 0;
+    for (int i = 0; i < 10; ++i) {
+        if (i == 3) continue;
+        if (i == 7) break;
+        n += i;
+    }
+    while (n > 10) --n;
+    do { n++; } while (n < 5);
+    return n;
+}

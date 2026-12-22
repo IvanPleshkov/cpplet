@@ -1,0 +1,8 @@
+#include <cstring>
+int main() {
+    char a[4] = {1, 2, 3, 4}, b[4];
+    std::memcpy(b, a, 4);
+    std::memset(a, 0, 2);
+    std::memmove(b + 1, b, 2);
+    return b[2] + a[2] + std::memcmp(a, a, 4);
+}

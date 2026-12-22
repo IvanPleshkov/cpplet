@@ -52,12 +52,14 @@ cd "${REPO_ROOT}"
 TIMEOUT="${TIMEOUT:-20}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
 source "${REPO_ROOT}/tests/lib/target.sh"
+source "${REPO_ROOT}/tests/lib/backend.sh"
 
 die() { echo "run-one: $*" >&2; exit 2; }
 
 [[ $# -ge 1 ]] || die "usage: tests/run-one.sh <test> [--bless|--cmd|--force]"
 [[ -x "${CPPLET}" ]] || die "cpplet binary not found at ${CPPLET}; run \`make\` first."
 target_init
+backend_init
 
 query="$1"; shift
 mode="run"
@@ -168,6 +170,7 @@ case "${suite}/${kind}" in
     unit/instantiations)              dump_flag="--dump-instantiations" ;;
     unit/instance_symbols)            dump_flag="--dump-instance-symbols" ;;
     unit/tree_ir)                     dump_flag="--dump-tree-ir" ;;
+    unit/lir)                         dump_flag="--dump-lir" ;;
     *)
         # `--cmd` prints a command a caller may run or eval
         # (tools/coverage-map.sh): with no mapping there is none, so
@@ -184,6 +187,10 @@ esac
 cmd=("${binary}")
 tflag="$(target_flag_for "${tkind}")"
 [[ -n "${tflag}" ]] && cmd+=("${tflag}")
+bflag="$(backend_flag_for "${tkind}")"
+[[ -n "${bflag}" ]] && cmd+=("${bflag}")
+[[ "${BACKEND}" == "c" && "${mode}" == "bless" ]] \
+    && die "--bless takes the interpreter's run: a golden is not written for CPPLET_BACKEND=c"
 [[ ${#extra_args[@]} -gt 0 ]] && cmd+=("${extra_args[@]}")
 if [[ ${is_dump} -eq 1 ]]; then
     [[ -n "${dump_flag}" ]] && cmd+=("${dump_flag}")
@@ -336,6 +343,9 @@ if [[ ${is_dump} -eq 1 ]]; then
 else
     expected_exit=0
     [[ -f "${exit_file}" ]] && expected_exit="$(exit_value_of "${exit_file}")"
+    detail_file="$(mktemp)"
+    trap 'rm -f "${actual_file}" "${detail_file}"' EXIT
+    {
     if [[ -f "${expected}" ]]; then
         diff -u "${expected}" "${actual_file}" || fail=1
     elif [[ -s "${actual_file}" ]]; then
@@ -347,6 +357,19 @@ else
         echo "  exit: expected ${expected_exit}, got ${actual_exit}"
         fail=1
     fi
+    } > "${detail_file}"
+    if [[ -n "${bflag}" ]]; then
+        verdict="$(backend_verdict "${input}" "$((1 - fail))" "${expected}" "${actual_file}" "${actual_exit}" "${expected_exit}")"
+        case "${verdict}" in
+            PASS)  fail=0 ;;
+            FAIL)  fail=1 ;;
+            STALE) echo "  ${BACKEND_LIST} lists this test as one that differs, and it agrees: remove the line"
+                   fail=1 ;;
+            *)     echo "${verdict%% *} ${input}  ${verdict#* }"
+                   exit 0 ;;
+        esac
+    fi
+    [[ ${fail} -eq 0 ]] || cat "${detail_file}"
 fi
 
 if [[ ${fail} -eq 0 ]]; then

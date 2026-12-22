@@ -1,0 +1,21 @@
+func @0:main() -> i32
+bb0:
+  %0 = const i32 1
+  %1 = call @1:f(%0)
+  ret %1
+func @1:f(%0: i32) -> i32
+bb0:
+  %1 = copy i32 %0
+  %2 = const i32 1
+  %3 = eq i32 %1, %2
+  cond_br %3, bb1, bb2
+bb1:
+  %4 = const i32 42
+  ret %4
+bb2:
+  trap "__builtin_unreachable() reached (at 1:39)"
+func @2:init()
+bb0:
+  ret
+init @2:init
+entry @0:main

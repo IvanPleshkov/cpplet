@@ -1,0 +1,2 @@
+int half(int x) pre(x > 0) { contract_assert(x < 100); return x / 2; }
+int main() { return half(84); }

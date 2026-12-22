@@ -1,0 +1,6 @@
+--backend=c
+--execute
+tests/unit/driver/backend_c_runs_program.in
+--
+alpha
+two words

@@ -1,0 +1,10 @@
+int f(int i) {
+    switch (i) {
+        case 1: return 10;
+        case -2: i = 5; [[fallthrough]];
+        case 3: return i;
+        default: break;
+    }
+    return 0;
+}
+int main() { return f(1) + f(-2) + f(3) + f(9); }

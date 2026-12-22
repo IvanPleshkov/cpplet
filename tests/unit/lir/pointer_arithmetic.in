@@ -1,0 +1,4 @@
+// Offsets are bytes; a difference is divided by the element's size.
+int* next(int* p, int n) { return p + n; }
+long distance(int* a, int* b) { return b - a; }
+int main() { int a[4] = {1, 2, 3, 4}; return next(a, 2)[1] + int(distance(a, a + 3)); }

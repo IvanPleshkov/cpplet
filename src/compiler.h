@@ -71,6 +71,10 @@ public:
     // constexpr / codegen work.
     int dump_tree_ir();
 
+    // The program in LIR (src/lir/lir.h), and as C (to `-o`, or stdout).
+    int dump_lir();
+    int emit_c();
+
     // Phase 4: run the program through the CEK interpreter
     // (`cps_interp`). Requires a `main` entry point. Prints the int
     // return value of `main` to stdout and uses it as the process exit
@@ -167,6 +171,9 @@ public:
     // `int main()` ignores it, and so does every dump mode. The
     // marshalling into guest memory is the runner's — see
     // `ProgramRunner::run`.
+    // `--backend=c`: run the program as generated C. `dir` has the runtime
+    // libraries (`rt/<triple>/`); empty: the interpreter runs it.
+    void set_native_runtime(std::string dir) { native_runtime_ = std::move(dir); }
     void set_guest_args(std::vector<std::string> a) {
         guest_args_ = std::move(a);
     }
@@ -183,6 +190,8 @@ private:
         Instantiations,   // --dump-instantiations
         InstanceSymbols,  // --dump-instance-symbols
         TreeIr,           // --dump-tree-ir
+        Lir,              // --dump-lir
+        EmitC,            // --emit-c
         Execute,          // --execute
     };
 
@@ -209,5 +218,6 @@ private:
     const target::Target* target_;  // registry storage; set in the ctor
     std::string dump_after_pass_;
     std::vector<std::string> guest_args_;
+    std::string native_runtime_;
     ExecutionLiveness execution_liveness_;
 };

@@ -1,0 +1,8 @@
+// Only a variable whose address is taken needs memory.
+int main() {
+    int in_register = 1;
+    int in_slot = 2;
+    int* p = &in_slot;
+    *p = 41;
+    return in_register + in_slot;
+}

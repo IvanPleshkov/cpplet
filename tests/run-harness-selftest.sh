@@ -36,7 +36,7 @@
 set -u
 # The default-run invariants below must see a DEFAULT run: a CPPLET_TARGET left in
 # the caller's environment would silently turn them into a target run.
-unset CPPLET_TARGET CPPLET_FORCE
+unset CPPLET_TARGET CPPLET_FORCE CPPLET_BACKEND CPPLET_BACKEND_LIST
 # The OLD name, `TARGET`, must be ignored by every runner; a value left in
 # the environment is exactly the case the rename exists for, so it is SET
 # here on purpose: every default-run assertion below runs with it.
@@ -936,6 +936,54 @@ for spelled in x86_64-unknown-linux-gnu x86_64-linux-gnu; do
     done
 done
 rm -rf "${bless_dir}"
+
+# ---------------------------------------------------------------------------
+# The rules of `--backend=c` / CPPLET_BACKEND=c (tests/lib/backend.sh)
+# ---------------------------------------------------------------------------
+BACKEND_FIXTURES=tests/harness-fixtures-backend
+backend_expected="DIFF listed.in
+FAIL late_trap.in
+FAIL signal.in
+FAIL stale.in
+FAIL wrong_exit.in
+PASS agrees.in
+PASS trap.in
+TODO unsupported.in"
+# $1 runner, $2 its output, $3 its exit code
+check_backend_invariants() {
+    local verdicts
+    verdicts="$(grep -E '^(PASS|FAIL|TODO|DIFF|SKIP) ' <<< "$2" | awk '{print $1, $2}' \
+                | sed 's# .*/# #' | LC_ALL=C sort)"
+    if [[ "${verdicts}" == "${backend_expected}" && "$3" -ne 0 ]]; then
+        echo "ok   [$1 backend] every verdict of the C backend's rules"
+    else
+        echo "FAIL [$1 backend] every verdict of the C backend's rules (exit $3)"
+        diff <(echo "${backend_expected}") <(echo "${verdicts}")
+        failures=$((failures + 1))
+    fi
+    if grep -q '^FAIL: 2 tests pass, .* pins 3' <<< "$2"; then
+        echo "ok   [$1 backend] fewer passing tests than pinned fail the run"
+    else
+        echo "FAIL [$1 backend] fewer passing tests than pinned fail the run"
+        failures=$((failures + 1))
+    fi
+}
+echo
+out="$(CPPLET_BACKEND=c CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
+       UNIT_DIR=${BACKEND_FIXTURES} tests/run-unit.sh 2>&1)"
+check_backend_invariants "bash" "${out}" "$?"
+if [[ -x ./cpplet-test ]]; then
+    out="$(CPPLET_BACKEND_LIST=${BACKEND_FIXTURES}/list.txt \
+           ./cpplet-test --backend=c --suite ${BACKEND_FIXTURES} 2>/dev/null)"
+    check_backend_invariants "cpplet-test" "${out}" "$?"
+    if ./cpplet-test --backend=c --bless ${BACKEND_FIXTURES}/tree_interp/listed.in > /dev/null 2>&1 \
+       || CPPLET_BACKEND=c tests/run-one.sh ${BACKEND_FIXTURES}/tree_interp/listed.in --bless > /dev/null 2>&1; then
+        echo "FAIL [backend] no golden is written for the C backend"
+        failures=$((failures + 1))
+    else
+        echo "ok   [backend] no golden is written for the C backend"
+    fi
+fi
 
 echo
 if [[ ${failures} -eq 0 ]]; then

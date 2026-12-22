@@ -1,0 +1,4 @@
+// A function main cannot reach is not translated; a global is an object.
+int unused(int x) { return x; }
+int unused_global = 5;
+int main() { return 0; }

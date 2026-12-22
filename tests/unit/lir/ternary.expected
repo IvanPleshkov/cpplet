@@ -1,0 +1,72 @@
+func @0:main() -> i32
+  slot s0 size 4 align 4 ; a
+  slot s1 size 4 align 4 ; b
+bb0:
+  %0 = slot_addr s0
+  %1 = const i32 1
+  store i32 [%0], %1
+  %2 = slot_addr s1
+  %3 = const i32 2
+  store i32 [%2], %3
+  %4 = const i32 40
+  %5 = const i8 1
+  %6 = const i8 0
+  %7 = ne i8 %5, %6
+  %8 = slot_addr s0
+  %9 = slot_addr s1
+  %10 = call @1:pick_lvalue(%7, %8, %9)
+  store i32 [%10], %4
+  %11 = const i8 1
+  %12 = const i8 0
+  %13 = ne i8 %11, %12
+  %14 = slot_addr s0
+  %15 = load i32 [%14]
+  %16 = slot_addr s1
+  %17 = load i32 [%16]
+  %18 = call @2:pick(%13, %15, %17)
+  %19 = slot_addr s1
+  %20 = load i32 [%19]
+  %21 = add i32 %18, %20
+  ret %21
+func @1:pick_lvalue(%0: i8, %1: ptr, %2: ptr) -> ptr
+bb0:
+  %3 = copy i8 %0
+  %4 = const i8 0
+  %5 = ne i8 %3, %4
+  cond_br %5, bb1, bb2
+bb1:
+  %6 = copy ptr %1
+  br bb3
+bb2:
+  %6 = copy ptr %2
+  br bb3
+bb3:
+  ret %6
+func @2:pick(%0: i8, %1: i32, %2: i32) -> i32
+  slot s0 size 4 align 4 ; a
+  slot s1 size 4 align 4 ; b
+bb0:
+  %3 = slot_addr s0
+  store i32 [%3], %1
+  %4 = slot_addr s1
+  store i32 [%4], %2
+  %5 = copy i8 %0
+  %6 = const i8 0
+  %7 = ne i8 %5, %6
+  cond_br %7, bb1, bb2
+bb1:
+  %9 = slot_addr s0
+  %8 = copy ptr %9
+  br bb3
+bb2:
+  %10 = slot_addr s1
+  %8 = copy ptr %10
+  br bb3
+bb3:
+  %11 = load i32 [%8]
+  ret %11
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

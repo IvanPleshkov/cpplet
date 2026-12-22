@@ -1,0 +1,3 @@
+// Nothing throws yet: `noexcept` adds no code.
+int f() noexcept { return 42; }
+int main() { return f(); }

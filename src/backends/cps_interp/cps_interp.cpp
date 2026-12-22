@@ -6263,11 +6263,7 @@ private:
         if (relational && ir::holds_alternative<Function*>(l.payload)
             && ir::holds_alternative<Function*>(r.payload)) {
             const TypePtr lf_t = fn_type(lt), rf_t = fn_type(rt);
-            constexpr std::uint8_t kNx = ir::kFnQualNoexcept;
-            if (lf_t && rf_t && lf_t != rf_t
-                && (lf_t->return_type != rf_t->return_type
-                    || lf_t->param_types != rf_t->param_types
-                    || (lf_t->fn_quals & ~kNx) != (rf_t->fn_quals & ~kNx)))
+            if (lf_t && rf_t && !function_pointers_ordered(lf_t, rf_t))
                 boom("relational comparison of pointers to functions of "
                      "different types: no composite pointer type "
                      "([expr.rel]/2, [expr.type]/4)");
@@ -7126,17 +7122,6 @@ private:
         exc_release(o);
     }
 
-    // The built-in violation diagnostic, used when the TU never included
-    // <contracts> so there is no `__cpp_contracts_invoke` to route through.
-    static std::string builtin_violation_text(const IrNode& n) {
-        std::string msg = "contract violation: ";
-        msg += (n.int_value == 0) ? "pre"
-             : (n.int_value == 1) ? "post" : "contract_assert";
-        msg += " ([P2900], C++26)";
-        msg += loc_suffix(n);
-        return msg;
-    }
-
     // Write to the program's stderr the same way the
     // `__cpplet_write_stderr` intrinsic does — through the runtime host
     // when one is installed, straight to the host stream otherwise.
@@ -7223,7 +7208,7 @@ private:
                 unwinding_ = true;
                 return;
             }
-            throw std::runtime_error(builtin_violation_text(n));
+            throw std::runtime_error(contract_violation_text(n, g_loc_module));
         }
         // `observe` with no handler in the TU (#633). The handler branch
         // above already returned when it ran; getting here means the TU
@@ -7238,7 +7223,7 @@ private:
         // one goes to the *program's* stderr through the runtime host
         // mid-run — it cannot be routed through the compiler's sink (#301).
         if (!handler_called)
-            write_stderr_str("cpplet: " + builtin_violation_text(n) + "\n");
+            write_stderr_str("cpplet: " + contract_violation_text(n, g_loc_module) + "\n");
     }
 
     void push_loop_advance(const IrNode* loop) {
@@ -10191,54 +10176,6 @@ private:
         for (const auto& c : n.children) if (c) clear_ctor_progress(*c);
     }
 
-    // #691 — an initializer the constant-evaluation sub-Machine can
-    // run on its own: no reads of this frame's locals, no lvalue
-    // machinery, no object construction. Whitelisted on purpose;
-    // anything unlisted keeps the ordinary runtime descent.
-    // `require_constexpr_callee` asks the stronger question "is this
-    // initializer a CONSTANT EXPRESSION" (used to tell constant
-    // initialization of a global from dynamic initialization); a
-    // `constexpr` variable already answers that by declaration.
-    static bool const_evaluable_init(const IrNode& n,
-                                      bool require_constexpr_callee) {
-        switch (n.kind) {
-            case IrKind::IntConst:
-            case IrKind::MemberOffsetConst:
-            case IrKind::FloatConst:
-            case IrKind::BoolConst:
-            case IrKind::IsConstantEvaluated:
-                break;
-            case IrKind::Call:
-                // Indirect calls (`callee == nullptr`) evaluate a
-                // function-pointer operand — out of scope here. A
-                // callee that isn't `constexpr` can't appear in a
-                // constant expression at all, so its presence means
-                // this initializer is not one.
-                if (!n.callee) return false;
-                if (require_constexpr_callee
-                    && !n.callee->is_constexpr && !n.callee->is_consteval)
-                    return false;
-                break;
-            case IrKind::BinaryOp:
-            case IrKind::UnaryOp:
-            case IrKind::Convert:
-            case IrKind::Ternary:
-                break;
-            default:
-                return false;
-        }
-        for (const auto& c : n.children)
-            if (c && !const_evaluable_init(*c, require_constexpr_callee)) return false;
-        return true;
-    }
-    // …and worth the detour only when a call is involved: pure
-    // literal arithmetic answers the same either way.
-    static bool init_has_call(const IrNode& n) {
-        if (n.kind == IrKind::Call) return true;
-        for (const auto& c : n.children)
-            if (c && init_has_call(*c)) return true;
-        return false;
-    }
     // D2 (docs/design/by-value-param-ownership.md) — is this variable's
     // slot allowed to hold the ADDRESS of its object rather than the
     // object? Only a by-value parameter of a class the lowerer stamped

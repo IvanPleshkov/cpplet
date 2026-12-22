@@ -1,0 +1,2 @@
+--emit-c
+tests/unit/driver/emit_c_refuses_unsupported.in

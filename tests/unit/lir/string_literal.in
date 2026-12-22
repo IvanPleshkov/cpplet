@@ -1,0 +1,2 @@
+const char* text() { return "hi"; }
+int main() { return text()[1]; }

@@ -1,0 +1,25 @@
+func @0:main(%0: i32, %1: ptr) -> i32
+bb0:
+  %2 = copy i32 %0
+  %3 = const i32 5
+  %4 = slt i32 %3, %2
+  cond_br %4, bb1, bb2
+bb1:
+  %6 = const i32 1
+  %7 = call @1:missing(%6)
+  %5 = copy i32 %7
+  br bb3
+bb2:
+  %8 = const i32 0
+  %5 = copy i32 %8
+  br bb3
+bb3:
+  ret %5
+func @1:missing(%0: i32) -> i32
+bb0:
+  trap "function 'missing' has no body"
+func @2:init()
+bb0:
+  ret
+init @2:init
+entry @0:main

@@ -1,0 +1,3 @@
+// `--emit-c` writes a whole program or nothing.
+struct S { int x; ~S() {} };
+int main() { S s; return 0; }

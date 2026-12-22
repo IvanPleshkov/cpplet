@@ -1,0 +1,4 @@
+// `!(a < b)` is no `a >= b`: a NaN compares false.
+bool lt(double a, double b) { return !(a < b); }
+bool ne(float a, float b) { return a != b; }
+int main() { return lt(1, 2) + ne(1, 2); }

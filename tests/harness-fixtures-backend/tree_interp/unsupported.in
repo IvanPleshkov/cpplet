@@ -1,0 +1,2 @@
+struct S { int x; ~S() {} };
+int main() { S s; return 0; }

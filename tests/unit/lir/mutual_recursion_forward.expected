@@ -1,0 +1,47 @@
+func @0:main() -> i32
+bb0:
+  %0 = const i32 10
+  %1 = call @1:even(%0)
+  %2 = zext i8 %1 to i32
+  ret %2
+func @1:even(%0: i32) -> i8
+bb0:
+  %2 = copy i32 %0
+  %3 = const i32 0
+  %4 = eq i32 %2, %3
+  %1 = copy i8 %4
+  cond_br %4, bb2, bb1
+bb1:
+  %5 = copy i32 %0
+  %6 = const i32 1
+  %7 = sub i32 %5, %6
+  %8 = call @2:odd(%7)
+  %9 = const i8 0
+  %10 = ne i8 %8, %9
+  %1 = copy i8 %10
+  br bb2
+bb2:
+  ret %1
+func @2:odd(%0: i32) -> i8
+bb0:
+  %2 = copy i32 %0
+  %3 = const i32 0
+  %4 = ne i32 %2, %3
+  %1 = copy i8 %4
+  cond_br %4, bb1, bb2
+bb1:
+  %5 = copy i32 %0
+  %6 = const i32 1
+  %7 = sub i32 %5, %6
+  %8 = call @1:even(%7)
+  %9 = const i8 0
+  %10 = ne i8 %8, %9
+  %1 = copy i8 %10
+  br bb2
+bb2:
+  ret %1
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

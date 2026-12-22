@@ -104,7 +104,7 @@ int run(CommandLine cmd, RunReport* report) {
         || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
         || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
         || cmd.dump_resolved_ast || cmd.dump_instantiations
-        || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
+        || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.dump_lir || cmd.emit_c || cmd.execute
         || cmd.program_mode || !cmd.dump_after.empty();
     if (cmd.dump_target) {
         const bool other_mode = any_other_mode || cmd.dump_predefined_macros;
@@ -171,7 +171,7 @@ int run(CommandLine cmd, RunReport* report) {
             || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
             || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
             || cmd.dump_resolved_ast || cmd.dump_instantiations
-            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute;
+            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.dump_lir || cmd.emit_c || cmd.execute;
         if (!mode_selected) cmd.execute = true;
     }
 
@@ -198,6 +198,8 @@ int run(CommandLine cmd, RunReport* report) {
             "  --dump-instantiations         AST + template instances\n"
             "  --dump-instance-symbols       symbol table after instantiation\n"
             "  --dump-tree-ir                lowered Tree IR module\n"
+            "  --dump-lir                    the program in LIR, the code generators' input\n"
+            "  --emit-c                      the program as C, to -o <file> or stdout\n"
             "  --dump-target                 the selected target as a C++ file of\n"
             "                                static_asserts (no input)\n"
             "  --dump-predefined-macros      the predefined macros, one sorted #define\n"
@@ -215,7 +217,9 @@ int run(CommandLine cmd, RunReport* report) {
             "  -I <dir>                      add an include search directory\n"
             "  -nostdinc++                   do not search cpplet's own std/ (the std/ next\n"
             "                                to the binary, searched after every -I)\n"
-            "  -o <file>                     output path (inert; no codegen yet)\n"
+            "  -o <file>                     where --emit-c writes (default: stdout)\n"
+            "  --backend=<interp|c>          what --execute runs the program with: the\n"
+            "                                interpreter (default), or C built with cc\n"
             "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n",
             stderr);
         // The triples come from the registry, never spelled here.
@@ -246,7 +250,7 @@ int run(CommandLine cmd, RunReport* report) {
     if (cmd.program_mode) {
         const bool pipeline_mode = cmd.dump_symbols || cmd.dump_resolved_ast
             || cmd.dump_instantiations || cmd.dump_instance_symbols
-            || cmd.dump_tree_ir || cmd.execute;
+            || cmd.dump_tree_ir || cmd.dump_lir || cmd.emit_c || cmd.execute;
         if (!pipeline_mode) {
             Diagnostics::emit_tool_error(
                 std::cerr,
@@ -279,6 +283,7 @@ int run(CommandLine cmd, RunReport* report) {
         compiler.set_diag_paths(cmd.diag_paths);
         compiler.set_dump_after(cmd.dump_after);
         compiler.set_guest_args(cmd.guest_args);
+        if (cmd.native) compiler.set_native_runtime((running_executable().parent_path() / "build").string());
         int rc;
         if (cmd.dump_pp_tokens) rc = compiler.dump_pp_tokens();
         else if (cmd.dump_preprocessed_tokens) rc = compiler.dump_preprocessed_tokens();
@@ -291,6 +296,8 @@ int run(CommandLine cmd, RunReport* report) {
         else if (cmd.dump_instantiations) rc = compiler.dump_instantiations();
         else if (cmd.dump_instance_symbols) rc = compiler.dump_instance_symbols();
         else if (cmd.dump_tree_ir) rc = compiler.dump_tree_ir();
+        else if (cmd.dump_lir) rc = compiler.dump_lir();
+        else if (cmd.emit_c) rc = compiler.emit_c();
         else if (cmd.execute) rc = compiler.execute();
         else rc = compiler.run();
         // #906 — latched per input rather than once at the end so the

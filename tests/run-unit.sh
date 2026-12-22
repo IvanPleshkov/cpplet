@@ -62,6 +62,7 @@ JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-60}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
 source "${REPO_ROOT}/tests/lib/target.sh"
+source "${REPO_ROOT}/tests/lib/backend.sh"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -74,6 +75,7 @@ if [[ ! -x "${PROBE}" ]]; then
     exit 2
 fi
 target_init
+backend_init
 
 # Reads optional <name>.args (one token per line, # comments OK) into
 # two global arrays, split at the first bare `--` line:
@@ -130,6 +132,7 @@ dump_flag_for() {
         instantiations)              echo "--dump-instantiations" ;;
         instance_symbols)            echo "--dump-instance-symbols" ;;
         tree_ir)                     echo "--dump-tree-ir" ;;
+        lir)                         echo "--dump-lir" ;;
         *)                           return 1 ;;
     esac
 }
@@ -205,7 +208,8 @@ check_dump() {
 # and a `driver` test pins a whole invocation of the real binary, #908).
 check_tree_interp() {
     local input="$1" rel="$2" kind="${3:-tree_interp}"
-    local expected exit_file tflag
+    local expected exit_file tflag bflag
+    bflag="$(backend_flag_for "${kind}")"
     expected="$(target_file_for "${input}" expected "${kind}")"
     exit_file="$(target_file_for "${input}" exit "${kind}")"
     tflag="$(target_flag_for "${kind}")"
@@ -220,7 +224,7 @@ check_tree_interp() {
             > "${actual_file}" 2>&1
     else
         run_with_timeout "${TIMEOUT}" \
-            "${CPPLET}" ${tflag:+"${tflag}"} ${extra_args[@]+"${extra_args[@]}"} \
+            "${CPPLET}" ${tflag:+"${tflag}"} ${bflag:+"${bflag}"} ${extra_args[@]+"${extra_args[@]}"} \
             --execute "${input}" ${tail_args[@]+"${tail_args[@]}"} \
             > "${actual_file}" 2>&1
     fi
@@ -248,7 +252,26 @@ check_tree_interp() {
         output_ok=0
     fi
 
-    if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
+    local ok=0
+    [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]] && ok=1
+    if [[ -n "$(backend_flag_for "${kind}")" ]]; then
+        local verdict
+        verdict="$(backend_verdict "${input}" "${ok}" "${expected}" "${actual_file}" "${actual_exit}" "${expected_exit}")"
+        case "${verdict}" in
+            PASS) ok=1 ;;
+            FAIL) ok=0 ;;
+            STALE)
+                { echo "FAIL ${rel}"
+                  echo "  ${BACKEND_LIST} lists this test as one that differs, and it agrees: remove the line"; }
+                rm -f "${actual_file}"
+                return 1 ;;
+            *)
+                echo "${verdict%% *} ${rel}  ${verdict#* }"
+                rm -f "${actual_file}"
+                return 0 ;;
+        esac
+    fi
+    if [[ ${ok} -eq 1 ]]; then
         echo "PASS ${rel}$(target_override_marker "${input}" "${kind}")"
         rm -f "${actual_file}"
         return 0
@@ -291,6 +314,8 @@ run_one() {
     local in_file="$1"
     local kind
     kind="$(basename "$(dirname "${in_file}")")"
+    # A kind that executes no program says nothing about a code generator.
+    [[ "${BACKEND}" == "c" ]] && ! kind_takes_backend "${kind}" && return
     local rel="${in_file#${UNIT_DIR}/}"
     local res_file="${RESULTS_DIR}/${rel//\//_}"
     # Explicit opt-out, same convention as `tests/run-std.sh`: the only
@@ -340,7 +365,9 @@ export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
           binary_for read_extra_args run_with_timeout target_canonical \
           kind_takes_target kind_is_dump exit_value_of target_flag_for \
           target_file_for target_skip_reason test_file_problems \
-          target_override_marker is_behavioural_kind run_entered_main
+          target_override_marker is_behavioural_kind run_entered_main \
+          backend_flag_for kind_takes_backend backend_verdict \
+          backend_listed_reason backend_trap_agrees
 export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
 # A suite root holds kind directories; a kind directory holds the tests.
@@ -383,6 +410,8 @@ passed=0
 failed=0
 skipped=0
 overridden=0
+unsupported=0
+differing=0
 for f in "${RESULTS_DIR}"/*; do
     [[ -f "${f}" ]] || continue
     first="$(head -n 1 "${f}")"
@@ -390,6 +419,8 @@ for f in "${RESULTS_DIR}"/*; do
         PASS\ *) passed=$((passed + 1)) ;;
         SKIP\ *) skipped=$((skipped + 1)) ;;
         FAIL\ *) failed=$((failed + 1)) ;;
+        TODO\ *) unsupported=$((unsupported + 1)) ;;
+        DIFF\ *) differing=$((differing + 1)) ;;
     esac
     [[ "${first}" == *" override]" ]] && overridden=$((overridden + 1))
 done
@@ -407,4 +438,5 @@ fi
 if [[ -n "${TARGET_CANON}" ]]; then
     echo "target ${TARGET_CANON}: ${overridden} passed against a per-target override"
 fi
+backend_summary "${UNIT_DIR}" "${passed}" "${unsupported}" "${differing}" || failed=1
 [[ ${failed} -eq 0 ]]

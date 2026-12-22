@@ -1,0 +1,10 @@
+// The sum is an int, the variable a char: read once, written once.
+int main() {
+    char c = 100;
+    c += 1000;
+    unsigned char u = 200;
+    u <<= 1;
+    int i = 5;
+    int j = i++ + ++i;
+    return c + u + j;
+}

@@ -1,0 +1,2 @@
+int f(int i) { if (i == 1) return 42; __builtin_unreachable(); }
+int main() { return f(1); }

@@ -1,0 +1,2 @@
+int cell(int (&m)[2][3], int i, int j) { return m[i][j]; }
+int main() { int m[2][3] = {{1, 2, 3}, {4, 5, 6}}; return cell(m, 1, 2); }

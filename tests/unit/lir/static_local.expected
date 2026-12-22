@@ -1,0 +1,35 @@
+data $0:value size 4 align 4 = 0
+data $1:guard_value size 1 align 1 = 0
+func @0:main() -> i32
+bb0:
+  %0 = call @1:once()
+  %1 = call @1:once()
+  ret %1
+func @1:once() -> i32
+bb0:
+  %0 = data_addr $1:guard_value
+  %1 = load i8 [%0]
+  cond_br %1, bb2, bb1
+bb1:
+  %2 = const i8 1
+  store i8 [%0], %2
+  %3 = data_addr $0:value
+  %4 = call @2:get()
+  store i32 [%3], %4
+  br bb2
+bb2:
+  %5 = data_addr $0:value
+  %6 = load i32 [%5]
+  %7 = const i32 1
+  %8 = add i32 %6, %7
+  store i32 [%5], %8
+  ret %6
+func @2:get() -> i32
+bb0:
+  %0 = const i32 7
+  ret %0
+func @3:init()
+bb0:
+  ret
+init @3:init
+entry @0:main

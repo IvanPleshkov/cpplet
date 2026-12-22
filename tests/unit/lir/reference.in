@@ -1,0 +1,2 @@
+void set(int& r, int v) { r = v; }
+int main() { int x = 0; int& y = x; set(y, 42); return x; }

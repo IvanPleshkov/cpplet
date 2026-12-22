@@ -1,0 +1,3 @@
+--backend=c
+--execute
+tests/unit/driver/backend_c_names_unsupported.in

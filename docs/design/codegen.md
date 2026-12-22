@@ -1,7 +1,7 @@
 # Code generation: a second backend (#303)
 
-Status: **IN PROGRESS**, 2026-12-22. The owner gave the go-ahead for step 0
-(§9), which has landed; nothing after it is implemented. §0 lists the
+Status: **IN PROGRESS**, 2026-12-22. Steps 0 and 1 (§9) have landed; §9.1
+has what step 1 measured. §0 lists the
 decisions: 1, 5 and 6 are made, the others are recommendations that everything
 after §0 assumes. Line numbers are those of 873ab0a1.
 
@@ -173,9 +173,10 @@ does neither.
 ### 2.3 Pipeline
 
 `Compiler::run_pipeline` gets two stop points after `Stage::TreeIr`:
-`Stage::Lir` (`--dump-lir`) and `Stage::Emit` (`--emit-c -o out.c`). Both run
-after the static asserts and every error gate, so a rejected program never
-reaches the builder. `--execute` keeps meaning the interpreter.
+`Stage::Lir` (`--dump-lir`) and `Stage::EmitC` (`--emit-c`, to stdout or
+`-o out.c`). Both run after the static asserts and every error gate, so a
+rejected program never reaches the builder. `--execute` keeps meaning the
+interpreter; `--execute --backend=c` builds and runs the generated program.
 
 ## 3. LIR
 
@@ -351,7 +352,7 @@ early return.)
 - Loads and stores go through `memcpy` helpers, so strict aliasing never applies.
 - Signed arithmetic is done unsigned and converted back.
 - Shift counts are masked; float-to-integer goes through a helper.
-- Division tests for zero and for `INT_MIN / -1`, and traps as the interpreter does.
+- Division tests for zero, which traps, and for `INT_MIN / -1`, which wraps, as the interpreter does.
 - `-ffp-contract=off`; i386 uses SSE2, because LIR already states where the
   x87 excess format applies.
 
@@ -496,8 +497,12 @@ run, so the list cannot go stale.
 
 Other checks:
 
-- **Liveness.** The runtime reports entering `main` through
-  `CPPLET_LIVENESS_FD`, so "exit 0, never ran" is caught here too.
+- **Liveness.** The runtime reports entering `main`, and the text of a trap,
+  through a pipe the runner opens (`CPPLET_REPORT_FD`), so "exit 0, never ran"
+  is caught here too and a trap is told from a program that exits with 1.
+- **Traps the program ends in** (division by zero, a Placeholder, a function
+  without a body) must happen at the same point of the output. Their wording is
+  not compared: the golden has the interpreter's, with its backtrace.
 - **Both compilers**, `-O0` on every push; `-O2` and sanitizers nightly. A
   difference between `-O0` and `-O2` points to undefined behaviour in our C.
 - **LIR goldens** for a few dozen small shapes, not for the whole corpus.
@@ -513,7 +518,7 @@ again.
 | Step | Content | Done when | Size |
 |---|---|---|---|
 | 0 | **Landed.** Preparation, no change in behaviour: split `Backend`; intrinsics as an enum on `Function`; AST-backed facts stamped on the Tree IR; direct links to the coroutine resume function; correct the #288 claim in build-system.md | all suites unchanged; cps_interp includes nothing from semantics/ except the reflection registry | M |
-| 1 | LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
+| 1 | **Landed.** LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
 | 2 | Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
 | 3 | Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
 | 4 | Exceptions | the 200 running tests that use `throw` | L |
@@ -531,6 +536,23 @@ Rust's mid-level IR and not its syntax tree. If the interpreter ran LIR, the
 2,500 lines of §1.2 would exist once. It is not proposed now: LIR would have to
 carry lifetimes and provenance, and the interpreter is the oracle this work
 depends on. It should not move while we lean on it.
+
+### 9.1 What step 1 showed
+
+- **LIR needed no C++ concept.** Its types are integers, floats and pointers;
+  classes, references and constness end in the builder.
+- **Every test without classes passes**: 498 of 527. 25 differ because they
+  test undefined behaviour or the interpreter's own addresses, and 4 need
+  threads or a dynamically initialised `thread_local` (step 5t). In the whole
+  unit suite 1,475 tests pass, 31 differ for a listed reason, and about 3,480
+  wait for later steps, most of them for destructors and class objects.
+- **The C is clean**: the same result with gcc and clang from `-O0` to `-O3`
+  and under the address and undefined-behaviour sanitizers.
+- **Time per test**: 0.08 to 0.11 s, against 0.006 s in the interpreter; the
+  difference is compiling and linking. No test of step 1 pulls in a container, so the
+  cost of a large header (§11) is still open.
+- **i386 and aarch64 already pass the same 498 tests**, the latter under qemu.
+  Step 7 is smaller than planned.
 
 ## 10. Alternatives
 

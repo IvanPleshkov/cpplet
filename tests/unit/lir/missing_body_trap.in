@@ -1,0 +1,3 @@
+// A call without a definition ends the program where it is reached.
+int missing(int);
+int main(int argc, char**) { return argc > 5 ? missing(1) : 0; }

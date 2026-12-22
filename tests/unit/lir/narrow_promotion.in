@@ -1,0 +1,3 @@
+// The operands are widened by their own sign, the result is cut to fit.
+short add(signed char a, unsigned char b) { return a + b; }
+int main() { return add(-1, 43); }

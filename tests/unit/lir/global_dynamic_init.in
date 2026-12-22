@@ -1,0 +1,5 @@
+// `init` runs the initialisers that are no constants, before main.
+int next() { static int n = 0; return ++n; }
+int first = next();
+int second = next();
+int main() { return first * 10 + second; }

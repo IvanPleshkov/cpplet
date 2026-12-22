@@ -1,0 +1,13 @@
+func @0:main() -> i32
+bb0:
+  %0 = call @1:f()
+  ret %0
+func @1:f() -> i32
+bb0:
+  %0 = const i32 42
+  ret %0
+func @2:init()
+bb0:
+  ret
+init @2:init
+entry @0:main

@@ -37,4 +37,53 @@ public:
     evaluate_to_string(const IrNode& expr) = 0;
 };
 
+// #691 — an initializer the constant-evaluation sub-Machine can
+// run on its own: no reads of this frame's locals, no lvalue
+// machinery, no object construction. Whitelisted on purpose;
+// anything unlisted keeps the ordinary runtime descent.
+// `require_constexpr_callee` asks the stronger question "is this
+// initializer a CONSTANT EXPRESSION" (used to tell constant
+// initialization of a global from dynamic initialization); a
+// `constexpr` variable already answers that by declaration.
+inline bool const_evaluable_init(const IrNode& n,
+                                  bool require_constexpr_callee) {
+    switch (n.kind) {
+        case IrKind::IntConst:
+        case IrKind::MemberOffsetConst:
+        case IrKind::FloatConst:
+        case IrKind::BoolConst:
+        case IrKind::IsConstantEvaluated:
+            break;
+        case IrKind::Call:
+            // Indirect calls (`callee == nullptr`) evaluate a
+            // function-pointer operand — out of scope here. A
+            // callee that isn't `constexpr` can't appear in a
+            // constant expression at all, so its presence means
+            // this initializer is not one.
+            if (!n.callee) return false;
+            if (require_constexpr_callee
+                && !n.callee->is_constexpr && !n.callee->is_consteval)
+                return false;
+            break;
+        case IrKind::BinaryOp:
+        case IrKind::UnaryOp:
+        case IrKind::Convert:
+        case IrKind::Ternary:
+            break;
+        default:
+            return false;
+    }
+    for (const auto& c : n.children)
+        if (c && !const_evaluable_init(*c, require_constexpr_callee)) return false;
+    return true;
+}
+// …and worth the detour only when a call is involved: pure
+// literal arithmetic answers the same either way.
+inline bool init_has_call(const IrNode& n) {
+    if (n.kind == IrKind::Call) return true;
+    for (const auto& c : n.children)
+        if (c && init_has_call(*c)) return true;
+    return false;
+}
+
 }  // namespace ir

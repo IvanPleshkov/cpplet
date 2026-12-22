@@ -368,6 +368,12 @@ bool function_pointer_type_compatible(TypePtr from, TypePtr to) {
             && (from->fn_quals & ~kFnQualNoexcept) == to->fn_quals);
 }
 
+bool function_pointers_ordered(TypePtr a, TypePtr b) {
+    return a == b
+        || (a->return_type == b->return_type && a->param_types == b->param_types
+            && (a->fn_quals & ~kFnQualNoexcept) == (b->fn_quals & ~kFnQualNoexcept));
+}
+
 TypePtr function_type_of(TypeArena& a, const Function& fn) {
     std::vector<TypePtr> params;
     params.reserve(fn.params.size());

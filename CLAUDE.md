@@ -1,8 +1,10 @@
 # cpplet — agent guide
 
 Self-hosting C++ compiler (~80K lines of C++17 in src/, own std/ headers).
-Reality check: the only backend is a CPS **interpreter** (`--execute`);
-WASM codegen does not exist yet (README overpromises). Work queue lives in
+Reality check: programs run in a CPS **interpreter** (`--execute`). A second
+backend that generates **C** is being built (#303, docs/design/codegen.md;
+`--execute --backend=c`): no classes or exceptions yet. WASM codegen does not
+exist (README overpromises). Work queue lives in
 **GitHub issues** (`gh issue list`); labels: `area:*`, `severity:*`, `size:*`.
 `CB-NNN` references in code comments map to issues #1–226 (the old tracker
 was migrated; `plan/` paths in comments are dead). The mapping is NOT
@@ -15,7 +17,10 @@ the eleven CB-113…CB-123 tags that have no issue at all.
 make -j8                 # full build, ~24s clean, incremental via -MMD;
                          # builds THREE binaries: cpplet, rule-probe
                          # (the per-rule parser probe, #322 — see below)
-                         # and cpplet-test (the linked harness, #906)
+                         # and cpplet-test (the linked harness, #906),
+                         # plus the x86_64 runtime library of generated
+                         # programs; `make rt` builds the i386 and
+                         # aarch64 ones too
                          # recipes are quiet (one CXX/LINK line each);
                          # `make V=1` shows the full commands
 tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
@@ -145,6 +150,16 @@ it, as the suites do — `--force` (or `CPPLET_FORCE=1`; `./cpplet-test <name>
 --force` alike) runs a parked test anyway, to see whether its blocker is
 gone.
 
+**The C backend (#303)**: `./cpplet-test --backend=c` and `CPPLET_BACKEND=c` on
+the bash runners run the behavioural kinds as generated C, against the same
+goldens; the other kinds are left out. Two more verdicts: TODO (the generator
+does not support something yet) and DIFF (listed in `tests/backend-c.txt` with
+its reason; a listed test that agrees FAILs). `@passed` in that file pins how
+many tests must pass: raise it with each landing, never lower it. Rules:
+tests/lib/backend.sh, pinned by run-harness-selftest.sh. `CPPLET_CC="clang -O2"`
+picks the C compiler, `CPPLET_KEEP_C=<dir>` keeps the generated file. Map:
+docs/maps/codegen.md; `tools/check-layers.sh` checks the include boundaries.
+
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
 one infinite loop can neither stall the suite nor leak an orphan). The
@@ -258,11 +273,12 @@ can come back.
 next to the running binary is searched LAST, after every `-I` and
 manifest `include`, unless a search path already names it — so `-I std`
 behaves as before; src/driver/run.cpp `append_implicit_std_dir`) ·
-`-o` (inert — no codegen) ·
+`--emit-c` (the generated C, to `-o <file>` or stdout) ·
+`--backend=interp|c` (what `--execute` runs the program with) ·
 `--dump-pp-tokens` `--dump-preprocessed-tokens` `--dump-escape-resolved-tokens`
 `--dump-concatenated-tokens` `--dump-tokens` `--dump-ast` `--dump-symbols`
 `--dump-resolved-ast` `--dump-instantiations` `--dump-instance-symbols`
-`--dump-tree-ir` · `--dump-after=<pass>` (dump the AST after a named
+`--dump-tree-ir` `--dump-lir` · `--dump-after=<pass>` (dump the AST after a named
 run_pipeline pass — e.g. `build_scopes`, `instantiate_all` — in any mode,
 then stop) · `--max-instantiation-depth=N` ·
 `--max-overload-hops=N` / `--max-resolve-rounds=N` (runaway backstops for
@@ -431,6 +447,7 @@ never an argv flag (#901); docs/design/consolidation.md §5 C6).
 | coroutines/lambdas desugar | lower_coroutines.cpp, lower_lambdas.cpp, bind_capture_types.cpp | (resolved-ast) |
 | AST → Tree IR | src/ir/ (Lowerer class spread over 9 files; lower_internal.h documents phase order A/B/C in `lower()`) | --dump-tree-ir |
 | run | src/backends/cps_interp/ | --execute |
+| Tree IR → LIR → C | src/lir/, src/backends/c/, src/backends/native_runner.cpp, runtime src/rt/ | --dump-lir, --emit-c |
 
 The ~40-pass driver sequence now lives in **ONE** place —
 `Compiler::run_pipeline(Stage stop)` in src/compiler.cpp (issues

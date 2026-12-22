@@ -57,7 +57,10 @@
 #include "semantics/validate_undeclared_names.h"
 #include "semantics/validate_void_usage.h"
 
+#include "backends/c/c_generator.h"
 #include "backends/cps_interp/cps_interp.h"
+#include "backends/native_runner.h"
+#include "lir/builder.h"
 #include "ir/constexpr_eval.h"
 #include "ir/dump.h"
 #include "ir/ir.h"
@@ -69,6 +72,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -524,7 +528,7 @@ int Compiler::run() {
     // phase 1-3 diagnostics it counts rather than after them.
     Diagnostics::emit_tool_error(
         std::cerr,
-        input_path_ + " -> " + output_path_ + " (read "
+        input_path_ + " -> " + (output_path_.empty() ? "out.wasm" : output_path_) + " (read "
             + std::to_string(source_file->contents.size()) + " bytes, "
             + std::to_string(tokens.size())
             + " preprocessing tokens; pipeline incomplete)");
@@ -970,6 +974,8 @@ int Compiler::dump_resolved_ast()    { return run_pipeline(Stage::ResolvedAst); 
 int Compiler::dump_instantiations()  { return run_pipeline(Stage::Instantiations); }
 int Compiler::dump_instance_symbols(){ return run_pipeline(Stage::InstanceSymbols); }
 int Compiler::dump_tree_ir()         { return run_pipeline(Stage::TreeIr); }
+int Compiler::dump_lir()             { return run_pipeline(Stage::Lir); }
+int Compiler::emit_c()               { return run_pipeline(Stage::EmitC); }
 int Compiler::execute()              { return run_pipeline(Stage::Execute); }
 
 namespace {
@@ -2154,7 +2160,7 @@ int Compiler::run_pipeline(Stage stop) {
         return diagnostics_.has_errors() ? 1 : 0;
     }
 
-    // ---- RUN (--execute) ----------------------------------------------------
+    // ---- GENERATE / RUN (--dump-lir, --emit-c, --execute) --------------------
     if (!module->entry) {
         diagnostics_.tool_error("no main() entry point to execute");
         diagnostics_.emit_to(std::cerr);
@@ -2188,6 +2194,34 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    if (stop == Stage::Lir || stop == Stage::EmitC) {
+        std::vector<lir::Problem> problems;
+        std::unique_ptr<lir::Module> program;
+        timed("build_lir", [&] { program = lir::build(*module, evaluator, problems); });
+        for (const lir::Problem& p : problems) {
+            if (p.line == 0) { diagnostics_.tool_error(p.what); continue; }
+            DiagnosticLocation loc;
+            loc.line = p.line;
+            loc.column = p.column;
+            diagnostics_.error(loc, p.what);
+        }
+        if (program && stop == Stage::Lir) {
+            lir::dump(std::cout, *program);
+        } else if (program) {
+            CGenerator generator;
+            std::ofstream file;
+            std::ostream* out = &std::cout;
+            if (!output_path_.empty()) {
+                file.open(output_path_, std::ios::binary);
+                out = &file;
+            }
+            std::string error;
+            if (!generator.generate(*program, *out, error)) diagnostics_.tool_error(error);
+            else if (!out->flush()) diagnostics_.tool_error("cannot write '" + output_path_ + "'");
+        }
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
     // argv[0] is this compilation's primary input path — the single-TU
     // input, or the first TU under `--program` — and argv[1..] the CLI tail
     // after `--`.
@@ -2197,7 +2231,9 @@ int Compiler::run_pipeline(Stage stop) {
     for (const std::string& a : guest_args_) guest_argv.push_back(a);
     // `__cpplet_*` IO / filesystem intrinsics route through the host.
     DefaultRuntimeHost runtime_host;
-    ProgramRunner& runner = interpreter;
+    CGenerator generator;
+    NativeRunner native(evaluator, generator, native_runtime_);
+    ProgramRunner& runner = native_runtime_.empty() ? static_cast<ProgramRunner&>(interpreter) : native;
     const RunResult result = runner.run(*module, guest_argv, runtime_host);
     // #906 — however the run ended: "ran, then trapped" and "never ran" are
     // different verdicts. The `return 1`s above keep the default, which is

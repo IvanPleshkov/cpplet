@@ -1,0 +1,3 @@
+// A zero divisor ends the program; INT_MIN / -1 wraps, as in the interpreter.
+int div(int a, int b) { return a / b; }
+int main() { return div(84, 2); }

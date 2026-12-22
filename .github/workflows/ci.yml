@@ -38,6 +38,8 @@ jobs:
         run: tests/run-harness-selftest.sh
       - name: Tool self-tests
         run: python3 -m unittest discover -s tools/tests
+      - name: Include boundaries of the layers
+        run: tools/check-layers.sh
       - name: Rung host self-test
         run: tests/run-rung-host-selftest.sh
       # #2300 — every fact of src/target/ against the real compilers:
@@ -90,6 +92,13 @@ jobs:
         run: ./cpplet-test --suite tests/unit
         env:
           CPPLET_UNTYPED_STRICT: "1"
+      # The behavioural tests again as generated C (docs/design/codegen.md
+      # §8), against the same goldens: what differs is listed in
+      # tests/backend-c.txt, which also pins how many must pass.
+      - name: Unit suite as generated C
+        run: ./cpplet-test --backend=c --suite tests/unit
+        env:
+          CPPLET_CC: gcc -O0
       # Secondary, deliberately kept after the harness retired the bash
       # runner from primary duty (#908): cpplet-test links the same
       # objects as the compiler, so a defect in driver::parse_command_line

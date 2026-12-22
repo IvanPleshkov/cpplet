@@ -1,0 +1,5 @@
+bool f(int);
+bool f(int i) { return i > 0; }
+bool both(int a, int b) { return f(a) && f(b); }
+bool either(int a, int b) { return f(a) || f(b); }
+int main() { return both(1, 2) + either(0, 3); }

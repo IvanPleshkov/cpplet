@@ -1,0 +1,4 @@
+// An enumeration is its underlying type here.
+enum class Small : unsigned char { a = 1, b = 200 };
+bool less(Small x, Small y) { return x < y; }
+int main() { return less(Small::a, Small::b); }

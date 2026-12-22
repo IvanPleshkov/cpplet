@@ -1,0 +1,5 @@
+two
+one
+cpplet: cps-interp: division by zero (near 2:36)
+  #0 div called from 3:56
+  #1 main called from <entry>

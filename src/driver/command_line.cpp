@@ -129,6 +129,20 @@ bool parse_command_line(int argc, char** argv_in,
             out.dump_instance_symbols = true;
         } else if (arg == "--dump-tree-ir") {
             out.dump_tree_ir = true;
+        } else if (arg == "--dump-lir") {
+            out.dump_lir = true;
+        } else if (arg == "--emit-c") {
+            out.emit_c = true;
+        } else if (arg.size() >= 10 && arg.substr(0, 10) == "--backend=") {
+            // Who runs the program under --execute (docs/design/codegen.md).
+            const std::string_view which = arg.substr(10);
+            if (which != "interp" && which != "c") {
+                Diagnostics::emit_tool_error(
+                    std::cerr, "unknown backend '" + std::string(which) + "' (use interp or c)");
+                exit_code = 2;
+                return false;
+            }
+            out.native = which == "c";
         } else if (arg.size() > 13 && arg.substr(0, 13) == "--dump-after=") {
             // Debug aid: dump the AST right after the named pipeline pass and
             // stop, in whatever mode is selected. Pass names are the STEP

@@ -1,0 +1,9 @@
+func @0:main() -> i32
+bb0:
+  %0 = const i32 42
+  ret %0
+func @1:init()
+bb0:
+  ret
+init @1:init
+entry @0:main

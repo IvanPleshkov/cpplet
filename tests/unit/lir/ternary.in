@@ -1,0 +1,3 @@
+int pick(bool c, int a, int b) { return c ? a : b; }
+int& pick_lvalue(bool c, int& a, int& b) { return c ? a : b; }
+int main() { int a = 1, b = 2; pick_lvalue(true, a, b) = 40; return pick(true, a, b) + b; }

@@ -1,0 +1,15 @@
+// `--backend=c`: the program is generated, built and run; output, guest
+// arguments (argv[0] is the input path) and the exit code come through.
+// (<cstdio> throws, which the generator has no translation for yet.)
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+long length(const char* s) { long n = 0; while (s[n]) ++n; return n; }
+int main(int argc, char** argv) {
+    if (argc != 3) return 50;
+    if (argv[3] != nullptr) return 51;
+    for (int i = 0; i < 3; ++i) {
+        __cpplet_write_stdout(argv[i], length(argv[i]));
+        __cpplet_write_stderr("\n", 1);
+    }
+    return 42 + 256;
+}

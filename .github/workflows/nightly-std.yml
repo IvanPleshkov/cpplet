@@ -62,3 +62,29 @@ jobs:
         env:
           CPPLET_TARGET: aarch64-unknown-linux-gnu
           CPPLET_UNTYPED_STRICT: "1"
+
+  # The unit suite as generated C (docs/design/codegen.md §8) where a push
+  # does not go: optimised, through both compilers, and under the sanitizers,
+  # which would show undefined behaviour of C that the generator let out. The
+  # std suite too, so that no construct it reaches is translated wrongly.
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(nproc)"
+      - name: Unit suite as C, gcc -O2
+        run: ./cpplet-test --backend=c --suite tests/unit
+        env:
+          CPPLET_CC: gcc -O2
+      - name: Unit suite as C, clang -O2
+        run: ./cpplet-test --backend=c --suite tests/unit
+        env:
+          CPPLET_CC: clang -O2
+      - name: Unit suite as C, sanitizers
+        run: ./cpplet-test --backend=c --suite tests/unit
+        env:
+          CPPLET_CC: gcc -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
+      - name: std suite as C
+        run: ./cpplet-test --backend=c --suite tests/std
