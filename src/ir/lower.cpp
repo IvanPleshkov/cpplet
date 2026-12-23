@@ -1,3 +1,4 @@
+#include "semantics/fold_variable_templates.h"
 #include "ir/lower_internal.h"
 #include "ir/dump.h"
 
@@ -324,6 +325,10 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
             st.set_var_template_objects_closed(prev);
         }
     } close_objects(st);
+    // #3296 — an instance made here is folded like any other. Lowering
+    // declares nothing in the root; it sets parts of an expression aside
+    // while it reads the rest (a new-placement) and puts them back.
+    semantics::FoldMapWindow fold_maps(st, "lower_to_ir");
     detail::Lowerer L(st, diag, reg, tgt, input_path);
     return L.lower(root);
 }

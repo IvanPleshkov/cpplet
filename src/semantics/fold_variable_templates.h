@@ -119,7 +119,7 @@ void drain_var_template_objects(Node& root, SymbolTable& st);
 //
 // A window is opened by the pass that owns the root for its duration,
 // after an audit of what that pass writes into the root:
-// `instantiate_all` and `resolve_overloads`. The kept maps go
+// `instantiate_all`, `resolve_overloads` and `lower_to_ir`. The kept maps go
 //   - when the outermost window opens and when it closes, so nothing is
 //     carried from one pass to the next;
 //   - when a node they name is destroyed, assigned over, moved from or
