@@ -12,6 +12,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <unordered_map>
 #include <algorithm>
 #include <cstdint>
 #include <string_view>
@@ -195,6 +196,20 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
     return d;
 }
 
+// Where each lambda is written, by its closure's name: the closure of a
+// member's initializer has no `lambda_enclosing` block to reach the class.
+using LambdaSites = std::unordered_map<std::string_view, const Scope*>;
+const LambdaSites* g_lambda_sites = nullptr;   // set while `apply_ctad` runs
+
+void collect_lambda_sites(SymbolTable& st, const Node& n, const Scope* scope,
+                          LambdaSites& out) {
+    if (n.kind == NodeKind::LambdaExpr && scope && !n.text.empty())
+        out.emplace(n.text, scope);
+    if (const Scope* s = st.scope_for(&n)) scope = s;
+    for (const auto& c : n.children)
+        if (c) collect_lambda_sites(st, *c, scope, out);
+}
+
 // True when `type_n` is a bare NameRef naming class template `d` (or
 // one of its specialisations) from inside that class's own scope —
 // the injected-class-name (a closure's body counts as written where
@@ -215,6 +230,11 @@ bool names_injected_class(const Node& type_n, const Declaration* d,
     auto outward = [](const Scope* s) -> const Scope* {
         if (s->kind == ScopeKind::Class && s->lambda_enclosing)
             return s->lambda_enclosing;
+        if (s->kind == ScopeKind::Class && s->owning_decl && g_lambda_sites
+            && s->owning_decl->name.rfind("__lambda_", 0) == 0) {
+            const auto site = g_lambda_sites->find(s->owning_decl->name);
+            if (site != g_lambda_sites->end()) return site->second;
+        }
         return s->parent;
     };
     for (const Scope* s = scope; s; s = outward(s)) {
@@ -1649,7 +1669,11 @@ void walk(SymbolTable& st, Node& n, const Scope* scope) {
 }  // namespace
 
 void apply_ctad(SymbolTable& st, Node& root) {
+    LambdaSites sites;
+    collect_lambda_sites(st, root, nullptr, sites);
+    g_lambda_sites = &sites;
     walk(st, root, nullptr);
+    g_lambda_sites = nullptr;
 }
 
 }  // namespace semantics

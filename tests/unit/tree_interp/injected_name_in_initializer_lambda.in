@@ -1,0 +1,22 @@
+template <class T> struct W {
+  static_assert(sizeof(T) == 8, "T must be 8 bytes");
+  T v;
+  W(T a) : v(a) {}
+  int (*fp)() = [] { return (int)W(9.0f).v; };
+  int n = [] { return (int)sizeof(W(3.0f).v); }();
+  int m = [](int k) { return [k] { return k + (int)sizeof(W((float)k).v); }(); }(4);
+  static int s() { return [] { return (int)W(2).v; }(); }
+  struct In { int g() { return (int)W(5.0f).v; } int o(); };
+};
+template <class T> int W<T>::In::o() { return (int)W(6.0f).v; }
+struct Out { int k = [] { return (int)sizeof(W(8.0)); }(); };
+int main() {
+    W<double> w(1.0);
+    if (w.fp() != 9) return 50;
+    if (w.n != 8 || w.m != 12) return 51;
+    if (W<double>::s() != 2) return 52;
+    W<double>::In i;
+    if (i.g() != 5 || i.o() != 6) return 53;
+    if (Out{}.k != sizeof(W<double>)) return 54;
+    return 42;
+}
