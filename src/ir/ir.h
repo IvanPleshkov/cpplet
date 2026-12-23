@@ -1442,6 +1442,8 @@ struct IrNodePayload {
     // source expression is.
     bool from_cast = false;
     bool bool_value = false;  // BoolConst; on a New: value-initialise;
+                              // on a Call: it is constant-evaluated
+                              // (mark_constant_evaluated);
                               // on a Delete: the storage goes, its object
                               // has ended (a coroutine frame);
                               // on an aggregate Construct: `T()`,
@@ -1604,7 +1606,8 @@ struct Variable {
     // observable through `if consteval` / `is_constant_evaluated()`
     // (#691): the interpreter runs such an initializer in a
     // constant-evaluation sub-Machine instead of the ordinary
-    // runtime descent.
+    // runtime descent. Also set for a `const` integer whose initializer
+    // is a constant expression ([expr.const]/4).
     bool is_constexpr = false;
     // #1050 B2 — this slot's ownership was decided by the ownership
     // funnel (`Lowerer::own_into`): either minted by it for a copy /

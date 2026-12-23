@@ -1310,6 +1310,12 @@ struct NodePayload {
     // It lives in the PAYLOAD because an instantiated template body is
     // a COPY of the primary's body and must keep asking for `::f`.
     bool is_global_qualified = false;
+    // On a `CallExpr` of a constant's initializer written in place of the
+    // constant (`A<int>::b` with `static constexpr int b = f();`): the
+    // call is part of a constant evaluation ([expr.const]/20), so
+    // `if consteval` in `f` takes its first branch. Set by
+    // fold_variable_templates, read by the lowering of the call.
+    bool constant_evaluated = false;
     // #2055 / #2263 — an expression alternative whose precedence must
     // be rebuilt after lookup. Template/comparison ambiguities stamp the
     // choice, named-cast ambiguities stamp their binary alternative.

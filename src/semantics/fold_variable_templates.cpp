@@ -2850,12 +2850,22 @@ NodePtr fold_member_reads_in_copy(const Node& value, const Node* member,
     return std::move(holder.children[0]);
 }
 
+// The calls of a constant's initializer `value`, which is about to take the
+// place of the constant (`NodePayload::constant_evaluated`).
+void mark_constant_evaluated(Node& value) {
+    if (value.kind == NodeKind::LambdaExpr) return;
+    if (value.kind == NodeKind::CallExpr) value.constant_evaluated = true;
+    for (auto& c : value.children)
+        if (c) mark_constant_evaluated(*c);
+}
+
 NodePtr keep_member_value_type(NodePtr value,
                                const Node* member_type,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_map,
                                const TargetMaps& maps) {
     if (!value || !maps.st || !maps.ti) return value;
+    mark_constant_evaluated(*value);
     const bool in_arg = maps.template_arg_nesting > 0;
     const bool deduced_arg = in_arg && maps.template_arg_slot
         && maps.template_arg_param

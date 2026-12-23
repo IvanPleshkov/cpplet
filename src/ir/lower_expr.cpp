@@ -1775,8 +1775,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp:
             return lower_unary_op(n);
-        case NodeKind::CallExpr:
-            return lower_call_expr(n);
+        case NodeKind::CallExpr: {
+            auto call = lower_call_expr(n);
+            if (n.constant_evaluated && call) mark_constant_evaluated(*call);
+            return call;
+        }
         case NodeKind::MemberAccess:
             return lower_member_access(n);
         case NodeKind::SubscriptExpr:

@@ -1,0 +1,71 @@
+// #3280: where `if consteval` and `std::is_constant_evaluated()` answer true
+// ([expr.const]/20): array bounds, case labels, the initialiser of a constant
+// and of a static variable when it is a constant expression, and a constant
+// read through a template. Everywhere else they answer false.
+#include <type_traits>
+constexpr int f(){if consteval {return 1;} else {return 2;}}
+constexpr int g(){ return std::is_constant_evaluated() ? 1 : 2; }
+constexpr int n(){if !consteval {return 2;} return 1;}
+template<int N> struct V { static constexpr int v = N; };
+enum E { e = f() };
+struct S { int m = f(); };
+template<class T> int tf() { return f(); }
+int glob = f();
+struct B { static constexpr int base = 10; };
+int reads = B::base + f();
+template<class T> struct A {
+  static constexpr int b = f();
+  static constexpr int c = b + 1;
+  static inline const int d = f();
+  static const int e = f();
+};
+struct N { static constexpr int b = f(); };
+template<class T> constexpr int v = f();
+template<class T> int in_template() {
+  constexpr int k = f(); const int m = f(); static int s = f(); int r = f();
+  return k * 1000 + m * 100 + s * 10 + r;
+}
+enum class C : unsigned char { one = 1, two = 2 };
+constexpr C cf() { if consteval { return C::one; } else { return C::two; } }
+constexpr int fact(int n) { if (n < 2) return f(); return n * fact(n - 1); }
+int arg(int n) { const int k = n + f(); const int j = fact(3); return k * 100 + j; }
+int main(){
+  int r = f(); if (r != 2) return 50;
+  if (f() != 2) return 51;
+  int* p = new int[f()]{}; delete[] p;
+  int t = f() == 2 ? 7 : 8; if (t != 7) return 52;
+  auto l = []{ return f(); }; if (l() != 2) return 53;
+  S s; if (s.m != 2) return 54;
+  if (tf<int>() != 2) return 55;
+  if (V<f()>::v != 1) return 56;
+  if (e != 1) return 57;
+  int a[f()]; if (sizeof a != 4) return 58;
+  switch (1) { case f(): break; default: return 59; }
+  static int sl = f(); if (sl != 1) return 60;
+  if constexpr (f() != 1) return 61;
+  static_assert(f() == 1); static_assert(g() == 1); static_assert(n() == 1);
+  if (n() != 2 || g() != 2) return 62;
+  const int k = f(); if (k != 1) return 63;
+  const int k2 = g(); if (k2 != 1) return 64;
+  int b[g()]; if (sizeof b != 4) return 65;
+  if (glob != 1) return 66;
+  char c{f() == 2 ? 'a' : 'b'}; if (c != 'a') return 67;
+  int x[3] = {f(), n(), g()}; if (x[0] + x[1] + x[2] != 6) return 68;
+  const int k3 = r + f(); if (k3 != 4) return 69;
+  const double d = f(); if (d != 2) return 70;
+  constexpr int k4 = f() + n(); if (k4 != 2) return 71;
+  auto w = [](int q = f()){ return q; }; if (w() != 2) return 72;
+  bool z = noexcept(f()); (void)z;
+  if (reads != 11) return 73;
+  if (A<int>::b != 1 || A<int>::c != 2) return 74;
+  if (A<int>::d != 1 || A<int>::e != 1) return 75;
+  A<long> al; if (al.b != 1 || N::b != 1 || v<int> != 1) return 76;
+  if (in_template<int>() != 1112) return 77;
+  const C ce = cf(); if (ce != C::one) return 78;
+  C cr = cf(); if (cr != C::two) return 79;
+  if (arg(5) != 706) return 80;
+  static const int sk = fact(3); if (sk != 6) return 81;
+  static constexpr int sc = f(); if (sc != 1) return 82;
+  volatile const int vk = f(); if (vk != 2) return 83;
+  return 42;
+}

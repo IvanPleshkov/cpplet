@@ -144,6 +144,17 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             const bool ref_decl = out && out->kind == IrKind::VarDecl
                 && out->var_ref && out->var_ref->type
                 && out->var_ref->type->kind == TypeKind::Reference;
+            // A `const` integer or enumeration whose initializer is a
+            // constant expression is usable in constant expressions
+            // ([expr.const]/4), so the initializer is evaluated as one.
+            if (out && out->kind == IrKind::VarDecl && out->var_ref && out->var_ref->type
+                && (out->var_ref->type->kind == TypeKind::Int
+                    || out->var_ref->type->kind == TypeKind::Bool)
+                && !out->var_ref->type->member_of
+                && out->children.size() == 1 && out->children[0] && n.children[0]
+                && callable_select::declared_cv_levels(n.children[0].get()) == std::vector<unsigned>{1u}
+                && const_evaluable_init(*out->children[0], true))
+                out->var_ref->is_constexpr = true;
             if (out && !ref_decl) {
                 extend_aggregate_reference_member_temps(*out, n);   // #2504
                 extend_closure_reference_capture_temps(*out);       // #2743
@@ -284,6 +295,12 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // flag tells the interpreter to run it as a constant
                 // evaluation, which is what `if consteval` inside the
                 // called function keys off (#691).
+                // Of a variable with static storage it is when it is a
+                // constant expression.
+                if (fn_static && out && out->kind == IrKind::VarDecl
+                    && out->children.size() == 1 && out->children[0]
+                    && const_evaluable_init(*out->children[0], !has_constexpr_kw))
+                    mark_constant_evaluated(*out->children[0]);
                 if (has_constexpr_kw && out && out->kind == IrKind::VarDecl
                     && out->var_ref) {
                     out->var_ref->is_constexpr = true;
@@ -1805,6 +1822,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         cmp->children.push_back(promote_integral_if_needed(
             subj_t, decay(lower_expr(case_expr), "case constant", case_expr),
             case_expr));
+        mark_constant_evaluated(*cmp->children.back());
         auto ifn = make_node(IrKind::If, *c);
         ifn->children.push_back(std::move(cmp));
         ifn->children.push_back(make_goto(entry.second, *c));

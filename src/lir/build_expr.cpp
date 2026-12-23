@@ -813,14 +813,14 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
     if (class_ && f.is_constructor && base_access(n))
         for (std::size_t i = 1; i < n.children.size(); ++i)
             if (n.children[i] && names_this(*n.children[i])) { store_vptrs(f_.params[0], class_, &n); break; }
-    if (f.is_consteval) {
+    if (f.is_consteval || (n.bool_value && f.is_constexpr)) {
         // [expr.const]/20: an immediate invocation is a constant expression;
         // one with a value-dependent argument arrives here still a call.
         const std::optional<Wide> bits =
             mb_.scalar(result) == Ty::None ? std::nullopt : mb_.constant(n, result);
         if (bits) return constant_value(result, *bits);
         // Evaluated when the program runs, unless that shows.
-        if (mb_.scalar(result) != Ty::None || mb_.asks_constant_evaluated(n))
+        if ((f.is_consteval && mb_.scalar(result) != Ty::None) || mb_.asks_constant_evaluated(n))
             unsupported(&n, "an immediate invocation whose value is no number");
     }
     // (An operation the front end itself calls has no parameters declared.)

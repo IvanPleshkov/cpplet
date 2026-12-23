@@ -1806,7 +1806,10 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
                 || s.children[0]->kind == NodeKind::ExprStmt) return StmtResult::Unknown;
             const FoldedValue c = eval(*s.children[0], depth, ctx);
             bool taken = false;
-            if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
+            // `if consteval` holds its run-time answer as a literal; this is
+            // a constant evaluation ([stmt.if]/3).
+            if (s.keyword_id == KeywordId::Consteval) taken = !c.bool_val;
+            else if (c.kind == FoldedValue::Bool) taken = c.bool_val;
             else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;
             else                                  return StmtResult::Unknown;
             const Node* branch = taken ? s.children[1].get()

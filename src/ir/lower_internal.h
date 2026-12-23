@@ -6,6 +6,7 @@
 // the `Lowerer` class so the implementation can be split across
 // multiple .cpp files in src/ir/.
 
+#include "ir/constant_evaluator.h"
 #include "ir/lower.h"
 
 #include "diagnostics/diagnostics.h"

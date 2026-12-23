@@ -70,6 +70,17 @@ inline bool const_evaluable_init(const IrNode& n,
         case IrKind::Convert:
         case IrKind::Ternary:
             break;
+        case IrKind::LValueToRValue: {
+            // The value of a `constexpr` arithmetic variable
+            // ([expr.const]/8), initialised before its reader.
+            const IrNode* g = n.children.size() == 1 ? n.children[0].get() : nullptr;
+            return g && g->kind == IrKind::GlobalRef && g->global_ref
+                && g->global_ref->is_constexpr && g->global_ref->init
+                && g->global_ref->type
+                && (g->global_ref->type->kind == TypeKind::Int
+                    || g->global_ref->type->kind == TypeKind::Bool
+                    || g->global_ref->type->kind == TypeKind::Float);
+        }
         default:
             return false;
     }
@@ -84,6 +95,15 @@ inline bool init_has_call(const IrNode& n) {
     for (const auto& c : n.children)
         if (c && init_has_call(*c)) return true;
     return false;
+}
+
+// The calls of `n`, a constant expression by its position, are evaluated as
+// one ([expr.const]/20): `if consteval` in what they call answers true. Only
+// calls of constexpr functions; any other makes `n` no constant expression.
+inline void mark_constant_evaluated(IrNode& n) {
+    if (n.kind == IrKind::Call && n.callee && n.callee->is_constexpr) n.bool_value = true;
+    for (auto& c : n.children)
+        if (c) mark_constant_evaluated(*c);
 }
 
 }  // namespace ir

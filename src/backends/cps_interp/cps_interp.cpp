@@ -4750,7 +4750,12 @@ private:
         // time here (#3247 defers those); evaluate it as the constant
         // evaluation it is, and restore the run-time answer when it
         // returns (`KRestoreConstantEvaluation`, below the activation).
-        if (fn.is_consteval && !const_eval_) {
+        // A call the lowering marked is constant-evaluated by its place
+        // (`mark_constant_evaluated`).
+        const bool marked = fn.is_constexpr && !is_entry && g_step_node
+            && g_step_node->kind == IrKind::Call && g_step_node->bool_value
+            && g_step_node->callee == &fn;
+        if ((fn.is_consteval || marked) && !const_eval_) {
             Ctrl restore = mk(Ctrl::KRestoreConstantEvaluation);
             restore.flag = false;
             restore.callee = &fn;
