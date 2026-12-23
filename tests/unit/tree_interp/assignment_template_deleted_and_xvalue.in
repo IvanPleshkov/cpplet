@@ -1,0 +1,56 @@
+// #2251: selection of an assignment operator template. A deleted forwarding
+// template beats the implicit copy for a non-const lvalue (seen by requires,
+// a void_t detection and is_assignable), a chained assignment runs the
+// implicit copy, a by-value template of a namespace-scope class template ties
+// and loses to it; `*it` through a class iterator whose reference type is an
+// rvalue reference or a value is not an lvalue; std::map and std::variant hold
+// an element that is copyable but not assignable.
+#include <iterator>
+#include <map>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+struct Fwd { template <class U> Fwd& operator=(U&&) = delete; };
+template <class T> concept SelfAssign = requires(T t, T s) { t = s; };
+struct Val { int x; template <class T> int operator=(T) { return 50; } };
+namespace N { template <class T> struct S { int x; template <class U> S& operator=(U) = delete; }; }
+struct NoCopy { NoCopy& operator=(const NoCopy&) = delete; };
+template <class T, class = void> struct Det : std::false_type {};
+template <class T> struct Det<T, std::void_t<decltype(std::declval<T&>() = std::declval<const T&>())>> : std::true_type {};
+template <class T, class R> struct GIt { T* p; R operator*() const { return static_cast<R>(*p); } };
+int f(const std::string&) { return 1; }
+int f(std::string&&) { return 2; }
+struct NA { int n; NA(int v) : n(v) {} NA(const NA&) = default; NA& operator=(const NA&) = delete; };
+int main() {
+    if (SelfAssign<Fwd>) return 50;
+    if (std::is_assignable_v<Fwd&, Fwd&> || std::is_assignable_v<Fwd&, int>) return 51;
+    if (!std::is_assignable_v<Fwd&, const Fwd&>) return 52;
+    if (Det<NoCopy>::value || !Det<int>::value || !Det<Fwd>::value) return 53;
+    Val a{1}, b{2}, c{42};
+    Val& r = (a = b = c);
+    if (&r != &a || a.x != 42 || b.x != 42) return 54;
+    N::S<int> s{1}, t{42};
+    s = t;
+    if (s.x != 42) return 55;
+    std::string str = "ok";
+    GIt<std::string, std::string&&> x{&str};
+    GIt<std::string, std::string> y{&str};
+    GIt<std::string, std::string&> z{&str};
+    if (f(*x) != 2 || f(*y) != 2 || f(*z) != 1) return 56;
+    std::vector<std::unique_ptr<int>> v;
+    v.push_back(std::make_unique<int>(42));
+    auto mi = std::make_move_iterator(v.begin());
+    std::unique_ptr<int> u;
+    u = *mi;
+    if (*u != 42 || v[0]) return 57;
+    std::map<int, NA> m;
+    m.emplace(1, NA(42));
+    if (m.begin()->second.n != 42) return 58;
+    std::variant<int, NA> w(NA(42));
+    auto w2 = w;
+    if (std::get<NA>(w2).n != 42) return 59;
+    return 42;
+}

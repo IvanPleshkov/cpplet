@@ -1,0 +1,24 @@
+// #3125: `std::ranges::iterator_t<std::vector<int>&>` is
+// `vector<int>::iterator` ([range.range]/1), so the type computed from the
+// `ranges::begin` / `ranges::end` call compares equal to the member type, and
+// `range_reference_t` of a vector is a reference.
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <utility>
+#include <vector>
+using V = std::vector<int>;
+static_assert(std::is_same_v<std::ranges::iterator_t<V&>, V::iterator>);
+int main() {
+    if (!std::is_reference_v<std::ranges::range_reference_t<V&>>) return 50;
+    if (!std::is_same_v<std::ranges::range_reference_t<const V&>, const int&>) return 51;
+    if (!std::is_same_v<std::ranges::iterator_t<V&>, V::iterator>) return 52;
+    if (!__is_same(decltype(std::ranges::begin(std::declval<V&>())), V::iterator)) return 53;
+    if (!std::is_same_v<std::ranges::iterator_t<const V&>, V::const_iterator>) return 54;
+    if (!std::is_same_v<std::ranges::range_reference_t<V&>, int&>) return 55;
+    if (!std::is_same_v<std::ranges::range_value_t<V&>, int>) return 56;
+    if (!std::is_same_v<std::iter_reference_t<V::iterator>, int&>) return 57;
+    if (!std::is_same_v<std::iter_reference_t<V::const_iterator>, const int&>) return 58;
+    if (!std::is_same_v<decltype(std::ranges::end(std::declval<V&>())), V::iterator>) return 59;
+    return 42;
+}

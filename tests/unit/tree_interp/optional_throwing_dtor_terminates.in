@@ -1,0 +1,19 @@
+// #3207 (3): the destructor of std::optional is noexcept, so an exception out
+// of the contained object's destructor calls std::terminate instead of
+// reaching the handler ([res.on.exception.handling]/3).
+#include <optional>
+struct Bomb {
+    int v;
+    Bomb(int k) : v(k) {}
+    Bomb(const Bomb&) = default;
+    ~Bomb() noexcept(false) { if (v == 2) throw 2; }
+};
+int main() {
+    { std::optional<Bomb> quiet(1); }
+    try {
+        std::optional<Bomb> o(2);
+    } catch (...) {
+        return 50;
+    }
+    return 51;
+}
