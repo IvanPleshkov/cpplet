@@ -1325,6 +1325,85 @@ bool direct_bases(const Declaration* cls, std::vector<BaseEdge>& out) {
     return aligned;
 }
 
+// Does `n`, written in the class scope `at`, name a template parameter?
+bool names_template_param(const Node& n, const Scope* at) {
+    if (n.kind == NodeKind::NameRef) {
+        if (n.is_dependent) return true;
+        for (const Scope* s = at; s; s = s->parent)
+            if (s->find_direct(n.text)) return s->kind == ScopeKind::TemplateParams;
+        return false;
+    }
+    for (const auto& c : n.children)
+        if (c && names_template_param(*c, at)) return true;
+    return false;
+}
+
+// A member `name` of a base of `cls` that is not instantiated yet, as the
+// template or the specialization the base names declares it; null when there is
+// none, with `unknown` set when a base of such a template is a type of its
+// arguments. A dependent base of the template `cls` is not searched ([temp.dep]/3).
+const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
+                                              std::string_view name, int depth, bool& unknown) {
+    if (!cls || depth > 64) return nullptr;
+    std::vector<BaseEdge> edges;
+    if (!direct_bases(cls, edges)) {
+        // An explicit specialization's bases are not on its declaration.
+        if (depth > 0) unknown = true;
+        return nullptr;
+    }
+    SmallVec<const Node*, 4> specs;
+    base_specs_of(cls, specs);
+    auto member_of = [&](Scope* in) -> const Declaration* {
+        if (in && scope_pred::is_template_params(in))
+            in = scope_pred::class_body_of_template_params(in);
+        const auto* own = in ? in->find_direct(name) : nullptr;
+        return own && !own->empty() ? own->front() : nullptr;
+    };
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const BaseEdge& e = edges[i];
+        const Node* id = specs[i] && !specs[i]->children.empty()
+            ? specs[i]->children[0].get() : nullptr;
+        const bool dependent = id && names_template_param(*id, cls->introduced_scope);
+        if (!e.base || !e.scope) {
+            if (depth > 0 && dependent) unknown = true;
+            continue;
+        }
+        if (depth == 0 && e.primary_scope && dependent) continue;
+        const Declaration* base = e.cls;
+        if (e.primary_scope) {
+            const auto& specializations = st.specializations_of(e.base);
+            if (id && id->kind == NodeKind::QualifiedName && !id->children.empty())
+                id = id->children.back().get();
+            SpecMatch pick;
+            bool decided = specializations.empty();
+            if (!decided && !dependent && id && id->kind == NodeKind::TemplateId
+                && id->children.size() > 1) {
+                std::vector<const Node*> args;
+                for (const auto& a : id->children[1]->children) args.push_back(a.get());
+                pick = select_specialization(st, *e.base, args);
+                decided = !pick.undecided && !pick.ambiguous && !pick.constraint_undecided;
+            }
+            Scope* in = e.scope;
+            if (decided && pick.spec) {
+                base = pick.spec;
+                in = pick.spec->introduced_scope;
+                if (in && scope_pred::is_template_params(in))
+                    in = scope_pred::class_body_of_template_params(in);
+                if (in && in->owning_decl) base = in->owning_decl;
+            }
+            if (const Declaration* d = member_of(in)) return d;
+            for (const Declaration* spec : specializations) {
+                if (decided) break;
+                if (const Declaration* d = spec ? member_of(spec->introduced_scope) : nullptr)
+                    return d;
+            }
+        }
+        if (const Declaration* d =
+                uninstantiated_base_member(st, base, name, depth + 1, unknown)) return d;
+    }
+    return nullptr;
+}
+
 bool has_virtual_base(const Declaration* cls, const Declaration* v,
                       int depth) {
     if (!cls || depth > 64) return false;
@@ -2326,6 +2405,24 @@ bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
     for (const Scope* s = from; s != nullptr; s = next(s)) {
         if (s != d->owning_scope) continue;
         return filters(s) && declared_after(d, at_);
+    }
+    return false;
+}
+
+const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
+                                              std::string_view name) {
+    bool unknown = false;
+    return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown);
+}
+
+bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
+                                  const Declaration& found, std::string_view name) {
+    for (const Scope* s = from; s && s != found.owning_scope;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        bool unknown = false;
+        if (member_lookup::uninstantiated_base_member(st, s->owning_decl, name, 0, unknown)
+            || unknown) return true;
     }
     return false;
 }

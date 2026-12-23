@@ -184,6 +184,17 @@ void collect_class_base_members(const Declaration* cls,
                                 bool* undecided = nullptr,
                                 bool inspect_primary_members = false);
 
+// The member `name` of a base of `cls` that is a specialization not
+// instantiated yet, as its template declares it; null when there is none.
+const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
+                                              std::string_view name);
+
+// Lookup of `name` from `from` found the namespace member `found`. May a base
+// class of a class between the two hide it with a member that no scope holds
+// yet, the base being a specialization that is not instantiated?
+bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
+                                  const Declaration& found, std::string_view name);
+
 // #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
 // E's non-static data members, which must ALL be direct members of E or
 // of the SAME base class of E, an unambiguous one (a single subobject).

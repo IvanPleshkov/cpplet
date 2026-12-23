@@ -1,0 +1,109 @@
+// A member inherited from a base that is a specialization hides a variable of an
+// enclosing namespace, although the base is instantiated after the name is
+// first looked up ([class.member.lookup], [basic.lookup.unqual]).
+long f = 7;
+constexpr int n = 7;
+template <class T> struct B {
+    char f = 1;
+    static constexpr int n = 1;
+    void set(int v) { f = v; }
+};
+template <class T> struct Derived : B<T> {};
+struct Plain {
+    char f = 1;
+};
+template <class T> struct Special { };
+template <> struct Special<int> {
+    char f = 1;
+};
+template <> struct Special<long> : Plain {};
+template <class T> struct Lacks {
+    char f = 1;
+};
+template <> struct Lacks<int> {};
+template <class T> struct Of : T {};
+
+struct Member : B<int> {
+    int x = f;
+    int a[n];
+    static constexpr int h = n + 1;
+    Member() {}
+    explicit Member(int) : x(f + 1) {}
+    int in_body() { return sizeof(f) + f; }
+    int out_of_line();
+    int assign() {
+        f = 3;
+        return this->f;
+    }
+    int lambda() {
+        auto l = [&] { return sizeof(f) + f; };
+        return l();
+    }
+    int by_this() {
+        auto l = [this](int k) {
+            set(k);
+            return f;
+        };
+        return l(6);
+    }
+    int nested() {
+        return [=] { return [=] { return f; }(); }();
+    }
+    int constant() {
+        return [] { return n; }();
+    }
+    int local() {
+        char f = 5;
+        return [&] { return f; }();
+    }
+};
+int Member::out_of_line() { return sizeof(f) + f; }
+static_assert(Member::h == 2);
+
+struct Two : Derived<int> {
+    int g() { return sizeof(f) + f; }
+};
+struct ByBase : Special<long> {
+    int g() { return sizeof(f) + f; }
+};
+struct BySpecial : Special<int> {
+    int g() { return [&] { return sizeof(f) + f; }(); }
+};
+struct ByPrimary : Special<char> {
+    int g() { return [&] { return f; }(); }
+};
+struct NoMember : Lacks<int> {
+    int g() { return [&] { return f; }(); }
+};
+struct ByArgument : Of<Plain> {
+    int g() { return sizeof(f) + f; }
+};
+// A dependent base is not searched: `f` is the variable ([temp.dep]/3).
+template <class T> struct Template : B<T> {
+    int g() { return f; }
+    int l() {
+        return [&] { return f; }();
+    }
+};
+
+int main() {
+    if (Member{}.x != 1 || Member{0}.x != 2) return 50;
+    if (sizeof(Member::a) != sizeof(int)) return 51;
+    if (Member{}.in_body() != 2) return 52;
+    if (Member{}.out_of_line() != 2) return 53;
+    if (Member{}.assign() != 3 || f != 7) return 54;
+    if (Member{}.lambda() != 2) return 55;
+    if (Member{}.by_this() != 6) return 56;
+    if (Member{}.nested() != 1) return 57;
+    if (Member{}.constant() != 1) return 58;
+    if (Member{}.local() != 5) return 59;
+    if (Two{}.g() != 2) return 60;
+    if (ByBase{}.g() != 2) return 61;
+    if (BySpecial{}.g() != 2) return 62;
+    if (ByPrimary{}.g() != 7) return 63;
+    if (NoMember{}.g() != 7) return 64;
+    if (ByArgument{}.g() != 2) return 65;
+    if (Template<int>{}.g() != 7) return 66;
+    if (Template<int>{}.l() != 7) return 67;
+    return 42;
+}

@@ -1698,7 +1698,9 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // (FuncDef's name slot etc.) are skipped — they
                 // introduce the Declaration rather than refer to it.
                 const Declaration* d = res.candidates.front();
-                if (!d->is_dependent) {
+                if (!d->is_dependent
+                    && !(d->kind == DeclKind::Variable
+                         && uninstantiated_base_may_hide(st, here, *d, node.text))) {
                     node.resolved_decl = d;
                 }
             } else if (!defining

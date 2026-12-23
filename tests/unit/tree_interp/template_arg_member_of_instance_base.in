@@ -1,0 +1,54 @@
+// A template argument that reads a constant of a base class not instantiated yet
+// waits for it: it selects the specialization, not the primary template.
+template <int> struct K {
+    static constexpr int v = 9;
+    using t = long;
+};
+template <> struct K<1> {
+    static constexpr int v = 1;
+    using t = char;
+};
+template <int> constexpr int k = 9;
+template <> constexpr int k<1> = 1;
+template <bool> struct Yes {
+    static constexpr int v = 9;
+};
+template <> struct Yes<true> {
+    static constexpr int v = 1;
+};
+
+template <class T> struct B {
+    static constexpr int f = 1;
+    enum { e = 1 };
+};
+template <class T> struct Is4 {
+    static constexpr bool value = sizeof(T) == 4;
+};
+template <class T> struct Trait : Is4<T> {};
+struct OfInt : Trait<int> {};
+struct OfChar : Trait<char> {};
+
+struct D : B<int> {
+    static constexpr int h = K<f>::v;
+    int a[K<f>::v];
+    K<f>::t x;
+    int bare() { return K<f>::v; }
+    int qualified() { return K<D::f>::v; }
+    int enumerator() { return K<e>::v; }
+    int variable() { return k<f>; }
+};
+static_assert(D::h == 1);
+
+int main() {
+    if (D{}.bare() != 1) return 50;
+    if (D{}.qualified() != 1) return 51;
+    if (D{}.enumerator() != 1) return 52;
+    if (D{}.variable() != 1 || k<D::f> != 1) return 53;
+    if (K<D::f>::v != 1 || K<D::e>::v != 1) return 54;
+    if (sizeof(D::a) != sizeof(int) || sizeof(D::x) != 1) return 55;
+    K<D::f>::t y = 0;
+    if (sizeof(y) != 1) return 56;
+    if (Yes<OfInt::value>::v != 1 || Yes<!OfInt::value>::v != 9) return 57;
+    if (Yes<OfChar::value>::v != 9 || Yes<!OfChar::value>::v != 1) return 58;
+    return 42;
+}

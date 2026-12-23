@@ -1399,6 +1399,21 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
         && !any_dependent_name_ref(a) && !fold_template_arg(a, *maps.ti)) {
         return true;
     }
+    // (5) a member of a base class that is an instance to be made: `f` or
+    // `D::f` for `struct D : B<int>`. The resolver binds the bare name then.
+    if (class_member_reads && a.kind == NodeKind::NameRef && !a.resolved_decl
+        && !a.is_dependent) {
+        return true;
+    }
+    if (class_member_reads && maps.st && a.kind == NodeKind::QualifiedName
+        && a.children.size() >= 2 && a.children.back()) {
+        const Node* owner = a.children[a.children.size() - 2].get();
+        const Declaration* cls = owner ? owner->resolved_decl : nullptr;
+        if (cls && cls->kind == DeclKind::Type
+            && uninstantiated_base_member(*maps.st, cls, a.children.back()->text)) {
+            return true;
+        }
+    }
     if (class_member_reads
         && a.kind == NodeKind::QualifiedName && a.children.size() >= 2) {
         for (std::size_t k = 0; k + 1 < a.children.size(); ++k) {
@@ -1418,7 +1433,13 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
     const std::size_t first = (class_member_reads
                                && a.kind == NodeKind::CallExpr)
                                   ? 1 : 0;   // a call: its arguments only
+    // A name that is part of a qualified name, the head of a template-id or a
+    // member's is no read of its own.
+    const bool names_only = a.kind == NodeKind::QualifiedName
+        || a.kind == NodeKind::TemplateId || a.kind == NodeKind::MemberAccess;
     for (std::size_t k = first; k < a.children.size(); ++k) {
+        if (names_only && a.children[k] && a.children[k]->kind == NodeKind::NameRef
+            && (a.kind != NodeKind::MemberAccess || k > 0)) continue;
         if (a.children[k]
             && arg_has_pending_fold(*a.children[k], maps,
                                     class_member_reads)) {

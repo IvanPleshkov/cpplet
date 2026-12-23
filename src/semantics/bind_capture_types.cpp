@@ -153,6 +153,18 @@ private:
 };
 thread_local ClosureClassIndex* ClosureClassIndex::current_ = nullptr;
 
+// Set while `bind_capture_types` runs: no base class that is a specialization
+// is instantiated then, and its members are the ones its template declares.
+thread_local SymbolTable* t_before_instantiation = nullptr;
+
+void inherited_members(const Declaration* cls, std::string_view name,
+                       std::vector<Declaration*>& out, bool& ambiguous) {
+    collect_class_base_members(cls, name, out, ambiguous);
+    if (!out.empty() || ambiguous || !t_before_instantiation) return;
+    if (const Declaration* d = uninstantiated_base_member(*t_before_instantiation, cls, name))
+        out.push_back(const_cast<Declaration*>(d));
+}
+
 Node* find_closure_class(Node& root, std::string_view name) {
     return ClosureClassIndex::find(root, name);
 }
@@ -423,8 +435,7 @@ void collect_member_decls(const Scope* cls, std::string_view name,
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    collect_class_base_members(cls->owning_decl, name, inherited,
-                               ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous);
     for (const Declaration* d : inherited) {
         if (d && (d->kind == DeclKind::Variable
                    || d->kind == DeclKind::Function)) {
@@ -460,8 +471,7 @@ bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    collect_class_base_members(cls->owning_decl, name, inherited,
-                               ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous);
     for (const Declaration* d : inherited) {
         if (d && d->kind == DeclKind::Enumerator) return true;
     }
@@ -490,8 +500,7 @@ bool class_member_is_type(const Scope* cls, std::string_view name) {
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    collect_class_base_members(cls->owning_decl, name, inherited,
-                               ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous);
     for (const Declaration* d : inherited) {
         if (d && d->kind == DeclKind::Type) return true;
     }
@@ -2299,6 +2308,10 @@ void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 
 void bind_capture_types(SymbolTable& st, Node& root) {
     const ClosureClassIndex index(root);
+    struct BeforeInstantiation {
+        explicit BeforeInstantiation(SymbolTable& st) { t_before_instantiation = &st; }
+        ~BeforeInstantiation() { t_before_instantiation = nullptr; }
+    } before_instantiation(st);
     // Pass 1 — default-capture expansion. `lower_lambdas` hoists each
     // closure class to the FRONT of its innermost enclosing namespace
     // body (Root when there is none), ahead of the user code the lambda
