@@ -1,0 +1,14 @@
+// The same with a body whose calls are of templates and whose blocks hide names.
+template<int N> struct K { static constexpr int v = 0; };
+template<> struct K<6> { static constexpr int v = 6; };
+template<class T> constexpr int g(T t) { return t * 2; }
+template<class T> constexpr int g(T* t) { return 1; }
+constexpr int nt(int n) { return g(n); }
+constexpr int nt2(int n) { int k = n; { int m = k; k = g(m); } return k; }
+template<class T> constexpr T sh(T n) { { T k = n; if (k > 100) return k; } { T k = n + n; return k; } }
+int main() {
+  if (K<nt(3)>::v != 6) return 50;
+  if (K<nt2(3)>::v != 6) return 51;
+  if (K<sh(3)>::v != 6) return 52;
+  return 42;
+}

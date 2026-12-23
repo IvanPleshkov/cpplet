@@ -5660,7 +5660,6 @@ void fold_per_instance_member_args(Node& n, SymbolTable& st,
         // CALL a constexpr function (`… / std::__ratio_gcd(N, D)`): its
         // value is asked as #3167 asks an array bound's, with the call's
         // parameters bound to its arguments.
-        const semantics::FoldCallArgumentsScope call_arguments;
         (void)fold_nttp_slot_to_value(a, st, tu_root);
     }
 }

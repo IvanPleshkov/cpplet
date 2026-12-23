@@ -1,10 +1,13 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/scope.h"
 #include "target/target.h"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -64,6 +67,20 @@ bool is_template_arg_literal(const Node& arg);
 // folder cannot answer. Its answer has size_t type; arithmetic, signedness
 // and short-circuiting remain the folder's responsibility.
 using SizeofQuery = std::function<std::optional<std::int64_t>(const Node&)>;
+// The definition a call overload resolution has not pinned yet runs: a
+// constexpr `function`, or for a function template `tree`, a copy with the
+// template's parameters replaced, filed nowhere. `names` are the
+// declarations of the copy's own parameters and variables, found in
+// `scopes`, the function's first. Neither is set when the call's definition is not known.
+struct SelectedDefinition {
+    const Declaration* function = nullptr;
+    NodePtr tree;
+    std::vector<std::unique_ptr<Scope>> scopes;
+    std::vector<std::unique_ptr<Declaration>> names;
+};
+// `constexpr_definition_of_call` (overload.h).
+using SelectedDefinitionQuery =
+    std::function<SelectedDefinition(const Node& call, Scope* scope)>;
 std::optional<std::int64_t> nttp_value(const Node& arg,
                                        const target::TargetInfo& ti,
                                        const SizeofQuery& sizeof_query = {});
@@ -479,23 +496,6 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
 // Every other operand answers false: the requirement keeps its
 // "satisfied".
 bool value_initialization_known_throwing(const Node& operand, SymbolTable& st);
-
-// #3139 — while one of these is alive, the folder binds a constexpr
-// function's parameters to its arguments (the #2945 CallExpr leg that
-// `evaluate_exception_condition` enables): a constraint atom's VALUE
-// ([temp.constr.atomic]/3) is a constant expression like a noexcept
-// condition, and `D / gcd(N, D)` behind `ratio<1, 1000>::den` is one.
-// Only around a VALUE question — never a template-argument key fold
-// (see `g_fold_call_arguments`).
-class FoldCallArgumentsScope {
-public:
-    FoldCallArgumentsScope();
-    ~FoldCallArgumentsScope();
-    FoldCallArgumentsScope(const FoldCallArgumentsScope&) = delete;
-    FoldCallArgumentsScope& operator=(const FoldCallArgumentsScope&) = delete;
-private:
-    bool prev_;
-};
 
 // Walks the AST and drops the dead branch of every `if constexpr`
 // whose condition folds to a literal. The IfStmt (marked at parse

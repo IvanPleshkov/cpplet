@@ -1556,6 +1556,59 @@ bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
     return false;
 }
 
+bool nested_nttp_arg_wants_evaluation(const Node& arg, const target::TargetInfo& ti,
+                                      int depth = 0);   // below
+bool any_dependent_name_ref(const Node& n);  // defined below
+
+// `n` holds a call that is evaluated.
+bool holds_call(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::LambdaExpr) return false;
+    if (n.kind == NodeKind::CallExpr) return true;
+    for (const auto& c : n.children)
+        if (c && holds_call(*c)) return true;
+    return false;
+}
+
+// The alias template `tid` names, or null.
+const Declaration* alias_template_of(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+        d = head.children.back()->resolved_decl;
+    return d && d->template_decl_node && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl
+        ? d : nullptr;
+}
+
+bool mentions_alias_template(const Node& n) {
+    if (alias_template_of(n)) return true;
+    for (const auto& c : n.children)
+        if (c && mentions_alias_template(*c)) return true;
+    return false;
+}
+
+// Replaces in `slot`, a copy of a type argument, each alias template-id
+// that stands for a class template-id with a value still to compute
+// (`kt<long, int>` with `template<class A, class B> using kt =
+// K<narrow<A, B>::value>;`) by what it stands for: the alias shows no
+// value, so nothing would evaluate it. True when something was replaced.
+bool expose_values_behind_aliases(NodePtr& slot, const target::TargetInfo& ti, int depth = 0) {
+    if (slot->kind == NodeKind::DecltypeExpr) return false;
+    if (const Declaration* alias = alias_template_of(*slot);
+        alias && depth < 8 && !any_dependent_name_ref(*slot)) {
+        NodePtr target = expand_alias_template_pattern(*slot, *alias);
+        if (target && (expose_values_behind_aliases(target, ti, depth + 1)
+                       || nested_nttp_arg_wants_evaluation(*target, ti))) {
+            slot = std::move(target);
+            return true;
+        }
+    }
+    bool changed = false;
+    for (NodePtr& c : slot->children)
+        if (c && expose_values_behind_aliases(c, ti, depth)) changed = true;
+    return changed;
+}
+
 // `decided` (optional, #2172): set when a Primary answer is PROVEN —
 // no specialisation, or every argument in a non-type slot is a value
 // (as written, or after this very evaluation, with nothing cut or
@@ -1592,6 +1645,32 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // (`as_written`) — the slot is not declined, because the descent
     // would fold the inner `cond<f(), …>::type` on the same guess the
     // moment it reaches it.
+    bool values_exposed = false;
+    if (!maps.st->specializations_of(primary).empty()) {
+        for (const Node*& r : requested) {
+            if (!r || !mentions_alias_template(*r)) continue;
+            NodePtr copy = deep_copy(*r);
+            if (!expose_values_behind_aliases(copy, *maps.ti)) continue;
+            r = copy.get();
+            pad_storage.push_back(std::move(copy));
+            values_exposed = true;
+        }
+        // `of<id(2)>` — a call is no fold of this pass, and overload
+        // resolution may have yet to select its function: the value is
+        // computed here.
+        for (std::size_t i = 0; i < requested.size(); ++i) {
+            const Node* r = requested[i];
+            if (!r || !holds_call(*r) || any_dependent_name_ref(*r)
+                || nttp_param_binds_object(*primary_tdecl.children[0], i))
+                continue;
+            auto holder = std::make_unique<Node>();
+            holder->kind = NodeKind::TemplateArgList;
+            holder->children.push_back(deep_copy(*r));
+            fold_template_arg_constants(*holder, *maps.st);
+            requested[i] = holder->children[0].get();
+            pad_storage.push_back(std::move(holder));
+        }
+    }
     const long undecided_type_picks = undecided_alias_pick_count();
     spec_match = select_specialization(*maps.st, *primary, requested);
     // #3002 #2918 — a pick kept on an UNDECIDED constraint is no
@@ -1632,7 +1711,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // argument list is re-matched and re-judged in `again` below.
     bool guessed = first_match_guessed;
     auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
-        return guessed || nttp_not_yet_a_value(req);
+        return guessed || values_exposed || nttp_not_yet_a_value(req);
     };
     auto primary_answer = [&](const std::vector<const Node*>& req) {
         if (some_nttp_arg_wants_evaluation(primary_tdecl, req, *maps.ti)) {
@@ -1753,6 +1832,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     const long undecided_again = undecided_alias_pick_count();
     SpecMatch again = select_specialization(*maps.st, *primary, evaluated);
     guessed = undecided_alias_pick_count() != undecided_again;
+    values_exposed = false;
     if (again.spec && again.spec->ast_node && !guessed) {
         maps.settled_picks.erase(fingerprint);
         spec_match = std::move(again);
@@ -5995,8 +6075,7 @@ namespace {
 // (`box<L<int>::n>`) has a non-type argument that wants evaluation
 // (`nttp_arg_wants_evaluation`, one level down).
 bool nested_nttp_arg_wants_evaluation(const Node& arg,
-                                      const target::TargetInfo& ti,
-                                      int depth = 0) {
+                                      const target::TargetInfo& ti, int depth) {
     if (depth > 8 || arg.kind == NodeKind::DecltypeExpr) return false;
     if (arg.kind == NodeKind::TemplateId) {
         if (const Node* tdecl = class_template_decl_of(arg)) {
@@ -6197,7 +6276,8 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
                 for (std::size_t i = 0; i < requested.size(); ++i) {
                     if (holder.children[i]
                         && nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info())
-                        && is_template_arg_literal(*holder.children[i])) {
+                        && (is_template_arg_literal(*holder.children[i])
+                            || canonical::enumeration_nttp_value(*holder.children[i], st.target_info()))) {
                         values[i] = std::move(holder.children[i]);
                     }
                 }

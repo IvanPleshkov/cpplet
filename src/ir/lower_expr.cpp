@@ -3837,7 +3837,6 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             // call: the AST folder answers it (the built-in below when it
             // cannot).
             if (semantics::operator_may_call_user_function(expr)) {
-                const semantics::FoldCallArgumentsScope call_arguments;
                 if (auto v = semantics::nttp_value(expr, module_->target.info, {})) return v;
             }
             auto inner = eval_int_constexpr(*expr.children[0], vars,
@@ -3864,7 +3863,6 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             // a constant's initializer). When it cannot, the built-in
             // arithmetic below answers, as before #1840.
             if (semantics::operator_may_call_user_function(expr)) {
-                const semantics::FoldCallArgumentsScope call_arguments;
                 if (auto v = semantics::nttp_value(expr, module_->target.info, {})) return v;
             }
             // Short-circuit for `&&` / `||`: don't evaluate RHS

@@ -24446,15 +24446,13 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
 // PRIMARY with `is_template` set and `return_type` only when that type
 // does not depend on the deduction. A callable-object re-target, an
 // ambiguous lookup or no single best → an empty pick.
-UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
-                                      const Node& callee,
-                                      Scope* scope,
-                                      const Node& args, bool require_usable_parameters) {
+// The function `callee(args)` selects, for the two questions below.
+static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, Scope* scope,
+                                          const Node& args, CallCandidates& cc) {
     if (callee.is_dependent || args.kind != NodeKind::ArgList) return {};
     for (const auto& c : args.children) {
         if (!c) return {};
     }
-    CallCandidates cc;
     if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)) {
         return {};
     }
@@ -24533,9 +24531,16 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     PickProbe probe;
     ObjectArg object;
     const bool object_known = implicit_this_object(cc, scope, object);
-    PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
-                                explicit_template_args_of(callee),
-                                nullptr, &probe, object_known ? &object : nullptr);
+    return pick_best(cc.functions, cc.args_v, st, scope, explicit_template_args_of(callee),
+                     nullptr, &probe, object_known ? &object : nullptr);
+}
+
+UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
+                                      const Node& callee,
+                                      Scope* scope,
+                                      const Node& args, bool require_usable_parameters) {
+    CallCandidates cc;
+    const PickResult pick = select_unevaluated_call(st, callee, scope, args, cc);
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
@@ -24582,6 +24587,132 @@ UnevaluatedPick pick_unevaluated_among(
     }
     if (!object_known) narrow_ref_qualified_members(all, member_access);
     PickProbe probe;
+semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
+                                                           Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
+        || !call.children[1])
+        return {};
+    if (!scope) {
+        // Asked away from the call: from where its pinned name is declared.
+        // A qualified name is looked up from its first component.
+        const Node* name = call.children[0].get();
+        if (name->kind == NodeKind::QualifiedName && !name->children.empty())
+            name = name->children.front().get();
+        if (name && name->kind == NodeKind::TemplateId && !name->children.empty())
+            name = name->children[0].get();
+        const Declaration* pinned = name ? name->resolved_decl : nullptr;
+        if (pinned) scope = pinned->owning_scope;
+        else if (!name || !name->ordinary_lookup_scope) return {};
+    }
+    CallCandidates cc;
+    const PickResult pick =
+        select_unevaluated_call(st, *call.children[0], scope, *call.children[1], cc);
+    semantics::SelectedDefinition def;
+    if (pick.concrete && !pick.template_decl) {
+        if (!pick.concrete->is_deleted) def.function = pick.concrete;
+        return def;
+    }
+    const Declaration* d = pick.template_decl;
+    if (!d || d->kind != DeclKind::Function || d->is_deleted
+        || (!d->is_constexpr && !d->is_consteval) || !d->ast_node
+        || d->ast_node->kind != NodeKind::FuncDef)
+        return {};
+    for (const auto& [name, bound] : pick.template_mapping)
+        if (!bound || tree_has_dependent_name_ref(*bound)) return {};
+    for (const auto& [name, pack] : pick.template_pack_mapping)
+        for (const Node* bound : pack)
+            if (!bound || tree_has_dependent_name_ref(*bound)) return {};
+    if (!st.specializations_of(d).empty()) {
+        const Node* params = d->template_decl_node && !d->template_decl_node->children.empty()
+            ? d->template_decl_node->children[0].get() : nullptr;
+        if (!params || !pick.template_pack_mapping.empty()) return {};
+        std::vector<const Node*> requested;
+        for (const auto& p : params->children) {
+            const Node* name = p && !p->children.empty() ? p->children.back().get() : nullptr;
+            for (const auto& c : p->children)
+                if (c && c->kind == NodeKind::NameRef && pick.template_mapping.count(c->text))
+                    name = c.get();
+            const auto it = name ? pick.template_mapping.find(name->text)
+                                 : pick.template_mapping.end();
+            if (it == pick.template_mapping.end()) return {};
+            requested.push_back(it->second);
+        }
+        const SpecMatch match = select_specialization(st, *d, requested);
+        if (match.ambiguous || match.undecided || match.constraint_undecided) return {};
+        if (match.spec) {
+            def.function = match.spec;
+            return def;
+        }
+    }
+    SubstitutionResult sr = substitute(*d->ast_node, pick.template_mapping,
+                                       pick.template_pack_mapping, st.target_info());
+    if (!sr.ok || !sr.tree) return {};
+    // `A...` / `A... a` stays one parameter in the copy: a parameter for each
+    // of the pack's types, where the body names no `a` to expand.
+    for (auto& list : sr.tree->children) {
+        if (!list || list->kind != NodeKind::ParamList || list->children.empty()
+            || !list->children.back() || !list->children.back()->is_pack) continue;
+        const NodePtr pack = std::move(list->children.back());
+        list->children.pop_back();
+        const auto types = pack->kind == NodeKind::ParamDecl && !pack->children.empty()
+            && pack->children[0] && pack->children[0]->kind == NodeKind::NameRef
+            ? pick.template_pack_mapping.find(pack->children[0]->text)
+            : pick.template_pack_mapping.end();
+        if (types == pick.template_pack_mapping.end()) return {};
+        const std::string_view name = pack->children.size() > 1 && pack->children[1]
+            ? pack->children[1]->text : std::string_view{};
+        const auto names_pack = [&](auto& self, const Node& n) -> bool {
+            if (n.kind == NodeKind::NameRef && n.text == name) return true;
+            for (const auto& c : n.children)
+                if (c && self(self, *c)) return true;
+            return false;
+        };
+        if (!name.empty() && names_pack(names_pack, *sr.tree)) return {};
+        for (const Node* type : types->second) {
+            auto param = std::make_unique<Node>();
+            param->kind = NodeKind::ParamDecl;
+            param->children.push_back(deep_copy(*type));
+            list->children.push_back(std::move(param));
+        }
+    }
+    // A substituted body's names are unpinned. Its parameters and variables
+    // get declarations of the copy, so that an argument `n - 1` of a nested
+    // call has a type and a value.
+    const auto open_scope = [&](Node& n, Scope* parent, ScopeKind kind) {
+        auto opened = std::make_unique<Scope>();
+        opened->kind = kind;
+        opened->parent = parent;
+        opened->target_info = &st.target_info();
+        opened->ast_node = &n;
+        def.scopes.push_back(std::move(opened));
+        return def.scopes.back().get();
+    };
+    const auto declare = [&](auto& self, Node& n, Scope* in) -> void {
+        n.is_dependent = false;
+        if (n.kind == NodeKind::Block || n.kind == NodeKind::ForStmt
+            || n.kind == NodeKind::IfStmt || n.kind == NodeKind::WhileStmt) {
+            Scope* own = open_scope(n, in, ScopeKind::Block);
+            in->children.push_back(own);
+            in = own;
+        }
+        if ((n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl)
+            && n.children.size() > 1 && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef && !n.children[1]->text.empty()) {
+            auto decl = std::make_unique<Declaration>();
+            decl->name = n.children[1]->text;
+            decl->owning_scope = in;
+            decl->ast_node = &n;
+            in->by_name[decl->name].push_back(decl.get());
+            def.names.push_back(std::move(decl));
+        }
+        for (auto& c : n.children)
+            if (c) self(self, *c, in);
+    };
+    declare(declare, *sr.tree, open_scope(*sr.tree, d->owning_scope, ScopeKind::Function));
+    def.tree = std::move(sr.tree);
+    return def;
+}
+
     PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {

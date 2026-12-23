@@ -20,6 +20,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
+#include "semantics/overload.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -160,6 +161,8 @@ struct EvalCtx {
     const target::TargetInfo* ti;
     EnumLeg leg = EnumLeg::PerInstanceOnly;
     const SizeofQuery* sizeof_query = nullptr;
+    const SelectedDefinitionQuery* selected_definition = nullptr;
+    Scope* call_scope = nullptr;   // where a call in the evaluated body stands
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
     std::size_t declared = 0;
@@ -184,14 +187,6 @@ struct EvalCtx {
     // read. Null elsewhere.
     const ConstantSubobject* this_object = nullptr;
 };
-
-// #2945 — set while a noexcept condition is evaluated
-// (`evaluate_exception_condition`): only then does the CallExpr leg bind
-// a constexpr function's parameters to its arguments. Every other
-// consumer (template-argument keys, enumerators, `if constexpr`) keeps
-// folding parameterless calls alone; widening it there changes registry
-// keys and needs the ladder.
-thread_local bool g_fold_call_arguments = false;
 
 // `depth` guards the #1186 constant-variable splice below against a
 // resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
@@ -991,6 +986,7 @@ const Node* enum_decl_of_type(const Node* t) {
 
 // Well-formed code never nests constant initializers this deep.
 constexpr int kMaxNameFoldDepth = 32;
+constexpr int kMaxFoldedCalls = 1 << 18;
 
 // A proven subobject of a constexpr aggregate with explicit positional
 // braces. Unsupported constructors, unions, bases, omitted clauses and brace
@@ -1114,7 +1110,7 @@ const Declaration* plain_class_of(const Node* type) {
 // initializer on a member no mem-initializer names.
 ConstantSubobject constructed_object(const Node& type, const std::vector<const Node*>& args,
                                      int depth, const EvalCtx& ctx) {
-    if (!g_fold_call_arguments || depth > kMaxNameFoldDepth || volatile_object_type(&type))
+    if (depth > kMaxNameFoldDepth || volatile_object_type(&type))
         return {};
     const Declaration* cls = plain_class_of(&type);
     const Node* body = class_body_of(cls);
@@ -1247,7 +1243,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
     }
     // #3339 — a prvalue of a class, `T{1}` / `T(1)`.
     if (expr.kind == NodeKind::CallExpr) {
-        if (!g_fold_call_arguments || expr.children.size() != 2 || !expr.children[0]
+        if (expr.children.size() != 2 || !expr.children[0]
             || !expr.children[1] || !plain_class_of(expr.children[0].get())) return {};
         const Node& type = *expr.children[0];
         const Node& args = *expr.children[1];
@@ -1631,6 +1627,16 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
                                const Node* bare_effect = nullptr) {
     const target::TargetInfo& ti = *ctx.ti;
     if (--budget < 0) return StmtResult::Unknown;
+    if (ctx.call_scope && !bare_effect) {
+        // A statement with a scope of its own: a call in it stands there.
+        for (Scope* own : ctx.call_scope->children) {
+            if (!own || own->ast_node != &s) continue;
+            EvalCtx inner = ctx;
+            inner.call_scope = own;
+            ++budget;
+            return exec_constexpr_stmt(s, frame, depth, inner, ret, budget);
+        }
+    }
     auto store = [&](std::size_t slot, const FoldedValue& v) {
         const Node* decl = frame[slot].first;
         const FoldedValue converted = cast_to_builtin(ti, decl->children[0].get(), v);
@@ -1828,7 +1834,8 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
 FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                                const std::vector<const Node*>& args, int depth,
                                const EvalCtx& ctx,
-                               const ConstantSubobject* this_object = nullptr) {
+                               const ConstantSubobject* this_object = nullptr,
+                               Scope* body_scope = nullptr) {
     const target::TargetInfo& ti = *ctx.ti;
     // #1840 — a result of ENUMERATION type (`constexpr Fl operator|(Fl,
     // Fl)`) is held as the enumeration's value, the way an enumeration
@@ -1857,7 +1864,15 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     const bool one_return = body->children.size() == 1 && body->children[0]
         && body->children[0]->kind == NodeKind::ReturnStmt
         && body->children[0]->children.size() == 1 && body->children[0]->children[0];
-    if (!one_return && !g_fold_call_arguments) return {};
+    // Calls of one evaluation, the outermost call's own included: `fib(40)`
+    // is a constant expression no translator has to finish ([expr.const]/5).
+    thread_local int active = 0;
+    thread_local int calls = 0;
+    struct Active {
+        Active() { if (active++ == 0) calls = 0; }
+        ~Active() { --active; }
+    } active_guard;
+    if (++calls > kMaxFoldedCalls) return {};
     ConstexprFrame bound;
     if (params->children.size() != args.size()) return {};
     for (std::size_t i = 0; i < params->children.size(); ++i) {
@@ -1891,6 +1906,9 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     }
     EvalCtx fresh(ti);
     fresh.leg = ctx.leg;
+    fresh.selected_definition = ctx.selected_definition;
+    fresh.call_scope = body_scope;
+    fresh.sizeof_query = ctx.sizeof_query;
     fresh.this_object = this_object;
     if (one_return) {
         if (!bound.empty()) fresh.params = &bound;
@@ -2433,6 +2451,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // The declared return type the result converts to; none
                 // for a lambda that deduces it.
                 const Node* ret_type = nullptr;
+                Scope* body_scope = nullptr;
                 // #2711 — `([] { return 3; })()`: the parenthesized callee
                 // names the same function or closure.
                 while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
@@ -2443,9 +2462,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     // capture (`noexcept([] { return true; }())`): its
                     // call operator is constexpr when it satisfies the
                     // requirements ([expr.prim.lambda.closure]/5), and
-                    // its body is run like a constexpr function's. Only
-                    // where call arguments are folded (a VALUE question).
-                    if (!g_fold_call_arguments || depth >= kMaxNameFoldDepth
+                    // its body is run like a constexpr function's.
+                    if (depth >= kMaxNameFoldDepth
                         || args.kind != NodeKind::ArgList || callee->children.empty()
                         || !callee->children[0]
                         || callee->children[0]->kind != NodeKind::CaptureList
@@ -2471,11 +2489,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     // #2711 — a constexpr MEMBER function called on a
                     // constant aggregate (`constexpr L lv{3}; lv.size()`):
                     // its body reads the object's members. Only `.` on an
-                    // object `constant_subobject` proves, only where call
-                    // arguments fold (a VALUE question), and only a
+                    // object `constant_subobject` proves, and only a
                     // non-static member function defined in its class.
                     if (callee->kind == NodeKind::MemberAccess) {
-                        if (!g_fold_call_arguments || callee->punct_id == PunctuatorId::Arrow
+                        if (callee->punct_id == PunctuatorId::Arrow
                             || callee->children.size() != 2 || !callee->children[0]
                             || !callee->children[1]) return {};
                         const ConstantSubobject object =
@@ -2503,18 +2520,35 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         return eval_function_body(d->ast_node, d->ast_node->children[0].get(),
                                                   arg_nodes, depth, ctx, &object);
                     }
+                    if (ctx.selected_definition && depth < kMaxNameFoldDepth
+                        && args.kind == NodeKind::ArgList
+                        && (d ? d->is_template
+                              : callee->kind == NodeKind::TemplateId
+                                    || callee->kind == NodeKind::NameRef
+                                    || callee->kind == NodeKind::QualifiedName)) {
+                        const SelectedDefinition def =
+                            (*ctx.selected_definition)(expr, ctx.call_scope);
+                        if (def.tree && !def.tree->children.empty() && def.tree->children[0]) {
+                            std::vector<const Node*> arg_nodes;
+                            for (const auto& a : args.children) arg_nodes.push_back(a.get());
+                            return eval_function_body(def.tree.get(), def.tree->children[0].get(),
+                                                      arg_nodes, depth, ctx, nullptr,
+                                                      def.scopes.front().get());
+                        }
+                        d = def.function;
+                    }
                     if (!d || (!d->is_constexpr && !d->is_consteval) || d->is_template
                         || !d->ast_node || depth >= kMaxNameFoldDepth
-                        || args.kind != NodeKind::ArgList
-                        || (!args.children.empty() && !g_fold_call_arguments)) return {};
+                        || args.kind != NodeKind::ArgList) return {};
                     fn = d->ast_node;
                     if (fn->kind != NodeKind::FuncDef) return {};
+                    body_scope = d->introduced_scope;
                     ret_type = fn->children.empty() ? nullptr : fn->children[0].get();
                     if (!ret_type) return {};
                 }
                 std::vector<const Node*> arg_nodes;
                 for (const auto& a : args.children) arg_nodes.push_back(a.get());
-                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx);
+                return eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope);
             }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {
@@ -2911,12 +2945,23 @@ namespace {
 // the integral fold below gives up on an enumeration-typed object, so
 // the argument used to stay the NAME `g2`: a key of its own (a decoy
 // beside `Z<int, 1>`) and no `Z<T, green>` partial specialisation.
-NodePtr enum_variable_enumerator(const Node& arg) {
+// `c ? E::a : E::b` is the arm a constant `c` takes.
+NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
+                                 const SizeofQuery* sizeof_query) {
     const Node* cur = &arg;
     for (int hop = 0; hop < 8 && cur; ++hop) {
         while (cur->kind == NodeKind::ParenExpr && cur->children.size() == 1
                && cur->children[0]) {
             cur = cur->children[0].get();
+        }
+        if (cur->kind == NodeKind::TernaryExpr && cur->children.size() == 3 && cur->children[0]) {
+            EvalCtx ctx(ti);
+            ctx.sizeof_query = sizeof_query;
+            const FoldedValue c = eval(*cur->children[0], 0, ctx);
+            if (c.kind != FoldedValue::Int && c.kind != FoldedValue::Bool) return nullptr;
+            const bool yes = c.kind == FoldedValue::Bool ? c.bool_val : c.int_val != 0;
+            cur = cur->children[yes ? 1 : 2].get();
+            continue;
         }
         if (cur->kind != NodeKind::NameRef
             && cur->kind != NodeKind::QualifiedName) {
@@ -2966,12 +3011,14 @@ NodePtr enum_variable_enumerator(const Node& arg) {
 }
 
 NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
-                            const SizeofQuery* sizeof_query) {
+                            const SizeofQuery* sizeof_query,
+                            const SelectedDefinitionQuery* selected_definition = nullptr) {
     if (is_template_arg_literal(arg)) return nullptr;
     NodePtr folded;
     if (sizeof_query) {
         EvalCtx ctx(ti);
         ctx.sizeof_query = sizeof_query;
+        ctx.selected_definition = selected_definition;
         const FoldedValue v = eval(arg, 0, ctx);
         if (v.kind == FoldedValue::Int) folded = make_int_lit(ti, v.int_val, arg, v.ity);
         else if (v.kind == FoldedValue::Bool) folded = make_bool_lit(v.bool_val, arg);
@@ -2990,8 +3037,7 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
             bare = bare->children[0].get();
         if (bare->kind != NodeKind::NameRef && bare->kind != NodeKind::QualifiedName)
             folded = fold_floating_constant(arg, ti);
-        else
-            folded = enum_variable_enumerator(*bare);
+        if (!folded) folded = enum_variable_enumerator(*bare, ti, sizeof_query);
     }
     // #2266: folding a short/character cast must preserve its actual
     // type, not the promoted evaluation type. Placeholder NTTPs keep
@@ -4758,11 +4804,6 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
     if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
         return std::nullopt;
     }
-    struct CallArguments {
-        bool prev = g_fold_call_arguments;
-        CallArguments() { g_fold_call_arguments = true; }
-        ~CallArguments() { g_fold_call_arguments = prev; }
-    } call_arguments;
     if (NodePtr folded = try_fold_constant(condition, st.target_info())) {
         if (const auto v = literal_truth(*folded)) return v;
     }
@@ -4860,14 +4901,6 @@ bool value_initialization_known_throwing(const Node& operand, SymbolTable& st) {
     const std::optional<bool> v = evaluate_exception_condition(*spec->children[0], st,
                                                                where ? where : &st.root());
     return v && !*v;
-}
-
-FoldCallArgumentsScope::FoldCallArgumentsScope()
-    : prev_(g_fold_call_arguments) {
-    g_fold_call_arguments = true;
-}
-FoldCallArgumentsScope::~FoldCallArgumentsScope() {
-    g_fold_call_arguments = prev_;
 }
 
 void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {
@@ -5195,12 +5228,13 @@ namespace {
 // a REFERENCE parameter's slot is left as written (#2698).
 void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
                                    const SizeofQuery* q,
+                                   const SelectedDefinitionQuery* calls = nullptr,
                                    const Node* owner = nullptr) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
             if (owner && template_arg_binds_object(*owner, i)) continue;
-            if (auto folded = fold_template_arg_q(arg, ti, q)) {
+            if (auto folded = fold_template_arg_q(arg, ti, q, calls)) {
                 n.children[i] = std::move(folded);
             }
         }
@@ -5214,12 +5248,12 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
     if (q && n.kind == NodeKind::TemplateNonTypeParam && n.children.size() > 2
         && n.children[2] && !is_template_arg_literal(*n.children[2])
         && !try_fold_constant(*n.children[2], ti)) {
-        if (auto folded = fold_template_arg_q(*n.children[2], ti, q))
+        if (auto folded = fold_template_arg_q(*n.children[2], ti, q, calls))
             n.children[2] = std::move(folded);
     }
     const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
-        if (c) fold_template_arg_constants_q(*c, ti, q, child_owner);
+        if (c) fold_template_arg_constants_q(*c, ti, q, calls, child_owner);
     }
     // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
     // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
@@ -5237,7 +5271,10 @@ void fold_template_arg_constants(Node& n, SymbolTable& st) {
     const SizeofQuery q = [&st](const Node& query) {
         return ast_sizeof_query(query, st, nullptr);
     };
-    fold_template_arg_constants_q(n, st.target_info(), &q);
+    const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* scope) {
+        return constexpr_definition_of_call(st, call, scope);
+    };
+    fold_template_arg_constants_q(n, st.target_info(), &q, &calls);
     fold_concept_id_template_args(n, st);
 }
 
@@ -5539,7 +5576,6 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     // The bound's VALUE, an enumerator's included (`int[e2]` is
     // `int[2]`): it is a size, never an argument keyed by its spelling.
     ctx.leg = EnumLeg::Any;
-    const FoldCallArgumentsScope call_arguments;
     const FoldedValue v = eval(*bound, 0, ctx);
     long long value = 0;
     if (v.kind == FoldedValue::Bool) {   // `int[Yes<int>]`

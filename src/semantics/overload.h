@@ -8,6 +8,7 @@
 
 #include "semantics/ref_binding.h"
 #include "semantics/substitute.h"
+#include "semantics/fold_constants.h"
 
 class SymbolTable;
 class InstanceRegistry;
@@ -363,6 +364,11 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 // same-name set, ranked as `resolve_member_call` ranks it.
 // `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
 // lone member, so a NON-VIABLE one is no pick (the operator arm of
+// The definition of the constexpr function `call` selects
+// (`SelectedDefinition`, fold_constants.h). None when no constexpr function
+// is selected or a template argument is a pack or still dependent.
+semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
+                                                           Scope* scope);
 // deduce.cpp, where a lone member answered regardless turned an
 // expression-SFINAE default silent).
 UnevaluatedPick pick_unevaluated_among(

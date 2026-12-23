@@ -7,6 +7,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/constraint.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -1432,6 +1433,31 @@ bool parenthesized_declarator_shape(const Node& n, Scope* scope,
 // lambda's body, whose names are evaluated for the lambda.
 thread_local int g_unevaluated_operand_depth = 0;
 
+// Depth of template argument lists around the node `mark_walk` is visiting;
+// reset like the above.
+thread_local int g_template_argument_depth = 0;
+
+// A template argument's value is asked for before overload resolution runs
+// on the program (`V<k(1L)>` with `k(int)` and `k(long)`): pin the overload
+// such a call selects, as a lone function is pinned.
+void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope* here) {
+    if (g_template_argument_depth == 0 || g_unevaluated_operand_depth != 0
+        || call.children.size() != 2 || !call.children[0] || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList)
+        return;
+    Node* name = call.children[0].get();
+    if (name->resolved_decl) return;
+    if (name->kind == NodeKind::QualifiedName && !name->children.empty())
+        name = name->children.back().get();
+    if (!name || name->kind != NodeKind::NameRef || name->resolved_decl
+        || tree_has_dependent_name_ref(call))
+        return;
+    const UnevaluatedPick pick =
+        pick_unevaluated_call(st, *call.children[0], here, *call.children[1]);
+    if (pick.decl && !pick.is_template && pick.decl->kind == DeclKind::Function)
+        name->resolved_decl = pick.decl;
+}
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -2005,7 +2031,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
 
     struct UnevaluatedDepth {
         int saved = g_unevaluated_operand_depth;
+        int saved_template_argument = g_template_argument_depth;
         explicit UnevaluatedDepth(NodeKind k) {
+            if (k == NodeKind::TemplateArgList) ++g_template_argument_depth;
+            else if (k == NodeKind::LambdaExpr) g_template_argument_depth = 0;
             if (k == NodeKind::SizeofExpr || k == NodeKind::DecltypeExpr
                 || k == NodeKind::NoexceptExpr) {
                 ++g_unevaluated_operand_depth;
@@ -2013,7 +2042,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 g_unevaluated_operand_depth = 0;
             }
         }
-        ~UnevaluatedDepth() { g_unevaluated_operand_depth = saved; }
+        ~UnevaluatedDepth() {
+            g_unevaluated_operand_depth = saved;
+            g_template_argument_depth = saved_template_argument;
+        }
     } unevaluated_depth{node.kind};
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (node.children[i]) {
@@ -2039,6 +2071,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                       child_declaration_head);
         }
     }
+    if (node.kind == NodeKind::CallExpr) pin_overload_in_template_argument(st, node, here);
     // #2729 — [temp.dep.type]/10: `decltype(e)` with a type-dependent
     // `e` is a dependent type. No NameRef under it carries the flag
     // when `e` names a VARIABLE of dependent type (`decltype(u)` for

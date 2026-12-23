@@ -1,0 +1,25 @@
+// #3288
+constexpr int cx(int n) { return n * 3; }
+constexpr int cy(int n) { return n + 1000; }
+constexpr int G = 5;
+enum E { EV = 2 };
+template<int N, int M = cx(N)> int over2() { return M; }             // two overloads, both defaulted
+template<int N, int M = cy(N)> int over2(int) { return M; }
+template<int N, int M = cx(N)> int dx() { return M; }
+template<int N> int dx(int k) { return N + k; }                       // an overload without the default
+template<class T, int M = cx(sizeof(T))> int st() { return M; }       // a type parameter comes first
+template<int N, class T = int, int M = cx(N)> int mixed() { return M + (int)sizeof(T); }
+template<int N, int M = cx(N) + G + EV> int ops() { return M; }       // non-call operands in the default
+template<int N, int M = cx(N)> int dy() { return M; }
+template<int N> int user() { return dy<N>(); }                       // the call is in a template body
+int main() {
+  if (dy<4>() != 12) return 60;                                       // control: already right
+  if (over2<1>() != 3) return 50;
+  if (over2<1>(0) != 1001) return 51;
+  if (dx<5>() != 15) return 52;
+  if (st<short>() != 6) return 53;
+  if (mixed<1>() != 3 + (int)sizeof(int)) return 54;
+  if (ops<1>() != 10) return 55;
+  if (user<2>() != 6) return 56;
+  return 42;
+}

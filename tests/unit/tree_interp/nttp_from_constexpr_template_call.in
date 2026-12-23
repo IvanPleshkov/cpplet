@@ -1,0 +1,46 @@
+// The value of a non-type template argument that is a call of a constexpr
+// function template, or of one of several overloads, selects the explicit
+// specialization.
+template<int N> struct K { static constexpr int v = 0; };
+template<> struct K<6> { static constexpr int v = 6; };
+template<> struct K<10> { static constexpr int v = 10; };
+template<> struct K<24> { static constexpr int v = 24; };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class T> constexpr int sum(T n) { int s = 0; for (int i = 0; i <= n; ++i) s += i; return s; }
+template<int N> constexpr int fact() { if constexpr (N <= 1) return 1; else return N * fact<N - 1>(); }
+template<class T> constexpr int pick(T) { return 6; }
+template<class T> constexpr int pick(T*) { return 10; }
+constexpr int pick(char) { return 24; }
+template<class T, int N = 6> constexpr int dflt() { return N; }
+template<class T> constexpr int sz() { return sizeof(T) + 2; }
+template<class T> constexpr int spec() { return 1; }
+template<> constexpr int spec<int>() { return 6; }
+namespace N { template<class T> constexpr int f(T t) { T u = t; u += 1; return u; } namespace M { template<class T> constexpr int f(T) { return 10; } } }
+struct S { template<class T> static constexpr int m(T t) { return t * 2; } };
+template<class T> constexpr int outer(T t) { return sum(t) + 0; }
+template<class T> struct D { static constexpr int v = K<sum(T(3))>::v; using t = K<dflt<T>()>; };
+template<class... A> constexpr int cnt(A...) { return sizeof...(A); }
+template<int N> struct B { static constexpr int v = N; };
+int* p;
+int main() {
+  if (K<sum(3)>::v != 6) return 50;
+  if (K<fact<4>()>::v != 24) return 51;
+  if (K<pick(1)>::v != 6) return 52;
+  if (K<pick((int*)nullptr)>::v != 10) return 53;
+  if (K<pick('a')>::v != 24) return 54;
+  if (K<dflt<char>()>::v != 6) return 55;
+  if (K<sz<int>()>::v != 6) return 56;
+  if (K<sz<long long>()>::v != 10) return 57;
+  if (K<spec<int>()>::v != 6) return 58;
+  if (K<N::f(5)>::v != 6) return 59;
+  if (K<N::M::f(5)>::v != 10) return 60;
+  if (K<S::m(3)>::v != 6) return 61;
+  if (K<outer(3)>::v != 6) return 62;
+  if (D<int>::v != 6) return 63;
+  if (D<int>::t::v != 6) return 64;
+  if (K<cnt(1, 2, 3) + 3>::v != 6) return 65;
+  if (!same<B<sum(3)>, B<6>>::v) return 66;
+  B<sum(4)> x; B<10> y = x; if (y.v != 10) return 67;
+  return 42;
+}

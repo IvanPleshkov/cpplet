@@ -992,7 +992,6 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // arguments, so a call the resolver pinned only now
                     // (`count(x)` / `len("xy")` to their instances, a
                     // member call `lv.size()`) is evaluated too.
-                    const semantics::FoldCallArgumentsScope call_arguments;
                     v = semantics::nttp_value(
                         *t.children[1], module_->target.info,
                         [this](const Node& q) {

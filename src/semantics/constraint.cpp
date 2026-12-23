@@ -4074,7 +4074,6 @@ ConstraintResult evaluate_constraint(const Node& expr,
             }
             // #3339 — `p.big(1)`, `is_even(4)`: a call the constant folder
             // computes, when its value is a `bool`.
-            const semantics::FoldCallArgumentsScope call_arguments;
             NodePtr value = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (value && value->kind == NodeKind::BoolLit) {
                 const bool v = (value->keyword_id == KeywordId::True);
@@ -4110,7 +4109,6 @@ ConstraintResult evaluate_constraint(const Node& expr,
             fold_intrinsic_operands_in_place(*sub.tree, st, scope);
             // #3139 — the atom's VALUE: a constexpr call with arguments
             // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).
-            const semantics::FoldCallArgumentsScope call_arguments;
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

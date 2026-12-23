@@ -1,0 +1,26 @@
+// #3266 — a type argument whose value is a constexpr call or an overloaded
+// operator of an enumeration is the type the literal names.
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+constexpr int cti(int x) { return x * 2; }
+constexpr long ctw(long x) { return x * 2; }
+template<int N> struct B { static constexpr int v = N; };
+enum U { ua = 1, ub = 2 };
+enum class S { a = 1, b = 2 };
+constexpr S operator|(S x, S y) { return S(int(x) | int(y) | 8); }
+template<S X> struct BS { static constexpr int v = int(X); };
+enum V : int { va = 1, vb = 2 };
+constexpr V operator|(V x, V y) { return V(int(x) | int(y) | 16); }
+template<V X> struct BV { static constexpr int v = int(X); };
+using A1 = B<cti(3)>;  using A2 = B<ctw(3)>;  using A3 = B<ua | ub>;
+using A4 = BS<S::a | S::b>;  using A5 = BV<va | vb>;  using A6 = B<1 + 2>;
+int main() {
+  int r = 0;
+  if (!same<A1, B<6>>::v) r |= 1;
+  if (!same<A2, B<6>>::v) r |= 2;
+  if (!same<A3, B<3>>::v) r |= 4;
+  if (!same<A4, BS<S(11)>>::v) r |= 8;
+  if (!same<A5, BV<V(19)>>::v) r |= 16;
+  if (!same<A6, B<3>>::v) r |= 32;
+  return 42 + r;
+}
