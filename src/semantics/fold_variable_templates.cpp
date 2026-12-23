@@ -5763,6 +5763,10 @@ constexpr int kMaxSlotRetries = kMaxInlineDepth;
 // A variable template that grows (`x<N> = x<N> + 0`) leaves an expression as
 // deep as this, which every later pass reads.
 constexpr int kMaxVariableInlineDepth = 256;
+// The value of a member read outside a template argument is left to the
+// instance after so many levels: an endless `Q<N>::v = Q<N - 1>::v + …`
+// leaves an expression as deep.
+constexpr int kMaxExpressionInlineDepth = 64;
 
 // A slot whose VALUE becomes part of a type, converted to a type of its
 // own: an array bound (every dimension, in a declarator, an alias, a
@@ -6208,6 +6212,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 break;
             }
             maps.cur_inline_depth = inline_depth;   // #2058 F2
+            if (inline_depth >= kMaxExpressionInlineDepth && maps.template_arg_depth == 0
+                && maps.template_arg_nesting == 0 && child->kind == NodeKind::QualifiedName) {
+                ++maps.bound_cuts;
+                break;
+            }
             // A member template named through a class is read as the
             // member of that class, never as a namesake.
             if (maps.st && names_member_template_head(*child, true)
