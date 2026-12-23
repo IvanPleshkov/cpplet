@@ -370,6 +370,10 @@ UnevaluatedPick pick_unevaluated_among(
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates = 2);
 
+// Is the object that `member_access` names its member in PROVABLY const?
+// Through `->` of a class too (`p->` with `p` a `shared_ptr<const C>`).
+bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st);
+
 // #2235 — a call by name whose explicit template-argument list is
 // longer than EVERY candidate's (pack-free) template-parameter list:
 // ill-formed by count alone ([temp.deduct]/2), so every SFINAE context

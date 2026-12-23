@@ -10125,6 +10125,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         break;
                     }
                 }
+                // The type of `a.m` does not carry the cv of `a`.
+                if (!recv_is_const && hit->size() > 1)
+                    recv_is_const = member_object_is_const(expr, scope, st);
                 const Declaration* matching_cv = nullptr;
                 const Declaration* any_concrete = nullptr;
                 int n_concrete = 0;

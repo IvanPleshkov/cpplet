@@ -10,6 +10,7 @@ struct M {
 };
 struct C { M m; };
 template <class T> struct P { T* p; T* operator->() const { return p; } T& operator*() const { return *p; } };
+template <class T> auto give(T& t) { return t; }
 struct H { P<const C> c; const C* r; };
 template <class T> struct is { static constexpr int v = 0; };
 template <> struct is<const int*> { static constexpr int v = 1; };
@@ -31,5 +32,9 @@ int main() {
     if (!is<decltype(a)>::v || *a != 2) return 59;
     auto b = n->m.b();
     if (*b != 1) return 60;
+    // An argument with no type yet: the first guess is by constness alone.
+    int one = 1;
+    auto e = k.c->m.f(give(one));
+    if (!is<decltype(e)>::v || *e != 2) return 61;
     return 42;
 }

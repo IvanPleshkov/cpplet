@@ -24469,6 +24469,11 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
+bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {
+    ObjectArg object;
+    return member_object_arg(member_access, scope, object, &st) && object.is_const;
+}
+
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
 // ranks (`member_call_candidates`: concrete methods AND member
 // templates) ranked as it ranks: #2043 — the receiver is the implicit
