@@ -341,7 +341,7 @@ Node* find_operator_def(Node& classbody) {
 // template-parameter kinds: the name is children[0] for a type
 // parameter, children[1] for a non-type / template-template one, and
 // `Node::text` when the parser left it there (ast.h:249).
-void collect_closure_tparam_names(Node& classbody,
+void collect_closure_tparam_names(const Node& classbody,
                                   std::unordered_set<std::string_view>& out) {
     for (auto& c : classbody.children) {
         if (!c) continue;
@@ -2237,6 +2237,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
     if (params) {
         collect_decl_names(*params, shadowed, /*descend_lambdas=*/false);
     }
+    collect_closure_tparam_names(classbody, shadowed);
     collect_capture_field_names(classbody, shadowed);
     collect_site_scope_names(site_scope, outer_class_scope, site, shadowed);
     // The body's OWN declarations hide per reference (#870 r3).

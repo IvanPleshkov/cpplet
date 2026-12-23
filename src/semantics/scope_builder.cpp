@@ -3027,7 +3027,8 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     }
 }
 
-// LambdaExpr children = (CaptureList, ParamList, [ReturnType], Body).
+// LambdaExpr children = (CaptureList, [TemplateParamList], ParamList,
+// [ReturnType], Body).
 // Tier 1 of B1: open a function-like inner scope and register the
 // lambda's params + named captures there, then walk the body. We
 // don't yet synthesise a closure-type class with `operator()` — that
@@ -3043,10 +3044,24 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
 void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
     if (le.children.size() < 3) return;
     const Node& captures = *le.children[0];
-    const Node& params = *le.children[1];
+    const Node* tparams = le.children[1]->kind == NodeKind::TemplateParamList
+        ? le.children[1].get() : nullptr;
+    const Node& params = *le.children[tparams ? 2 : 1];
 
     Scope* inner = st.make_scope(ScopeKind::Function, parent, &le);
     st.bind_node_scope(&le, inner);
+    // `[]<class a>(a x)`: they hide the names of the enclosing scopes
+    // ([basic.scope.temp]).
+    if (tparams) {
+        for (const auto& p : tparams->children) {
+            const Node* name = p ? ast_helpers::template_param_name_node(*p) : nullptr;
+            const std::string_view pn = name ? name_of(*name, st) : std::string_view{};
+            if (pn.empty()) continue;
+            Declaration* d = st.make_declaration(pn, DeclKind::TemplateParam, inner, p.get());
+            d->location = p->start_loc;
+            d->is_dependent = true;
+        }
+    }
     if (g_call_rereads && !le.text.empty()) {
         g_call_rereads->lambda_sites.emplace_back(le.text, parent);
     }

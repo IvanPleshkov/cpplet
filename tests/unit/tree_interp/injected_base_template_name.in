@@ -1,0 +1,27 @@
+// [temp.local]/1: in a class derived from `B<int>`, `B` names that
+// specialisation; it does not deduce anew.
+template <class T> struct B {
+    T v;
+    B(T x = 7) : v(x) {}
+};
+struct D : B<int> {
+    D() : B(5) {}
+    B copy() { return *this; }
+    int made() { B b(3.9); return b.v; }
+    int size() { return sizeof(B); }
+    static int take(const B& b) { return b.v; }
+};
+template <class T> struct Other : B<T> {
+    int made() { typename Other::B b(2.5); return int(b.v * 2); }
+};
+
+int main() {
+    D d;
+    if (d.v != 5 || d.copy().v != 5) return 50;
+    if (d.made() != 3) return 51;
+    if (!__is_same(decltype(d.copy()), B<int>)) return 52;
+    if (d.size() != sizeof(int)) return 53;
+    if (D::take(d) != 5) return 54;
+    if (Other<double>{}.made() != 5) return 55;
+    return 42;
+}

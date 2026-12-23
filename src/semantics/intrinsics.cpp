@@ -401,6 +401,12 @@ bool names_member_through_class(const Node& operand) {
     return false;
 }
 
+bool names_template_id(const Node& n) {
+    if (n.kind == NodeKind::TemplateId) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_template_id(*c); });
+}
+
 bool contains_dependent_node(const Node& n) {
     if (n.is_dependent) return true;
     for (const auto& c : n.children) {
@@ -1198,6 +1204,41 @@ bool null_base_awaits_specialization(const Declaration& cls,
     for (std::size_t i = 0; i < specs.size(); ++i)
         if (!concrete[i] && spells(specs[i], spells)) return true;
     return false;
+}
+
+// What a class template says about its bases before its arguments are read.
+enum class UnboundBases { Unknown, None, Fixed };
+
+UnboundBases bases_whatever_the_arguments(const Declaration& primary, const SymbolTable& st) {
+    const auto specs_of = [](const Declaration& cls, std::vector<const Node*>& out) {
+        if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl || !class_body_of(&cls)) return false;
+        for (const auto& c : cls.ast_node->children) {
+            if (c && c->kind == NodeKind::BaseSpec) out.push_back(c.get());
+            if (c && c->kind == NodeKind::BaseSpecList)
+                for (const auto& b : c->children) if (b) out.push_back(b.get());
+        }
+        return true;
+    };
+    std::vector<const Node*> own, others;
+    if (!specs_of(primary, own)) return UnboundBases::Unknown;
+    const auto& versions = st.specializations_of(&primary);
+    for (const Declaration* v : versions)
+        if (!v || !specs_of(*v, others)) return UnboundBases::Unknown;
+    if (own.empty() && others.empty()) return UnboundBases::None;
+    if (!versions.empty()) return UnboundBases::Unknown;
+    for (const Node* b : own)
+        if (b->is_pack || contains_dependent_node(*b)) return UnboundBases::Unknown;
+    return UnboundBases::Fixed;
+}
+
+// The class template a template-id names, null when its head is no pin.
+const Declaration* template_named(const Node& id) {
+    if (id.kind != NodeKind::TemplateId || id.children.empty() || !id.children[0]) return nullptr;
+    const Node* head = id.children[0].get();
+    if (!head->resolved_decl && head->kind == NodeKind::QualifiedName && !head->children.empty()
+        && head->children.back()) head = head->children.back().get();
+    const Declaration* c = head->resolved_decl;
+    return c && c->kind == DeclKind::Type && c->is_template ? c : nullptr;
 }
 
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
@@ -4663,8 +4704,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             || same_canonical_type(lhs_n, rhs_n, st.target_info())) {
             return make_bool_lit(true, call);
         }
-        return make_bool_lit(
-            types_equal_with_identity(*lhs, *rhs, st.target_info()), call);
+        if (types_equal_with_identity(*lhs, *rhs, st.target_info()))
+            return make_bool_lit(true, call);
+        // An argument naming a constant is that constant's value
+        // ([temp.type]/1: `K<n>` is `K<3>`); the pass that folds arguments
+        // runs after this one.
+        if (!names_template_id(*lhs) && !names_template_id(*rhs)) return make_bool_lit(false, call);
+        NodePtr lv = deep_copy(lhs_n), rv = deep_copy(rhs_n);
+        semantics::fold_template_arg_constants(*lv, st);
+        semantics::fold_template_arg_constants(*rv, st);
+        return make_bool_lit(types_equal_with_identity(*lv, *rv, st.target_info())
+                                 || same_canonical_type(*lv, *rv, st.target_info()), call);
     }
     if (name == "__is_integral") {
         // [basic.fundamental] integer types: every kind the ONE mapping
@@ -5123,8 +5173,35 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const Node* b = unwrap_type(args.children[0].get());
         const Node* d = unwrap_type(args.children[1].get());
         if (!b || !d) return make_bool_lit(false, call);
-        const Declaration* bd = resolve_type_name(*b, st, nullptr);
-        const Declaration* dd = resolve_type_name(*d, st, nullptr);
+        // A template-id names its instance, which may not exist yet.
+        bool awaits = false;
+        const auto class_named = [&](const Node& t) -> const Declaration* {
+            const Declaration* c = resolve_type_name(t, st, nullptr);
+            if (t.kind != NodeKind::TemplateId || (c && !c->is_template)) return c;
+            const Declaration* inst = class_instance_for_type(t, st, nullptr, st.instance_registry());
+            if (!inst || inst->is_template) awaits = true;
+            return inst;
+        };
+        const Declaration* bd = class_named(*b);
+        const bool base_awaits = awaits;
+        const Declaration* dd = class_named(*d);
+        // Before the instance exists its bases are still known when no
+        // argument decides them: every version of the template has none, or
+        // the only one names them without its parameters.
+        if (awaits && !base_awaits && !dd) {
+            const Declaration* primary = template_named(*d);
+            const auto settled = primary ? bases_whatever_the_arguments(*primary, st)
+                                         : UnboundBases::Unknown;
+            const bool other_template = b->kind != NodeKind::TemplateId
+                || (template_named(*b) && template_named(*b) != primary);
+            if (settled == UnboundBases::None && other_template)
+                return make_bool_lit(false, call);
+            if (settled == UnboundBases::Fixed && other_template) {
+                dd = primary;
+                awaits = false;
+            }
+        }
+        if (awaits && !t_final_fold) return nullptr;
         if (!bd || !dd) return make_bool_lit(false, call);
         auto is_non_union_class = [](const Declaration* x) {
             if (!x || x->kind != DeclKind::Type || !x->ast_node) return false;
@@ -5147,7 +5224,6 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // yet makes a "no" wait for a later fold.
         std::vector<const Declaration*> stack{dd};
         std::vector<const Declaration*> seen;
-        bool awaits = false;
         while (!stack.empty()) {
             const Declaration* cur = stack.back();
             stack.pop_back();

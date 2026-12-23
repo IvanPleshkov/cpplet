@@ -249,6 +249,67 @@ bool names_injected_class(const Node& type_n, const Declaration* d,
     return false;
 }
 
+// The base of `cls`, direct or not, that is a specialisation of the class
+// template `tmpl` and is written without template parameters; null when there
+// is none or a base on the way is not known.
+const Node* specialised_base(const Declaration* cls, const Declaration* tmpl, int depth) {
+    const Node* decl = cls ? cls->ast_node : nullptr;
+    if (!decl || decl->kind != NodeKind::ClassDecl || depth > 16) return nullptr;
+    std::vector<const Node*> specs;
+    for (const auto& c : decl->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) specs.push_back(c.get());
+        if (c->kind == NodeKind::BaseSpecList)
+            for (const auto& b : c->children)
+                if (b && b->kind == NodeKind::BaseSpec) specs.push_back(b.get());
+    }
+    for (const Node* s : specs) {
+        const Node* base = s->children.empty() ? nullptr : s->children.back().get();
+        if (!base) continue;
+        if (base->kind == NodeKind::TemplateId && !base->children.empty() && base->children[0]) {
+            if (resolved_class_template_primary(*base->children[0]) == tmpl
+                && !tree_has_dependent_name_ref(*base)) return base;
+            continue;
+        }
+        const Declaration* d = base->resolved_decl;
+        if (!d && base->kind == NodeKind::QualifiedName && !base->children.empty() && base->children.back())
+            d = base->children.back()->resolved_decl;
+        if (const Node* hit = specialised_base(d, tmpl, depth + 1)) return hit;
+    }
+    return nullptr;
+}
+
+// `B` in a class derived from `B<int>` is the injected-class-name of that
+// base ([temp.local]/1, [class.member.lookup]): the type `B<int>`, not a
+// template to deduce. Replaces the name in a type position of `n`.
+void replace_injected_base_name(Node& n, const Scope* scope) {
+    switch (n.kind) {
+        case NodeKind::CallExpr: case NodeKind::NewExpr: case NodeKind::CastExpr:
+        case NodeKind::VarDecl: case NodeKind::ParamDecl: case NodeKind::FuncDecl:
+        case NodeKind::FuncDef: case NodeKind::PointerType: case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType: case NodeKind::ArrayType:
+        case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+            break;
+        default: return;
+    }
+    Node* name = n.children.empty() ? nullptr : n.children[0].get();
+    if (!name || name->kind != NodeKind::NameRef || name->is_global_qualified || !name->resolved_decl
+        || name->resolved_decl->kind != DeclKind::Type) return;
+    const Declaration* tmpl = resolved_class_template_primary(*name);
+    if (!tmpl || names_injected_class(*name, tmpl, scope)) return;
+    for (const Scope* s = scope; s; s = s->kind == ScopeKind::Class && s->lambda_enclosing
+                                            ? s->lambda_enclosing : s->parent) {
+        if (s->kind != ScopeKind::Class) continue;
+        const Node* base = specialised_base(s->owning_decl, tmpl, 0);
+        if (!base) continue;
+        NodePtr type = deep_copy(*base);
+        type->start_loc = name->start_loc;
+        type->end_loc = name->end_loc;
+        n.children[0] = std::move(type);
+        return;
+    }
+}
+
 // Extract the call args from a VarDecl's init slot. Returns the
 // pointer to the children-bearing node and `is_brace` true for
 // brace-init shapes (InitList). Supported shapes:
@@ -1656,6 +1717,7 @@ void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
 void walk(SymbolTable& st, Node& n, const Scope* scope) {
     const Scope* here = scope;
     if (auto* s = st.scope_for(&n)) here = s;
+    replace_injected_base_name(n, here);
     for (auto& c : n.children) {
         if (c) walk(st, *c, here);
     }

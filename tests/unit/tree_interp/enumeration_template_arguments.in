@@ -1,0 +1,43 @@
+// [temp.arg.nontype]/2, [temp.type]/1: a non-type argument of enumeration type
+// is its value, however it is written: through a constant, an alias of the
+// enumeration, a cast, braces.
+enum class E : short { x = 1, y = 2 };
+enum U { p = 1, q = 2 };
+using A = E;
+constexpr E v = E::x;
+constexpr A w = A::x;
+constexpr E cast = (E)1;
+constexpr E braced = E{1};
+constexpr U u = p;
+struct S { static constexpr E m = E::x; };
+
+template <auto N> struct K { static int id; };
+template <auto N> int K<N>::id = 0;
+template <E N = v> struct Q { static int f() { return 1; } };
+template <> struct Q<E::x> { static int f() { return 2; } };
+
+constexpr int operator+(U a, U b) { return 10; }
+constexpr U first = p;
+int added[first + q];
+
+int main() {
+    if (&K<v>::id != &K<E::x>::id) return 50;
+    if (&K<w>::id != &K<E::x>::id) return 51;
+    if (&K<cast>::id != &K<E::x>::id) return 52;
+    if (&K<braced>::id != &K<E::x>::id) return 53;
+    if (&K<E{1}>::id != &K<E::x>::id) return 54;
+    if (&K<S::m>::id != &K<E::x>::id) return 55;
+    if (&K<v>::id == &K<(short)1>::id) return 56;
+    if (&K<u>::id != &K<p>::id || &K<u>::id == &K<1>::id) return 57;
+
+    if (!__is_same(K<v>, K<E::x>) || !__is_same(K<w>, K<E::x>)) return 60;
+    if (!__is_same(Q<>, Q<E::x>) || !__is_same(Q<v>, Q<E::x>)) return 61;
+    if (__is_same(K<v>, K<E::y>) || __is_same(K<v>, K<(short)1>)) return 62;
+    if (!__is_same(K<true ? 1 : 1L>, K<1L>)) return 63;
+
+    if (Q<>::f() != 2 || Q<w>::f() != 2 || Q<S::m>::f() != 2) return 70;
+    if (Q<E{1}>::f() != 2 || Q<E::y>::f() != 1) return 71;
+
+    if (sizeof(added) != 10 * sizeof(int)) return 80;
+    return 42;
+}

@@ -31,17 +31,17 @@
           (CaptureList)
           (TemplateParamList
             (TemplateTypeParam typename
-              (NameRef T)))
+              (NameRef T dependent)))
           (ParamList
             (ParamDecl
-              (NameRef T)
+              (NameRef T dependent)
               (NameRef a))
             (ParamDecl
-              (NameRef T)
+              (NameRef T dependent)
               (NameRef b)))
           (Block
             (ReturnStmt
-              (NameRef a)))))
+              (NameRef a -> a@9:32)))))
       (ReturnStmt
         (CallExpr -> __lambda_0::operator()<int>@9:17
           (NameRef same -> __lambda_0::operator()<int>@9:17)

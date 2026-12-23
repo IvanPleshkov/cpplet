@@ -1971,7 +1971,21 @@ const Declaration* enum_member_class(const Declaration& en) {
 struct OperandShape {
     enum Kind { Unknown, Integral, Enum } kind = Unknown;
     const Node* enum_decl = nullptr;
+    bool lvalue = false;   // a constant object, which no `E&&` binds
 };
+
+// The enumeration of the constant object `e` names (`constexpr E ea = A;`),
+// or null.
+const Declaration* enumeration_of_constant_object(const Node& e) {
+    if (e.kind != NodeKind::NameRef && e.kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* d = constant_name_decl(e);
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node
+        || d->ast_node->kind != NodeKind::VarDecl || d->ast_node->children.empty()
+        || !d->ast_node->children[0]) return nullptr;
+    const Node& type = *d->ast_node->children[0];
+    if (!d->is_constexpr && !value_category::is_const_qualified_type(&type)) return nullptr;
+    return enumeration_type_decl_named(type);
+}
 
 const Declaration* provable_user_operator(const Node& expr, const Node* enum_being_defined,
                                           int depth);
@@ -2014,6 +2028,12 @@ OperandShape operand_shape(const Node* e, const Node* enum_being_defined, int de
         }
         default:
             break;
+    }
+    if (const Declaration* t = enumeration_of_constant_object(*e)) {
+        s.kind = OperandShape::Enum;
+        s.enum_decl = t->ast_node;
+        s.lvalue = true;
+        return s;
     }
     const Declaration* en = enumerator_decl(*e);
     // [dcl.enum]/5: before its enumeration's closing brace an enumerator
@@ -2061,7 +2081,7 @@ bool param_provably_accepts(const Node* t, const OperandShape& op, bool& names_e
     if (t->kind == NodeKind::ReferenceType) {
         if (t->children.empty() || !t->children[0]) return false;
         const Node* referred = t->children[0].get();
-        const bool binds_prvalue = t->punct_id == PunctuatorId::LogicalAnd
+        const bool binds_prvalue = (t->punct_id == PunctuatorId::LogicalAnd && !op.lvalue)
             || (t->punct_id == PunctuatorId::Amp
                 && value_category::is_const_qualified_type(referred));
         if (!binds_prvalue) return false;
@@ -2166,6 +2186,8 @@ const Declaration* provable_user_operator(const Node& expr, const Node* enum_bei
         const Node* o = peel_sizeof_parens(c.get());
         const Declaration* en = o ? enumerator_decl(*o) : nullptr;
         if (en && en->enum_decl_node == first_enum) { ed = en; break; }
+        const Declaration* type = o ? enumeration_of_constant_object(*o) : nullptr;
+        if (type && type->ast_node == first_enum) { ed = type; break; }
     }
     if (!ed) return nullptr;   // the enumeration came from a call's result
     const Scope* ns = innermost_namespace(ed->owning_scope);
@@ -2429,7 +2451,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // the VALUE question as the cast leg does (`EnumLeg::Any`
             // only — the key leg keeps it as written, like `(E)1`):
             // `ebox<E(1)>` is `ebox<E::b>`.
-            if (ctx.leg == EnumLeg::Any && args.kind == NodeKind::ArgList
+            // `E{1}` as well ([dcl.init.list]/3.8).
+            if (ctx.leg == EnumLeg::Any
+                && (args.kind == NodeKind::ArgList || args.kind == NodeKind::InitList)
                 && args.children.size() == 1 && args.children[0]
                 && args.children[0]->kind != NodeKind::PackExpansion) {
                 if (const Node* ed = enum_decl_of_type(callee)) {
@@ -2966,6 +2990,18 @@ NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
             cur = cur->children[yes ? 1 : 2].get();
             continue;
         }
+        // `constexpr E v = E{1};`: the cast, which keys as its value does.
+        if (hop > 0 && cur->children.size() == 2 && cur->children[1]
+            && (cur->kind == NodeKind::CastExpr || cur->kind == NodeKind::NamedCast
+                || cur->kind == NodeKind::CallExpr)) {
+            const Node* operand = cur->children[1].get();
+            if (cur->kind == NodeKind::CallExpr)
+                operand = operand->children.size() == 1 ? operand->children[0].get() : nullptr;
+            const auto type = nttp_literal_type(*cur, ti);
+            if (!operand || operand->kind != NodeKind::IntegerLit || !type || type->category != 4)
+                return nullptr;
+            return deep_copy(*cur);
+        }
         if (cur->kind != NodeKind::NameRef
             && cur->kind != NodeKind::QualifiedName) {
             return nullptr;
@@ -3005,9 +3041,7 @@ NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
                     && ty->kind != NodeKind::QualifiedName)) {
             return nullptr;
         }
-        const Declaration* td = constant_name_decl(*ty);
-        if (!td || !td->ast_node || td->ast_node->kind != NodeKind::EnumDecl)
-            return nullptr;
+        if (!enumeration_type_decl_named(*ty)) return nullptr;
         cur = d->ast_node->children[2].get();
     }
     return nullptr;
@@ -3111,12 +3145,21 @@ bool template_arg_binds_object(const Node& tid, std::size_t index) {
         }
         return td->children[0].get();
     };
+    // `template<decltype(auto) V>` with `(x)`: a reference as well.
+    const auto deduces_reference = [&](const Node& params) {
+        if (index >= params.children.size() || tid.children.size() < 2 || !tid.children[1]
+            || index >= tid.children[1]->children.size() || !params.children[index]
+            || !tid.children[1]->children[index]) return false;
+        const Node& p = *params.children[index];
+        return nttp_identity_of_param(p) == NttpIdentity::TypedValue
+            && nttp_identity_of_argument(p, *tid.children[1]->children[index]) == NttpIdentity::Structural;
+    };
     if (const Node* params = params_of(*d)) {
-        return nttp_param_binds_object(*params, index);
+        return nttp_param_binds_object(*params, index) || deduces_reference(*params);
     }
     if (d->specialization_of) {
         const Node* params = params_of(*d->specialization_of);
-        return params && nttp_param_binds_object(*params, index);
+        return params && (nttp_param_binds_object(*params, index) || deduces_reference(*params));
     }
     // A call already resolved re-pins its head to the INSTANCE's
     // declaration (no parameter list of its own) before the

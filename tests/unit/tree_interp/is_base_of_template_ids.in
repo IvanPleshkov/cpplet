@@ -1,0 +1,32 @@
+// [meta.rel]: `__is_base_of(B<int>, D)` asks about the specialisations the
+// template-ids name, not about their templates.
+template<class T> struct B {};
+template<class T> struct D : B<T> {};
+struct E : B<int> {};
+struct F : D<long> {};
+struct N {};
+struct S { int v; };
+static_assert(__is_base_of(B<int>, E) && !__is_base_of(B<long>, E));
+static_assert(__is_base_of(B<int>, D<int>) && !__is_base_of(B<int>, D<long>));
+static_assert(__is_base_of(B<long>, F) && __is_base_of(D<long>, F) && !__is_base_of(D<int>, F));
+static_assert(!__is_base_of(B<int>, N) && !__is_base_of(N, D<int>));
+static_assert(__is_base_of(D<int>, D<int>) && !__is_base_of(D<int>, D<long>));
+// Asked inside a template argument, before anything needed `Wrap<S>`.
+template<class T> struct Wrap { T* p; };
+template<class T> struct Tagged : N { T* p; };
+template<int V> struct pick { template<class R> static R run() { return 50 + V; } };
+template<> struct pick<2> { template<class R> static R run() { return 42; } };
+template<class A, class C> inline constexpr bool based = __is_base_of(A, C);
+template<class T, T V> struct constant { static constexpr T value = V; };
+template<class T> struct form : constant<int, based<S, T> ? 0 : based<N, T> ? 1 : 2> {};
+template<class T> int by_value(T) { return pick<form<T>::value>::template run<int>(); }
+template<class T> int by_pointer(T*) { return pick<form<T>::value + 1>::template run<int>(); }
+template<class T> Wrap<T> wrap(T& t) { return {&t}; }
+template<class T> Tagged<T> tag(T& t) { return {{}, &t}; }
+int main() {
+    S s{1};
+    if (by_value(wrap(s)) != 42) return 50;
+    if (by_value(tag(s)) != 51) return 51;
+    if (by_pointer((Tagged<S>*)nullptr) != 42) return 52;
+    return 42;
+}

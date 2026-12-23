@@ -1,0 +1,35 @@
+// [basic.scope.temp]: the template parameters of a lambda hide the names of
+// the enclosing scopes, class members among them.
+int x = 1;
+
+template <class T> struct R {
+    using a = double;
+    static constexpr int n = 7;
+    int k = 5;
+    static constexpr int in_field = []<class a>(a) { return int(sizeof(a)); }(T(1));
+    int in_member() { return []<class a>(a) { return int(sizeof(a)); }(T(1)); }
+    int values() {
+        return [this]<int n, class a>(a) { return n + int(sizeof(a)) + k; }
+            .template operator()<33>(T(1));
+    }
+    int alias_still_seen() { return []<class b>(b) { return int(sizeof(a)); }(T(1)); }
+};
+
+struct Plain {
+    using a = double;
+    static constexpr int n = 7;
+    int result_type() {
+        return []<class a>(a v) -> a { a y = v + n; return y; }(35);
+    }
+};
+
+int main() {
+    if (R<int>::in_field != 4) return 50;
+    if (R<int>{}.in_member() != 4) return 51;
+    if (R<int>{}.values() != 42) return 52;
+    if (R<int>{}.alias_still_seen() != 8) return 53;
+    if (Plain{}.result_type() != 42) return 54;
+    auto parameter = []<class T>(T x) { auto inner = [&] { return x; }; return inner(); };
+    if (parameter(9) != 9) return 55;
+    return 42;
+}
