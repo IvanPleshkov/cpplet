@@ -2166,6 +2166,29 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                    && !args_n.children.empty()) {
             args_holder = &args_n;
         }
+        // `new T{}` without a default constructor ([over.match.list]/1).
+        if (args_holder && args_holder->children.empty()) {
+            Class* il_cls = nullptr;
+            if (Function* il_ctor = select_il_ctor(cls, *args_holder,
+                                                   /*arg_types=*/nullptr, il_cls)) {
+                if (auto eb = build_il_new_block(n, out, *args_holder, il_ctor,
+                                                 il_cls, /*mode=*/3)) {
+                    return eb;
+                }
+            }
+            // An aggregate with such a member: its elements are built one by one.
+            if (args_n.kind == NodeKind::InitList && cls->is_aggregate()
+                && !class_needs_ctor_call(cls, 0) && omitted_element_needs_init(pointee)) {
+                if (auto agg = own_new_init(
+                        build_class_init_prvalue(n, args_n, pointee, /*allow_il_ctor=*/false),
+                        pointee, n)) {
+                    out->int_value = 5;
+                    out->class_ref = cls;
+                    out->children.push_back(std::move(agg));
+                    return apply_class_operator_new(std::move(out), n);
+                }
+            }
+        }
         if (args_holder && !args_holder->children.empty()) {
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;

@@ -462,7 +462,7 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
     Class* c = t->class_def;
     if (c->aggregate_verdict
         != static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
-        return class_needs_ctor_call(c, 0);
+        return empty_list_runs_ctor(c);
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
         if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
@@ -470,6 +470,17 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
         if (omitted_element_needs_init(c->fields[i].type, depth + 1)) return true;
     }
     return false;
+}
+
+bool Lowerer::empty_list_runs_ctor(Class* c) {
+    Class* il_cls = nullptr;
+    return has_default_ctor(c) || pick_il_constructor(c, il_cls);
+}
+
+bool Lowerer::has_default_ctor(Class* c) {
+    return class_needs_ctor_call(c, 0)
+        || (c && c->ast_back && callable_select::class_declares_ctor_template(c)
+            && default_ctor_or_template(c, *c->ast_back));
 }
 
 // The value of such an element (`omitted_element_needs_init`): `T{}` of
@@ -2195,8 +2206,11 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
     // [dcl.init]/16 — only the BRACE spelling is list-initialisation,
     // so `T(a, b)`'s `ArgList` never reaches phase 1; and
     // [dcl.init.list]/3.4 value-initialises the empty list `T{}`
-    // through the default constructor.
-    if (args.kind != NodeKind::InitList || args.children.empty()) {
+    // through the default constructor, when `T` has one
+    // ([over.match.list]/1). A class with none runs its
+    // `initializer_list` constructor on an empty list.
+    if (args.kind != NodeKind::InitList
+        || (args.children.empty() && has_default_ctor(cls))) {
         return nullptr;
     }
     Class* il_cls = nullptr;
@@ -2590,15 +2604,16 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
     auto block = make_node(IrKind::Block, var_decl_ast);
 
     // 1. Hidden backing array, per-element assigns.
-    Variable* arr_var = emit_il_backing_array(*block, init_list, f, arr_type,
-                                              "__il_arr", var_decl_ast);
-    if (!arr_var) return nullptr;
+    Variable* arr_var = n_elems == 0 ? nullptr
+        : emit_il_backing_array(*block, init_list, f, arr_type,
+                                "__il_arr", var_decl_ast);
+    if (n_elems > 0 && !arr_var) return nullptr;
     // The variable IS the initializer_list: its backing array lives as
     // long as it does ([dcl.init.list]/6; #1002 / #1050 B7). Not by
     // clearing `is_temp` — `declared_object_of` (#929) keys on that to
     // tell the array from the user's variable under the static once-guard
     // — but by the flag the frame and the promotion both read.
-    arr_var->lives_with_declaration = true;
+    if (arr_var) arr_var->lives_with_declaration = true;
 
     // 2. User var — default-init (yields a zero-init IL slot).
     {
@@ -2679,6 +2694,19 @@ IrNodePtr Lowerer::build_global_il_object(
         if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
         arr_init->children.push_back(std::move(rhs));
         ++n;
+    }
+    if (n == 0) {   // no array: `begin_` is null, as `emit_il_field_fill`
+        auto none = make_node(IrKind::NullPtrConst, init_list);
+        none->type = f.begin_type;
+        auto zero = make_node(IrKind::IntConst, init_list);
+        zero->int_value = 0;
+        zero->type = f.size_type;
+        auto out = make_node(IrKind::Construct, init_list);
+        out->class_ref = il_cls;
+        out->type = module_->types.struct_of(il_cls);
+        out->children.push_back(std::move(none));
+        out->children.push_back(std::move(zero));
+        return out;
     }
     TypePtr arr_type = module_->types.array_of(elem, n);
     arr_init->type = arr_type;
@@ -3019,9 +3047,10 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
     auto block = make_node(IrKind::Block, var_decl_ast);
 
     // 1./2. Hidden array local + per-element subscript Assigns.
-    Variable* arr_var = emit_il_backing_array(*block, init_list, f, arr_type,
-                                              "__il_arr", var_decl_ast);
-    if (!arr_var) return nullptr;
+    Variable* arr_var = n_elems == 0 ? nullptr
+        : emit_il_backing_array(*block, init_list, f, arr_type,
+                                "__il_arr", var_decl_ast);
+    if (n_elems > 0 && !arr_var) return nullptr;
 
     // 3. Hidden IL local.
     // #929, see emit_il_backing_array.
@@ -10177,7 +10206,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         }
         TypePtr ft = cls->fields[fi].type;
         if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) continue;
-        if (!class_needs_ctor_call(ft->class_def, 0)) continue;
+        if (!empty_list_runs_ctor(ft->class_def)) continue;
 
         auto empty_list = std::make_unique<Node>();
         empty_list->kind = NodeKind::InitList;

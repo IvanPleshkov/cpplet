@@ -2782,6 +2782,12 @@ private:
     // value that does it (lower_class_init.cpp).
     bool omitted_element_needs_init(TypePtr t, int depth = 0);
     IrNodePtr build_omitted_element(TypePtr t, const Node& site);
+    // Does `C{}` of a non-aggregate call a constructor: the default one or,
+    // without one, the `initializer_list` one ([over.match.list]/1)?
+    bool empty_list_runs_ctor(Class* c);
+    // A default constructor ([class.default.ctor]/1) a call can run; one made
+    // from a constructor template counts (`template<class... A> V(A...)`).
+    bool has_default_ctor(Class* c);
 
     // Find an own-field by name in `cls`'s own field list, skipping
     // inherited base slots.

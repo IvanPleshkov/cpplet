@@ -5308,7 +5308,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         innermost = innermost->array.elem;
     if (j < n && innermost && innermost->kind == TypeKind::Struct
         && innermost->class_def
-        && class_needs_ctor_call(innermost->class_def, 0)) {
+        && empty_list_runs_ctor(innermost->class_def)) {
         for (; j < n; ++j) {
             if (elem->kind == TypeKind::Array) {
                 const Node& empty = synth_empty_init_list(src);
@@ -5316,8 +5316,10 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 out->children.push_back(build_array_value(empty, none, elem, src));
                 continue;
             }
-            auto ctor = own_constructed_element(
-                build_global_ctor_construct(src, elem, {}), elem, src);
+            auto ctor = class_needs_ctor_call(elem->class_def, 0)
+                ? own_constructed_element(
+                      build_global_ctor_construct(src, elem, {}), elem, src)
+                : build_omitted_element(elem, src);
             if (!ctor)
                 ctor = placeholder(src, "array element: no default constructor "
                                         "to value-initialise it ([dcl.init.aggr]/5)");
@@ -5390,8 +5392,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
         && elem_type
         && elem_type->kind == TypeKind::Struct
         && elem_type->class_def) {
-        if (class_needs_ctor_call(elem_type->class_def,
-                                   elem_ast.children.size())) {
+        if (list_init_needs_call(elem_type->class_def, elem_ast)) {
             if (emit_member_ctor_call(block, elem_type->class_def,
                                        *lhs_prefix, elem_ast,
                                        /*check_access=*/true)) {
@@ -5522,7 +5523,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     // skips its default member initialisers (`array_storage_skips_nsdmi_`)
     // each element is initialised from `{}` like a written clause
     // ([dcl.init.aggr]/5.2).
-    const bool by_ctor = class_needs_ctor_call(innermost->class_def, 0);
+    const bool by_ctor = empty_list_runs_ctor(innermost->class_def);
     if (!by_ctor
         && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned))
         return false;
@@ -6018,7 +6019,7 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
     while (innermost && innermost->kind == TypeKind::Array) innermost = innermost->array.elem;
     const bool aggregate_tail =
         innermost && innermost->kind == TypeKind::Struct && innermost->class_def
-        && !class_needs_ctor_call(innermost->class_def, 0)
+        && !empty_list_runs_ctor(innermost->class_def)
         && emit_array_default_ctors(*block, *make_var_ref(), v_ptr->type, reached, n);
     array_storage_skips_nsdmi_ = saved_skips;
     // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
@@ -6268,11 +6269,31 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // user-declared default ctor, call it; otherwise leave
         // the default-init VarDecl alone (storage already zeroed
         // via `default_value`).
+        // Without a default constructor the list goes to an
+        // `initializer_list` one ([over.match.list]/1).
         if (n.children[2]->children.empty()) {
+            Class* il_cls = nullptr;
+            if (Function* ctor = select_il_ctor(v_ptr->type->class_def, *n.children[2],
+                                                /*arg_types=*/nullptr, il_cls)) {
+                if (auto block = build_il_ctor_call_block(
+                        n, v_ptr, *n.children[2], ctor, il_cls)) {
+                    register_with_frame(v_ptr);
+                    return block;
+                }
+            }
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *n.children[2])) {
                 register_with_frame(v_ptr);
                 return block;
+            }
+            // An aggregate with a member such a list runs a constructor of.
+            if (!class_needs_ctor_call(v_ptr->type->class_def, 0)
+                && v_ptr->type->class_def->is_aggregate()
+                && omitted_element_needs_init(v_ptr->type)) {
+                if (auto block = build_declared_aggregate_init(n, v_ptr, *n.children[2])) {
+                    register_with_frame(v_ptr);
+                    return block;
+                }
             }
             // Fall through to the generic VarDecl emission below.
         }

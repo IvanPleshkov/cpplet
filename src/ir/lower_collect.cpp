@@ -4684,8 +4684,7 @@ void Lowerer::lower_global_initializers() {
         if (gv->type && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
             && vd.children.size() >= 3 && vd.children[2]
-            && vd.children[2]->kind == NodeKind::InitList
-            && !vd.children[2]->children.empty()) {
+            && vd.children[2]->kind == NodeKind::InitList) {
             const Node& il = *vd.children[2];
             // Designated init keeps aggregate semantics
             // ([dcl.init.aggr]/3) and is never list-initialisation.
@@ -8778,8 +8777,7 @@ void Lowerer::lower_member_initializers() {
             // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
             // question about the LIST and the CLASS, never about where
             // the lowering stands (`select_il_ctor`, lower_internal.h).
-            if (!ir && field_cls && ast->kind == NodeKind::InitList
-                && !ast->children.empty()) {
+            if (!ir && field_cls && ast->kind == NodeKind::InitList) {
                 bool designated = false;
                 for (const auto& c : ast->children) {
                     if (c && c->kind == NodeKind::DesignatedInit) {
