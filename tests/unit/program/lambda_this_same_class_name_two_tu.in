@@ -1,0 +1,32 @@
+// A lambda in a member function captures `this` of ITS class, when another
+// translation unit has a class of the same name in its unnamed namespace: the
+// closure's field used to be a pointer to whichever class was merged first,
+// so a member was read at the other class's offset.
+namespace {
+struct Checker {
+    int& st;
+    int& diag;
+    int implicit() { auto f = [&](int k) { diag += k; }; f(2); return diag; }
+    int constant() const { auto f = [this] { return diag; }; return f(); }
+    int copied() { auto f = [*this] { return diag; }; return f(); }
+    int copied_const() const { auto f = [*this] { return diag; }; return f(); }
+    int init() { auto f = [self = *this, p = this] { return self.diag + p->diag; }; return f(); }
+    int nested() { auto f = [&] { auto g = [&](int k) { diag += k; return diag; }; return g(1); }; return f(); }
+    int local() { Checker c = *this; auto f = [c, &d = c] { return c.diag + d.diag; }; return f(); }
+};
+}
+int first() {
+    int s = 0, d = 5;
+    Checker c{s, d};
+    if (c.implicit() != 7) return 1;
+    if (c.constant() != 7 || c.copied() != 7 || c.copied_const() != 7) return 2;
+    if (c.init() != 14 || c.local() != 14) return 3;
+    return c.nested() == 8 ? 0 : 4;
+}
+int second();
+
+int main() {
+    if (int r = first()) return 50 + r;
+    if (int r = second()) return 60 + r;
+    return 42;
+}

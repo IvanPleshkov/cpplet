@@ -4939,6 +4939,9 @@ NodePtr infer_this_type(const Node& source, const Scope* scope) {
         object->kind = NodeKind::NameRef;
         object->text = s->owning_decl->name;
         object->resolved_decl = const_cast<Declaration*>(s->owning_decl);
+        // The class's own translation unit is asking: another one may hold a
+        // class of the same name in its unnamed namespace.
+        if (s->owning_decl->ast_node) object->tu_index = s->owning_decl->ast_node->tu_index;
         object->start_loc = source.start_loc;
         object->end_loc = source.end_loc;
         // #2257: the injected name of a concrete class-template

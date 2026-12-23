@@ -2016,6 +2016,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             auto name = std::make_unique<Node>();
             name->kind = NodeKind::NameRef;
             name->text = cls_name.text;
+            name->tu_index = cls_name.tu_index;
             name->start_loc = field.start_loc;
             name->end_loc = field.end_loc;
             if (cap.is_pack) {
