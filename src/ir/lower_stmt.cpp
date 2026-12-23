@@ -746,6 +746,26 @@ static Variable* expr_block_owned_temp(const IrNode& n) {
     return nullptr;
 }
 
+// `(n++, S(3))` — the value of a comma expression whose right operand is a
+// prvalue is that prvalue ([expr.comma]/1): its place in the block, behind the
+// `to_rvalue` wrapper. Null for a block that owns its slot, and for one that
+// yields anything but a built object.
+static IrNodePtr* comma_prvalue_tail(IrNode& n) {
+    if (n.kind != IrKind::ExprBlock || n.children.empty() || expr_block_owned_temp(n))
+        return nullptr;
+    IrNodePtr* t = &n.children.back();
+    while (*t && (*t)->kind == IrKind::LValueToRValue && (*t)->children.size() == 1)
+        t = &(*t)->children[0];
+    if (!*t) return nullptr;
+    switch ((*t)->kind) {
+        case IrKind::Construct: case IrKind::Materialize: case IrKind::Ternary:
+        case IrKind::ExprBlock: case IrKind::Call: case IrKind::VirtualCall:
+            return t;
+        default:
+            return nullptr;
+    }
+}
+
 void Lowerer::elide_prvalue_into(IrNode& init, Variable* dst,
                                  std::vector<Variable*>& elided) {
     if (init.kind == IrKind::Construct) {
@@ -790,6 +810,7 @@ void Lowerer::elide_prvalue_into(IrNode& init, Variable* dst,
         return;
     }
     if (init.kind == IrKind::ExprBlock) {
+        if (IrNodePtr* tail = comma_prvalue_tail(init)) return elide_prvalue_into(**tail, dst, elided);
         // Only when THIS block owns the slot — otherwise the block is
         // just yielding somebody else's object and the copy is real.
         Variable* tmp = expr_block_owned_temp(init);
@@ -824,6 +845,8 @@ bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
         return n.var_ref && n.var_ref->is_temp && n.var_ref->type == t;
     }
     if (n.kind == IrKind::ExprBlock) {
+        if (const IrNodePtr* tail = comma_prvalue_tail(const_cast<IrNode&>(n)))
+            return ternary_arms_all_elidable(**tail, t);
         Variable* v = expr_block_owned_temp(n);
         return v && v->is_temp && v->type == t;
     }
@@ -888,6 +911,7 @@ void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
                && (*hole)->children.size() == 1 && (*hole)->children[0]) {
             hole = &(*hole)->children[0];
         }
+        while (IrNodePtr* tail = *hole ? comma_prvalue_tail(**hole) : nullptr) hole = tail;
         IrNode* arm = hole->get();
         if (!arm) continue;
         if (arm->kind == IrKind::Ternary) {

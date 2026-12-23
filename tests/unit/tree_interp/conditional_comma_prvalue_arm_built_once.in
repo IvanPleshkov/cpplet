@@ -1,0 +1,42 @@
+// [expr.comma]/1, [class.copy.elision]/1: the class prvalue at the end of a comma
+// in an arm of a conditional is the object that is initialised, not a temporary
+// copied into it, and is destroyed once.
+int live = 0, copies = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; }
+    S(const S& o) : id(o.id) { ++live; ++copies; }
+    ~S() { --live; }
+};
+int alive = 0;
+struct Q {   // never a parameter
+    int id;
+    Q(int i) : id(i) { ++alive; }
+    Q(const Q& o) : id(o.id) { ++alive; }
+    ~Q() { --alive; }
+};
+int by_value(S s) { return s.id; }
+S give(bool c, S& x) { int n = 0; return c ? x : (n++, S(7)); }
+int main() {
+    S x(1);
+    Q q(1);
+    int n = 0;
+    for (int i = 0; i < 2; ++i) {
+        bool c = i == 0;
+        copies = 0;
+        { S a = c ? x : (n++, S(3)); if (a.id != (c ? 1 : 3) || live != 2) return 50; }
+        if (live != 1 || copies != (c ? 1 : 0)) return 51;
+        { Q a = c ? q : (n++, Q(3)); }
+        if (alive != 1) return 58;
+        copies = 0;
+        { S a = c ? S(4) : (n++, n++, S(5)); if (a.id != (c ? 4 : 5)) return 52; }
+        if (live != 1 || copies != 0) return 53;
+        copies = 0;
+        int r = by_value(c ? x : (n++, S(6)));
+        if (r != (c ? 1 : 6) || live != 1 || copies != (c ? 1 : 0)) return 54;
+        copies = 0;
+        { S a = give(c, x); if (a.id != (c ? 1 : 7)) return 55; }
+        if (live != 1 || copies != (c ? 1 : 0)) return 56;
+    }
+    return n == 5 ? 42 : 57;
+}
