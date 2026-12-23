@@ -7110,12 +7110,17 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // (`declval<Vec&>`, filed in the same scope under the same name
     // with `is_specialization` set) are not further candidates.
     std::vector<const Declaration*> found;
-    if (has_args && !name->resolved_decl && res.candidates.size() == 1
+    if (has_args && res.candidates.size() == 1
+        && (!name->resolved_decl || name->resolved_decl == res.candidates[0])
         && res.candidates[0] && res.candidates[0]->kind == DeclKind::Variable
         && res.candidates[0]->owning_scope
         && (res.candidates[0]->owning_scope->kind == ScopeKind::Namespace
             || res.candidates[0]->owning_scope->kind == ScopeKind::Global)) {
         name->resolved_decl = res.candidates[0];
+        // The resolver replaces the pin by the object's `operator()`; a later
+        // round finds the object again here, not another `f` of the use site.
+        if (name->kind == NodeKind::NameRef && !name->ordinary_lookup_scope)
+            name->ordinary_lookup_scope = def_scope;
         return;
     }
     for (const Declaration* cd : res.candidates) {

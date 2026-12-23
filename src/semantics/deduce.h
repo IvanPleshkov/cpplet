@@ -58,6 +58,12 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st);
 // is not modelled: both fall back to the pair's earlier reading.
 bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st);
 
+// A name copied out of a template was looked up where it is written: is `n`
+// pinned to a namespace's variable, so that `found`, the answer of lookup from
+// `scope`, the place of the copy, is not what it names?
+bool names_variable_of_its_definition(const Node& n, const Declaration& found,
+                                      const Scope* scope);
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,

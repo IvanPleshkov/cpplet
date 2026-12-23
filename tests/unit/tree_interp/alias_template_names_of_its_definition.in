@@ -1,0 +1,49 @@
+// A name in the type-id of an alias template is looked up where the alias is
+// written, also when it names a variable or a function object of a namespace
+// and the use sees another entity of that name ([temp.res], [basic.lookup.argdep]/3).
+char f = 0;
+char h(int) { return 0; }
+namespace v {
+long f = 7;
+struct F {
+    long operator()(int) const { return 1; }
+};
+inline constexpr F h{};
+template <class X> using sum = decltype(f + X());
+template <class X> using same = decltype(f);
+template <class X> using call = decltype(h(X()));
+template <class X> auto g(X x) -> decltype(h(x)) { return h(x) + 41; }
+template <class X, class R = decltype(f + X())> R r(X x) { return x; }
+template <class X> int own(X) {
+    char f = 1;
+    return sizeof(f) + f;
+}
+template <class X> int parameter(X f) { return sizeof(f) + f; }
+}  // namespace v
+
+struct S {
+    char f;
+    v::same<int> x;
+    v::call<int> y;
+};
+
+int main() {
+    v::sum<int> a = 0;
+    if (sizeof(a) != sizeof(long)) return 50;
+    v::same<int> b = 0;
+    if (sizeof(b) != sizeof(long)) return 51;
+    v::call<int> c = 0;
+    if (sizeof(c) != sizeof(long)) return 52;
+    if (!__is_same(v::call<int>, long)) return 53;
+    if (!__is_same(decltype(v::g(1)), long) || v::g(1) != 42) return 54;
+    if (!__is_same(decltype(v::r((char)1)), long)) return 55;
+    if (v::own(1) != 2) return 56;
+    if (v::parameter((char)1) != 2) return 57;
+    if (!__is_same(decltype(S::x), long)) return 58;
+    if (!__is_same(decltype(S::y), long)) return 59;
+    char f = 1;
+    v::same<int> d = 0;
+    if (!__is_same(decltype(d), long) || sizeof(f) != 1) return 60;
+    if (sizeof(h(1)) != 1 || sizeof(::f) != 1) return 61;
+    return 42;
+}

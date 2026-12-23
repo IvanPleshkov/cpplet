@@ -6062,6 +6062,23 @@ NodePtr infer_type(const Node& expr,
     return ty;
 }
 
+bool names_variable_of_its_definition(const Node& n, const Declaration& found,
+                                      const Scope* scope) {
+    const Declaration* pin = n.resolved_decl;
+    if (!pin || pin == &found || pin->kind != DeclKind::Variable || pin->is_dependent
+        || found.kind == DeclKind::TemplateParam || !pin->owning_scope || !found.owning_scope
+        || pin->owning_scope == found.owning_scope) return false;
+    auto is_namespace = [](const Scope* s) {
+        return s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global;
+    };
+    if (!is_namespace(pin->owning_scope)) return false;
+    if (is_namespace(found.owning_scope)) return true;
+    // A member of a base class that was not known yet hides the variable.
+    for (const Scope* s = scope; s; s = s->parent)
+        if (s == pin->owning_scope) return false;
+    return scope != nullptr;
+}
+
 static NodePtr infer_type_as_spelled(const Node& expr,
                                      SymbolTable& st,
                                      const Scope* scope,
@@ -6383,6 +6400,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // the pin is strictly more information than the null the
             // old code returned.
             if (!d && !scope) d = expr.resolved_decl;
+            // A name of an alias template's or default argument's type-id was
+            // looked up where that is written: `f` of `namespace v { long f;
+            // template<class X> using t = decltype(f); }` is no other `f`
+            // visible from the use.
+            if (d && names_variable_of_its_definition(expr, *d, scope)) d = expr.resolved_decl;
             if (d) {
                 if (const Node* t = type_slot_of(*d)) {
                     // The slot may still be an unresolved `auto`
