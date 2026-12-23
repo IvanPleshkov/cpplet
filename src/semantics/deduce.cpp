@@ -15209,8 +15209,18 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
         || !ternary.children[1] || !ternary.children[2]) {
         return false;
     }
-    const Node& a = *ternary.children[1];
-    const Node& b = *ternary.children[2];
+    // A built-in comma is its right operand ([expr.comma]/1).
+    const auto operand = [](const Node* e) {
+        while ((e->kind == NodeKind::ParenExpr && e->children.size() == 1 && e->children[0])
+               || (e->kind == NodeKind::CommaExpr && !e->children.empty() && e->children.back()
+                   && value_category::operator_call_result_category(*e)
+                          == value_category::OpCallCategory::Builtin)) {
+            e = e->children.back().get();
+        }
+        return e;
+    };
+    const Node& a = *operand(ternary.children[1].get());
+    const Node& b = *operand(ternary.children[2].get());
     // Each arm must be PROVABLY not const, and the const predicates
     // answer "known const" only (`s.b` of a `const S s` reads as not
     // const). So each arm is a name of a variable that is not a class
@@ -15222,10 +15232,6 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
     // the written return type's, which the cv test on the inferred type
     // below reads (`const N& cget()` is refused there).
     const auto named_variable = [](const Node* e) {
-        while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) {
-            e = e->children[0].get();
-        }
-        //
         // Or a cast to an lvalue reference, `c ? static_cast<B&>(i) : n`:
         // the type it names says whether it is const.
         if (e && (e->kind == NodeKind::CallExpr || e->kind == NodeKind::NamedCast

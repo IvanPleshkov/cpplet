@@ -1,0 +1,28 @@
+// [expr.cond]/4.1, [expr.comma]/1: a comma that ends in an lvalue of a derived
+// class, beside an lvalue of its base, makes the conditional an lvalue of the
+// base: the reference binds to the object.
+struct S { int id; };
+struct T { int t = 0; };
+struct D : T, S { int e = 0; };
+int main() {
+    S s{1};
+    D d;
+    d.id = 7;
+    int n = 0;
+    for (int i = 0; i < 2; ++i) {
+        bool c = i == 0;
+        S& r = c ? (n++, d) : s;
+        r.id = 9 + i;
+        if (c ? (d.id != 9 || s.id != 1) : (s.id != 10 || d.id != 7)) return 50 + i;
+        s.id = 1; d.id = 7;
+        S& q = c ? s : (n++, n++, (d));
+        q.id = 20 + i;
+        if (c ? (s.id != 20 || d.id != 7) : (d.id != 21 || s.id != 1)) return 52 + i;
+        s.id = 1; d.id = 7;
+        (c ? (n++, d) : s).id = 30;
+        if (&(c ? (n++, d) : s) != (c ? static_cast<S*>(&d) : &s)) return 54 + i;
+        if ((c ? d.id : s.id) != 30) return 56 + i;
+        s.id = 1; d.id = 7;
+    }
+    return n == 5 ? 42 : 58;
+}
