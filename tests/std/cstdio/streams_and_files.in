@@ -1,0 +1,39 @@
+// The functions of <cstdio> that take no variable arguments: the standard
+// streams, files, the end-of-file and error indicators.
+#include <cstdio>
+#include <cstring>
+int main() {
+    const char* name = "/tmp/cpplet_cstdio_streams_and_files.txt";
+    if (std::fopen(name, "q")) return 50;
+    std::FILE* f = std::fopen(name, "w");
+    if (!f) return 51;
+    if (std::fwrite("abcdef", 2, 3, f) != 3) return 52;
+    if (std::fputc('\n', f) != '\n' || std::fputs("second line\n", f) < 0) return 53;
+    if (std::fflush(f) != 0 || std::ftell(f) != 19) return 54;
+    char b[32];
+    if (std::fread(b, 1, 1, f) != 0 || !std::ferror(f)) return 55;
+    if (std::fclose(f) != 0) return 56;
+    f = std::fopen(name, "r");
+    if (!f || std::ferror(f) || std::feof(f)) return 57;
+    if (!std::fgets(b, 5, f) || std::strcmp(b, "abcd") != 0) return 58;
+    if (!std::fgets(b, sizeof b, f) || std::strcmp(b, "ef\n") != 0) return 59;
+    std::fpos_t pos;
+    if (std::fgetpos(f, &pos) != 0) return 60;
+    if (std::fread(b, 4, 8, f) != 3 || !std::feof(f) || std::ferror(f)) return 61;
+    if (std::fgetc(f) != EOF || std::fgets(b, 4, f)) return 62;
+    if (std::fsetpos(f, &pos) != 0 || std::feof(f) || std::getc(f) != 's') return 63;
+    if (std::fseek(f, -5, SEEK_END) != 0 || std::fgetc(f) != 'l') return 64;
+    std::rewind(f);
+    if (std::fgetc(f) != 'a') return 65;
+    std::fclose(f);
+    f = std::fopen(name, "a+b");
+    if (!f || std::fputs("x", f) < 0 || std::fseek(f, 0, SEEK_SET) != 0 || std::fread(b, 1, 32, f) != 20 || b[19] != 'x') return 66;
+    std::fclose(f);
+    const char* other = "/tmp/cpplet_cstdio_streams_and_files_2.txt";
+    if (std::rename(name, other) != 0 || std::fopen(name, "r")) return 67;
+    if (std::remove(other) != 0 || std::remove(other) == 0) return 68;
+    if (std::puts("puts") < 0 || std::putchar('p') != 'p' || std::fputs("ut\n", stdout) < 0) return 69;
+    if (std::fwrite("raw\n", 1, 4, stdout) != 4 || std::ferror(stdout)) return 70;
+    if (std::fputs("to stderr\n", stderr) < 0) return 71;
+    return 42;
+}

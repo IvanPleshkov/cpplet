@@ -8,9 +8,9 @@
 // largest Placeholder cluster of the whole-program ladder (180 sites).
 //
 // The golden pins BOTH halves: the argument is a real
-// `(GlobalRef stderr)`, and the module ends with exactly THREE
-// `GlobalVar`s — one object per stream, because the global spelling is
-// a using-declaration of the `std` object and never a second `extern`.
+// `(GlobalRef stderr)`, and `stdin`, `stdout` and `stderr` are ONE
+// `GlobalVar` each, because the global spelling is a using-declaration of
+// the `std` object and never a second `extern`.
 #include "cstdio"
 
 int f() { std::fprintf(stderr, "x\n"); return 0; }

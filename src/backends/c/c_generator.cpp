@@ -3,9 +3,9 @@
 #include "backends/c/c_prelude.h"
 #include "lir/lir.h"
 #include "target/target.h"
+#include "text_format.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <map>
 #include <ostream>
@@ -61,9 +61,7 @@ int format_number(Ty t) {
 }
 
 std::string hex(std::uint64_t v) {
-    char b[32];
-    std::snprintf(b, sizeof b, "UINT64_C(0x%llx)", static_cast<unsigned long long>(v));
-    return b;
+    return "UINT64_C(0x" + text_format::hex(v, 1) + ")";
 }
 
 // The characters of a C string literal, any byte.
@@ -75,9 +73,9 @@ void quote(std::ostream& out, const unsigned char* p, std::size_t n) {
         else if (c == '"' || c == '\\' || c == '?') out << '\\' << static_cast<char>(c);
         else if (c >= 0x20 && c < 0x7f) out << static_cast<char>(c);
         else {
-            char b[8];
-            std::snprintf(b, sizeof b, "\\%03o", c);   // always three digits
-            out << b;
+            // Always three octal digits.
+            out << '\\' << static_cast<char>('0' + (c >> 6)) << static_cast<char>('0' + (c >> 3 & 7))
+                << static_cast<char>('0' + (c & 7));
         }
     }
     out << '"';
@@ -274,17 +272,13 @@ private:
                 const std::uint32_t u = static_cast<std::uint32_t>(lo);
                 std::memcpy(&v, &u, sizeof v);
                 if ((u & 0x7f800000u) == 0x7f800000u) return "cpl_bits_f32(" + std::to_string(u) + "u)";
-                char b[64];
-                std::snprintf(b, sizeof b, "%a" "f", static_cast<double>(v));
-                return b;
+                return text_format::hex_float(static_cast<double>(v)) + "f";
             }
             case Ty::F64: {
                 double v;
                 std::memcpy(&v, &lo, sizeof v);
                 if ((lo >> 52 & 0x7ff) == 0x7ff) return "cpl_bits_f64(" + hex(lo) + ")";
-                char b[64];
-                std::snprintf(b, sizeof b, "%a", v);
-                return b;
+                return text_format::hex_float(v);
             }
             default: return "(cpl_soft){" + hex(lo) + ", " + hex(i.imm.hi) + "}";
         }

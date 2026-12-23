@@ -11,6 +11,7 @@
 
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -36,6 +37,26 @@ inline std::string hex(std::uint64_t v, int width, bool upper = false) {
     std::string s;
     append_hex(s, v, width, upper);
     return s;
+}
+
+// `%a` of `v`, a finite number, as glibc spells it: `0x1.8p+1`, a subnormal
+// `0x0.0000000000001p-1022`, zero `0x0p+0`.
+inline std::string hex_float(double v) {
+    std::uint64_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    std::uint64_t fraction = bits & 0xfffffffffffffULL;
+    const int biased = static_cast<int>(bits >> 52 & 0x7ff);
+    std::string s = bits >> 63 ? "-0x" : "0x";
+    s += biased ? '1' : '0';
+    if (fraction) {
+        std::string digits = hex(fraction, 13);
+        while (digits.back() == '0') digits.pop_back();
+        s += '.';
+        s += digits;
+    }
+    const int exponent = biased ? biased - 1023 : fraction ? -1022 : 0;
+    s += exponent < 0 ? "p-" : "p+";
+    return s + std::to_string(exponent < 0 ? -exponent : exponent);
 }
 
 // `%g` of `v`: the default ostream floating format IS `%g` at precision

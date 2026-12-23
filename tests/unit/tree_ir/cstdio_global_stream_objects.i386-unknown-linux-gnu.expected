@@ -2,7 +2,10 @@
   (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 48))
     (Methods ~max_align_t))
+  (Class __cpplet_DIR
+    (Methods ~__cpplet_DIR))
   (Class std::_IO_FILE
+    (Field __unused (Int char))
     (Methods ~_IO_FILE))
   (Class std::fpos_t
     (Field __pos (Int long))
@@ -125,14 +128,532 @@
               (Convert
                 (LValueToRValue
                   (VarRef b)))))))))
-  (Function fopen
-    (Returns (Pointer (Struct std::_IO_FILE)))
-    (Param  (Pointer (Int char)))
-    (Param  (Pointer (Int char)))
+  (Function is_failed inline
+    (Returns (Bool))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local __range_1 (Reference (Array (Pointer (Struct std::_IO_FILE)) 256)))
+    (Local __it_1 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local __end_1 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local e (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
+        (Block
+          (VarDecl __range_1
+            (UnaryOp AddrOf
+              (GlobalRef failed)))
+          (VarDecl __it_1
+            (UnaryOp AddrOf
+              (Subscript
+                (VarRef __range_1)
+                (IntConst 0))))
+          (VarDecl __end_1
+            (BinaryOp Add
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef __range_1)
+                  (IntConst 0)))
+              (IntConst 256)))
+          (For
+            (Block)
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef __it_1))
+              (LValueToRValue
+                (VarRef __end_1)))
+            (UnaryOp PreInc
+              (VarRef __it_1))
+            (Block
+              (VarDecl e
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __it_1)))))
+              (If
+                (BinaryOp Eq
+                  (LValueToRValue
+                    (VarRef e))
+                  (LValueToRValue
+                    (VarRef f)))
+                (Return
+                  (BoolConst true))))))
+        (Return
+          (BoolConst false)))))
+  (Function clear_failed inline
+    (Returns (Void))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local __range_2 (Reference (Array (Pointer (Struct std::_IO_FILE)) 256)))
+    (Local __it_2 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local __end_2 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local e (Reference (Pointer (Struct std::_IO_FILE))))
+    (Body
+      (Block
+        (Block
+          (VarDecl __range_2
+            (UnaryOp AddrOf
+              (GlobalRef failed)))
+          (VarDecl __it_2
+            (UnaryOp AddrOf
+              (Subscript
+                (VarRef __range_2)
+                (IntConst 0))))
+          (VarDecl __end_2
+            (BinaryOp Add
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef __range_2)
+                  (IntConst 0)))
+              (IntConst 256)))
+          (For
+            (Block)
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef __it_2))
+              (LValueToRValue
+                (VarRef __end_2)))
+            (UnaryOp PreInc
+              (VarRef __it_2))
+            (Block
+              (VarDecl e
+                (UnaryOp AddrOf
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __it_2)))))
+              (If
+                (BinaryOp Eq
+                  (LValueToRValue
+                    (VarRef e))
+                  (LValueToRValue
+                    (VarRef f)))
+                (ExprStmt
+                  (Assign
+                    (VarRef e)
+                    (NullPtrConst null))))))))))
+  (Function set_failed inline
+    (Returns (Void))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local __range_3 (Reference (Array (Pointer (Struct std::_IO_FILE)) 256)))
+    (Local __it_3 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local __end_3 (Pointer (Pointer (Struct std::_IO_FILE))))
+    (Local e (Reference (Pointer (Struct std::_IO_FILE))))
+    (Body
+      (Block
+        (If
+          (Call is_failed
+            (LValueToRValue
+              (VarRef f)))
+          (Return))
+        (Block
+          (VarDecl __range_3
+            (UnaryOp AddrOf
+              (GlobalRef failed)))
+          (VarDecl __it_3
+            (UnaryOp AddrOf
+              (Subscript
+                (VarRef __range_3)
+                (IntConst 0))))
+          (VarDecl __end_3
+            (BinaryOp Add
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef __range_3)
+                  (IntConst 0)))
+              (IntConst 256)))
+          (For
+            (Block)
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef __it_3))
+              (LValueToRValue
+                (VarRef __end_3)))
+            (UnaryOp PreInc
+              (VarRef __it_3))
+            (Block
+              (VarDecl e
+                (UnaryOp AddrOf
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __it_3)))))
+              (Block
+                (If
+                  (UnaryOp LogicalNot
+                    (LValueToRValue
+                      (VarRef e)))
+                  (Block
+                    (ExprStmt
+                      (Assign
+                        (VarRef e)
+                        (LValueToRValue
+                          (VarRef f))))
+                    (Return))))))))))
+  (Function length inline
+    (Returns (Int unsigned int))
+    (Param s (Pointer (Int char)))
+    (Local n (Int unsigned int))
+    (Body
+      (Block
+        (VarDecl n
+          (IntConst 0))
+        (While
+          (LValueToRValue
+            (Subscript
+              (LValueToRValue
+                (VarRef s))
+              (LValueToRValue
+                (VarRef n))))
+          (ExprStmt
+            (UnaryOp PreInc
+              (VarRef n))))
+        (Return
+          (LValueToRValue
+            (VarRef n))))))
+  (Function write inline
+    (Returns (Int unsigned int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Param p (Pointer (Int char)))
+    (Param n (Int unsigned int))
+    (Body
+      (Block
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef n))
+            (IntConst 0))
+          (Return
+            (IntConst 0)))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef f))
+            (LValueToRValue
+              (GlobalRef stdout)))
+          (Block
+            (ExprStmt
+              (Call __cpplet_write_stdout
+                (LValueToRValue
+                  (VarRef p))
+                (Convert
+                  (LValueToRValue
+                    (VarRef n)))))
+            (Return
+              (LValueToRValue
+                (VarRef n)))))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef f))
+            (LValueToRValue
+              (GlobalRef stderr)))
+          (Block
+            (ExprStmt
+              (Call __cpplet_write_stderr
+                (LValueToRValue
+                  (VarRef p))
+                (Convert
+                  (LValueToRValue
+                    (VarRef n)))))
+            (Return
+              (LValueToRValue
+                (VarRef n)))))
+        (If
+          (BinaryOp LogicalAnd
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef f))
+              (LValueToRValue
+                (GlobalRef stdin)))
+            (BinaryOp Eq
+              (Call __cpplet_fs_file_write
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (VarRef p))
+                (LValueToRValue
+                  (VarRef n)))
+              (Convert
+                (LValueToRValue
+                  (VarRef n)))))
+          (Return
+            (LValueToRValue
+              (VarRef n))))
+        (ExprStmt
+          (Call set_failed
+            (LValueToRValue
+              (VarRef f))))
+        (Return
           (IntConst 0)))))
+  (Function read inline
+    (Returns (Int unsigned int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Param p (Pointer (Int char)))
+    (Param n (Int unsigned int))
+    (Local done (Int unsigned int))
+    (Local c (Int int))
+    (Local got (Int int))
+    (Local __ca_0 (Pointer (Int unsigned int)))
+    (Local __cr_1 (Int unsigned int))
+    (Body
+      (Block
+        (VarDecl done
+          (IntConst 0))
+        (While
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef done))
+            (LValueToRValue
+              (VarRef n)))
+          (Block
+            (If
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdin)))
+              (Block
+                (VarDecl c
+                  (Ternary
+                    (LValueToRValue
+                      (GlobalRef stdin_at_end))
+                    (UnaryOp Neg
+                      (IntConst 1))
+                    (Call __cpplet_read_stdin_byte)))
+                (If
+                  (BinaryOp Lt
+                    (LValueToRValue
+                      (VarRef c))
+                    (IntConst 0))
+                  (Block
+                    (ExprStmt
+                      (Assign
+                        (GlobalRef stdin_at_end)
+                        (BoolConst true)))
+                    (Break)))
+                (ExprStmt
+                  (Assign
+                    (Subscript
+                      (LValueToRValue
+                        (VarRef p))
+                      (UnaryOp PostInc
+                        (VarRef done)))
+                    (Convert
+                      (LValueToRValue
+                        (VarRef c)))))
+                (Continue)))
+            (VarDecl got
+              (Ternary
+                (BinaryOp LogicalOr
+                  (BinaryOp Eq
+                    (LValueToRValue
+                      (VarRef f))
+                    (LValueToRValue
+                      (GlobalRef stdout)))
+                  (BinaryOp Eq
+                    (LValueToRValue
+                      (VarRef f))
+                    (LValueToRValue
+                      (GlobalRef stderr))))
+                (UnaryOp Neg
+                  (IntConst 1))
+                (Call __cpplet_fs_file_read
+                  (LValueToRValue
+                    (VarRef f))
+                  (BinaryOp Add
+                    (LValueToRValue
+                      (VarRef p))
+                    (LValueToRValue
+                      (VarRef done)))
+                  (BinaryOp Sub
+                    (LValueToRValue
+                      (VarRef n))
+                    (LValueToRValue
+                      (VarRef done))))))
+            (If
+              (BinaryOp Lt
+                (LValueToRValue
+                  (VarRef got))
+                (IntConst 0))
+              (ExprStmt
+                (Call set_failed
+                  (LValueToRValue
+                    (VarRef f)))))
+            (If
+              (BinaryOp Le
+                (LValueToRValue
+                  (VarRef got))
+                (IntConst 0))
+              (Break))
+            (ExprStmt
+              (ExprBlock
+                (VarDecl __ca_0)
+                (VarDecl __cr_1)
+                (ExprStmt
+                  (Assign
+                    (VarRef __cr_1)
+                    (Convert
+                      (LValueToRValue
+                        (VarRef got)))))
+                (ExprStmt
+                  (Assign
+                    (VarRef __ca_0)
+                    (UnaryOp AddrOf
+                      (VarRef done))))
+                (Assign
+                  (UnaryOp Deref
+                    (VarRef __ca_0))
+                  (BinaryOp Add
+                    (LValueToRValue
+                      (UnaryOp Deref
+                        (VarRef __ca_0)))
+                    (VarRef __cr_1)))))))
+        (Return
+          (LValueToRValue
+            (VarRef done))))))
+  (Function open_mode inline
+    (Returns (Int int))
+    (Param mode (Pointer (Int char)))
+    (Local bits (Int int))
+    (Local p (Pointer (Int char)))
+    (Local __ca_0 (Pointer (Int int)))
+    (Local __cr_1 (Int int))
+    (Local __ca_2 (Pointer (Int int)))
+    (Local __cr_3 (Int int))
+    (Body
+      (Block
+        (VarDecl bits
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef mode))))
+              (IntConst 114))
+            (IntConst 8)
+            (Ternary
+              (BinaryOp Eq
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef mode))))
+                (IntConst 119))
+              (BinaryOp BitOr
+                (IntConst 16)
+                (IntConst 32))
+              (Ternary
+                (BinaryOp Eq
+                  (LValueToRValue
+                    (UnaryOp Deref
+                      (LValueToRValue
+                        (VarRef mode))))
+                  (IntConst 97))
+                (BinaryOp BitOr
+                  (IntConst 16)
+                  (IntConst 1))
+                (IntConst 0)))))
+        (If
+          (UnaryOp LogicalNot
+            (LValueToRValue
+              (VarRef bits)))
+          (Return
+            (IntConst 0)))
+        (For
+          (VarDecl p
+            (BinaryOp Add
+              (LValueToRValue
+                (VarRef mode))
+              (IntConst 1)))
+          (LValueToRValue
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef p))))
+          (UnaryOp PreInc
+            (VarRef p))
+          (Block
+            (If
+              (BinaryOp Eq
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef p))))
+                (IntConst 43))
+              (ExprStmt
+                (ExprBlock
+                  (VarDecl __ca_0)
+                  (VarDecl __cr_1)
+                  (ExprStmt
+                    (Assign
+                      (VarRef __cr_1)
+                      (BinaryOp BitOr
+                        (IntConst 8)
+                        (IntConst 16))))
+                  (ExprStmt
+                    (Assign
+                      (VarRef __ca_0)
+                      (UnaryOp AddrOf
+                        (VarRef bits))))
+                  (Assign
+                    (UnaryOp Deref
+                      (VarRef __ca_0))
+                    (BinaryOp BitOr
+                      (LValueToRValue
+                        (UnaryOp Deref
+                          (VarRef __ca_0)))
+                      (VarRef __cr_1)))))
+              (If
+                (BinaryOp Eq
+                  (LValueToRValue
+                    (UnaryOp Deref
+                      (LValueToRValue
+                        (VarRef p))))
+                  (IntConst 98))
+                (ExprStmt
+                  (ExprBlock
+                    (VarDecl __ca_2)
+                    (VarDecl __cr_3)
+                    (ExprStmt
+                      (Assign
+                        (VarRef __cr_3)
+                        (IntConst 4)))
+                    (ExprStmt
+                      (Assign
+                        (VarRef __ca_2)
+                        (UnaryOp AddrOf
+                          (VarRef bits))))
+                    (Assign
+                      (UnaryOp Deref
+                        (VarRef __ca_2))
+                      (BinaryOp BitOr
+                        (LValueToRValue
+                          (UnaryOp Deref
+                            (VarRef __ca_2)))
+                        (VarRef __cr_3)))))
+                (Return
+                  (IntConst 0))))))
+        (Return
+          (LValueToRValue
+            (VarRef bits))))))
+  (Function fopen inline
+    (Returns (Pointer (Struct std::_IO_FILE)))
+    (Param name (Pointer (Int char)))
+    (Param mode (Pointer (Int char)))
+    (Local bits (Int int))
+    (Body
+      (Block
+        (VarDecl bits
+          (Call open_mode
+            (LValueToRValue
+              (VarRef mode))))
+        (Return
+          (Ternary
+            (LValueToRValue
+              (VarRef bits))
+            (Call __cpplet_fs_file_open
+              (LValueToRValue
+                (VarRef name))
+              (Call length
+                (LValueToRValue
+                  (VarRef name)))
+              (LValueToRValue
+                (VarRef bits)))
+            (NullPtrConst null))))))
   (Function freopen
     (Returns (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
@@ -142,18 +663,69 @@
       (Block
         (Throw
           (IntConst 0)))))
-  (Function fclose
+  (Function fclose inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
+        (ExprStmt
+          (Call clear_failed
+            (LValueToRValue
+              (VarRef f))))
+        (If
+          (BinaryOp LogicalAnd
+            (BinaryOp LogicalAnd
+              (BinaryOp Ne
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdin)))
+              (BinaryOp Ne
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdout))))
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef f))
+              (LValueToRValue
+                (GlobalRef stderr))))
+          (ExprStmt
+            (Call __cpplet_fs_file_close
+              (LValueToRValue
+                (VarRef f)))))
+        (Return
           (IntConst 0)))))
-  (Function fflush
+  (Function fflush inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
+        (If
+          (BinaryOp LogicalAnd
+            (BinaryOp LogicalAnd
+              (BinaryOp LogicalAnd
+                (LValueToRValue
+                  (VarRef f))
+                (BinaryOp Ne
+                  (LValueToRValue
+                    (VarRef f))
+                  (LValueToRValue
+                    (GlobalRef stdin))))
+              (BinaryOp Ne
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdout))))
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef f))
+              (LValueToRValue
+                (GlobalRef stderr))))
+          (ExprStmt
+            (Call __cpplet_fs_file_flush
+              (LValueToRValue
+                (VarRef f)))))
         (Return
           (IntConst 0)))))
   (Function setbuf
@@ -174,93 +746,286 @@
       (Block
         (Throw
           (IntConst 0)))))
-  (Function fread
+  (Function fread inline
     (Returns (Int unsigned int))
-    (Param  (Pointer (Void)))
-    (Param  (Int unsigned int))
-    (Param  (Int unsigned int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param p (Pointer (Void)))
+    (Param size (Int unsigned int))
+    (Param n (Int unsigned int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fwrite
+        (Return
+          (Ternary
+            (BinaryOp LogicalOr
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef size))
+                (IntConst 0))
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef n))
+                (IntConst 0)))
+            (IntConst 0)
+            (BinaryOp Div
+              (Call read
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (VarRef p))
+                (BinaryOp Mul
+                  (LValueToRValue
+                    (VarRef size))
+                  (LValueToRValue
+                    (VarRef n))))
+              (LValueToRValue
+                (VarRef size))))))))
+  (Function fwrite inline
     (Returns (Int unsigned int))
-    (Param  (Pointer (Void)))
-    (Param  (Int unsigned int))
-    (Param  (Int unsigned int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param p (Pointer (Void)))
+    (Param size (Int unsigned int))
+    (Param n (Int unsigned int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fgetc
+        (Return
+          (Ternary
+            (BinaryOp LogicalOr
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef size))
+                (IntConst 0))
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef n))
+                (IntConst 0)))
+            (IntConst 0)
+            (BinaryOp Div
+              (Call write
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (VarRef p))
+                (BinaryOp Mul
+                  (LValueToRValue
+                    (VarRef size))
+                  (LValueToRValue
+                    (VarRef n))))
+              (LValueToRValue
+                (VarRef size))))))))
+  (Function fgetc inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local c (Int char))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function getc
+        (VarDecl c)
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call read
+                (LValueToRValue
+                  (VarRef f))
+                (UnaryOp AddrOf
+                  (VarRef c))
+                (IntConst 1))
+              (IntConst 1))
+            (Convert
+              (LValueToRValue
+                (VarRef c)))
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function getc inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fgets
+        (Return
+          (Call fgetc
+            (LValueToRValue
+              (VarRef f)))))))
+  (Function fgets inline
     (Returns (Pointer (Int char)))
-    (Param  (Pointer (Int char)))
-    (Param  (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param s (Pointer (Int char)))
+    (Param n (Int int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local k (Int int))
+    (Local c (Int int))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fputc
+        (VarDecl k
+          (IntConst 0))
+        (While
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef k))
+            (BinaryOp Sub
+              (LValueToRValue
+                (VarRef n))
+              (IntConst 1)))
+          (Block
+            (VarDecl c
+              (Call fgetc
+                (LValueToRValue
+                  (VarRef f))))
+            (If
+              (BinaryOp Lt
+                (LValueToRValue
+                  (VarRef c))
+                (IntConst 0))
+              (Block
+                (If
+                  (BinaryOp LogicalOr
+                    (BinaryOp Eq
+                      (LValueToRValue
+                        (VarRef k))
+                      (IntConst 0))
+                    (Call is_failed
+                      (LValueToRValue
+                        (VarRef f))))
+                  (Return
+                    (NullPtrConst null)))
+                (Break)))
+            (ExprStmt
+              (Assign
+                (Subscript
+                  (LValueToRValue
+                    (VarRef s))
+                  (UnaryOp PostInc
+                    (VarRef k)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef c)))))
+            (If
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef c))
+                (IntConst 10))
+              (Break))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (VarRef n))
+            (IntConst 0))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (LValueToRValue
+                  (VarRef s))
+                (LValueToRValue
+                  (VarRef k)))
+              (IntConst 0))))
+        (Return
+          (LValueToRValue
+            (VarRef s))))))
+  (Function fputc inline
     (Returns (Int int))
-    (Param  (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param c (Int int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local b (Int char))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function putc
+        (VarDecl b
+          (Convert
+            (LValueToRValue
+              (VarRef c))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call write
+                (LValueToRValue
+                  (VarRef f))
+                (UnaryOp AddrOf
+                  (VarRef b))
+                (IntConst 1))
+              (IntConst 1))
+            (Convert
+              (LValueToRValue
+                (VarRef b)))
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function putc inline
     (Returns (Int int))
-    (Param  (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param c (Int int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fputs
+        (Return
+          (Call fputc
+            (LValueToRValue
+              (VarRef c))
+            (LValueToRValue
+              (VarRef f)))))))
+  (Function fputs inline
     (Returns (Int int))
-    (Param  (Pointer (Int char)))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param s (Pointer (Int char)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Local n (Int unsigned int))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function getchar
+        (VarDecl n
+          (Call length
+            (LValueToRValue
+              (VarRef s))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call write
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (VarRef s))
+                (LValueToRValue
+                  (VarRef n)))
+              (LValueToRValue
+                (VarRef n)))
+            (IntConst 1)
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function getchar inline
     (Returns (Int int))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function putchar
+        (Return
+          (Call fgetc
+            (LValueToRValue
+              (GlobalRef stdin)))))))
+  (Function putchar inline
     (Returns (Int int))
-    (Param  (Int int))
+    (Param c (Int int))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function puts
+        (Return
+          (Call fputc
+            (LValueToRValue
+              (VarRef c))
+            (LValueToRValue
+              (GlobalRef stdout)))))))
+  (Function puts inline
     (Returns (Int int))
-    (Param  (Pointer (Int char)))
+    (Param s (Pointer (Int char)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (Ternary
+            (BinaryOp Lt
+              (Call fputs
+                (LValueToRValue
+                  (VarRef s))
+                (LValueToRValue
+                  (GlobalRef stdout)))
+              (IntConst 0))
+            (UnaryOp Neg
+              (IntConst 1))
+            (Ternary
+              (BinaryOp Lt
+                (Call fputc
+                  (IntConst 10)
+                  (LValueToRValue
+                    (GlobalRef stdout)))
+                (IntConst 0))
+              (UnaryOp Neg
+                (IntConst 1))
+              (IntConst 1)))))))
   (Function ungetc
     (Returns (Int int))
     (Param  (Int int))
@@ -386,66 +1151,196 @@
       (Block
         (Throw
           (IntConst 0)))))
-  (Function ftell
+  (Function ftell inline
     (Returns (Int long))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fgetpos
+        (Return
+          (Convert
+            (Call __cpplet_fs_file_tell
+              (LValueToRValue
+                (VarRef f))))))))
+  (Function fgetpos inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
-    (Param  (Pointer (Struct std::fpos_t)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Param pos (Pointer (Struct std::fpos_t)))
+    (Local at (Int long long))
     (Body
       (Block
-        (Throw
+        (VarDecl at
+          (Call __cpplet_fs_file_tell
+            (LValueToRValue
+              (VarRef f))))
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef at))
+            (IntConst 0))
+          (Return
+            (UnaryOp Neg
+              (IntConst 1))))
+        (ExprStmt
+          (Assign
+            (FieldAccess std::fpos_t.__pos
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef pos))))
+            (LValueToRValue
+              (VarRef at))))
+        (ExprStmt
+          (Assign
+            (FieldAccess std::fpos_t.__state_count
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef pos))))
+            (IntConst 0)))
+        (ExprStmt
+          (Assign
+            (FieldAccess std::fpos_t.__state_value
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef pos))))
+            (IntConst 0)))
+        (Return
           (IntConst 0)))))
-  (Function fseek
+  (Function fseek inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
-    (Param  (Int long))
-    (Param  (Int int))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Param offset (Int long))
+    (Param whence (Int int))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function fsetpos
+        (Return
+          (Ternary
+            (BinaryOp Lt
+              (Call __cpplet_fs_file_seek
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (VarRef offset))
+                (LValueToRValue
+                  (VarRef whence)))
+              (IntConst 0))
+            (UnaryOp Neg
+              (IntConst 1))
+            (IntConst 0))))))
+  (Function fsetpos inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
-    (Param  (Pointer (Struct std::fpos_t)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
+    (Param pos (Pointer (Struct std::fpos_t)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function rewind
+        (Return
+          (Ternary
+            (BinaryOp Lt
+              (Call __cpplet_fs_file_seek
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (FieldAccess std::fpos_t.__pos
+                    (UnaryOp Deref
+                      (LValueToRValue
+                        (VarRef pos)))))
+                (IntConst 0))
+              (IntConst 0))
+            (UnaryOp Neg
+              (IntConst 1))
+            (IntConst 0))))))
+  (Function rewind inline
     (Returns (Void))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function clearerr
+        (ExprStmt
+          (Call __cpplet_fs_file_seek
+            (LValueToRValue
+              (VarRef f))
+            (IntConst 0)
+            (IntConst 0)))
+        (ExprStmt
+          (Call clear_failed
+            (LValueToRValue
+              (VarRef f)))))))
+  (Function clearerr inline
     (Returns (Void))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function feof
+        (ExprStmt
+          (Call clear_failed
+            (LValueToRValue
+              (VarRef f))))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef f))
+            (LValueToRValue
+              (GlobalRef stdin)))
+          (ExprStmt
+            (Assign
+              (GlobalRef stdin_at_end)
+              (BoolConst false)))
+          (If
+            (BinaryOp LogicalAnd
+              (BinaryOp Ne
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdout)))
+              (BinaryOp Ne
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stderr))))
+            (ExprStmt
+              (Call __cpplet_fs_file_seek
+                (LValueToRValue
+                  (VarRef f))
+                (IntConst 0)
+                (IntConst 1))))))))
+  (Function feof inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function ferror
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef f))
+            (LValueToRValue
+              (GlobalRef stdin)))
+          (Return
+            (Convert
+              (LValueToRValue
+                (GlobalRef stdin_at_end)))))
+        (Return
+          (Ternary
+            (BinaryOp LogicalOr
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stdout)))
+              (BinaryOp Eq
+                (LValueToRValue
+                  (VarRef f))
+                (LValueToRValue
+                  (GlobalRef stderr))))
+            (IntConst 0)
+            (Call __cpplet_fs_file_eof
+              (LValueToRValue
+                (VarRef f))))))))
+  (Function ferror inline
     (Returns (Int int))
-    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param f (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (Convert
+            (Call is_failed
+              (LValueToRValue
+                (VarRef f))))))))
   (Function perror
     (Returns (Void))
     (Param  (Pointer (Int char)))
@@ -453,21 +1348,46 @@
       (Block
         (Throw
           (IntConst 0)))))
-  (Function remove
+  (Function remove inline
     (Returns (Int int))
-    (Param  (Pointer (Int char)))
+    (Param name (Pointer (Int char)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
-  (Function rename
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call __cpplet_fs_remove
+                (LValueToRValue
+                  (VarRef name))
+                (Call length
+                  (LValueToRValue
+                    (VarRef name))))
+              (IntConst 1))
+            (IntConst 0)
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function rename inline
     (Returns (Int int))
-    (Param  (Pointer (Int char)))
-    (Param  (Pointer (Int char)))
+    (Param from (Pointer (Int char)))
+    (Param to (Pointer (Int char)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (Ternary
+            (Call __cpplet_fs_rename
+              (LValueToRValue
+                (VarRef from))
+              (Call length
+                (LValueToRValue
+                  (VarRef from)))
+              (LValueToRValue
+                (VarRef to))
+              (Call length
+                (LValueToRValue
+                  (VarRef to))))
+            (IntConst 0)
+            (UnaryOp Neg
+              (IntConst 1)))))))
   (Function tmpfile
     (Returns (Pointer (Struct std::_IO_FILE)))
     (Body
@@ -503,6 +1423,11 @@
     (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
+  (Function __cpplet_DIR::~__cpplet_DIR
+    (Returns (Void))
+    (Param this (Pointer (Struct __cpplet_DIR)))
+    (Body
+      (Block)))
   (Function std::_IO_FILE::~_IO_FILE
     (Returns (Void))
     (Param this (Pointer (Struct std::_IO_FILE)))
@@ -513,7 +1438,23 @@
     (Param this (Pointer (Struct std::fpos_t)))
     (Body
       (Block)))
-  (GlobalVar stdin (Pointer (Struct std::_IO_FILE)))
-  (GlobalVar stdout (Pointer (Struct std::_IO_FILE)))
-  (GlobalVar stderr (Pointer (Struct std::_IO_FILE)))
+  (GlobalVar __standard_streams (Array (Struct std::_IO_FILE) 3))
+  (GlobalVar stdin (Pointer (Struct std::_IO_FILE))
+    (UnaryOp AddrOf
+      (Subscript
+        (GlobalRef __standard_streams)
+        (IntConst 0))))
+  (GlobalVar stdout (Pointer (Struct std::_IO_FILE))
+    (UnaryOp AddrOf
+      (Subscript
+        (GlobalRef __standard_streams)
+        (IntConst 1))))
+  (GlobalVar stderr (Pointer (Struct std::_IO_FILE))
+    (UnaryOp AddrOf
+      (Subscript
+        (GlobalRef __standard_streams)
+        (IntConst 2))))
+  (GlobalVar failed (Array (Pointer (Struct std::_IO_FILE)) 256))
+  (GlobalVar stdin_at_end (Bool)
+    (BoolConst false))
   (Entry main))

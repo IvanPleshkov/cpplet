@@ -4,6 +4,12 @@
 
 #include "cstddef"
 #include "cstdarg"
+#include "__cpplet_host"
+
+// The standard streams of the host (std/iostream declares them too).
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+extern "C" int __cpplet_read_stdin_byte();
 
 namespace std {
 
@@ -11,8 +17,9 @@ namespace std {
 // An object type (C 7.21.1), opaque — glibc's `struct _IO_FILE`. A FILE*
 // the host hands out (std/__cpplet_host) is an address the run.s host
 // handle table issued, never a host address (#2300 T7b); it is only ever handed
-// back, never dereferenced.
-struct _IO_FILE;
+// back, never dereferenced. The three standard streams are objects of std/'s
+// own: the host writes and reads them through functions of their own.
+struct _IO_FILE { char __unused; };
 using FILE = _IO_FILE;
 // https://en.cppreference.com/w/cpp/io/c/fpos_t
 // glibc's `struct _G_fpos_t { __off_t __pos; __mbstate_t __state; }` —
@@ -27,41 +34,149 @@ struct fpos_t {
 };
 
 // https://en.cppreference.com/w/cpp/io/c/std_streams
-extern FILE* stdin;
-extern FILE* stdout;
-extern FILE* stderr;
+inline _IO_FILE __standard_streams[3];
+inline FILE* stdin = &__standard_streams[0];
+inline FILE* stdout = &__standard_streams[1];
+inline FILE* stderr = &__standard_streams[2];
+
+namespace __cstdio_detail {
+// The host keeps a file's position and its end-of-file indicator, not the
+// error indicator (C 7.21.1/2): the streams it is set for, FOPEN_MAX at most.
+inline FILE* failed[256];
+inline bool stdin_at_end = false;
+
+inline bool is_failed(FILE* f) {
+    for (FILE* e : failed) if (e == f) return true;
+    return false;
+}
+inline void clear_failed(FILE* f) {
+    for (FILE*& e : failed) if (e == f) e = nullptr;
+}
+inline void set_failed(FILE* f) {
+    if (is_failed(f)) return;
+    for (FILE*& e : failed) {
+        if (!e) {
+            e = f;
+            return;
+        }
+    }
+}
+inline size_t length(const char* s) {
+    size_t n = 0;
+    while (s[n]) ++n;
+    return n;
+}
+// Bytes written: all of them, or fewer with the error indicator set.
+inline size_t write(FILE* f, const char* p, size_t n) {
+    if (n == 0) return 0;
+    if (f == stdout) {
+        __cpplet_write_stdout(p, static_cast<long>(n));
+        return n;
+    }
+    if (f == stderr) {
+        __cpplet_write_stderr(p, static_cast<long>(n));
+        return n;
+    }
+    if (f != stdin && __cpplet_fs_file_write(f, p, n) == static_cast<ptrdiff_t>(n)) return n;
+    set_failed(f);
+    return 0;
+}
+inline size_t read(FILE* f, char* p, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        if (f == stdin) {
+            const int c = stdin_at_end ? -1 : __cpplet_read_stdin_byte();
+            if (c < 0) {
+                stdin_at_end = true;
+                break;
+            }
+            p[done++] = static_cast<char>(c);
+            continue;
+        }
+        const ptrdiff_t got = f == stdout || f == stderr ? -1 : __cpplet_fs_file_read(f, p + done, n - done);
+        if (got < 0) set_failed(f);
+        if (got <= 0) break;
+        done += static_cast<size_t>(got);
+    }
+    return done;
+}
+// `ios_base::openmode`'s bits (std/ios), what the host takes; 0 when `mode`
+// is no mode of C 7.21.5.3/3.
+inline int open_mode(const char* mode) {
+    int bits = *mode == 'r' ? 0x08 : *mode == 'w' ? 0x10 | 0x20 : *mode == 'a' ? 0x10 | 0x01 : 0;
+    if (!bits) return 0;
+    for (const char* p = mode + 1; *p; ++p) {
+        if (*p == '+') bits |= 0x08 | 0x10;
+        else if (*p == 'b') bits |= 0x04;
+        else return 0;
+    }
+    return bits;
+}
+}  // namespace __cstdio_detail
 
 // https://en.cppreference.com/w/cpp/io/c/fopen
-FILE* fopen(const char*, const char*) { throw 0; }
+inline FILE* fopen(const char* name, const char* mode) {
+    const int bits = __cstdio_detail::open_mode(mode);
+    return bits ? __cpplet_fs_file_open(name, __cstdio_detail::length(name), bits) : nullptr;
+}
 FILE* freopen(const char*, const char*, FILE*) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fclose
-int fclose(FILE*) { throw 0; }
+inline int fclose(FILE* f) {
+    __cstdio_detail::clear_failed(f);
+    if (f != stdin && f != stdout && f != stderr) __cpplet_fs_file_close(f);
+    return 0;
+}
 // https://en.cppreference.com/w/cpp/io/c/fflush
-// [cstdio]/C 7.21.5.2: flush the stream's unwritten buffered data (a null
-// stream flushes every open stream); returns 0 on success. The only
-// streams that can exist here are stdin / stdout / stderr — `fopen` is a
-// stub — and the host writes them UNBUFFERED (RuntimeHost::write_stdout /
-// write_stderr hand every byte over at once), so there is never anything
-// to flush: 0 is the exact answer, not a shortcut. cpplet's own
-// src/driver/run.cpp:156 `std::fflush(stdout)` after the guest ran is the
-// call that hit the old `throw 0` under self-interpretation (#1973).
-int fflush(FILE*) { return 0; }
+// C 7.21.5.2: 0 on success; a null stream flushes every open one. The host
+// writes the standard streams unbuffered.
+inline int fflush(FILE* f) {
+    if (f && f != stdin && f != stdout && f != stderr) __cpplet_fs_file_flush(f);
+    return 0;
+}
 void setbuf(FILE*, char*) { throw 0; }
 int setvbuf(FILE*, char*, int, size_t) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/io/c/fread
-size_t fread(void*, size_t, size_t, FILE*) { throw 0; }
+inline size_t fread(void* p, size_t size, size_t n, FILE* f) {
+    return size == 0 || n == 0 ? 0 : __cstdio_detail::read(f, static_cast<char*>(p), size * n) / size;
+}
 // https://en.cppreference.com/w/cpp/io/c/fwrite
-size_t fwrite(const void*, size_t, size_t, FILE*) { throw 0; }
-int fgetc(FILE*) { throw 0; }
-int getc(FILE*) { throw 0; }
-char* fgets(char*, int, FILE*) { throw 0; }
-int fputc(int, FILE*) { throw 0; }
-int putc(int, FILE*) { throw 0; }
-int fputs(const char*, FILE*) { throw 0; }
-int getchar() { throw 0; }
-int putchar(int) { throw 0; }
-int puts(const char*) { throw 0; }
+inline size_t fwrite(const void* p, size_t size, size_t n, FILE* f) {
+    return size == 0 || n == 0 ? 0 : __cstdio_detail::write(f, static_cast<const char*>(p), size * n) / size;
+}
+inline int fgetc(FILE* f) {
+    char c;
+    return __cstdio_detail::read(f, &c, 1) == 1 ? static_cast<unsigned char>(c) : -1;
+}
+inline int getc(FILE* f) { return fgetc(f); }
+inline char* fgets(char* s, int n, FILE* f) {
+    int k = 0;
+    while (k < n - 1) {
+        const int c = fgetc(f);
+        if (c < 0) {
+            if (k == 0 || __cstdio_detail::is_failed(f)) return nullptr;
+            break;
+        }
+        s[k++] = static_cast<char>(c);
+        if (c == '\n') break;
+    }
+    if (n > 0) s[k] = '\0';
+    return s;
+}
+inline int fputc(int c, FILE* f) {
+    const char b = static_cast<char>(c);
+    return __cstdio_detail::write(f, &b, 1) == 1 ? static_cast<unsigned char>(b) : -1;
+}
+inline int putc(int c, FILE* f) { return fputc(c, f); }
+inline int fputs(const char* s, FILE* f) {
+    const size_t n = __cstdio_detail::length(s);
+    return __cstdio_detail::write(f, s, n) == n ? 1 : -1;
+}
+inline int getchar() { return fgetc(stdin); }
+inline int putchar(int c) { return fputc(c, stdout); }
+inline int puts(const char* s) {
+    return fputs(s, stdout) < 0 ? -1 : fputc('\n', stdout) < 0 ? -1 : 1;
+}
 int ungetc(int, FILE*) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fscanf
 int scanf(const char*, ...) { throw 0; }
@@ -79,17 +194,38 @@ int vprintf(const char*, va_list) { throw 0; }
 int vfprintf(FILE*, const char*, va_list) { throw 0; }
 int vsprintf(char*, const char*, va_list) { throw 0; }
 int vsnprintf(char*, size_t, const char*, va_list) { throw 0; }
-long ftell(FILE*) { throw 0; }
-int fgetpos(FILE*, fpos_t*) { throw 0; }
-int fseek(FILE*, long, int) { throw 0; }
-int fsetpos(FILE*, const fpos_t*) { throw 0; }
-void rewind(FILE*) { throw 0; }
-void clearerr(FILE*) { throw 0; }
-int feof(FILE*) { throw 0; }
-int ferror(FILE*) { throw 0; }
+inline long ftell(FILE* f) { return static_cast<long>(__cpplet_fs_file_tell(f)); }
+inline int fgetpos(FILE* f, fpos_t* pos) {
+    const int64_t at = __cpplet_fs_file_tell(f);
+    if (at < 0) return -1;
+    pos->__pos = at;
+    pos->__state_count = 0;
+    pos->__state_value = 0;
+    return 0;
+}
+inline int fseek(FILE* f, long offset, int whence) {
+    return __cpplet_fs_file_seek(f, offset, whence) < 0 ? -1 : 0;
+}
+inline int fsetpos(FILE* f, const fpos_t* pos) { return __cpplet_fs_file_seek(f, pos->__pos, 0) < 0 ? -1 : 0; }
+inline void rewind(FILE* f) {
+    __cpplet_fs_file_seek(f, 0, 0);
+    __cstdio_detail::clear_failed(f);
+}
+inline void clearerr(FILE* f) {
+    __cstdio_detail::clear_failed(f);
+    if (f == stdin) __cstdio_detail::stdin_at_end = false;
+    else if (f != stdout && f != stderr) __cpplet_fs_file_seek(f, 0, 1);   // it clears the end-of-file indicator
+}
+inline int feof(FILE* f) {
+    if (f == stdin) return __cstdio_detail::stdin_at_end;
+    return f == stdout || f == stderr ? 0 : __cpplet_fs_file_eof(f);
+}
+inline int ferror(FILE* f) { return __cstdio_detail::is_failed(f); }
 void perror(const char*) { throw 0; }
-int remove(const char*) { throw 0; }
-int rename(const char*, const char*) { throw 0; }
+inline int remove(const char* name) { return __cpplet_fs_remove(name, __cstdio_detail::length(name)) == 1 ? 0 : -1; }
+inline int rename(const char* from, const char* to) {
+    return __cpplet_fs_rename(from, __cstdio_detail::length(from), to, __cstdio_detail::length(to)) ? 0 : -1;
+}
 FILE* tmpfile() { throw 0; }
 char* tmpnam(char*) { throw 0; }
 
