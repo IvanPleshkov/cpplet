@@ -25,7 +25,10 @@ concept common_reference_with = same_as<common_reference_t<T, U>, common_referen
 
 // https://en.cppreference.com/w/cpp/concepts/common_with
 template<class T, class U>
-concept common_with = same_as<common_type_t<T, U>, common_type_t<U, T>>;
+concept common_with = same_as<common_type_t<T, U>, common_type_t<U, T>>
+    && requires { static_cast<common_type_t<T, U>>(declval<T>()); static_cast<common_type_t<T, U>>(declval<U>()); }
+    && common_reference_with<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>>
+    && common_reference_with<add_lvalue_reference_t<common_type_t<T, U>>, common_reference_t<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>>>;
 
 // https://en.cppreference.com/w/cpp/concepts/integral
 template<class T>
@@ -69,10 +72,41 @@ concept copy_constructible = move_constructible<T> && constructible_from<T, T&> 
 
 namespace ranges {
 // https://en.cppreference.com/w/cpp/utility/ranges/swap
+namespace __swap_adl {
+// The poison pill of [concept.swappable]/2.1: ordinary lookup finds only
+// this one, so `swap` is a real candidate only through ADL, and the
+// unconstrained `std::swap` (reachable for any class with a std argument)
+// is never better than it.
+template<class T> void swap(T&, T&) = delete;
+template<class T>
+concept __class_or_enum = is_class_v<remove_reference_t<T>> || is_union_v<remove_reference_t<T>> || is_enum_v<remove_reference_t<T>>;
+template<class T, class U>
+concept __has_adl_swap = (__class_or_enum<T> || __class_or_enum<U>)
+    && requires(T&& t, U&& u) { swap(static_cast<T&&>(t), static_cast<U&&>(u)); };
+template<class T, class U>
+constexpr void __call(T&& t, U&& u) noexcept(noexcept(swap(static_cast<T&&>(t), static_cast<U&&>(u)))) {
+    swap(static_cast<T&&>(t), static_cast<U&&>(u));
+}
+}  // namespace __swap_adl
+
 inline namespace __swap_cpo {
 struct __swap_fn {
+    template<class T, class U>
+        requires __swap_adl::__has_adl_swap<T, U>
+    constexpr void operator()(T&& t, U&& u) const
+        noexcept(noexcept(__swap_adl::__call(static_cast<T&&>(t), static_cast<U&&>(u)))) {
+        __swap_adl::__call(static_cast<T&&>(t), static_cast<U&&>(u));
+    }
+    template<class T, class U, size_t N>
+        requires is_invocable_v<const __swap_fn&, T&, U&>
+    constexpr void operator()(T (&t)[N], U (&u)[N]) const
+        noexcept(noexcept(declval<const __swap_fn&>()(*t, *u))) {
+        for (size_t i = 0; i < N; ++i) (*this)(t[i], u[i]);
+    }
     template<class T>
-    constexpr void operator()(T& a, T& b) const {
+        requires (!__swap_adl::__has_adl_swap<T&, T&>) && move_constructible<T> && assignable_from<T&, T>
+    constexpr void operator()(T& a, T& b) const
+        noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
         T tmp = static_cast<T&&>(a);
         a = static_cast<T&&>(b);
         b = static_cast<T&&>(tmp);
@@ -82,13 +116,20 @@ inline constexpr __swap_fn swap{};
 }  // namespace __swap_cpo
 }  // namespace ranges
 
+// Asked as `is_invocable_v`, the same question as `requires { f(a, b); }`:
+// in a requires-expression cpplet does not look at the constraints of a
+// call operator. BLOCKED: `swappable<int[2][3]>` is false, because
+// `is_invocable_v` answers "no" for a `T (&)[N]` parameter and an array of
+// arrays; `ranges::swap` itself accepts one.
 // https://en.cppreference.com/w/cpp/concepts/swappable
 template<class T>
-concept swappable = requires(T& a, T& b) { ranges::swap(a, b); };
+concept swappable = is_invocable_v<const ranges::__swap_fn&, T&, T&>;
 
 // https://en.cppreference.com/w/cpp/concepts/swappable
 template<class T, class U>
-concept swappable_with = common_reference_with<T, U> && requires(T&& t, U&& u) { ranges::swap(static_cast<T&&>(t), static_cast<T&&>(t)); ranges::swap(static_cast<U&&>(u), static_cast<U&&>(u)); ranges::swap(static_cast<T&&>(t), static_cast<U&&>(u)); ranges::swap(static_cast<U&&>(u), static_cast<T&&>(t)); };
+concept swappable_with = common_reference_with<T, U>
+    && is_invocable_v<const ranges::__swap_fn&, T, T> && is_invocable_v<const ranges::__swap_fn&, U, U>
+    && is_invocable_v<const ranges::__swap_fn&, T, U> && is_invocable_v<const ranges::__swap_fn&, U, T>;
 
 template<class B>
 concept __boolean_testable_impl = convertible_to<B, bool>;
@@ -150,7 +191,7 @@ concept regular = semiregular<T> && equality_comparable<T>;
 
 // https://en.cppreference.com/w/cpp/concepts/invocable
 template<class F, class... Args>
-concept invocable = requires(F&& f, Args&&... args) { static_cast<F&&>(f)(static_cast<Args&&>(args)...); };
+concept invocable = is_invocable_v<F, Args...>;
 
 // https://en.cppreference.com/w/cpp/concepts/invocable
 template<class F, class... Args>

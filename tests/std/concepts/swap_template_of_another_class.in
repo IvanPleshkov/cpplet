@@ -1,0 +1,37 @@
+// A `swap` template for another class of the namespace is not one for this
+// class: `ranges::swap` exchanges the values ([concept.swappable]/2.3).
+#include <concepts>
+#include <utility>
+namespace ns {
+template<class T> struct Tw { T t; };
+template<class T> void swap(Tw<T>& a, Tw<T>& b) { int k = a.t; a.t = b.t + 100; b.t = k + 100; }
+template<class T> struct Box { T v; };
+template<class T> requires std::swappable<T> void swap(Box<T>& x, Box<T>& y) { std::ranges::swap(x.v, y.v); }
+struct Pl { int a, b; };
+struct Mv {
+    int v; Mv(int k) : v(k) {} Mv(Mv&& o) : v(o.v) { o.v = -1; }
+    Mv& operator=(Mv&& o) { v = o.v; o.v = -1; return *this; }
+};
+struct Dt : Tw<int> {};
+template<class T> struct Other { T o; };
+template<> struct Tw<char> { int t; };
+enum class E { a, b };
+struct No { No(No&&) = delete; };
+}
+template<class T> struct Fr { T v; friend constexpr void swap(Fr& x, Fr& y) requires std::swappable<T> { std::ranges::swap(x.v, y.v); } };
+void t() {}
+void f() {}
+int main() {
+    ns::Pl m{3, 1}, n{4, 1}; std::ranges::swap(m, n); if (m.a != 4 || n.a != 3) return 50;
+    ns::Mv p(3), q(4); std::ranges::swap(p, q); if (p.v != 4 || q.v != 3) return 51;
+    ns::Tw<int> a{1}, b{2}; std::ranges::swap(a, b); if (a.t != 102 || b.t != 101) return 52;
+    ns::Dt c{{1}}, d{{2}}; std::ranges::swap(c, d); if (c.t != 2 || d.t != 1) return 53;
+    ns::Tw<char> e{1}, g{2}; std::ranges::swap(e, g); if (e.t != 102 || g.t != 101) return 54;
+    ns::Other<int> h{1}, k{2}; std::ranges::swap(h, k); if (h.o != 2) return 55;
+    ns::E x = ns::E::a, y = ns::E::b; std::ranges::swap(x, y); if (x != ns::E::b) return 56;
+    ns::Box<ns::Pl> r{{1, 1}}, s{{2, 2}}; std::ranges::swap(r, s); if (r.v.a != 2) return 57;
+    Fr<Fr<int>> u{{3}}, v{{4}}; std::ranges::swap(u, v); if (u.v.v != 4 || v.v.v != 3) return 58;
+    if (std::swappable<ns::No> || std::swappable<Fr<ns::No>> || std::swappable<ns::Box<ns::No>>) return 59;
+    if (!std::swappable<int[2]>) return 60;
+    return 42;
+}

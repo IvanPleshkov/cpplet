@@ -1,0 +1,22 @@
+// ranges::swap finds a hidden friend, swaps arrays element by element and
+// refuses what cannot be moved; swappable, swappable_with and common_with
+// answer accordingly.
+#include <concepts>
+#include <utility>
+struct NM { NM(NM&&) = delete; };
+struct FS { int v; FS(int x) : v(x) {} FS(FS&&) = delete; friend void swap(FS& a, FS& b) { int t = a.v; a.v = b.v; b.v = t + 10; } };
+static_assert(std::swappable<int[2]> && !std::swappable<NM[2]> && !std::swappable<const int[3]> && std::swappable<FS[2]>);
+static_assert(!std::swappable<NM> && !std::swappable<const int> && !std::swappable<const FS> && std::swappable<FS>);
+static_assert(!std::swappable_with<int&, long&> && std::swappable_with<int&, int&> && !std::swappable_with<int, int>);
+static_assert(std::movable<int> && !std::movable<FS> && !std::movable<NM>);
+static_assert(std::common_with<int, long> && !std::common_with<int, void*> && !std::common_with<int, NM>);
+int main() {
+    int a[2][2] = {{1, 2}, {3, 4}}, b[2][2] = {{5, 6}, {7, 8}};
+    std::ranges::swap(a, b);
+    if (a[0][0] != 5 || a[1][1] != 8 || b[1][0] != 3) return 50;
+    FS x(1), y(2); std::ranges::swap(x, y);
+    if (x.v != 2 || y.v != 11) return 51;
+    FS p[2] = {FS(1), FS(2)}, q[2] = {FS(3), FS(4)}; std::ranges::swap(p, q);
+    if (p[1].v != 4 || q[0].v != 11) return 52;
+    return 42;
+}
