@@ -1,0 +1,23 @@
+// `f<N - 1>() * N`: a template-id whose argument holds an operator, called
+// with no argument and followed by an operator that is also a prefix one.
+template<int N> int f() { return f<N - 1>() * N; }
+template<> int f<0>() { return 1; }
+template<int N> int g() { return N; }
+template<int N> int plus() { return g<N - 1>() + N; }
+template<int N> int minus() { return 2 * g<N + 1>() - g<N - 2>(); }
+template<int N> int band() { return g<N - 1>() & N; }
+template<int N> int sign() { return g<N - 1>() - -N; }
+template<int N> int paren() { return (g<N - 1>() * N); }
+template<int N> int cond() { return g<N == 4 ? 2 : 1>() * g<N * 2>(); }
+template<int N> constexpr int fact() { if constexpr (N <= 1) return 1; else return N * fact<N - 1>(); }
+int main() {
+    if (f<4>() != 24) return 50;
+    if (plus<4>() != 7) return 51;
+    if (minus<4>() != 8) return 52;
+    if (band<4>() != 0) return 53;
+    if (sign<4>() != 7) return 54;
+    if (paren<4>() != 12) return 55;
+    if (cond<4>() != 16) return 56;
+    if (fact<5>() != 120) return 57;
+    return 42;
+}

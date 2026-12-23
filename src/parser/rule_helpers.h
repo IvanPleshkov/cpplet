@@ -1398,6 +1398,12 @@ inline bool is_punct(const Node* n, PunctuatorId id) {
 // postfix operand, so the `++` there really is a prefix operator and
 // we must not defer to a fold that will never happen.
 inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
+    // `f<N - 1>() * N`: the empty group after a `>` is a call's, whose
+    // template-id is not folded yet — `()` is no operand of its own.
+    const Node* group = i >= 2 ? peek(p, i, -1) : nullptr;
+    if (group && group->kind == NodeKind::ParenGroup && is_punct(peek(p, i, -2), PunctuatorId::Greater)
+        && std::none_of(group->children.begin(), group->children.end(),
+                        [](const NodePtr& c) { return c != nullptr; })) return true;
     const Node* op = peek(p, i, -1);
     if (!is_punct(op, PunctuatorId::PlusPlus)
         && !is_punct(op, PunctuatorId::MinusMinus)) {

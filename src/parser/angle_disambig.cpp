@@ -340,6 +340,9 @@ bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
     switch (after->kind) {
         case NodeKind::Block: case NodeKind::InitList: case NodeKind::ClassBody:
             return true;
+        case NodeKind::ParenGroup:   // `f<N - 1>() * N`: `()` is no operand
+            return std::none_of(after->children.begin(), after->children.end(),
+                                [](const NodePtr& c) { return c != nullptr; });
         case NodeKind::TokenPunct:
             switch (after->punct_id) {
                 case PunctuatorId::Semicolon: case PunctuatorId::Comma:
