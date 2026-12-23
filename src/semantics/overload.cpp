@@ -12096,6 +12096,9 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
     for (const auto& m : body->children) {
         if (m && m->kind == NodeKind::TemplateDecl) {
             const Node* fn = template_wrapped_decl(*m);
+            // A member class, variable or alias template.
+            if (fn && (fn->kind == NodeKind::ClassDecl || fn->kind == NodeKind::VarDecl
+                       || fn->kind == NodeKind::UsingAliasDecl)) continue;
             if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
                 || fn->children.size() < 2 || !fn->children[1]) return false;
             const Node& name = *fn->children[1];
@@ -25473,7 +25476,7 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
                           MemberCallSet& out);
 bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                                     const Scope* scope, bool& any_deleted,
-                                    bool ranker_proof);
+                                    bool ranker_proof, const Scope* access_from = nullptr);
 bool member_call_provably_ambiguous(const MemberCallSet& m,
                                     SymbolTable& st, const Scope* scope);
 bool args_may_be_bit_fields(const std::vector<const Node*>& args,
@@ -25751,6 +25754,13 @@ namespace {
 
 bool decl_is_deleted(const Declaration* d) {
     return d && (d->is_deleted || (d->ast_node && d->ast_node->is_deleted));
+}
+
+// Selecting `d` makes the expression ill-formed: it is deleted or, asked from `access_from`
+// (null: access is not judged), a private or protected member ([temp.deduct.general]/8).
+bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from) {
+    return decl_is_deleted(d)
+        || (d && access_from && selected_conversion_provably_inaccessible(*d, access_from));
 }
 
 // #2786 — a NON-deleted candidate the explicit arguments provably cannot
@@ -26068,13 +26078,13 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
 // object. False is silence, never "viable".
 bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                                     const Scope* scope, bool& any_deleted,
-                                    bool ranker_proof) {
+                                    bool ranker_proof, const Scope* access_from) {
     any_deleted = false;
     const bool args_read =
         ranker_proof && operator_args_fully_read(st, m.args, scope);
     for (const Declaration* d : m.raw) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
-        if (decl_is_deleted(d)) { any_deleted = true; continue; }
+        if (deleted_or_inaccessible(d, access_from)) { any_deleted = true; continue; }
         if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
                                         scope)
             && (!ranker_proof
@@ -26146,9 +26156,43 @@ bool member_call_provably_ambiguous(const MemberCallSet& m,
 
 }  // namespace
 
+// Is the callee an expression of an object, `f(1)` of a variable `f` or `X{}(1)`, and not
+// the name of a function, a type or a member?
+static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope) {
+    const Node* const callee = &name;
+    switch (callee->kind) {
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName: {
+        const Declaration* d = callee->resolved_decl;
+        if (!d && callee->kind == NodeKind::QualifiedName
+            && !callee->children.empty() && callee->children.back()) {
+            d = callee->children.back()->resolved_decl;
+        }
+        if (!d && callee->kind == NodeKind::NameRef && scope) {
+            LookupRequest req;
+            req.path = {callee->text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            const LookupResult res = lookup(st, req);
+            if (!res.is_ambiguous && res.candidates.size() == 1) {
+                d = res.candidates.front();
+            }
+        }
+        if (!d || d->kind != DeclKind::Variable) return false;
+        break;
+    }
+    case NodeKind::TemplateId:
+    case NodeKind::MemberAccess:
+        return false;
+    default:
+        break;
+    }
+    return true;
+}
+
 // #2786 — see overload.h.
 bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
-                                         const Scope* scope) {
+                                         const Scope* scope, const Scope* access_from) {
     const InstanceRegistry* registry = st.instance_registry();
     auto typed = [&](const std::vector<const Node*>& args,
                      std::vector<NodePtr>& out) {
@@ -26173,13 +26217,19 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         bool any_deleted = false;
         return read_member_call_set(e, st, scope, m)
             && member_call_candidates_refused(m, st, scope, any_deleted,
-                                              /*ranker_proof=*/true)
+                                              /*ranker_proof=*/true, access_from)
             && any_deleted;
     }
     // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
     std::string name;
     std::vector<const Node*> operands;
+    std::vector<std::string> rewritten;   // the other names a comparison looks up
+    bool comparison = false;
     bool builtin_fallback = false;   // [over.match.oper]/9: `,` and unary `&`
+    Node zero;                       // the operand `x++` passes, [over.inc]/1
+    zero.kind = NodeKind::IntegerLit;
+    zero.start_loc = e.start_loc;
+    zero.end_loc = e.end_loc;
     if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
         && e.children[0] && e.children[1]) {
         switch (e.punct_id) {
@@ -26195,8 +26245,20 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
         case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
             break;
-        // Comparisons are left out: their rewritten and reversed
-        // candidates ([over.match.oper]/3.4) are not modelled here.
+        // The candidates of both operand orders and of the rewritten names
+        // ([over.match.oper]/3.4), each to be refused.
+        case PunctuatorId::NotEqual:
+            rewritten.push_back("operator==");
+            comparison = true;
+            break;
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+            rewritten.push_back("operator<=>");
+            comparison = true;
+            break;
+        case PunctuatorId::Equal: case PunctuatorId::Spaceship:
+            comparison = true;
+            break;
         default:
             return false;
         }
@@ -26208,6 +26270,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         case PunctuatorId::Plus: case PunctuatorId::Minus:
         case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
         case PunctuatorId::Star:
+        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
             break;
         case PunctuatorId::Amp:
             builtin_fallback = true;
@@ -26217,6 +26280,26 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         }
         name = "operator" + std::string(punct_spelling(e.punct_id));
         operands = {e.children[0].get()};
+    } else if (e.kind == NodeKind::PostfixUnaryOp && e.children.size() == 1 && e.children[0]
+               && (e.punct_id == PunctuatorId::PlusPlus
+                   || e.punct_id == PunctuatorId::MinusMinus)) {
+        name = "operator" + std::string(punct_spelling(e.punct_id));
+        operands = {e.children[0].get(), &zero};
+    } else if (e.kind == NodeKind::SubscriptExpr && e.children.size() == 2
+               && e.children[0] && e.children[1]) {
+        name = "operator[]";
+        operands = {e.children[0].get(), e.children[1].get()};
+    } else if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[0]
+               && e.children[1] && e.children[1]->kind == NodeKind::ArgList
+               && callee_is_object(st, *ast_helpers::peel_parens(e.children[0].get()), scope)) {
+        // A call through an object, `dv<T&>()(1)`.
+        name = "operator()";
+        operands = {e.children[0].get()};
+        for (const auto& a : e.children[1]->children) {
+            if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList)
+                return false;
+            operands.push_back(a.get());
+        }
     } else if (e.kind == NodeKind::CommaExpr && e.children.size() >= 2
                && e.children[0] && e.children[1]) {
         // The FIRST comma only: `a, b, c` is `(a, b), c`, and the left
@@ -26240,33 +26323,48 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
             if (type_reaches_no_builtin_operator(st, *t, scope)) { blocked = true; break; }
         if (!blocked) return false;
     }
-    const OperatorCandidates cands = operator_candidates(st, operands, scope, name, registry);
-    if (!cands.complete || !cands.any()) return false;
-    std::vector<const Node*> explicit_args(operands.begin() + 1, operands.end());
-    std::vector<NodePtr> explicit_types;
-    if (!typed(explicit_args, explicit_types)) return false;
-    const bool args_read = operator_args_fully_read(st, operands, scope);
     bool any_deleted = false;
-    for (const Declaration* d : cands.members) {
-        if (decl_is_deleted(d)) { any_deleted = true; continue; }
-        if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
-                                           cands.members, scope)
-            && operator_candidate_may_be_viable(st, d, true, operands, args_read,
-                                                scope))
-            return false;
-    }
     std::vector<const Declaration*> deleted_non_members;
-    for (const Declaration* d : cands.non_members) {
-        if (decl_is_deleted(d)) {
-            any_deleted = true;
-            deleted_non_members.push_back(d);
-            continue;
+    // True when every candidate that is neither deleted nor inaccessible is refused.
+    const auto refused = [&](const std::string& op, const std::vector<const Node*>& operands,
+                             const std::vector<NodePtr>& types) {
+        const OperatorCandidates cands = operator_candidates(st, operands, scope, op, registry);
+        if (!cands.complete) return false;
+        std::vector<const Node*> explicit_args(operands.begin() + 1, operands.end());
+        std::vector<NodePtr> explicit_types;
+        if (!typed(explicit_args, explicit_types)) return false;
+        const bool args_read = operator_args_fully_read(st, operands, scope);
+        for (const Declaration* d : cands.members) {
+            if (deleted_or_inaccessible(d, access_from)) { any_deleted = true; continue; }
+            if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
+                                               cands.members, scope)
+                && operator_candidate_may_be_viable(st, d, true, operands, args_read,
+                                                    scope))
+                return false;
         }
-        if (!candidate_provably_not_viable(st, d, operands, types,
-                                           cands.non_members, scope)
-            && operator_candidate_may_be_viable(st, d, false, operands, args_read,
-                                                scope))
-            return false;
+        for (const Declaration* d : cands.non_members) {
+            if (decl_is_deleted(d)) {
+                any_deleted = true;
+                deleted_non_members.push_back(d);
+                continue;
+            }
+            if (!candidate_provably_not_viable(st, d, operands, types,
+                                               cands.non_members, scope)
+                && operator_candidate_may_be_viable(st, d, false, operands, args_read,
+                                                    scope))
+                return false;
+        }
+        return true;
+    };
+    if (!refused(name, operands, types)) return false;
+    if (comparison) {
+        std::vector<const Node*> reversed{operands[1], operands[0]};
+        std::vector<NodePtr> reversed_types;
+        if (!typed(reversed, reversed_types)) return false;
+        if (name == "operator==" || name == "operator<=>") rewritten.push_back(name);
+        for (const std::string& op : rewritten)
+            if ((op != name && !refused(op, operands, types))
+                || !refused(op, reversed, reversed_types)) return false;
     }
     if (!any_deleted) return false;
     if (!builtin_fallback) return true;
@@ -26722,33 +26820,7 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     if (callee->is_dependent || tree_has_dependent_name_ref(*callee)) {
         return false;
     }
-    switch (callee->kind) {
-    case NodeKind::NameRef:
-    case NodeKind::QualifiedName: {
-        const Declaration* d = callee->resolved_decl;
-        if (!d && callee->kind == NodeKind::QualifiedName
-            && !callee->children.empty() && callee->children.back()) {
-            d = callee->children.back()->resolved_decl;
-        }
-        if (!d && callee->kind == NodeKind::NameRef && scope) {
-            LookupRequest req;
-            req.path = {callee->text};
-            req.from_scope = const_cast<Scope*>(scope);
-            req.kind = LookupKind::Ordinary;
-            const LookupResult res = lookup(st, req);
-            if (!res.is_ambiguous && res.candidates.size() == 1) {
-                d = res.candidates.front();
-            }
-        }
-        if (!d || d->kind != DeclKind::Variable) return false;
-        break;
-    }
-    case NodeKind::TemplateId:
-    case NodeKind::MemberAccess:
-        return false;
-    default:
-        break;
-    }
+    if (!callee_is_object(st, *callee, scope)) return false;
     const InstanceRegistry* registry = st.instance_registry();
     NodePtr t = infer_type(*callee, st, scope, registry);
     if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) {
@@ -28212,7 +28284,8 @@ ImplicitAssignmentPick select_implicit_assignment(const Node& expr,
     return pick_implicit_assignment_among(expr, selected, st, scope);
 }
 
-bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope) {
+bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
+                                 const Scope* access_from) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return false;
     static thread_local int depth = 0;
@@ -28232,7 +28305,7 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    return selected && selected->is_deleted;
+    return selected && deleted_or_inaccessible(selected, access_from);
 }
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,

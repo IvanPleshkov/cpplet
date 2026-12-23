@@ -613,7 +613,8 @@ ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_t
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
 bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
-bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope);
+bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
+                                 const Scope* access_from = nullptr);
 
 // #2786 — `expr` (not its subexpressions) provably selects a DELETED
 // function, so it is ill-formed ([dcl.fct.def.delete]/2) and every
@@ -625,10 +626,11 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 // set (`operator_candidates`) holds a deleted function while every
 // non-deleted one is provably not viable (arity, or
 // `param_provably_unreachable`) and no built-in candidate can take the
-// operands. Comparisons and `=` (`assignment_provably_deleted`) are not
-// decided here. False = well-formed or unknown.
+// operands. `=` is decided by `assignment_provably_deleted`. False = well-formed or unknown.
+// With `access_from`, the scope the requirement is written in, a member not accessible
+// from there counts as a deleted one, comparisons included.
 bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st,
-                                         const Scope* scope);
+                                         const Scope* scope, const Scope* access_from = nullptr);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it

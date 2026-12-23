@@ -1,0 +1,73 @@
+// Access is part of substitution ([temp.deduct.general]/8): a requirement or a `decltype`
+// that selects a private or protected operator or method fails.
+template<class T> T&& dv();
+class P {
+    long operator++(int) { return 0; }
+    P& operator++() { return *this; }
+    int operator+(int) { return 0; }
+    int operator*() { return 0; }
+    int operator[](int) { return 0; }
+    int operator()(int) { return 0; }
+    int m() { return 0; }
+    P& operator=(int) { return *this; }
+    P& operator+=(int) { return *this; }
+    bool operator==(const P&) const { return true; }
+public:
+    template<class T> static constexpr bool inside = requires(T a) { a == a; a.m(); ++a; };
+};
+template<class T, class = decltype(dv<T&>()++)> int post(int) { return 1; }
+template<class T> int post(...) { return 2; }
+template<class T, class = decltype(dv<T&>() + 1)> int plus(int) { return 1; }
+template<class T> int plus(...) { return 2; }
+template<class T, class = decltype(dv<T&>().m())> int method(int) { return 1; }
+template<class T> int method(...) { return 2; }
+template<class T> concept pre = requires(T a) { ++a; };
+template<class T> concept deref = requires(T a) { *a; };
+template<class T> concept index = requires(T a) { a[1]; };
+template<class T> concept call = requires(T a) { a(1); };
+template<class T> concept assign = requires(T a) { a = 1; };
+template<class T> concept add_assign = requires(T a) { a += 1; };
+template<class T> concept equal = requires(T a) { a == a; };
+template<class T> concept unequal = requires(T a) { a != a; };
+
+struct Base { protected: int operator-() { return 0; } };
+struct Derived : Base {};
+template<class T> concept minus = requires(T a) { -a; };
+
+struct Open {
+    long operator++(int) { return 0; }
+    Open& operator++() { return *this; }
+    int operator+(int) { return 0; }
+    int operator*() { return 0; }
+    int operator[](int) { return 0; }
+    int operator()(int) { return 0; }
+    int operator-() { return 0; }
+    int m() { return 0; }
+    Open& operator=(int) { return *this; }
+    Open& operator+=(int) { return *this; }
+    bool operator==(const Open&) const { return true; }
+};
+class Befriends {
+    friend int operator+(Befriends, int) { return 1; }
+    int operator-() { return 0; }
+    friend struct Friend;
+};
+struct Friend { template<class T> static constexpr bool minus = requires(T a) { -a; }; };
+
+int main() {
+    if (post<P>(0) != 2 || post<Open>(0) != 1 || post<int>(0) != 1) return 50;
+    if (plus<P>(0) != 2 || plus<Open>(0) != 1 || plus<Befriends>(0) != 1) return 51;
+    if (method<P>(0) != 2 || method<Open>(0) != 1) return 52;
+    if (pre<P> || !pre<Open> || !pre<int>) return 53;
+    if (deref<P> || !deref<Open> || !deref<int*>) return 54;
+    if (index<P> || !index<Open> || !index<int*>) return 55;
+    if (call<P> || !call<Open>) return 56;
+    if (assign<P> || !assign<Open> || !assign<int>) return 57;
+    if (add_assign<P> || !add_assign<Open>) return 58;
+    if (equal<P> || !equal<Open> || !equal<int>) return 59;
+    if (unequal<P> || !unequal<Open>) return 60;
+    if (minus<Base> || minus<Derived> || !minus<Open>) return 61;
+    if (!P::inside<P>) return 62;
+    if (!Friend::minus<Befriends>) return 63;
+    return 42;
+}

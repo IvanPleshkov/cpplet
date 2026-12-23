@@ -1173,8 +1173,8 @@ ConstraintResult eval_requires_expr(const Node& re,
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         if (const_builtin_mutation_target(e, st, eval_scope)
-            || assignment_provably_deleted(e, st, eval_scope)
-            || expression_provably_selects_deleted(e, st, eval_scope)
+            || assignment_provably_deleted(e, st, eval_scope, definition_scope)
+            || expression_provably_selects_deleted(e, st, eval_scope, definition_scope)
             || compound_assignment_provably_ambiguous(e, st, eval_scope)) return false;
         // [expr.sizeof]/1, [expr.alignof]/1: no incomplete type.
         if ((e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType)
