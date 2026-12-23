@@ -588,7 +588,8 @@ private:
                 || y->is_dependent) {
                 return false;
             }
-            if (types_equal(*x, *y)) continue;
+            // Nested classes of two instances are written alike.
+            if (types_equal_with_identity(*x, *y, ti_)) continue;
             if (type_shape(*x) && type_shape(*y)
                 && cmp(*x, 0, *y, 0, depth + 1)) {
                 continue;
@@ -3124,11 +3125,45 @@ bool pins_disagree(const Node& a, const Node& b) {
     return false;
 }
 
+// Of two structurally equal nodes, is a name bound in one and still unbound
+// in the other? The speller writes the unbound one as it stands (`int64_t`
+// beside `long int`), which proves nothing.
+bool a_pin_is_missing(const Node& a, const Node& b) {
+    if (a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName) {
+        auto pin = [](const Node& n) {
+            const Node* leaf = n.children.empty() ? nullptr : n.children.back().get();
+            return n.resolved_decl || !leaf ? n.resolved_decl : leaf->resolved_decl;
+        };
+        if ((pin(a) == nullptr) != (pin(b) == nullptr)) return true;
+        if (a.kind == NodeKind::NameRef) return false;
+    }
+    const std::size_t n = std::min(a.children.size(), b.children.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const Node *x = a.children[i].get(), *y = b.children[i].get();
+        if (!x || !y) continue;
+        // A qualifier's own components are read through the whole name.
+        if (a.kind == NodeKind::QualifiedName && x->kind == NodeKind::NameRef) continue;
+        if (a_pin_is_missing(*x, *y)) return true;
+    }
+    return false;
+}
+
 // "These two nodes are structurally equal — is that equality real?"
 // Answers false only when the canonical speller PROVES two types;
 // anything it cannot establish keeps the historical acceptance.
 bool structural_equality_is_type_identity(const Node& a, const Node& b, const target::TargetInfo& ti) {
     if (!pins_disagree(a, b)) return true;
+    // An argument list has no spelling of its own: ask per argument.
+    if (a.kind == NodeKind::TemplateArgList && b.kind == a.kind
+        && a.children.size() == b.children.size()) {
+        for (std::size_t i = 0; i < a.children.size(); ++i) {
+            if (a.children[i] && b.children[i]
+                && !structural_equality_is_type_identity(*a.children[i], *b.children[i], ti)) {
+                return false;
+            }
+        }
+        return true;
+    }
     // The caller has already established that the two nodes are
     // structurally IDENTICAL, so `provably_different_canonical_type`'s
     // named-type-shape gate is not what is needed here (the pair
@@ -3149,7 +3184,7 @@ bool structural_equality_is_type_identity(const Node& a, const Node& b, const ta
                || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
     };
     if (unspellable(sa) || unspellable(sb)) return true;
-    return sa == sb;
+    return sa == sb || a_pin_is_missing(a, b);
 }
 
 // Function pointer conversions compare type identity, not ParamDecl
@@ -5255,7 +5290,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (la.kind != NodeKind::TemplateArgList
                 || lp.kind != NodeKind::TemplateArgList) return false;
             // Quick path — already equal structurally.
-            if (types_equal(la, lp)) return true;
+            if (types_equal_with_identity(la, lp, st.target_info())) return true;
             const Node* tdecl = (primary && primary->template_decl_node)
                 ? primary->template_decl_node : nullptr;
             const Node* params_list = nullptr;
@@ -5316,13 +5351,13 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     SubstitutionResult sr =
                         substitute(*default_node, mapping, st.target_info());
                     if (!sr.ok || !sr.tree) return false;
-                    if (!types_equal(*sr.tree, *long_arg)) {
+                    if (!types_equal_with_identity(*sr.tree, *long_arg, st.target_info())) {
                         storage.push_back(std::move(sr.tree));
                         return false;
                     }
                     storage.push_back(std::move(sr.tree));
                 } else {
-                    if (!types_equal(*short_arg, *long_arg)) return false;
+                    if (!types_equal_with_identity(*short_arg, *long_arg, st.target_info())) return false;
                 }
             }
             return true;
@@ -20767,7 +20802,7 @@ bool split_function_decl(const Node& fd, const Node*& ret,
 // spelling (`std::char_traits<char>` written by the user and
 // `char_traits<char>` in a deduced specialisation are one type).
 bool same_type(const Node& a_in, const Node& b_in, SymbolTable& st) {
-    if (types_equal(a_in, b_in)) return true;
+    if (types_equal_with_identity(a_in, b_in, st.target_info())) return true;
     const Node* a = peel_type_alias_chain(&a_in, st, nullptr, nullptr);
     const Node* b = peel_type_alias_chain(&b_in, st, nullptr, nullptr);
     if (!a || !b) return false;
@@ -20812,7 +20847,7 @@ bool same_type(const Node& a_in, const Node& b_in, SymbolTable& st) {
             if (all) return true;
         }
     }
-    if (types_equal(*a, *b)) return true;
+    if (types_equal_with_identity(*a, *b, st.target_info())) return true;
     std::string sa, sb;
     return canonical::spell(*a, sa, st.target_info()) && canonical::spell(*b, sb, st.target_info()) && sa == sb;
 }
@@ -20931,7 +20966,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
         for (auto& [k, v] : local) {
             auto it = mapping.find(k);
             if (it == mapping.end()) { mapping[k] = v; continue; }
-            if (it->second && v && !types_equal(*it->second, *v))
+            if (it->second && v && !types_equal_with_identity(*it->second, *v, st.target_info()))
                 return false;
         }
         return true;
@@ -20962,7 +20997,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
                 auto& v = pack_mapping[pn];
                 if (idx < explicit_pack_len) {
                     if (idx >= v.size() || !v[idx] || !it->second
-                        || !types_equal(*v[idx], *it->second))
+                        || !types_equal_with_identity(*v[idx], *it->second, st.target_info()))
                         return nullptr;
                 } else {
                     v.push_back(it->second);
@@ -20972,7 +21007,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
                 if (pack_names.count(k)) continue;
                 auto m = mapping.find(k);
                 if (m == mapping.end()) mapping[k] = v;
-                else if (m->second && v && !types_equal(*m->second, *v))
+                else if (m->second && v && !types_equal_with_identity(*m->second, *v, st.target_info()))
                     return nullptr;
             }
         }
@@ -22912,7 +22947,7 @@ bool probe_construct(const Node& target_type,
         // slice, [dcl.init]/17.6.2) runs the same pick: the caller has
         // already proved the base accessible and unambiguous.
         const bool same_class = src_cls == cls_decl
-            && (!cls_decl->is_template || (src_named && types_equal(*src_named, *t)));
+            && (!cls_decl->is_template || (src_named && types_equal_with_identity(*src_named, *t, st.target_info())));
         if (same_class
             || (src_cls && src_cls != cls_decl
                 && semantics::derived_to_base_convertible(src_cls, cls_decl))) {
@@ -23575,7 +23610,7 @@ bool probe_construct(const Node& target_type,
                         && (!a.is_ref || a.is_rvalue_ref || cv_drop
                             || (src->kind == NodeKind::BuiltinType
                                 && dst->kind == NodeKind::BuiltinType
-                                && !types_equal(*src, *dst)))) {
+                                && !types_equal_with_identity(*src, *dst, st.target_info())))) {
                         all_ok = false;
                         break;
                     }
@@ -23588,7 +23623,7 @@ bool probe_construct(const Node& target_type,
                             ? (sc == dc || semantics::derived_to_base_convertible(sc, dc))
                             : (!sc && !dc && src->kind == NodeKind::BuiltinType
                                && dst->kind == NodeKind::BuiltinType
-                               && types_equal(*src, *dst));
+                               && types_equal_with_identity(*src, *dst, st.target_info()));
                         if (related) {
                             all_ok = false;
                             break;
@@ -24605,7 +24640,7 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
                 if (x->kind != NodeKind::ParamDecl) continue;  // `...`
                 if (x->children.empty() || y->children.empty()
                     || !x->children[0] || !y->children[0]
-                    || !types_equal(*x->children[0], *y->children[0])) {
+                    || !types_equal_with_identity(*x->children[0], *y->children[0], st.target_info())) {
                     return false;
                 }
             }

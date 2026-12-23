@@ -1,0 +1,27 @@
+// `P<T>` as a parameter, where P's second parameter is `auto` and its
+// default depends on T: the default is compared after T is deduced, by value
+// and type.
+enum E { a, b };
+template <class T, auto N = sizeof(T)> struct P {};
+template <class T> int f(P<T>) { return 1; }
+int f(...) { return 2; }
+template <class T> int r(const P<T>&) { return 1; }
+template <class T, auto N> int n(P<T, N>) { return N; }
+template <class T, auto N = b> struct Q {};
+template <class T> int g(Q<T>) { return 1; }
+int g(...) { return 2; }
+template <class T, auto N = T(3)> struct R {};
+template <class T> int h(R<T>) { return 1; }
+int h(...) { return 2; }
+template <class T> struct Spec { static constexpr int v = 1; };
+template <class T> struct Spec<P<T>> { static constexpr int v = 2; };
+int main() {
+    if (f(P<int>{}) != 1 || f(P<int, sizeof(int)>{}) != 1) return 50;
+    if (f(P<int, 4>{}) != 2 || f(P<int, sizeof(char)>{}) != 2) return 51;
+    P<char> p;
+    if (r(p) != 1 || n(p) != 1) return 52;
+    if (g(Q<int>{}) != 1 || g(Q<int, b>{}) != 1 || g(Q<int, 1>{}) != 2) return 53;
+    if (h(R<int, 3>{}) != 1 || h(R<long, 3>{}) != 2 || h(R<long>{}) != 1) return 54;
+    if (Spec<P<int>>::v != 2 || Spec<P<int, 4>>::v != 1) return 55;
+    return 42;
+}

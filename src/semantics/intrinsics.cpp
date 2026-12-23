@@ -4127,6 +4127,15 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
             }
             if (!target) return t;
+            // `O<int>::A` pinned to the template's own `A`: the member of
+            // the instance is what it names.
+            if (t->kind == NodeKind::QualifiedName && contains_dependent_node(*target)) {
+                if (NodePtr member = reduce_member_alias_for_key(*t, st)) {
+                    peel_owned.push_back(std::move(member));
+                    t = peel_owned.back().get();
+                    continue;
+                }
+            }
             if (target->kind == NodeKind::TemplateId) {
                 // Null when the id doesn't head an alias template
                 // (`using A = H<int>;` names a class template) —
@@ -4543,6 +4552,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // peel_type_alias bails on those.
         lhs = peel_type_alias(lhs);
         rhs = peel_type_alias(rhs);
+        // An alias of an instance not made yet still reads the template's
+        // own `Box<N>`: a later pass answers.
+        if (contains_dependent_node(*lhs) || contains_dependent_node(*rhs)) return nullptr;
         // Builtin-integer canonicalisation: `int` and `signed int`
         // are the same type per [basic.fundamental] but cpplet's
         // `types_equal` compares `type_modifiers` strictly. Force

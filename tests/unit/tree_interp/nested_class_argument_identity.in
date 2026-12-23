@@ -1,0 +1,30 @@
+// `Box<N>` written in two instances of one template names two types: the
+// `N` of each instance is a class of its own.
+template<class... T> struct Box {};
+template<class T> struct O { struct N { T x; }; using A = Box<N>; using AA = Box<Box<N>>; };
+using I = O<int>::A;
+using C = O<char>::A;
+template<class A, class B> int any(A, B) { return 1; }
+template<class A> int any(A, A) { return 2; }
+int plain(int, O<int>::A) { return 1; }
+int plain(int, ...) { return 2; }
+template<class T> int fixed(T, O<int>::A) { return 1; }
+template<class T, class U> int fixed(T, U) { return 2; }
+template<class... T> int packs(Box<T...>, Box<T...>) { return 1; }
+template<class A, class B> int packs(A, B) { return 2; }
+struct FromInt { FromInt(O<int>::A) {} };
+int user(FromInt) { return 1; }
+int user(...) { return 2; }
+int by(O<int>::A) { return 3; }
+int by(O<char>::A) { return 4; }
+int main() {
+    if (__is_same(O<int>::A, O<char>::A) || !__is_same(O<int>::A, Box<O<int>::N>) || __is_same(I, C)) return 50;
+    if (__is_same(O<int>::AA*, O<char>::AA*) || __is_same(void(O<int>::A), void(O<char>::A))) return 51;
+    if (any(I{}, C{}) != 1 || any(I{}, I{}) != 2) return 52;
+    if (plain(1, C{}) != 2 || plain(1, O<char>::A{}) != 2 || plain(1, O<int>::A{}) != 1) return 53;
+    if (fixed(1, C{}) != 2 || fixed(1, O<char>::A{}) != 2) return 54;
+    if (packs(I{}, C{}) != 2 || packs(I{}, I{}) != 1) return 55;
+    if (user(I{}) != 1 || user(C{}) != 2) return 56;
+    if (by(I{}) != 3 || by(O<char>::A{}) != 4) return 57;
+    return 42;
+}

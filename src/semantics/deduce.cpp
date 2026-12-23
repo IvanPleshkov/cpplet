@@ -12184,15 +12184,23 @@ bool deduce_pattern(const Node& pattern,
             // A default such as N = sizeof(T) is a non-deduced value:
             // compare it after substituting the earlier type bindings.
             // Fixed-type parameters compare values; placeholder NTTPs
-            // retain their distinct typed-identity rules (#2163).
+            // retain their distinct typed-identity rules (#2163): the
+            // spelling the registry key gives each side.
             if (primary_params && k < primary_params->children.size()
                 && primary_params->children[k]
-                && semantics::nttp_identity_of_param(*primary_params->children[k])
-                       == semantics::NttpIdentity::Value
+                && primary_params->children[k]->kind == NodeKind::TemplateNonTypeParam
                 && !(deducible_parameter_name(*pp, type_param_names))) {
+                const Node& param = *primary_params->children[k];
+                const bool by_value = semantics::nttp_identity_of_param(param)
+                                      == semantics::NttpIdentity::Value;
                 auto sub = pack_mapping ? substitute(*pp, mapping, *pack_mapping, ti)
                                         : substitute(*pp, mapping, ti);
-                if (sub.ok && sub.tree) {
+                if (!by_value && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree)) {
+                    std::string ps, as;
+                    if (canonical::spell_nttp_argument(*sub.tree, param, ps, ti)
+                        && canonical::spell_nttp_argument(*ap, param, as, ti)) return ps == as;
+                }
+                if (by_value && sub.ok && sub.tree) {
                     const auto pv = semantics::nttp_value(*sub.tree, ti);
                     const auto av = semantics::nttp_value(*ap, ti);
                     if (pv && av) return *pv == *av;
@@ -12246,7 +12254,7 @@ bool deduce_pattern(const Node& pattern,
                 if (slot.size() != new_count) return false;
                 for (std::size_t k = pn - 1, j = 0; k < an; ++k, ++j) {
                     if (!a_args.children[k] || !slot[j]) return false;
-                    if (!types_equal(*slot[j], *a_args.children[k])) {
+                    if (!types_equal_with_identity(*slot[j], *a_args.children[k], ti)) {
                         return false;
                     }
                 }
@@ -12584,7 +12592,7 @@ bool deduce_pattern(const Node& pattern,
         }
     }
     // Pattern is a non-template type — match must be structural.
-    return types_equal(pattern, arg);
+    return types_equal_with_identity(pattern, arg, ti);
 }
 
 
