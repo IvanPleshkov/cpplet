@@ -28,9 +28,9 @@ bb2:
   %7 = slot_addr s0
   %8 = slot_addr s0
   call @1:C(%8)
-  %9 = const i32 8
-  %10 = slot_addr s0
-  %11 = ptr_add ptr %10, %9
+  %9 = slot_addr s0
+  %10 = const i32 8
+  %11 = ptr_add ptr %9, %10
   %12 = call @3:call(%11)
   %13 = copy i32 %12
   br bb6

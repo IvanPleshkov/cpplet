@@ -131,9 +131,9 @@ bb1:
   %3 = ne ptr %1, %2
   cond_br %3, bb2, bb4
 bb2:
-  %4 = const i32 -1
-  %5 = load i32 [%0 + 4]
-  %6 = ne i32 %5, %4
+  %4 = load i32 [%0 + 4]
+  %5 = const i32 -1
+  %6 = ne i32 %4, %5
   cond_br %6, bb3, bb4
 bb3:
   %7 = load ptr [%1]
@@ -182,9 +182,9 @@ bb0:
   call @7:__g_resume(%0) unwind bb3
   br bb2
 bb1:
-  %2 = const i32 -5
-  %3 = load i32 [%0 + 4]
-  %4 = eq i32 %3, %2
+  %2 = load i32 [%0 + 4]
+  %3 = const i32 -5
+  %4 = eq i32 %2, %3
   cond_br %4, bb5, bb4
 bb2:
   ret
@@ -248,9 +248,9 @@ bb3:
   call @7:__g_resume(%0) unwind bb6
   br bb5
 bb4:
-  %12 = const i32 -5
-  %13 = load i32 [%0 + 4]
-  %14 = eq i32 %13, %12
+  %12 = load i32 [%0 + 4]
+  %13 = const i32 -5
+  %14 = eq i32 %12, %13
   cond_br %14, bb8, bb7
 bb5:
   ret

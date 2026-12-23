@@ -12,6 +12,8 @@
   (Class std::strong_ordering
     (Field value (Int signed char))
     (Methods strong_ordering operator partial_ordering operator weak_ordering ~strong_ordering))
+  (Class std::__synth_three_way_fn
+    (Methods ~__synth_three_way_fn))
   (Class std::compare_three_way
     (Methods ~compare_three_way))
   (Class std::__cmp_cpos::__strong_order_fn
@@ -1800,6 +1802,11 @@
     (Param this (Pointer (Struct std::strong_ordering)))
     (Body
       (Block)))
+  (Function std::__synth_three_way_fn::~__synth_three_way_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__synth_three_way_fn)))
+    (Body
+      (Block)))
   (Function std::compare_three_way::~compare_three_way
     (Returns (Void))
     (Param this (Pointer (Struct std::compare_three_way)))
@@ -2317,6 +2324,8 @@
   (GlobalVar greater (Struct std::strong_ordering)
     (Construct std::strong_ordering
       (IntConst 1)))
+  (GlobalVar __synth_three_way (Struct std::__synth_three_way_fn)
+    (Construct std::__synth_three_way_fn))
   (GlobalVar strong_order (Struct std::__cmp_cpos::__strong_order_fn)
     (Construct std::__cmp_cpos::__strong_order_fn))
   (GlobalVar weak_order (Struct std::__cmp_cpos::__weak_order_fn)
