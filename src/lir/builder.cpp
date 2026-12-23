@@ -530,7 +530,7 @@ std::unique_ptr<Module> ModuleBuilder::run() {
         if (const auto it = globals_.find(ir.terminate_handler); it != globals_.end()) out->terminate_handler = it->second;
     settle(*out, bookkeeping);
     if (const std::string fault = verify(*out); !fault.empty()) {
-        problems_.push_back({0, 0, "internal: malformed LIR: " + fault});
+        problems_.push_back({0, 0, "internal: malformed LIR: " + fault, {}});
         return nullptr;
     }
     return std::move(out);
@@ -590,7 +590,7 @@ void ModuleBuilder::initialise(const ir::GlobalVar& g, std::vector<InitStep>& or
 std::unique_ptr<Module> build(const ir::Module& m, ir::ConstantEvaluator& evaluator,
                               std::vector<Problem>& problems) {
     if (!m.entry) {
-        problems.push_back({0, 0, "no main() entry point"});
+        problems.push_back({0, 0, "no main() entry point", {}});
         return nullptr;
     }
     return ModuleBuilder(m, evaluator, problems).run();

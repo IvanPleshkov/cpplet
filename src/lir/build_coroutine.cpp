@@ -70,7 +70,7 @@ Function FunctionBuilder::coroutine_handle_function(bool destroys) {
     branch(compare(Op::Ne, ops, constant(Ty::Ptr, 0)), some, next);
     at(some);
     if (destroys) jump(run);
-    else branch(compare(Op::Ne, load_at(Ty::I32, handle, ptr), constant(Ty::I32, -1)), run, next);
+    else branch(compare_const(Op::Ne, load_at(Ty::I32, handle, ptr), -1), run, next);
     at(run);
     const Reg f = load_at(Ty::Ptr, ops, destroys ? ptr : 0);
     emit(Op::CallPtr, Ty::None, kNoReg).args = {f, handle};
@@ -133,7 +133,7 @@ Function FunctionBuilder::coroutine_operation(const ir::Class* c, bool destroys)
     // Out of the promise or a parameter copy, the body having ended: not
     // the body's (/11).
     const BlockId ours = block(), theirs = block();
-    branch(compare(Op::Eq, load_at(Ty::I32, self, state_at), constant(Ty::I32, coroutine_frame::kStateDestroyed)), theirs, ours);
+    branch(compare_const(Op::Eq, load_at(Ty::I32, self, state_at), coroutine_frame::kStateDestroyed), theirs, ours);
     at(theirs);
     jump(unwind_target());
     at(ours);
@@ -175,15 +175,14 @@ Val FunctionBuilder::coroutine_intrinsic(const ir::Function& f, const std::vecto
             TypePtr t = n.children.empty() || !n.children[0] ? nullptr : strip_ref(n.children[0]->type);
             const ir::Class* c = class_of(t && t->kind == TypeKind::Pointer ? t->pointee : nullptr);
             if (!c) unsupported(&n, "a coroutine frame of no class");
-            emit(Op::Store, Ty::Ptr, kNoReg, moved(args[0], field_at(mb_.tg, c, coroutine_frame::kOps)),
-                 data_address(mb_.coroutine_operations(c, &n)));
+            const Reg to = moved(args[0], field_at(mb_.tg, c, coroutine_frame::kOps));
+            emit(Op::Store, Ty::Ptr, kNoReg, to, data_address(mb_.coroutine_operations(c, &n)));
             return {};
         }
         case ir::Intrinsic::CoroResume: return call(mb_.coroutine_function(false));
         case ir::Intrinsic::CoroDestroy: return call(mb_.coroutine_function(true));
         case ir::Intrinsic::CoroDone:
-            return flag(compare(Op::Eq, load_at(Ty::I32, args[0], static_cast<std::int64_t>(byte_size(*mb_.out, Ty::Ptr))),
-                                constant(Ty::I32, -1)));
+            return flag(compare_const(Op::Eq, load_at(Ty::I32, args[0], static_cast<std::int64_t>(byte_size(*mb_.out, Ty::Ptr))), -1));
         default: break;   // CoroPromise, CoroFromPromise
     }
     const auto align = n.children.size() == 2 && n.children[1]

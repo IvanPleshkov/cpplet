@@ -146,7 +146,8 @@ Val FunctionBuilder::pointer_binary(BinOp o, Val l, TypePtr lt, Val r, TypePtr r
     const Reg a = pointer(l), b = pointer(r);
     switch (o) {
         case BinOp::Sub: {
-            const Reg d = op(Op::Sub, pint, op(Op::PtrToInt, pint, a), op(Op::PtrToInt, pint, b));
+            const Reg from = op(Op::PtrToInt, pint, b), to = op(Op::PtrToInt, pint, a);
+            const Reg d = op(Op::Sub, pint, to, from);
             const Reg q = op(Op::SDiv, pint, d, constant(pint, step_of(lt, n)));
             return result && result->kind == TypeKind::Int ? convert({q, true}, result, &n) : Val{q, true};
         }
@@ -251,10 +252,10 @@ Val FunctionBuilder::binary(BinOp o, Val l, TypePtr lt, Val r, TypePtr rt,
 Val FunctionBuilder::unary(const IrNode& n) {
     const IrNode& operand = *n.children[0];
     if (n.un_op == UnOp::LogicalNot && is_member_pointer(strip_ref(operand.type)))
-        return flag(compare(Op::Eq, member_truth(operand), constant(Ty::I8, 0)));
+        return flag(compare_const(Op::Eq, member_truth(operand), 0));
     const Val v = scalar(operand);
     if (v.reg == kNoReg) unsupported(&n, "an operand without a value");
-    if (n.un_op == UnOp::LogicalNot) return flag(compare(Op::Eq, truth(v), constant(Ty::I8, 0)));
+    if (n.un_op == UnOp::LogicalNot) return flag(compare_const(Op::Eq, truth(v), 0));
     const TypePtr rt = strip_ref(n.type);
     if (is_float(ty(v.reg))) {
         // A value in an excess format is negated there; the sign is exact.
@@ -305,7 +306,7 @@ Place FunctionBuilder::step(const IrNode& n, Val& result) {
         const std::optional<IntKind> k = ir::promoted_int_kind_of(mb_.ti, p.type);
         if (!k) unsupported(&n, "an increment of an object with no arithmetic type");
         const Shape s = shape(mb_.ti, *k);
-        after = convert({op(Op::Add, s.ty, resize(before, s.ty, s.sgn).reg, constant(s.ty, delta)), s.sgn},
+        after = convert({op_const(Op::Add, s.ty, resize(before, s.ty, s.sgn).reg, delta), s.sgn},
                         p.type, &n);
     }
     after = fit(p, after);

@@ -375,6 +375,10 @@ private:
     Reg compare(Op op, Reg a, Reg b);
     Reg constant(Ty t, Wide bits);
     Reg constant(Ty t, std::int64_t v) { return constant(t, Wide::from_i64(v)); }
+    // With a constant on the right. Two arguments that both write
+    // instructions have no order in C++, and the output must have one.
+    Reg op_const(Op o, Ty t, Reg a, std::int64_t v) { return op(o, t, a, constant(t, v)); }
+    Reg compare_const(Op o, Reg a, std::int64_t v) { return compare(o, a, constant(ty(a), v)); }
     BlockId block();
     void at(BlockId b) { cur_ = b; }
     void jump(BlockId b);

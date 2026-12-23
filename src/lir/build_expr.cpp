@@ -156,8 +156,10 @@ Val FunctionBuilder::value(const IrNode& n) {
                 // pointer stays null; a reference is never null.
                 const std::int64_t d = n.int_value == 2 ? n.field_index : -static_cast<std::int64_t>(n.field_index);
                 const Ty pint = pointer_int(*mb_.out);
-                if (n.type && n.type->kind == TypeKind::Reference)
-                    return {op(Op::PtrAdd, Ty::Ptr, address(e), constant(pint, d)), false, n.type->pointee};
+                if (n.type && n.type->kind == TypeKind::Reference) {
+                    const Reg object = address(e);
+                    return {op(Op::PtrAdd, Ty::Ptr, object, constant(pint, d)), false, n.type->pointee};
+                }
                 const Reg p = scalar(e).reg;
                 if (p == kNoReg || ty(p) != Ty::Ptr) unsupported(&n, "this conversion of a class object");
                 const Reg out = reg(Ty::Ptr);

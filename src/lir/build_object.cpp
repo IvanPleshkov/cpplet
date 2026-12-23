@@ -214,7 +214,8 @@ void FunctionBuilder::defaults(const Place& p, NsdmiMode mode, bool as_base, con
     if (!mb_.has_defaults(p.type, mode, as_base)) return;
     if (p.type->kind == TypeKind::Array) {
         const Ty pint = pointer_int(*mb_.out);
-        each_element(address_of(p), p.type->array.elem, constant(pint, 0), constant(pint, p.type->array.size), false,
+        const Reg array = address_of(p), from = constant(pint, 0), to = constant(pint, p.type->array.size);
+        each_element(array, p.type->array.elem, from, to, false,
                      at, [&](const Place& e) { defaults(e, mode, false, at); });
         return;
     }
@@ -586,13 +587,17 @@ void FunctionBuilder::initialise(const Place& p, const IrNode& init, const ir::V
             }
             if (destroyed) emit(Op::Const, pint, made).imm = Wide::from_u64(i + 1);
         }
-        if (init.children.size() < n && mb_.has_defaults(elem, NsdmiMode::Eager))
-            each_element(address_of(p), elem, constant(pint, static_cast<std::int64_t>(init.children.size())),
-                         constant(pint, static_cast<std::int64_t>(n)), false, &init,
-                         [&](const Place& e) { defaults(e, NsdmiMode::Eager, false, &init); });
+        if (init.children.size() < n && mb_.has_defaults(elem, NsdmiMode::Eager)) {
+            const Reg array = address_of(p), from = constant(pint, static_cast<std::int64_t>(init.children.size()));
+            const Reg to = constant(pint, static_cast<std::int64_t>(n));
+            each_element(array, elem, from, to, false, &init, [&](const Place& e) { defaults(e, NsdmiMode::Eager, false, &init); });
+        }
     };
     if (!destroyed) { elements(); return; }
-    guarded([&] { destroy_elements(address_of(p), elem, constant(pint, 0), made, &init); }, elements);
+    guarded([&] {
+        const Reg array = address_of(p);
+        destroy_elements(array, elem, constant(pint, 0), made, &init);
+    }, elements);
 }
 
 // The object a function returns, at the address its caller gave. The slot
@@ -654,7 +659,8 @@ void FunctionBuilder::destroy(const Place& p, const IrNode* at_node) {
     if (p.type->kind == TypeKind::Array) {
         if (!needs_destruction(p.type)) return;
         const Ty pint = pointer_int(*mb_.out);
-        destroy_elements(address_of(p), p.type->array.elem, constant(pint, 0), constant(pint, p.type->array.size), at_node);
+        const Reg array = address_of(p), from = constant(pint, 0), to = constant(pint, p.type->array.size);
+        destroy_elements(array, p.type->array.elem, from, to, at_node);
         return;
     }
     const ir::Class* c = class_of(p.type);
@@ -766,8 +772,8 @@ void FunctionBuilder::free_array(const IrNode& n, Reg first, Reg count) {
     const Ty pint = pointer_int(*mb_.out);
     const auto cookie = mb_.alloc.array_cookie(t);
     const Reg base = moved(first, -static_cast<std::int64_t>(cookie.size));
-    const Reg bytes = op(Op::Add, pint, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(mb_.size_of(t, &n)))),
-                         constant(pint, static_cast<std::int64_t>(cookie.size)));
+    const Reg bytes = op_const(Op::Add, pint, op_const(Op::Mul, pint, count, static_cast<std::int64_t>(mb_.size_of(t, &n))),
+                               static_cast<std::int64_t>(cookie.size));
     call_deallocation(mb_.alloc.array_delete(t), base, bytes, t, &n);
 }
 
@@ -795,8 +801,8 @@ Val FunctionBuilder::new_array(const IrNode& n) {
         if (size > 1 || cookie.size != 0)
             trap_if(compare(Op::ULt, constant(pint, Wide::from_u64((most - cookie.size) / std::max<std::uint64_t>(size, 1))), count),
                     "new[]: the array size overflows the address space");
-        const Reg bytes = op(Op::Add, pint, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(size))),
-                             constant(pint, static_cast<std::int64_t>(cookie.size)));
+        const Reg bytes = op_const(Op::Add, pint, op_const(Op::Mul, pint, count, static_cast<std::int64_t>(size)),
+                                   static_cast<std::int64_t>(cookie.size));
         bool aligned = false;
         if (const ir::Function* f = mb_.alloc.array_new(t, &aligned)) {
             std::vector<Reg> args{convert_to_param(bytes, *f, 0)};
@@ -856,7 +862,7 @@ Val FunctionBuilder::braced_new_array(const IrNode& n) {
     stmt(*n.children[0]);
     array_tails_.pop_back();
     const BlockId got = block(), done = block();
-    branch(compare(Op::Ne, load(variable(*n.var_ref, &n), &n).reg, constant(Ty::Ptr, 0)), got, done);
+    branch(compare_const(Op::Ne, load(variable(*n.var_ref, &n), &n).reg, 0), got, done);
     at(got);
     {
         const Conditional c(conditional_);
@@ -902,8 +908,8 @@ void FunctionBuilder::delete_object(const IrNode& n) {
             base = op(Op::PtrAdd, Ty::Ptr, p, constant(pint, -static_cast<std::int64_t>(cookie.size)));
             const Reg count = reg(pint);
             emit(Op::Load, pint, count, base).imm = Wide::from_u64(cookie.count_offset);
-            bytes = op(Op::Add, pint, op(Op::Mul, pint, count, constant(pint, static_cast<std::int64_t>(size))),
-                       constant(pint, static_cast<std::int64_t>(cookie.size)));
+            bytes = op_const(Op::Add, pint, op_const(Op::Mul, pint, count, static_cast<std::int64_t>(size)),
+                             static_cast<std::int64_t>(cookie.size));
             // [expr.delete]/7: the storage goes whatever a destructor does.
             if (needs_destruction(t))
                 guarded([&] { call_deallocation(mb_.alloc.array_delete(t), base, bytes, t, &n); },

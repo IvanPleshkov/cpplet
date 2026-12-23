@@ -103,7 +103,8 @@ void FunctionBuilder::null_members(const Place& p, const IrNode* n) {
     if (is_data_member_pointer(p.type)) { store(p, {constant(pointer_int(*mb_.out), -1)}, n); return; }
     if (p.type->kind == TypeKind::Array) {
         const Ty pint = pointer_int(*mb_.out);
-        each_element(address_of(p), p.type->array.elem, constant(pint, 0), constant(pint, p.type->array.size), false, n,
+        const Reg array = address_of(p), from = constant(pint, 0), to = constant(pint, p.type->array.size);
+        each_element(array, p.type->array.elem, from, to, false, n,
                      [&](const Place& e) { null_members(e, n); });
         return;
     }
@@ -244,9 +245,11 @@ Val FunctionBuilder::compare_members(const IrNode& n, const IrNode& l, const IrN
             return MemberFn{constant(pint, 0), constant(pint, 0)};
         };
         const MemberFn a = one(l, lt), b = one(r, rt);
-        const Reg either = op(Op::Or, Ty::I8, names_member_fn(a, &n), names_member_fn(b, &n));
-        const Reg same = op(Op::And, Ty::I8, compare(Op::Eq, a.code, b.code), compare(Op::Eq, a.adj, b.adj));
-        equal = op(Op::Or, Ty::I8, same, compare(Op::Eq, either, constant(Ty::I8, 0)));
+        const Reg a_names = names_member_fn(a, &n), b_names = names_member_fn(b, &n);
+        const Reg either = op(Op::Or, Ty::I8, a_names, b_names);
+        const Reg code = compare(Op::Eq, a.code, b.code), adj = compare(Op::Eq, a.adj, b.adj);
+        const Reg same = op(Op::And, Ty::I8, code, adj);
+        equal = op(Op::Or, Ty::I8, same, compare_const(Op::Eq, either, 0));
     }
     return flag(n.bin_op == BinOp::Eq ? equal : compare(Op::Eq, equal, constant(Ty::I8, 0)));
 }
@@ -281,7 +284,7 @@ Val FunctionBuilder::member_call(const IrNode& n, const Place* built_at) {
         unsupported(&n, "a call through no pointer to member function");
     if (n.children.size() - 1 < ft->param_types.size()) unsupported(&n, "a call with missing arguments");
     const MemberFn m = load_member_fn(object_value(child(0)));
-    trap_if(compare(Op::Eq, names_member_fn(m, &n), constant(Ty::I8, 0)),
+    trap_if(compare_const(Op::Eq, names_member_fn(m, &n), 0),
             "call through a null pointer to member function");
     std::vector<Reg> args{kNoReg};
     result_argument(ft->return_type, args, built_at, n);
@@ -296,7 +299,7 @@ Val FunctionBuilder::member_call(const IrNode& n, const Place* built_at) {
     args[self] = op(Op::PtrAdd, Ty::Ptr, args[self], by);
     const Reg f = reg(Ty::Ptr);
     const BlockId virt = block(), plain = block(), go = block();
-    branch(compare(Op::Ne, op(Op::And, pint, in_adj ? m.adj : m.code, one), constant(pint, 0)), virt, plain);
+    branch(compare_const(Op::Ne, op(Op::And, pint, in_adj ? m.adj : m.code, one), 0), virt, plain);
     at(virt);
     const Reg entry = in_adj ? m.code : op(Op::Sub, pint, m.code, one);
     emit(Op::Load, Ty::Ptr, f, op(Op::PtrAdd, Ty::Ptr, load_at(Ty::Ptr, args[self], 0), entry));

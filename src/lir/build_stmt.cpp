@@ -327,7 +327,8 @@ void FunctionBuilder::var_decl(const IrNode& n) {
     // evaluated at compile time where it can be.
     if (v.is_constexpr && init && !is_object(v.type) && ir::const_evaluable_init(*init, false) && ir::init_has_call(*init))
         if (const std::optional<Wide> bits = mb_.constant(*init, v.type)) {
-            store(variable(v, &n), constant_value(v.type, *bits), &n);
+            const Place p = variable(v, &n);
+            store(p, constant_value(v.type, *bits), &n);
             return;
         }
     const Place p = variable(v, &n);
