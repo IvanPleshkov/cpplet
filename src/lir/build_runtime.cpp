@@ -38,6 +38,8 @@ constexpr RuntimeCall kCalls[] = {
     {I::MutexLock, "cpl_mutex_lock", "vp"},
     {I::MutexTryLock, "cpl_mutex_try_lock", "ip"},
     {I::MutexUnlock, "cpl_mutex_unlock", "vp"},
+    {I::AtExit, "cpl_at_exit", "vp"},
+    {I::Exit, "cpl_exit", "vii"},
     {I::AtomicLoad, "cpl_atomic_load", "vppzi"},
     {I::AtomicStore, "cpl_atomic_store", "vppzi"},
     {I::AtomicExchange, "cpl_atomic_exchange", "vpppzi"},

@@ -27,6 +27,8 @@ enum class Intrinsic : std::uint8_t {
 
     // Ending the program.
     Terminate,
+    AtExit,
+    Exit,
     BuiltinUnreachable,
     BuiltinTrap,
     UnsupportedGenericClosureConversion,

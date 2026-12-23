@@ -1,0 +1,16 @@
+// `std::exit` in a thread ends the program while main waits in `join`; here a
+// terminate handler calls it.
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <thread>
+
+struct Say { ~Say() { std::cout << "~Say\n"; } };
+Say global;
+
+int main() {
+    std::set_terminate([] { std::cout << "handler\n"; std::exit(42); });
+    std::thread t([] { throw 1; });
+    t.join();
+    return 50;
+}

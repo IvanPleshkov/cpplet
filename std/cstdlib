@@ -50,6 +50,12 @@ extern "C" long long __cpplet_format_double(double v, int conv, int prec,
 extern "C" long long __cpplet_format_float(float v, int conv, int prec,
                                            int flags, char* out, long long cap);
 
+// `std::atexit`: `func` runs at the end of the program, in turn with the
+// destructors of static objects. `__cpplet_exit` ends it: `how` 0 is
+// `std::exit`, 1 `std::_Exit`, 2 `std::abort`.
+extern "C" void __cpplet_at_exit(void (*func)());
+extern "C" [[noreturn]] void __cpplet_exit(int status, int how);
+
 namespace std {
 
 // The floating text intrinsic of a value's own type (overloaded, so a
@@ -70,17 +76,28 @@ struct ldiv_t  { long quot; long rem; };
 struct lldiv_t { long long quot; long long rem; };
 
 // https://en.cppreference.com/w/cpp/utility/program/abort
-[[noreturn]] void abort() noexcept { throw 0; }
+[[noreturn]] void abort() noexcept { __cpplet_exit(0, 2); }
 // https://en.cppreference.com/w/cpp/utility/program/exit
-[[noreturn]] void exit(int status) { throw 0; }
+[[noreturn]] void exit(int status) { __cpplet_exit(status, 0); }
 // https://en.cppreference.com/w/cpp/utility/program/_Exit
-[[noreturn]] void _Exit(int status) noexcept { throw 0; }
+[[noreturn]] void _Exit(int status) noexcept { __cpplet_exit(status, 1); }
 // https://en.cppreference.com/w/cpp/utility/program/quick_exit
-[[noreturn]] void quick_exit(int status) noexcept { throw 0; }
+struct __quick_exit_list { void (*func[32])(); int size; };   // [support.start.term]/8: at least 32
+__quick_exit_list& __quick_exit_functions() noexcept { static __quick_exit_list list{}; return list; }
+[[noreturn]] void quick_exit(int status) noexcept {
+    __quick_exit_list& list = __quick_exit_functions();
+    while (list.size > 0) list.func[--list.size]();
+    _Exit(status);
+}
 // https://en.cppreference.com/w/cpp/utility/program/atexit
-int atexit(void (*func)()) noexcept { throw 0; }
+int atexit(void (*func)()) noexcept { __cpplet_at_exit(func); return 0; }
 // https://en.cppreference.com/w/cpp/utility/program/at_quick_exit
-int at_quick_exit(void (*func)()) noexcept { throw 0; }
+int at_quick_exit(void (*func)()) noexcept {
+    __quick_exit_list& list = __quick_exit_functions();
+    if (list.size == 32) return 1;
+    list.func[list.size++] = func;
+    return 0;
+}
 // getenv/setenv/putenv/unsetenv (the latter three are POSIX, not
 // standard C++, but glibc exposes them via <stdlib.h> and corpus C
 // code relies on them). Writes are sandboxed: setenv/putenv/unsetenv

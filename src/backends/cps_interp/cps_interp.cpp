@@ -449,6 +449,12 @@ struct NestedThrow {
     Unwind uw;
 };
 
+// `std::exit` and `std::_Exit`: the program is over, whatever Machine or
+// thread was running. Not a `std::exception`, for the same reason.
+struct ProgramExit {
+    int status;
+};
+
 // #2300 T7b — one entry of the host handle table (`Shared::host_handles`).
 struct HostHandle {
     enum Kind : std::uint8_t { None, File, Dir };
@@ -554,6 +560,9 @@ struct Shared {
     // an object completed inside its initializer — a nested static, a
     // lazily initialised global — precedes it and is destroyed after it.
     std::vector<const void*> static_init_order;
+    // The functions of `std::atexit`; one's place in `static_init_order` is
+    // its address here ([basic.start.term]/5: in turn with the objects).
+    std::deque<const Function*> at_exit;
     // `Machine::note_static_guard_set`'s map: once-flag -> the objects
     // filed under it in `Module::static_local_dtors`, built on first use.
     std::unordered_map<const Variable*, std::vector<const void*>> guard_objects;
@@ -928,8 +937,8 @@ public:
     // blocks — with a fresh env: the objects live in
     // `Shared::static_bytes`, not in any call frame.
     void run_static_local_dtors() {
-        if (!module_ || module_->static_local_dtors.empty()) return;
-        const auto& order = shared_->static_init_order;
+        if (!module_) return;
+        auto& order = shared_->static_init_order;
         // #2385 — the entries filed under each object, in filing order
         // (one lookup per constructed object, not a scan of every entry).
         std::unordered_map<const void*, std::vector<const Module::StaticLocalDtor*>> by_object;
@@ -939,8 +948,18 @@ public:
                                        : static_cast<const void*>(d.object);
             by_object[key].push_back(&d);
         }
-        for (auto it = order.rbegin(); it != order.rend(); ++it) {
-            auto bo = by_object.find(*it);
+        while (!order.empty()) {   // a function may register another
+            const void* const key = order.back();
+            order.pop_back();
+            if (!shared_->at_exit.empty() && key == &shared_->at_exit.back()) {
+                const Function& f = *shared_->at_exit.back();
+                shared_->at_exit.pop_back();
+                Machine sub(*this, Nested{});
+                Value ignored;
+                if (sub.run_entry_uncaught(f, {}, ignored)) terminate_after_throw(sub.uncaught_throw_type());
+                continue;
+            }
+            auto bo = by_object.find(key);
             if (bo == by_object.end()) continue;
             // #2175 — EVERY entry filed under the declaration, in
             // filing order: a static reference files the temporary it
@@ -998,6 +1017,19 @@ public:
                 if (d.stmt && filed == key) tls_exit_stmts_.push_back(&d);
             }
         }
+    }
+
+    // `std::exit` ([support.start.term]/9): this thread's objects, then the
+    // static ones and the functions of `std::atexit`; no automatic object.
+    void run_exit() {
+        Machine sub(*this, Nested{});
+        sub.thread_local_init_order_ = std::move(tls_host().thread_local_init_order_);
+        tls_host().thread_local_init_order_.clear();
+        while (sub.start_next_thread_local_dtor()) {
+            sub.trampoline();
+            terminate_if_init_threw(sub);
+        }
+        sub.run_static_local_dtors();
     }
 
     // #2300 T7d-1 — the characters `__cpplet_static_assert_message` read.
@@ -1944,9 +1976,8 @@ private:
     // [terminate]/1) — the one `std::set_terminate` stored in
     // std/exception's `__terminate_handler` — and the program ends when
     // the handler returns (or exits by an exception) with cpplet's
-    // terminate message and exit status (a handler cannot end it
-    // otherwise: `std::abort` / `std::_Exit` are still stubs). A terminate
-    // inside the handler ends the program at once.
+    // terminate message and exit status, unless the handler ends it itself
+    // (`std::exit`). A terminate inside the handler ends the program at once.
     [[noreturn]] void terminate_now(const std::string& msg) {
         if (!shared_->terminating && !const_eval_) {
             shared_->terminating = true;
@@ -3464,6 +3495,21 @@ private:
             // allocation function the program did not replace.
             global_allocation_function(fn, args, out);
             return true;
+        case Intrinsic::AtExit: {
+            Function* const* f = args.empty() ? nullptr : ir::get_if<Function*>(&args[0].payload);
+            if (!f || !*f || const_eval_) boom("std::atexit without a function");
+            shared_->at_exit.push_back(*f);
+            shared_->static_init_order.push_back(&shared_->at_exit.back());
+            out = Value{};
+            return true;
+        }
+        case Intrinsic::Exit: {
+            const std::int64_t how = to_int(args[1]);
+            if (const_eval_) boom("the program ends in a constant expression");
+            if (how == 2) throw std::runtime_error("std::abort called");
+            if (how == 0) run_exit();
+            throw ProgramExit{static_cast<int>(to_int(args[0]))};
+        }
         case Intrinsic::Terminate: {
             // Silent termination — driver exits non-zero, no `cps-interp:`
             // prefix so the harness treats it as a real result, not UNSUP.
@@ -11077,9 +11123,14 @@ RunResult CpsInterpBackend::run(const Module& m,
         if (fn.params.size() == 2)
             args = build_guest_argv(sched.shared(), module_->target, fn, argv);
         const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
-        const Value result = run_spawned_program(sched, main_tid, out.liveness);
-        const Wide* w = ir::get_if<Wide>(&result.payload);
-        out.exit_code = w ? static_cast<int>(w->lo & 0xff) : 0;
+        try {
+            const Value result = run_spawned_program(sched, main_tid, out.liveness);
+            const Wide* w = ir::get_if<Wide>(&result.payload);
+            out.exit_code = w ? static_cast<int>(w->lo & 0xff) : 0;
+        } catch (const ProgramExit& e) {
+            out.liveness.completion = ExecutionLiveness::Completion::Returned;
+            out.exit_code = e.status & 0xff;
+        }
     } catch (const std::exception& e) {
         // An empty `what()` marks a termination whose diagnostic was
         // already printed (C2 / P2900 P9 `__cpplet_terminate`).

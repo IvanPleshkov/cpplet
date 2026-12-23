@@ -32,6 +32,11 @@
 #endif
 #endif
 
+extern "C" {
+extern thread_local void* cpl_exc;
+[[noreturn]] void cpl_exc_terminate(void* e, const char* function);
+}
+
 namespace {
 
 const target::TargetInfo* g_target = nullptr;
@@ -61,6 +66,10 @@ void run_all(std::vector<void (*)()>& v) {
         void (*const f)() = v.back();
         v.pop_back();
         f();
+        if (void* const e = cpl_exc) {   // a function of `std::atexit` threw
+            cpl_exc = nullptr;
+            cpl_exc_terminate(e, nullptr);
+        }
     }
 }
 
@@ -392,6 +401,17 @@ void cpl_at_exit(void (*f)()) {
     at_exit().push_back(f);
 }
 void cpl_at_thread_exit(void (*f)()) { at_thread_exit().push_back(f); }
+// std/cstdlib: `how` 0 is `std::exit`, 1 `std::_Exit`, 2 `std::abort`.
+void cpl_exit(int status, int how) {
+    if (how == 2) end_program("std::abort called");
+    if (how == 0) {
+        run_all(at_thread_exit());
+        run_all(at_exit());
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(status & 0xff);
+}
 
 // ---- exceptions ----
 

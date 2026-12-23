@@ -1,0 +1,18 @@
+// [support.start.term]/3, /13: `std::quick_exit` runs the functions of
+// `std::at_quick_exit` in reverse order and then `std::_Exit`, which destroys
+// nothing and runs nothing of `std::atexit` (nor has to flush a stream).
+#include <cstdlib>
+#include <iostream>
+
+struct Say { ~Say() { std::cout << "~Say\n"; } };
+Say global;
+void never() { std::cout << "never\n"; }
+void a() { std::cout << "a\n" << std::flush; }
+void b() { std::cout << "b\n" << std::flush; }
+
+int main() {
+    std::atexit(never);
+    if (std::at_quick_exit(a) != 0 || std::at_quick_exit(b) != 0) return 50;
+    for (int i = 0; i < 30; ++i) if (std::at_quick_exit([] {}) != 0) return 51;
+    std::quick_exit(42);
+}

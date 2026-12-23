@@ -18,6 +18,8 @@ struct Named {
 // Every intrinsic but the allocation functions, in the enumeration's order.
 constexpr Named kNamed[] = {
     {Intrinsic::Terminate, "__cpplet_terminate"},
+    {Intrinsic::AtExit, "__cpplet_at_exit"},
+    {Intrinsic::Exit, "__cpplet_exit"},
     {Intrinsic::BuiltinUnreachable, "__builtin_unreachable"},
     {Intrinsic::BuiltinTrap, "__builtin_trap"},
     {Intrinsic::UnsupportedGenericClosureConversion, "__cpplet_unsupported_generic_closure_conversion"},

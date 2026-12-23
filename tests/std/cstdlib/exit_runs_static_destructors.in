@@ -1,0 +1,35 @@
+// https://en.cppreference.com/w/cpp/utility/program/exit
+// [support.start.term]/9: `std::exit` destroys the static objects and runs the
+// functions of `std::atexit`, last registered or constructed first, and no
+// automatic object. A function may register another. The status is 42.
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+
+struct Say {
+    const char* name;
+    ~Say() { std::cout << "~" << name << '\n'; }
+};
+Say global{"global"};
+thread_local Say of_thread{"thread_local"};
+
+void late() { std::cout << "late\n"; }
+void first() { std::cout << "first\n"; }
+void second() { std::cout << "second\n"; std::atexit(late); }
+void quick() { std::cout << "never\n"; }
+
+[[noreturn]] void leave(int depth) {
+    Say automatic{"automatic"};
+    if (depth > 0) leave(depth - 1);
+    try { std::exit(42); } catch (...) { std::cout << "caught\n"; }
+    std::abort();
+}
+
+int main() {
+    std::cout << of_thread.name << '\n';
+    if (std::atexit(first) != 0) return 50;
+    static Say local{"local"};
+    if (std::atexit(second) != 0) return 51;
+    if (std::at_quick_exit(quick) != 0) return 52;
+    leave(3);
+}

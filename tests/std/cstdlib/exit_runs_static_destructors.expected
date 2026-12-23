@@ -1,0 +1,7 @@
+thread_local
+~thread_local
+second
+late
+~local
+first
+~global
