@@ -10785,6 +10785,13 @@ bool function_param_lists_provably_differ(const Declaration* a, const Declaratio
     return false;
 }
 
+static bool subtree_has_lambda(const Node& n) {
+    if (n.kind == NodeKind::LambdaExpr) return true;
+    for (const auto& c : n.children)
+        if (c && subtree_has_lambda(*c)) return true;
+    return false;
+}
+
 // Drop forward declarations from a function-template candidate set
 // when a body-bearing sibling with the same signature is present.
 // CB-69: `<utility>::exchange` carries a duplicate `template<…> T
@@ -10884,7 +10891,8 @@ void carry_default_args_forward(const Declaration* from,
         }
         if (dst->children.size() != 2) continue;
         dst->children.push_back(deep_copy(*src->children[2]));
-        bump_named_node_epoch();   // #3296 — a lambda declares in its body
+        // #3296 — a lambda declares in its body
+        if (subtree_has_lambda(*dst->children[2])) bump_named_node_epoch();
     }
 }
 

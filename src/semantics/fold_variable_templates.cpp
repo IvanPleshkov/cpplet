@@ -1124,38 +1124,40 @@ void collect_templates(const Node& n, CollectedMaps& out,
     }
 }
 
-// Collect class templates whose direct base is itself a registered
+// The class templates of `n`, in document order.
+void collect_class_template_decls(const Node& n, std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::TemplateDecl && class_decl_from_template(n)) out.push_back(&n);
+    for (const auto& c : n.children) {
+        if (c) collect_class_template_decls(*c, out);
+    }
+}
+
+// Of `templates`, those whose direct base is itself a registered
 // value-alias class template (transitively). Runs to fixpoint so a
 // chain `A : B<…>; B : C<…>; C : bool_constant<…>;` registers all
-// three. Walks the AST a second time per iteration; cheap because
-// `value_alias_classes` is small relative to the AST.
-void collect_indirect_value_aliases(const Node& n, CollectedMaps& out,
-                                     bool& changed) {
-    if (n.kind == NodeKind::TemplateDecl) {
-        if (const Node* cd = class_decl_from_template(n)) {
-            std::string_view nm = class_decl_name(*cd);
-            // #2058 (round 3, G1) — every same-named template is
-            // classified on its own (`value_alias_set`); the bare-name
-            // map stays first-wins and alone drives `changed`.
-            if (!nm.empty() && !out.value_alias_set.count(&n)) {
-                std::string_view base_name =
-                    class_decl_base_template_name(*cd, out.type_aliases);
-                if (!base_name.empty()
-                    && (out.value_alias_classes.count(base_name)
-                        || base_name == "bool_constant"
-                        || base_name == "integral_constant")) {
-                    out.value_alias_set.insert(&n);
-                    if (out.value_alias_classes.find(nm)
-                        == out.value_alias_classes.end()) {
-                        out.value_alias_classes[nm] = &n;
-                        changed = true;
-                    }
-                }
-            }
+// three.
+void collect_indirect_value_aliases(const std::vector<const Node*>& templates,
+                                    CollectedMaps& out, bool& changed) {
+    for (const Node* t : templates) {
+        const Node* cd = class_decl_from_template(*t);
+        std::string_view nm = class_decl_name(*cd);
+        // #2058 (round 3, G1) — every same-named template is
+        // classified on its own (`value_alias_set`); the bare-name
+        // map stays first-wins and alone drives `changed`.
+        if (nm.empty() || out.value_alias_set.count(t)) continue;
+        std::string_view base_name =
+            class_decl_base_template_name(*cd, out.type_aliases);
+        if (base_name.empty()
+            || !(out.value_alias_classes.count(base_name)
+                 || base_name == "bool_constant"
+                 || base_name == "integral_constant")) {
+            continue;
         }
-    }
-    for (const auto& c : n.children) {
-        if (c) collect_indirect_value_aliases(*c, out, changed);
+        out.value_alias_set.insert(t);
+        if (out.value_alias_classes.find(nm) == out.value_alias_classes.end()) {
+            out.value_alias_classes[nm] = t;
+            changed = true;
+        }
     }
 }
 
@@ -5470,11 +5472,13 @@ std::shared_ptr<const CollectedMaps> collect_maps_from(
     // `A : B<…>; B : bool_constant<…>;` needs `A` registered too so
     // `A<X>::value` synthesises `<B<X>>::value` and the next fold
     // pass collapses through B. Bounded by depth of inheritance.
+    std::vector<const Node*> templates;
+    for (const Node* src : decl_sources) {
+        if (src) collect_class_template_decls(*src, templates);
+    }
     for (int pass = 0; pass < 8; ++pass) {
         bool changed = false;
-        for (const Node* src : decl_sources) {
-            if (src) collect_indirect_value_aliases(*src, *maps, changed);
-        }
+        collect_indirect_value_aliases(templates, *maps, changed);
         if (!changed) break;
     }
     return maps;
