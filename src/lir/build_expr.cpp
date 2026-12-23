@@ -577,6 +577,7 @@ Place FunctionBuilder::place(const IrNode& n) {
             if (bt && bt->kind == TypeKind::Array) {
                 p = place(base);
                 p.type = p.type->kind == TypeKind::Array ? p.type->array.elem : nullptr;
+                p.object = nullptr;   // an element is not the whole variable
             } else {
                 p.addr = value(base).reg;
                 if (p.addr == kNoReg || ty(p.addr) != Ty::Ptr) unsupported(&n, "a subscript of no pointer");
