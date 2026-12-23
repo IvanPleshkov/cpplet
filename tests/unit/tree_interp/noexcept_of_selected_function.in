@@ -1,0 +1,33 @@
+// `noexcept(call)` is the specification of the function the call selects,
+// whatever other functions of that name say.
+struct N { void go() noexcept {} static void s() noexcept {} void c() const noexcept {} void over(int) noexcept {} void over(long) {} };
+struct T { void go() {} static void s() {} void c() const {} };
+struct D : N { int own; };
+struct Hide : N { void go() {} };
+struct Q { void m() & noexcept {} void m() && {} void k() const {} void k() noexcept {} };
+int f(...) noexcept(false) { return 0; }
+namespace A { struct S {}; int f(S) noexcept { return 1; } int g(S, int) noexcept { return 1; } }
+namespace B { struct S {}; int f(S) { return 1; } int g(S, int) { return 1; } }
+template<class X> int adl() { return noexcept(f(X{})) ? 1 : 0; }
+template<class X> int member() { X x; X* p = &x; return (noexcept(x.go()) ? 1 : 0) + (noexcept(p->c()) ? 2 : 0) + (noexcept(X::s()) ? 4 : 0); }
+template<class X> struct Box { void put(X) noexcept(sizeof(X) == 1) {} };
+struct Other { void put(int) {} };
+void pick(int) noexcept {}
+void pick(const char*) {}
+int main() {
+    N x; T y; N* p = &x; D d; Hide h; Q q; const Q cq{};
+    if (!noexcept(x.go()) || noexcept(y.go())) return 50;
+    if (!noexcept(p->go()) || !noexcept((x.go())) || !noexcept(N{}.go()) || noexcept(T{}.go())) return 51;
+    if (!noexcept(d.go()) || noexcept(h.go())) return 52;
+    if (!noexcept(x.over(1)) || noexcept(x.over(1L))) return 53;
+    if (!noexcept(q.m()) || noexcept(Q{}.m())) return 54;
+    if (noexcept(cq.k()) || !noexcept(q.k())) return 55;
+    if (!noexcept(N::s()) || noexcept(T::s())) return 56;
+    if (adl<A::S>() != 1 || adl<B::S>() != 0 || adl<int>() != 0) return 57;
+    if (!noexcept(g(A::S{}, 1)) || noexcept(g(B::S{}, 1))) return 58;
+    if (member<N>() != 7 || member<T>() != 0 || member<D>() != 7 || member<Hide>() != 6) return 59;
+    Box<char> bc; Box<int> bi; Other o;
+    if (!noexcept(bc.put('a')) || noexcept(bi.put(1)) || noexcept(o.put(1))) return 60;
+    if (!noexcept(pick(1)) || noexcept(pick("a"))) return 61;
+    return 42;
+}

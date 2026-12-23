@@ -24775,6 +24775,46 @@ UnevaluatedPick pick_unevaluated_among(
     return {};
 }
 
+UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
+        || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) return {};
+    const Node* callee = call.children[0].get();
+    while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
+           && callee->children[0]) callee = callee->children[0].get();
+    if (callee->kind != NodeKind::MemberAccess)
+        return pick_unevaluated_call(st, *callee, scope, *call.children[1]);
+    if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]
+        || callee->children[1]->kind != NodeKind::NameRef) return {};
+    const NodePtr type = infer_unevaluated_type(*callee->children[0], st, scope);
+    const Node* t = type.get();
+    const auto peel_cv_ref = [&] {
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) t = t->children.back().get();
+    };
+    peel_cv_ref();
+    if (callee->punct_id == PunctuatorId::Arrow) {
+        // A class's own `->` is not followed.
+        if (!t || t->kind != NodeKind::PointerType || t->children.empty()) return {};
+        t = t->children[0].get();
+        peel_cv_ref();
+    }
+    if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+               && t->kind != NodeKind::TemplateId)) return {};
+    const Declaration* cls = probe_resolve_class_decl(*t, st, scope);
+    const Scope* members = cls && !cls->is_template ? class_scope_of(*cls) : nullptr;
+    if (!members) return {};
+    std::vector<Declaration*> hit;
+    const std::string_view name = callee->children[1]->text;
+    class_own_member_set(members, name, hit);
+    if (hit.empty()) {
+        bool ambiguous = false, undecided = false;
+        collect_class_base_members(cls, name, hit, ambiguous, &undecided);
+        if (ambiguous || undecided) return {};
+    }
+    return pick_unevaluated_among(hit, *callee, member_object_is_const(*callee, scope, st),
+                                  *call.children[1], st, scope, 1);
+}
+
 namespace {
 
 // #2150 — a parameter position the argument PROVABLY cannot reach,

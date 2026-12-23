@@ -385,6 +385,10 @@ UnevaluatedPick pick_unevaluated_among(
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates = 2);
 
+// The function `call` selects, for either form of a call: by name or through a
+// class object (`x.f(a)`, `p->f(a)` with a pointer `p`). Empty when unknown.
+UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope);
+
 // Is the object that `member_access` names its member in PROVABLY const?
 // Through `->` of a class too (`p->` with `p` a `shared_ptr<const C>`).
 bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st);

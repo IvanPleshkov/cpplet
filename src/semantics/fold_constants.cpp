@@ -4361,8 +4361,57 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             if (!d.template_params && arity_admits(*d.fn, 0)) zero_arg_non_template = true;
         }
     }
+    // Candidates that disagree: the specification is that of the function the
+    // call selects (`x.go()` never calls another class's `go`).
+    const Declaration* selected = nullptr;
+    {
+        std::optional<SpecState> first;
+        bool disagree = false;
+        for (const IndexedDecl& d : *decls) {
+            if (nargs && !arity_admits(*d.fn, *nargs)) continue;
+            const SpecState state = spec_state(*d.fn);
+            if (first && *first != state) disagree = true;
+            first = state;
+        }
+        const bool by_name = callee.kind == NodeKind::MemberAccess
+            || callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
+            || callee.kind == NodeKind::TemplateId;
+        if (disagree && by_name) {
+            if (!st) return Throws::Undecided;
+            selected = pick_unevaluated_callee(*st, call, const_cast<Scope*>(scope)).decl;
+        }
+    }
+    if (selected && selected->ast_node
+        && std::none_of(decls->begin(), decls->end(), [&](const IndexedDecl& d) {
+               return d.fn == selected->ast_node;
+           })) {
+        // A member of an instance, which the index does not hold.
+        switch (spec_state(*selected->ast_node)) {
+            case SpecState::Nothrow: return Throws::No;
+            case SpecState::Throwing: return Throws::Yes;
+            case SpecState::Undecided: selected = nullptr;
+        }
+    }
+    // The object is of a class template specialisation that is no instance
+    // yet: the template's own members are the candidates.
+    std::string_view object_template;
+    if (st && !selected && callee.kind == NodeKind::MemberAccess && callee.children.size() == 2
+        && callee.children[0]) {
+        const NodePtr type = infer_unevaluated_type(*callee.children[0], *st, scope);
+        const Node* t = through_pinned_aliases(type.get());
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType
+                     || t->kind == NodeKind::PointerType) && !t->children.empty())
+            t = through_pinned_aliases(t->children.back().get());
+        if (t && t->kind == NodeKind::TemplateId) {
+            const std::string_view head = callee_name(*t);
+            for (const IndexedDecl& d : *decls)
+                if (d.class_params && d.class_name == head) object_template = head;
+        }
+    }
     Throws out = Throws::No;
     for (const IndexedDecl& d : *decls) {
+        if (selected && d.fn != selected->ast_node) continue;
+        if (!object_template.empty() && d.class_name != object_template) continue;
         if (nargs && !arity_admits(*d.fn, *nargs)) continue;
         if (zero_arg_non_template && d.template_params) continue;
         switch (spec_state(*d.fn)) {
