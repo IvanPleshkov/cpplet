@@ -14438,6 +14438,22 @@ bool deduce_template_args(const Node& template_decl,
     // template arguments permit conversion; earlier deductions must
     // agree by type identity, just as list elements do (#2267).
 
+    // [temp.arg.explicit]/7: a parameter whose template parameters are all given
+    // explicitly takes no part in deduction; the ranker judges the conversion of
+    // its argument (`pick<long>(nullptr)` with `T*`).
+    auto all_given_explicitly = [&](const Node& type) {
+        bool names_one = false;
+        const auto given = [&](const auto& self, const Node& t) -> bool {
+            if (t.kind == NodeKind::NameRef && type_param_names.count(t.text)) {
+                names_one = true;
+                return explicit_mapping.count(t.text) != 0;
+            }
+            for (const auto& c : t.children)
+                if (c && !self(self, *c)) return false;
+            return true;
+        };
+        return given(given, type) && names_one;
+    };
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count). When the caller supplied fewer args than there
     // are head params (trailing-defaults path), only deduce on the
@@ -14509,7 +14525,8 @@ bool deduce_template_args(const Node& template_decl,
             || !merge_deductions(position_mapping)
             || !merge_pack_deductions(position_packs)) {
             if (non_deduced_user_conversion(param_type, *inferred,
-                                            arg_is_lvalue)) {
+                                            arg_is_lvalue)
+                || all_given_explicitly(param_type)) {
                 continue;
             }
             return false;

@@ -1582,6 +1582,9 @@ struct NodePayload {
     // a default argument). A later use cannot invalidate that binding by
     // examining the caller's dependent bases.
     bool unqualified_lookup_bound_at_definition = false;
+    // A literal in the place of a non-type template parameter: `N` with N = 0
+    // is no null pointer constant ([conv.ptr]/1).
+    bool replaces_template_param = false;
     bool call_proven_unviable = false;
     // …by a check that judges more than "the ranker refused every candidate"
     // (#892, #1518, #888): reported only with a proof that the program

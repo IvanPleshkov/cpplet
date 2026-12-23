@@ -1,0 +1,51 @@
+// A literal `0` is a null pointer constant ([conv.ptr]/1): it converts to a pointer, and
+// that conversion beats an ellipsis. A template argument whose value is 0 is not one.
+int a(int*) { return 1; }
+int a(...) { return 2; }
+struct P { P(int*) {} };
+int b(P) { return 1; }
+int b(...) { return 2; }
+template<class T> int c(T*) { return 1; }
+template<class T> int c(...) { return 2; }
+int d(int*) { return 1; }
+int d(long) { return 2; }
+int e(int*) { return 1; }
+int e(int) { return 2; }
+int g(int) { return 1; }
+int g(decltype(nullptr)) { return 2; }
+int h(decltype(nullptr)) { return 1; }
+int h(...) { return 2; }
+template<int N> int through() { return a(N); }
+// [temp.arg.explicit]/7: a parameter whose template arguments are all given takes the
+// conversions of an ordinary one (#2843).
+template<class T> int pick(T*) { return 1; }
+template<class T> int pick(...) { return 2; }
+template<class T, class U> int half(T*, U) { return 1; }
+template<class T, class U> int half(...) { return 2; }
+// A parameter that names no template parameter still has to take its argument.
+struct Counted {
+    int n;
+    template<class... U> explicit Counted(U*...) : n(sizeof...(U)) {}
+    template<class U> Counted(U, int) : n(7) {}
+};
+
+int main() {
+    int one = 1;
+    long long two = 2;
+    if (a(0) != 1) return 50;
+    if (a(1) != 2) return 51;
+    if (b(0) != 1) return 52;
+    if (c<int>(0) != 1) return 53;
+    if (d(0L) != 2) return 54;
+    if (e(0) != 2) return 55;
+    if (through<0>() != 2) return 56;
+    if (pick<long>(nullptr) != 1) return 57;
+    if (pick<long>(0) != 1) return 58;
+    if (pick<long>(5) != 2) return 59;
+    if (half<long>(nullptr, 1) != 1) return 60;
+    if (g(0) != 1 || g(nullptr) != 2) return 61;
+    if (h(0) != 1) return 62;
+    if (Counted(&one, &two).n != 2) return 63;
+    if (Counted(&one, 3).n != 7) return 64;
+    return 42;
+}

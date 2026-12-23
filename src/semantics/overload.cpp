@@ -6371,6 +6371,25 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
     return proven_rvalue_category(arg, inferred);
 }
 
+// The integer literal `0`, `(0)`, `0L`: the one null pointer constant that has
+// no type of its own ([conv.ptr]/1).
+bool is_zero_literal(const Node& arg) {
+    const Node* n = ast_helpers::peel_parens(&arg);
+    return n && n->kind == NodeKind::IntegerLit && n->int_value == 0
+        && !n->replaces_template_param;
+}
+
+// Is `arg` a zero literal whose parameter is a pointer? Its conversion is the one
+// of a `nullptr`; its type, `int`, has none.
+bool null_pointer_constant_for(const Node& arg, const Node& param, SymbolTable& st,
+                               const Scope* param_scope, const InstanceRegistry* registry) {
+    if (!is_zero_literal(arg)) return false;
+    const Node* p = &param;
+    if (p->kind == NodeKind::ReferenceType && !p->children.empty()) p = p->children[0].get();
+    p = list_type_core(p, st, param_scope, registry);
+    return p && (p->kind == NodeKind::PointerType || p->kind == NodeKind::MemberPointerType);
+}
+
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
@@ -6464,8 +6483,16 @@ int rank_args_vec(const Declaration& cand,
             inferred_view = inferred_local.get();
         }
         const refbind::Category cat = arg_category(*args[i], inferred_view, st, scope);
+        if (null_pointer_constant_for(*args[i], *param_type, st, param_scope, registry))
+            inferred_view = nullptr_t_builtin_node();
         int r = argument_standard_rank(*inferred_view, *param_type, cat, st,
                                        scope, param_scope);
+        // `std::nullptr_t`, or a class made from a pointer: `A(const char*)`.
+        if (r == kRankIncompat && is_zero_literal(*args[i])) {
+            r = argument_standard_rank(*nullptr_t_builtin_node(), *param_type, cat, st,
+                                       scope, param_scope);
+            if (r != kRankIncompat && r < kRankConversion) r = kRankConversion;
+        }
         if (r == kRankIncompat) return kRankIncompat;
         if (out_ranks) out_ranks->push_back(r);
         total += r;
@@ -8518,6 +8545,8 @@ int rank_template_candidate(const Declaration& cand,
             const Node* rank_arg = inferred.get();
             const Node* rank_param = sub.tree.get();
             by_value_param_views(rank_arg, rank_param);   // #1818
+            if (null_pointer_constant_for(*args[arg_i], *rank_param, st, param_scope, registry))
+                rank_arg = nullptr_t_builtin_node();
             r = conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
                                  /*allow_udc=*/true, cat);
             // Trait-member-typed param fallback: substituting
@@ -10317,12 +10346,9 @@ ListConversion list_conversion(const Node& list, const Node& target,
             arg_category(arg, source.get(), st, scope));
         // Only a zero integer literal (possibly parenthesized) is a null
         // pointer constant in C++11 and later; an int variable is not.
-        const Node* literal = &arg;
-        while (literal->kind == NodeKind::ParenExpr && literal->children.size() == 1)
-            literal = literal->children[0].get();
         if (parameter_core && (parameter_core->kind == NodeKind::PointerType
                 || parameter_core->kind == NodeKind::MemberPointerType)
-            && literal && literal->kind == NodeKind::IntegerLit && literal->int_value == 0)
+            && is_zero_literal(arg))
             result.rank = kRankConversion;
         if (class_decl_for_type(*p, st, ps, registry)
             && (result.rank == kRankIncompat

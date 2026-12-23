@@ -271,6 +271,7 @@ bool is_function_body_slot(NodeKind parent_kind, NodeKind child_kind) {
 NodePtr written_copy(const Node& argument) {
     NodePtr copy = deep_copy(argument);
     if (copy) copy->is_default_filled_arg = false;
+    if (copy && copy->kind == NodeKind::IntegerLit) copy->replaces_template_param = true;
     return copy;
 }
 
