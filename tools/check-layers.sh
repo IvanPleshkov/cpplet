@@ -24,7 +24,7 @@ layer() {
 }
 
 layer src/lir                 lir/ ir/ target/
-layer src/backends/c          backends/c/ backends/code_generator.h lir/ target/
+layer src/backends/c          backends/c/ backends/code_generator.h lir/ target/ text_format.h
 layer src/backends/cps_interp backends/cps_interp/ backends/interp_ops.h backends/address_space.h \
                               backends/program_runner.h ir/ runtime/ target/ util/
 layer src/rt                  rt/ runtime/ ir/soft ir/wide.h ir/nan_result.h text_format.h target/

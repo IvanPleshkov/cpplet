@@ -96,7 +96,7 @@ AST ──ir::Lowerer──▶ Tree IR (ir::Module) ──┬──▶ cps_inter
 |---|---|---|
 | src/ir/ | Tree IR, as now | as now |
 | src/lir/ | `lir.h`, the builder (one file per area of §4), verifier, dump | ir/, target/ |
-| src/backends/c/ | the C generator | lir/, target/ (scalar facts only) |
+| src/backends/c/ | the C generator | lir/, target/ (scalar facts only), text_format.h (numbers to text) |
 | src/backends/cps_interp/ | the interpreter, as now | as now, minus semantics/ after step 0 |
 | src/rt/ | the runtime of generated programs | runtime/, ir/soft*, ir/wide.h, text_format.h, target/ |
 
@@ -754,5 +754,6 @@ depends on. It should not move while we lean on it.
 - **Hidden rules in the interpreter.** §1.2 comes from reading, not from a
   proof. The differential run will find what is missing; expect step 2 to file
   issues against the interpreter as well.
-- **`__int128` on i386** has no C type. It needs runtime calls, and #2518 is
-  still open.
+- **`__int128` on i386** is not a risk: the type does not exist there. cpplet
+  rejects it for that target as g++ and clang do. #2518 is about the front end
+  on the 64-bit targets.
