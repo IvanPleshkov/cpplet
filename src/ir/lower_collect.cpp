@@ -825,10 +825,13 @@ void Lowerer::flatten_one_class(Class* cls) {
                         f.no_unique_address = no_unique_addr;
                         f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
-                        f.is_const =
-                            !saw_mutable
-                            && value_category::is_const_qualified_type(
-                                   m->children[0].get());
+                        // `const C a[2]` is an array of const elements.
+                        const Node* element = m->children[0].get();
+                        while (element && element->kind == NodeKind::ArrayType
+                               && !element->children.empty())
+                            element = element->children[0].get();
+                        f.is_const = !saw_mutable
+                            && value_category::is_const_qualified_type(element);
                         // A BitFieldDecl's children are
                         // `[Type, Name, Width, Init?]` — one slot MORE
                         // than a plain member, so the default-member
@@ -6617,10 +6620,12 @@ void Lowerer::synthesize_implicit_constructors() {
                     !zero_dim && extents <= kArrayMemberUnrollLimit;
                 const bool gate = kind == 0 ? array_fields_lowerable(c)
                                             : !zero_dim;
-                Function* ec =
-                    gate ? pick_effective(elem->class_def,
-                                          probe_for(elem->class_def))
-                         : nullptr;
+                const bool const_src = kind != 0 && fidx < c->fields.size()
+                    && c->fields[fidx].is_const && !c->fields[fidx].is_mutable;
+                Function* ec = !gate ? nullptr
+                    : const_src ? pick_effective_const_src(elem->class_def,
+                                                           probe_for(elem->class_def))
+                    : pick_effective(elem->class_def, probe_for(elem->class_def));
                 if (!ec) {
                     // A kind-0 (default) decline is the one that would
                     // leave the elements unconstructed, so it raises

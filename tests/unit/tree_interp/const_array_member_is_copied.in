@@ -1,0 +1,36 @@
+// The implicit move constructor initialises the elements of a const array member from const
+// xvalues ([class.copy.ctor]/14): they are copied, as a const member is.
+struct C {
+    int v = 1;
+    C() = default;
+    C(const C& o) : v(o.v) {}
+    C(C&& o) : v(o.v + 100) { o.v = -1; }
+    int kind() { return 1; }
+    int kind() const { return 2; }
+};
+using Two = C[2];
+struct Const { const C a[2]; };
+struct Matrix { const C a[2][2]; };
+struct Alias { const Two a; };
+struct Plain { C a[2]; };
+struct Defaulted { const C a[2]; Defaulted() = default; Defaulted(Defaulted&&) = default; };
+
+int main() {
+    Const c{};
+    Const c2(static_cast<Const&&>(c));
+    if (c2.a[0].v != 1 || c2.a[1].v != 1 || c.a[1].v != 1) return 50;
+    Matrix m{};
+    Matrix m2(static_cast<Matrix&&>(m));
+    if (m2.a[1][1].v != 1) return 51;
+    Alias s{};
+    Alias s2(static_cast<Alias&&>(s));
+    if (s2.a[1].v != 1) return 52;
+    Defaulted d;
+    Defaulted d2(static_cast<Defaulted&&>(d));
+    if (d2.a[1].v != 1) return 53;
+    Plain p;
+    Plain p2(static_cast<Plain&&>(p));
+    if (p2.a[1].v != 101 || p.a[1].v != -1) return 54;
+    if (c.a[0].kind() != 2 || p.a[0].kind() != 1) return 55;
+    return 42;
+}
