@@ -1,0 +1,34 @@
+// A pack expansion in a partial specialisation expands the pack its pattern
+// names: another pack deduced earlier in the list, a value pack, two packs.
+template<class... T> struct Tu {};
+template<class A, class B> struct Pr {};
+template<class... T> struct D { static constexpr int n = 0; };
+template<class... A, class... B, class... R> struct D<Tu<A...>, Tu<B...>, R...> {
+    static constexpr int n = 100 * sizeof...(A) + 10 * sizeof...(B) + sizeof...(R) + 1;
+};
+template<int N, int... T> struct F { static constexpr int n = 0; };
+template<int... R> struct F<0, R...> { static constexpr int n = 1 + sizeof...(R); };
+template<class... T> struct Z { static constexpr int n = 0; };
+template<class... A, class... B> struct Z<Pr<A, B>...> { static constexpr int n = 10 * sizeof...(A) + sizeof...(B); using firsts = Tu<A...>; using seconds = Tu<B...>; };
+template<class... T> struct S { static constexpr int n = 0; };
+template<class... A> struct S<Tu<A...>, A...> { static constexpr int n = 1; };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class... T> struct Cat { using type = Tu<>; };
+template<class... A> struct Cat<Tu<A...>> { using type = Tu<A...>; };
+template<class... A, class... B, class... R> struct Cat<Tu<A...>, Tu<B...>, R...> : Cat<Tu<A..., B...>, R...> {};
+template<int N, int... I> struct Mk : Mk<N - 1, N - 1, I...> {};
+template<int... I> struct Mk<0, I...> { static constexpr int n = (I + ... + (10 * sizeof...(I))); };
+int main() {
+    if (D<Tu<int>, Tu<int>>::n != 111) return 50;
+    if (D<Tu<int, char>, Tu<>, int, long, int>::n != 204) return 51;
+    if (D<Tu<int>, int>::n != 0) return 52;
+    if (F<0>::n != 1 || F<0, 1>::n != 2 || F<0, 1, 2>::n != 3 || F<1, 0>::n != 0) return 53;
+    if (Z<Pr<int, char>, Pr<long, short>>::n != 22) return 54;
+    if (!same<Z<Pr<int, char>, Pr<long, short>>::firsts, Tu<int, long>>::v) return 55;
+    if (!same<Z<Pr<int, char>, Pr<long, short>>::seconds, Tu<char, short>>::v) return 56;
+    if (S<Tu<int, char>, int, char>::n != 1 || S<Tu<int, char>, int, long>::n != 0 || S<Tu<int>, int, int>::n != 0) return 57;
+    if (!same<Cat<Tu<int, char>, Tu<double>, Tu<>, Tu<long>>::type, Tu<int, char, double, long>>::v) return 58;
+    if (Mk<4>::n != 46) return 59;
+    return 42;
+}

@@ -88,6 +88,15 @@ template<class Self, class... Us> struct element_ctor_ok : true_type {};
 template<class Self, class U> struct element_ctor_ok<Self, U>
     : bool_constant<!is_same_v<remove_cvref_t<U>, Self>> {};
 
+// [tuple.swap]/2: each element with the corresponding one, in order.
+constexpr void swap_elements(storage<>&, storage<>&) {}
+template<class Head, class... Tail>
+constexpr void swap_elements(storage<Head, Tail...>& a, storage<Head, Tail...>& b) {
+    using std::swap;
+    swap(a.head_, b.head_);
+    __tuple_detail::swap_elements(a.tail_, b.tail_);
+}
+
 // [tuple.assign]: element-wise assignment, `get<i>(*this) = get<i>(u)`
 // (copy) or `get<i>(*this) = std::forward<Ui>(get<i>(u))` (move) for
 // every i in order — a reference element assigns THROUGH the reference.
@@ -226,11 +235,9 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/utility/tuple/swap
-    // Blocked: the element-wise recursive swap helper works standalone
-    // but hits a Placeholder when reached through this member in the
-    // assembled header (a name/instantiation interaction not yet
-    // isolated).
-    constexpr void swap(tuple& other) { throw 0; }
+    constexpr void swap(tuple& other) noexcept((is_nothrow_swappable_v<Types> && ...)) {
+        __tuple_detail::swap_elements(__elems_, other.__elems_);
+    }
 };
 
 template<> class tuple<> {
@@ -254,20 +261,17 @@ constexpr tuple<unwrap_ref_decay_t<Types>...> make_tuple(Types&&... args) {
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tie
 // https://en.cppreference.com/w/cpp/utility/tuple/forward_as_tuple
-// BLOCKED (#1514, #777) on the parser (#3186): a pack expansion of a reference
-// declarator in a template argument list (`tuple<Types&...>`,
-// `tuple<Types&&...>`, `X<const T&...>`) is left as loose tokens, so
-// neither declaration exists and a call is "call target unresolved".
-// The storage holds reference elements and assigns through them
-// ([tuple.assign] above); the bodies are `return tuple<Types&...>(args...);`
-// and `return tuple<Types&&...>(static_cast<Types&&>(args)...);`.
 template<class... Types>
-constexpr tuple<Types&...> tie(Types&... args) noexcept { throw 0; }
+constexpr tuple<Types&...> tie(Types&... args) noexcept { return tuple<Types&...>(args...); }
 
 template<class... Types>
-constexpr tuple<Types&&...> forward_as_tuple(Types&&... args) noexcept { throw 0; }
+constexpr tuple<Types&&...> forward_as_tuple(Types&&... args) noexcept {
+    return tuple<Types&&...>(static_cast<Types&&>(args)...);
+}
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tuple_cat
+// BLOCKED (#3366), as `apply` and `make_from_tuple` below: a specialisation does
+// not match a `make_index_sequence` argument.
 template<class... Tuples>
 constexpr auto tuple_cat(Tuples&&... args) { throw 0; }
 
@@ -422,7 +426,7 @@ operator<=>(const tuple<TTypes...>& t, const tuple<UTypes...>& u) {
 }
 
 template<class... Types>
-constexpr void swap(tuple<Types...>& x, tuple<Types...>& y) noexcept { x.swap(y); }
+constexpr void swap(tuple<Types...>& x, tuple<Types...>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/utility/apply
 template<class F, class Tuple>

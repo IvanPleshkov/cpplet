@@ -176,23 +176,42 @@ std::unordered_set<std::string_view> spec_type_params(
     return out;
 }
 
-// Helper: name (string) of the spec's pack template param, if any.
-// Empty when the spec has no pack template parameter.
-std::string_view spec_pack_template_name(const Declaration& spec) {
-    if (!spec.template_decl_node) return {};
-    const Node& td = *spec.template_decl_node;
-    if (td.children.empty()) return {};
-    const Node& params = *td.children[0];
-    if (params.kind != NodeKind::TemplateParamList) return {};
-    for (const auto& p : params.children) {
-        if (!p->is_pack) continue;
-        if (p->kind == NodeKind::TemplateTypeParam
-            && !p->children.empty()
-            && p->children[0]->kind == NodeKind::NameRef) {
-            return p->children[0]->text;
+// The spec's parameter packs that `pattern`, the pattern of a pack
+// expansion, expands ([temp.variadic]/5): `R` for `<Tu<A...>, R...>`, `A` and
+// `B` for `<pair<A, B>...>`. A pack inside a nested expansion belongs to that
+// one.
+void collect_expanded_packs(const Node& pattern, const std::unordered_set<std::string_view>& packs,
+                            std::vector<std::string_view>& out) {
+    if (pattern.kind == NodeKind::PackExpansion) return;
+    if (pattern.kind == NodeKind::NameRef && packs.count(pattern.text)
+        && std::find(out.begin(), out.end(), pattern.text) == out.end()) {
+        out.push_back(pattern.text);
+    }
+    for (const auto& c : pattern.children) {
+        if (c) collect_expanded_packs(*c, packs, out);
+    }
+}
+
+std::vector<std::string_view> expanded_spec_packs(const Declaration& spec, const Node& pattern) {
+    std::vector<std::string_view> out;
+    if (!spec.template_decl_node || spec.template_decl_node->children.empty()
+        || !spec.template_decl_node->children[0]
+        || spec.template_decl_node->children[0]->kind != NodeKind::TemplateParamList) {
+        return out;
+    }
+    std::unordered_set<std::string_view> packs;
+    for (const auto& p : spec.template_decl_node->children[0]->children) {
+        if (!p || !p->is_pack) continue;
+        // `class... T`, `template<class> class... T`: the name is a child, the
+        // last one for a non-type parameter.
+        for (const auto& c : p->children) {
+            if (c && c->kind == NodeKind::NameRef) {
+                if (p->kind != NodeKind::TemplateNonTypeParam || c == p->children.back()) packs.insert(c->text);
+            }
         }
     }
-    return {};
+    collect_expanded_packs(pattern, packs, out);
+    return out;
 }
 
 // Type shapes that can never own a nested member — a `typename
@@ -2302,9 +2321,6 @@ bool try_match_spec_list(SymbolTable& st,
     cur_param = nullptr;
     // Pack position: collect middle args into the spec's pack mapping.
     if (pack_pos != SIZE_MAX) {
-        const std::string_view spec_pack_name =
-            spec_pack_template_name(spec);
-        if (spec_pack_name.empty()) return false;
         // PackExpansion pattern's child is the per-element pattern.
         // For the common case `Ts...` the pattern is the bare pack
         // name; pattern matching at each element via deduce_pattern
@@ -2312,12 +2328,14 @@ bool try_match_spec_list(SymbolTable& st,
         const Node& pack_pattern_holder = *args[pack_pos];
         if (pack_pattern_holder.children.empty()) return false;
         const Node& elem_pattern = *pack_pattern_holder.children[0];
+        const std::vector<std::string_view> pack_names = expanded_spec_packs(spec, elem_pattern);
+        if (pack_names.empty()) return false;
         // For each middle arg, run a per-element deduction. The pack
         // template name accumulates element bindings in pack_mapping
         // (a side-table not yet plumbed through SpecMatch; we use
         // spec_mapping's flat keyspace for now and rely on substitute
         // expanding pack-name references at template-pack call sites).
-        std::vector<const Node*> pack_elements;
+        std::vector<std::vector<const Node*>> pack_elements(pack_names.size());
         const std::size_t pack_end = requested_args.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
             SubstitutionMap dummy_map;
@@ -2338,10 +2356,10 @@ bool try_match_spec_list(SymbolTable& st,
                 // pattern itself is the pack name → the element is
                 // recorded into our local list directly.
                 if (elem_pattern.kind == NodeKind::NameRef
-                    && elem_pattern.text == spec_pack_name) {
+                    && elem_pattern.text == pack_names[0]) {
                     // Direct case: bare pack-name pattern. The
                     // element is the type itself.
-                    pack_elements.push_back(requested_args[i]);
+                    pack_elements[0].push_back(requested_args[i]);
                 } else {
                     // Complex pattern (e.g. `Ts*...`): per-element
                     // deduction. #355: the pack name binds PER
@@ -2364,13 +2382,15 @@ bool try_match_spec_list(SymbolTable& st,
                                                 /*strict_partial_spec=*/true)) {
                         return false;
                     }
-                    auto it_elem = elem_map.find(spec_pack_name);
-                    if (it_elem == elem_map.end()) return false;
-                    pack_elements.push_back(it_elem->second);
+                    for (std::size_t p = 0; p < pack_names.size(); ++p) {
+                        const auto it_elem = elem_map.find(pack_names[p]);
+                        if (it_elem == elem_map.end()) return false;
+                        pack_elements[p].push_back(it_elem->second);
+                        elem_map.erase(it_elem);
+                    }
                     // Non-pack params deduced inside the pattern
                     // stay shared across elements — merge them back.
                     for (const auto& kv : elem_map) {
-                        if (kv.first == spec_pack_name) continue;
                         out.spec_mapping[kv.first] = kv.second;
                     }
                 }
@@ -2385,8 +2405,15 @@ bool try_match_spec_list(SymbolTable& st,
         // a parallel SubstitutionPackMap (added to SpecMatch).
         // Record (possibly empty) pack binding so the all-bound
         // check downstream sees the pack as satisfied.
-        auto& slot = out.spec_pack_mapping[spec_pack_name];
-        for (const Node* e : pack_elements) slot.push_back(e);
+        for (std::size_t p = 0; p < pack_names.size(); ++p) {
+            const auto [it, fresh] = out.spec_pack_mapping.emplace(pack_names[p], pack_elements[p]);
+            if (fresh) continue;
+            // Another argument deduced the pack too: the same elements.
+            if (it->second.size() != pack_elements[p].size()) return false;
+            for (std::size_t i = 0; i < pack_elements[p].size(); ++i) {
+                if (!types_equal_with_identity(*it->second[i], *pack_elements[p][i], st.target_info())) return false;
+            }
+        }
     }
 
     // Every non-pack spec template param must end up bound.

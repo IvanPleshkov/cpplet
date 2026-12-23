@@ -1,0 +1,37 @@
+// std::tie, std::forward_as_tuple and swap (#777, #1514).
+#include <string>
+#include <tuple>
+struct S { int a = 1, b = 2; bool same(const S& o) const { return std::tie(a, b) == std::tie(o.a, o.b); } };
+std::tuple<int, std::string> two() { return {7, "seven"}; }
+int main() {
+    auto t = std::make_tuple(1, 2);
+    int a = 0, b = 0;
+    std::tie(a, b) = t;
+    if (a * 10 + b != 12) return 50;                                  // #777
+    std::tuple<int, int, int> t3{1, 2, 3};
+    int x, y, z;
+    std::tie(x, y, z) = t3;
+    if (x + y + z != 6) return 51;                                    // #1514
+    std::string s;
+    std::tie(a, std::ignore) = two();
+    std::tie(std::ignore, s) = two();
+    if (a != 7 || s != "seven") return 52;
+    S p, q;
+    if (!p.same(q)) return 53;
+    auto f = std::forward_as_tuple(a, s);
+    std::get<0>(f) = 9;
+    if (a != 9) return 54;
+    auto g = std::make_tuple(1, std::string("x")), h = std::make_tuple(2, std::string("y"));
+    g.swap(h);
+    if (std::get<0>(g) != 2 || std::get<1>(h) != "x") return 55;
+    std::swap(g, h);
+    if (std::get<0>(g) != 1 || std::get<1>(g) != "x") return 56;
+    int m = 3, n = 4;
+    auto rm = std::tie(m), rn = std::tie(n);
+    rm.swap(rn);
+    if (m != 4 || n != 3) return 57;
+    enum E { A, B }; E e; int k;
+    std::tie(e, k) = std::tuple<E, int>{B, 5};
+    if (e != B || k != 5) return 58;
+    return 42;
+}
