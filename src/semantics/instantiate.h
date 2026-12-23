@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class SymbolTable;
@@ -435,11 +436,20 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
 // and a stamp whose dead set is empty (the common case) costs one pass
 // over the registry instead of one over every declaration of the TU.
 // Any other generation (a `mark_…` in between) rebuilds from scratch.
+//
+// The closing of the set is remembered too: the closure tags that lowered
+// trees construct (`live`) and those only decoys do (`decoy`), over the
+// registry entries read so far. An entry appended since adds its own; while
+// no closure dies of it, no other tree is read again.
 struct ClosureDecoyIndex {
     const SymbolTable* st = nullptr;
     std::uint64_t generation = 0;
     std::size_t decls_scanned = 0;
     std::unordered_map<std::string_view, Declaration*> dead;
+    std::size_t dead_stamped = 0;     // `dead.size()` when `entries_closed` was
+    std::size_t entries_closed = 0;   // the registry entries `live`/`decoy` cover
+    std::unordered_set<std::string_view> live;
+    std::unordered_set<std::string_view> decoy;
 };
 void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
                                      const InstanceRegistry& registry,

@@ -12280,6 +12280,7 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
         index->generation = g_superseded_closure_generation;
         index->decls_scanned = 0;
         index->dead.clear();
+        index->entries_closed = 0;
     }
     std::unordered_map<std::string_view, Declaration*> local_dead;
     std::unordered_map<std::string_view, Declaration*>& dead =
@@ -12290,28 +12291,39 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
         if (d && d->superseded_pattern_closure) dead.emplace(d->name, d);
     }
     if (index) index->decls_scanned = decls.size();
-    auto stamp = [&] {
-        for (const auto& inst : registry.entries()) {
+    auto stamp = [&](std::size_t from = 0) {
+        for (std::size_t i = from; i < registry.entries().size(); ++i) {
+            const auto& inst = registry.entries()[i];
             if (!inst) continue;
             inst->superseded_closure_decoy =
                 !dead.empty() && instance_belongs_to_closure(*inst, dead);
         }
     };
-    stamp();
+    // The entries the last stamp of this lowering already closed over.
+    const std::size_t closed = index && root && index->dead_stamped == dead.size()
+                                       && index->entries_closed <= registry.entries().size()
+                                   ? index->entries_closed : 0;
+    stamp(closed);
     if (dead.empty() || !root) return;
     // Every closure class of the TU by name (a closure name is a
     // reserved identifier unique in the TU) — where a tag found in a
     // decoy's tree is looked up when it joins `dead`. Read only here,
-    // with a non-empty dead set, so it is built only here.
+    // for a tag that could join, so it is built only then.
     std::unordered_map<std::string_view, Declaration*> closures;
-    for (const auto& up : decls) {
-        Declaration* d = up.get();
-        if (!d) continue;
-        if (d->kind == DeclKind::Type && d->ast_node
-            && is_closure_class_decl(*d->ast_node)) {
-            closures.emplace(d->name, d);
+    bool closures_built = false;
+    const auto closures_by_name = [&]() -> const auto& {
+        if (closures_built) return closures;
+        closures_built = true;
+        for (const auto& up : decls) {
+            Declaration* d = up.get();
+            if (!d) continue;
+            if (d->kind == DeclKind::Type && d->ast_node
+                && is_closure_class_decl(*d->ast_node)) {
+                closures.emplace(d->name, d);
+            }
         }
-    }
+        return closures;
+    };
     // c6f5 r2 — the dead set is CLOSED. A decoy's tree is never
     // lowered, so every closure it constructs (a LambdaExpr in it: the
     // per-instance closure `materialize_one` synthesized for the decoy,
@@ -12347,22 +12359,40 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
             if (c) scan(*c);
         }
     };
+    const auto scan_entry = [&](const Instance* inst) {
+        if (!inst || inst->pruned || !inst->tree) return;
+        sink = inst->superseded_closure_decoy ? &decoy_seen : &live_seen;
+        scan(*inst->tree);
+    };
+    const auto remember = [&] {
+        if (!index) return;
+        index->generation = g_superseded_closure_generation;
+        index->dead_stamped = dead.size();
+        index->entries_closed = registry.entries().size();
+        index->live = std::move(live_seen);
+        index->decoy = std::move(decoy_seen);
+    };
+    if (closed != 0) {
+        live_seen = std::move(index->live);
+        decoy_seen = std::move(index->decoy);
+        for (std::size_t i = closed; i < registry.entries().size(); ++i)
+            scan_entry(registry.entries()[i].get());
+        const bool grows = std::any_of(decoy_seen.begin(), decoy_seen.end(), [&](std::string_view tag) {
+            return !live_seen.count(tag) && !dead.count(tag) && closures_by_name().count(tag);
+        });
+        if (!grows) return remember();
+    }
     for (bool grew = true; grew;) {
         grew = false;
         live_seen.clear();
         decoy_seen.clear();
         sink = &live_seen;
         scan(*root);
-        for (const auto& inst : registry.entries()) {
-            if (!inst || inst->pruned || !inst->tree) continue;
-            sink = inst->superseded_closure_decoy ? &decoy_seen
-                                                  : &live_seen;
-            scan(*inst->tree);
-        }
+        for (const auto& inst : registry.entries()) scan_entry(inst.get());
         for (std::string_view tag : decoy_seen) {
             if (live_seen.count(tag) || dead.count(tag)) continue;
-            auto it = closures.find(tag);
-            if (it == closures.end()) continue;
+            auto it = closures_by_name().find(tag);
+            if (it == closures_by_name().end()) continue;
             it->second->superseded_pattern_closure = true;
             ++g_superseded_closure_generation;
             dead.emplace(it->first, it->second);
@@ -12372,7 +12402,7 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
     }
     // The flags written above are already in `dead`: the index stays
     // valid across its own writes.
-    if (index) index->generation = g_superseded_closure_generation;
+    remember();
 }
 
 void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
