@@ -1,0 +1,16 @@
+// #3333: constructor templates, class templates and a diamond over a virtual base.
+struct A { int v = 0; A() {} template <class T> A(T x) : v(sizeof(T)) {} A(int a, int b) : v(a + b) {} };
+struct M : virtual A { using A::A; }; struct G : M { using M::M; };
+template <class B> struct V : virtual B { using B::B; };
+template <class B> struct H : V<B> { using V<B>::V; int h = 3; };
+struct B1 : virtual A { using A::A; int b1 = 1; }; struct B2 : virtual A { using A::A; int b2 = 2; };
+struct D : B1, B2 { using B1::B1; using B2::B2; };
+int main() {
+  G g(1LL); if (g.v != 8) return 50;
+  G g2(1, 5); if (g2.v != 6) return 51;
+  H<A> h(2, 5); if (h.v != 7 || h.h != 3) return 52;
+  H<A> h2('c'); if (h2.v != 1 || h2.h != 3) return 53;
+  D d(3, 4); if (d.v != 7 || d.b1 != 1 || d.b2 != 2) return 54;
+  D c = d; if (c.v != 7) return 55;
+  return 42;
+}

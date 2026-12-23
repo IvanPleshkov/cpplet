@@ -1,0 +1,29 @@
+// #3333: a virtual base on the way of an inherited constructor is constructed by
+// the most derived object with the same arguments ([class.inhctor.init]/1).
+int log_[32], n = 0; void rec(int x) { log_[n++] = x; }
+struct A { int v; A(int a = 0, int b = 0) : v(a * 10 + b) { rec(100 + v); } };
+struct R { int k; R(int x = 9) : k(x) { rec(k); } };
+struct M : virtual A { using A::A; R r; int z = 5; };
+struct G : M { using M::M; int y = 6; };
+struct G2 : G { using G::G; };
+struct N : A { using A::A; int z = 5; };          // no virtual base
+struct VN : virtual N { using N::N; };            // the virtual base is N
+struct W : VN { using VN::VN; };
+struct X : virtual M { using M::M; };             // virtual M : virtual A
+struct Y : X { using X::X; R r2{8}; };
+struct MU : virtual A { using A::A; int u; MU() : u(77) { rec(77); } };   // M's own default constructor does not run
+struct GU : MU { using MU::MU; };
+int main() {
+  { G g(1, 2); if (g.v != 12 || g.z != 5 || g.y != 6 || g.r.k != 9) return 50; if (n != 2 || log_[0] != 112 || log_[1] != 9) return 51; }
+  n = 0; { G2 g(3); if (g.v != 30 || g.z != 5 || n != 2) return 52; }
+  n = 0; { W w(4); if (w.v != 40 || w.z != 5 || n != 1) return 53; }
+  n = 0; { Y y(5, 5); if (y.v != 55 || y.z != 5 || y.r.k != 9 || y.r2.k != 8) return 54; if (n != 3 || log_[0] != 155 || log_[1] != 9 || log_[2] != 8) return 55; }
+  n = 0; { GU g(6); if (g.v != 60 || n != 1) return 56; }
+  { G g; if (g.v != 0) return 57; }
+  { MU m; if (m.v != 0 || m.u != 77) return 58; }
+  { G* p = new G(7); if (p->v != 70 || p->z != 5) return 59; delete p; }
+  { G g{8}; if (g.v != 80) return 60; G h = 9; if (h.v != 90) return 61; if (G(1, 1).v != 11) return 62; }
+  struct Der : G { Der() : G(2) {} } d; if (d.v != 0) return 63;      // Der constructs A, by default
+  struct Der2 : G { Der2() : A(3), G(2) {} } e; if (e.v != 30 || e.z != 5) return 64;
+  return 42;
+}

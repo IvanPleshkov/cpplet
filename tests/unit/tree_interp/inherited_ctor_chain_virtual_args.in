@@ -1,0 +1,18 @@
+// #3333: class arguments by value and by reference, and a constructor that throws.
+int live = 0;
+struct S { int i; S(int x) : i(x) { ++live; } S(const S& o) : i(o.i) { ++live; } S(S&& o) : i(o.i) { o.i = -1; ++live; } ~S() { --live; } };
+struct A { int v; A() : v(0) {} A(S s) : v(s.i) {} A(int, const S& s) : v(s.i) {} A(char, S&& s) : v(s.i) { s.i = -5; } };
+struct B1 : virtual A { using A::A; };
+struct D : B1 { using B1::B1; S own{4}; };
+struct T { int t; T(int x) : t(x) { ++live; if (x == 3) throw 7; } ~T() { --live; } };
+struct M : virtual T { using T::T; S s{1}; };
+struct G : M { using M::M; S s2{2}; };
+int main() {
+  { D d(S(6)); if (d.v != 6 || live != 1) return 50; }
+  { S s(7); D d(s); if (d.v != 7 || s.i != 7 || live != 2) return 51; }
+  { S s(8); D d(0, s); if (d.v != 8) return 52; D e('c', static_cast<S&&>(s)); if (e.v != 8 || s.i != -5) return 53; }
+  if (live) return 54;
+  try { G g(3); return 55; } catch (int e) { if (e != 7) return 56; }
+  { G g(5); if (g.t != 5 || live != 4) return 57; }
+  return live == 1 ? 42 : 58;      // T's constructor threw after ++live
+}

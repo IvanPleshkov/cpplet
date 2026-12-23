@@ -2034,6 +2034,26 @@ bool has_requires_clause(const Node& member) {
     return false;
 }
 
+// #3333 — the constructors on the way from the inherited constructor `f` to
+// the class that declares it whose class is a virtual base of the one that
+// inherits it (`struct M : virtual A { using A::A; };`: A's, for M's).
+std::vector<Function*> inherited_from_virtual_bases(const Function& f) {
+    std::vector<Function*> out;
+    for (const Function* p = &f; p->inherited_from; p = p->inherited_from) {
+        const Class* const by = p->owning_class;
+        Function* const from = const_cast<Function*>(p->inherited_from);
+        for (std::size_t i = 0; by && i < by->bases.size(); ++i)
+            if (by->bases[i] == from->owning_class
+                && i < by->base_is_virtual.size() && by->base_is_virtual[i])
+                out.push_back(from);
+    }
+    return out;
+}
+
+// The call an inherited constructor makes for the base at a slot: to the
+// constructor it stands for, or to the virtual base's own when given.
+using InheritedCall = std::function<IrNodePtr(std::size_t, Function*)>;
+
 // #2910 — [class.dtor]/4: a class may declare several PROSPECTIVE
 // destructors, each with its own trailing requires-clause, and at the
 // end of the class overload resolution selects the one whose
@@ -6442,6 +6462,9 @@ void Lowerer::synthesize_implicit_constructors() {
         // the forwarding call `inh_call` builds instead of a default
         // ctor call, every other subobject is initialised exactly as
         // in the `kind == 0` (default) body ([class.inhctor.init]/1).
+        // `inh_vbases` are the virtual bases the constructor was itself
+        // inherited from on the way to `inh_base`: the most derived
+        // object constructs them, with the same arguments (#3333).
         // #1161 — `owner_fn` is the Function this body is being built
         // FOR: above `kArrayMemberUnrollLimit` the array arm emits a
         // counted loop instead of N statements, and the loop's index
@@ -6450,9 +6473,10 @@ void Lowerer::synthesize_implicit_constructors() {
                                Variable* other_v,
                                Variable* most_derived,
                                Class* inh_base = nullptr,
-                               const std::function<IrNodePtr(std::size_t)>*
-                                   inh_call = nullptr,
-                               bool keep_trivial = false) -> IrNodePtr {
+                               const InheritedCall* inh_call = nullptr,
+                               bool keep_trivial = false,
+                               const std::vector<Function*>* inh_vbases
+                                   = nullptr) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             bool any_nsdmi = false;   // #3173
@@ -6884,7 +6908,11 @@ void Lowerer::synthesize_implicit_constructors() {
                 auto vb_block = make_node(IrKind::Block, *anchor);
                 for (Class* vb : c->virtual_subobjects) {
                     if (!vb) continue;
-                    if (inh_call && vb == inh_base) {
+                    Function* inh_vc = nullptr;
+                    if (inh_vbases)
+                        for (Function* f : *inh_vbases)
+                            if (f->owning_class == vb) inh_vc = f;
+                    if (inh_call && (vb == inh_base || inh_vc)) {
                         // A virtual base whose ctors this class
                         // inherits: forward to it here, still under
                         // the most-derived guard — a non-most-derived
@@ -6892,7 +6920,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         // ([class.inhctor.init]/1, [class.base.init]/7).
                         std::size_t islot = base_slot_of(c, vb);
                         if (islot == SIZE_MAX) continue;
-                        vb_block->children.push_back((*inh_call)(islot));
+                        vb_block->children.push_back((*inh_call)(islot, inh_vc));
                         stamp_inits_slot(*vb_block, islot);    // #3236
                         continue;
                     }
@@ -6953,7 +6981,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (inh_call && b == inh_base) {
                     std::size_t islot = base_slot_of(c, b);
                     if (islot == SIZE_MAX) continue;
-                    body->children.push_back((*inh_call)(islot));
+                    body->children.push_back((*inh_call)(islot, nullptr));
                     stamp_inits_slot(*body, islot);
                     any_call = true;
                     continue;
@@ -8024,15 +8052,16 @@ void Lowerer::synthesize_implicit_constructors() {
                 module_->functions.push_back(std::move(fn));
                 Variable* md = add_most_derived(raw);
 
-                std::function<IrNodePtr(std::size_t)> forward =
-                    [&, raw, bc](std::size_t slot) -> IrNodePtr {
+                const InheritedCall forward =
+                    [&, raw, bc](std::size_t slot, Function* of_vbase) -> IrNodePtr {
+                    Function* const target = of_vbase ? of_vbase : bc;
                     auto call = make_node(IrKind::Call, *anchor);
-                    call->callee = bc;
+                    call->callee = target;
                     call->type = module_->types.void_t();
                     call->ctor_subobject_call = true;
                     call->children.push_back(
                         slot_addr(raw->params[0].get(), c, slot,
-                                  module_->types.struct_of(base),
+                                  module_->types.struct_of(target->owning_class),
                                   *anchor));
                     for (std::size_t i = 1; i < raw->params.size(); ++i) {
                         Variable* pv = raw->params[i].get();
@@ -8079,8 +8108,10 @@ void Lowerer::synthesize_implicit_constructors() {
                     stmt->children.push_back(std::move(call));
                     return stmt;
                 };
+                const std::vector<Function*> vbases = inherited_from_virtual_bases(*bc);
                 raw->body = build_body(raw, 0, raw->params[0].get(),
-                                       nullptr, md, base, &forward);
+                                       nullptr, md, base, &forward,
+                                       /*keep_trivial=*/false, &vbases);
                 if (raw->body) raw->synth_default_ctor_body = true;  // #787
             }
         }
