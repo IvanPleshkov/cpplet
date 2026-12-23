@@ -1,0 +1,43 @@
+// #2269: user-defined conversions into a class: `operator K()` at a const K&
+// parameter and at a reference declaration makes a temporary, a prvalue picks
+// the && constructor (by value, array element, assignment, operator[], a
+// member function), a derived argument converts through the base reference, a
+// converting constructor that throws leaves nothing to destroy, and a
+// temporary of a default member initializer ends with that initializer.
+#include <string>
+int live = 0, dt = 0;
+struct R { int id; R(int i) : id(i) { ++live; } ~R() { --live; } };
+struct T { int k = R(6).id; }; struct T2 { int k = static_cast<const R&>(R(6)).id; };
+struct A { int x; }; struct S { int k; operator A() const { return A{k}; } }; struct DS : S {};
+struct Str { int v; Str(int i) : v(i) {} }; struct DStr : Str { DStr(int i) : Str(i) {} };
+struct P { int v; P(const Str& s) : v(s.v) {} P(Str&& s) : v(s.v + 100) {} };
+int f(const P& p) { return p.v; }
+struct Th { Th(int) { throw 1; } ~Th() { ++dt; } }; int h(const Th&) { return 0; }
+struct X { int m = 0; }; struct D { int k = 0; D() = default; D(const X&) { k = 7; } D(X&&) { k = 8; } }; X mk() { return X{}; }
+struct Str2P { int g(const P& p) { return p.v; } int operator[](const P& p) { return p.v; } };
+struct K { int k; }; struct TK { int v; operator K() const { return K{v + 10}; } };
+struct Name { int pad = 3; operator std::string() const { return "name"; } };
+int atk(const K& k) { return k.k; }
+int byval(P p) { return p.v; }
+unsigned long len(const std::string& s) { return s.size(); }
+int main() {
+    { T t; if (t.k != 6 || live) return 50; T2 u; if (u.k != 6 || live) return 51; }
+    S s{5};
+    const A& r = s; s.k = 6; if (r.x != 5) return 52;
+    A&& q = s; s.k = 7; if (q.x != 6) return 53;
+    DS ds; ds.k = 1;
+    const A& z = ds; ds.k = 2; if (z.x != 1) return 54;
+    Str2P m; Str named{7};
+    if (f(Str{7}) != 107 || m.g(Str{7}) != 107 || m[Str{7}] != 107 || byval(Str{7}) != 107) return 55;
+    if (f(named) != 7 || m.g(named) != 7 || m[named] != 7 || byval(named) != 7) return 56;
+    P arr[1] = {Str{7}}; if (arr[0].v != 107) return 57;
+    DStr d(5);
+    if (f(d) != 5 || m.g(d) != 5 || m[d] != 5) return 58;
+    try { h(3); } catch (int) {}
+    if (dt != 0) return 59;
+    D e; e = X{}; if (e.k != 8) return 60;
+    e = mk(); if (e.k != 8) return 61;
+    if (atk(TK{1}) != 11) return 62;
+    if (len(Name{}) != 4) return 63;
+    return 42;
+}

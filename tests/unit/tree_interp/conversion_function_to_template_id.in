@@ -1,0 +1,26 @@
+// #1087: a conversion function whose target is a template-id,
+// `operator SV<C, T>() const`, is a member of the class: used at a by-value
+// parameter, a copy-initialisation, a static_cast, an explicit call, out of
+// line, and by std::string at a std::string_view parameter.
+#include <string>
+#include <string_view>
+template<class C, class T> struct SV { const C* p; int n; };
+template<class C> struct Tr {};
+template<class C, class T = Tr<C>> struct BS { const C* q; int m; operator SV<C, T>() const noexcept { return SV<C, T>{q, m + 40}; } };
+int g(SV<char, Tr<char>> v) { return v.n; }
+struct NS { operator SV<int, int>() const { return {nullptr, 9}; } };
+struct Out { operator SV<int, long>() const; };
+Out::operator SV<int, long>() const { return {nullptr, 8}; }
+unsigned long n(std::string_view v) { return v.size(); }
+int main() {
+    BS<char> b{"ab", 2};
+    if (g(b) != 42) return 50;
+    SV<char, Tr<char>> s = b; if (s.n != 42) return 51;
+    if (static_cast<SV<char, Tr<char>>>(b).n != 42) return 52;
+    NS n1; SV<int, int> t = n1; if (t.n != 9) return 53;
+    if (n1.operator SV<int, int>().n != 9) return 54;
+    SV<int, long> o = Out{}; if (o.n != 8) return 55;
+    std::string str = "hello"; std::string_view sv = "hello";
+    if (n(str) != 5 || !(sv == str) || !(str == sv)) return 56;
+    return 42;
+}
