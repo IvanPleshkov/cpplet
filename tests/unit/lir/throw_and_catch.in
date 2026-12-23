@@ -1,0 +1,22 @@
+// A call that may throw names the block an exception continues in: there the
+// objects that exist are destroyed and the handlers asked in order. `g`
+// cannot throw, so its call has no such block.
+int total = 0;
+struct S { int v; S(int a) : v(a) {} ~S() { total += v; } };
+struct E { int code; };
+void g() {}
+void f(int x) {
+    if (x) throw E{x};
+}
+int main() {
+    try {
+        S a(1);
+        g();
+        f(41);
+    } catch (const E& e) {
+        return e.code + total;
+    } catch (...) {
+        throw;
+    }
+    return 0;
+}

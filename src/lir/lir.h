@@ -77,16 +77,24 @@ enum class Op : std::uint8_t {
     SToFp, UToFp, FpConv,
     PtrToInt, IntToPtr,         // the pointer-wide integer
 
-    // Calls. dst is kNoReg for no result.
+    // Calls. dst is kNoReg for no result. `to`, where there is one, is where
+    // the function goes on when the call left an exception pending; dst is
+    // not written then, and the call does not end its block.
     Call,                       // function `id`(args)
     CallPtr,                    // (*args[0])(args[1..]) by the signature the
                                 // argument registers and `ty` spell
     CallRt,                     // the runtime function `text`
 
+    // dst = the pending exception (a Ptr), which is no longer pending. No
+    // call is made while one is.
+    ExcTake,
+
     // Block ends.
     Br,                         // to
     CondBr,                     // a != 0 ? to : other
     Ret,                        // a, or nothing
+    Resume,                     // return with the exception a pending
+                                // (kNoReg: the one that already is)
     Trap,                       // end the program with the diagnostic `text`
     Unreachable,
 };
@@ -102,7 +110,7 @@ struct Inst {
     Reg a = kNoReg;
     Reg b = kNoReg;
     std::uint32_t id = 0;       // slot, data object or function
-    BlockId to = kNoBlock;
+    BlockId to = kNoBlock;      // block ends and calls
     BlockId other = kNoBlock;
     Wide imm{};
     std::vector<Reg> args;      // calls
@@ -161,6 +169,9 @@ struct Module {
     std::uint32_t init = 0;
     std::uint32_t entry = 0;
     bool entry_takes_args = false;
+    // The object that holds the program's terminate handler (a function
+    // pointer, or null); kNoReg: it has none.
+    std::uint32_t terminate_handler = kNoReg;
 };
 
 // The size of `t` in memory on the module's target.

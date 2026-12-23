@@ -1,0 +1,12 @@
+// An exception from a destructor a `return` runs destroys the result too.
+int total = 0;
+struct S { int v; S(int a) : v(a) {} ~S() { total += v; } };
+struct T { ~T() noexcept(false) { throw 1; } };
+S make() {
+    T t;
+    return S(5);
+}
+int main() {
+    try { make(); } catch (int) {}
+    return total;
+}

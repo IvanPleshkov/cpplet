@@ -106,9 +106,11 @@ std::string_view name(Op op) {
         case Op::Call: return "call";
         case Op::CallPtr: return "call_ptr";
         case Op::CallRt: return "rt";
+        case Op::ExcTake: return "exc_take";
         case Op::Br: return "br";
         case Op::CondBr: return "cond_br";
         case Op::Ret: return "ret";
+        case Op::Resume: return "resume";
         case Op::Trap: return "trap";
         case Op::Unreachable: return "unreachable";
     }

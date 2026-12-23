@@ -1,0 +1,39 @@
+// Exceptions through calls, handlers, loops with `break` and `continue`, a
+// named result, a base caught by reference and a block-scope static whose
+// initialisation is retried. Expected: g++ and clang++.
+#include <iostream>
+struct T { int v; T(int x) : v(x) { std::cout << "+" << (x) << " "; if (x == 3) throw x; } T(const T& o) : v(o.v + 10) { std::cout << "c" << (v) << " "; } ~T() { std::cout << "-" << (v) << " "; } };
+struct B { virtual ~B() {} int b = 5; };
+struct D : T, B { D(int x) : T(x) {} };
+struct M { T a; T b[2]; T c; M() : a(1), b{T(2), T(4)}, c(3) {} };
+struct Ag { T a; T b; T c; };
+int f(int x) { T t(x); if (x > 5) throw D(x); return t.v; }
+int g(int x) noexcept(false) { T a(100); try { return f(x); } catch (int i) { std::cout << "[int " << (i) << "] "; return -1; } }
+T h(int x) { T r(50); if (x) { T s(60); return r; } throw 7; }
+int main() {
+    std::cout << "" << (g(1)) << "\n";
+    std::cout << "" << (g(3)) << "\n";
+    try { g(7); } catch (B& b) { std::cout << "[B " << (b.b) << "] "; }
+    std::cout << "\n";
+    try { M m; } catch (int i) { std::cout << "[" << (i) << "]"; }
+    std::cout << "\n";
+    try { Ag a{T(1), 2, 3}; } catch (int i) { std::cout << "[" << (i) << "]"; }
+    std::cout << "\n";
+    try { T* p = new T[4]{1, 2, 3, 4}; } catch (int i) { std::cout << "[" << (i) << "]"; }
+    std::cout << "\n";
+    try { h(0); } catch (int i) { std::cout << "[" << (i) << "]"; }
+    std::cout << "\n";
+    { T q = h(1); }
+    std::cout << "\n";
+    for (int i = 0; i < 4; ++i) {
+        try { try { T t(i); if (i == 1) continue; if (i == 2) break; T u(3); } catch (...) { T z(70); throw; } }
+        catch (const int& e) { std::cout << "{" << (e) << "} "; }
+    }
+    std::cout << "\n";
+    try { throw T(9); } catch (T t) { std::cout << "got " << (t.v) << " "; }
+    std::cout << "\n";
+    static int tries = 0;
+    for (int i = 0; i < 3; ++i) try { static T s(3 + tries++); std::cout << "s=" << (s.v) << " "; } catch (int) { std::cout << "again "; }
+    std::cout << "\n";
+    return 42;
+}

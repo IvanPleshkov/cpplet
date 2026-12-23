@@ -81,6 +81,7 @@ Reg FunctionBuilder::address(const IrNode& n) {
 }
 
 void FunctionBuilder::discard(const IrNode& n) {
+    if (n.kind == IrKind::Throw) throw_(n);
     if (ir::discarded_id_expression(n)) return;
     if (ir::discarded_place_expression(n)) { place(n); return; }
     if (discard_object(n)) return;
@@ -244,7 +245,7 @@ Val FunctionBuilder::value(const IrNode& n) {
         case IrKind::VirtualCall: return virtual_call(n);
         case IrKind::New: return new_object(n);
         case IrKind::Delete: delete_object(n); return {};
-        case IrKind::Throw: unsupported(&n, "`throw`");
+        case IrKind::Throw: throw_(n);
         case IrKind::DynCast: return dynamic_cast_(n);
         case IrKind::TypeId: return type_id(n);
         case IrKind::MemberOffsetConst: return {constant(pointer_int(*mb_.out), n.int_value)};
@@ -269,6 +270,7 @@ Val FunctionBuilder::ternary(const IrNode& n) {
     branch(condition(c), a, b);
     const Reg out = rt == Ty::None ? kNoReg : reg(rt);
     const Conditional inside(conditional_);
+    bool reached = false;
     const auto arm = [&](BlockId at_block, const IrNode& e) {
         at(at_block);
         try {
@@ -283,12 +285,14 @@ Val FunctionBuilder::ternary(const IrNode& n) {
                 if (v.reg == kNoReg) unsupported(&e, "an operand without a value");
                 emit(Op::Copy, rt, out, v.reg);
             }
+            reached = true;
         } catch (const NeverReached&) {}
         jump(done);
     };
     arm(a, yes);
     arm(b, no);
     at(done);
+    if (!reached) throw NeverReached{};
     return {out, !ref && mb_.is_signed(t), function ? t : ref ? t->pointee : nullptr};
 }
 
@@ -620,16 +624,19 @@ Place FunctionBuilder::place(const IrNode& n) {
             const Conditional inside(conditional_);
             const Reg out = reg(Ty::Ptr);
             TypePtr t = strip_ref(n.type);
+            bool reached = false;
             for (const std::size_t i : {std::size_t{1}, std::size_t{2}}) {
                 at(i == 1 ? a : b);
                 try {
                     const Place p = place(child(n, i));
                     if (!t) t = p.type;
                     emit(Op::Copy, Ty::Ptr, out, address_of(p));
+                    reached = true;
                 } catch (const NeverReached&) {}
                 jump(done);
             }
             at(done);
+            if (!reached) throw NeverReached{};
             return at_address(out, t);
         }
         case IrKind::Assign: {
@@ -654,7 +661,7 @@ Place FunctionBuilder::place(const IrNode& n) {
             return p;
         }
         case IrKind::MemberPtrAccess: return member_access(n, child(n, 0), child(n, 1));
-        case IrKind::Throw: unsupported(&n, "`throw`");
+        case IrKind::Throw: throw_(n);
         default: unsupported(&n, "a value where an object is expected");
     }
 }
@@ -869,6 +876,17 @@ Val FunctionBuilder::intrinsic(const ir::Function& f, const std::vector<Reg>& ar
         case ir::Intrinsic::WriteStdout: rt = "cpl_write_stdout"; break;
         case ir::Intrinsic::WriteStderr: rt = "cpl_write_stderr"; break;
         case ir::Intrinsic::ReadStdinByte: rt = "cpl_read_stdin_byte"; break;
+        case ir::Intrinsic::CurrentException: rt = "cpl_exc_current"; break;
+        case ir::Intrinsic::UncaughtExceptions: rt = "cpl_exc_uncaught"; break;
+        case ir::Intrinsic::ExceptionPtrAddref: rt = "cpl_exc_addref"; break;
+        case ir::Intrinsic::ExceptionPtrRelease: throwing_runtime("cpl_exc_release", Ty::None, args); return {};
+        case ir::Intrinsic::RethrowException: {
+            const Reg e = reg(Ty::Ptr);
+            Inst& i = emit(Op::CallRt, Ty::Ptr, e);
+            i.text = "cpl_exc_rethrow_handle";
+            i.args = args;
+            unwind(e);
+        }
         default: unsupported(&n, "the runtime function `" + std::string(f.name) + "`");
     }
     const TypePtr t = f.return_type;

@@ -21,7 +21,7 @@ void FunctionBuilder::statement_or_value(const IrNode* n) {
 
 // std/contracts: `(int kind, int semantic, int detection, const char*
 // comment, const char* file, int line)`.
-void FunctionBuilder::call_contract_handler(const IrNode& n, const ir::Function& h) {
+void FunctionBuilder::call_contract_handler(const IrNode& n, const ir::Function& h, bool predicate_threw) {
     if (const std::string why = ir::contract_handler_refusal(mb_.tg, h); !why.empty()) {
         trap(why);
         return;
@@ -41,19 +41,59 @@ void FunctionBuilder::call_contract_handler(const IrNode& n, const ir::Function&
     std::vector<Reg> args;
     args.push_back(number(0, n.int_value + 1));
     args.push_back(number(1, ir::contract_semantic_tag(semantic)));
-    args.push_back(number(2, 1));   // `predicate_false`
+    args.push_back(number(2, predicate_threw ? 2 : 1));   // `evaluation_exception`, `predicate_false`
     args.push_back(text(std::string(n.text)));
     args.push_back(text(mb_.ir.source_file_path));
     args.push_back(number(5, n.start_loc.line));
     if (h.return_type && h.return_type->kind != TypeKind::Void)
         unsupported(&n, "a contract-violation handler that returns a value");
     const std::uint32_t id = mb_.function(h, &n);
-    Inst& c = emit(Op::Call, Ty::None, kNoReg);
-    c.id = id;
-    c.args = std::move(args);
+    contained([&] {
+        Inst& c = emit(Op::Call, Ty::None, kNoReg);
+        c.id = id;
+        c.args = std::move(args);
+    });
     if (semantic == 1) return;
     // `enforce`: a handler that returns does not save the program.
     trap(ir::contract_violation_text(n, &mb_.ir));
+}
+
+void FunctionBuilder::contract_violated(const IrNode& n, bool predicate_threw) {
+    const int semantic = mb_.ir.contracts_semantic;
+    if (const ir::Function* h = mb_.ir.contract_violation_handler; h && h->body && semantic != 3) {
+        call_contract_handler(n, *h, predicate_threw);
+        return;
+    }
+    const std::string text = ir::contract_violation_text(n, &mb_.ir);
+    if (semantic != 1) { trap(text); return; }
+    // `observe`: report and go on.
+    const std::string line = "cpplet: " + text + "\n";
+    const Reg p = data_address(mb_.text(line));
+    call_runtime("cpl_write_stderr", {p, constant(pointer_int(*mb_.out), static_cast<std::int64_t>(line.size()))});
+}
+
+// [basic.contract.eval]: a predicate that throws is a violation too, and the
+// exception is handled by the check.
+void FunctionBuilder::contract_check(const IrNode& n) {
+    if (mb_.ir.contracts_semantic == 0 || n.children.empty() || !n.children[0]) return;
+    const BlockId dispatch = block(), bad = block(), rest = block();
+    unwinds_.push_back({scopes_.size(), dispatch, Unwind::Handlers});
+    const Reg ok = condition(*n.children[0]);
+    const bool threw = unwinds_.back().used;
+    unwinds_.pop_back();
+    branch(ok, rest, bad);
+    const Conditional c(conditional_);
+    at(bad);
+    contract_violated(n, false);
+    jump(rest);
+    if (threw) {
+        at(dispatch);
+        call_runtime("cpl_catch_begin", {exception()});
+        contract_violated(n, true);
+        throwing_runtime("cpl_catch_end", Ty::None, {});
+        jump(rest);
+    }
+    at(rest);
 }
 
 void FunctionBuilder::stmt(const IrNode& n) {
@@ -65,7 +105,11 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
     if (n.requires_constant_init && n.kind != IrKind::VarDecl) unsupported(&n, "a block-scope `constinit` class object");
     switch (n.kind) {
         case IrKind::Block:
-            if (!n.cleanup.empty()) open_scope(&n, n.cleanup);
+            if (!n.cleanup.empty()) {
+                std::vector<const IrNode*> cleanup;
+                for (const auto& c : n.cleanup) cleanup.push_back(c.get());
+                open_scope(&n, cleanup);
+            }
             for (const auto& c : n.children) if (c) stmt(*c);
             if (!n.cleanup.empty()) close_scope();
             break;
@@ -82,12 +126,16 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             else if (f_.result != Ty::None) unsupported(&n, "a return without a value");
             // With objects to destroy: through one block for the function.
             const bool plain = std::all_of(scopes_.begin(), scopes_.end(), [](const Scope& s) {
-                return std::all_of(s.items.begin(), s.items.end(),
+                return s.unwind_only || std::all_of(s.items.begin(), s.items.end(),
                                    [](const Cleanup& c) { return c.state == Cleanup::State::No; });
             });
             if (plain) {
                 emit(Op::Ret, f_.result, kNoReg, r);
             } else {
+                if (e && result_.type && needs_destruction(result_.type)) {
+                    if (result_built_ == kNoReg) result_built_ = own_flag();
+                    emit(Op::Const, Ty::I8, result_built_).imm = Wide::from_u64(1);
+                }
                 if (return_block_ == kNoBlock) {
                     return_block_ = block();
                     const BlockId here = cur_;
@@ -146,45 +194,9 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
         case IrKind::Placeholder:
             trap(mb_.where(n));
             break;
-        case IrKind::Throw: unsupported(&n, "`throw`");
-        case IrKind::Try:
-            // A program with a `throw` is refused: no handler runs.
-            if (child(0)) stmt(*child(0));
-            break;
-        case IrKind::ContractCheck: {
-            if (mb_.ir.contracts_semantic == 0 || !child(0)) break;
-            const Reg ok = condition(*child(0));
-            if (const ir::Function* h = mb_.ir.contract_violation_handler;
-                h && h->body && mb_.ir.contracts_semantic != 3) {
-                const BlockId bad = block(), rest = block();
-                branch(ok, rest, bad);
-                at(bad);
-                call_contract_handler(n, *h);
-                jump(rest);
-                at(rest);
-                break;
-            }
-            const std::string text = ir::contract_violation_text(n, &mb_.ir);
-            if (mb_.ir.contracts_semantic != 1) {
-                trap_if(compare(Op::Eq, ok, constant(Ty::I8, 0)), text);
-                break;
-            }
-            // `observe`: report and go on.
-            const BlockId bad = block(), rest = block();
-            branch(ok, rest, bad);
-            at(bad);
-            const std::string line = "cpplet: " + text + "\n";
-            const Reg p = reg(Ty::Ptr);
-            emit(Op::DataAddr, Ty::Ptr, p).id = mb_.text(line);
-            const Ty size = pointer_int(*mb_.out);
-            const Reg len = constant(size, static_cast<std::int64_t>(line.size()));
-            Inst& w = emit(Op::CallRt, Ty::None, kNoReg);
-            w.text = "cpl_write_stderr";
-            w.args = {p, len};
-            jump(rest);
-            at(rest);
-            break;
-        }
+        case IrKind::Throw: throw_(n);
+        case IrKind::Try: try_(n); break;
+        case IrKind::ContractCheck: contract_check(n); break;
         case IrKind::InitVPtrs:
             if (child(0) && n.class_ref) store_vptrs(scalar(*child(0)).reg, n.class_ref, &n);
             break;
@@ -274,9 +286,17 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         emit(Op::Store, Ty::I8, kNoReg, guard, constant(Ty::I8, 1));
         {
             const Conditional c(conditional_);
-            if (dynamic && ref) bind(*init);
-            else if (dynamic && init) initialise(variable(v, &n), *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
-            else if (dynamic) defaults(variable(v, &n), mode, false, &n);
+            // [stmt.dcl]/3: an exception leaves it uninitialised.
+            const auto undo = [&] {
+                emit(Op::Store, Ty::I8, kNoReg, data_address(mb_.static_guard(v)), constant(Ty::I8, 0));
+            };
+            guarded(undo, [&] {
+                try {
+                    if (dynamic && ref) bind(*init);
+                    else if (dynamic && init) initialise(variable(v, &n), *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
+                    else if (dynamic) defaults(variable(v, &n), mode, false, &n);
+                } catch (const NeverReached&) {}
+            });
             if (ends && mb_.exit_guard(&v)) reached_statics_.push_back(&v);
             else if (ends) at_exit(&v, v.is_thread_local);
         }

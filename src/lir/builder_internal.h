@@ -85,32 +85,53 @@ inline bool same_object(const Place& a, const Place& b) {
            || (a.addr != kNoReg && a.addr == b.addr && a.off == b.off && a.bits == b.bits);
 }
 
-// What the end of a scope runs for one object. `built` holds at run time
-// what `state` knows at build time.
+// What the end of a scope runs for one object: `stmt`, or `run`. `built`
+// holds at run time what `state` knows at build time.
 struct Cleanup {
     const IrNode* stmt = nullptr;
+    const IrNode* only_if = nullptr;          // `stmt` runs if this holds
+    std::function<void()> run;
     const ir::Variable* target = nullptr;     // null: always runs
     const ir::Variable* progress = nullptr;   // built when this construction
     int index = 0;                            // step completes
     enum class State { No, Yes, Maybe } state = State::No;
     Reg built = kNoReg;
-    bool tested = false;   // some jump out finds it not built
+    Reg returned = kNoReg;   // it is the result of the `return` in progress
+    bool tested[2] = {false, false};   // some [jump, exception] that leaves
+                                       // the scope finds it not built
 };
 struct Scope {
     const IrNode* block = nullptr;            // null: a full-expression
     std::vector<Cleanup> items;               // in the order of destruction
     unsigned depth = 0;                       // `conditional_` at its start
-    // Jumps out of it go through one copy of its cleanup: `chain[i]` runs
-    // the items from i on, and `selector` says where to go after that.
-    std::vector<BlockId> chain;
-    Reg selector = kNoReg;
-    std::vector<BlockId> exits;
-    std::map<std::pair<std::size_t, std::size_t>, BlockId> entries;
+    bool unwind_only = false;                 // only an exception runs them
+    // Jumps out of it go through one copy of its cleanup, exceptions
+    // through another: `chain[i]` runs the items from i on, and `selector`
+    // says where to go after that.
+    struct Exits {
+        std::vector<BlockId> chain;
+        Reg selector = kNoReg;
+        std::vector<BlockId> to;
+        std::map<std::pair<std::size_t, std::size_t>, BlockId> entries;
+    } exits[2];                               // [jumps, exceptions]
+};
+// Where an exception goes: the scopes from `scopes` on end, then `dispatch`.
+struct Unwind {
+    std::size_t scopes = 0;
+    BlockId dispatch = kNoBlock;       // made at its first use
+    enum Kind {
+        Handlers,      // of a `try`; `dispatch` is there
+        Leave,         // out of the function
+        EndProgram,    // std::terminate, once the scopes have ended
+        EndAtOnce,     // std::terminate: it left a cleanup of another
+    } kind = Leave;
+    const ir::Function* noexcept_function = nullptr;   // named by EndProgram
+    bool used = false;
 };
 
-// The rest of an expression that ends the program (a Placeholder) is never
-// executed: thrown to the enclosing statement or condition, with the
-// current block unreachable.
+// The rest of an expression that ends the program (a Placeholder) or throws
+// is never executed: thrown to the enclosing statement or condition, with
+// the current block unreachable.
 struct NeverReached {};
 
 TypePtr strip_ref(TypePtr t);
@@ -224,6 +245,14 @@ public:
     // `type_info`: the class `std::type_info` (null: looked up by name).
     std::uint32_t rtti(const std::string& name, const ir::Class* type_info, const IrNode* at);
 
+    // ---- build_exception.cpp ----
+    // What the runtime knows of an exception object of type `t`.
+    std::uint32_t thrown_type(TypePtr t);
+    // Which thrown types `handler` catches and what it binds; filled by
+    // `fill_handlers`, when every `throw` has been seen.
+    std::uint32_t handler_table(const IrNode& handler);
+    void fill_handlers();
+
     // ---- build_member_ptr.cpp ----
     bool holds_data_member_pointer(TypePtr t);
     bool virtual_bit_in_adj(const IrNode* at) const;
@@ -239,8 +268,10 @@ private:
     struct Job {
         std::uint32_t id;
         std::function<Function(FunctionBuilder&)> build;
+        Unwind::Kind kind;
     };
-    std::uint32_t add_function(Function shell, std::function<Function(FunctionBuilder&)> build);
+    std::uint32_t add_function(Function shell, std::function<Function(FunctionBuilder&)> build,
+                               Unwind::Kind kind = Unwind::Leave);
     Function signature(const ir::Function& f, const IrNode* at, bool with_this, bool with_table = true);
     void word(Data& d, std::uint64_t at, std::int64_t v) const;   // pointer-wide
     void address(Data& d, std::uint64_t at, bool function, std::uint32_t id, std::int64_t offset = 0);
@@ -290,11 +321,22 @@ private:
     std::unordered_map<const ::target::RecordShape*, const ir::Class*> by_shape_;
     std::unordered_map<std::string, const ir::Class*> classes_by_name_;
     std::unordered_map<std::string, std::uint32_t> rtti_;
+    std::vector<std::pair<TypePtr, std::uint32_t>> thrown_;
+    std::map<const IrNode*, std::uint32_t> handlers_;
+    std::unordered_map<const ir::Class*, std::uint32_t> destroyers_;
 };
+
+// unwind.cpp: calls that let no exception out lose their edge, what only
+// those reached goes, and so do registers and slots without a use.
+// `bookkeeping[k]`: registers of function k that are dropped when nothing
+// reads them.
+void settle(Module& m, const std::unordered_map<std::uint32_t, std::unordered_set<Reg>>& bookkeeping);
 
 class FunctionBuilder {
 public:
-    FunctionBuilder(ModuleBuilder& mb, Function shell) : mb_(mb), f_(std::move(shell)) {}
+    // `kind`: what an exception that leaves the function does.
+    FunctionBuilder(ModuleBuilder& mb, Function shell, Unwind::Kind kind = Unwind::EndProgram)
+        : mb_(mb), f_(std::move(shell)), unwinds_{{0, kNoBlock, kind}} {}
     Function body(const ir::Function& f);
     Function global_init(const ir::GlobalVar& g);
     // The call of `f` with a null `this`.
@@ -309,6 +351,9 @@ public:
     // The program's initialiser: a call of each function, in order, and
     // the registration of the objects destroyed at exit.
     Function initialise_all(const std::vector<InitStep>& steps);
+    // Destroys the `t` its parameter points to.
+    Function destroyer(TypePtr t);
+    std::unordered_set<Reg> bookkeeping() { return std::move(bookkeeping_); }
 
 private:
     // ---- instructions ----
@@ -324,10 +369,11 @@ private:
     void jump(BlockId b);
     void branch(Reg cond, BlockId yes, BlockId no);
     void trap(std::string text);
-    void call_contract_handler(const IrNode& n, const ir::Function& h);
+    void contract_check(const IrNode& n);
+    void contract_violated(const IrNode& n, bool predicate_threw);
+    void call_contract_handler(const IrNode& n, const ir::Function& h, bool predicate_threw);
     void trap_if(Reg cond, std::string text);
     Function finish();
-    void drop_unread();
     void call_runtime(const char* name, std::vector<Reg> args);
 
     // ---- build_stmt.cpp ----
@@ -344,17 +390,19 @@ private:
     void find_addressed(const IrNode& n, Use use);
 
     // ---- build_scope.cpp ----
-    void open_scope(const IrNode* block, const std::vector<ir::IrNodePtr>& cleanup);
+    void open_scope(const IrNode* block, const std::vector<const IrNode*>& cleanup, bool unwind_only = false);
     void close_scope();
+    void choose_exit(const Scope::Exits& out);
     // `v` exists now (`progress`: the construction step `n` is stamped
     // for has completed).
     void built(const ir::Variable* v);
     void completed(const IrNode& n);
     void set_built(Scope& s, Cleanup& c);
     void run_cleanup(const Cleanup& c);
+    void run_if_built(const Cleanup& c, BlockId rest);
     // The block to jump to that ends the scopes from `keep` on, as they
     // are now, and goes on at `to`.
-    BlockId leave(std::size_t keep, BlockId to);
+    BlockId leave(std::size_t keep, BlockId to, bool unwinding = false);
     void go(std::string_view label);
     void expect_built_in(const IrNode& loop);
     // Runs `body`, a full-expression, then `cleanup` (a Block of
@@ -363,6 +411,33 @@ private:
     void full_expression(const IrNode* cleanup, const std::function<void()>& body);
     void at_exit(const void* key, bool per_thread);
     void guard_set(const ir::Variable& guard);
+
+    // ---- build_exception.cpp ----
+    [[noreturn]] void throw_(const IrNode& n);
+    void try_(const IrNode& n);
+    void handler(const IrNode& h, Reg found, BlockId done);
+    void null_pointer(const Place& p, const IrNode* at);
+    // The register of the exception being unwound.
+    Reg exception();
+    // Where an exception that is there goes from here, and where a call
+    // goes that left one pending.
+    BlockId unwind_target();
+    BlockId landing();
+    [[noreturn]] void unwind(Reg thrown);
+    // Runs `body`, statements that must let no exception out: it would end
+    // the program.
+    void contained(const std::function<void()>& body);
+    // Runs `body`; an exception out of it runs `undo`.
+    void guarded(std::function<void()> undo, const std::function<void()>& body);
+    // The same for objects built one after the other: `undo[k]` destroys
+    // one, the last built first; `body` calls `done(k)` when it is built.
+    using Done = std::function<void(std::size_t)>;
+    void guarded_parts(std::vector<std::function<void()>> undo, const std::function<void(const Done&)>& body);
+    bool needs_destruction(TypePtr t);
+    Reg own_flag();
+    void result_exists();
+    bool destroyed_alone(const ir::Class* c, std::size_t i);
+    Reg throwing_runtime(const char* name, Ty result, std::vector<Reg> args);
 
     // ---- build_object.cpp ----
     void build_object(const Place& p, const IrNode& n, const ir::Variable* owned);
@@ -383,10 +458,12 @@ private:
     void each_element(Reg base, TypePtr elem, Reg from, Reg to, bool backwards, const IrNode* at,
                       const std::function<void(const Place&)>& body);
     void destroy(const Place& p, const IrNode* at);
+    void destroy_elements(Reg base, TypePtr elem, Reg from, Reg to, const IrNode* at);
     void call_constructor(const ir::Function& f, Reg object, const IrNode& n, std::size_t first);
     Val new_object(const IrNode& n);
     Val new_array(const IrNode& n);
     void array_tail(const IrNode& n, Reg first, Reg count);
+    void free_array(const IrNode& n, Reg first, Reg count);
     Val braced_new_array(const IrNode& n);
     void delete_object(const IrNode& n);
     Reg allocate(Reg size, TypePtr t);
@@ -480,6 +557,14 @@ private:
     std::unordered_set<const ir::Variable*> addressed_;
     std::vector<Reg> entry_zeros_;
     std::vector<Scope> scopes_;
+    std::vector<Unwind> unwinds_;                    // the innermost last
+    Reg exc_ = kNoReg;                               // see `exception`
+    std::map<std::tuple<BlockId, Reg, bool>, BlockId> landings_;
+    BlockId resume_ = kNoBlock;                      // leaves with it pending
+    // Set while the objects of a `return` are destroyed: the result exists
+    // already and an exception destroys it too ([except.ctor]/2).
+    Reg result_built_ = kNoReg;
+    bool leaving_ = false;
     unsigned conditional_ = 0;   // how many conditions the code being built
                                  // depends on
     struct Conditional {

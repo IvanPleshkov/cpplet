@@ -1,1 +1,1 @@
-<unknown>:2:23: error: the code generator does not support `throw` yet
+<unknown>:3:14: error: the code generator does not support an object of a class or array type without a valid layout yet

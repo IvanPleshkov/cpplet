@@ -240,9 +240,10 @@ private:
         }
         std::vector<bool> target(f.blocks.size(), false);
         for (std::size_t b = 0; b < f.blocks.size(); ++b) {
-            const Inst& last = f.blocks[b].insts.back();
-            if (last.to != lir::kNoBlock && !(last.op == Op::Br && last.to == b + 1)) target[last.to] = true;
-            if (last.other != lir::kNoBlock) target[last.other] = true;
+            for (const Inst& i : f.blocks[b].insts) {
+                if (i.to != lir::kNoBlock && !(i.op == Op::Br && i.to == b + 1)) target[i.to] = true;
+                if (i.other != lir::kNoBlock) target[i.other] = true;
+            }
         }
         for (std::size_t b = 0; b < f.blocks.size(); ++b) {
             if (target[b]) out_ << 'b' << b << ":;\n";
@@ -376,6 +377,7 @@ private:
         out_ << callee << '(';
         for (std::size_t a = first; a < i.args.size(); ++a) out_ << (a > first ? ", " : "") << r(i.args[a]);
         out_ << ");\n";
+        if (i.to != lir::kNoBlock) out_ << "    if (CPL_UNLIKELY(cpl_exc)) goto b" << i.to << ";\n";
     }
 
     void inst(const Inst& i) {
@@ -460,6 +462,13 @@ private:
                 if (i.a == lir::kNoReg) out_ << "    return;\n";
                 else out_ << "    return " << r(i.a) << ";\n";
                 break;
+            case Op::ExcTake: out_ << "    " << r(i.dst) << " = cpl_exc; cpl_exc = 0;\n"; break;
+            case Op::Resume:
+                if (i.a != lir::kNoReg) out_ << "    cpl_exc = " << r(i.a) << ";\n";
+                out_ << (f_->result == Ty::None ? "    return;\n"
+                         : is_soft(f_->result)  ? "    return (cpl_soft){0, 0};\n"
+                                                : "    return 0;\n");
+                break;
             case Op::Trap:
                 out_ << "    cpl_trap(";
                 quote(out_, i.text);
@@ -473,7 +482,10 @@ private:
         out_ << "\nstatic int cpl_entry(int argc, char** argv) {\n    return (int)" << fn(m_.entry) << '(';
         if (m_.entry_takes_args) out_ << "(uint32_t)argc, (cpl_ptr)argv";
         out_ << ");\n}\nint main(int argc, char** argv) {\n    return cpl_start(argc, argv, \""
-             << m_.target.info.triple << "\", " << fn(m_.init) << ", cpl_entry);\n}\n";
+             << m_.target.info.triple << "\", " << fn(m_.init) << ", cpl_entry, ";
+        if (m_.terminate_handler == lir::kNoReg) out_ << '0';
+        else out_ << "(const cpl_ptr*)&" << object(m_.terminate_handler);
+        out_ << ");\n}\n";
     }
 
     const lir::Module& m_;

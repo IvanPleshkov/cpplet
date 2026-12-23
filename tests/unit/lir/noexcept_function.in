@@ -1,0 +1,6 @@
+// An exception that would leave a `noexcept` function ends the program; one
+// caught inside does not get there.
+void f(int x) { if (x) throw x; }
+void ends() noexcept { f(1); }
+void caught() noexcept { try { f(1); } catch (int) {} }
+int main() { caught(); ends(); return 0; }

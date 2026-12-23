@@ -1,1 +1,5 @@
-int main() { throw 1; }
+struct NoLayout { int n; int none[0]; };
+int main() {
+    NoLayout x;
+    return x.n = 0;
+}

@@ -2133,6 +2133,9 @@ struct GlobalVar {
     // `Variable::align_req` of a namespace-scope variable or a static data
     // member.
     std::int64_t align_req = 0;
+    // Made by the lowering for the initialiser that names it (the array
+    // behind an `initializer_list`): initialised when that one is.
+    bool part_of_initializer = false;
     // The program only DECLARES it (`extern const T g;`): no object is
     // initialised by the declaration.
     bool declared_only = false;

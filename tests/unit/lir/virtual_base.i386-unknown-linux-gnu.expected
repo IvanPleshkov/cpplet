@@ -13,30 +13,30 @@ const $11:construct_A size 12 align 4 = 0 [0: $10:vtable_A + 12]
 func @0:main() -> i32
   slot s0 size 16 align 4 ; b
 bb0:
-  %14 = const i32 0
-  %1 = slot_addr s0
-  %2 = const i32 1
-  store i32 [%1 + 12], %2
-  %3 = slot_addr s0
-  %4 = const ptr null
-  call @1:B(%3, %4)
-  %5 = slot_addr s0
-  %6 = load i32 [%5 + 12]
-  %7 = slot_addr s0
-  %8 = call @2:read(%7)
-  %9 = add i32 %6, %8
-  %10 = slot_addr s0
-  %11 = call @3:up(%10)
-  %12 = load i32 [%11]
-  %13 = add i32 %9, %12
-  %14 = copy i32 %13
+  %13 = const i32 0
+  %0 = slot_addr s0
+  %1 = const i32 1
+  store i32 [%0 + 12], %1
+  %2 = slot_addr s0
+  %3 = const ptr null
+  call @1:B(%2, %3)
+  %4 = slot_addr s0
+  %5 = load i32 [%4 + 12]
+  %6 = slot_addr s0
+  %7 = call @2:read(%6)
+  %8 = add i32 %5, %7
+  %9 = slot_addr s0
+  %10 = call @3:up(%9)
+  %11 = load i32 [%10]
+  %12 = add i32 %8, %11
+  %13 = copy i32 %12
   br bb4
 bb1:
-  ret %14
+  ret %13
 bb2:
-  %18 = slot_addr s0
-  %19 = const ptr null
-  call @4:~B(%18, %19)
+  %14 = slot_addr s0
+  %15 = const ptr null
+  call @4:~B(%14, %15)
   br bb3
 bb3:
   br bb1

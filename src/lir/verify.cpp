@@ -49,6 +49,9 @@ struct Checker {
 
     bool inst(const Inst& i) {
         const Ty pint = pointer_int(m);
+        if (i.to != kNoBlock && i.to >= f.blocks.size()) return fail("a jump to no block");
+        if (i.to != kNoBlock && !ends_block(i.op) && i.op != Op::Call && i.op != Op::CallPtr && i.op != Op::CallRt)
+            return fail("a jump out of no call");
         switch (i.op) {
             case Op::Const:
                 if (i.ty == Ty::None) return fail("a constant of no type");
@@ -138,6 +141,8 @@ struct Checker {
             case Op::Ret:
                 if ((i.a == kNoReg) != (f.result == Ty::None)) return fail("a return against the function's result");
                 return i.a == kNoReg || want(i.a, f.result, "the returned value");
+            case Op::ExcTake: return want(i.dst, Ty::Ptr, "dst");
+            case Op::Resume: return i.a == kNoReg || want(i.a, Ty::Ptr, "the exception");
             case Op::Trap: case Op::Unreachable: return true;
         }
         return fail("an unknown operation");
@@ -173,10 +178,11 @@ struct Checker {
             const BlockId b = work.back();
             work.pop_back();
             std::vector<std::uint64_t> s = in[b];
-            for (const Inst& i : f.blocks[b].insts) if (i.dst != kNoReg) set(s, i.dst);
-            const Inst& last = f.blocks[b].insts.back();
-            if (last.to != kNoBlock) flow(last.to, s);
-            if (last.other != kNoBlock) flow(last.other, s);
+            for (const Inst& i : f.blocks[b].insts) {
+                if (i.to != kNoBlock) flow(i.to, s);   // (a call's result is not written)
+                if (i.other != kNoBlock) flow(i.other, s);
+                if (i.dst != kNoReg) set(s, i.dst);
+            }
         }
         for (std::size_t b = 0; b < nb; ++b) {
             if (in[b].empty()) continue;   // unreachable
@@ -243,6 +249,9 @@ std::string verify(const Module& m) {
         }
     }
     if (m.entry >= m.functions.size() || m.functions[m.entry].blocks.empty()) return "no entry function";
+    if (m.terminate_handler != kNoReg
+        && (m.terminate_handler >= m.data.size() || m.data[m.terminate_handler].size != byte_size(m, Ty::Ptr)))
+        return "no terminate handler object";
     if (m.init >= m.functions.size() || m.functions[m.init].blocks.empty()) return "no init function";
     return {};
 }

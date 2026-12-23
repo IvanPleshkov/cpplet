@@ -321,15 +321,18 @@ Function FunctionBuilder::vtable_entry(const ir::Function& f, const VTableEntry&
                   load_at(pointer_int(*mb_.out), load_at(Ty::Ptr, self, 0), e.this_vcall_offset));
     if (e.kind != Kind::Function) {
         const Reg object = self;
-        emit_call(f, std::move(args), nullptr);
-        if (e.kind == Kind::DeletingDtor) {
+        if (e.kind != Kind::DeletingDtor) {
+            emit_call(f, std::move(args), nullptr);
+        } else {
             // [expr.delete]/3, [class.free]/4: the class that declares the
             // destructor is the object's own here.
             const TypePtr t = const_cast<ir::Module&>(mb_.ir).types.struct_of(f.owning_class);
             ir::Deallocation d = mb_.alloc.object_delete(t, nullptr);
             if (d.fn && !d.fn->body) d = {};
             const Reg size = constant(pointer_int(*mb_.out), static_cast<std::int64_t>(mb_.size_of(t, nullptr)));
-            call_deallocation(d, object, size, t, nullptr);
+            const auto free = [&] { call_deallocation(d, object, size, t, nullptr); };
+            guarded(free, [&] { emit_call(f, std::move(args), nullptr); });
+            free();
         }
         emit(Op::Ret, Ty::None, kNoReg);
         return finish();
@@ -412,7 +415,11 @@ const IrNode* FunctionBuilder::base_access(const IrNode& n) {
 
 // The construction table for that call.
 Reg FunctionBuilder::table_argument(const IrNode& n, const ir::Function& f) {
-    if (n.ctor_delegating_call) return given_table_ == kNoReg ? constant(Ty::Ptr, 0) : given_table_;
+    // (A delegating constructor destroys the object its target has built.)
+    const bool same_object = n.ctor_delegating_call
+                             || (n.ctor_subobject_call && f.owning_class == class_ && !n.children.empty() && n.children[0]
+                                 && names_this(*n.children[0]));
+    if (same_object) return given_table_ == kNoReg ? constant(Ty::Ptr, 0) : given_table_;
     const IrNode* o = base_access(n);
     if (!o) {
         if (n.ctor_subobject_call) unsupported(&n, "the construction of this base class");
@@ -505,7 +512,7 @@ Val FunctionBuilder::type_id(const IrNode& n) {
         const BlockId null = block(), some = block();
         branch(compare(Op::Eq, p, constant(Ty::Ptr, 0)), null, some);
         at(null);
-        discard(*n.children[1]);
+        stmt(*n.children[1]);
         jump(some);
         at(some);
     } else {
@@ -543,7 +550,7 @@ Val FunctionBuilder::dynamic_cast_(const IrNode& n) {
         const BlockId bad = block(), good = block();
         branch(failed, bad, good);
         at(bad);
-        discard(*n.children[1]);
+        stmt(*n.children[1]);
         jump(good);
         at(good);
     } else {

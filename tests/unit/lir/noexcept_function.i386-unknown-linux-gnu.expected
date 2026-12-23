@@ -1,0 +1,75 @@
+const $0:catch size 20 align 4 = 0 [0: $3:thrown_int]
+const $1:text size 7 align 1 = 63 61 75 67 68 74 0..
+const $2:text size 5 align 1 = 65 6e 64 73 0..
+const $3:thrown_int size 8 align 4 = 0 [0: $4:text]
+const $4:text size 4 align 1 = 69 6e 74 0..
+func @0:main() -> i32
+bb0:
+  call @1:caught()
+  call @2:ends()
+  %0 = const i32 0
+  ret %0
+func @1:caught()
+bb0:
+  %0 = const i32 1
+  call @3:f(%0) unwind bb3
+  br bb2
+bb1:
+  %2 = const ptr null
+  %3 = data_addr $0:catch
+  %4 = rt cpl_exc_match(%1, %3, %2)
+  %5 = const ptr null
+  %6 = ne ptr %4, %5
+  cond_br %6, bb4, bb5
+bb2:
+  ret
+bb3:
+  %1 = exc_take
+  br bb1
+bb4:
+  rt cpl_catch_begin(%1)
+  rt cpl_catch_end()
+  br bb2
+bb5:
+  br bb6
+bb6:
+  %7 = data_addr $1:text
+  rt cpl_exc_terminate(%1, %7)
+  unreachable
+func @2:ends()
+bb0:
+  %0 = const i32 1
+  call @3:f(%0) unwind bb2
+  ret
+bb1:
+  %1 = data_addr $2:text
+  rt cpl_exc_terminate(%2, %1)
+  unreachable
+bb2:
+  %2 = exc_take
+  br bb1
+func @3:f(%0: i32)
+bb0:
+  %1 = copy i32 %0
+  %2 = const i32 0
+  %3 = ne i32 %1, %2
+  cond_br %3, bb1, bb2
+bb1:
+  %4 = const i32 4
+  %5 = const i32 4
+  %6 = data_addr $3:thrown_int
+  %7 = rt cpl_exc_allocate(%4, %5, %6)
+  %8 = copy i32 %0
+  store i32 [%7], %8
+  rt cpl_exc_throw(%7)
+  %9 = copy ptr %7
+  br bb3
+bb2:
+  ret
+bb3:
+  resume %9
+func @4:init()
+bb0:
+  ret
+init @4:init
+entry @0:main

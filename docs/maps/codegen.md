@@ -1,7 +1,7 @@
-# Code generation — module map (2026-12-22)
+# Code generation — module map (2026-12-23)
 
-Design and reasons: docs/design/codegen.md. State: step 3 (everything but
-exceptions, coroutines, threads and files). A construct without a translation is
+Design and reasons: docs/design/codegen.md. State: step 4 (everything but
+coroutines, threads, files and floating-point functions and text). A construct without a translation is
 refused by name, never approximated.
 
 ## Flow
@@ -32,8 +32,11 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   built, copies, aggregates, default member initialisers, constructors, `new`
   and `delete` · build_poly.cpp vtables, thunks, construction tables, RTTI,
   virtual calls, conversions to bases · build_member_ptr.cpp pointers to
-  members · build_scope.cpp cleanups: what each way out of a scope destroys.
-- src/ir/object_init.h, allocation.h, result_lend.h — the decisions about
+  members · build_scope.cpp cleanups: what each way out of a scope destroys ·
+  build_exception.cpp `throw`, handlers, landing pads.
+- src/lir/unwind.cpp — `settle`, after the building: which calls can throw, and
+  what goes when they cannot.
+- src/ir/object_init.h, allocation.h, result_lend.h, exception_rules.h — the decisions about
   objects that the interpreter and the builder must take alike. Both call them;
   change a rule there, never in one backend.
 - src/lir/verify.cpp — types, targets, definitions; a builder bug stops here.
@@ -54,9 +57,9 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
 - **Zeroing.** `ZeroFill` does nothing where it stands: storage is zeroed before
   the constructor call, when `ModuleBuilder::wants_zero` says some constructor
   asks for it.
-- **Cleanups.** A scope's cleanup exists at most twice: once inline, once as a
-  chain of blocks that all jumps out share, with a selector register for where
-  to go on. An object that may or may not exist (a temporary in one arm of `?:`)
+- **Cleanups.** A scope's cleanup exists at most three times: inline, as a chain
+  of blocks that all jumps out share, and as another that exceptions share. A
+  selector register says where a chain goes on. An object that may or may not exist (a temporary in one arm of `?:`)
   gets a flag register. A destructor that does nothing is neither called nor
   tracked.
 - **Statics.** Constant initialisation is data. The rest runs in `init`, by
@@ -93,10 +96,32 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   every zeroing. A pointer to member function is two words and travels like a
   class object, by address.
 
-## Landmines
+## Exceptions
 
-- `typeid` and a reference `dynamic_cast` with a `Throw` child are refused until
-  step 4.
+- **The edge.** `Inst::to` of a call is where an exception out of it continues.
+  The callee has returned with the exception pending (`cpl_exc`, thread-local).
+  `exc_take` picks it up; from then on nothing is pending, so a cleanup's calls
+  are ordinary calls. `resume` makes it pending again and returns.
+- **`unwinds_`** says who takes an exception here: the handlers of a `try`, the
+  caller, or `std::terminate`. `landing()` makes the pad: it runs the exception
+  chain of each scope up to there.
+- **`contained`**: a destructor run by unwinding that throws ends the program.
+  A destructor run by a normal exit does not: its scope is still open, so the
+  rest of the scope is destroyed. During a `return` the result is destroyed as
+  well (`result_exists`); a named result keeps its place among the locals.
+- **`guarded(undo, body)`** is a scope only exceptions run: storage of `new`,
+  elements built so far, a static's guard. A `Try` whose only `Catch` is
+  `kUnwindCleanupCatch` is one too.
+- **Each destruction is a step of its own** (`add_cleanup` opens blocks), because
+  the next must run when it throws.
+- **Handler tables** are filled when all functions are built, since they list
+  every thrown type the program has. `struct ExcMatch` in src/rt/runtime.cpp and
+  `fill_handlers` must agree.
+- **Edges are optimistic.** The builder puts one on every call, and bookkeeping
+  registers (`own_flag`) wherever a pad might ask. `settle` removes what is not
+  needed; do not try to be clever earlier.
+
+## Landmines
 
 - Boundaries are checked by `tools/check-layers.sh` (CI): src/lir/ includes no
   parser/ or semantics/, src/backends/c/ no ir/.
@@ -109,8 +134,8 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   statement after a Placeholder's trap.
 - An immediate invocation left as a `Call` is evaluated, not called: its body
   asks `if consteval`.
-- `Try` is built as its body alone: a program with a reachable `throw` is
-  refused, so no handler can run. Step 4 replaces both.
+- `emit()` of a call may open a landing pad, which appends blocks: take no
+  reference into `f_.blocks` across it.
 - Assigning to a reference member (`binds_member`) stores an address; test it
   before class assignment.
 - src/rt/ is not part of the compiler: the Makefile keeps it out of `SRCS`.

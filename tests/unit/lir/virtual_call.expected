@@ -6,39 +6,39 @@ const $4:text size 2 align 1 = 41 0..
 const $5:type_B size 24 align 8 = 0 [8: $6:text]
 const $6:text size 2 align 1 = 42 0..
 const $7:vtable_A size 24 align 8 = 0 [8: $3:type_A] [16: @7:f]
-const $8:vtable_B size 40 align 8 = 0 [8: $5:type_B] [16: @15:g] [24: @13:~B] [32: @16:delete_B]
+const $8:vtable_B size 40 align 8 = 0 [8: $5:type_B] [16: @15:g] [24: @14:~B] [32: @16:delete_B]
 func @0:main() -> i32
   slot s0 size 32 align 8 ; c
 bb0:
-  %14 = const i32 0
-  %1 = const i64 32
-  %2 = const i64 16
-  %3 = rt cpl_allocate(%1, %2)
-  call @1:C(%3)
-  %4 = copy ptr %3
-  %5 = const ptr null
-  %6 = ne ptr %3, %5
-  cond_br %6, bb1, bb2
+  %13 = const i32 0
+  %0 = const i64 32
+  %1 = const i64 16
+  %2 = rt cpl_allocate(%0, %1)
+  call @1:C(%2)
+  %3 = copy ptr %2
+  %4 = const ptr null
+  %5 = ne ptr %2, %4
+  cond_br %5, bb1, bb2
 bb1:
-  %7 = const i64 16
-  %4 = ptr_add ptr %3, %7
+  %6 = const i64 16
+  %3 = ptr_add ptr %2, %6
   br bb2
 bb2:
-  call @2:drop(%4)
+  call @2:drop(%3)
+  %7 = slot_addr s0
   %8 = slot_addr s0
-  %9 = slot_addr s0
-  call @1:C(%9)
-  %10 = const i64 16
-  %11 = slot_addr s0
-  %12 = ptr_add ptr %11, %10
-  %13 = call @3:call(%12)
-  %14 = copy i32 %13
+  call @1:C(%8)
+  %9 = const i64 16
+  %10 = slot_addr s0
+  %11 = ptr_add ptr %10, %9
+  %12 = call @3:call(%11)
+  %13 = copy i32 %12
   br bb6
 bb3:
-  ret %14
+  ret %13
 bb4:
-  %17 = slot_addr s0
-  call @4:~C(%17)
+  %14 = slot_addr s0
+  call @4:~C(%14)
   br bb5
 bb5:
   br bb3
@@ -46,17 +46,17 @@ bb6:
   br bb4
 func @1:C(%0: ptr)
 bb0:
+  %1 = copy ptr %0
+  call @5:A(%1)
   %2 = copy ptr %0
-  call @5:A(%2)
-  %3 = copy ptr %0
-  %4 = const i64 16
-  %5 = ptr_add ptr %3, %4
-  call @6:B(%5)
-  %6 = copy ptr %0
-  %7 = data_addr $0:vtable_C + 16
-  store ptr [%6], %7
-  %8 = data_addr $0:vtable_C + 64
-  store ptr [%6 + 16], %8
+  %3 = const i64 16
+  %4 = ptr_add ptr %2, %3
+  call @6:B(%4)
+  %5 = copy ptr %0
+  %6 = data_addr $0:vtable_C + 16
+  store ptr [%5], %6
+  %7 = data_addr $0:vtable_C + 64
+  store ptr [%5 + 16], %7
   ret
 func @2:drop(%0: ptr)
 bb0:
@@ -88,21 +88,21 @@ bb0:
   %4 = copy ptr %0
   %5 = const i64 16
   %6 = ptr_add ptr %4, %5
-  call @13:~B(%6)
+  call @14:~B(%6)
   %7 = copy ptr %0
-  call @14:~A(%7)
+  call @13:~A(%7)
   ret
 func @5:A(%0: ptr)
 bb0:
-  %2 = copy ptr %0
-  %3 = data_addr $7:vtable_A + 16
-  store ptr [%2], %3
+  %1 = copy ptr %0
+  %2 = data_addr $7:vtable_A + 16
+  store ptr [%1], %2
   ret
 func @6:B(%0: ptr)
 bb0:
-  %2 = copy ptr %0
-  %3 = data_addr $8:vtable_B + 16
-  store ptr [%2], %3
+  %1 = copy ptr %0
+  %2 = data_addr $8:vtable_B + 16
+  store ptr [%1], %2
   ret
 func @7:f(%0: ptr) -> i32
 bb0:
@@ -117,8 +117,8 @@ bb0:
   ret %5
 func @9:delete_C(%0: ptr)
 bb0:
-  call @4:~C(%0)
   %1 = const i64 32
+  call @4:~C(%0)
   rt cpl_release(%0)
   ret
 func @10:thunk_g(%0: ptr, %1: i32) -> i32
@@ -137,20 +137,20 @@ func @12:delete_C(%0: ptr)
 bb0:
   %1 = const i64 -16
   %2 = ptr_add ptr %0, %1
-  call @4:~C(%2)
   %3 = const i64 32
+  call @4:~C(%2)
   rt cpl_release(%2)
   ret
-func @13:~B(%0: ptr)
-bb0:
-  %1 = copy ptr %0
-  %2 = data_addr $8:vtable_B + 16
-  store ptr [%1], %2
-  ret
-func @14:~A(%0: ptr)
+func @13:~A(%0: ptr)
 bb0:
   %1 = copy ptr %0
   %2 = data_addr $7:vtable_A + 16
+  store ptr [%1], %2
+  ret
+func @14:~B(%0: ptr)
+bb0:
+  %1 = copy ptr %0
+  %2 = data_addr $8:vtable_B + 16
   store ptr [%1], %2
   ret
 func @15:g(%0: ptr, %1: i32) -> i32
@@ -159,8 +159,8 @@ bb0:
   ret %2
 func @16:delete_B(%0: ptr)
 bb0:
-  call @13:~B(%0)
   %1 = const i64 16
+  call @14:~B(%0)
   rt cpl_release(%0)
   ret
 func @17:init()

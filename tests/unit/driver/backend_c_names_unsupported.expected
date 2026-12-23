@@ -1,1 +1,1 @@
-cpplet: 3:23: the code generator does not support `throw` yet
+cpplet: 4:14: the code generator does not support an object of a class or array type without a valid layout yet

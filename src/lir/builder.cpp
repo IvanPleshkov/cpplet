@@ -71,13 +71,25 @@ std::string ModuleBuilder::leaf(std::string_view name) {
     return std::string(at == std::string_view::npos ? name : name.substr(at + 2));
 }
 
+namespace {
+// The flag that says the declaration of `d`'s object is complete. A
+// temporary bound in one arm of a conditional has a flag of its own, and
+// its destruction asks the declaration's.
+const ir::Variable* once_flag(const ir::Module::StaticLocalDtor& d) {
+    const IrNode* n = d.stmt.get();
+    if (!d.guard || n->kind != IrKind::If || n->children.empty()) return d.guard;
+    for (n = n->children[0].get(); n && n->kind == IrKind::LValueToRValue && !n->children.empty();) n = n->children[0].get();
+    return n && n->kind == IrKind::VarRef ? n->var_ref : d.guard;
+}
+}  // namespace
+
 ModuleBuilder::ModuleBuilder(const ir::Module& m, ir::ConstantEvaluator& ev, std::vector<Problem>& problems)
     : ir(m), tg(m.target), ti(m.target.info), evaluator(ev), out(std::make_unique<Module>(m.target)),
       replaced(ir::find_replaced_global_alloc_fns(m)), alloc(m.target, replaced), problems_(problems) {
     for (const auto& d : m.static_local_dtors) {
         if (!d.stmt || does_nothing(*d.stmt)) continue;
         exit_entries_[d.global ? static_cast<const void*>(d.global) : d.object].push_back(&d);
-        if (d.guard) exit_guards_.insert(d.guard);
+        if (const ir::Variable* g = once_flag(d)) exit_guards_.insert(g);
     }
 }
 
@@ -179,16 +191,18 @@ Function ModuleBuilder::signature(const ir::Function& f, const IrNode* at, bool 
     return shell;
 }
 
-std::uint32_t ModuleBuilder::add_function(Function shell, std::function<Function(FunctionBuilder&)> build) {
+std::uint32_t ModuleBuilder::add_function(Function shell, std::function<Function(FunctionBuilder&)> build,
+                                          Unwind::Kind kind) {
     const auto id = static_cast<std::uint32_t>(out->functions.size());
     out->functions.push_back(std::move(shell));
-    jobs_.push_back({id, std::move(build)});
+    jobs_.push_back({id, std::move(build), kind});
     return id;
 }
 
 std::uint32_t ModuleBuilder::function(const ir::Function& f, const IrNode* at) {
     if (const auto it = functions_.find(&f); it != functions_.end()) return it->second;
-    const std::uint32_t id = add_function(signature(f, at, true), [&f](FunctionBuilder& b) { return b.body(f); });
+    const std::uint32_t id = add_function(signature(f, at, true), [&f](FunctionBuilder& b) { return b.body(f); },
+                                          &f == ir.entry || f.is_noexcept ? Unwind::EndProgram : Unwind::Leave);
     functions_.emplace(&f, id);
     return id;
 }
@@ -209,14 +223,15 @@ std::uint32_t ModuleBuilder::exit_function(const void* key) {
     Function shell;
     shell.name = "exit";
     const auto& list = entries->second;
-    const std::uint32_t id = add_function(std::move(shell), [&list](FunctionBuilder& b) { return b.run_at_exit(list); });
+    const std::uint32_t id = add_function(std::move(shell), [&list](FunctionBuilder& b) { return b.run_at_exit(list); },
+                                          Unwind::EndProgram);
     exits_.emplace(key, id);
     return id;
 }
 
 const ir::Variable* ModuleBuilder::exit_guard(const ir::Variable* v) const {
     const auto it = exit_entries_.find(v);
-    return it == exit_entries_.end() ? nullptr : it->second.front()->guard;
+    return it == exit_entries_.end() ? nullptr : once_flag(*it->second.front());
 }
 
 std::uint32_t ModuleBuilder::add_data(std::string name, TypePtr t, std::int64_t align, const IrNode* at) {
@@ -249,7 +264,7 @@ std::uint32_t ModuleBuilder::global(const ir::GlobalVar& g, const IrNode* at) {
             shell.name = "init_" + leaf(g.name);
             init_functions_.emplace(&g, add_function(std::move(shell), [&g, failure](FunctionBuilder& b) {
                 return failure.empty() ? b.global_init(g) : b.trap_only(failure);
-            }));
+            }, Unwind::EndProgram));
         }
     }
     if (g.is_thread_local && (coded_.count(&g) != 0 || exit_entries_.count(&g) != 0)) {
@@ -265,7 +280,7 @@ std::uint32_t ModuleBuilder::global(const ir::GlobalVar& g, const IrNode* at) {
                 else for (const auto& t : ir.globals)
                     if (t && t->is_thread_local && !t->definition_on_use && globals_.count(t.get()) != 0) all.push_back(t.get());
                 return b.thread_init(all);
-            }));
+            }, Unwind::EndProgram));
         }
     }
     return id;
@@ -489,22 +504,28 @@ std::unique_ptr<Module> ModuleBuilder::run() {
     for (const auto& g : ir.globals)
         if (g && !g->definition_on_use && !g->declared_only)
             attempt([&] { global(*g, g->init.get()); });
+    std::unordered_map<std::uint32_t, std::unordered_set<Reg>> bookkeeping;
     const auto work = [&] {
         while (!jobs_.empty()) {
-        const Job j = std::move(jobs_.front());
-        jobs_.pop_front();
-        attempt([&] {
-            FunctionBuilder b(*this, out->functions[j.id]);
-            Function f = j.build(b);
-            f.address_taken = out->functions[j.id].address_taken;   // set while it was built
-            out->functions[j.id] = std::move(f);
-        });
+            const Job j = std::move(jobs_.front());
+            jobs_.pop_front();
+            attempt([&] {
+                FunctionBuilder b(*this, out->functions[j.id], j.kind);
+                Function f = j.build(b);
+                f.address_taken = out->functions[j.id].address_taken;   // set while it was built
+                out->functions[j.id] = std::move(f);
+                bookkeeping[j.id] = b.bookkeeping();
+            });
         }
     };
     work();
     attempt([&] { build_init(); });
     work();   // what the objects' destruction at exit calls
+    attempt([&] { fill_handlers(); });
     if (!problems_.empty()) return nullptr;
+    if (ir.terminate_handler)
+        if (const auto it = globals_.find(ir.terminate_handler); it != globals_.end()) out->terminate_handler = it->second;
+    settle(*out, bookkeeping);
     if (const std::string fault = verify(*out); !fault.empty()) {
         problems_.push_back({0, 0, "internal: malformed LIR: " + fault});
         return nullptr;
@@ -526,7 +547,8 @@ void ModuleBuilder::build_init() {
         initialise(*g, order);
         // An object is destroyed in the reverse of this order, whenever its
         // bytes were set ([basic.start.term]/3).
-        if (globals_.count(g.get()) != 0 && exit_entries_.count(g.get()) != 0) order.push_back({kNoReg, g.get()});
+        // (A thread's own are in its list.)
+        if (!g->is_thread_local && globals_.count(g.get()) != 0 && exit_entries_.count(g.get()) != 0) order.push_back({kNoReg, g.get()});
     }
     Function shell;
     shell.name = "init";
@@ -552,7 +574,7 @@ void ModuleBuilder::initialise(const ir::GlobalVar& g, std::vector<InitStep>& or
         const IrNode* n = work.back();
         work.pop_back();
         if (const ir::GlobalVar* r = n->kind == IrKind::GlobalRef ? n->global_ref : nullptr)
-            if (r->is_constexpr || r->is_constinit
+            if (r->is_constexpr || r->is_constinit || r->part_of_initializer
                 || !(r->ordered_dynamic_init || (!r->init_ordered && r->init && calls_something(*r->init))))
                 initialise(*r, order);
         if (n->callee && n->callee->body && walked_.insert(n->callee).second) work.push_back(n->callee->body.get());
@@ -580,6 +602,7 @@ Reg FunctionBuilder::reg(Ty t) {
 Inst& FunctionBuilder::emit(Op o, Ty t, Reg dst, Reg a, Reg b) {
     Inst i;
     i.op = o;
+    if (o == Op::Call || o == Op::CallPtr) i.to = landing();
     i.ty = t;
     i.dst = dst;
     i.a = a;
@@ -625,6 +648,7 @@ void FunctionBuilder::trap_if(Reg cond, std::string text) {
 Function FunctionBuilder::body(const ir::Function& f) {
     at(block());
     returns_ = f.return_type;
+    if (f.is_noexcept) unwinds_[0].noexcept_function = &f;
     if (!f.body) {
         emit(Op::Trap, Ty::None, kNoReg).text = "function '" + std::string(f.name) + "' has no body";
         return finish();
@@ -765,23 +789,6 @@ Function FunctionBuilder::initialise_all(const std::vector<InitStep>& steps) {
     return finish();
 }
 
-// What the builder keeps for itself (which objects exist) and no jump asks.
-void FunctionBuilder::drop_unread() {
-    if (bookkeeping_.empty()) return;
-    std::unordered_set<Reg> read;
-    for (const Block& b : f_.blocks)
-        for (const Inst& i : b.insts) {
-            read.insert(i.a);
-            read.insert(i.b);
-            read.insert(i.args.begin(), i.args.end());
-        }
-    const auto unread = [&](Reg r) { return bookkeeping_.count(r) != 0 && read.count(r) == 0; };
-    for (Block& b : f_.blocks)
-        b.insts.erase(std::remove_if(b.insts.begin(), b.insts.end(),
-                                     [&](const Inst& i) { return i.op == Op::Const && unread(i.dst); }),
-                      b.insts.end());
-}
-
 // Variables start at zero (a loop may pass their declaration twice, a jump
 // may skip it), blocks nothing reaches go, and each block keeps one end.
 Function FunctionBuilder::finish() {
@@ -800,13 +807,15 @@ Function FunctionBuilder::finish() {
     std::vector<BlockId> work{0};
     number[0] = 0;
     while (!work.empty()) {
-        std::vector<Inst>& is = f_.blocks[work.back()].insts;
+        const BlockId from = work.back();
+        std::vector<Inst>& is = f_.blocks[from].insts;
         work.pop_back();
         for (std::size_t i = 0; i < is.size(); ++i)
             if (ends_block(is[i].op)) { is.resize(i + 1); break; }
         if (is.empty() || !ends_block(is.back().op)) unsupported(nullptr, "internal: a block without an end");
-        for (const BlockId b : {is.back().to, is.back().other})
-            if (b != kNoBlock && number[b] == kNoBlock) { number[b] = 0; work.push_back(b); }
+        for (const Inst& i : f_.blocks[from].insts)
+            for (const BlockId b : {i.to, i.other})
+                if (b != kNoBlock && number[b] == kNoBlock) { number[b] = 0; work.push_back(b); }
     }
     std::vector<Block> kept;
     for (std::size_t b = 0; b < f_.blocks.size(); ++b) {
@@ -814,13 +823,12 @@ Function FunctionBuilder::finish() {
         number[b] = static_cast<BlockId>(kept.size());
         kept.push_back(std::move(f_.blocks[b]));
     }
-    for (Block& b : kept) {
-        Inst& last = b.insts.back();
-        if (last.to != kNoBlock) last.to = number[last.to];
-        if (last.other != kNoBlock) last.other = number[last.other];
-    }
+    for (Block& b : kept)
+        for (Inst& i : b.insts) {
+            if (i.to != kNoBlock) i.to = number[i.to];
+            if (i.other != kNoBlock) i.other = number[i.other];
+        }
     f_.blocks = std::move(kept);
-    drop_unread();
     return std::move(f_);
 }
 

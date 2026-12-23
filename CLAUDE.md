@@ -3,7 +3,7 @@
 Self-hosting C++ compiler (~80K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend that generates **C** is being built (#303, docs/design/codegen.md;
-`--execute --backend=c`): classes and virtual functions work, no exceptions or coroutines yet. WASM codegen does not
+`--execute --backend=c`): classes, virtual functions and exceptions work, no coroutines or threads yet. WASM codegen does not
 exist (README overpromises). Work queue lives in
 **GitHub issues** (`gh issue list`); labels: `area:*`, `severity:*`, `size:*`.
 `CB-NNN` references in code comments map to issues #1–226 (the old tracker

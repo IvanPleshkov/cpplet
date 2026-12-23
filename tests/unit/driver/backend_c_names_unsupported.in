@@ -1,4 +1,4 @@
 // What the C generator does not support yet is named with its place, and
 // nothing runs.
-int f(int x) { if (x) throw 1; return 0; }
-int main() { return f(0); }
+struct NoLayout { int n; int none[0]; };
+int main() { NoLayout x; return x.n = 0; }

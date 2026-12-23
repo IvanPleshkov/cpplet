@@ -1,0 +1,35 @@
+// [except.ctor]: whatever point of an initialisation throws, exactly the
+// objects built so far are destroyed, last first: members, elements,
+// inherited constructors, `new[]`, conditionals. Expected: g++ and clang++.
+#include <iostream>
+int left_ = 0;
+void tick(int k) { if (--left_ == 0) { std::cout << "!" << k << " "; throw k; } }
+struct S { int v; S(int a) : v(a) { tick(a); std::cout << "+" << v << " "; } S(const S& o) : v(o.v + 100) { std::cout << "c" << v << " "; } ~S() { std::cout << "-" << v << " "; } };
+struct I : S { using S::S; S extra = S(8); };
+struct J { S a; S extra = S(8); J() : a(1) {} };
+struct M { S a; S b[2]; int n; M(int k) : a(k), b{S(k + 1), S(k + 2)}, n(k) { tick(k); } };
+struct A { S a; int n; S c; };
+void run(int w) {
+    switch (w) {
+        case 0: { I i(4); break; }
+        case 1: { J j; break; }
+        case 2: { M m(1); break; }
+        case 3: { A a{1, 2, S(3)}; break; }
+        case 4: { S a[2] = {S(1), S(2)}; break; }
+        case 5: { S a[3] = {1, 2, 3}; break; }
+        case 6: { throw S(5); }
+        case 7: { S* p = new S[2]{S(1), S(2)}; delete[] p; break; }
+        case 8: { int k = S(1).v ? S(2).v : S(3).v; std::cout << k; break; }
+        case 9: { S s = true ? S(1) : S(2); break; }
+    }
+}
+int main() {
+    for (int w = 0; w < 10; ++w)
+        for (int n = 1; n < 6; ++n) {
+            left_ = n;
+            std::cout << w << "." << n << ": ";
+            try { run(w); } catch (int i) { std::cout << "i" << i; } catch (S& s) { std::cout << "S" << s.v; }
+            std::cout << "\n";
+        }
+    return 42;
+}

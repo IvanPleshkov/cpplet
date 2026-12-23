@@ -201,7 +201,7 @@ and WASM locals are mutable, and LLVM builds SSA itself from stack slots.
 | Address | `ptr_add` in bytes. Offsets are already folded; there is no `field` operation |
 | Conversion | `trunc sext zext fptosi fptoui sitofp uitofp fpconv ptrtoint inttoptr` |
 | Calls | `call f(args)`, `call_ptr p : sig(args)`, `rt name(args)` |
-| Exceptions | `exc_take`, `exc_resume`; an optional `unwind bb` on every call |
+| Exceptions | `exc_take`, `resume`; an optional `unwind bb` on every call |
 | Atomic | `atomic_load`, `atomic_store`, `atomic_rmw`, `atomic_cas`, `fence`, with a memory order (§6.3) |
 | Block ends | `br`, `cond_br`, `switch`, `ret`, `trap "text"`, `unreachable` |
 
@@ -237,10 +237,9 @@ bb0:
 bb2:
   %e = exc_take
   call @S.dtor(%p)
-  exc_resume %e
+  resume %e
 bb3:
-  %e2 = exc_take
-  exc_resume %e2
+  resume                               ; still pending: leave it so
 ```
 
 ## 4. Lowering Tree IR to LIR
@@ -278,9 +277,9 @@ the builder.
 - **Cleanups.** A cleanup whose object is certainly built, or certainly not, on
   an exit is decided statically. Otherwise a one-byte *live flag* register is
   set after construction and tested before destruction. Each scope emits its
-  cleanup at most twice: for normal exits, and for unwinding, where a second
-  exception means `std::terminate`. A register selects where to continue, so
-  many `return`s do not multiply destructor calls.
+  cleanup at most three times: in line where it ends, for the jumps out of it,
+  and for unwinding, where a second exception means `std::terminate`. A register
+  selects where to continue, so many `return`s do not multiply destructor calls.
 - **Virtual dispatch.** Load the vptr, load the entry, call. Thunks become
   small functions, vtable groups data objects; both come from
   `Class::abi_vtables`. Virtual-base offsets are read from the vtable.
@@ -402,7 +401,7 @@ platform support, so it works unchanged on WASM.
 
 One rule makes it correct: **a cleanup runs with no exception pending.** An
 unwind block first takes the exception out (`exc_take`), runs the destructors,
-then puts it back (`exc_resume`). Otherwise the first call inside a destructor
+then puts it back (`resume`). Otherwise the first call inside a destructor
 would look as if it had thrown.
 
 The exception object, its reference count, the stack of active handlers and the
@@ -410,7 +409,9 @@ The exception object, its reference count, the stack of active handlers and the
 `ExcObject` has today.
 
 A throwing analysis keeps the checks down: `noexcept` functions, and functions
-that contain no throw and call only such functions, need none.
+that contain no throw and call only such functions, need none. It runs on the
+finished LIR (src/lir/unwind.cpp): the builder gives every call an edge, and
+afterwards the edges nothing can take go, with the blocks behind them.
 
 ### 6.2 Coroutines
 
@@ -521,7 +522,7 @@ again.
 | 1 | **Landed.** LIR, verifier, dump; builder and C generator for scalars, pointers, control flow, calls, simple globals; minimal runtime; harness mode | tests without classes pass; time per test measured | L |
 | 2 | **Landed.** Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
 | 3 | **Landed.** Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
-| 4 | Exceptions | the 200 running tests that use `throw` | L |
+| 4 | **Landed.** Exceptions | the tests that use `throw` pass | L |
 | 5 | Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
 | 5t | Threads: the intrinsics and std/ changes of §6.3 (land first, on the interpreter), then OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
 | 6 | cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
@@ -607,6 +608,31 @@ depends on. It should not move while we lean on it.
   function had the type of the overload without `const`; `B b = A{};` as a member
   initializer or an array element skipped `A::operator B()`; an `auto` member of
   a class template could keep a type that names a parameter of another template.
+
+### 9.4 What step 4 showed
+
+- **Unit suite through C: 4,692 tests pass** (4,334 after step 3), 114 differ
+  for a listed reason, 191 wait. **std suite: 1,115** (725), none differs,
+  91 wait. i386 has one fewer, a test it skips; aarch64 has the same. The tests
+  about exceptions also pass under the sanitizers.
+- **What waits**: coroutines, threads, files, floating-point functions and text.
+  About 15 unit tests name something else, most of them a class without a valid
+  layout or an array `new` through a constructor whose default arguments the
+  lowering leaves out.
+- **LIR needed one edge and two operations**, as planned. The runtime holds the
+  exception objects, the active handlers and the matching; which handler takes
+  what is decided at build time by src/ir/exception_rules.h, which the
+  interpreter asks too, and reaches the program as a table per handler.
+- **Throwing at every point found what goldens did not.** A script writes a
+  program full of objects, loops, handlers and calls, and runs it once for each
+  place that can throw, against clang++ and g++. It found an old bug of the
+  lowering, in both backends: a by-value argument was destroyed although its
+  converting constructor had thrown. Since then 230 programs agree, some of them
+  through gcc `-O2`, clang `-O2` and the interpreter.
+- **One order is still wrong in both backends**: when an exception ends the
+  initialisation of an aggregate, or the full-expression that initialises a
+  variable, a temporary made after an earlier member, or before the variable, is
+  not destroyed in its exact turn. Everything is destroyed once.
 
 ## 10. Alternatives
 

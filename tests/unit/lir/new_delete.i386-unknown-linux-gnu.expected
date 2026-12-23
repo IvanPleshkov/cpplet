@@ -108,8 +108,12 @@ bb16:
   %62 = const i32 -4
   %63 = ptr_add ptr %58, %62
   %64 = load i32 [%63]
-  %65 = const i32 0
-  %66 = copy i32 %64
+  %65 = const i32 4
+  %66 = const i32 4
+  %67 = mul i32 %64, %66
+  %68 = add i32 %67, %65
+  %69 = const i32 0
+  %70 = copy i32 %64
   br bb18
 bb17:
   %76 = copy ptr %26
@@ -117,21 +121,17 @@ bb17:
   %78 = ne ptr %76, %77
   cond_br %78, bb21, bb22
 bb18:
-  %67 = ult i32 %65, %66
-  cond_br %67, bb19, bb20
+  %71 = ult i32 %69, %70
+  cond_br %71, bb19, bb20
 bb19:
-  %68 = const i32 1
-  %66 = sub i32 %66, %68
-  %69 = const i32 4
-  %70 = mul i32 %66, %69
-  %71 = ptr_add ptr %58, %70
-  call @2:~S(%71)
+  %72 = const i32 1
+  %70 = sub i32 %70, %72
+  %73 = const i32 4
+  %74 = mul i32 %70, %73
+  %75 = ptr_add ptr %58, %74
+  call @2:~S(%75)
   br bb18
 bb20:
-  %72 = const i32 4
-  %73 = const i32 4
-  %74 = mul i32 %64, %73
-  %75 = add i32 %74, %72
   rt cpl_release(%63)
   br bb17
 bb21:
@@ -143,9 +143,9 @@ bb22:
   ret %80
 func @1:S(%0: ptr)
 bb0:
-  %2 = copy ptr %0
-  %3 = const i32 1
-  store i32 [%2], %3
+  %1 = copy ptr %0
+  %2 = const i32 1
+  store i32 [%1], %2
   ret
 func @2:~S(%0: ptr)
 bb0:

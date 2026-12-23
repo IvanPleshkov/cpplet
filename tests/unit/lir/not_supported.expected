@@ -1,2 +1,2 @@
-<unknown>:5:12: error: the code generator does not support `throw` yet
-<unknown>:13:5: error: the code generator does not support the runtime function `__cpplet_thread_yield` yet
+<unknown>:6:5: error: the code generator does not support an object of a class or array type without a valid layout yet
+<unknown>:14:5: error: the code generator does not support the runtime function `__cpplet_thread_yield` yet

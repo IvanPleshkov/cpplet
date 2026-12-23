@@ -1,0 +1,119 @@
+data $0:total size 4 align 4 = 0
+const $1:catch size 20 align 4 = 0 [0: $2:thrown_int]
+const $2:thrown_int size 8 align 4 = 0 [0: $3:text]
+const $3:text size 4 align 1 = 69 6e 74 0..
+func @0:main() -> i32
+  slot s0 size 4 align 4 ; __tmp_0
+bb0:
+  %0 = slot_addr s0
+  call @1:make(%0) unwind bb3
+  %2 = slot_addr s0
+  call @2:~S(%2)
+  br bb2
+bb1:
+  %3 = const ptr null
+  %4 = data_addr $1:catch
+  %5 = rt cpl_exc_match(%1, %4, %3)
+  %6 = const ptr null
+  %7 = ne ptr %5, %6
+  cond_br %7, bb4, bb5
+bb2:
+  %9 = data_addr $0:total
+  %10 = load i32 [%9]
+  ret %10
+bb3:
+  %1 = exc_take
+  br bb1
+bb4:
+  rt cpl_catch_begin(%1)
+  rt cpl_catch_end()
+  br bb2
+bb5:
+  br bb6
+bb6:
+  %8 = const ptr null
+  rt cpl_exc_terminate(%1, %8)
+  unreachable
+func @1:make(%0: ptr)
+  slot s0 size 1 align 1 ; t
+bb0:
+  %2 = const i8 0
+  %5 = const i8 0
+  %1 = slot_addr s0
+  %3 = const i32 5
+  call @3:S(%0, %3)
+  %2 = const i8 1
+  %2 = const i8 0
+  %5 = const i8 1
+  br bb8
+bb1:
+  resume %4
+bb2:
+  ret
+bb3:
+  %6 = slot_addr s0
+  call @4:~T(%6) unwind bb10
+  br bb4
+bb4:
+  br bb2
+bb5:
+  br bb3
+bb6:
+  cond_br %2, bb9, bb7
+bb7:
+  br bb5
+bb8:
+  br bb6
+bb9:
+  %2 = const i8 0
+  call @2:~S(%0)
+  br bb7
+bb10:
+  %4 = exc_take
+  cond_br %5, bb11, bb12
+bb11:
+  %5 = const i8 0
+  call @2:~S(%0)
+  br bb12
+bb12:
+  br bb1
+func @2:~S(%0: ptr)
+bb0:
+  %1 = const ptr null
+  %2 = const i32 0
+  %3 = copy ptr %0
+  %4 = load i32 [%3]
+  %2 = copy i32 %4
+  %5 = data_addr $0:total
+  %1 = copy ptr %5
+  %6 = copy ptr %1
+  %7 = load i32 [%6]
+  %8 = copy i32 %2
+  %9 = add i32 %7, %8
+  %10 = copy ptr %1
+  store i32 [%10], %9
+  ret
+func @3:S(%0: ptr, %1: i32)
+bb0:
+  %2 = copy i32 %1
+  %3 = copy ptr %0
+  store i32 [%3], %2
+  ret
+func @4:~T(%0: ptr)
+bb0:
+  %1 = const i32 4
+  %2 = const i32 4
+  %3 = data_addr $2:thrown_int
+  %4 = rt cpl_exc_allocate(%1, %2, %3)
+  %5 = const i32 1
+  store i32 [%4], %5
+  rt cpl_exc_throw(%4)
+  %6 = copy ptr %4
+  br bb1
+bb1:
+  resume %6
+func @5:init()
+bb0:
+  ret
+init @5:init
+entry @0:main

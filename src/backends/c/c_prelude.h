@@ -13,7 +13,9 @@ _Static_assert(sizeof(cpl_ptr) == CPL_POINTER_SIZE, "compiled for another target
 #define CPL_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 extern int cpl_start(int argc, char** argv, const char* triple, void (*init)(void),
-                     int (*entry)(int, char**));
+                     int (*entry)(int, char**), const cpl_ptr* terminate_handler);
+/* The exception a call left pending; null: none. */
+extern _Thread_local cpl_ptr cpl_exc;
 extern _Noreturn void cpl_trap(const char* text);
 extern _Noreturn void cpl_trap_range(double value, const char* type);
 extern uint32_t cpl_nan_f32(uint32_t a, uint32_t b, uint32_t r);

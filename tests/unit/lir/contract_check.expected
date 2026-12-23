@@ -8,31 +8,27 @@ bb0:
   %1 = copy i32 %0
   %2 = const i32 0
   %3 = slt i32 %2, %1
-  %4 = const i8 0
-  %5 = eq i8 %3, %4
-  cond_br %5, bb1, bb2
+  cond_br %3, bb2, bb1
 bb1:
   trap "contract violation: pre ([P2900], C++26) (at 1:17)"
 bb2:
-  %6 = copy i32 %0
-  %7 = const i32 100
-  %8 = slt i32 %6, %7
-  %9 = const i8 0
-  %10 = eq i8 %8, %9
-  cond_br %10, bb3, bb4
+  %4 = copy i32 %0
+  %5 = const i32 100
+  %6 = slt i32 %4, %5
+  cond_br %6, bb4, bb3
 bb3:
   trap "contract violation: contract_assert ([P2900], C++26) (at 1:30)"
 bb4:
-  %11 = copy i32 %0
-  %12 = const i32 2
-  %13 = const i32 0
-  %14 = eq i32 %12, %13
-  cond_br %14, bb5, bb6
+  %7 = copy i32 %0
+  %8 = const i32 2
+  %9 = const i32 0
+  %10 = eq i32 %8, %9
+  cond_br %10, bb5, bb6
 bb5:
   trap "division by zero (at 1:63)"
 bb6:
-  %15 = sdiv i32 %11, %12
-  ret %15
+  %11 = sdiv i32 %7, %8
+  ret %11
 func @2:init()
 bb0:
   ret

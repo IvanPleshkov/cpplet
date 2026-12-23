@@ -1,0 +1,9 @@
+// A constructor that throws destroys the members and elements built so far;
+// a `new` around it gives the storage back.
+int total = 0;
+struct M { int v; M(int a) : v(a) { if (a == 0) throw 1; } ~M() { total += v; } };
+struct S { M first; M second; S(int a) : first(7), second(a) {} };
+int main() {
+    try { delete new S(0); } catch (int) {}
+    return total;
+}

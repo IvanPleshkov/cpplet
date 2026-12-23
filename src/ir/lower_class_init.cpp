@@ -2665,6 +2665,7 @@ IrNodePtr Lowerer::build_global_il_object(
     arr_gv->init = std::move(arr_init);
     arr_gv->definition_on_use = cmp_current_global_
         && cmp_current_global_->definition_on_use;
+    arr_gv->part_of_initializer = true;
     GlobalVar* arr = arr_gv.get();
     pending_globals.push_back(std::move(arr_gv));
 

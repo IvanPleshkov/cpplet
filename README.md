@@ -37,7 +37,7 @@ Common options:
 | `-std=c++23` / `-std=c++26` | Pick language standard (default C++26; gates a few surfaces like `is_always_equal`, `indirect` / `polymorphic`) |
 | `--execute` | Run the program through the CPS interpreter |
 | `--dump-tree-ir`, `--dump-ast`, `--dump-instantiations`, … | Diagnostic dumps used by the unit test suite |
-| `--execute --backend=c` | Generate C, build it with `cc` and run it. In progress: classes and virtual functions work, no exceptions or coroutines yet ([docs/design/codegen.md](docs/design/codegen.md)) |
+| `--execute --backend=c` | Generate C, build it with `cc` and run it. In progress: classes, virtual functions and exceptions work, no coroutines or threads yet ([docs/design/codegen.md](docs/design/codegen.md)) |
 | `--emit-c` | Print the generated C, or write it to `-o <file>` |
 
 `./cpplet` with no input prints the full flag list.

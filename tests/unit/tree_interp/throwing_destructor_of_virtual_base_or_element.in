@@ -1,0 +1,15 @@
+// [except.ctor]/2: an exception out of the destructor of a virtual base, a
+// member or an element leaves the others to be destroyed. Expected: g++.
+#include <iostream>
+struct V1 { ~V1() noexcept(false) { std::cout << "~V1\n"; throw 3; } };
+struct V2 { ~V2() { std::cout << "~V2\n"; } };
+struct X : virtual V2, virtual V1 { ~X() {} };
+struct B { ~B() { std::cout << "~B\n"; } };
+struct M { int id; ~M() noexcept(false) { std::cout << "~M" << id << "\n"; if (id == 5) throw 7; } };
+struct R : B { M ms[2] = {{6}, {5}}; ~R() noexcept(false) { std::cout << "~R\n"; } };
+int main() {
+    try { X x; } catch (int x) { std::cout << x << "\n"; }
+    try { R r; } catch (int x) { std::cout << x << "\n"; }
+    try { M m[3] = {{1}, {5}, {2}}; } catch (int x) { std::cout << x << "\n"; }
+    return 42;
+}

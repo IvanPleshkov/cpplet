@@ -7,10 +7,12 @@
 #include "target/target.h"
 #include "text_format.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -136,6 +138,57 @@ struct CastSearch {
     }
 };
 
+// ---- exceptions ----
+//
+// An exception is the address of its object; the header is in front of it.
+// It is held by the unwinding in progress or the handler that caught it, by
+// every active handler that rethrew it, and by every `exception_ptr`.
+
+// What a `throw` says of its object (src/lir/build_exception.cpp).
+struct ExcType {
+    const char* name;
+    void (*destroy)(void*);     // null: nothing to do
+};
+// One type a handler catches.
+struct ExcMatch {
+    enum : std::uintptr_t { Pointer = 1, VirtualBase = 2, Null = 4 };
+    const ExcType* type;        // null: the end of the table
+    std::uintptr_t how;         // Pointer: the thrown pointer is converted,
+                                // else a base of the object is bound; Null:
+                                // the handler's null value
+    std::intptr_t vbase;        // where the vtable holds the offset of the
+                                // virtual base on the way
+    std::intptr_t rest;         // bytes on from there
+};
+struct ExcHeader {
+    const ExcType* type;
+    void* block;                // the allocation
+    std::size_t holders;
+};
+ExcHeader& header(void* exception) { return static_cast<ExcHeader*>(exception)[-1]; }
+
+struct ThreadExceptions {
+    std::vector<void*> active;  // the exceptions being handled, the last
+                                // handler entered last
+    unsigned uncaught = 0;
+};
+ThreadExceptions& exceptions() {
+    static thread_local ThreadExceptions t;
+    return t;
+}
+
+void hold(void* e) { if (e) ++header(e).holders; }
+// (its destructor may leave another exception pending)
+void let_go(void* e) {
+    if (!e || --header(e).holders != 0) return;
+    void* const block = header(e).block;
+    if (header(e).type->destroy) header(e).type->destroy(e);
+    std::free(block);
+}
+
+void (*const* g_terminate_handler)() = nullptr;
+bool g_terminating = false;
+
 struct Soft { std::uint64_t lo, hi; };
 
 target::FloatFormat format_of(int n) {
@@ -174,6 +227,12 @@ ir::SoftParams host_params(target::FloatFormat f) {
 
 extern "C" {
 
+// The exception a call left pending. Generated code tests it after calls and
+// takes it before it calls anything else.
+thread_local void* cpl_exc = nullptr;
+
+void* cpl_allocate(std::size_t size, std::size_t align);
+
 [[noreturn]] void cpl_trap(const char* text) { end_program(text); }
 
 [[noreturn]] void cpl_trap_range(double value, const char* type) {
@@ -183,7 +242,9 @@ extern "C" {
 
 [[noreturn]] void cpl_terminate() { end_program(""); }
 
-int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*entry)(int, char**)) {
+int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*entry)(int, char**),
+              void (*const* terminate_handler)()) {
+    g_terminate_handler = terminate_handler;
 #ifdef CPPLET_RT_POSIX
     if (const char* v = std::getenv("CPPLET_REPORT_FD")) {
         g_report_fd = std::atoi(v);
@@ -206,6 +267,97 @@ int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*e
 
 void cpl_at_exit(void (*f)()) { at_exit().push_back(f); }
 void cpl_at_thread_exit(void (*f)()) { at_thread_exit().push_back(f); }
+
+// ---- exceptions ----
+
+void* cpl_exc_allocate(std::size_t size, std::size_t align, const ExcType* type) {
+    align = align < alignof(std::max_align_t) ? alignof(std::max_align_t) : align;
+    const std::size_t front = (sizeof(ExcHeader) + align - 1) / align * align;
+    char* const block = static_cast<char*>(cpl_allocate(front + size, align));
+    void* const e = block + front;
+    ::new (static_cast<void*>(&header(e))) ExcHeader{type, block, 1};
+    return e;
+}
+// (its initialisation threw)
+void cpl_exc_free(void* e) { std::free(header(e).block); }
+void cpl_exc_throw(void*) { ++exceptions().uncaught; }
+
+// What the handler with this table binds of `e`, or null: it does not catch
+// it. `value` is storage for a converted pointer; its null value is there.
+void* cpl_exc_match(void* e, const ExcMatch* m, void* value) {
+    while (m->type && m->type != header(e).type) ++m;
+    if (!m->type) return nullptr;
+    if (m->how & ExcMatch::Null) return value;
+    char* object = static_cast<char*>(e);
+    if (m->how & ExcMatch::Pointer) std::memcpy(&object, e, sizeof object);
+    if (object) {
+        if (m->how & ExcMatch::VirtualBase) {
+            const char* vptr;
+            std::memcpy(&vptr, object, sizeof vptr);
+            std::intptr_t offset;
+            std::memcpy(&offset, vptr + m->vbase, sizeof offset);
+            object += offset;
+        }
+        object += m->rest;
+    }
+    if (!(m->how & ExcMatch::Pointer)) return object;
+    std::memcpy(value, &object, sizeof object);
+    return value;
+}
+
+void cpl_catch_begin(void* e) {
+    exceptions().active.push_back(e);
+    --exceptions().uncaught;
+}
+void cpl_catch_end() {
+    void* const e = exceptions().active.back();
+    exceptions().active.pop_back();
+    let_go(e);
+}
+
+// `throw;`
+void* cpl_exc_rethrow() {
+    if (exceptions().active.empty()) end_program("`throw;` outside an active exception handler");
+    void* const e = exceptions().active.back();
+    hold(e);
+    ++exceptions().uncaught;
+    return e;
+}
+
+// [propagation]: an `exception_ptr` holds the exception's address, 0 for
+// none.
+long cpl_exc_current() {
+    void* const e = exceptions().active.empty() ? nullptr : exceptions().active.back();
+    hold(e);
+    return reinterpret_cast<long>(e);
+}
+void* cpl_exc_rethrow_handle(long handle) {
+    if (handle == 0) end_program("rethrow_exception on a null exception_ptr");
+    void* const e = reinterpret_cast<void*>(handle);
+    hold(e);
+    ++exceptions().uncaught;
+    return e;
+}
+void cpl_exc_addref(long handle) { hold(reinterpret_cast<void*>(handle)); }
+void cpl_exc_release(long handle) { let_go(reinterpret_cast<void*>(handle)); }
+unsigned cpl_exc_uncaught() { return exceptions().uncaught; }
+
+// [except.terminate]: `e` found no handler, or left a function that is
+// `noexcept` (`function`). The program's terminate handler runs first, with
+// `e` as the exception being handled.
+[[noreturn]] void cpl_exc_terminate(void* e, const char* function) {
+    const std::string type = header(e).type->name;
+    if (!g_terminating) {
+        g_terminating = true;
+        if (g_terminate_handler && *g_terminate_handler) {
+            cpl_catch_begin(e);
+            (*g_terminate_handler)();
+        }
+    }
+    if (function) end_program("terminate called: noexcept function '" + std::string(function)
+                              + "' threw an instance of '" + type + "'");
+    end_program("terminate called after throwing an instance of '" + type + "'");
+}
 
 // ---- memory and streams ----
 

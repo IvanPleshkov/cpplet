@@ -76,7 +76,8 @@ void dump_inst(std::ostream& out, const Module& m, const Inst& i) {
         case Op::CondBr:
             out << ' ' << reg(i.a) << ", " << block(i.to) << ", " << block(i.other);
             break;
-        case Op::Ret: if (i.a != kNoReg) out << ' ' << reg(i.a); break;
+        case Op::ExcTake: break;
+        case Op::Ret: case Op::Resume: if (i.a != kNoReg) out << ' ' << reg(i.a); break;
         case Op::Trap: out << " \"" << i.text << '"'; break;
         case Op::Unreachable: break;
         default:
@@ -86,6 +87,7 @@ void dump_inst(std::ostream& out, const Module& m, const Inst& i) {
                 if (i.b != kNoReg) out << ", " << reg(i.b);
             }
     }
+    if (!ends_block(i.op) && i.to != kNoBlock) out << " unwind " << block(i.to);
     out << '\n';
 }
 

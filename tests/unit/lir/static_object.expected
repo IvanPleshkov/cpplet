@@ -44,16 +44,18 @@ bb1:
   store i8 [%13], %15
   %16 = func_addr @4:exit
   rt cpl_at_exit(%16)
-  br bb2
+  br bb3
 bb2:
   %17 = data_addr $4:local
   %18 = load i32 [%17]
   ret %18
+bb3:
+  br bb2
 func @3:S(%0: ptr, %1: i32)
 bb0:
-  %3 = copy i32 %1
-  %4 = copy ptr %0
-  store i32 [%4], %3
+  %2 = copy i32 %1
+  %3 = copy ptr %0
+  store i32 [%3], %2
   ret
 func @4:exit()
 bb0:
