@@ -157,7 +157,11 @@ does not support something yet) and DIFF (listed in `tests/backend-c.txt` with
 its reason; a listed test that agrees FAILs). `@passed` in that file pins how
 many tests must pass: raise it with each landing, never lower it. Rules:
 tests/lib/backend.sh, pinned by run-harness-selftest.sh. `CPPLET_CC="clang -O2"`
-picks the C compiler, `CPPLET_KEEP_C=<dir>` keeps the generated file. Map:
+picks the C compiler, `CPPLET_KEEP_C=<dir>` keeps the generated file.
+`tools/self-native.sh` builds cpplet itself this way, runs the unit suite with
+that program and compares the C it writes for cpplet byte for byte (over an
+hour; run it after a change of the lowering, src/lir/ or src/backends/c/;
+`CPPLET=<binary>` makes tests/run-unit.sh test another binary). Map:
 docs/maps/codegen.md; `tools/check-layers.sh` checks the include boundaries.
 
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test

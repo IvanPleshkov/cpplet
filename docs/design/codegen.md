@@ -10,7 +10,7 @@ after §0 assumes. Line numbers are those of 873ab0a1.
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | Does a code generator read the Tree IR directly? | **Decided by the owner, 2026-12-22: no.** A new low-level IR (**LIR**, §3) sits between them. All C++ semantics end in the Tree IR → LIR lowering; a code generator only translates machine-level operations. |
-| 2 | First code generator | **C**, compiled by gcc or clang (C11 plus the GNU extensions both accept). WASM first comes from the same C through clang; a direct WASM or LLVM generator later reads the same LIR. |
+| 2 | First code generator | **C**, compiled by gcc or clang (C11 plus the GNU extensions both accept). WASM is not planned (2026-12-23); it could come from the same C through clang. A direct WASM or LLVM generator would read the same LIR. |
 | 3 | Who evaluates constants? | **The interpreter, always.** `ir::Backend` splits into three interfaces (§2.2). A code generator never implements `evaluate_expr`. |
 | 4 | Exceptions in generated C | **A pending-exception check after each call that may throw** (§6.1). Not `setjmp`. |
 | 5 | The runtime library | **Decided by the owner, 2026-12-22: C++, built from the sources the interpreter already uses** (§5), so both backends format and compute alike by construction. |
@@ -546,8 +546,8 @@ again.
 | 4 | **Landed.** Exceptions | the tests that use `throw` pass | L |
 | 5 | **Landed.** Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
 | 5t | **Landed.** Threads: the intrinsics and std/ changes of §6.3, OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
-| 6 | cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
-| 7 | i386 and aarch64 (under qemu); WASM through clang | both corpora pass for the first two | M |
+| 6 | **Landed.** cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
+| 7 | i386 and aarch64 (under qemu): the std suite too, `__int128` on i386, both in the gate. No WASM (decided 2026-12-23) | both corpora pass for both | S |
 | 8 | **Review:** should the interpreter run LIR? | a decision with numbers | – |
 
 Steps 1 and 2 carry the risk. **Stop and reconsider after step 1** if LIR needed
@@ -698,6 +698,34 @@ depends on. It should not move while we lean on it.
   `make_index_sequence`. Each has its own test.
 - **What is left**: `std::async`, `future` and `packaged_task` are stubs still, as
   is `notify_all_at_thread_exit`.
+
+### 9.7 What step 6 showed
+
+- **`tools/self-native.sh` is the check**: cpplet writes the C of its own
+  sources, `cc` makes a program of it, that program passes the unit suite and
+  writes the same C again, byte for byte.
+  At d9201552: 64 MB of C, 5,945 unit tests pass, and the two that fail start a
+  C compiler. It took 17 minutes to write the C, 2.5 to compile it at `-O1` and
+  10 for the suite, on a busy 16-core machine.
+- **What stopped it were bugs, not missing features.** Most were in the front
+  end and seen by neither suite, as they need many files or an unusual shape: a
+  lambda's `this` took the class of the same name from another file's unnamed
+  namespace; an assignment to a local that hides a parameter was bound to the
+  parameter's class; `for (T** p = …; …)` was an expression; a conditional with
+  a virtual call for an arm did not build its result in place; `i < 8 ? a : b >>
+  (i)` compared `i` with the whole conditional. Each has its own test.
+- **The library had to become real where cpplet uses it**: files and streams of
+  `<cstdio>`, `std::optional`, the comparison of containers. `std::exit` and
+  `std::atexit` were stubs too and are real now.
+- **C variadic functions do not exist in either backend** (#2561), so neither
+  does the printf family (#2197). cpplet's sources use src/text_format.h where
+  the text matters. The traces behind `CPPLET_DBG_*` and `CPPLET_PHASE_TIMING`
+  still print with `fprintf` and end a native cpplet with an "internal error".
+- **Frames are large**: up to seven times g++'s, as every temporary has its own
+  place (#3367). The runtime raises the stack limit to 64 MB, which covers the
+  first thread.
+- **Native cpplet refuses `--backend=c --execute`**, since std/ cannot start a
+  process; `--emit-c` works.
 
 ## 10. Alternatives
 

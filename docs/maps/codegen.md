@@ -1,7 +1,7 @@
 # Code generation — module map (2026-12-23)
 
-Design and reasons: docs/design/codegen.md. State: step 5t (threads
-included). A construct without a translation is
+Design and reasons: docs/design/codegen.md. State: step 6 (cpplet
+itself runs as generated C: `tools/self-native.sh`). A construct without a translation is
 refused by name, never approximated.
 
 ## Flow
