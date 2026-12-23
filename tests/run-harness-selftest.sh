@@ -970,6 +970,12 @@ check_backend_target() {
         diff <(echo "${backend_expected_i386}") <(echo "${verdicts}")
         failures=$((failures + 1))
     fi
+    if grep -q '^FAIL: 2 tests pass, .* pins 4' <<< "$2"; then
+        echo "ok   [$1 backend] a target's own pin decides its run"
+    else
+        echo "FAIL [$1 backend] a target's own pin decides its run"
+        failures=$((failures + 1))
+    fi
 }
 # $1 runner, $2 its output, $3 its exit code
 check_backend_invariants() {

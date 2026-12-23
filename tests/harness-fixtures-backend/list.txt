@@ -3,3 +3,4 @@ tests/harness-fixtures-backend/tree_interp/stale.in no longer true
 tests/harness-fixtures-backend/tree_interp/agrees.in@i386-unknown-linux-gnu no longer true there
 tests/harness-fixtures-backend/tree_interp/wrong_exit.in@i386-unknown-linux-gnu the fixture's exit code is wrong
 @passed tests/harness-fixtures-backend 3
+@passed tests/harness-fixtures-backend@i386-unknown-linux-gnu 4

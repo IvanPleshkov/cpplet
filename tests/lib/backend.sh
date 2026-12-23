@@ -87,10 +87,9 @@ backend_verdict() {
 backend_summary() {
     [[ "${BACKEND}" == "c" ]] || return 0
     echo "backend c: $3 not supported yet, $4 known differences (${BACKEND_LIST})"
-    [[ -z "${TARGET_CANON}" ]] || return 0
-    local mark dir least
+    local mark dir least suite="${1%/}${TARGET_CANON:+@${TARGET_CANON}}"
     while read -r mark dir least; do
-        if [[ "${mark}" == "@passed" && "${dir}" == "${1%/}" && "$2" -lt "${least}" ]]; then
+        if [[ "${mark}" == "@passed" && "${dir}" == "${suite}" && "$2" -lt "${least}" ]]; then
             echo "FAIL: $2 tests pass, ${BACKEND_LIST} pins ${least}: a test that passed no longer does"
             return 1
         fi

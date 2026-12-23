@@ -88,3 +88,30 @@ jobs:
           CPPLET_CC: gcc -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
       - name: std suite as C
         run: ./cpplet-test --backend=c --suite tests/std
+
+  # Both suites as generated C for the other targets (docs/design/codegen.md
+  # §9, step 7): i386 runs natively, aarch64 under qemu.
+  native-targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [i386-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+        suite: [tests/unit, tests/std]
+    steps:
+      - uses: actions/checkout@v4
+      # The versioned multilib package: g++-multilib conflicts with every gcc
+      # cross package.
+      - name: Toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13-multilib g++-aarch64-linux-gnu qemu-user
+      - name: Build
+        run: |
+          make -j"$(nproc)"
+          make -j"$(nproc)" rt
+      - name: ${{ matrix.suite }} as C for ${{ matrix.target }}
+        run: ./cpplet-test --backend=c --target=${{ matrix.target }} --suite ${{ matrix.suite }}
+        env:
+          CPPLET_UNTYPED_STRICT: "1"

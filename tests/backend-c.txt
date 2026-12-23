@@ -2,7 +2,8 @@
 # (docs/design/codegen.md §8). `<test>.in <reason>`: the program is graded and
 # must differ; one that agrees fails the run, so no line outlives its reason.
 # `<test>.in@<triple> <reason>`: only in a run for that target.
-# `@passed <suite> <count>`: at least that many tests of the suite pass.
+# `@passed <suite> <count>`: at least that many tests of the suite pass;
+# `@passed <suite>@<triple> <count>`: in a run for that target.
 
 # --- An unspecified value the interpreter pins to its own.
 tests/unit/tree_interp/t7b_global_address_determinism.in pins the interpreter's own addresses
@@ -133,3 +134,7 @@ tests/unit/tree_interp/target_t6s5_member_function_pointer_arm_odd_code.in@aarch
 
 @passed tests/unit 4887
 @passed tests/std 1237
+@passed tests/unit@i386-unknown-linux-gnu 4886
+@passed tests/std@i386-unknown-linux-gnu 1237
+@passed tests/unit@aarch64-unknown-linux-gnu 4887
+@passed tests/std@aarch64-unknown-linux-gnu 1237

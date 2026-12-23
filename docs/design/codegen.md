@@ -547,7 +547,7 @@ again.
 | 5 | **Landed.** Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
 | 5t | **Landed.** Threads: the intrinsics and std/ changes of §6.3, OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
 | 6 | **Landed.** cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
-| 7 | i386 and aarch64 (under qemu): the std suite too, `__int128` on i386, both in the gate. No WASM (decided 2026-12-23) | both corpora pass for both | S |
+| 7 | **Landed.** i386 and aarch64 (under qemu): the std suite too, both in the gate. No WASM (decided 2026-12-23) | both corpora pass for both | S |
 | 8 | **Review:** should the interpreter run LIR? | a decision with numbers | – |
 
 Steps 1 and 2 carry the risk. **Stop and reconsider after step 1** if LIR needed
@@ -726,6 +726,24 @@ depends on. It should not move while we lean on it.
   first thread.
 - **Native cpplet refuses `--backend=c --execute`**, since std/ cannot start a
   process; `--emit-c` works.
+
+### 9.8 What step 7 showed
+
+- **The std suite passed for both targets at the first run**, all 1,237 tests,
+  and the unit suite as before: 4,886 for i386, which skips one more, and 4,887
+  for aarch64. The compiler did not change. Layout, scalar formats and calls
+  come from src/target/, and the interpreter had already run both corpora for
+  both targets.
+- **One difference belongs to a target**: on aarch64 a test calls through bytes
+  that are no pointer to member function, which C leaves undefined.
+- **`__int128` on i386 was in the plan by mistake.** The type does not exist
+  there. No bit-field needs it either: none crosses 64 bits without `packed`,
+  which neither backend supports.
+- **`@passed <suite>@<triple>`** pins the count for each target in both runners.
+  The nightly CI runs both suites for both targets.
+- **qemu proves less than hardware**: on an x86_64 host it hides most of
+  aarch64's weaker memory order, so a missing barrier in the threads of the
+  runtime could pass. Nothing here has run on a real aarch64 machine.
 
 ## 10. Alternatives
 

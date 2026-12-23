@@ -173,5 +173,5 @@ set by the runner for the program: it reports `main`, then `trap <text>`.
 `./cpplet-test --backend=c <test>` or `--suite`, `CPPLET_BACKEND=c` for the bash
 runners (tests/lib/backend.sh). Verdicts besides PASS and FAIL: TODO, not
 supported yet; DIFF, listed in tests/backend-c.txt with its reason (`<test>.in@<triple>`: for that target alone). A listed
-test that agrees FAILs. `@passed` there pins how many tests pass: raise it with
+test that agrees FAILs. `@passed` there pins how many tests pass, `@passed <suite>@<triple>` for a target: raise it with
 each landing.

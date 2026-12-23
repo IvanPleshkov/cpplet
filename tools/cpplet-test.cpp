@@ -298,8 +298,9 @@ const BackendList& backend_list() {
             if (first == "@passed") {
                 std::size_t n = 0;
                 words >> n;
-                if (!g_target.empty()) continue;   // pinned for the default target
-                l.least_passed[second] = n;
+                const std::size_t at = second.find('@');   // `<suite>@<triple>`
+                if ((at == std::string::npos ? "" : second.substr(at + 1)) == g_target)
+                    l.least_passed[second.substr(0, at)] = n;
                 continue;
             }
             std::string reason;
