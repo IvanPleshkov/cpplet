@@ -1,0 +1,20 @@
+// #2192 — common_type_t of three and four durations, and a specialisation
+// for one duration type beside one for every duration.
+#include <chrono>
+using namespace std::chrono;
+template<class T> struct IsU { static constexpr int v = 0; };
+template<> struct IsU<microseconds> { static constexpr int v = 1; };
+template<class R, class P> struct IsU<duration<R, P>> { static constexpr int v = 2; };
+template<class D> std::common_type_t<D, seconds> since(const sys_time<D>& t) { return t.time_since_epoch(); }
+int main() {
+    std::common_type_t<seconds, milliseconds, microseconds> c = seconds(2);
+    if (c.count() != 2000000) return 50;
+    std::common_type_t<hours, minutes, seconds, milliseconds> w = hours(1);
+    if (w.count() != 3600000) return 51;
+    using C = std::common_type_t<seconds, milliseconds, microseconds>;
+    if (IsU<C>::v != 1 || IsU<duration<int64_t, std::micro>>::v != 1) return 52;
+    if (IsU<std::common_type_t<seconds, milliseconds>>::v != 2 || IsU<int>::v != 0) return 53;
+    if (since(sys_days(days(2))).count() != 172800) return 54;
+    if (since(sys_time<milliseconds>(milliseconds(1500))).count() != 1500) return 55;
+    return 42;
+}

@@ -1,0 +1,43 @@
+// #1928 — utc / tai / gps / file clocks: values, leap seconds, clock_cast.
+// Expected values from libstdc++ 13.
+#include <chrono>
+using namespace std::chrono;
+template<class T> long long s(T t) { return duration_cast<seconds>(t.time_since_epoch()).count(); }
+long long utc(long long x) { return s(utc_clock::from_sys(sys_seconds(seconds(x)))); }
+bool near(long long a, long long b) { return a - b >= -2 && a - b <= 2; }
+int main() {
+    // The offset grows at each insertion, in the second after it.
+    if (utc(-100) != -100 || utc(0) != 0 || utc(63071999) != 63071999) return 50;
+    if (utc(78796799) != 78796799 || utc(78796800) != 78796801) return 51;
+    if (utc(1483228799) != 1483228825 || utc(1483228800) != 1483228827) return 52;
+    if (utc(1700000000) != 1700000027) return 53;
+    // Inside the leap second, and on both sides of it.
+    auto before = get_leap_second_info(utc_seconds(seconds(78796799)));
+    auto inside = get_leap_second_info(utc_seconds(seconds(78796800)));
+    auto after = get_leap_second_info(utc_seconds(seconds(78796801)));
+    if (before.is_leap_second || before.elapsed.count() != 0) return 54;
+    if (!inside.is_leap_second || inside.elapsed.count() != 1) return 55;
+    if (after.is_leap_second || after.elapsed.count() != 1) return 56;
+    if (s(utc_clock::to_sys(utc_seconds(seconds(78796800)))) != 78796799) return 57;
+    if (s(utc_clock::to_sys(utc_seconds(seconds(78796801)))) != 78796800) return 58;
+    auto half = utc_time<milliseconds>(milliseconds(78796800500LL));
+    if (utc_clock::to_sys(half).time_since_epoch().count() != 78796799999LL) return 59;
+    // Every pair of clocks: directly, through system_clock, through utc_clock.
+    if (s(clock_cast<tai_clock>(sys_seconds(seconds(1700000000)))) != 2078691237) return 60;
+    if (s(clock_cast<system_clock>(gps_seconds(seconds(1000000000)))) != 1315964785) return 61;
+    if (s(clock_cast<gps_clock>(tai_seconds(seconds(2000000000)))) != 1305343981) return 62;
+    if (s(clock_cast<system_clock>(sys_seconds(seconds(5)))) != 5) return 63;
+    if (s(clock_cast<system_clock>(clock_cast<file_clock>(tai_seconds(seconds(2000000000))))) != 1621308763) return 64;
+    // The result's duration is never coarser than a second.
+    auto d = utc_clock::from_sys(sys_days(days(19000)));
+    if (d.time_since_epoch().count() != 1641600027) return 65;
+    auto m = utc_clock::from_sys(sys_time<milliseconds>(milliseconds(1700000000123LL)));
+    if (m.time_since_epoch().count() != 1700000027123LL) return 66;
+    // now() of each clock is the same moment.
+    long long now = s(system_clock::now());
+    if (!near(s(utc_clock::now()), now + 27)) return 67;
+    if (!near(s(tai_clock::now()), now + 378691237)) return 68;
+    if (!near(s(gps_clock::now()), now - 315964782)) return 69;
+    if (!near(s(clock_cast<system_clock>(file_clock::now())), now)) return 70;
+    return 42;
+}

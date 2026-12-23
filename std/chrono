@@ -639,6 +639,8 @@ using local_seconds = local_time<seconds>;
 using local_days = local_time<days>;
 
 // https://en.cppreference.com/w/cpp/chrono/file_clock
+// [time.clock.file.members]: the epoch is unspecified; cpplet's is the Unix
+// epoch, which std/filesystem relies on.
 class file_clock {
 public:
     using rep = int64_t;
@@ -646,10 +648,27 @@ public:
     using duration = chrono::duration<rep, period>;
     using time_point = chrono::time_point<file_clock>;
     static constexpr bool is_steady = false;
-    static time_point now() noexcept { throw 0; }
+    static time_point now() noexcept { return time_point(system_clock::now().time_since_epoch()); }
+    template<class Duration>
+    static sys_time<Duration> to_sys(const chrono::time_point<file_clock, Duration>& t) {
+        return sys_time<Duration>(t.time_since_epoch());
+    }
+    template<class Duration>
+    static chrono::time_point<file_clock, Duration> from_sys(const sys_time<Duration>& t) {
+        return chrono::time_point<file_clock, Duration>(t.time_since_epoch());
+    }
 };
 
 template<class Duration> using file_time = time_point<file_clock, Duration>;
+
+// The leap seconds: each is inserted before the given second of system_clock
+// (IERS Bulletin C; none has been announced since 2017-01-01).
+inline constexpr int64_t __leap_second_dates[] = {
+    78796800,   94694400,   126230400,  157766400,  189302400,  220924800,  252460800,
+    283996800,  315532800,  362793600,  394329600,  425865600,  489024000,  567993600,
+    631152000,  662688000,  709948800,  741484800,  773020800,  820454400,  867715200,
+    915148800,  1136073600, 1230768000, 1341100800, 1435708800, 1483228800};
+inline constexpr int __leap_second_count = 27;
 
 // https://en.cppreference.com/w/cpp/chrono/utc_clock
 class utc_clock {
@@ -659,23 +678,44 @@ public:
     using duration = chrono::duration<rep, period>;
     using time_point = chrono::time_point<utc_clock>;
     static constexpr bool is_steady = false;
-    static time_point now() { throw 0; }
-    // V1 departure: cpplet has no leap-second table, so UTC ≡ sys.
-    // The count just passes through as-is.
+    static time_point now() { return from_sys(system_clock::now()); }
+    // [time.clock.utc.members]/2-3. A time inside a leap second has no
+    // system_clock time: the last one before the insertion.
     template<class Duration>
-    static sys_time<common_type_t<Duration, seconds>> to_sys(const chrono::time_point<utc_clock, Duration>& t) {
-        using R = sys_time<common_type_t<Duration, seconds>>;
-        return R(t.time_since_epoch());
-    }
+    static sys_time<common_type_t<Duration, seconds>> to_sys(const chrono::time_point<utc_clock, Duration>& t);
     template<class Duration>
-    static chrono::time_point<utc_clock, Duration> from_sys(const sys_time<Duration>& t) {
-        return chrono::time_point<utc_clock, Duration>(t.time_since_epoch());
+    static chrono::time_point<utc_clock, common_type_t<Duration, seconds>> from_sys(const sys_time<Duration>& t) {
+        using CD = common_type_t<Duration, seconds>;
+        int64_t n = 0;
+        while (n < __leap_second_count && t >= sys_seconds(seconds(__leap_second_dates[n]))) ++n;
+        return chrono::time_point<utc_clock, CD>(CD(t.time_since_epoch()) + CD(seconds(n)));
     }
 };
 template<class Duration> using utc_time = time_point<utc_clock, Duration>;
 using utc_seconds = utc_time<seconds>;
 
+// https://en.cppreference.com/w/cpp/chrono/get_leap_second_info
+// `elapsed` counts the leap second `t` is in.
+struct leap_second_info { bool is_leap_second; seconds elapsed; };
+template<class Duration>
+constexpr leap_second_info get_leap_second_info(const utc_time<Duration>& t) {
+    int64_t s = floor<seconds>(t.time_since_epoch()).count();
+    int64_t n = 0;
+    while (n < __leap_second_count && __leap_second_dates[n] + n <= s) ++n;
+    return { n > 0 && __leap_second_dates[n - 1] + (n - 1) == s, seconds(n) };
+}
+
+template<class Duration>
+sys_time<common_type_t<Duration, seconds>> utc_clock::to_sys(const chrono::time_point<utc_clock, Duration>& t) {
+    using CD = common_type_t<Duration, seconds>;
+    leap_second_info info = get_leap_second_info(t);
+    CD d = CD(t.time_since_epoch()) - CD(info.elapsed);
+    if (info.is_leap_second) d = CD(floor<seconds>(d)) + CD(seconds(1)) - CD(1);
+    return sys_time<CD>(d);
+}
+
 // https://en.cppreference.com/w/cpp/chrono/tai_clock
+// [time.clock.tai]: its epoch is 1957-12-31 23:59:50 UTC.
 class tai_clock {
 public:
     using rep = int64_t;
@@ -683,22 +723,23 @@ public:
     using duration = chrono::duration<rep, period>;
     using time_point = chrono::time_point<tai_clock>;
     static constexpr bool is_steady = false;
-    static time_point now() { throw 0; }
-    // TAI - UTC = 37 seconds (fixed since 2017). V1: identity.
+    static time_point now() { return from_utc(utc_clock::now()); }
     template<class Duration>
     static utc_time<common_type_t<Duration, seconds>> to_utc(const chrono::time_point<tai_clock, Duration>& t) {
-        using R = utc_time<common_type_t<Duration, seconds>>;
-        return R(t.time_since_epoch());
+        using CD = common_type_t<Duration, seconds>;
+        return utc_time<CD>(CD(t.time_since_epoch()) - CD(seconds(378691210)));
     }
     template<class Duration>
-    static chrono::time_point<tai_clock, Duration> from_utc(const utc_time<Duration>& t) {
-        return chrono::time_point<tai_clock, Duration>(t.time_since_epoch());
+    static chrono::time_point<tai_clock, common_type_t<Duration, seconds>> from_utc(const utc_time<Duration>& t) {
+        using CD = common_type_t<Duration, seconds>;
+        return chrono::time_point<tai_clock, CD>(CD(t.time_since_epoch()) + CD(seconds(378691210)));
     }
 };
 template<class Duration> using tai_time = time_point<tai_clock, Duration>;
 using tai_seconds = tai_time<seconds>;
 
 // https://en.cppreference.com/w/cpp/chrono/gps_clock
+// [time.clock.gps]: its epoch is 1980-01-06 00:00:00 UTC.
 class gps_clock {
 public:
     using rep = int64_t;
@@ -706,30 +747,22 @@ public:
     using duration = chrono::duration<rep, period>;
     using time_point = chrono::time_point<gps_clock>;
     static constexpr bool is_steady = false;
-    static time_point now() { throw 0; }
-    // GPS - UTC = 18 seconds (fixed since 2017). V1: identity.
+    static time_point now() { return from_utc(utc_clock::now()); }
     template<class Duration>
     static utc_time<common_type_t<Duration, seconds>> to_utc(const chrono::time_point<gps_clock, Duration>& t) {
-        using R = utc_time<common_type_t<Duration, seconds>>;
-        return R(t.time_since_epoch());
+        using CD = common_type_t<Duration, seconds>;
+        return utc_time<CD>(CD(t.time_since_epoch()) + CD(seconds(315964809)));
     }
     template<class Duration>
-    static chrono::time_point<gps_clock, Duration> from_utc(const utc_time<Duration>& t) {
-        return chrono::time_point<gps_clock, Duration>(t.time_since_epoch());
+    static chrono::time_point<gps_clock, common_type_t<Duration, seconds>> from_utc(const utc_time<Duration>& t) {
+        using CD = common_type_t<Duration, seconds>;
+        return chrono::time_point<gps_clock, CD>(CD(t.time_since_epoch()) - CD(seconds(315964809)));
     }
 };
 template<class Duration> using gps_time = time_point<gps_clock, Duration>;
 using gps_seconds = gps_time<seconds>;
 
 // https://en.cppreference.com/w/cpp/chrono/leap_second
-struct leap_second_info { bool is_leap_second; seconds elapsed; };
-template<class Duration>
-constexpr leap_second_info get_leap_second_info(const utc_time<Duration>&) {
-    // V1: no leap second table — always report "not a leap second"
-    // with zero elapsed leap seconds.
-    return { false, seconds(0) };
-}
-
 class leap_second {
     sys_seconds date_;
     seconds value_;
@@ -1624,8 +1657,68 @@ template<class T> constexpr bool is_clock_v = is_clock<T>::value;
 
 // https://en.cppreference.com/w/cpp/chrono/clock_time_conversion
 template<class DestClock, class SourceClock> struct clock_time_conversion {};
+// [time.clock.cast.id]
+template<class Clock> struct clock_time_conversion<Clock, Clock> {
+    template<class Duration>
+    time_point<Clock, Duration> operator()(const time_point<Clock, Duration>& t) const { return t; }
+};
+template<> struct clock_time_conversion<system_clock, system_clock> {
+    template<class Duration> sys_time<Duration> operator()(const sys_time<Duration>& t) const { return t; }
+};
+template<> struct clock_time_conversion<utc_clock, utc_clock> {
+    template<class Duration> utc_time<Duration> operator()(const utc_time<Duration>& t) const { return t; }
+};
+// [time.clock.cast.sys.utc]
+template<> struct clock_time_conversion<utc_clock, system_clock> {
+    template<class Duration> auto operator()(const sys_time<Duration>& t) const { return utc_clock::from_sys(t); }
+};
+template<> struct clock_time_conversion<system_clock, utc_clock> {
+    template<class Duration> auto operator()(const utc_time<Duration>& t) const { return utc_clock::to_sys(t); }
+};
+// [time.clock.cast.sys], [time.clock.cast.utc]: through the clock's own members
+template<class SourceClock>
+    requires requires(const time_point<SourceClock, seconds>& t) { SourceClock::to_sys(t); }
+struct clock_time_conversion<system_clock, SourceClock> {
+    template<class Duration>
+    auto operator()(const time_point<SourceClock, Duration>& t) const { return SourceClock::to_sys(t); }
+};
+template<class DestClock>
+    requires requires(const sys_seconds& t) { DestClock::from_sys(t); }
+struct clock_time_conversion<DestClock, system_clock> {
+    template<class Duration> auto operator()(const sys_time<Duration>& t) const { return DestClock::from_sys(t); }
+};
+template<class SourceClock>
+    requires requires(const time_point<SourceClock, seconds>& t) { SourceClock::to_utc(t); }
+struct clock_time_conversion<utc_clock, SourceClock> {
+    template<class Duration>
+    auto operator()(const time_point<SourceClock, Duration>& t) const { return SourceClock::to_utc(t); }
+};
+template<class DestClock>
+    requires requires(const utc_seconds& t) { DestClock::from_utc(t); }
+struct clock_time_conversion<DestClock, utc_clock> {
+    template<class Duration> auto operator()(const utc_time<Duration>& t) const { return DestClock::from_utc(t); }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/clock_cast
+// [time.clock.cast.fn]: directly, else through system_clock or utc_clock, else
+// through both.
+template<class DestClock, class SourceClock>
+concept __clock_converts = requires(const time_point<SourceClock, seconds>& t) {
+    clock_time_conversion<DestClock, SourceClock>{}(t);
+};
 template<class DestClock, class SourceClock, class Duration>
-auto clock_cast(const time_point<SourceClock, Duration>&) { throw 0; }
+auto clock_cast(const time_point<SourceClock, Duration>& t) {
+    if constexpr (__clock_converts<DestClock, SourceClock>)
+        return clock_time_conversion<DestClock, SourceClock>{}(t);
+    else if constexpr (__clock_converts<system_clock, SourceClock> && __clock_converts<DestClock, system_clock>)
+        return clock_time_conversion<DestClock, system_clock>{}(clock_time_conversion<system_clock, SourceClock>{}(t));
+    else if constexpr (__clock_converts<utc_clock, SourceClock> && __clock_converts<DestClock, utc_clock>)
+        return clock_time_conversion<DestClock, utc_clock>{}(clock_time_conversion<utc_clock, SourceClock>{}(t));
+    else if constexpr (__clock_converts<utc_clock, SourceClock> && __clock_converts<DestClock, system_clock>)
+        return clock_time_conversion<DestClock, system_clock>{}(utc_clock::to_sys(clock_time_conversion<utc_clock, SourceClock>{}(t)));
+    else
+        return clock_time_conversion<DestClock, utc_clock>{}(utc_clock::from_sys(clock_time_conversion<system_clock, SourceClock>{}(t)));
+}
 
 // https://en.cppreference.com/w/cpp/chrono/from_stream
 template<class CharT, class Traits, class Alloc, class Parsable>
