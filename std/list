@@ -842,20 +842,8 @@ bool operator!=(const list<T, Allocator>& a, const list<T, Allocator>& b) {
     return !(a == b);
 }
 template<class T, class Allocator>
-auto operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
-    __list_const_iterator<T> ait = a.begin();
-    __list_const_iterator<T> bit = b.begin();
-    __list_const_iterator<T> aend = a.end();
-    __list_const_iterator<T> bend = b.end();
-    while (ait != aend && bit != bend) {
-        if (*ait < *bit) return strong_ordering::less;
-        if (*bit < *ait) return strong_ordering::greater;
-        ++ait;
-        ++bit;
-    }
-    if (ait != aend) return strong_ordering::greater;
-    if (bit != bend) return strong_ordering::less;
-    return strong_ordering::equal;
+__synth_three_way_result<T> operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class T, class Allocator>
 void swap(list<T, Allocator>& x, list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

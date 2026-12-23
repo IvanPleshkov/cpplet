@@ -759,15 +759,8 @@ bool operator==(const deque<T, Allocator>& a, const deque<T, Allocator>& b) {
     return true;
 }
 template<class T, class Allocator>
-auto operator<=>(const deque<T, Allocator>& a, const deque<T, Allocator>& b) {
-    size_t n = a.size() < b.size() ? a.size() : b.size();
-    for (size_t i = 0; i < n; ++i) {
-        if (a[i] < b[i]) return strong_ordering::less;
-        if (b[i] < a[i]) return strong_ordering::greater;
-    }
-    if (a.size() < b.size()) return strong_ordering::less;
-    if (b.size() < a.size()) return strong_ordering::greater;
-    return strong_ordering::equal;
+__synth_three_way_result<T> operator<=>(const deque<T, Allocator>& a, const deque<T, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class T, class Allocator>
 void swap(deque<T, Allocator>& x, deque<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

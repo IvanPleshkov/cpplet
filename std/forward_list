@@ -714,19 +714,8 @@ bool operator!=(const forward_list<T, Allocator>& a, const forward_list<T, Alloc
     return !(a == b);
 }
 template<class T, class Allocator>
-auto operator<=>(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
-    typename forward_list<T, Allocator>::const_iterator ai = a.begin();
-    typename forward_list<T, Allocator>::const_iterator ae = a.end();
-    typename forward_list<T, Allocator>::const_iterator bi = b.begin();
-    typename forward_list<T, Allocator>::const_iterator be = b.end();
-    while (ai != ae && bi != be) {
-        if (*ai < *bi) return strong_ordering::less;
-        if (*bi < *ai) return strong_ordering::greater;
-        ++ai; ++bi;
-    }
-    if (ai != ae) return strong_ordering::greater;
-    if (bi != be) return strong_ordering::less;
-    return strong_ordering::equal;
+__synth_three_way_result<T> operator<=>(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class T, class Allocator>
 void swap(forward_list<T, Allocator>& x, forward_list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

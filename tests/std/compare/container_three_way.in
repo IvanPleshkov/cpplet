@@ -1,0 +1,49 @@
+// [container.opt.reqmts]: `<=>` of two containers compares the elements
+// with synth-three-way and has its category.
+#include <array>
+#include <compare>
+#include <deque>
+#include <forward_list>
+#include <limits>
+#include <list>
+#include <map>
+#include <set>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+struct Eq { int v; bool operator==(const Eq&) const = default; };
+struct Weak { int v; bool operator<(const Weak& o) const { return v < o.v; } bool operator==(const Weak&) const = default; };
+
+template<class C> bool sequence() {
+    C a{1, 2, 3}, b{1, 3}, c{1, 2};
+    if (!std::is_same_v<decltype(a <=> b), std::strong_ordering>) return false;
+    return a < b && b > a && c < a && a >= c && (a <=> a) == 0 && a != b;
+}
+
+int main() {
+    if (!sequence<std::vector<int>>()) return 50;
+    if (!sequence<std::deque<int>>()) return 51;
+    if (!sequence<std::list<int>>()) return 52;
+    if (!sequence<std::forward_list<int>>()) return 53;
+    if (!sequence<std::set<int>>()) return 54;
+    if (!sequence<std::multiset<int>>()) return 55;
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> x{1.0, nan}, y{1.0, 2.0};
+    if (!std::is_same_v<decltype(x <=> y), std::partial_ordering>) return 56;
+    if ((x <=> y) != std::partial_ordering::unordered || x < y || x >= y) return 57;
+
+    std::array<Weak, 2> p{Weak{1}, Weak{5}}, q{Weak{1}, Weak{4}};
+    if (!std::is_same_v<decltype(p <=> q), std::weak_ordering>) return 58;
+    if (!(q < p)) return 59;
+
+    std::map<int, std::string> m{{1, "a"}, {2, "b"}}, n{{1, "a"}, {2, "c"}};
+    if (m == n || !(m == m) || !(m < n) || (m <=> m) != 0) return 60;
+    std::multimap<int, int> r{{1, 1}, {1, 2}}, s{{1, 1}};
+    if (r == s || !(s < r)) return 61;
+
+    std::vector<Eq> e{Eq{1}}, f{Eq{1}};
+    if (!(e == f)) return 62;
+    return 42;
+}

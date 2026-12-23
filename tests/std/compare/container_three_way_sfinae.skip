@@ -1,0 +1,1 @@
+#3363: expression SFINAE in the return type is not applied inside a requires-expression

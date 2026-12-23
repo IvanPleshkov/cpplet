@@ -150,12 +150,8 @@ constexpr bool operator==(const array<T, N>& x, const array<T, N>& y) {
     return true;
 }
 template<class T, size_t N>
-constexpr auto operator<=>(const array<T, N>& x, const array<T, N>& y) {
-    for (size_t i = 0; i < N; ++i) {
-        if (x[i] < y[i]) return strong_ordering::less;
-        if (y[i] < x[i]) return strong_ordering::greater;
-    }
-    return strong_ordering::equal;
+constexpr __synth_three_way_result<T> operator<=>(const array<T, N>& a, const array<T, N>& b) {
+    return std::__container_three_way(a, b);
 }
 
 template<class T, size_t N>

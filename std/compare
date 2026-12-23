@@ -251,6 +251,22 @@ inline constexpr __synth_three_way_fn __synth_three_way{};
 template<class T, class U = T>
 using __synth_three_way_result = decltype(__synth_three_way(declval<T&>(), declval<U&>()));
 
+// [container.opt.reqmts]: what `<=>` of two containers of one type is,
+// lexicographical_compare_three_way(…, synth-three-way).
+template<class C>
+constexpr __synth_three_way_result<typename C::value_type> __container_three_way(const C& a, const C& b) {
+    auto ai = a.begin();
+    auto bi = b.begin();
+    const auto ae = a.end();
+    const auto be = b.end();
+    for (; ai != ae && bi != be; ++ai, ++bi) {
+        if (auto c = __synth_three_way(*ai, *bi); c != 0) return c;
+    }
+    if (ai != ae) return strong_ordering::greater;
+    if (bi != be) return strong_ordering::less;
+    return strong_ordering::equal;
+}
+
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
 //
 // Canonical libc++/libstdc++ shape uses `T&& <=> U&&` perfect-

@@ -948,15 +948,8 @@ constexpr bool operator==(const vector<T, Allocator>& x, const vector<T, Allocat
     return true;
 }
 template<class T, class Allocator>
-constexpr auto operator<=>(const vector<T, Allocator>& x, const vector<T, Allocator>& y) {
-    const size_t n = x.size() < y.size() ? x.size() : y.size();
-    for (size_t i = 0; i < n; ++i) {
-        if (x[i] < y[i]) return strong_ordering::less;
-        if (y[i] < x[i]) return strong_ordering::greater;
-    }
-    if (x.size() < y.size()) return strong_ordering::less;
-    if (y.size() < x.size()) return strong_ordering::greater;
-    return strong_ordering::equal;
+constexpr __synth_three_way_result<T> operator<=>(const vector<T, Allocator>& a, const vector<T, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class T, class Allocator>
 constexpr void swap(vector<T, Allocator>& x, vector<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

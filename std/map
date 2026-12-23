@@ -221,9 +221,17 @@ template<class Key, class T, class Allocator>
 map(initializer_list<pair<Key, T>>, Allocator) -> map<Key, T, less<Key>, Allocator>;
 
 template<class Key, class T, class Compare, class Allocator>
-bool operator==(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compare, Allocator>&) { throw 0; }
+bool operator==(const map<Key, T, Compare, Allocator>& a, const map<Key, T, Compare, Allocator>& b) {
+    if (a.size() != b.size()) return false;
+    for (auto ai = a.begin(), bi = b.begin(); ai != a.end(); ++ai, ++bi) {
+        if (!(*ai == *bi)) return false;
+    }
+    return true;
+}
 template<class Key, class T, class Compare, class Allocator>
-auto operator<=>(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compare, Allocator>&) { throw 0; }
+__synth_three_way_result<pair<const Key, T>> operator<=>(const map<Key, T, Compare, Allocator>& a, const map<Key, T, Compare, Allocator>& b) {
+    return std::__container_three_way(a, b);
+}
 template<class Key, class T, class Compare, class Allocator>
 void swap(map<Key, T, Compare, Allocator>& x, map<Key, T, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class T, class Compare, class Allocator, class Predicate>
@@ -369,9 +377,17 @@ multimap(initializer_list<pair<Key, T>>, Compare = Compare(), Allocator = Alloca
     -> multimap<Key, T, Compare, Allocator>;
 
 template<class Key, class T, class Compare, class Allocator>
-bool operator==(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }
+bool operator==(const multimap<Key, T, Compare, Allocator>& a, const multimap<Key, T, Compare, Allocator>& b) {
+    if (a.size() != b.size()) return false;
+    for (auto ai = a.begin(), bi = b.begin(); ai != a.end(); ++ai, ++bi) {
+        if (!(*ai == *bi)) return false;
+    }
+    return true;
+}
 template<class Key, class T, class Compare, class Allocator>
-auto operator<=>(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }
+__synth_three_way_result<pair<const Key, T>> operator<=>(const multimap<Key, T, Compare, Allocator>& a, const multimap<Key, T, Compare, Allocator>& b) {
+    return std::__container_three_way(a, b);
+}
 template<class Key, class T, class Compare, class Allocator>
 void swap(multimap<Key, T, Compare, Allocator>& x, multimap<Key, T, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class T, class Compare, class Allocator, class Predicate>

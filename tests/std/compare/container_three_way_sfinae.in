@@ -1,0 +1,19 @@
+// `<=>` of two containers does not take part when the elements have no `<`:
+// its return type, `__synth_three_way_result<T>`, names no type.
+#include <array>
+#include <compare>
+#include <list>
+#include <vector>
+
+struct Eq { int v; bool operator==(const Eq&) const = default; };
+struct Weak { int v; bool operator<(const Weak& o) const { return v < o.v; } bool operator==(const Weak&) const = default; };
+
+template<class C> concept ordered = requires(const C& a, const C& b) { a < b; };
+
+int main() {
+    if (ordered<std::vector<Eq>>) return 50;
+    if (ordered<std::list<Eq>>) return 51;
+    if (ordered<std::array<Eq, 2>>) return 52;
+    if (!ordered<std::vector<std::vector<Weak>>>) return 53;
+    return 42;
+}

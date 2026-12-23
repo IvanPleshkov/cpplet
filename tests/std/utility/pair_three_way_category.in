@@ -1,0 +1,31 @@
+// [pairs.spec]: `<=>` of pairs has the common category of the members'
+// synthesized three-way comparisons, and stops at the first that differs.
+#include <compare>
+#include <limits>
+#include <map>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+struct Less { int v; bool operator<(const Less& o) const { return v < o.v; } bool operator==(const Less&) const = default; };
+
+int main() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::pair<double, int> a{nan, 1}, b{nan, 1};
+    if (!std::is_same_v<decltype(a <=> b), std::partial_ordering>) return 50;
+    if ((a <=> b) != std::partial_ordering::unordered) return 51;
+    if (a < b || a > b || a <= b || a == b) return 52;
+
+    std::pair<Less, int> l{Less{1}, 5}, m{Less{1}, 7};
+    if (!std::is_same_v<decltype(l <=> m), std::weak_ordering>) return 53;
+    if (!(l < m) || !(m >= l) || (m < l)) return 54;
+
+    std::pair<std::string, int> s{"a", 2}, t{"b", 1};
+    if (!std::is_same_v<decltype(s <=> t), std::strong_ordering>) return 55;
+    if (!(s < t) || (t <=> s) != std::strong_ordering::greater) return 56;
+    if ((s <=> s) != 0) return 57;
+
+    std::map<std::pair<int, std::string>, int> k;
+    k[{2, "x"}] = 1; k[{1, "y"}] = 2; k[{1, "x"}] = 3;
+    return k.begin()->second == 3 && k.size() == 3 ? 42 : 58;
+}

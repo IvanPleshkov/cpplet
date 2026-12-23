@@ -144,19 +144,8 @@ bool operator==(const set<Key, Compare, Allocator>& a, const set<Key, Compare, A
     return true;
 }
 template<class Key, class Compare, class Allocator>
-auto operator<=>(const set<Key, Compare, Allocator>& a, const set<Key, Compare, Allocator>& b) {
-    typename set<Key, Compare, Allocator>::const_iterator ai = a.begin();
-    typename set<Key, Compare, Allocator>::const_iterator bi = b.begin();
-    typename set<Key, Compare, Allocator>::const_iterator ae = a.end();
-    typename set<Key, Compare, Allocator>::const_iterator be = b.end();
-    while (ai != ae && bi != be) {
-        if (*ai < *bi) return strong_ordering::less;
-        if (*bi < *ai) return strong_ordering::greater;
-        ++ai; ++bi;
-    }
-    if (ai != ae) return strong_ordering::greater;
-    if (bi != be) return strong_ordering::less;
-    return strong_ordering::equal;
+__synth_three_way_result<Key> operator<=>(const set<Key, Compare, Allocator>& a, const set<Key, Compare, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class Key, class Compare, class Allocator>
 void swap(set<Key, Compare, Allocator>& x, set<Key, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
@@ -303,19 +292,8 @@ bool operator==(const multiset<Key, Compare, Allocator>& a, const multiset<Key, 
     return true;
 }
 template<class Key, class Compare, class Allocator>
-auto operator<=>(const multiset<Key, Compare, Allocator>& a, const multiset<Key, Compare, Allocator>& b) {
-    typename multiset<Key, Compare, Allocator>::const_iterator ai = a.begin();
-    typename multiset<Key, Compare, Allocator>::const_iterator bi = b.begin();
-    typename multiset<Key, Compare, Allocator>::const_iterator ae = a.end();
-    typename multiset<Key, Compare, Allocator>::const_iterator be = b.end();
-    while (ai != ae && bi != be) {
-        if (*ai < *bi) return strong_ordering::less;
-        if (*bi < *ai) return strong_ordering::greater;
-        ++ai; ++bi;
-    }
-    if (ai != ae) return strong_ordering::greater;
-    if (bi != be) return strong_ordering::less;
-    return strong_ordering::equal;
+__synth_three_way_result<Key> operator<=>(const multiset<Key, Compare, Allocator>& a, const multiset<Key, Compare, Allocator>& b) {
+    return std::__container_three_way(a, b);
 }
 template<class Key, class Compare, class Allocator>
 void swap(multiset<Key, Compare, Allocator>& x, multiset<Key, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
