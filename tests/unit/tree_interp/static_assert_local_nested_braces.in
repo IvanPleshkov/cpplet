@@ -1,0 +1,20 @@
+#include <array>
+#include <initializer_list>
+struct V { int a[3]; constexpr int sum() const { int r = 0; for (int x : a) r += x; return r; } };
+struct W { V v; int k = 4; constexpr int all() const { return v.sum() + k; } };
+struct Q { int n; constexpr Q(std::initializer_list<int> l) : n(int(l.size())) {} };
+constexpr V v{{1, 2, 3}};
+int main() {
+    static_assert(v.sum() == 6);
+    constexpr V w{{4, 5, 6}};
+    static_assert(w.sum() == 15 && w.a[1] == 5);
+    constexpr W x{{{1, 1, 1}}};
+    static_assert(x.all() == 7);
+    constexpr std::array<int, 3> ar{{1, 2, 3}};
+    static_assert(ar[2] == 3 && ar.size() == 3);
+    constexpr Q q{{1, 2, 3}};
+    static_assert(q.n == 3);
+    constexpr int s{5};
+    static_assert(s == 5);
+    return 42;
+}

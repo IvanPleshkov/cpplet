@@ -2701,7 +2701,11 @@ void Lowerer::substitute_constexpr_locals_impl(
         };
         const Node* single_copy = nullptr;
         if (init->children.size() == 1 && init->children[0]
-            && !is_literal_kind(init->children[0]->kind)) {
+            && !is_literal_kind(init->children[0]->kind)
+            // A braced element has no type of its own, so it is never the
+            // value: `V v{{1, 2, 3}}` initialises v's first member (or a
+            // constructor's parameter) with it.
+            && init->children[0]->kind != NodeKind::InitList) {
             single_copy = init->children[0].get();
         }
         // Array-typed variable (`constexpr int arr[] = {…}`) and
