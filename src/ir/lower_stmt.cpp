@@ -739,7 +739,7 @@ bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
     // the copy fallback, which destroyed the arm's temporary AND its
     // copy in the element.
     if (n.kind == IrKind::Throw) return true;
-    // #1000 (round 2) — a by-value class-returning CALL is a prvalue
+    // #1000 (round 2) — a by-value class-returning CALL (a virtual one too) is a prvalue
     // too. Its result object is built by the CALLEE and handed back as
     // a value, so it cannot be RETARGETED at the shared slot the way a
     // `Construct` can — but it can be copied INTO it
@@ -752,7 +752,7 @@ bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
     // entries destroyed one object twice. A call returning `T&` has a
     // Reference type and is excluded by the exact type test: it names
     // somebody else's object and must keep copying.
-    if (n.kind == IrKind::Call) return n.type == t;
+    if (n.kind == IrKind::Call || n.kind == IrKind::VirtualCall) return n.type == t;
     return false;
 }
 
@@ -800,7 +800,7 @@ void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
             materialize_call_arms_into(*arm, slot, t, src);
             continue;
         }
-        if (arm->kind != IrKind::Call || arm->type != t) continue;
+        if ((arm->kind != IrKind::Call && arm->kind != IrKind::VirtualCall) || arm->type != t) continue;
         auto mat = make_node(IrKind::Materialize, src);
         mat->var_ref = slot;
         mat->type = t;

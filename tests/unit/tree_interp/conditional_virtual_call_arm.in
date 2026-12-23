@@ -1,0 +1,22 @@
+// A conditional whose arm is a virtual call that returns a class: the other
+// arm is copied into the one result object, and nothing is destroyed twice.
+int live=0;
+struct R { int* p; R():p(new int(1)){++live;} R(const R& o):p(new int(*o.p)){++live;} ~R(){ delete p; p=nullptr; --live; } R& operator=(const R& o){ *p=*o.p; return *this; } };
+struct X { virtual ~X()=default; virtual R make(int n) const { R r; *r.p=n; return r; } };
+int take(R r) { return *r.p; }
+int main() {
+  X x; bool y=true, n=false;
+  { R s, t; *s.p=7;
+    t = y ? s : x.make(3); if (*t.p!=7 || !s.p) return 50;
+    t = n ? s : x.make(3); if (*t.p!=3 || !s.p) return 51;
+    t = n ? x.make(4) : s; if (*t.p!=7 || !s.p) return 52;
+    R u = y ? s : x.make(3); if (*u.p!=7 || !s.p) return 53;
+    if (take(y ? s : x.make(3)) != 7 || !s.p) return 54;
+    if (*(n ? s : x.make(5)).p != 5) return 55;
+    const R& z = n ? s : x.make(6); if (*z.p != 6) return 56;
+    t = y ? x.make(8) : x.make(9); if (*t.p != 8) return 57;
+    if (live != 4) return 58;
+  }
+  if (live) return 59;
+  return 42;
+}
