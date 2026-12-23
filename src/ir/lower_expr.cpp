@@ -3193,6 +3193,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // keyed on the type (a variant's converting ctor
                     // for `out.payload = … ? nullptr : v.back()`)
                     // missed. The `else` spelling already took `T*`.
+                    // A null pointer to member is no null address: the
+                    // arm is one of that type.
+                    if (et->member_of) then_e->type = et;
                     out->type = et;
                 } else {
                     // Arms that are not both fundamental arithmetic
@@ -3201,6 +3204,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // arm's type: [expr.cond]/4-6's class conversions
                     // and composite POINTER type are not modelled yet.
                     out->type = tt;
+                    if (tt && tt->member_of && else_e && else_e->kind == IrKind::NullPtrConst)
+                        else_e->type = tt;   // as above
                 }
             }
             out->children.push_back(std::move(cond));

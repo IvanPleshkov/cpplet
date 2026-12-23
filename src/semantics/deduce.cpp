@@ -9058,8 +9058,16 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                              || n->kind == NodeKind::MemberPointerType);
             };
             if (is_null_sentinel(t.get()) && is_null_sentinel(e.get())) return t;
-            if (is_null_sentinel(t.get()) && is_pointerish(e.get())) return e;
-            if (is_null_sentinel(e.get()) && is_pointerish(t.get())) return t;
+            // The literal 0 is a null pointer constant too ([conv.ptr]/1).
+            const auto is_null_constant = [&](const Node* type, const Node* arm) {
+                while (arm && arm->kind == NodeKind::ParenExpr && arm->children.size() == 1)
+                    arm = arm->children[0].get();
+                return is_null_sentinel(type)
+                    || (arm && arm->kind == NodeKind::IntegerLit
+                        && arm->int_value == 0 && arm->ud_suffix.empty());
+            };
+            if (is_null_constant(t.get(), expr.children[1].get()) && is_pointerish(e.get())) return e;
+            if (is_null_constant(e.get(), expr.children[2].get()) && is_pointerish(t.get())) return t;
             // #1854 — [expr.cond]/7: arms of different types that are
             // pointers once the array-to-pointer and function-to-pointer
             // conversions ran (/7, first sentence) meet at their

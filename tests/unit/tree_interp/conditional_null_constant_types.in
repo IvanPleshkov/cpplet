@@ -1,0 +1,35 @@
+// [expr.cond]/7.3, [conv.ptr]/1, [conv.mem]/1: a null pointer constant beside a
+// pointer or a pointer to member has the other operand's type, in either order,
+// for overload resolution and as a value.
+struct A { int m; int q; int f(int k) { return m + k; } };
+int kind(int) { return 1; }
+int kind(int*) { return 2; }
+int kind(int A::*) { return 3; }
+int kind(int (A::*)(int)) { return 4; }
+int main() {
+    A s{4, 6};
+    int x = 5;
+    int* p = &x;
+    int A::* m = &A::q;
+    int (A::*f)(int) = &A::f;
+    for (int i = 0; i < 2; ++i) {
+        bool c = i == 0;
+        int* a = c ? 0 : p;
+        int A::* b = c ? nullptr : m;
+        int A::* d = c ? 0 : m;
+        int A::* e = c ? m : nullptr;
+        int (A::*g)(int) = c ? nullptr : f;
+        if ((a == nullptr) != c || (!c && *a != 5)) return 50;
+        if ((b == nullptr) != c || (!c && s.*b != 6)) return 51;
+        if ((d == nullptr) != c || (!c && s.*d != 6)) return 52;
+        if ((e == nullptr) == c || (c && s.*e != 6)) return 53;
+        if ((g == nullptr) != c || (!c && (s.*g)(3) != 7)) return 54;
+        if (kind(c ? 0 : p) != 2 || kind(c ? p : (0)) != 2) return 55;
+        if (kind(c ? 0 : m) != 3 || kind(c ? m : nullptr) != 3) return 56;
+        if (kind(c ? 0 : f) != 4) return 57;
+        if (kind(c ? 0 : x) != 1) return 58;
+        auto z = c ? 0 : p;
+        if ((z == nullptr) != c) return 59;
+    }
+    return 42;
+}
