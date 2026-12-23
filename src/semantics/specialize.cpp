@@ -923,6 +923,53 @@ std::vector<const Node*> completed_spec_patterns(
     return args;
 }
 
+bool any_dependent_node(const Node& n) {
+    if (n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && any_dependent_node(*c)) return true;
+    }
+    return false;
+}
+
+// The patterns are ordered as TYPES, and an alias is the type it names
+// ([dcl.typedef]/2): with `using us = dur<long, int>;` the pattern
+// `X<us, T>` is more specialized than `X<dur<R, P>, T>`. Compared as
+// written, a name absorbs nothing and is absorbed by nothing but a bare
+// parameter, so the two tied and the PRIMARY was used silently. An alias
+// whose target depends on a parameter is left as written: nothing here
+// says what it stands for. A template-id's head is no argument.
+void reduce_pattern_aliases(NodePtr& slot, SymbolTable& st) {
+    for (int hop = 0; slot && hop < kArgReductionBackstop; ++hop) {
+        NodePtr next;
+        if (slot->kind == NodeKind::NameRef
+            || slot->kind == NodeKind::QualifiedName) {
+            const Declaration* d = slot->resolved_decl;
+            if (!d && slot->kind == NodeKind::QualifiedName
+                && !slot->children.empty() && slot->children.back()) {
+                d = slot->children.back()->resolved_decl;
+            }
+            const Node* target = d && d->ast_node && !d->is_template
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (target && !any_dependent_node(*target)) {
+                next = deep_copy(*target);
+            } else if (slot->kind == NodeKind::QualifiedName
+                       && !any_dependent_node(*slot)) {
+                next = reduce_member_alias_for_key(*slot, st);
+            }
+        } else if (slot->kind == NodeKind::TemplateId
+                   && !any_dependent_node(*slot)) {
+            next = try_reduce_alias_template_id(*slot, st);
+        }
+        if (!next) break;
+        slot = std::move(next);
+    }
+    if (!slot || slot->kind == NodeKind::QualifiedName) return;
+    const std::size_t first = slot->kind == NodeKind::TemplateId ? 1 : 0;
+    for (std::size_t i = first; i < slot->children.size(); ++i) {
+        if (slot->children[i]) reduce_pattern_aliases(slot->children[i], st);
+    }
+}
+
 // The ORDERING form of `completed_spec_patterns`. Ordering compares two
 // PATTERNS with each other, and `patterns_more_specialized` tells a
 // deducible parameter from any other name by SPELLING — so a nested
@@ -938,7 +985,7 @@ std::vector<const Node*> completed_spec_patterns(
 // the length alone and pick the PRIMARY. `names` owns the renamed
 // spellings, `tp_out` receives the renamed parameter set.
 std::vector<const Node*> ordering_patterns(
-        const Declaration& primary, const Declaration& spec,
+        SymbolTable& st, const Declaration& primary, const Declaration& spec,
         std::size_t limit, std::vector<NodePtr>& storage,
         std::deque<std::string>& names,
         std::unordered_set<std::string_view>& tp_out, const target::TargetInfo& ti) {
@@ -964,6 +1011,7 @@ std::vector<const Node*> ordering_patterns(
         NodePtr copy = deep_copy(*a);
         if (!copy) continue;  // a non-null node always copies
         rename(*copy);
+        reduce_pattern_aliases(copy, st);
         if (copy->kind != NodeKind::PackExpansion) {
             fill_short_arg_lists_rec(*copy, nullptr, ti);
         }
@@ -1820,14 +1868,6 @@ bool try_match_spec_list(SymbolTable& st,
     // non-dependent argument (an alias of an uninstantiated primary's
     // body) is refused — it would bind a spec parameter to the
     // primary's own `T`.
-    std::function<bool(const Node&)> any_dependent_node =
-        [&](const Node& t) -> bool {
-        if (t.is_dependent) return true;
-        for (const auto& c : t.children) {
-            if (c && any_dependent_node(*c)) return true;
-        }
-        return false;
-    };
     auto reduce_type_once = [&](const Node& a) -> const Node* {
         if (a.kind == NodeKind::BuiltinType || type_names_class_directly(a)) {
             return nullptr;
@@ -2833,7 +2873,7 @@ SpecMatch select_specialization(SymbolTable& st,
     std::deque<std::string> renamed_params;
     for (std::size_t i = 0; i < matches.size(); ++i) {
         spec_args_cache[i] =
-            ordering_patterns(primary, *matches[i].spec,
+            ordering_patterns(st, primary, *matches[i].spec,
                               requested_args.size(), pattern_storage,
                               renamed_params, spec_tp_cache[i], st.target_info());
     }
@@ -2874,11 +2914,15 @@ SpecMatch select_specialization(SymbolTable& st,
             matches[i].spec->owning_scope);
     };
 
+    // Only PARTIAL specialisations are ordered ([temp.spec.partial.match]
+    // /1): an explicit one for these arguments IS the specialisation
+    // ([temp.expl.spec]/1), whatever partial patterns match them too.
     std::size_t winner = SIZE_MAX;
     for (std::size_t i = 0; i < matches.size(); ++i) {
         bool dominates_all = true;
         for (std::size_t j = 0; j < matches.size(); ++j) {
             if (i == j) continue;
+            if (spec_tp_cache[i].empty() && !spec_tp_cache[j].empty()) continue;
             if (!more_specialized(i, j)) {
                 dominates_all = false;
                 break;

@@ -1,0 +1,56 @@
+// [temp.spec.partial.order] with patterns written through aliases, and an
+// explicit specialisation beside partial ones that match too.
+template<class R, class P = char> struct dur { R r; };
+using us = dur<long, int>; using dl = dur<long>; typedef long L; using P1 = int*; template<class T> using ptr = T*; template<class T> struct hold { using type = dur<T, int>; using ref = T&; };
+namespace n { struct Z {}; using A = Z; using D = dur<Z, L>; }
+template<class A, class B> struct pr {};
+// 1 partial with an alias against a pattern
+template<class A, class B> struct X { static constexpr int v = 0; };
+template<class T> struct X<us, T> { static constexpr int v = 1; };
+template<class R, class P, class T> struct X<dur<R, P>, T> { static constexpr int v = 2; };
+// 2 alias nested
+template<class A> struct Y { static constexpr int v = 0; };
+template<class T> struct Y<pr<n::D, T>> { static constexpr int v = 1; };
+template<class R, class P, class T> struct Y<pr<dur<R, P>, T>> { static constexpr int v = 2; };
+// 3 pointer alias, explicit first / partial first
+template<class A> struct Z { static constexpr int v = 0; };
+template<class T> struct Z<T*> { static constexpr int v = 2; };
+template<> struct Z<P1> { static constexpr int v = 1; };
+template<> struct Z<ptr<L>> { static constexpr int v = 3; };
+// 4 member of an instance, short alias
+template<class A> struct Q { static constexpr int v = 0; };
+template<> struct Q<hold<L>::type> { static constexpr int v = 1; };
+template<> struct Q<dl> { static constexpr int v = 3; };
+template<class R, class P> struct Q<dur<R, P>> { static constexpr int v = 2; };
+template<class R> struct Q<dur<R>> { static constexpr int v = 4; };
+// 5 three levels
+template<class A, class B> struct W { static constexpr int v = 0; };
+template<class A> struct W<A, A> { static constexpr int v = 1; };
+template<class R, class P, class S, class O> struct W<dur<R, P>, dur<S, O>> { static constexpr int v = 2; };
+template<class R, class P> struct W<dur<R, P>, dur<R, P>> { static constexpr int v = 3; };
+template<> struct W<us, us> { static constexpr int v = 4; };
+template<> struct W<us, dl> { static constexpr int v = 5; };
+// 6 const alias, function type
+using CI = const int; using F = int(long);
+template<class A> struct C { static constexpr int v = 0; };
+template<class T> struct C<const T> { static constexpr int v = 2; };
+template<> struct C<CI> { static constexpr int v = 1; };
+template<class R, class... As> struct C<R(As...)> { static constexpr int v = 4; };
+template<> struct C<F> { static constexpr int v = 3; };
+// 7 values
+constexpr int two = 2;
+template<class A, int N> struct K { static constexpr int v = 0; };
+template<class A> struct K<A, two> { static constexpr int v = 1; };
+template<int N> struct K<L, N> { static constexpr int v = 2; };
+template<> struct K<long, 2> { static constexpr int v = 3; };
+int main() {
+  if (X<us, char>::v != 1 || X<dur<long, int>, char>::v != 1 || X<dl, char>::v != 2) return 50;
+  if (Y<pr<dur<n::Z, long>, int>>::v != 1 || Y<pr<us, int>>::v != 2) return 51;
+  if (Z<int*>::v != 1 || Z<long*>::v != 3 || Z<char*>::v != 2 || Z<int>::v != 0) return 52;
+  if (Q<us>::v != 1 || Q<dl>::v != 3 || Q<dur<int, int>>::v != 2 || Q<dur<int>>::v != 4) return 53;
+  if (W<int, L>::v != 0 || W<L, long>::v != 1 || W<us, dur<int>>::v != 2 || W<dur<int>, dur<int, char>>::v != 3) return 54;
+  if (W<us, dur<long, int>>::v != 4 || W<us, dl>::v != 5 || W<dl, us>::v != 2) return 55;
+  if (C<const int>::v != 1 || C<const long>::v != 2 || C<int(long)>::v != 3 || C<int(int)>::v != 4) return 56;
+  if (K<long, 2>::v != 3 || K<int, 2>::v != 1 || K<long, 3>::v != 2) return 57;
+  return 42;
+}
