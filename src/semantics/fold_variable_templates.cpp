@@ -768,7 +768,7 @@ struct TargetMaps {
     // #2058 (round 3, G2) — `Cut`: the evaluation, or one nested in it,
     // was CUT — by the #480 depth bound or by the per-slot retry cap
     // (`kMaxSlotRetries`), which a chain `L<N>::v = K<L<N-1>::v>::v`
-    // reaches first (2 retries per level: an evaluation more than 32
+    // reaches first (2 retries per level: an evaluation more than 512
     // levels deep stops part-way) — and its argument is still not a
     // value. Such a request gets the answer the pass gave before #2058
     // (`pre_2058_pick`), never "undecided": undecided, its slot was
@@ -1436,7 +1436,8 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
 // borrow from them.
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth,
              const std::string& ns_prefix, bool preserve_objects = false);
-constexpr int kMaxInlineDepth = 64;   // #480 — see `rewrite`
+constexpr int kMaxInlineDepth = 1024;   // #480 — see `rewrite`; two for each
+                                        // level of `L<N>::v = K<L<N-1>::v>::v`
 constexpr int kMaxEvalRounds = 32;    // #2171 — see `pick_specialization_for_fold`
 enum class FoldSpecPick { Primary, Spec, Undecided };
 
@@ -5273,7 +5274,10 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
 // (`R<N>::v = R<N-1>::v + 1`, `R<N>::type = typename R<N-1>::type`)
 // folds through paths 2/2b/2c and is self-feeding in exactly the
 // same way; ungated it grew the tree until the stack blew.
-constexpr int kMaxSlotRetries = 64;
+constexpr int kMaxSlotRetries = kMaxInlineDepth;
+// A variable template that grows (`x<N> = x<N> + 0`) leaves an expression as
+// deep as this, which every later pass reads.
+constexpr int kMaxVariableInlineDepth = 256;
 
 // A slot whose VALUE becomes part of a type, converted to a type of its
 // own: an array bound (every dimension, in a declarator, an alias, a
@@ -5722,7 +5726,9 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId
                 && child->children.size() >= 2) {
-                if (auto inlined =
+                if (inline_depth >= kMaxVariableInlineDepth) {
+                    ++maps.bound_cuts;
+                } else if (auto inlined =
                         try_inline_var_template(*child, maps, child_prefix)) {
                     n.children[i] = std::move(inlined);
                     changed = true;

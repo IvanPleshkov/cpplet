@@ -746,6 +746,14 @@ TypePtr Lowerer::lower_type(const Node& t) {
     if (cacheable) {
         auto it = lower_type_cache_.find(key);
         if (it != lower_type_cache_.end()) return it->second;
+        // Cut before at this depth or above: the other ways to the same type
+        // would each walk the chain to the bound again, twice as often at
+        // every level.
+        auto cut = lower_type_cuts_.find(key);
+        if (cut != lower_type_cuts_.end() && lower_type_depth_ >= cut->second) {
+            ++lower_type_bound_hits_;
+            return nullptr;
+        }
     }
     // Occurs-check: if we're already in the middle of lowering this
     // exact (node, scope) pair, the chain must be cyclic. The
@@ -765,27 +773,31 @@ TypePtr Lowerer::lower_type(const Node& t) {
         LowerTypeCacheKey key;
         ~InProgressGuard() { set->erase(key); }
     } guard{&lower_type_in_progress_, key};
+    const long hits = lower_type_bound_hits_;
     TypePtr result = lower_type_impl(t);
     if (result && cacheable) {
         lower_type_cache_[key] = result;
+    } else if (!result && cacheable && lower_type_bound_hits_ != hits) {
+        const auto [cut, first] = lower_type_cuts_.emplace(key, lower_type_depth_);
+        if (!first && lower_type_depth_ < cut->second) cut->second = lower_type_depth_;
     }
+    if (lower_type_depth_ == 0) lower_type_cuts_.clear();
     return result;
 }
 
 TypePtr Lowerer::lower_type_impl(const Node& t) {
-    // Recursion-depth guard against cyclic / unbounded alias
-    // chains. Forty levels is comfortably more than any real
-    // type-alias depth (`vector<int>::iterator::value_type`
-    // tops out at ~10) but well below the stack limit. The
-    // counter is thread-local so it doesn't interfere with
-    // concurrent compilations.
-    static thread_local int depth = 0;
-    if (depth > 40) return nullptr;
-    ++depth;
+    // Recursion-depth guard against unbounded alias chains: `R<N>::type`
+    // written as `typename R<N - 1>::type` takes one level each.
+    constexpr int kMaxTypeDepth = 512;
+    if (lower_type_depth_ >= kMaxTypeDepth) {
+        ++lower_type_bound_hits_;
+        return nullptr;
+    }
+    ++lower_type_depth_;
     struct DepthGuard {
         int* p;
         ~DepthGuard() { --*p; }
-    } guard{&depth};
+    } guard{&lower_type_depth_};
     auto& a = module_->types;
     switch (t.kind) {
         case NodeKind::BuiltinType: {

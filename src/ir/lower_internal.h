@@ -8495,6 +8495,12 @@ private:
     // sub_match) produces when T is dependent.
     std::unordered_set<LowerTypeCacheKey, LowerTypeCacheKeyHash>
         lower_type_in_progress_;
+    // How deep `lower_type` is, how often it met its depth bound, and the
+    // nodes whose lowering was cut by it, with the depth they were asked at
+    // (kept for one outermost call).
+    int lower_type_depth_ = 0;
+    long lower_type_bound_hits_ = 0;
+    std::unordered_map<LowerTypeCacheKey, int, LowerTypeCacheKeyHash> lower_type_cuts_;
     // Two-pass refactor: pre-computed per-call-site
     // overload-resolution result, keyed by AST Node*. Populated by
     // `bind_callsites_in_body` at the start of each `lower_bodies`

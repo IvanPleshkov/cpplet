@@ -2405,7 +2405,18 @@ static bool holds_decltype(const Node& n, bool through_aliases) {
     return false;
 }
 
+// A member alias that names the next instance (`R<N>::type` as `typename
+// R<N - 1>::type`) is followed that far; an endless chain is reported by the
+// instantiation of its classes.
+constexpr int kMaxMemberChain = 512;
+thread_local int g_member_chain = 0;
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
+    struct Level {
+        Level() { ++g_member_chain; }
+        ~Level() { --g_member_chain; }
+    } level;
+    if (g_member_chain > kMaxMemberChain) return nullptr;
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
     // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
