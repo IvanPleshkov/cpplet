@@ -220,7 +220,7 @@ Val FunctionBuilder::convert_data_member(const IrNode& n, const IrNode& e) {
 Reg FunctionBuilder::member_truth(const IrNode& n) {
     const TypePtr t = strip_ref(n.type);
     if (is_member_function_pointer(t)) return names_member_fn(load_member_fn(object_value(n)), &n);
-    return compare(Op::Ne, scalar(n).reg, constant(pointer_int(*mb_.out), -1));
+    return compare_const(Op::Ne, scalar(n).reg, -1);
 }
 
 // [expr.eq]/4: equal when both are null or name the same member.
