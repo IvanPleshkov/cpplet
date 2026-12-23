@@ -382,6 +382,9 @@ bool ctor_templates_provably_unguarded(const Class* cls);
 // node carries no `DeclModifierList` — the wrapper is the PARENT of the
 // template's declaration — so its `Function::is_explicit` cannot say;
 // the class body, where the specifier is written, can.
+// The constructor template `member` (a TemplateDecl) is `explicit`, its
+// condition not proven false.
+bool ctor_template_is_explicit(const Node& member, const target::TargetInfo& ti);
 void count_ctor_templates_by_explicitness(const Class* cls,
                                           std::size_t& explicit_n,
                                           std::size_t& plain_n, const target::TargetInfo& ti);

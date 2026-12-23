@@ -7070,9 +7070,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 && (ctor_decl_is_explicit(ctor, module_->target.info)
                     || (!ctor->is_template_instance
                         && every_ctor_template_is_explicit(class_t->class_def, module_->target.info)))) {
-                if (!blocked_explicit) blocked_explicit = ctor;
-                ctor = nullptr;
-                explicit_tmpl_refused = true;
+                Function* const refused = ctor;
+                ctor = try_converting_ctor_template(class_t->class_def, ctor_args,
+                                                    deduce_src, cat);
+                if (ctor && ctor_signature_is_copy_or_move(*ctor, class_t->class_def))
+                    ctor = nullptr;
+                if (!ctor) {
+                    if (!blocked_explicit) blocked_explicit = refused;
+                    explicit_tmpl_refused = true;
+                }
             }
             // #1940 — a miss is a FACT about the (class, argument-type)
             // pair only when the deduction actually saw that argument

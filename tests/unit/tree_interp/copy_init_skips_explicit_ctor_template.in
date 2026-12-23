@@ -1,0 +1,22 @@
+struct S { int k; template<class T> explicit S(T*) : k(1) {} template<class T> S(const T&) : k(2) {} };
+struct Two { int k; template<class T> explicit Two(T&&) : k(1) {} template<class T> Two(const T&, int = 0) : k(2) {} };
+int f(S s) { return s.k; }
+int h(const S& s) { return s.k; }
+S r(int* p) { return p; }
+struct Hold { S s = nullptr == nullptr; int* q = nullptr; S t = q; };
+S g = (int*)nullptr;
+int main() {
+    int i = 0;
+    S a(&i); if (a.k != 1) return 50;
+    S b = i; if (b.k != 2) return 51;
+    if (f(&i) != 2 || h(&i) != 2) return 52;
+    if (r(&i).k != 2) return 53;
+    S c = S(&i); if (c.k != 1) return 54;
+    S d{&i}; if (d.k != 1) return 55;
+    if (static_cast<S>(&i).k != 1 || ((S)&i).k != 1) return 56;
+    Two t(5); if (t.k != 1) return 57;
+    Two u = 5; if (u.k != 2) return 58;
+    if (g.k != 2 || Hold{}.t.k != 2) return 59;
+    S arr[] = {&i, i}; if (arr[0].k != 2) return 60;
+    return 42;
+}

@@ -3094,6 +3094,12 @@ private:
         CtorTemplateConstraints constraints =
             CtorTemplateConstraints::Decide,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // [over.match.copy]/1 — for a copy-initialisation whose best template
+    // is `explicit`: the class's other constructor templates alone. Null
+    // when none of them takes the arguments.
+    Function* try_converting_ctor_template(Class* cls, const Node& args_holder,
+                                           const Node& loc_src, InitCategory first_arg_cat);
+    bool converting_ctor_templates_only_ = false;   // read once, by the next selection
     // #1873 — the two halves of the above: a ctor template the class
     // declares ITSELF, and one it INHERITS through `using B::B;`
     // ([namespace.udecl]/13 — B's constructor templates are candidates
@@ -4288,6 +4294,11 @@ private:
     // `forced_dealloc` / `dealloc_extra`: its matching placement
     // deallocation function ([expr.new]/28-29), if any, and the same
     // argument lowered again for it.
+    // One argument of a new-placement: its value and the expression.
+    struct PlacementArg {
+        IrNodePtr value;
+        const Node* ast = nullptr;
+    };
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n,
                                        const Function* forced = nullptr,
                                        std::vector<PlacementArg> extra_args = {},
@@ -4302,11 +4313,6 @@ private:
     // The argument of the storage form, lowered before the form was known.
     IrNodePtr placed_arg_;
     // #2471 — `new (std::nothrow) T(args)` and every new-placement whose
-    // One argument of a new-placement: its value and the expression.
-    struct PlacementArg {
-        IrNodePtr value;
-        const Node* ast = nullptr;
-    };
     // one argument is a named CLASS object: null when the argument is no
     // such object (an address: the placement form proper).
     IrNodePtr lower_new_with_class_placement_arg(const Node& n);

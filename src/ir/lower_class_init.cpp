@@ -4570,6 +4570,19 @@ Function* Lowerer::try_instantiate_ctor_template(
         cls, args_holder, loc_src, constraints, first_arg_cat);
 }
 
+Function* Lowerer::try_converting_ctor_template(Class* cls, const Node& args_holder,
+                                                const Node& loc_src,
+                                                InitCategory first_arg_cat) {
+    std::size_t explicit_n = 0, plain_n = 0;
+    callable_select::count_ctor_templates_by_explicitness(cls, explicit_n, plain_n,
+                                                          module_->target.info);
+    if (explicit_n == 0 || plain_n == 0) return nullptr;
+    converting_ctor_templates_only_ = true;
+    Function* f = try_instantiate_own_ctor_template(
+        cls, args_holder, loc_src, CtorTemplateConstraints::Decide, first_arg_cat);
+    return f && !f->is_explicit ? f : nullptr;
+}
+
 // #1873 — [namespace.udecl]/13: `using B::B;` makes B's constructor
 // TEMPLATES candidates of the derived class too. Only B's concrete
 // ctors had forwarders (`synthesize_implicit_constructors`), so a
@@ -4789,6 +4802,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints, InitCategory first_arg_cat,
         bool copy_candidate) {
+    const bool converting_only = std::exchange(converting_ctor_templates_only_, false);
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -5235,6 +5249,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             }
         }
         if (!wrapped) continue;
+        if (converting_only
+            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
+            continue;
         pass1.push_back({member.get(), rvalue_bind_score(wrapped),
                          pass1.size()});
     }
@@ -5304,6 +5321,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // picker returning neither. CB-143.
     std::vector<const Node*> viable;   // TemplateDecl nodes
     for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
+        if (converting_only
+            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
+            continue;
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap m;
         SubstitutionPackMap pm;
@@ -6605,7 +6625,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         };
         if (out.ctor && !allow_explicit && out.ctor->is_explicit
             && !source_conversion_unmodelled()) {
-            out.ctor = nullptr;
+            out.ctor = try_converting_ctor_template(cls, args_holder, loc_src,
+                                                    InitCategory::AsWritten);
         }
         // #3124 r3 — a template the rescue crowned through a
         // user-defined conversion meets the non-template the `allow_udc`
