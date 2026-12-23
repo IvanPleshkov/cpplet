@@ -3481,6 +3481,63 @@ private:
                  + " ([new.delete.single]/10: the forms must match)");
         gmem().release(g);
     }
+    // `std::malloc` / `aligned_alloc` (align != 0), `realloc`, `free`.
+    // `realloc` is always a move, so that a pointer into the old block is
+    // caught; of size 0 it frees and gives null, as glibc does.
+    GuestAddr malloc_block(std::uint64_t size, std::uint64_t align) {
+        // More than any program here can use: "no storage", not a host
+        // that runs out of memory.
+        if (size > (std::uint64_t{1} << 32) || size > max_object_size()) return {};
+        return gmem().allocate(size, std::max<std::uint64_t>(align, tinfo().default_new_align),
+                               mem::BlockKind::Malloc, nullptr);
+    }
+    std::uint64_t max_object_size() {
+        const std::uint64_t bytes = tinfo().pointer_rep(::target::AddressSpace::Data).size;
+        return (std::uint64_t{1} << (bytes * 8 - 1)) - 1;
+    }
+    void malloc_family(const Function& fn, const std::vector<Value>& args, Value& out) {
+        const std::string nm(fn.intrinsic == Intrinsic::Malloc ? "std::malloc"
+                             : fn.intrinsic == Intrinsic::Realloc ? "std::realloc" : "std::free");
+        if (const_eval_) boom("`" + nm + "` in a constant expression");
+        const auto u64 = [](const Value& v) { return static_cast<std::uint64_t>(to_wide(v).lo); };
+        out = Value{};
+        out.type = fn.return_type;
+        if (fn.intrinsic == Intrinsic::Malloc) {
+            out = gptr_val(fn.return_type, malloc_block(u64(args.at(0)), u64(args.at(1))));
+            return;
+        }
+        GuestAddr old;
+        mem::Block* b = nullptr;
+        if (to_bool(args.at(0))) {
+            if (!is_gptr(args[0])) boom("`" + nm + "` of a pointer `std::malloc` did not return");
+            old = ir::get<GuestAddr>(args[0].payload);
+            b = gmem().block_for(old);
+            if (!b)
+                boom("`" + nm + "` of "
+                     + (old.prov && gmem().space().issued(old.prov)
+                            ? "storage already released (a double free)"
+                            : "a pointer `std::malloc` did not return"));
+            if (b->kind != mem::BlockKind::Malloc)
+                boom("`" + nm + "` of a pointer `std::malloc` did not return ("
+                     + mem::block_kind_name(b->kind) + " storage)");
+            if (b->base != old.addr) boom("`" + nm + "` of an interior pointer");
+        }
+        if (fn.intrinsic == Intrinsic::Realloc) {
+            const std::uint64_t size = u64(args.at(1));
+            GuestAddr moved;
+            if (size != 0 || !b) {
+                moved = malloc_block(size, 0);
+                out = gptr_val(fn.return_type, moved);
+                if (!b || !moved.addr) return;   // (no storage: the old block stays)
+                const std::uint64_t n = std::min(size, gmem().block_for(old)->size);
+                if (n != 0)
+                    gmem().copy(moved, old, n, [&](const std::string& w) { boom(nm + ": " + w); });
+            } else {
+                out = gptr_val(fn.return_type, moved);
+            }
+        }
+        if (b) gmem().release(old);
+    }
     std::unordered_map<const Function*, AllocFnForm> alloc_fn_forms_;
     bool try_intrinsic(const Function& fn, const std::vector<Value>& args,
                        Value& out) {
@@ -3494,6 +3551,11 @@ private:
             // #2300 T7d-2b review r1 B2 — a call of a replaceable global
             // allocation function the program did not replace.
             global_allocation_function(fn, args, out);
+            return true;
+        case Intrinsic::Malloc:
+        case Intrinsic::Realloc:
+        case Intrinsic::Free:
+            malloc_family(fn, args, out);
             return true;
         case Intrinsic::AtExit: {
             Function* const* f = args.empty() ? nullptr : ir::get_if<Function*>(&args[0].payload);
@@ -8127,6 +8189,8 @@ private:
                                         ? " (automatic storage)"
                                     : b->kind == mem::BlockKind::Exception
                                         ? " (an exception object)"
+                                    : b->kind == mem::BlockKind::Malloc
+                                        ? " (storage from `std::malloc`)"
                                     : b->kind == mem::BlockKind::OperatorNewArray
                                         ? " (storage from `operator new[]`, which this "
                                           "delete-expression would release through "

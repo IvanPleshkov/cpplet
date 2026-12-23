@@ -17,6 +17,9 @@ struct Named {
 
 // Every intrinsic but the allocation functions, in the enumeration's order.
 constexpr Named kNamed[] = {
+    {Intrinsic::Malloc, "__cpplet_malloc"},
+    {Intrinsic::Realloc, "__cpplet_realloc"},
+    {Intrinsic::Free, "__cpplet_free"},
     {Intrinsic::Terminate, "__cpplet_terminate"},
     {Intrinsic::AtExit, "__cpplet_at_exit"},
     {Intrinsic::Exit, "__cpplet_exit"},

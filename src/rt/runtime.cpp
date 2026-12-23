@@ -613,6 +613,11 @@ void* cpl_allocate(std::size_t size, std::size_t align) {
     return p;
 }
 void cpl_release(void* p) { std::free(p); }
+// `align` 0: what `std::malloc` gives.
+void* cpl_malloc(std::size_t size, std::size_t align) {
+    return align == 0 ? std::malloc(size) : std::aligned_alloc(align, size);
+}
+void* cpl_realloc(void* p, std::size_t size) { return std::realloc(p, size); }
 
 // [expr.dynamic.cast]/8: `object`, a `source` whose vptr is `vptr`,
 // converted to the `target` it is a part of, or null.

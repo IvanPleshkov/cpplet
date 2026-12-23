@@ -1,0 +1,63 @@
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <new>
+int news = 0;
+void* operator new(std::size_t n) { ++news; if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+struct S { int a; double b; S(int x) : a(x), b(x * 2.0) {} };
+int by_value(const void* a, const void* b) {
+    const int x = *static_cast<const int*>(a), y = *static_cast<const int*>(b);
+    return x < y ? -1 : x > y;
+}
+struct Wide { char pad[70]; int key; };
+int by_key(const void* a, const void* b) {
+    return static_cast<const Wide*>(a)->key - static_cast<const Wide*>(b)->key;
+}
+int main() {
+    int* p = static_cast<int*>(std::malloc(4 * sizeof(int)));
+    if (!p) return 50;
+    for (int i = 0; i < 4; ++i) p[i] = i * i;
+    p = static_cast<int*>(std::realloc(p, 100 * sizeof(int)));
+    if (p[3] != 9 || p[2] != 4) return 51;
+    p[99] = 7;
+    p = static_cast<int*>(std::realloc(p, 2 * sizeof(int)));
+    if (p[1] != 1) return 52;
+    std::free(p);
+    std::free(nullptr);
+    int* z = static_cast<int*>(std::calloc(8, sizeof(int)));
+    for (int i = 0; i < 8; ++i) if (z[i] != 0) return 53;
+    std::free(z);
+    if (std::calloc(static_cast<std::size_t>(-1) / 2, 4)) return 54;
+    void* al = std::aligned_alloc(64, 128);
+    if (reinterpret_cast<std::uintptr_t>(al) % 64 != 0) return 55;
+    std::free(al);
+    void* n = std::realloc(nullptr, 3);
+    if (!n) return 56;
+    std::free(n);
+    S* s = new S(4);
+    if (news != 1 || s->a != 4 || s->b != 8.0) return 57;
+    delete s;
+    void* raw = std::malloc(sizeof(S));
+    S* t = new (raw) S(5);
+    if (t->b != 10.0) return 58;
+    t->~S();
+    std::free(raw);
+    void* e = std::malloc(0);
+    std::free(e);
+    int v[] = {5, 3, 9, -1, 0, 3, 8, 2};
+    std::qsort(v, 8, sizeof(int), by_value);
+    for (int i = 1; i < 8; ++i) if (v[i - 1] > v[i]) return 59;
+    int key = 8;
+    int* found = static_cast<int*>(std::bsearch(&key, v, 8, sizeof(int), by_value));
+    if (found != v + 6) return 60;
+    key = 4;
+    if (std::bsearch(&key, v, 8, sizeof(int), by_value)) return 61;
+    Wide w[5] = {};
+    for (int i = 0; i < 5; ++i) { w[i].key = (i * 3) % 5; w[i].pad[69] = static_cast<char>('a' + w[i].key); }
+    std::qsort(w, 5, sizeof(Wide), by_key);
+    for (int i = 0; i < 5; ++i) if (w[i].key != i || w[i].pad[69] != 'a' + i) return 62;
+    std::qsort(v, 0, sizeof(int), by_value);
+    return 42;
+}

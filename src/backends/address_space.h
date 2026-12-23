@@ -61,7 +61,8 @@ enum class BlockKind : std::uint8_t {
     // #2300 T7d-2b review r1 B2 — raw storage a call of the replaceable
     // global `operator new` / `operator new[]` returned ([new.delete]):
     // no object, no type; released only by the matching `operator delete`.
-    OperatorNew, OperatorNewArray
+    OperatorNew, OperatorNewArray,
+    Malloc      // what `std::malloc` and its family returned
 };
 // Does a block of this kind hold data (bytes a load or store may reach)?
 inline bool holds_data(BlockKind k) {

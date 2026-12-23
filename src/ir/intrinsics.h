@@ -25,6 +25,12 @@ enum class Intrinsic : std::uint8_t {
     OperatorDelete,
     OperatorDeleteArray,
 
+    // The storage of `std::malloc` and its family: apart from the
+    // allocation functions above, which a program may define through it.
+    Malloc,
+    Realloc,
+    Free,
+
     // Ending the program.
     Terminate,
     AtExit,

@@ -19,6 +19,9 @@ struct RuntimeCall {
 };
 using I = ir::Intrinsic;
 constexpr RuntimeCall kCalls[] = {
+    {I::Malloc, "cpl_malloc", "pzz"},
+    {I::Realloc, "cpl_realloc", "ppz"},
+    {I::Free, "cpl_release", "vp"},
     {I::Terminate, "cpl_terminate", "v"},
     {I::Memmove, "cpl_memmove", "vppz"},
     {I::Memcpy, "cpl_memcpy", "vppz"},

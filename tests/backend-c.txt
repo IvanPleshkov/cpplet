@@ -82,6 +82,7 @@ tests/unit/tree_interp/t7a_ub_uaf_exposed_quarantine_diagnosed.in undefined: rea
 tests/unit/tree_interp/t7a_ub_uaf_reused_address_diagnosed.in undefined: reads an object after its lifetime
 tests/unit/tree_interp/t7a_ub_uninit_read_diagnosed.in undefined: reads an uninitialised object
 tests/unit/tree_interp/t7a_ub_use_after_free_diagnosed.in undefined: reads an object after its lifetime
+tests/std/cstdlib/malloc_use_after_free_traps.in undefined: reads an object after its lifetime
 tests/unit/tree_interp/t7c2b_ub_bit_cast_indeterminate_diagnosed.in undefined: reads an uninitialised object
 tests/unit/tree_interp/t7c2c_ub_dangling_returned_local_diagnosed.in undefined: reads an object after its lifetime
 tests/unit/tree_interp/t7c2c_ub_reference_member_dangling_diagnosed.in undefined: reads an object after its lifetime

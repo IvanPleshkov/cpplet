@@ -227,15 +227,27 @@ inline int unsetenv(const char* name) {
 int system(const char* command) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/memory/c/malloc
-void* malloc(size_t size) { throw 0; }
+// (`__cpplet_malloc`: <cstring>)
+extern "C" void* __cpplet_realloc(void* ptr, size_t size);
+extern "C" void __cpplet_free(void* ptr);
+inline void* malloc(size_t size) noexcept { return __cpplet_malloc(size, 0); }
 // https://en.cppreference.com/w/cpp/memory/c/calloc
-void* calloc(size_t num, size_t size) { throw 0; }
+inline void* calloc(size_t num, size_t size) noexcept {
+    if (size != 0 && num > (size_t)-1 / size) return nullptr;
+    void* p = __cpplet_malloc(num * size, 0);
+    if (p) memset(p, 0, num * size);
+    return p;
+}
 // https://en.cppreference.com/w/cpp/memory/c/realloc
-void* realloc(void* ptr, size_t new_size) { throw 0; }
+inline void* realloc(void* ptr, size_t new_size) noexcept { return __cpplet_realloc(ptr, new_size); }
 // https://en.cppreference.com/w/cpp/memory/c/free
-void free(void* ptr) { throw 0; }
+inline void free(void* ptr) noexcept { __cpplet_free(ptr); }
 // https://en.cppreference.com/w/cpp/memory/c/aligned_alloc
-void* aligned_alloc(size_t alignment, size_t size) { throw 0; }
+// An alignment that is no power of two gives null.
+inline void* aligned_alloc(size_t alignment, size_t size) noexcept {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) return nullptr;
+    return __cpplet_malloc(size, alignment);
+}
 
 // https://en.cppreference.com/w/cpp/string/byte/atoi
 // Parse leading whitespace, optional sign, then decimal digits.
@@ -481,11 +493,56 @@ inline int rand() {
 inline void srand(unsigned seed) { __rand_detail::seed_ = seed; }
 
 // https://en.cppreference.com/w/cpp/algorithm/bsearch
-// Stays stubbed — byte-level pointer arithmetic on `unsigned char*`
-// over int-sized elements gives wrong results in tree-interp.
-void* bsearch(const void* key, const void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) { throw 0; }
+inline void* bsearch(const void* key, const void* base, size_t num, size_t size,
+                     int (*compar)(const void*, const void*)) {
+    const unsigned char* first = static_cast<const unsigned char*>(base);
+    while (num != 0) {
+        const unsigned char* middle = first + num / 2 * size;
+        const int order = compar(key, middle);
+        if (order == 0) return const_cast<unsigned char*>(middle);
+        if (order > 0) {
+            first = middle + size;
+            num -= num / 2 + 1;
+        } else {
+            num /= 2;
+        }
+    }
+    return nullptr;
+}
 // https://en.cppreference.com/w/cpp/algorithm/qsort
-void qsort(void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) { throw 0; }
+// Heapsort: in place, and no order of the input is a slow one.
+namespace __qsort_detail {
+inline void swap(unsigned char* a, unsigned char* b, size_t size) {
+    unsigned char part[64];
+    while (size != 0) {
+        const size_t n = size < sizeof(part) ? size : sizeof(part);
+        memcpy(part, a, n);
+        memcpy(a, b, n);
+        memcpy(b, part, n);
+        a += n;
+        b += n;
+        size -= n;
+    }
+}
+inline void sift(unsigned char* base, size_t from, size_t num, size_t size,
+                 int (*compar)(const void*, const void*)) {
+    while (from * 2 + 1 < num) {
+        size_t child = from * 2 + 1;
+        if (child + 1 < num && compar(base + child * size, base + (child + 1) * size) < 0) ++child;
+        if (compar(base + from * size, base + child * size) >= 0) return;
+        swap(base + from * size, base + child * size, size);
+        from = child;
+    }
+}
+}
+inline void qsort(void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) {
+    unsigned char* first = static_cast<unsigned char*>(base);
+    for (size_t i = num / 2; i != 0; --i) __qsort_detail::sift(first, i - 1, num, size, compar);
+    for (size_t left = num; left > 1; --left) {
+        __qsort_detail::swap(first, first + (left - 1) * size, size);
+        __qsort_detail::sift(first, 0, left - 1, size, compar);
+    }
+}
 
 // https://en.cppreference.com/w/cpp/numeric/math/abs
 inline int abs(int n) noexcept { return n < 0 ? -n : n; }

@@ -45,6 +45,7 @@ const char* block_kind_name(BlockKind k) {
         case BlockKind::Exception: return "exception object";
         case BlockKind::OperatorNew: return "operator new";
         case BlockKind::OperatorNewArray: return "operator new[]";
+        case BlockKind::Malloc: return "malloc";
     }
     return "?";
 }

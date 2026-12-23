@@ -1,0 +1,8 @@
+// The interpreter catches a use of storage `std::free` took back.
+#include <cstdlib>
+int main() {
+    int* p = static_cast<int*>(std::malloc(sizeof(int)));
+    *p = 5;
+    std::free(p);
+    return *p;
+}
