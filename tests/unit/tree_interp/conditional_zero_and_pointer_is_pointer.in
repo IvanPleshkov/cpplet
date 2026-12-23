@@ -1,0 +1,30 @@
+// [expr.cond]/7.3, [expr.type]/4.1 — `c ? 0 : p` has the type of `p`.
+int g[3] = {4, 5, 6};
+int twice(int v) { return 2 * v; }
+int run(bool c) {
+    int a[3] = {4, 5, 6};
+    int* p = c ? 0 : a;
+    if (p != (c ? nullptr : &a[0])) return 50;
+    p = c ? 0 : g + 1;
+    if (!c && *p != 5) return 51;
+    p = c ? &a[2] : 0;
+    if (c && *p != 6) return 52;
+    const int* q = c ? 0 : &a[1];
+    if (!c && *q != 5) return 53;
+    int (*f)(int) = c ? 0 : twice;
+    if (!c && f(21) != 42) return 54;
+    if (sizeof(c ? 0 : a) != sizeof(int*)) return 56;
+    if ((c ? 0 : g) == (c ? g : 0)) return 57;
+    if (!c && (c ? 0 : a)[2] != 6) return 58;
+    int* const* pp = c ? 0 : &p;
+    if (!c && *pp != p) return 59;
+    int n = 0;
+    p = c ? 0 : (n++, (n++, a));
+    if (n != (c ? 0 : 2) || p != (c ? nullptr : a)) return 60;
+    return 0;
+}
+int main() {
+    if (int e = run(false)) return e;
+    if (int e = run(true)) return e + 20;
+    return 42;
+}

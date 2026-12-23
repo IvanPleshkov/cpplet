@@ -3174,6 +3174,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // pointer's ([expr.cond]/7.3), as `c ? pm : 0` already
                     // takes; base_adjust makes the arm the null value.
                     out->type = et;
+                } else if (then_e && then_e->kind == IrKind::IntConst
+                           && then_e->int_value == 0 && et
+                           && et->kind == TypeKind::Pointer) {
+                    // The same for an object or function pointer, `c ? 0 : p`:
+                    // typed `int`, the generated C cut the pointer to 32 bits.
+                    then_e->kind = IrKind::NullPtrConst;
+                    then_e->type = et;
+                    out->type = et;
                 } else if (then_e && then_e->kind == IrKind::NullPtrConst
                            && et && (et->kind == TypeKind::Pointer || et->member_of)) {
                     // #1940 — [expr.cond]/7.3 + [expr.type]/4.1: the
