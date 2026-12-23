@@ -1,0 +1,16 @@
+template<class T> auto me() { enum E { a }; return a; }
+template<class T> auto mf() { enum E { a }; E e = a; return e; }
+template<class T> auto mg() { enum class E { a }; return E::a; }
+template<class T> auto mh() { enum E { a }; return E(0); }
+template<class T> struct S { enum E { a }; auto f() { return a; } auto g() { enum F { b }; return b; } };
+int main() {
+    int r = 0;
+    if (__is_same(decltype(me<int>()), decltype(me<long>()))) r += 1;
+    if (__is_same(decltype(mf<int>()), decltype(mf<long>()))) r += 2;
+    if (__is_same(decltype(mg<int>()), decltype(mg<long>()))) r += 4;
+    if (__is_same(decltype(mh<int>()), decltype(mh<long>()))) r += 8;
+    if (__is_same(decltype(S<int>().f()), decltype(S<long>().f()))) r += 16;
+    if (__is_same(decltype(S<int>().g()), decltype(S<long>().g()))) r += 32;
+    if (!__is_same(decltype(me<int>()), decltype(me<int>()))) r += 64;
+    return r == 0 ? 42 : 50 + r;
+}

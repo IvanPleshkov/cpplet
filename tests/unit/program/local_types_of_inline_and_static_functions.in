@@ -1,0 +1,11 @@
+// A type local to an inline function is one type in every TU; one local to a
+// `static` function belongs to its TU.
+#include "aux_local_types_two_tu.h"
+static int own() { struct L {}; return id(L{}); }
+int main() {
+    if (shared() != 1) return 50;
+    if (own() != 1) return 51;
+    const int r = other();
+    if (r != 21) return r;
+    return 42;
+}

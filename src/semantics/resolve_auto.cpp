@@ -2176,10 +2176,19 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     return result;
 }
 
+// `in_template`: `fd` is a template's own declaration, not an instance.
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
-                      const InstanceRegistry* reg) {
+                      const InstanceRegistry* reg, bool in_template) {
     NodePtr inferred = infer_func_def_return(fd, st, outer_scope, reg);
     if (!inferred) return false;
+    if (in_template) {
+        // `auto f() { enum E { a }; return a; }`: every specialization has an
+        // `E` of its own ([temp.spec.general]/2), so each deduces its own.
+        LocalAliasSet aliases;
+        LocalTypeSet types;
+        collect_body_local_aliases(*fd.children[3], aliases, types);
+        if (names_body_local_type(*inferred, types)) return false;
+    }
     fd.children[0] = std::move(inferred);
     st.deduced_returns.insert(&fd);
     return true;
@@ -2191,12 +2200,13 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
 // own scope binding (Block, FuncDef body, ClassDecl, …), that scope
 // becomes the enclosing scope for its children.
 int walk(Node& n, SymbolTable& st, const Scope* current,
-         const InstanceRegistry* reg) {
+         const InstanceRegistry* reg, bool in_template = false) {
     int changed = 0;
+    if (n.kind == NodeKind::TemplateDecl) in_template = true;
     if (n.kind == NodeKind::VarDecl) {
         if (resolve_var_decl(n, st, current, reg)) ++changed;
     } else if (n.kind == NodeKind::FuncDef) {
-        if (resolve_func_def(n, st, current, reg)) ++changed;
+        if (resolve_func_def(n, st, current, reg, in_template)) ++changed;
     } else if (n.kind == NodeKind::StructuredBindingDecl) {
         // #1231 — a structured binding's per-binding type is a DEDUCED
         // type like any other `auto`, and belongs in the same fixpoint.
@@ -2215,10 +2225,10 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
     const Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     // #2723 — a template's body is not checked (g_check_placeholders).
-    PlaceholderCheckScope in_template(
+    PlaceholderCheckScope no_check_in_template(
         g_check_placeholders && n.kind != NodeKind::TemplateDecl);
     for (auto& c : n.children) {
-        if (c) changed += walk(*c, st, child_scope, reg);
+        if (c) changed += walk(*c, st, child_scope, reg, in_template);
     }
     return changed;
 }

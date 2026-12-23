@@ -1,0 +1,22 @@
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> struct Box { struct F { int v; }; enum G { g }; static F sk() { return F{1}; } static auto en() { return g; } };
+enum { M = 1 };
+template<class T> int id(T) { static int n = 0; return ++n; }
+int f(int) { enum E { L }; return id(L); }
+int f(long) { enum E { L }; return id(L); }
+int blocks() { int r = 0; { enum E { L }; r += id(L); } { enum E { L }; r += id(L); } return r; }
+template<class T> struct S { enum : T { K = 1 }; };
+int main() {
+    if (!same<decltype(Box<int>::sk()), Box<int>::F>::value) return 50;
+    if (!same<decltype(Box<int>::en()), Box<int>::G>::value) return 51;
+    if (same<decltype(Box<int>::en()), Box<long>::G>::value) return 52;
+    if (f(1) != 1 || f(1L) != 1) return 53;
+    if (blocks() != 2) return 54;
+    if (id(M) != 1) return 55;
+    auto l = [] { enum { M }; return id(M); };
+    if (l() != 1) return 56;
+    if (id(S<int>::K) != 1 || id(S<long long>::K) != 1) return 57;
+    if (same<decltype(S<int>::K), decltype(S<long long>::K)>::value) return 58;
+    return 42;
+}

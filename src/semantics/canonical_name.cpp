@@ -111,6 +111,54 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
     owners.append_reversed(out);
 }
 
+// Two types local to functions of one spelling are two types: `f(int)` and
+// `f(long)` each with an `E`, and one function with an `E` in each of two
+// blocks. The first of them is spelled as if it were the only one; a later
+// one carries its number.
+//
+// The overload: definitions spelled like `fs`'s own (`t<char>` is not `t`)
+// before it in its scope.
+static std::size_t earlier_function_definitions(const Scope& fs) {
+    if (!fs.parent || !fs.ast_node) return 0;
+    for (const auto& entry : fs.parent->by_name) {
+        std::size_t before = 0;
+        bool here = false;
+        for (const ::Declaration* f : entry.second) {
+            if (!f || f->kind != DeclKind::Function || !f->ast_node) continue;
+            if (f->ast_node == fs.ast_node) { here = true; break; }
+            if (f->ast_node->kind == NodeKind::FuncDef && f->ast_node->children.size() >= 2
+                && f->ast_node->children[1]
+                && f->ast_node->children[1]->text == fs.ast_node->children[1]->text)
+                ++before;
+        }
+        if (here) return before;
+    }
+    return 0;
+}
+
+// The block: types of the name declared in scopes of the function before
+// `own`, in source order. True when `own` was reached.
+static bool count_earlier_local_types(const Scope& s, const Scope& own,
+                                      std::string_view name, std::size_t& before) {
+    if (&s == &own) return true;
+    const auto it = s.by_name.find(name);
+    if (it != s.by_name.end()) {
+        for (const ::Declaration* t : it->second) {
+            if (t && t->kind == DeclKind::Type && t->ast_node
+                && (t->ast_node->kind == NodeKind::ClassDecl
+                    || t->ast_node->kind == NodeKind::EnumDecl)) {
+                ++before;
+                break;
+            }
+        }
+    }
+    for (const Scope* c : s.children) {
+        if (!c || c->kind != ScopeKind::Block) continue;
+        if (count_earlier_local_types(*c, own, name, before)) return true;
+    }
+    return false;
+}
+
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace) {
     // Collect enclosing classes innermost-first. A real nested class or
@@ -185,7 +233,12 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
             || d.ast_node->kind == NodeKind::EnumDecl);
     OwnerNames ns;
     if (is_class_or_enum) {
-        for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
+        // `a::g()` and `b::g()`: the namespace of a local type is its
+        // function's.
+        const Scope* from = s;
+        while (from && from->kind != ScopeKind::Namespace && from->kind != ScopeKind::Global)
+            from = from->parent;
+        for (const Scope* p = from; p && p->kind == ScopeKind::Namespace;
              p = p->parent) {
             if (p->is_unnamed_namespace) {
                 ns.push_back("{anonymous}");
@@ -301,7 +354,26 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                 }
                 fowners.append_reversed(fn_prefix);
                 fn_prefix += fname;
-                fn_prefix += "()::";
+                fn_prefix += "()";
+                if (const std::size_t k = earlier_function_definitions(*fs)) {
+                    fn_prefix += '$';
+                    fn_prefix += std::to_string(k);
+                }
+                // The type the block itself declares: `d`, or the local
+                // class it is nested in.
+                const ::Declaration* local = &d;
+                while (local->owning_scope && local->owning_scope->kind == ScopeKind::Class
+                       && local->owning_scope->owning_decl) {
+                    local = local->owning_scope->owning_decl;
+                }
+                std::size_t block = 0;
+                if (local->owning_scope
+                    && count_earlier_local_types(*fs, *local->owning_scope, local->name, block)
+                    && block != 0) {
+                    fn_prefix += "$b";
+                    fn_prefix += std::to_string(block);
+                }
+                fn_prefix += "::";
             }
         }
     }
