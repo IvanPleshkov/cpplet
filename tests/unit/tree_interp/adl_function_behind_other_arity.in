@@ -1,0 +1,21 @@
+namespace N { struct S { int v; }; int h(S, long) { return 1; } template<class T> int t(T, int, int) { return 5; }
+  enum E { e }; int k(E) { return 6; } }
+struct F { int v; friend int fr(F f, int k) { return f.v + k; } };
+int h(N::S, int) { return 2; }
+int fr() { return 0; }
+template<class T> int callit(T t) { return h(t, 0); }
+namespace Z { int h(int) { return 3; } int t() { return 0; } int k(int, int) { return 0; }
+  int use(N::S s) { return h(s, 0L); } int use2(N::S s) { return t(s, 1, 2); } int use3() { return k(N::e); }
+  template<class T> int use4(T s) { return h(s, 0L); } }
+int main() {
+  N::S s{0};
+  if (h(s, 0) != 2) return 50;
+  if (callit(s) != 2) return 51;
+  if (Z::use(s) != 1) return 52;
+  if (h(s, 0L) != 1) return 53;
+  if (Z::use2(s) != 5) return 54;
+  if (Z::use3() != 6) return 55;
+  if (fr(F{40}, 2) != 42) return 56;
+  if (Z::use4(s) != 1) return 57;
+  return 42;
+}

@@ -1,4 +1,5 @@
 #include "semantics/validate_redefinitions.h"
+#include "semantics/validate_pointer_init.h"
 #include "parser/literal_value.h"
 #include "parser/rule_helpers.h"
 
@@ -718,9 +719,55 @@ struct Checker {
         Arity a = arity_of(child_at(*d->ast_node, 2));
         if (!a.usable) return;
 
+        // #1675 — [basic.lookup.argdep]/1: a namespace-scope function found
+        // here does not hide the functions of the arguments' own
+        // namespaces; one of those may take these arguments.
+        const ScopeKind home = d->owning_scope ? d->owning_scope->kind : ScopeKind::Global;
+        if ((home == ScopeKind::Namespace || home == ScopeKind::Global)
+            && declares_other_free_function(*d)) {
+            for (const auto& arg : args->children)
+                if (!argument_cannot_add_adl(st, *arg, scope_in(n, outer))) return;
+        }
+
         report_arity(n, std::string(callee->text), a, args->children.size(),
                      "function");
     }
+
+    // Is a function of `d`'s name, other than `d`, declared in some
+    // namespace or as a friend of some class?
+    bool declares_other_free_function(const Declaration& d) {
+        if (!free_functions_collected) {
+            free_functions_collected = true;
+            if (const Node* root = st.tu_root())
+                collect_free_functions(*root, /*in_class=*/false, /*is_friend=*/false);
+        }
+        const auto it = free_functions.find(std::string(d.name));
+        if (it == free_functions.end()) return false;
+        for (const Node* fn : it->second)
+            if (fn != d.ast_node) return true;
+        return false;
+    }
+
+    void collect_free_functions(const Node& n, bool in_class, bool is_friend) {
+        if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl) {
+            const Node* name = child_at(n, 1);
+            if (name && name->kind == NodeKind::NameRef && (!in_class || is_friend))
+                free_functions[std::string(name->text)].push_back(&n);
+            in_class = is_friend = false;
+        } else if (n.kind == NodeKind::ClassBody) {
+            in_class = true;
+            is_friend = false;
+        } else if (n.kind == NodeKind::DeclModifierList) {
+            for (const auto& c : n.children)
+                if (c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend)
+                    is_friend = true;
+        }
+        for (const auto& c : n.children)
+            if (c) collect_free_functions(*c, in_class, is_friend);
+    }
+
+    std::unordered_map<std::string, std::vector<const Node*>> free_functions;
+    bool free_functions_collected = false;
 
     // ---- [basic.def.odr]/1 — redefinitions ---------------------------
 
