@@ -1,0 +1,76 @@
+// [temp.deduct.general]/8: `class = decltype(a @ b)` removes the template when
+// neither a built-in operator nor an operator function takes the operands.
+#include <compare>
+
+template<class T> T&& dv();
+
+template<class T, class U, class = decltype(dv<const T&>() == dv<const U&>())>
+constexpr bool eq(int) { return true; }
+template<class T, class U> constexpr bool eq(long) { return false; }
+
+template<class T, class U, class = decltype(dv<T&>() += dv<U>())>
+constexpr bool add_to(int) { return true; }
+template<class T, class U> constexpr bool add_to(long) { return false; }
+
+template<class T, class U, class = decltype(dv<T&>() <<= dv<U>())>
+constexpr bool shift_to(int) { return true; }
+template<class T, class U> constexpr bool shift_to(long) { return false; }
+
+template<class T, class U, class = decltype(dv<T>() << dv<U>())>
+constexpr bool shift(int) { return true; }
+template<class T, class U> constexpr bool shift(long) { return false; }
+
+template<class T, class U, class = decltype(dv<T>() && dv<U>())>
+constexpr bool both(int) { return true; }
+template<class T, class U> constexpr bool both(long) { return false; }
+
+template<class T, class = decltype(-dv<T&>())> constexpr bool negates(int) { return true; }
+template<class T> constexpr bool negates(long) { return false; }
+template<class T, class = decltype(*dv<T&>())> constexpr bool derefs(int) { return true; }
+template<class T> constexpr bool derefs(long) { return false; }
+template<class T, class = decltype(dv<T&>() = dv<T>())>
+constexpr bool assigns(int) { return true; }
+template<class T> constexpr bool assigns(long) { return false; }
+
+struct None { int x; };
+struct Member { bool operator==(const Member&) const { return true; } };
+struct MutableMember { bool operator==(const MutableMember&) { return true; } };
+struct Ordered { int x; auto operator<=>(const Ordered&) const = default; };
+struct Derived : Member {};
+struct ToInt { operator int() const { return 1; } };
+struct Total { Total& operator+=(int) { return *this; } };
+namespace ns {
+struct Friendly { friend bool operator==(const Friendly&, const Friendly&) { return true; } };
+struct Out {};
+int operator<<(Out&&, int) { return 1; }
+}
+enum Plain { plain };
+enum class Scoped { scoped };
+enum class Flags { none };
+bool operator==(Flags, int) { return true; }
+
+int main() {
+    if (eq<None, None>(0) || eq<None, int>(0) || eq<int, None>(0)) return 50;
+    if (!eq<Member, Member>(0) || eq<MutableMember, MutableMember>(0)) return 51;
+    if (!eq<Ordered, Ordered>(0) || !eq<Derived, Derived>(0) || !eq<ToInt, int>(0)) return 52;
+    if (!eq<ns::Friendly, ns::Friendly>(0)) return 53;
+    if (!eq<int, long>(0) || !eq<int*, const int*>(0) || !eq<int*, void*>(0)) return 54;
+    if (eq<int*, int>(0) || eq<int*, long*>(0) || !eq<int*, decltype(nullptr)>(0)) return 55;
+    if (!eq<Plain, int>(0) || !eq<Scoped, Scoped>(0) || eq<Scoped, int>(0)) return 56;
+    if (!eq<Flags, int>(0) || !eq<int, Flags>(0)) return 57;
+
+    if (!add_to<int, double>(0) || !add_to<int*, int>(0) || add_to<int*, int*>(0)) return 58;
+    if (add_to<None, None>(0) || add_to<int, None>(0) || !add_to<Total, int>(0)) return 59;
+    if (add_to<Total, None>(0) || add_to<const int, int>(0) || add_to<Plain, int>(0)) return 60;
+    if (!shift_to<int, int>(0) || shift_to<double, int>(0) || shift_to<int, double>(0)) return 61;
+
+    if (!shift<int, int>(0) || shift<int, double>(0) || shift<int*, int>(0)) return 62;
+    if (!shift<ns::Out, int>(0) || shift<ns::Out, None>(0) || shift<None, int>(0)) return 63;
+    if (!both<int*, double>(0) || both<None, int>(0) || both<int, Scoped>(0)) return 64;
+
+    if (!negates<int>(0) || negates<None>(0) || negates<int*>(0)) return 65;
+    if (!derefs<int*>(0) || derefs<int>(0) || derefs<None>(0)) return 66;
+    if (!assigns<int>(0) || assigns<const int>(0)) return 67;
+    if (!assigns<None>(0) || assigns<const None>(0)) return 68;
+    return 42;
+}

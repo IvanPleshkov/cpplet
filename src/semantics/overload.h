@@ -875,6 +875,10 @@ bool reference_init_provably_ill_formed(const Node& ref_type, const Node& init,
 // an unresolved base or a missing body answers false.
 bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st);
 
+// Has `cls` a constructor template not declared `explicit`, which could
+// convert an operand of another type to it?
+bool class_has_converting_constructor_template(const Declaration& cls, SymbolTable& st);
+
 // Compare implicit copy/move assignments with an already-selected assignment
 // template through the ordinary candidate ranker. None means no proven
 // implicit winner (including unsupported class analysis).

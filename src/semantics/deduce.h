@@ -112,7 +112,8 @@ NodePtr infer_this_type(const Node& source, const Scope* scope);
 // SFINAE oracle (constraint.cpp) prunes on IllFormed alone.
 enum class LogicalNotVerdict { Builtin, BuiltinIfWellFormed, IllFormed, Undecided };
 
-// `*e`, `+e`, `-e`, `~e`, `++e`, `--e`, `e++`, `e--`, `a[i]` or `e ? … : …`
+// `*e`, `+e`, `-e`, `~e`, `++e`, `--e`, `e++`, `e--`, `a[i]`, `e ? … : …` or
+// `a @ b` for every binary operator but `=` and `,`
 // (this node, not its operands): is the operand's type one that neither the
 // built-in operation nor an operator function takes? One-sided: false is
 // "valid or unknown". `definition_point` as in `operator_candidates`.

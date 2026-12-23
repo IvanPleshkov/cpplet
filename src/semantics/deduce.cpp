@@ -4945,6 +4945,8 @@ struct OperandType {
     bool is_const = false;
     bool is_reference = false;
     const Declaration* cls = nullptr;
+    const Node* enumeration = nullptr;
+    const Node* pointee = nullptr;   // an object pointer's, aliases peeled
 };
 
 OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scope,
@@ -4983,6 +4985,7 @@ OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scop
         out.kind = !named ? K::Unknown
                  : named->kind == NodeKind::BuiltinType && named->keyword_id == KeywordId::Void ? K::VoidPointer
                  : to.kind == K::Function ? K::FunctionPointer : K::ObjectPointer;
+        out.pointee = named;
         return out;
     }
     case NodeKind::DecltypeExpr:
@@ -4998,6 +5001,7 @@ OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scop
     if (const Node* en = enum_decl_named_by_type(t)) {
         out.kind = en->keyword_id == KeywordId::Class || en->keyword_id == KeywordId::Struct
             ? K::ScopedEnum : K::UnscopedEnum;
+        out.enumeration = en;
         return out;
     }
     const Declaration* cls = resolve_class_decl_for_type(t, st, scope, registry);
@@ -5013,6 +5017,7 @@ OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scop
 enum class OperandUse {
     Dereference, Plus, Minus, Complement, Step, Condition,
     SubscriptBase, SubscriptIndex,   // the two sides of `a[i]`
+    Any,                             // some built-in operation
 };
 
 // Does the built-in operation take an operand of type `t`? A class: could
@@ -5022,6 +5027,7 @@ bool built_in_may_take(const OperandType& t, OperandUse use, SymbolTable& st,
                        const InstanceRegistry* registry) {
     using K = OperandClass;
     using U = OperandUse;
+    if (use == U::Any && t.kind != K::Class) return true;
     switch (t.kind) {
     case K::Unknown: return true;
     case K::Integer:
@@ -5080,6 +5086,171 @@ bool built_in_may_take(const OperandType& t, OperandUse use, SymbolTable& st,
     return false;
 }
 
+// Do the built-in binary operators refuse operands of these two types,
+// neither a class? `null_l`, `null_r`: the operand is a null pointer constant
+// `0`. False for anything not decided.
+bool built_in_binary_refuses(PunctuatorId op, const OperandType& l, const OperandType& r,
+                             bool null_l, bool null_r) {
+    using K = OperandClass;
+    using P = PunctuatorId;
+    const auto integral = [](const OperandType& t) {
+        return t.kind == K::Integer || t.kind == K::Bool || t.kind == K::UnscopedEnum;
+    };
+    const auto arithmetic = [&](const OperandType& t) {
+        return integral(t) || t.kind == K::Floating;
+    };
+    const auto pointer = [](const OperandType& t) {
+        return t.kind == K::ObjectPointer || t.kind == K::Array;
+    };
+    // Not modelled: arithmetic on `void*` and on functions, a GNU extension.
+    const auto extension = [](const OperandType& t) {
+        return t.kind == K::VoidPointer || t.kind == K::FunctionPointer || t.kind == K::Function;
+    };
+    const auto assigns = [&] {   // the left side of a compound assignment
+        return !l.is_const && (l.kind == K::Integer || l.kind == K::Bool || l.kind == K::Floating);
+    };
+    switch (op) {
+    case P::Plus:
+        if (extension(l) || extension(r)) return false;
+        return !(arithmetic(l) && arithmetic(r)) && !(pointer(l) && integral(r))
+            && !(integral(l) && pointer(r));
+    case P::Minus:
+        if (extension(l) || extension(r)) return false;
+        return !(arithmetic(l) && arithmetic(r)) && !(pointer(l) && (integral(r) || pointer(r)));
+    case P::Star: case P::Slash: return !arithmetic(l) || !arithmetic(r);
+    case P::Percent: case P::Amp: case P::Pipe: case P::Caret:
+    case P::LeftShift: case P::RightShift: return !integral(l) || !integral(r);
+    case P::PlusAssign: case P::MinusAssign:
+        if (extension(l)) return false;
+        if (pointer(l)) return l.is_const || l.kind == K::Array || !integral(r);
+        return !assigns() || !arithmetic(r);
+    case P::StarAssign: case P::SlashAssign: return !assigns() || !arithmetic(r);
+    case P::PercentAssign: case P::AmpAssign: case P::PipeAssign: case P::CaretAssign:
+    case P::LeftShiftAssign: case P::RightShiftAssign:
+        return !assigns() || l.kind == K::Floating || !integral(r);
+    case P::Equal: case P::NotEqual: case P::Less: case P::Greater:
+    case P::LessEqual: case P::GreaterEqual: case P::Spaceship: break;
+    default: return false;
+    }
+    const bool equality = op == P::Equal || op == P::NotEqual;
+    if (l.kind == K::ScopedEnum || r.kind == K::ScopedEnum)
+        return l.kind != r.kind || (l.enumeration && r.enumeration && l.enumeration->text != r.enumeration->text
+                                    && l.enumeration != r.enumeration);
+    if (arithmetic(l) && arithmetic(r)) return false;
+    // One arithmetic operand: only a null pointer constant compares.
+    if (arithmetic(l)) return !(equality && null_l && r.kind != K::Nullptr);
+    if (arithmetic(r)) return !(equality && null_r && l.kind != K::Nullptr);
+    if (l.kind == K::Nullptr || r.kind == K::Nullptr) return false;
+    if ((l.kind == K::MemberPointer) != (r.kind == K::MemberPointer)) return true;
+    // Two object pointers: no composite type for two different builtins.
+    if (l.pointee && r.pointee && l.pointee->kind == NodeKind::BuiltinType
+        && r.pointee->kind == NodeKind::BuiltinType && l.kind == K::ObjectPointer
+        && r.kind == K::ObjectPointer) {
+        const auto lk = semantics::int_kind_of(*l.pointee);
+        const auto rk = semantics::int_kind_of(*r.pointee);
+        return lk && rk && *lk != *rk;
+    }
+    return false;
+}
+
+// Is no operator function `name` callable as `args[0] @ args[1]`, operands of
+// the types `first` and `second`? The member functions of `first` take part.
+bool no_operator_function_takes(const std::vector<const Node*>& args, const OperandType& first,
+                                const OperandType& second,
+                                const std::string& name, SymbolTable& st, const Scope* scope,
+                                const InstanceRegistry* registry, const Node* definition_point) {
+    const OperatorCandidates c =
+        operator_candidates(st, args, scope, name, registry, definition_point);
+    if (!c.complete) return false;
+    // A constructor template of a parameter's class could convert an operand;
+    // the ranking does not deduce it from the operand's cv and value category.
+    const auto converts_by_template = [&](const Declaration* d) {
+        const Node* fn = d ? d->ast_node : nullptr;
+        if (d && d->is_template) return false;   // deduced, never converted to
+        if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+            || fn->children.size() < 3 || !fn->children[2]) return false;
+        return std::any_of(fn->children[2]->children.begin(), fn->children[2]->children.end(),
+            [&](const NodePtr& p) {
+                if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0])
+                    return false;
+                const Node* t = p->children[0].get();
+                while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType))
+                    t = t->children.empty() ? nullptr : t->children[0].get();
+                const Declaration* cls = t ? resolve_class_decl_for_type(t, st, scope, registry) : nullptr;
+                return cls && !(cls == first.cls && cls == second.cls)
+                    && class_has_converting_constructor_template(*cls, st);
+            });
+    };
+    if (std::any_of(c.members.begin(), c.members.end(), converts_by_template)
+        || std::any_of(c.non_members.begin(), c.non_members.end(), converts_by_template)) return false;
+    if (!c.any_viable) return true;
+    if (c.any_non_member_viable
+        && !operator_non_members_provably_unviable(st, c, args, scope, registry)) return false;
+    // Members alone, each deleted, one a const operand cannot call, or one
+    // the other operand does not convert to.
+    return std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) {
+        return d->is_deleted
+            || (!d->is_template && !operator_candidate_may_be_viable(st, d, true, args, scope))
+            || (first.is_const && !d->is_static_member && !d->is_const_method && d->ast_node
+                && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)
+                && !ast_helpers::has_explicit_object_parameter(*d->ast_node));
+    });
+}
+
+bool binary_operands_provably_unusable(const Node& e, SymbolTable& st, const Scope* scope,
+                                       const InstanceRegistry* registry,
+                                       const Node* definition_point) {
+    using K = OperandClass;
+    using P = PunctuatorId;
+    if (e.children.size() != 2 || !e.children[1] || e.punct_id == P::Assign
+        || e.punct_id == P::Comma || e.punct_id == P::DotStar || e.punct_id == P::ArrowStar) {
+        return false;
+    }
+    const Node* const operands[2] = {e.children[0].get(), e.children[1].get()};
+    NodePtr types[2];   // `OperandType::pointee` points into them
+    OperandType t[2];
+    bool null_constant[2];
+    for (int i = 0; i < 2; ++i) {
+        const NodePtr& type = types[i] = infer_type(*operands[i], st, scope, registry);
+        if (!type || tree_has_dependent_name_ref(*type) || type_contains_auto_anchor(*type)) return false;
+        t[i] = operand_type_class(type.get(), st, scope, registry);
+        if (t[i].kind == K::Unknown) return false;
+        null_constant[i] = operands[i]->kind == NodeKind::IntegerLit && operands[i]->int_value == 0;
+    }
+    const auto user_type = [](const OperandType& x) {
+        return x.kind == K::Class || x.kind == K::UnscopedEnum || x.kind == K::ScopedEnum;
+    };
+    const bool logical = e.punct_id == P::LogicalAnd || e.punct_id == P::LogicalOr;
+    if (logical) {
+        if (built_in_may_take(t[0], OperandUse::Condition, st, registry)
+            && built_in_may_take(t[1], OperandUse::Condition, st, registry)) return false;
+    } else if (t[0].kind == K::Class || t[1].kind == K::Class) {
+        // A conversion function of each class could give the built-in
+        // operation an operand; what the other side is then is not asked.
+        if (built_in_may_take(t[0], OperandUse::Any, st, registry)
+            && built_in_may_take(t[1], OperandUse::Any, st, registry)) return false;
+    } else if (!built_in_binary_refuses(e.punct_id, t[0], t[1], null_constant[0], null_constant[1])) {
+        return false;
+    }
+    if (!user_type(t[0]) && !user_type(t[1])) return true;
+    const auto none = [&](bool reversed, const std::string& name) {
+        const std::vector<const Node*> args{operands[reversed], operands[!reversed]};
+        return no_operator_function_takes(args, t[reversed], t[!reversed], name, st, scope, registry,
+                                          definition_point);
+    };
+    const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
+    if (!none(false, name)) return false;
+    // The rewritten candidates ([over.match.oper]/3.4).
+    switch (e.punct_id) {
+    case P::Equal: return none(true, name);
+    case P::NotEqual: return none(false, "operator==") && none(true, "operator==");
+    case P::Spaceship: return none(true, name);
+    case P::Less: case P::Greater: case P::LessEqual: case P::GreaterEqual:
+        return none(false, "operator<=>") && none(true, "operator<=>");
+    default: return true;
+    }
+}
+
 }  // namespace
 
 // See deduce.h.
@@ -5118,6 +5289,8 @@ bool operand_provably_unusable(const Node& e, SymbolTable& st, const Scope* scop
         if (e.children.size() != 2 || !e.children[1]) return false;
         use = U::SubscriptBase;
         break;
+    case NodeKind::BinaryOp:
+        return binary_operands_provably_unusable(e, st, scope, registry, definition_point);
     case NodeKind::TernaryExpr: break;
     case NodeKind::CastExpr:
         // `(bool)x` converts a class as `bool b(x)` does; a scoped
@@ -5404,10 +5577,16 @@ static NodePtr implicit_class_assignment_type(const Node& expr,
             && c->resolved_decl->kind == DeclKind::Type;
     };
     const Node& rhs = *expr.children[1];
-    if (value_category::is_lvalue_expr_shape(rhs)) {
+    // A call not pinned yet, `dv<const T&>()`: its return type says it
+    // ([expr.call]/14).
+    const bool typed_call = rhs.kind == NodeKind::CallExpr && !rhs.resolved_decl;
+    const Node* const returned =
+        typed_call && r->kind == NodeKind::ReferenceType ? r.get() : nullptr;
+    if (value_category::is_lvalue_expr_shape(rhs)
+        || (returned && returned->punct_id == PunctuatorId::Amp)) {
         if (!copy_usable || (rhs_const && !sig.copy_const)) return nullptr;
-    } else if (value_category::is_rvalue_expr_shape_proven(rhs)
-               || functional_cast(rhs)) {
+    } else if (value_category::is_rvalue_expr_shape_proven(rhs) || functional_cast(rhs)
+               || (returned && returned->punct_id == PunctuatorId::LogicalAnd)) {
         const bool move_picked = sig.move_present && !rhs_const;
         if (!move_picked && (!copy_usable || !sig.copy_const)) return nullptr;
     } else {
@@ -7830,6 +8009,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (v->children.empty() || !v->children[0]) break;
                     v = v->children[0].get();
                 }
+                // `x++` of a class is an operator function's result, which
+                // the arms above did not decide.
+                if (operand_type_class(v, st, scope, registry).kind == OperandClass::Class)
+                    return nullptr;
                 return v == o.get() ? std::move(o) : deep_copy(*v);
             }
             if (expr.kind == NodeKind::UnaryOp

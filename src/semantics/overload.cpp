@@ -16383,6 +16383,12 @@ void resolve_member_call(SymbolTable& st,
 }  // namespace
 
 // #1483 — see overload.h.
+bool class_has_converting_constructor_template(const Declaration& cls, SymbolTable& st) {
+    const std::vector<const Declaration*> made = class_constructor_candidates(cls, &st);
+    return std::any_of(made.begin(), made.end(),
+                       [](const Declaration* d) { return d && d->is_template && !d->is_explicit; });
+}
+
 bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st) {
     return class_has_no_conversion_function(cls, 0, &st, st.instance_registry());
 }

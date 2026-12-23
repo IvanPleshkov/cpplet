@@ -13,6 +13,8 @@ namespace {
 // (an UNEVALUATED operand, [dcl.type.decltype]/1). Read only by the
 // Function-pin carry in `walk`.
 thread_local int g_unevaluated_depth = 0;
+// The name an argument-less call calls, for the walk below that name.
+thread_local const Node* g_argumentless_callee = nullptr;
 
 // Find the pack-name referenced inside a `PackExpansion` pattern.
 // Returns the first dependent NameRef whose text is in
@@ -568,8 +570,9 @@ NodePtr walk(const Node& subtree,
                 // still ranks the definition's set plus ADL candidates.
                 // Unevaluated calls have a separate deduction path; it
                 // cannot yet distinguish this anchor from a selected
-                // overload when ADL must participate (#2141).
-                if (g_unevaluated_depth == 0
+                // overload when ADL must participate (#2141). ADL adds
+                // nothing to a call without arguments, `dv<const T&>()`.
+                if ((g_unevaluated_depth == 0 || &subtree == g_argumentless_callee)
                     && subtree.kind == NodeKind::NameRef && rd->owning_scope
                     && (rd->owning_scope->kind == ScopeKind::Namespace
                         || rd->owning_scope->kind == ScopeKind::Global)) {
@@ -612,6 +615,15 @@ NodePtr walk(const Node& subtree,
             default:
                 break;
         }
+    }
+    if (subtree.kind == NodeKind::CallExpr && subtree.children.size() == 2
+        && subtree.children[0] && subtree.children[1]
+        && subtree.children[1]->kind == NodeKind::ArgList
+        && subtree.children[1]->children.empty()) {
+        const Node* name = subtree.children[0].get();
+        if (name->kind == NodeKind::TemplateId && !name->children.empty())
+            name = name->children[0].get();
+        g_argumentless_callee = name;
     }
     struct UnevaluatedDepthGuard {
         bool on;
