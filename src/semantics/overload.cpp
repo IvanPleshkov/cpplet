@@ -27141,6 +27141,40 @@ bool user_conversion_exists(const Node& from_type,
     return false;
 }
 
+ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_type,
+                                       const Declaration& from_cls, const Declaration& to_cls,
+                                       SymbolTable& st, const Scope* scope,
+                                       bool src_lvalue, bool src_const,
+                                       const Declaration** ctor) {
+    if (to_cls.kind != DeclKind::Type || !to_cls.introduced_scope || fn.is_template)
+        return ConstructorRival::None;
+    ProbeRefShape src;
+    src.is_ref = src_lvalue;
+    src.is_const = src_const;
+    const Declaration* best = nullptr;
+    if (!converting_ctor_accepts(to_cls, from_type, st, scope ? scope : to_cls.owning_scope,
+                                 &src, false, &best)
+        || !best || best->is_template || !best->ast_node) return ConstructorRival::None;
+    const Node* declared = param_type_at(*best, 0);
+    if (!declared) return ConstructorRival::None;
+    const Node& param = *peel_type_alias_chain(declared, st, best->owning_scope,
+                                               st.instance_registry());
+    // Bound to a base of the source: a conversion, `fn`'s object is exact.
+    if (class_decl_for_type(strip_cv_ref(param), st, best->owning_scope,
+                            st.instance_registry()) != &from_cls) return ConstructorRival::None;
+    const ProbeRefShape ps = probe_ref_shape(param);
+    int order = 0;   // > 0: the constructor's binding is the better one
+    if (ps.is_ref) {
+        const MemberRefQual ref = member_ref_qual(&fn);
+        if (!src_lvalue && ref != MemberRefQual::None)
+            order = int(ps.is_rvalue_ref) - int(ref == MemberRefQual::Rvalue);
+        if (order == 0) order = int(fn.is_const_method) - int(ps.is_const);
+    }
+    if (ctor) *ctor = best;
+    return order > 0 ? ConstructorRival::Better
+         : order < 0 ? ConstructorRival::None : ConstructorRival::Ambiguous;
+}
+
 bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope) {
     const RecvCv cv = expr_object_cv(expr, scope, false, &st);
     return cv == RecvCv::Const || cv == RecvCv::ConstVolatile;

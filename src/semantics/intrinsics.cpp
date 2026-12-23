@@ -6304,9 +6304,30 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         auto user_conversion = [&]() -> NodePtr {
             bool undecided = false;
             const Declaration* selected = nullptr;
+            NodePtr result;
             bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
-                src_lvalue, src_const, false, false, &selected, false, nullptr, nullptr, nullptr,
+                src_lvalue, src_const, false, false, &selected, false, nullptr, &result, nullptr,
                 &undecided);
+            if (value && !undecided && fd && td && result && selected) {
+                const Declaration* ctor = nullptr;
+                switch (converting_ctor_rival(*selected, *from, *fd, *td, st, scope,
+                                              src_lvalue, src_const, &ctor)) {
+                case ConstructorRival::Ambiguous: value = false; break;
+                case ConstructorRival::Better: selected = ctor; break;
+                case ConstructorRival::None:
+                    // [dcl.init]/17.6.3 — a returned reference is then
+                    // copied or moved into the object.
+                    if (by_value_class_init && result->kind == NodeKind::ReferenceType) {
+                        const std::vector<const Node*> one{result.get()};
+                        value = can_construct_type(*to_written, one, st, nullptr,
+                                                   /*require_trivial=*/false,
+                                                   /*require_nothrow=*/false,
+                                                   /*copy_init=*/false,
+                                                   t_final_fold ? nullptr : &undecided);
+                    }
+                    break;
+                }
+            }
             // #2959 — [meta.rel]/5: `To test() { return declval<From>(); }`
             // is checked in a context unrelated to both types, so a
             // selected non-public converting constructor (an inherited one

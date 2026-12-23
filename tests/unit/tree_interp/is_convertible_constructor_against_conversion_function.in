@@ -1,0 +1,48 @@
+// [over.match.copy]/1: constructors of the target and conversion functions of
+// the source are one candidate set; [dcl.init]/17.6.3: a returned reference is
+// then copied.
+struct B; struct A { operator B() const; };
+struct B { B() {} B(const A&) {} };
+struct D; struct C { operator D(); };            // non-const object: better than D(const C&)
+struct D { D() {} D(const C&) {} };
+struct F; struct E { operator F() const; };
+struct F { F() {} F(E&&) {} };                   // less cv-qualified: the constructor
+struct H; struct G { explicit operator H() const; };
+struct H { H() {} H(const G&) {} };
+struct J; struct I { operator J() const; };
+struct J { J() {} explicit J(const I&) {} };
+struct L; struct K { operator L() const; };
+struct L { L() {} L(K) {} };
+struct N; struct M { operator N&(); N* n; };
+struct N { N() {} N(const N&) = delete; N(N&&) {} };
+struct P; struct O { operator P&&(); P* n; };
+struct P { P() {} P(const P&) = delete; P(P&&) {} };
+struct R; struct Q { operator R(); };
+struct R { R() {} R(const R&) = delete; R(R&&) = delete; };
+struct T; struct S { operator T() const; };
+struct T { T() {} template<class U> T(const U&) {} };
+struct V; struct U { operator const V&() const; V* v; };
+struct V { V() {} V(V&) {} };
+struct Base {}; struct Der : Base {}; struct X { operator Der() const; };
+struct Y { operator Der&() const; };
+template<class T> struct TB;
+template<class T> struct TA { operator TB<T>() const; };
+template<class T> struct TB { TB() {} TB(const TA<T>&) {} };
+template<> struct TB<char> { TB() {} };
+struct RB; struct RA { operator RB() &&; };       // binds an rvalue better
+struct LA { operator RB() const&; };
+struct RB { RB() {} RB(const RA&) {} RB(const LA&) {} };
+struct Kid : C {};
+int main() {
+    int r[] = { __is_convertible(A, B), __is_convertible(C, D), __is_convertible(E, F), __is_convertible(G, H), __is_convertible(I, J),
+      __is_convertible(K, L), __is_convertible(M, N), __is_convertible(O, P), __is_convertible(Q, R), __is_convertible(S, T), __is_convertible(U, V),
+      __is_convertible(X, Base), __is_convertible(Y, Base), __is_convertible(A&, B), __is_convertible(const C, D), __is_convertible(E&, F), __is_convertible(const A&, const B&),
+      __is_convertible(TA<int>, TB<int>), __is_convertible(TA<char>, TB<char>), __is_convertible(RA, RB), __is_convertible(LA, RB), __is_convertible(Kid, D) };
+    int e[] = {
+        0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0,
+        0, 1, 1, 0, 1
+    };
+    for (int k = 0; k < int(sizeof(r) / sizeof(r[0])); ++k)
+        if (r[k] != e[k]) return 50 + k;
+    return 42;
+}

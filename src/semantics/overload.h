@@ -563,6 +563,18 @@ bool user_conversion_exists(const Node& from_type,
                             std::string* specialization_identity = nullptr,
                             bool* undecided = nullptr);
 
+// [over.match.copy]/1 — the conversion function `fn` of `from_cls` and the
+// converting constructors of `to_cls` are candidates of ONE choice, which
+// `user_conversion_exists` does not make: whether a constructor taking the
+// source expression ties with `fn` or beats it (then `*ctor`). One-sided:
+// `None` for a constructor template and for a set with no single best.
+enum class ConstructorRival { None, Ambiguous, Better };
+ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_type,
+                                       const Declaration& from_cls, const Declaration& to_cls,
+                                       SymbolTable& st, const Scope* scope,
+                                       bool src_lvalue, bool src_const,
+                                       const Declaration** ctor);
+
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
 bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
