@@ -847,7 +847,9 @@ bool class_converts_to_class(const Class* src, const Class* dst) {
             continue;
         TypePtr rt = m->return_type;
         if (rt->kind == TypeKind::Reference && rt->pointee) rt = rt->pointee;
-        if (rt->kind == TypeKind::Struct && rt->class_def == dst) return true;
+        // A result of a class derived from `dst` initialises it as well.
+        if (rt->kind == TypeKind::Struct && rt->class_def
+            && (rt->class_def == dst || class_is_base_of(dst, rt->class_def))) return true;
     }
     for (std::size_t i = 0; i < src->fields.size() && i < src->field_origin.size(); ++i) {
         const Class* b = src->field_origin[i];
@@ -1596,7 +1598,8 @@ static bool class_yields_nonconst_lvalue_ref_to(const Class* src,
             continue;
         }
         const TypePtr& rt = m->return_type->pointee;
-        if (!rt || rt->kind != TypeKind::Struct || rt->class_def != dst) continue;
+        if (!rt || rt->kind != TypeKind::Struct || !rt->class_def
+            || (rt->class_def != dst && !class_is_base_of(dst, rt->class_def))) continue;
         const Node* r = m->ret_type_ast;
         if (!r) return true;   // unreadable spelling: decline
         if (r->kind != NodeKind::ReferenceType || r->children.empty()
@@ -2996,6 +2999,11 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             if (beats_all) { winner = a; break; }
         }
         if (winner) return winner->fn;
+        if (veto && standard_orderings) {
+            std::vector<Function*> fns;
+            for (const Scored* c : tied) fns.push_back(c->fn);
+            if (Function* f = veto->best_of_tied(*cls, fns)) return f;
+        }
     }
     if (ambiguous) {
         // #2593 — a real ambiguity only when the candidate set is

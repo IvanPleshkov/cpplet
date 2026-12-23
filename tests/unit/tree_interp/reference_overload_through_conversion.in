@@ -1,0 +1,61 @@
+// An lvalue reference to non-const binds the lvalue a conversion function
+// returns: the cv of what it returns decides, not the cv of the object it
+// is called on.
+#include <new>
+int x;
+struct Lv { operator int&() const { return x; } };
+struct Cv { operator const int&() const { return x; } };
+struct Pr { operator int() const { return x; } };
+struct Two { operator int&() { return x; } operator const int&() const { return x; } };
+template <class T> struct Holder { operator T&() const { return x; } };
+struct FromBase : Holder<int> {};
+int f(int&) { return 1; }
+int f(const int&) { return 2; }
+struct T {};
+T object;
+struct ToClass { operator T&() const { return object; } };
+int g(T&) { return 1; }
+int g(const T&) { return 2; }
+template <class U> int h(U&, int&) { return 1; }
+template <class U> int h(U&, const int&) { return 2; }
+struct M {
+    int f(int&) { return 1; }
+    int f(const int&) { return 2; }
+    int operator()(int&) { return 1; }
+    int operator()(const int&) { return 2; }
+};
+struct Ctor {
+    int r;
+    Ctor(int&) : r(1) {}
+    Ctor(const int&) : r(2) {}
+};
+struct Member { Ctor c; Member(const Lv& v) : c(v) {} };
+struct Derived : Ctor { Derived(const Lv& v) : Ctor(v) {} };
+int main() {
+    const Lv clv{};
+    Lv lv;
+    Cv cv;
+    Pr pr;
+    Two two;
+    const Two ctwo{};
+    if (f(clv) != 1 || f(lv) != 1) return 50;
+    if (f(cv) != 2 || f(pr) != 2) return 51;
+    if (f(two) != 1 || f(ctwo) != 2) return 52;
+    const FromBase fb{};
+    if (f(fb) != 1) return 53;
+    const ToClass tc{};
+    if (g(tc) != 1) return 54;
+    int i = 0;
+    if (h(i, clv) != 1 || h(i, pr) != 2) return 55;
+    M m;
+    if (m.f(clv) != 1 || m(clv) != 1 || m.f(pr) != 2 || m(cv) != 2) return 56;
+    Ctor a(clv), b{lv}, c(cv), d(pr);
+    if (a.r != 1 || b.r != 1 || c.r != 2 || d.r != 2) return 57;
+    if (Member(lv).c.r != 1 || Derived(lv).r != 1) return 58;
+    Ctor* p = new Ctor(clv);
+    alignas(Ctor) char place[sizeof(Ctor)];
+    Ctor* q = ::new (place) Ctor(cv);
+    const bool ok = p->r == 1 && q->r == 2;
+    delete p;
+    return ok ? 42 : 59;
+}

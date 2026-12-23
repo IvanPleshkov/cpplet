@@ -745,6 +745,10 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
                 pointer_decl = conversion_binding.parameter_type(
                     *callee, *callee->params[param_index]);
             }
+            if (dst->kind == TypeKind::Struct && param_t->kind == TypeKind::Reference) {
+                dst = class_reference_conversion_target(at->class_def, dst->class_def,
+                                                        /*allow_explicit=*/false);
+            }
             arg = apply_user_conversion(std::move(arg), dst, src,
                                         ConvInit::Copy, nullptr, pointer_decl,
                                         &converted_by);

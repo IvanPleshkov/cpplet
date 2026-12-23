@@ -10,7 +10,6 @@ int main() {
     Call call;
     Assign assign;
     invoke(c);
-    call(c);
     assign = c;
     return 42;
 }

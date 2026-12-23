@@ -93,10 +93,10 @@ int main() {
     if (!__is_constructible(int&, XL)) return 75;           // [over.match.ref]/1.1
     if (__is_constructible(M, XMr)) return 76;              // lvalue: deleted copy
     if (!__is_constructible(M, XMx)) return 77;             // xvalue: move
-    if (__is_constructible(M, XMc)) return 78;              // const prvalue: deleted copy
+    if (!__is_constructible(M, XMc)) return 78;             // const prvalue: is the object (CWG 2327)
     if (!__is_constructible(N, XNr)) return 79;             // lvalue: copy
     if (__is_constructible(Pc, XPc)) return 80;               // protected copy
-    if (__is_constructible(Pc, XPcv)) return 81;              // protected move
+    if (!__is_constructible(Pc, XPcv)) return 81;             // prvalue: is the object
     if (__is_constructible(BPc, XDPc)) return 82;             // protected base copy
     if (__is_constructible(Pc, Pc&)) return 83;               // [meta.unary.prop]/9
     if (__is_constructible(BPc, DPc&)) return 84;

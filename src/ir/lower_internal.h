@@ -808,6 +808,8 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     // #2593 — contract in callable_select.h (`BindingVeto::standard_rank`).
     int standard_rank(const Function& fn, std::size_t arg_idx,
                       std::size_t param_idx) const override;
+    Function* best_of_tied(const Class& cls,
+                           const std::vector<Function*>& tied) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
 
 private:
@@ -7016,6 +7018,30 @@ private:
                                                  Function* fn, TypePtr dst,
                                                  const Node& src,
                                                  const Node& operand);
+    // What a reference to `to` binds when an object of `from` converts to it
+    // ([dcl.init.ref]/5.3.2): the result of a conversion function yielding
+    // `to`, or, when none does, one yielding a class derived from it, whose
+    // `to` subobject the reference names — the whole object stays.
+    TypePtr class_reference_conversion_target(Class* from, Class* to,
+                                              bool allow_explicit) {
+        TypePtr derived = nullptr;
+        for (Function* m : callable_select::conversion_functions_in_hierarchy(from)) {
+            if (!m || !is_conversion_op(m) || !m->return_type
+                || (!allow_explicit && m->is_explicit)) {
+                continue;
+            }
+            if (returns_class_or_ref_to(m->return_type, to)) return module_->types.struct_of(to);
+            TypePtr rt = m->return_type;
+            if (rt->kind == TypeKind::Reference && rt->pointee) rt = rt->pointee;
+            std::vector<std::size_t> path;
+            bool ambiguous = false;
+            if (!derived && rt->kind == TypeKind::Struct && rt->class_def
+                && path_to_subobject(rt->class_def, to, path, ambiguous) && !ambiguous) {
+                derived = rt;
+            }
+        }
+        return derived ? derived : module_->types.struct_of(to);
+    }
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src,
                                     ConvInit init_ctx = ConvInit::Copy,
@@ -7364,7 +7390,7 @@ private:
             // ([dcl.init.general]/16.6.3), a second overload resolution
             // over `dst`'s constructors — `init_class_from_derived_
             // conversion`.
-            if (yielding.empty() && current_fn_ && operand) {
+            if (yielding.empty() && current_fn_) {
                 std::vector<Function*> derived;
                 for (Function* m :
                      callable_select::conversion_functions_in_hierarchy(cls)) {
@@ -7390,7 +7416,7 @@ private:
                 if (Function* dfn = pick_by_implicit_object(derived, src_const)) {
                     if (selected_conversion) *selected_conversion = dfn;
                     return init_class_from_derived_conversion(
-                        std::move(expr), cls, dfn, dst, src, *operand);
+                        std::move(expr), cls, dfn, dst, src, operand ? *operand : src);
                 }
             }
             op_fn = pick_by_implicit_object(yielding, src_const);
@@ -7417,6 +7443,19 @@ private:
                 return expr;
             }
             std::vector<Function*> same_kind, other_kind;
+            // One yielding a reference to a class derived from the target
+            // is a candidate too, below those yielding the target itself.
+            std::vector<Function*> derived_same, derived_other;
+            const auto refers_to_derived = [&](const TypePtr& rt) {
+                if (!rt->pointee || rt->pointee->kind != TypeKind::Struct
+                    || !rt->pointee->class_def || rt->pointee->class_def == dst_cls) {
+                    return false;
+                }
+                std::vector<std::size_t> path;
+                bool ambiguous = false;
+                return path_to_subobject(rt->pointee->class_def, dst_cls, path, ambiguous)
+                    && !ambiguous;
+            };
             // #2730 — the candidates are those of the source class
             // AND of its bases ([over.match.ref]/1.1: "the conversion
             // functions of S and its base classes"), the class arm's
@@ -7435,8 +7474,9 @@ private:
                 if (!is_conversion_op(m)) continue;
                 if (!allow_explicit && m->is_explicit) continue;
                 const TypePtr& rt = m->return_type;
-                if (!rt || rt->kind != TypeKind::Reference
-                    || !returns_class_or_ref_to(rt, dst_cls)) continue;
+                if (!rt || rt->kind != TypeKind::Reference) continue;
+                const bool derived = refers_to_derived(rt);
+                if (!derived && !returns_class_or_ref_to(rt, dst_cls)) continue;
                 if (!viable_on_object(m, src_const)) continue;
                 if (!ref_viable(m)) continue;
                 // cv is not part of the IR type, so a `W&` destination
@@ -7444,13 +7484,17 @@ private:
                 // one-sided in the ACCEPTING direction (only an
                 // ill-formed program can tell the difference).
                 if (dst->ref_is_rvalue == rt->ref_is_rvalue) {
-                    same_kind.push_back(m);
+                    (derived ? derived_same : same_kind).push_back(m);
                 } else if (!dst->ref_is_rvalue) {
-                    other_kind.push_back(m);
+                    (derived ? derived_other : other_kind).push_back(m);
                 }
             }
             op_fn = pick_by_implicit_object(same_kind, src_const);
             if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const);
+            if (!op_fn && same_kind.empty() && other_kind.empty()) {
+                op_fn = pick_by_implicit_object(derived_same, src_const);
+                if (!op_fn) op_fn = pick_by_implicit_object(derived_other, src_const);
+            }
             if (!op_fn) {
                 // #1223 r3 — `const S s; W& r = s;` with only a
                 // non-const `operator W&()`: nothing else can bind the

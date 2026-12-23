@@ -3396,6 +3396,23 @@ bool class_bases_fully_read(const Declaration* d) {
     return true;
 }
 
+// Is every base of `d`, transitively, a class written as one? A base named
+// through a typedef, or an instance of a template, may be the referent's own
+// class under another Declaration.
+bool class_bases_are_plain(const Declaration* d) {
+    std::unordered_set<const Declaration*> seen;
+    std::vector<const Declaration*> work(d->bases.begin(), d->bases.end());
+    while (!work.empty()) {
+        const Declaration* c = work.back();
+        work.pop_back();
+        if (!c || c->is_template || c->is_specialization || c->kind != DeclKind::Type
+            || !c->ast_node || c->ast_node->kind != NodeKind::ClassDecl) return false;
+        if (!seen.insert(c).second) continue;
+        work.insert(work.end(), c->bases.begin(), c->bases.end());
+    }
+    return true;
+}
+
 const Node* peel_ref_and_cv(const Node* x) {
     if (x && x->kind == NodeKind::ReferenceType && !x->children.empty()) {
         x = x->children[0].get();
@@ -3769,6 +3786,40 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
         if (inner >= kRankUserConversion) return Rel::Unrelated;
         return Rel::Unknown;
     };
+
+    // An lvalue reference that binds no temporary, from an object of an
+    // unrelated class: only the lvalue a conversion function returns binds
+    // (/5.1.2). The object's own cv selects among those functions; it is
+    // not the cv of what the reference names. Two functions that tie are
+    // an ambiguous conversion, viable still ([over.best.ics]/10).
+    if (allow_udc && !rref && !can_temp && is_concrete_referent(pointee)) {
+        const Node* x = peel_ref_and_cv(&arg_type);
+        const Declaration* xc =
+            x && is_concrete_referent(*x) ? class_of(*x, st, scope) : nullptr;
+        const Declaration* yc = xc ? class_of(*peel_ref_and_cv(&pointee), st,
+                                              param_scope ? param_scope : scope) : nullptr;
+        if (xc && !xc->is_template && class_bases_fully_read(xc)
+            && (!yc || class_bases_are_plain(xc))
+            && !class_has_unfolded_operator_member(xc)
+            && relation(kRankIncompat) == Rel::Unrelated) {
+            auto returned_lvalue = [&](bool src_lvalue) {
+                return user_conversion_exists(
+                    *x, xc, pointee, nullptr, st, scope, src_lvalue,
+                    (arg_cv & kCvConst) != 0, /*to_lvalue_ref=*/true,
+                    /*allow_explicit=*/false, nullptr, /*ranking=*/true);
+            };
+            const bool binds = category == Category::Unknown
+                ? returned_lvalue(true) || returned_lvalue(false)
+                : returned_lvalue(lv);
+            if (!binds) {
+                const bool converts = conversion_rank(arg_type, pointee, st, scope, param_scope,
+                                                      true, category) != kRankIncompat;
+                return refused(converts ? Reason::NonConstLrefNeedsTemp
+                                        : Reason::IncompatibleReferent);
+            }
+            return unknown(Reason::ClassConversionNotModelled, kRankUserConversion);
+        }
+    }
 
     // [dcl.init.ref]/5: the referent must be at least as cv-qualified
     // as a reference-RELATED initialiser (/5.1 for a direct binding,
@@ -23398,7 +23449,9 @@ bool probe_construct(const Node& target_type,
         if (require_nothrow && !function_is_nothrow(*conversion->ast_node, st,
                                                    conversion->owning_scope, undecided))
             return false;
-        if (copy_init && rc == cls_decl && !probe_ref_shape(*result).is_ref) return true;
+        // The conversion's prvalue is the object, in direct-initialization too:
+        // no constructor takes it (CWG 2327, as GCC and Clang answer).
+        if (rc == cls_decl && !probe_ref_shape(*result).is_ref) return true;
         return probe_construct(*t, {result.get()}, st, scope, false, require_nothrow,
                                false, nullptr, undecided);
     };
@@ -26648,15 +26701,29 @@ const Declaration* pick_ctor_template(
     return pick.template_decl;
 }
 
-const Declaration* best_constructor_if_template(
+static PickResult best_constructor(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry) {
     auto constructors = class_constructor_candidates(cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size());
     PickProbe probe;
-    const PickResult pick = pick_best(constructors, args, st, scope,
-                                      /*explicit_template_args=*/nullptr, registry, &probe);
-    return probe.undecided || probe.ambiguous ? nullptr : pick.template_decl;
+    PickResult pick = pick_best(constructors, args, st, scope,
+                                /*explicit_template_args=*/nullptr, registry, &probe);
+    if (probe.undecided || probe.ambiguous) return {};
+    return pick;
+}
+
+const Declaration* best_constructor_if_template(
+        const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry) {
+    return best_constructor(cls, args, st, scope, registry).template_decl;
+}
+
+const Declaration* best_constructor_if_plain(
+        const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry) {
+    const PickResult pick = best_constructor(cls, args, st, scope, registry);
+    return pick.template_decl ? nullptr : pick.concrete;
 }
 
 bool function_template_signature_prunes(const Node& template_decl,

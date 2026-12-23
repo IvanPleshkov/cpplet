@@ -321,6 +321,17 @@ private:
         cv.int_value = d > 0 ? 2 : 3;
         cv.field_index = static_cast<std::uint32_t>(d > 0 ? d : -d);
     }
+    // A node naming an object: its reference type says what it names, not
+    // that its value is an address (`lir::reads_object`).
+    static bool names_object(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::VarRef: case IrKind::GlobalRef: case IrKind::FieldAccess:
+            case IrKind::Subscript: case IrKind::MemberPtrAccess: case IrKind::Materialize:
+                return true;
+            case IrKind::UnaryOp: return n.un_op == UnOp::Deref;
+            default: return false;
+        }
+    }
     // Make the pointer / reference value `e` (whose own type is the one it
     // computes) a value of type `want`, through an adjusting `Convert` when
     // the address changes.
@@ -677,8 +688,19 @@ private:
                 if (fn_ && !x.children.empty()) adjust_to(x.children[0], fn_->return_type);
                 break;
             case IrKind::Assign:
-                if (x.children.size() == 2 && x.children[0])
-                    adjust_to(x.children[1], peel_ref(x.children[0]->type));
+                if (x.children.size() == 2 && x.children[0]) {
+                    // A reference member bound to what a call returns
+                    // (`b(mk())` with `D& mk()`) stores the address. An
+                    // assignment through one reads its operand (the rule
+                    // of `lir::binds_member`).
+                    const TypePtr to = x.children[0]->type;
+                    const IrNode* r = x.children[1].get();
+                    const bool binds = x.children[0]->kind == IrKind::FieldAccess
+                        && to && to->kind == TypeKind::Reference
+                        && r && r->type && r->type->kind == TypeKind::Reference
+                        && r->kind != IrKind::LValueToRValue && !names_object(*r);
+                    adjust_to(x.children[1], binds ? to : peel_ref(to));
+                }
                 break;
             case IrKind::Ternary:
                 if (x.children.size() >= 3 && x.type) {

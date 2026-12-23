@@ -282,6 +282,10 @@ const Declaration* pick_ctor_template(
 const Declaration* best_constructor_if_template(
     const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
     const Scope* scope, const InstanceRegistry* registry);
+// The same ranking, when a PLAIN constructor is the best function.
+const Declaration* best_constructor_if_plain(
+    const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+    const Scope* scope, const InstanceRegistry* registry);
 
 const Declaration* call_operator_for_object_call(
     const Declaration& var,

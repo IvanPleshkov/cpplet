@@ -1,0 +1,1 @@
+<unknown>:8:5: error: no matching function for call to 'lref' with argument types (C); candidates: lref(B&) [argument 1: cannot bind non-const lvalue reference 'B&' to a value of type 'C']

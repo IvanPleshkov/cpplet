@@ -472,6 +472,14 @@ struct BindingVeto {
                               std::size_t) const {
         return kRankUnknown;
     }
+    // The one of the constructors `tied` of `cls` that overload resolution
+    // on the declarations selects, or null. The IR types have no cv, so two
+    // user-defined conversions through one function that only the referent's
+    // cv orders ([over.ics.rank]/3.3, /3.2.6) tie in the scorer.
+    virtual Function* best_of_tied(const Class&,
+                                   const std::vector<Function*>&) const {
+        return nullptr;
+    }
 };
 
 // #2497 — [dcl.init.ref]/5 for an argument known to be a CONST glvalue

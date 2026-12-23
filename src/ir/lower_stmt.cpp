@@ -5648,7 +5648,9 @@ IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
         return init;
     }
     Function* conv = nullptr;
-    init = apply_user_conversion(std::move(init), ref_t->pointee, decl,
+    const TypePtr converted = class_reference_conversion_target(
+        it->class_def, to_cls, init_ctx == ConvInit::Direct);
+    init = apply_user_conversion(std::move(init), converted, decl,
                                  init_ctx, init_ast, /*dst_decl=*/nullptr,
                                  &conv);
     if (!conv && init) {

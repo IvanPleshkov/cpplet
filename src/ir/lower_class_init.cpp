@@ -1893,11 +1893,23 @@ Function* Lowerer::pick_constructor_via_conversion(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<const Node*>* arg_asts) {
     std::vector<bool> is_const;
-    if (arg_asts) is_const = arg_constness(*arg_asts);
+    SemanticBindingVeto veto_store;
+    const SemanticBindingVeto* veto = nullptr;
+    if (arg_asts) {
+        is_const = arg_constness(*arg_asts);
+        if (arg_asts->size() == arg_types.size()) {
+            std::vector<const Node*> veto_args;
+            for (const Node* a : *arg_asts)
+                veto_args.push_back(a && a->kind != NodeKind::InitList ? a : nullptr);
+            veto_store = binding_veto(veto_args, /*irs=*/{}, InitCategory::AsWritten,
+                                      &arg_types);
+            veto = &veto_store;
+        }
+    }
     return callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/true, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
-        is_const.size() == arg_types.size() ? &is_const : nullptr);
+        is_const.size() == arg_types.size() ? &is_const : nullptr, veto);
 }
 
 // #2160 r3 — the per-argument constness the constructor scorer's UDC
@@ -5804,6 +5816,28 @@ int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
     const int r = argument_standard_rank(*at, pt, cat, *st, scope,
                                          param_scope);
     return r < 0 ? -1 : r;
+}
+
+// Contract in callable_select.h. Only for a call with an argument of a class
+// other than `cls`: that is where a user-defined conversion can tie.
+Function* SemanticBindingVeto::best_of_tied(
+        const Class& cls, const std::vector<Function*>& tied) const {
+    if (!st || !cls.ast_back || args.empty()) return nullptr;
+    bool converts = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i] || !facts_for(i)) return nullptr;
+        converts = converts || (shapes[i].kind == IrOperandShape::Kind::Class
+                                && shapes[i].class_ast != cls.ast_back);
+    }
+    const Scope* cs = converts ? st->scope_for(cls.ast_back) : nullptr;
+    const ::Declaration* decl = cs ? cs->owning_decl : nullptr;
+    const ::Declaration* best =
+        decl ? best_constructor_if_plain(*decl, args, *st, scope, reg) : nullptr;
+    if (!best || !best->ast_node) return nullptr;
+    for (Function* f : tied) {
+        if (f->ast_back == best->ast_node) return f;
+    }
+    return nullptr;
 }
 
 // refbind S5 (#2275) — contract in lower_internal.h.

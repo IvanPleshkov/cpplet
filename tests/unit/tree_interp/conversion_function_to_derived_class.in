@@ -1,0 +1,62 @@
+// A conversion function yielding a class derived from the target converts to
+// it: a reference names the base subobject of the result, an object is
+// initialised from it. One yielding the target itself is better.
+struct Z { int z = 3; };
+struct B { int n; };
+struct D : Z, B {};
+struct C { int pad = 9; D* d; operator D&() { return *d; } };
+struct V { virtual int g() const { return 1; } };
+struct W : V { int g() const override { return 2; } };
+struct K { operator W() const { return {}; } };
+struct Both { D d; B b; operator D&() { return d; } operator B&() { return b; } };
+D object;
+D& make() { return object; }
+int set(B& b) { b.n = 5; return b.n; }
+int value(B b) { return b.n; }
+int read(const B& b) { return b.n; }
+B& pass(C& c) { return c; }
+int pick(B&) { return 1; }
+int pick(const B&) { return 2; }
+int near(B&) { return 1; }
+int near(D&) { return 2; }
+int call(const V& v) { return v.g(); }
+int call_rvalue(V&& v) { return v.g(); }
+int call_value(V v) { return v.g(); }
+struct Ref { B& b; Ref(C& c) : b(c) {} Ref() : b(make()) {} };
+struct Comma { B& b; Comma() : b((void(0), make())) {} };
+struct Pick { B& b; Pick(bool k, D& d) : b(k ? make() : d) {} };
+struct Through { B& b; Through(B& x) : b(x) {} };
+struct Take { int r; Take(const V& v) : r(v.g()) {} };
+const V& global = K{};
+int main() {
+    D d;
+    d.n = 1;
+    C c{9, &d};
+    if (set(c) != 5 || d.n != 5 || value(c) != 5 || read(c) != 5) return 50;
+    B& r = c;
+    r.n = 6;
+    if (d.n != 6 || pass(c).n != 6 || static_cast<B&>(c).n != 6 || Ref(c).b.n != 6) return 51;
+    B copy = c;
+    B direct(c);
+    B assigned{};
+    assigned = c;
+    if (copy.n != 6 || direct.n != 6 || assigned.n != 6) return 52;
+    if (pick(c) != 1 || near(c) != 2) return 53;
+    Both both;
+    both.d.n = 1;
+    both.b.n = 7;
+    B& own = both;
+    if (own.n != 7) return 54;
+    K k;
+    const V& v = k;
+    if (v.g() != 2 || global.g() != 2) return 55;
+    if (call(k) != 2 || call_rvalue(k) != 2 || call_value(k) != 1 || Take(k).r != 2) return 56;
+    object.n = 8;
+    if (Ref().b.n != 8) return 57;
+    if (Comma().b.n != 8 || Pick(true, d).b.n != 8 || Pick(false, d).b.n != 6) return 58;
+    B target{1};
+    Through t(target);
+    t.b = make();   // assigns through the reference, binds nothing
+    if (target.n != 8 || &t.b != &target) return 59;
+    return 42;
+}

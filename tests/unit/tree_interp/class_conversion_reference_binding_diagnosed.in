@@ -11,7 +11,6 @@ int alias(R b) { return b.n; }
 int main() {
     C c;
     CC cc;
-    lref(c);
     vref(c);
     cvref(c);
     rref(cc);

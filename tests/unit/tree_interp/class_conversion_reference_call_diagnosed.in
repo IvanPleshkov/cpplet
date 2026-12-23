@@ -1,0 +1,10 @@
+// A function whose non-const reference parameter would need the temporary a
+// conversion function makes is not viable.
+struct B { int n; };
+struct C { operator B() { return B{42}; } operator int() const { return 1; } };
+int lref(B& b) { return b.n; }
+int main() {
+    C c;
+    lref(c);
+    return 42;
+}
