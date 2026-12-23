@@ -2196,8 +2196,22 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // there yet (`using str = R; namespace N { str v;
                     // using str = P; }` — `v` is an R). The resolver's
                     // pin asks the same predicate.
-                    LookupResult res = lookup_visible_at(st_, req, cur->tu_order);
-                    const Declaration* alias = nullptr;
+                    // A single name pinned to a type declared outside every
+                    // template names that type in whatever body it was
+                    // copied into: `W<A>` with a local `A` beside a global
+                    // one.
+                    const Declaration* pinned = cur->kind == NodeKind::NameRef
+                        && !cur->is_global_qualified ? cur->resolved_decl : nullptr;
+                    if (pinned && (pinned->is_template || !pinned->ast_node
+                                   || (pinned->kind != DeclKind::Type
+                                       && pinned->kind != DeclKind::TypeAlias)
+                                   || !pinned->owning_scope
+                                   || scope_inside_template(pinned->owning_scope)))
+                        pinned = nullptr;
+                    if (pinned && !eligible_alias(pinned)) break;
+                    const Declaration* alias = pinned;
+                    LookupResult res;
+                    if (!alias) res = lookup_visible_at(st_, req, cur->tu_order);
                     if (res.found_any() && !res.is_ambiguous) {
                         for (const Declaration* dd : res.candidates) {
                             if (eligible_alias(dd)) { alias = dd; break; }

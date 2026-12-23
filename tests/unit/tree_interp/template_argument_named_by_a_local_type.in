@@ -1,0 +1,26 @@
+// A template argument spelled with a local name is the local type also in
+// the instance, where the same name at namespace scope is another type.
+template<class X> struct W { X x; X get() { X y = x; return y; } static constexpr int size = sizeof(X); };
+template<class X> struct Plain { X x; };
+template<class X> struct V : W<X> { X extra; };
+template<class X> int fn() { X v{}; return sizeof(v); }
+template<class X> int nested() { return W<X>::size + sizeof(W<W<X>>); }
+using A = char;
+struct S { char c; };
+struct Member { using A = short; W<A> m; W<A> f() { return {}; } };
+int main() {
+    { using A = short; W<A> w{}; if (sizeof(w.x) != 2) return 50; }
+    { typedef int A; W<A> w{70000}; if (w.get() != 70000) return 51; }
+    { using A = short; V<A> v{}; if (sizeof(v.extra) != 2 || sizeof(v.x) != 2) return 52; }
+    { using A = short; if (fn<A>() != 2) return 53; if (nested<A>() != 4) return 54; }
+    { struct S { int a, b; }; W<S> w{{1, 2}}; if (w.get().b != 2 || sizeof(w) != 2 * sizeof(int)) return 55; }
+    { enum A : short { one = 300 }; W<A> w{one}; if (w.get() != one || sizeof(w) != 2) return 56; }
+    { using A = short; W<A*> w{}; if (sizeof(*w.x) != 2) return 57; Plain<A[3]> a{}; if (sizeof(a.x) != 6) return 58; }
+    Member m{};
+    if (sizeof(m.m.x) != 2 || sizeof(m.f().x) != 2) return 59;
+    W<A> g{};
+    if (sizeof(g.x) != 1 || fn<A>() != 1) return 60;
+    W<S> gs{};
+    if (sizeof(gs) != 1) return 61;
+    return 42;
+}
