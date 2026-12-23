@@ -274,6 +274,15 @@ const Declaration* pick_ctor_template(
     const Scope* scope,
     const InstanceRegistry* registry);
 
+// The constructor TEMPLATE that is the best function among ALL constructors
+// of `cls` for `args` ([over.match.best]), or null: a plain constructor
+// wins, there is no unique best, or the ranking could not decide. The
+// implicit copy and move constructors take no part. Nothing is
+// instantiated.
+const Declaration* best_constructor_if_template(
+    const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+    const Scope* scope, const InstanceRegistry* registry);
+
 const Declaration* call_operator_for_object_call(
     const Declaration& var,
     const std::vector<const Node*>& args,
@@ -355,6 +364,11 @@ struct UnevaluatedPick {
     const Node* return_type = nullptr;
     NodePtr owned_return;
 };
+// The definition of the constexpr function `call` selects
+// (`SelectedDefinition`, fold_constants.h). None when no constexpr function
+// is selected or a template argument is a pack or still dependent.
+semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
+                                                           Scope* scope);
 UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       const Node& callee,
                                       Scope* scope,
@@ -364,11 +378,6 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 // same-name set, ranked as `resolve_member_call` ranks it.
 // `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
 // lone member, so a NON-VIABLE one is no pick (the operator arm of
-// The definition of the constexpr function `call` selects
-// (`SelectedDefinition`, fold_constants.h). None when no constexpr function
-// is selected or a template argument is a pack or still dependent.
-semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
-                                                           Scope* scope);
 // deduce.cpp, where a lone member answered regardless turned an
 // expression-SFINAE default silent).
 UnevaluatedPick pick_unevaluated_among(

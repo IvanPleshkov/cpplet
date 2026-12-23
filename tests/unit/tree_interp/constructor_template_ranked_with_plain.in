@@ -1,0 +1,43 @@
+// A constructor template competes with the plain constructors on the
+// conversions of its arguments; being a template only loses a tie.
+struct A { int k; A(const int&) : k(2) {} template<class U> A(U&&) : k(3) {} };
+struct A3 { int k; A3(int&) : k(1) {} A3(const int&) : k(2) {} template<class U> A3(U&&) : k(3) {} };
+struct X { int k; template<class T> X(T*) : k(1) {} X(const int*, int = 0) : k(2) {} };
+struct Y { int k; template<class T> Y(T*) : k(1) {} Y(const int*) : k(2) {} };
+struct Tie { int k; template<class T> Tie(T) : k(1) {} Tie(int) : k(2) {} };
+struct Ex { int k; template<class U> explicit Ex(U&&) : k(1) {} Ex(const int&) : k(2) {} };
+struct Mem { A a; Mem() : a(5) {} };
+int by_param(A a) { return a.k; }
+A returned() { return 5; }
+int main() {
+    int i = 0;
+    const int ci = 0;
+    A a(5);
+    if (a.k != 3) return 50;
+    A3 lvalue(i), constant(ci), prvalue(5);
+    if (lvalue.k != 1 || constant.k != 2 || prvalue.k != 3) return 51;
+    X x(&i);
+    if (x.k != 1) return 52;
+    X xc(&ci);
+    if (xc.k != 2) return 53;
+    int arr[3] = {};
+    X xa(arr);
+    if (xa.k != 1) return 54;
+    Y y{&i};
+    if (y.k != 1) return 55;
+    Tie t(5);
+    if (t.k != 2) return 56;
+    Tie td(5.0);
+    if (td.k != 1) return 57;
+    Ex direct(5);
+    Ex copy = 5;
+    if (direct.k != 1 || copy.k != 2) return 58;
+    if (Mem{}.a.k != 3) return 60;
+    if (by_param(5) != 3) return 61;
+    if (returned().k != 3) return 62;
+    A* p = new A(5);
+    if (p->k != 3) return 63;
+    delete p;
+    if (A(5).k != 3) return 64;
+    return 42;
+}

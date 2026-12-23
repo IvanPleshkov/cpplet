@@ -3480,6 +3480,21 @@ private:
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto = nullptr);
+    Function* prefer_better_ctor_template_by_score(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit,
+        const callable_select::BindingVeto* veto);
+    // The same question asked of the semantic picker over all constructors
+    // of the class (`best_constructor_if_template`), for what the scorer
+    // above cannot tell apart: `const T&` against `U&&` for a prvalue,
+    // `const int*` against `T*` for an `int*`. `crowned` stays when an
+    // argument's class is `cls` or derived from it.
+    Function* prefer_ranked_ctor_template(
+        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
+        const Node& args_holder, const Node& loc_src, bool allow_explicit);
     // IR-aware adapter to prefer_self_ctor_template. Requires one
     // argument whose lowered type is cls; category, cv, implicit special
     // members and guarded templates use that shared semantic proof.

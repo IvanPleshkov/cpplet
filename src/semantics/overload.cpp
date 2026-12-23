@@ -17665,7 +17665,16 @@ const Declaration* try_member_operator(SymbolTable& st,
 // through an enum promotion, which then stays loud). The free
 // parameter's class is read through the WHOLE alias chain (the one
 // alias peel, `peel_type_alias_chain`, qualified names included).
-enum class ReceiverSlot { NotWorse, Worse, Unknown };
+enum class ReceiverSlot { Better, NotWorse, Worse, Unknown };
+
+// `cls` inherits the member `name` of `base`. One a using-declaration brings
+// in is a member of `cls` itself ([over.match.funcs]/4).
+static bool inherits_from(const Declaration* cls, const Declaration* base, std::string_view name) {
+    if (!cls || !base || cls == base || !cls->introduced_scope || !is_derived_from(cls, base))
+        return false;
+    const auto* own = cls->introduced_scope->find_direct(name);
+    return !own || own->empty();
+}
 
 static ReceiverSlot free_receiver_slot(
         const Declaration& member, const Node* p0, const Node& recv,
@@ -17789,6 +17798,8 @@ static ReceiverSlot free_receiver_slot(
     // A proper base of the member's class is a worse conversion target
     // ([over.ics.rank]/4.4.2) — read on the concrete member class.
     if (is_derived_from(mcls, fcls)) return ReceiverSlot::Worse;
+    // A class between the receiver's and the member's is a better one.
+    if (inherits_from(fcls, mcls, member.name)) return ReceiverSlot::Better;
     return ReceiverSlot::NotWorse;
 }
 
@@ -18413,12 +18424,28 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
 
 namespace {
 
+const Node* ctor_param_type_at(const Declaration& decl, std::size_t i);   // below
+
+// `recv`'s class inherits `member`.
+static bool member_is_inherited_by(const Declaration& member, const Node& recv,
+                                   SymbolTable& st, const Scope* scope) {
+    const Declaration* base = member.owning_scope && member.owning_scope->kind == ScopeKind::Class
+        ? member.owning_scope->owning_decl : nullptr;
+    NodePtr type = infer_type(recv, st, scope);
+    const Node* t = type.get();
+    while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty())
+        t = t->children[0].get();
+    return inherits_from(t ? class_decl_for_type(*t, st, scope, nullptr) : nullptr, base,
+                         member.name);
+}
+
 static const Declaration* better_free_operator_ranked(
         SymbolTable& st, const Declaration& member,
         const std::vector<const Node*>& args, const Scope* scope,
         std::string_view name, InstanceRegistry& registry,
         Diagnostics& diagnostics) {
-    if (args.size() < 2) return nullptr;
+    if (args.empty() || !args[0]) return nullptr;
     if (member.is_template) return nullptr;
 
     // The member ranks only the explicit arguments; args[0] is the
@@ -18524,7 +18551,16 @@ static const Declaration* better_free_operator_ranked(
     if (slot == ReceiverSlot::Worse) return nullptr;
     if (slot == ReceiverSlot::Unknown) return nullptr;
     bool strictly_better = false;
+    const Declaration& free_function = pick.concrete ? *pick.concrete : *pick.template_decl;
+    const auto by_value = [](const Node* t) {
+        return t && ast_helpers::peel_cv(t)->kind != NodeKind::ReferenceType;
+    };
     for (std::size_t i = 1; i < free_ranks.size(); ++i) {
+        // Added cv orders two reference bindings only ([over.ics.rank]/3.2.6):
+        // `const T&` binds an `int` as well as an `int` parameter takes it.
+        if (free_ranks[i] <= kRankCvAdjust && member_ranks[i - 1] <= kRankCvAdjust
+            && (by_value(ctor_param_type_at(free_function, i))
+                || by_value(ctor_param_type_at(member, i - 1)))) continue;
         if (free_ranks[i] > member_ranks[i - 1]) return nullptr;
         if (free_ranks[i] < member_ranks[i - 1]) strictly_better = true;
     }
@@ -18546,6 +18582,13 @@ static const Declaration* better_free_operator_ranked(
         && member_object_rank != kNoObjectIcs && free_ranks[0] != kRankIncompat
         && free_ranks[0] < member_object_rank)
         strictly_better = true;
+    // An inherited member's implicit object parameter converts the receiver
+    // to its base ([over.match.funcs]/5): a free `operator-(const D&)` binds
+    // the `D` better than `B::operator-` does.
+    if (free_ranks[0] != kRankIncompat && free_ranks[0] <= kRankCvAdjust
+        && member_is_inherited_by(member, *args[0], st, scope))
+        strictly_better = true;
+    if (slot == ReceiverSlot::Better) strictly_better = true;
     // [over.ics.rank]/3.2.3 distinguishes rvalue-reference binding
     // even when cv-adjustment gives the two sequences equal numbers.
     const bool member_binds_rvalue_better = receiver.is_rvalue
@@ -24544,49 +24587,6 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
-bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {
-    ObjectArg object;
-    return member_object_arg(member_access, scope, object, &st) && object.is_const;
-}
-
-// #2031 — the member-call half, over the SAME set `resolve_member_call`
-// ranks (`member_call_candidates`: concrete methods AND member
-// templates) ranked as it ranks: #2043 — the receiver is the implicit
-// object argument (`ObjectArg`, `object_param_rank` inside `pick_best`)
-// when its cv is known — here also when the caller read a const
-// receiver TYPE (`recv_is_const`) — else the pre-#2043 ref-qualifier
-// narrowing with no object ICS. Fewer than two candidates → an empty pick (the caller's
-// single-candidate path answers).
-UnevaluatedPick pick_unevaluated_among(
-        const std::vector<Declaration*>& hit, const Node& member_access,
-        bool recv_is_const, const Node& args, SymbolTable& st,
-        const Scope* scope, std::size_t min_candidates) {
-    if (args.kind != NodeKind::ArgList) return {};
-    std::vector<const Node*> args_v;
-    args_v.reserve(args.children.size());
-    for (const auto& c : args.children) {
-        if (!c) return {};
-        args_v.push_back(c.get());
-    }
-    std::vector<const Declaration*> all =
-        member_call_candidates(hit, /*is_dtor_call=*/false);
-    if (all.empty() || all.size() < min_candidates) return {};
-    // #2043 — the receiver is the implicit object argument, ranked by
-    // `pick_best` exactly as `resolve_member_call` ranks it (the
-    // "same constness first" stand-in is retired): a non-const member
-    // is not viable on a const receiver, a static one always is.
-    ObjectArg object;
-    bool object_known = member_object_arg(member_access, scope, object, &st);
-    if (!object_known && recv_is_const) {
-        // The caller read a const-qualified receiver TYPE.
-        object.is_const = true;
-        object.is_rvalue = member_access.punct_id != PunctuatorId::Arrow
-            && member_access.children[0]
-            && member_receiver_is_rvalue(*member_access.children[0]);
-        object_known = true;
-    }
-    if (!object_known) narrow_ref_qualified_members(all, member_access);
-    PickProbe probe;
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
@@ -24713,6 +24713,49 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
     return def;
 }
 
+bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {
+    ObjectArg object;
+    return member_object_arg(member_access, scope, object, &st) && object.is_const;
+}
+
+// #2031 — the member-call half, over the SAME set `resolve_member_call`
+// ranks (`member_call_candidates`: concrete methods AND member
+// templates) ranked as it ranks: #2043 — the receiver is the implicit
+// object argument (`ObjectArg`, `object_param_rank` inside `pick_best`)
+// when its cv is known — here also when the caller read a const
+// receiver TYPE (`recv_is_const`) — else the pre-#2043 ref-qualifier
+// narrowing with no object ICS. Fewer than two candidates → an empty pick (the caller's
+// single-candidate path answers).
+UnevaluatedPick pick_unevaluated_among(
+        const std::vector<Declaration*>& hit, const Node& member_access,
+        bool recv_is_const, const Node& args, SymbolTable& st,
+        const Scope* scope, std::size_t min_candidates) {
+    if (args.kind != NodeKind::ArgList) return {};
+    std::vector<const Node*> args_v;
+    args_v.reserve(args.children.size());
+    for (const auto& c : args.children) {
+        if (!c) return {};
+        args_v.push_back(c.get());
+    }
+    std::vector<const Declaration*> all =
+        member_call_candidates(hit, /*is_dtor_call=*/false);
+    if (all.empty() || all.size() < min_candidates) return {};
+    // #2043 — the receiver is the implicit object argument, ranked by
+    // `pick_best` exactly as `resolve_member_call` ranks it (the
+    // "same constness first" stand-in is retired): a non-const member
+    // is not viable on a const receiver, a static one always is.
+    ObjectArg object;
+    bool object_known = member_object_arg(member_access, scope, object, &st);
+    if (!object_known && recv_is_const) {
+        // The caller read a const-qualified receiver TYPE.
+        object.is_const = true;
+        object.is_rvalue = member_access.punct_id != PunctuatorId::Arrow
+            && member_access.children[0]
+            && member_receiver_is_rvalue(*member_access.children[0]);
+        object_known = true;
+    }
+    if (!object_known) narrow_ref_qualified_members(all, member_access);
+    PickProbe probe;
     PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
@@ -26552,6 +26595,17 @@ const Declaration* pick_ctor_template(
     PickResult pick = pick_best(candidates, args, st, scope,
                                 /*explicit_template_args=*/nullptr, registry);
     return pick.template_decl;
+}
+
+const Declaration* best_constructor_if_template(
+        const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry) {
+    auto constructors = class_constructor_candidates(cls, &st);
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size());
+    PickProbe probe;
+    const PickResult pick = pick_best(constructors, args, st, scope,
+                                      /*explicit_template_args=*/nullptr, registry, &probe);
+    return probe.undecided || probe.ambiguous ? nullptr : pick.template_decl;
 }
 
 bool function_template_signature_prunes(const Node& template_decl,

@@ -5888,8 +5888,57 @@ static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls) {
     return false;
 }
 
+// contract in lower_internal.h.
+Function* Lowerer::prefer_ranked_ctor_template(
+        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
+        const Node& args_holder, const Node& loc_src, bool allow_explicit) {
+    if (!crowned || crowned->is_template_instance || !cls || !cls->ast_back
+        || !class_has_ctor_template_candidates(cls)
+        || (callable_select::class_declares_ctor_template(cls)
+            && ctor_templates_callable_with(cls, arg_types.size()).empty())) {
+        return crowned;
+    }
+    for (TypePtr t : arg_types) {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || (t->kind == TypeKind::Struct
+                   && (!t->class_def || t->class_def == cls
+                       || callable_select::class_is_base_of(cls, t->class_def)))) {
+            return crowned;
+        }
+    }
+    std::vector<const Node*> args;
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::InitList || c->kind == NodeKind::PackExpansion) return crowned;
+        args.push_back(c.get());
+    }
+    const Scope* class_scope = st_.scope_for(cls->ast_back);
+    const ::Declaration* decl = class_scope ? class_scope->owning_decl : nullptr;
+    if (!decl || args.size() != arg_types.size()
+        || !best_constructor_if_template(*decl, args, st_, current_scope_, &reg_)) {
+        return crowned;
+    }
+    Function* tf = try_instantiate_ctor_template(cls, args_holder, loc_src,
+                                                 CtorTemplateConstraints::RequireProven);
+    return tf && (allow_explicit || !tf->is_explicit) ? tf : crowned;
+}
+
 // #1944 — contract in lower_internal.h.
 Function* Lowerer::prefer_better_ctor_template(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit,
+        const callable_select::BindingVeto* veto) {
+    Function* const scored = prefer_better_ctor_template_by_score(
+        cls, crowned, arg_types, arg_is_null, args_holder, loc_src, allow_explicit, veto);
+    return scored != crowned ? scored
+        : prefer_ranked_ctor_template(cls, crowned, arg_types, args_holder, loc_src,
+                                      allow_explicit);
+}
+
+Function* Lowerer::prefer_better_ctor_template_by_score(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,
         const std::vector<bool>* arg_is_null,

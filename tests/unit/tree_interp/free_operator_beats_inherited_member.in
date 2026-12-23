@@ -1,0 +1,31 @@
+// A free operator taking the class itself is a better function than a
+// member the class inherits: the member's object parameter is its base.
+struct B {
+    int operator-() const { return 1; }
+    int operator!() { return 1; }
+    int operator+(int) const { return 1; }
+    int operator<<(int) { return 1; }
+};
+struct D : B {};
+int operator-(const D&) { return 2; }
+int operator!(D&) { return 2; }
+int operator+(const D&, int) { return 2; }
+template<class T> int operator<<(D&, const T&) { return 2; }
+struct W : D {};                              // both convert: to D is better than to B
+int main() {
+    D d;
+    if (-d != 2) return 50;
+    if (!d != 2) return 51;
+    if (d + 1 != 2) return 52;
+    if ((d << 7) != 2) return 53;
+    const D c{};
+    if (-c != 2) return 54;
+    if (c + 1 != 2) return 55;
+    W w;
+    if (w + 1 != 2) return 56;
+    if (-w != 2) return 57;
+    B b;
+    if (b + 1 != 1) return 58;
+    if (d.operator-() != 1) return 59;
+    return 42;
+}
