@@ -207,7 +207,6 @@ def param_type(text):
 def load(path, tu_paths=None):
     cur = None; dep = False; params = []; dele = False
     nobody = collections.Counter()  # #1938 — CALLED functions with no body
-    nb_tokens = [0]                 # any ` no-body*` token at all (a #1938-aware dump)
     per_fn = collections.defaultdict(collections.Counter)
     dead_fn = collections.defaultdict(collections.Counter)
     lam = collections.Counter()
@@ -245,7 +244,6 @@ def load(path, tu_paths=None):
             quals = q.group(0) if q else ''
             cur = QUALIFIERS.sub('', raw)
             dep = 'dependent-key' in quals
-            if re.search(r' no-body(?:-called|-extern)?\)?\s*$', line): nb_tokens[0] += 1
             if re.search(r' no-body-(?:called|extern)\)?\s*$', line): nobody[cur] += 1
             dele = ' deleted' in quals
             params = []
@@ -267,7 +265,7 @@ def load(path, tu_paths=None):
         per_fn[fn][reason] += 1
         if '__lambda_' in fn: lam[reason] += 1
         if loc: sites.setdefault((reason, loc), []).append(fn)
-    return per_fn, lam, sites, dead_fn, (nobody, nb_tokens[0] > 0)
+    return per_fn, lam, sites, dead_fn, nobody
 
 def remap_bodyless_base(base, current, path):
     def unique_object(pairs):
@@ -319,8 +317,8 @@ def main():
     try:
         a_paths = read_tus(base_tus) if use_base else None
         b_paths = read_tus(new_tus) if use_new else None
-        a_fn, a_lam, a_sites, a_dead, (a_nb, a_aware) = load(args.base, a_paths)
-        b_fn, b_lam, b_sites, b_dead, (b_nb, b_aware) = load(args.new, b_paths)
+        a_fn, a_lam, a_sites, a_dead, a_nb = load(args.base, a_paths)
+        b_fn, b_lam, b_sites, b_dead, b_nb = load(args.new, b_paths)
         if args.base_bodyless_name_map is not None:
             a_nb = remap_bodyless_base(a_nb, b_nb, args.base_bodyless_name_map)
     except (OSError, ValueError) as error:
@@ -374,16 +372,10 @@ def main():
              nb_lam(a_nb), nb_lam(b_nb)))
     for fn in nb_non_lambda[:30]:
         print("  +%d  %s" % (nb_gain[fn], fn[:120]))
-    # A BASE dumped by a binary older than #1938 carries no token at all, so
-    # every called body-less function would read as a gain. Say so and keep
-    # 1n out of the verdict instead of failing every first comparison.
-    # (Any real dump of cpplet's own src/ carries dozens of ` no-body`
-    # redeclarations, so a token-free BASE there means an old binary.)
-    nb_judged = a_aware or not b_aware
-    if not nb_judged:
-        print("  (BASE carries no ` no-body*` token — dumped by a binary"
-              " older than #1938; view 1n NOT judged: re-dump BASE)")
-    nb_fail = nb_judged and (nb_non_lambda or nb_lam_up)
+    # A gain counts whatever BASE carries (#1950): a BASE without any
+    # ` no-body*` token is a small program with every body in place, not
+    # a dump of a binary older than #1938 (2026-09-27, none is compared).
+    nb_fail = nb_non_lambda or nb_lam_up
     sys.exit(1 if non_lambda or up or nb_fail else 0)
 
 if __name__ == '__main__':

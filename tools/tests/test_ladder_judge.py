@@ -38,6 +38,17 @@ class LadderJudgeTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
+    def test_dropped_body_is_a_gain_whatever_the_base_carries(self):
+        whole = '(Function F::g\n)\n(Function main\n)\n'
+        dropped = '(Function F::g no-body-called)\n(Function main\n)\n'
+        extern = '(Function F::g no-body-extern)\n(Function main\n)\n'
+        for new in (dropped, extern):
+            self.write('base', whole)
+            self.write('new', new)
+            self.assertIn('+1  F::g', self.judge(1))
+            self.write('base', new)
+            self.judge(0)
+
     def test_inserted_tu_and_line_shift_do_not_gain(self):
         self.write('base', function('$tu1::Checker::check'), ['src/check.cpp'])
         self.write('new', function('$tu2::Checker::check').replace(':4:2', ':9:2'),
