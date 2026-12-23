@@ -1,0 +1,21 @@
+// `a > (T)-1`: a `>` that closes no `<` stands before a cast
+typedef unsigned long long U;
+struct Box { int v; };
+template <class T> int size_of(T) { return sizeof(T); }
+int over(U size, U num) { return size != 0 && num > (U)-1 / size; }
+int below(U a) { return a > (U)-1; }
+int same(int a, int b) { return a > (b) - 1; }
+int negated(int a, U b) { return 1 > (U)!a && b > (U)~a; }
+int main() {
+    if (over(2, 1) != 0 || over(4, (U)-1) != 1) return 50;
+    if (below(5) != 0) return 51;
+    if (same(5, 6) != 0 || same(6, 6) != 1) return 52;
+    if (negated(1, 5) != 0) return 53;
+    signed char c = -1;
+    if ((U)-1 > (unsigned char)c != 1) return 54;
+    if (size_of<short>(c) - 1 != 1) return 55;
+    if (static_cast<int>(c) - 1 != -2) return 56;
+    int x = 3;
+    if (7 > (int)x != 1 || 2 > (int)-x != 1 || 0 > (U)x) return 57;
+    return 42;
+}

@@ -3339,6 +3339,22 @@ inline bool block_ends_statement(const Node& p, std::size_t b) {
     return false;
 }
 
+// Is the `>` at `at` surely the operator: does no `<` it could close stand
+// before it in the statement?
+inline bool greater_closes_nothing(const Node& p, std::size_t at) {
+    int closers = 1;
+    for (std::size_t k = at; k-- > 0;) {
+        const Node* n = p.children[k].get();
+        if (!n) continue;
+        if (is_punct(n, PunctuatorId::Semicolon) || n->kind == NodeKind::Block) break;
+        if (is_punct(n, PunctuatorId::Greater)) ++closers;
+        else if (is_punct(n, PunctuatorId::RightShift)) closers += 2;
+        else if (is_punct(n, PunctuatorId::Less) && --closers <= 0) return false;
+    }
+    // (`a > b > (T)-1`: with a `<` for some of them, any may be closed)
+    return true;
+}
+
 // The POSITION form of `paren_group_may_start_cast`: is the ParenGroup
 // at alive index `g` of `p` in C-style cast position? The node table
 // above decides everything but the one left neighbour it cannot judge
@@ -3355,6 +3371,7 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     const Node* before = p.children[bi].get();
     if (before->kind == NodeKind::Block) return block_ends_statement(p, bi);
     if (is_stmt_kind(before->kind)) return true;
+    if (is_punct(before, PunctuatorId::Greater) && greater_closes_nothing(p, bi)) return true;
     return paren_group_may_start_cast(before);
 }
 
