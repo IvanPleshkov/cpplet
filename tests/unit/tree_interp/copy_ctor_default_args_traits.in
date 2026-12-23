@@ -1,0 +1,11 @@
+// #3319 — the type traits agree.
+#include <type_traits>
+#include <utility>
+struct K { K(const K&, int = 2); K(); }; struct M { M(M&&, int = 2); }; struct P { P(const P&, int); }; struct D { D(const D&, int = 1) = delete; D(); };
+struct T { template<class U> T(const U&, int = 0); }; struct E { E(E&, int = 3); }; struct HK { K k; };
+static_assert(std::is_copy_constructible_v<K>); static_assert(!std::is_trivially_copyable_v<K>);
+static_assert(!std::is_copy_constructible_v<M>); static_assert(std::is_move_constructible_v<M>); static_assert(std::is_trivially_copyable_v<P>); static_assert(!std::is_copy_constructible_v<D>); static_assert(!std::is_default_constructible_v<P>);
+static_assert(std::is_trivially_copyable_v<T>); static_assert(!std::is_copy_constructible_v<E>); static_assert(!std::is_trivially_copyable_v<HK>); static_assert(!std::is_aggregate_v<K>);
+int main() {
+    return 42;
+}

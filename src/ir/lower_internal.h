@@ -1024,6 +1024,8 @@ public:
                                                // out-of-line definition of a
                                                // NON-template class member
                                                // keeps owning its GlobalVar.
+        complete_synthesized_ctor_calls();     // the default arguments the
+                                               // implicit constructors pass
         lower_bodies();
         lower_global_initializers();           // lower each global's init
                                                // AFTER bodies so an init
@@ -1550,6 +1552,10 @@ private:
     // implicit-move gate reads "class has a user dtor") and before
     // `flatten_class_methods`.
     void synthesize_implicit_constructors();
+    void complete_synthesized_ctor_calls();
+    // `with_ctor_default_args` for a statement of `fn`'s body.
+    IrNodePtr complete_ctor_call_in(Function* fn, IrNodePtr stmt, const Node& src);
+    bool synth_default_args_ready_ = false;
 
     // #2994 — [class.base.init]/9: the default constructor of `c`
     // default-initialises each base, virtual base and member (array
@@ -3546,6 +3552,15 @@ private:
     // declaration); one-sided — a class with a constructor template is
     // not judged (lower_byval.cpp).
     void report_deleted_handler_copy(Class* cls, const Node& site);
+    // The copy constructor of `cls` that lvalue selects (null: the implicit
+    // one, which has no Function).
+    Function* handler_copy_pick(Class* cls);
+    // #3319 — that constructor as a function of two parameters, what a
+    // backend calls for a handler: a `K(const K&, int = 2)` through
+    // `__handler_copy(this, src) { K(this, src, 2); }`. Null: the class's own
+    // copy constructor takes no more (`handler_copy_constructor`).
+    Function* handler_copy_function(Class* cls, const Node& site);
+    std::unordered_map<const Class*, Function*> handler_copies_;
     // #2940 — the selected constructor `ctor` of `cls` is provably
     // inaccessible from `current_scope_` (`selected_conversion_provably_
     // inaccessible`, one-sided): its Declaration, else null.
@@ -5197,6 +5212,15 @@ private:
     // IL-ctor builders' private copy of this walk back in here.
     void append_ctor_default_args(IrNode& call, const Function& ctor,
                                   std::size_t supplied);
+    // `stmt` is `ExprStmt(Call(ctor, …))` with the default arguments still
+    // to come: they are added, and their temporaries destroyed at the end of
+    // the statement — a default constructor called for a subobject or an
+    // array element, whose default arguments' temporaries die before the
+    // next one is constructed ([class.temporary]/5).
+    IrNodePtr with_ctor_default_args(IrNodePtr stmt, const Node& src);
+    // #3354 — the constructor call an array new-expression makes for each
+    // element (`new_array_element_ctor`), when it needs arguments.
+    void add_new_array_element_ctor(IrNode& array_new, const Node& src);
 
     // The index parameter of a class `operator[]` — `params[0]` is
     // `this`. Null when the method is a no-argument shape.

@@ -1,0 +1,17 @@
+// #3354 — `new T[n]` calls T's constructor with its default arguments,
+// evaluated once per element ([dcl.fct.default]/9), in every form: plain, `()`,
+// `{}`, placement, no elements, and for `new T[n][m]`.
+#include <new>
+int c; struct S { int v; S(int a = ++c, int b = 10) : v(a + b) {} };
+int main() {
+    alignas(S) unsigned char buf[sizeof(S) * 3]; S* p = new (buf) S[3]; if (p[2].v != 13) return 50;
+    if (c != 3) return 51;
+    S* q = new S[2](); if (q[1].v != 15) return 52;
+    S* z = new S[2]{}; if (z[1].v != 17) return 53;
+    S* e = new S[0]; if (c != 7) return 54;
+    delete[] e; S* o = new S; if (o->v != 18) return 55;
+    S* o2 = new S(); if (o2->v != 19) return 56;
+    S* o3 = new S{}; if (o3->v != 20) return 57;
+    S* o4 = new (buf) S; if (o4->v != 21) return 58;
+    return 42;
+}

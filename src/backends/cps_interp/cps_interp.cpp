@@ -6276,6 +6276,29 @@ private:
             gmem().release(base);
         }
     }
+    // The class objects one element of the array new-expression `nn` is made
+    // of: itself, or the innermost elements of an array (`new T[n][2]`).
+    struct NewElement { TypePtr object; std::size_t count = 1; };
+    static NewElement new_element(const IrNode& nn) {
+        NewElement e{nn.type->pointee};
+        for (; e.object->kind == TypeKind::Array; e.object = e.object->array.elem)
+            e.count *= e.object->array.size;
+        return e;
+    }
+    // Run the constructor on the elements [from, to) of the array at `first`,
+    // then yield `first`. `owns`: a constructor that throws frees the storage,
+    // `alloc` being the class's `operator new[]` it came from (null: none).
+    void construct_new_elements(const IrNode& nn, const Value& first, std::int64_t from,
+                                std::int64_t to, bool owns, const Function* alloc = nullptr) {
+        const std::size_t each = new_element(nn).count;
+        Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
+        k.held = first;
+        k.idx = static_cast<std::size_t>(from) * each;
+        k.base_idx = static_cast<std::size_t>(to) * each;
+        k.flag = owns;
+        k.callee = alloc;
+        push(std::move(k));
+    }
     // #2104 / #2512 — the elements of the array new-expression `nn` built in
     // storage it did not allocate itself, `g` the first element's address:
     // a placement's (`alloc` null — it allocates nothing, and an element
@@ -6296,7 +6319,9 @@ private:
         const std::int64_t es = type_byte_size(module_->target, pe);
         if (es <= 0) boom("placement new[]: incomplete element type");
         refuse_unless_bytes(pe, "placement new[]");
-        const bool scalar = byte_repr(pe) && pe->kind != TypeKind::Struct;
+        TypePtr leaf = pe;
+        while (leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+        const bool scalar = byte_repr(pe) && leaf->kind != TypeKind::Struct;
         const bool bclass = !scalar && byte_repr(pe);
         const std::uint64_t al =
             static_cast<std::uint64_t>(type_byte_align(module_->target, pe));
@@ -6329,13 +6354,8 @@ private:
             return;
         }
         if (!scalar && nn.callee && nn.callee->body && cnt > skip) {
-            Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
-            k.held = gptr_val(nn.type, g);
-            k.idx = static_cast<std::size_t>(skip);
-            k.base_idx = static_cast<std::size_t>(cnt);
-            k.flag = alloc != nullptr;   // owns the storage (#2512)
-            k.callee = alloc;
-            push(std::move(k));
+            construct_new_elements(nn, gptr_val(nn.type, g), skip, cnt,
+                                   alloc != nullptr, alloc);   // #2512
             return;
         }
         reg_ = gptr_val(nn.type, g);
@@ -6397,12 +6417,8 @@ private:
             }
         }
         if (nn.callee && nn.callee->body && cnt > skip) {
-            Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
-            k.held = gptr_val(nn.type, g);
-            k.idx = static_cast<std::size_t>(skip);
-            k.base_idx = static_cast<std::size_t>(cnt);
-            k.flag = false;   // the guard owns the storage
-            push(std::move(k));
+            // (the guard owns the storage)
+            construct_new_elements(nn, gptr_val(nn.type, g), skip, cnt, false);
         }
     }
     // A braced `new T[n]{…}` (`IrNode::new_array_init_block`) left by an
@@ -6630,13 +6646,14 @@ private:
     // (a byte class is not polymorphic: its static type is its dynamic
     // type, and it has no virtual base), an array's elements in reverse
     // order. A class without a destructor body has nothing to run.
-    // #2300 T7c-2c review r1 F2 — copy-construct the object of class `t` at
-    // `dst` from the one at `src` with its copy constructor (`T(const T&)`
-    // or `T(T&)`), run to completion now. False when the class has no copy
-    // constructor with a body (copied as its bits by the caller).
-    bool copy_construct_bytes(TypePtr t, GuestAddr dst, GuestAddr src) {
+    // #2300 T7c-2c review r1 F2 — copy-construct the object of class `t` the
+    // by-value `handler` declares, at `dst`, from the one at `src` with its
+    // copy constructor (`T(const T&)` or `T(T&)`), run to completion now.
+    // False when the class has no copy constructor with a body (copied as its
+    // bits by the caller).
+    bool copy_construct_bytes(const IrNode& handler, TypePtr t, GuestAddr dst, GuestAddr src) {
         if (!t || t->kind != TypeKind::Struct || !t->class_def) return false;
-        const Function* m = handler_copy_constructor(t->class_def);
+        const Function* m = handler_copy_constructor(handler);
         if (!m) return false;
         default_init_bytes(dst, t, NsdmiMode::CtorOwned, false);
         std::vector<Value> args;
@@ -7718,12 +7735,8 @@ private:
                                                                  : NsdmiMode::Eager);
                                 }
                                 if (ctor && cnt > skip) {
-                                    Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = c.node;
-                                    k.held = reg_;
-                                    k.idx = static_cast<std::size_t>(skip);
-                                    k.base_idx = static_cast<std::size_t>(cnt);
-                                    k.flag = true;   // owns the allocation (S1)
-                                    push(std::move(k));
+                                    // it owns the allocation (S1)
+                                    construct_new_elements(nn, reg_, skip, cnt, true);
                                 }
                             }
                             break;
@@ -7867,10 +7880,10 @@ private:
                     reg_ = gptr_val(c.type, c.place.gaddr());
                     break;
                 case Ctrl::KNewArrayCtor: {
-                    // #426 — run the default ctor on element c.idx of
-                    // a `new T[n]` block; re-arm for the next element
-                    // until base_idx (= count) is reached, then yield
-                    // the base pointer.
+                    // #426 — run the default ctor on object c.idx of
+                    // a `new T[n]` block (`new_element`); re-arm for the
+                    // next one until base_idx (= count) is reached, then
+                    // yield the base pointer.
                     const IrNode& nn = *c.node;
                     if (is_gptr(c.held)) {   // #2300 T7a — elements in bytes
                         const GuestAddr g = ir::get<GuestAddr>(c.held.payload);
@@ -7886,8 +7899,17 @@ private:
                         push(std::move(next));
                         GuestAddr e = g;
                         e.addr += static_cast<std::uint64_t>(
-                            type_byte_size(module_->target, nn.type->pointee))
+                            type_byte_size(module_->target, new_element(nn).object))
                             * c.idx;
+                        // #3354 — with its default arguments.
+                        if (const IrNode* call = new_array_element_ctor(nn)) {
+                            Place slot;
+                            if (!var_bytes(nn.var_ref, slot)) refuse_variable(nn.var_ref);
+                            gmem().store(nn.var_ref->type, slot.gaddr(),
+                                         gptr_val(nn.var_ref->type, e), boom_fail());
+                            push_node(Ctrl::ExecStmt, call);
+                            break;
+                        }
                         // #2300 T7c — the element IS its bytes.
                         std::vector<Value> args;
                         args.push_back(gptr_val(nn.type, e));
@@ -8955,19 +8977,20 @@ private:
             && byte_repr(c.node->type->pointee)) {
             const GuestAddr g = ir::get<GuestAddr>(c.held.payload);
             TypePtr pe = c.node->type->pointee;
+            const NewElement ne = new_element(*c.node);
             const std::uint64_t es = static_cast<std::uint64_t>(
-                type_byte_size(module_->target, pe));
+                type_byte_size(module_->target, ne.object));
             // `c` is the continuation of element `c.idx - 1`, whose
             // constructor threw: [first, c.idx - 1) completed, `first` the
             // loop's first element — the braced prefix before it is built
             // later, and the push sites clamp it to the count (kept off
             // `Ctrl`: a field there costs every continuation, ~1 % Ir).
             const std::size_t first = std::min<std::size_t>(
-                static_cast<std::size_t>(c.node->new_array_init_count), c.base_idx);
+                static_cast<std::size_t>(c.node->new_array_init_count) * ne.count, c.base_idx);
             for (std::size_t i = c.idx - 1; i > first; --i) {
                 GuestAddr e = g;
                 e.addr += (i - 1) * es;
-                destroy_bytes(e, pe);
+                destroy_bytes(e, ne.object);
             }
             if (c.flag && c.callee) {
                 // #2512 — the storage the class's `operator new[]`
@@ -8975,7 +8998,7 @@ private:
                 // function, the cookie in front of the elements included.
                 GuestAddr base = g;
                 base.addr = wrap_addr(g.addr - alloc_rules().array_cookie(pe).size);
-                deallocate_class_array(base, pe, c.base_idx);
+                deallocate_class_array(base, pe, c.base_idx / ne.count);
             } else if (c.flag) {
                 release_array_block(g);
             }
@@ -9222,7 +9245,7 @@ private:
                             hv.type = ht;
                             hv.payload = a;
                         } else if (hb && hc && hc->kind == TypeKind::Struct
-                                   && copy_construct_bytes(hc, bp.gaddr(), a)) {
+                                   && copy_construct_bytes(*cc, hc, bp.gaddr(), a)) {
                             // [except.handle]/15: the handler's object is
                             // copy-initialised from the exception object —
                             // its copy constructor ran, in place.

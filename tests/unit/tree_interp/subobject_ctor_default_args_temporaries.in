@@ -1,0 +1,30 @@
+// #3354 — [class.temporary]/5 for the default arguments of a base, a member,
+// an array element: their temporaries die once the subobject is constructed.
+int log_[64]; int ln;
+struct Tm { int v; Tm(int x) : v(x) { log_[ln++] = 1; } ~Tm() { log_[ln++] = 2; } };
+struct S { int v; S(const Tm& t = Tm(7)) : v(t.v) { log_[ln++] = 3; } ~S() {} };
+struct H { S s; int k = 0; }; struct H2 { S s; H2() { log_[ln++] = 9; } }; struct H3 : S { }; struct H4 { S s[2]; H4() { log_[ln++] = 9; } };
+struct H5 { S s[2]; H5() : s{} { log_[ln++] = 9; } };
+bool is(int a, int b, int c, int d = 0, int e = 0, int f = 0, int g = 0) { int w[] = {a,b,c,d,e,f,g}; int n = 0; while (n < 7 && w[n]) ++n; if (ln != n) return false; for (int i = 0; i < n; ++i) if (log_[i] != w[i]) return false; ln = 0; return true; }
+int main() {
+    { S s; if (!is(1,3,2)) return 50; }
+    { H h; if (!is(1,3,2)) return 51; }
+    { H2 h; if (!is(1,3,2,9)) return 52; }
+    { H3 h; if (!is(1,3,2)) return 53; }
+    { H4 h; if (!is(1,3,2,1,3,2,9)) return 54; }
+    { H5 h; if (!is(1,3,2,1,3,2,9)) return 55; }
+    { S* p = new S; if (!is(1,3,2)) return 56;
+    delete p;
+}
+    { H* p = new H; if (!is(1,3,2)) return 57;
+    delete p;
+}
+    { H* p = new H(); if (!is(1,3,2)) return 58;
+    delete p;
+}
+    { S a[2][1]; if (!is(1,3,2,1,3,2)) return 59; }
+    { S a[2] = {}; if (!is(1,3,2,1,3,2)) return 60; }
+    { H a[2]; if (!is(1,3,2,1,3,2)) return 61; }
+    { static S a[2]; if (!is(1,3,2,1,3,2)) return 62; }
+    return 42;
+}

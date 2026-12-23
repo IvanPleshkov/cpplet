@@ -1,0 +1,13 @@
+// #3354 — `new S[n]` with default arguments in the initialiser of a
+// namespace-scope variable and of a data member.
+int log_[64]; int ln;
+struct Tm { int v; Tm(int x) : v(x) { log_[ln++] = 1; } ~Tm() { log_[ln++] = 2; } };
+struct S { int v; S(const Tm& t = Tm(7)) : v(t.v) { log_[ln++] = 3; } ~S() {} };
+
+S* g = new S[2]; struct N { S* q = new S[2]; }; int main() { if (ln != 6) return 50;
+    if (log_[2] != 2) return 51;
+    if (g[1].v != 7) return 52;
+    N n; if (ln != 12) return 53;
+    if (n.q[1].v != 7) return 54;
+    if (log_[8] != 2) return 55;
+    return 42; }

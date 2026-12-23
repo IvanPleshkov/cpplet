@@ -5137,6 +5137,14 @@ namespace {
 // `Reference(nullptr)` — the CB-180 self-ref shape — counts) so
 // a user copy ctor we fail to recognise can never be shadowed by
 // a synthesized duplicate.
+bool ctor_param_is_selfref(const Variable& pv, const Class* cls);
+// The same for a whole constructor: may it be a copy or move constructor of
+// `cls`, its other parameters having default arguments (#3319)?
+bool ctor_may_copy_or_move(const Function& m, const Class* cls) {
+    return m.params.size() >= 2 && m.params[1]
+        && ctor_param_is_selfref(*m.params[1], cls)
+        && callable_select::ctor_accepts_arity(m, 1);
+}
 bool ctor_param_is_selfref(const Variable& pv, const Class* cls) {
     TypePtr t = pv.type;
     if (t && t->kind == TypeKind::Reference) {
@@ -5685,6 +5693,55 @@ struct AssignCand {
 };
 }  // namespace
 
+IrNodePtr Lowerer::complete_ctor_call_in(Function* fn, IrNodePtr stmt,
+                                         const Node& src) {
+    Function* const saved_fn = current_fn_;
+    Class* const saved_cls = current_class_;
+    Scope* const saved_scope = current_scope_;
+    // The names in a default argument are the called constructor's class's
+    // ([dcl.fct.default]/5).
+    current_fn_ = fn;
+    current_class_ = stmt->children[0]->callee->owning_class;
+    current_scope_ = current_class_ && current_class_->ast_back
+                         ? st_.scope_for(current_class_->ast_back) : nullptr;
+    if (!current_scope_) current_scope_ = &st_.root();
+    const int slot = stmt->ctor_inits_slot;
+    IrNodePtr whole = with_ctor_default_args(std::move(stmt), src);
+    whole->ctor_inits_slot = slot;
+    current_fn_ = saved_fn;
+    current_class_ = saved_cls;
+    current_scope_ = saved_scope;
+    return whole;
+}
+
+// The implicit constructors are built before the globals, the destructors
+// and the by-address classes are known, so a default argument their calls
+// need (`struct N { N(int a = ++c); }; struct H { N n; };`) cannot be lowered
+// there: it is a placeholder where it names a global, and its temporaries
+// were never destroyed. The calls are completed here, before the first body
+// is lowered.
+void Lowerer::complete_synthesized_ctor_calls() {
+    synth_default_args_ready_ = true;
+    const std::size_t n = module_->functions.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        Function* fn = module_->functions[i].get();
+        if (!fn || !fn->is_constructor || !fn->body) continue;
+        const auto walk = [&](auto& self, IrNode& parent) -> void {
+            for (IrNodePtr& c : parent.children) {
+                if (!c) continue;
+                const IrNode* call = c->kind == IrKind::ExprStmt && !c->children.empty()
+                                         ? c->children[0].get() : nullptr;
+                if (call && call->kind == IrKind::Call && call->callee
+                    && call->callee->is_constructor && call->ast_back)
+                    c = complete_ctor_call_in(fn, std::move(c), *call->ast_back);
+                else
+                    self(self, *c);
+            }
+        };
+        walk(walk, *fn->body);
+    }
+}
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -5810,21 +5867,22 @@ void Lowerer::synthesize_implicit_constructors() {
 
     auto call_stmt = [&](Function* ctor, IrNodePtr this_addr,
                           IrNodePtr src_addr, bool subobject,
-                          const Node& src) -> IrNodePtr {
+                          const Node& src, Function* owner_fn) -> IrNodePtr {
         auto call = make_node(IrKind::Call, src);
         call->callee = ctor;
         call->type = module_->types.void_t();
         call->ctor_subobject_call = subobject;
         call->children.push_back(std::move(this_addr));
-        const bool has_src = src_addr != nullptr;
         if (src_addr) call->children.push_back(std::move(src_addr));
-        // #2300 T7d-2a — a subobject's default constructor whose
-        // parameters all have default arguments (`S(int u = 7)`) gets
-        // them, as every other constructor call does.
-        append_ctor_default_args(*call, *ctor, has_src ? 1 : 0);
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
-        return stmt;
+        // #2300 T7d-2a — a subobject's default constructor whose
+        // parameters all have default arguments (`S(int u = 7)`) gets
+        // them, as every other constructor call does — once the phase that
+        // lowers expressions has begun (`complete_synthesized_ctor_calls`).
+        return synth_default_args_ready_
+            ? complete_ctor_call_in(owner_fn, std::move(stmt), src)
+            : std::move(stmt);
     };
 
     auto base_slot_of = [&](Class* cls, Class* base) -> std::size_t {
@@ -5980,8 +6038,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (defaulted_no_body) fill_default = m;
                 continue;
             }
-            if (user_params == 1 && m->params.size() >= 2
-                && ctor_param_is_selfref(*m->params[1], c)) {
+            if (ctor_may_copy_or_move(*m, c)) {
                 if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                     has_move = true;
                     if (is_user_declared_special(m)) user_move_ctor = true;
@@ -6599,7 +6656,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     IrNodePtr inner = make_node(IrKind::Block, *anchor);
                     inner->children.push_back(call_stmt(
                         ec, elem_addr_dyn(this_v), std::move(src_addr),
-                        /*subobject=*/false, *anchor));
+                        /*subobject=*/false, *anchor, owner_fn));
                     // #1163 (C03 r2) — [except.ctor]/3: an element whose
                     // copy throws leaves the elements before it built, and
                     // the unrolled form's ladder (`collect_member_element_
@@ -6767,7 +6824,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         (kind == 0) ? nullptr : elem_addr(other_v, f);
                     body->children.push_back(call_stmt(
                         ec, elem_addr(this_v, f), std::move(src_addr),
-                        /*subobject=*/false, *anchor));
+                        /*subobject=*/false, *anchor, owner_fn));
                 }
                 return true;
             };
@@ -6818,7 +6875,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         : slot_addr(other_v, c, slot, vbt, *anchor);
                     vb_block->children.push_back(call_stmt(
                         vc, slot_addr(this_v, c, slot, vbt, *anchor),
-                        std::move(vsrc), /*subobject=*/true, *anchor));
+                        std::move(vsrc), /*subobject=*/true, *anchor, owner_fn));
                     // #3236 — [except.ctor]/3: each virtual base's
                     // statement carries its slot, as in the mirror
                     // `build_ctor_mem_init_prologue` Phase 1 (#2483), so
@@ -6876,7 +6933,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     : slot_addr(other_v, c, slot, bt, *anchor);
                 body->children.push_back(call_stmt(
                     bc, slot_addr(this_v, c, slot, bt, *anchor),
-                    std::move(src_addr), /*subobject=*/true, *anchor));
+                    std::move(src_addr), /*subobject=*/true, *anchor, owner_fn));
                 stamp_inits_slot(*body, slot);
                 any_call = true;
             }
@@ -6947,7 +7004,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     : slot_addr(other_v, c, i, ft, *anchor);
                 body->children.push_back(call_stmt(
                     fc, slot_addr(this_v, c, i, ft, *anchor),
-                    std::move(src_addr), /*subobject=*/false, *anchor));
+                    std::move(src_addr), /*subobject=*/false, *anchor, owner_fn));
                 stamp_inits_slot(*body, i);
                 any_call = true;
             }
@@ -8176,9 +8233,7 @@ void Lowerer::mark_nsdmi_ctor_owned() {
                 continue;
             if (m->params.size() == 1) { c->member_nsdmi_ctor_owned = true; break; }
             if (m->inherited_from) continue;
-            if (m->params.size() == 2 && m->params[1]
-                && ctor_param_is_selfref(*m->params[1], c))
-                continue;   // a copy or move constructor
+            if (ctor_may_copy_or_move(*m, c)) continue;   // a copy or move constructor
             c->member_nsdmi_ctor_owned = true;
             break;
         }
@@ -8214,8 +8269,7 @@ void Lowerer::mark_nsdmi_ctor_owned() {
             const bool user_def = m->ast_back
                 && m->ast_back->kind == NodeKind::CtorDef
                 && !m->ast_back->is_defaulted;
-            const bool copy_move = m->params.size() == 2 && m->params[1]
-                && ctor_param_is_selfref(*m->params[1], c);
+            const bool copy_move = ctor_may_copy_or_move(*m, c);
             if (!user_def && !copy_move && !m->synth_default_ctor_body) {
                 all_apply = false;
                 break;

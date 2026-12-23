@@ -755,14 +755,22 @@ void FunctionBuilder::array_tail(const IrNode& n, Reg first, Reg count) {
     const bool constructs = n.callee && n.callee->body;
     const NsdmiMode mode = constructs ? NsdmiMode::CtorOwned : NsdmiMode::Eager;
     if (!constructs && !mb_.has_defaults(t, mode) && !(n.bool_value || mb_.wants_zero(t))) return;
-    each_element(first, t, constant(pointer_int(*mb_.out), n.new_array_init_count), count, false, &n,
-                 [&](const Place& e) {
-                     set_storage(e, mode, n.bool_value, &n);
-                     if (constructs) {
-                         // (arguments: its default ones, for each element)
-                         call_constructor(*n.callee, e.addr, n, n.int_value == 6 ? 2 : 1);
-                     }
-                 });
+    const IrNode* call = ir::new_array_element_ctor(n);
+    const std::function<void(const Place&)> element = [&](const Place& e) {
+        if (constructs && e.type->kind == TypeKind::Array) {
+            const Ty pint = pointer_int(*mb_.out);
+            each_element(e.addr, e.type->array.elem, constant(pint, 0), constant(pint, e.type->array.size), false, &n, element);
+            return;
+        }
+        set_storage(e, mode, n.bool_value, &n);
+        if (call) {
+            store(variable(*n.var_ref, &n), {e.addr}, &n);
+            stmt(*call);
+        } else if (constructs) {
+            call_constructor(*n.callee, e.addr, n, n.children.size());
+        }
+    };
+    each_element(first, t, constant(pointer_int(*mb_.out), n.new_array_init_count), count, false, &n, element);
 }
 
 // [expr.new]/26: the storage of an array `n` whose initialisation threw.

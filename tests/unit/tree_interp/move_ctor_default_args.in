@@ -1,0 +1,24 @@
+// #3319 — a move constructor with default arguments, alone and beside a copy
+// constructor with some.
+#include <utility>
+struct M { int v = 0; M() {} M(M&& o, int d = 10) : v(o.v + d) { o.v = -1; } };
+struct H { M m; }; struct A { M m[2]; }; struct B : M {};
+M mk() { M m; m.v = 1; return m; } int take(M m) { return m.v; }
+struct Bo { int v = 0; Bo() {} Bo(const Bo& o, int a = 1, int b = 2) : v(o.v + a + b) {} Bo(Bo&& o, int a = 10) : v(o.v + a) {} };
+struct HB { Bo b; };
+int main() {
+    M a; M b = std::move(a); if (b.v != 10 || a.v != -1) return 50;
+    H h; H i = std::move(h); if (i.m.v != 10 || h.m.v != -1) return 51;
+    A x; A y(std::move(x)); if (y.m[1].v != 10) return 52;
+    B p; B q = std::move(p); if (q.v != 10) return 53;
+    if (take(std::move(b)) != 20) return 54;
+    int r = mk().v; if (r != 1 && r != 11) return 55;
+    M arr[2]; M z{std::move(arr[1])}; if (z.v != 10) return 56;
+    M* n = new M(std::move(z)); if (n->v != 20) return 57;
+    Bo c; Bo d = c; if (d.v != 3) return 58;
+    Bo e = std::move(d); if (e.v != 13) return 59;
+    HB hb; HB hc = hb; if (hc.b.v != 3) return 60;
+    HB hd = std::move(hc); if (hd.b.v != 13) return 61;
+    auto l = [m = std::move(n[0])] { return m.v; }; if (l() != 30) return 62;
+    return 42;
+}

@@ -1,0 +1,27 @@
+// #3354 — default arguments of std:: types: members, arrays, `new S[n]`,
+// `make_unique<S[]>`, inherited constructors.
+#include <memory>
+#include <vector>
+#include <string>
+int g = 5; struct S { std::string s; int n; S(std::string a = "abc", std::vector<int> v = {1, 2, 3}, int k = g) : s(a), n((int)v.size() * 10 + k) {} };
+struct B { S x; }; struct D { using X = S; X* p; D() : p(new X[2]) {} ~D() { delete[] p; } }; struct Dn { S* p = new S[2]; ~Dn() { delete[] p; } };
+S* glob = new S[2]; struct F : B { S y[2]; F() {} F(int) : y{} {} }; struct G : S { using S::S; int q = 1; };
+template<class T> struct Hol { T t; T u[2]; };
+int main() {
+    auto u = std::make_unique<S[]>(3); if (u[2].s != "abc" || u[2].n != 35) return 50;
+    D d; if (d.p[1].n != 35) return 51;
+    Dn e; if (e.p[1].s != "abc") return 52;
+    if (glob[1].n != 35) return 53;
+    F f; if (f.x.n != 35 || f.y[1].s != "abc") return 54;
+    F h(1); if (h.y[1].n != 35) return 55;
+    G k; if (k.n != 35 || k.q != 1) return 56;
+    G k2("x"); if (k2.s != "x" || k2.n != 35) return 57;
+    Hol<S> o; if (o.t.n != 35 || o.u[1].s != "abc") return 58;
+    B* b = new B[2]; if (b[1].x.s != "abc") return 59;
+    delete[] b; delete[] glob;
+    std::vector<S> v(3); if (v[2].n != 35) return 60;
+    auto l = [] { return std::unique_ptr<S[]>(new S[2]); }; if (l()[1].n != 35) return 61;
+    thread_local S tl[2]; if (tl[1].n != 35) return 62;
+    static B sb; if (sb.x.n != 35) return 63;
+    return 42;
+}

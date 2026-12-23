@@ -1,0 +1,7 @@
+// #1893 — a copy constructor with a default argument, for the lvalue arm of a
+// conditional that initialises a member.
+struct Cd { int v; Cd* self; Cd(int x) : v(x), self(this) {} Cd(const Cd& o, int add = 5) : v(o.v + add), self(this) {} };
+bool gc = true;
+Cd gcd(1);
+struct Y5 { Cd m = gc ? gcd : Cd(2); };
+int main() { Y5 y; if (y.m.v != 6 || y.m.self != &y.m) return 50; gc = false; Y5 z; if (z.m.v != 2 || z.m.self != &z.m) return 51; return 42; }

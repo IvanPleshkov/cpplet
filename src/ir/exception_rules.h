@@ -36,9 +36,10 @@ struct HandlerValue {
 };
 HandlerValue handler_value(TypePtr thrown, const IrNode& handler);
 
-// The constructor that initialises a by-value handler's object of class `c`
-// from the exception object; null: its bytes are copied.
-const Function* handler_copy_constructor(const Class* c);
+// The function `f(object, exception object)` that initialises the object of the
+// by-value `handler`: the one the lowering named (`IrNode::callee`), else the
+// class's copy constructor; null: its bytes are copied.
+const Function* handler_copy_constructor(const IrNode& handler);
 
 // A type as diagnostics spell it.
 std::string type_name(TypePtr t);

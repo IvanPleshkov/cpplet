@@ -986,7 +986,10 @@ enum class IrKind {
                      // 5: implicit class copy (child[0]);
                      // 6: placement array (count, address).
                      // Array modes share the per-element callee and
-                     // new_array_init_count; mode 6 reuses storage.
+                     // new_array_init_count; mode 6 reuses storage. A
+                     // callee with parameters has its whole call, the
+                     // default arguments included, in the statement
+                     // `new_array_element_ctor` finds (#3354).
     Delete,          // children: [ptr]; `int_value == 1` marks the
                      // array form (`delete[]`), `field_index == 1` the
                      // global one (`::delete`: no class-scope `operator
@@ -1160,6 +1163,10 @@ enum class IrKind {
                      //   - `var_ref` — handler's bound Variable when
                      //     the catch declares a name (`catch(T e)`).
                      //     Null for unnamed handlers and wildcards.
+                     //   - `callee` — the function that copies the
+                     //     exception object into `var_ref`, when the
+                     //     class's copy constructor takes more than the
+                     //     source (`handler_copy_constructor`).
                      //   - `bool_value` — the handler is an lvalue
                      //     reference to a NON-const pointer (`B*& e`):
                      //     [except.handle]/3.3 admits a pointer

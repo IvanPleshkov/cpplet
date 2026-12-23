@@ -51,6 +51,15 @@ struct AggregatePart {
 };
 std::vector<AggregatePart> aggregate_parts(const IrNode& construct);
 
+// #3354 — an array `New` whose constructor has parameters: `var_ref` is a
+// pointer variable, and this is the statement (the last child) that
+// constructs the element it points to, `Block{ callee(var_ref, the default
+// arguments…); cleanup: their temporaries }`. A backend runs it once per
+// element `callee` constructs ([dcl.fct.default]/9: the arguments are
+// evaluated each time; [class.temporary]/5: their temporaries die before the
+// next element is constructed). Null: the call takes `this` alone.
+const IrNode* new_array_element_ctor(const IrNode& array_new);
+
 // The object a scope's cleanup statement destroys (null: not a variable).
 Variable* cleanup_target(const IrNode* statement);
 

@@ -1,0 +1,17 @@
+// #3354 — a default argument that makes one of two temporaries, or has a
+// lambda with a static variable, evaluated per element of `new S[n]`, of a
+// local array and of a member array.
+int made, dead; bool flag; struct Tm { int v; Tm(int x) : v(x) { ++made; } Tm(const Tm& o) : v(o.v) { ++made; } ~Tm() { ++dead; } };
+struct S { int v; S(const Tm& t = (flag = !flag) ? Tm(1) : Tm(2), int k = [] { static int n; return ++n; }()) : v(t.v * 100 + k) {} };
+struct H { S s; S t[2]; };
+int main() {
+    S* p = new S[3]; if (p[0].v != 101 || p[1].v != 202 || p[2].v != 103) return 50;
+    if (made != dead || made < 3) return 51;
+    S a[2]; if (a[0].v != 204 || a[1].v != 105) return 52;
+    if (made != dead) return 53;
+    H h; if (h.s.v != 206 || h.t[1].v != 208) return 54;
+    if (made != dead) return 55;
+    H* q = new H[2]; if (q[1].t[1].v != 214) return 56;
+    if (made != dead) return 57;
+    delete[] q; delete[] p; return 42;
+}

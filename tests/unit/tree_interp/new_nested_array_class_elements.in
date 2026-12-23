@@ -1,0 +1,23 @@
+// #3354 — `new T[n][m]` of a class with a constructor: it runs on every
+// innermost element (they were left without one), placement and `()` too.
+#include <new>
+struct P { int v; P(int a = 7) : v(a) {} virtual ~P() {} virtual int f() { return v; } }; struct Q : P { int w = 2; int f() override { return v + w; } };
+struct I { int a = 3; int b; }; struct Tr { int x; Tr() : x(4) {} };
+template<int N> struct Bf { P a[N]; };
+int main() {
+    auto p = new P[2][2]; if (p[1][1].f() != 7) return 50;
+    delete[] p; auto q = new Q[2][3]; if (q[1][2].f() != 9) return 51;
+    P* b = q[1]; if (b->f() != 9) return 52;
+    delete[] q;
+    auto i = new I[2][2]; if (i[1][1].a != 3) return 53;
+    auto j = new I[2][2](); if (j[1][0].b != 0 || j[1][0].a != 3) return 54;
+    auto t = new Tr[2][1][2]; if (t[1][0][1].x != 4) return 55;
+    alignas(16) unsigned char buf[sizeof(P) * 4]; P (*z)[2] = new (buf) P[2][2]; if (z[1][1].f() != 7) return 56;
+    Tr (*y)[2] = new (buf) Tr[2][2]; if (y[1][1].x != 4) return 57;
+    int n = 3; auto w = new P[n][2]; if (w[2][1].f() != 7) return 58;
+    delete[] w;
+    auto e = new P[3]{1, 2}; if (e[1].f() != 2 || e[2].f() != 7) return 59;
+    auto g = new Bf<2>[2]; if (g[1].a[1].f() != 7) return 60;
+    I (*ii)[2] = new (buf) I[2][2]; if (ii[1][1].a != 3) return 61;
+    delete[] e; return 42;
+}

@@ -1,0 +1,15 @@
+// #3354 — `new R[n][2]`: the constructor runs on every innermost element, and
+// those built are destroyed when one throws.
+int live, made; struct R { int v; R(int a = 5) : v(a) { if (++made == 4) throw 1; ++live; } ~R() { --live; } };
+int main() {
+    try { R* p = new R[5]; (void)p; return 50; }
+    catch (int) {} if (live != 0) return 51;
+    if (made != 4) return 52;
+    made = 0; try { auto p = new R[3][2]; (void)p; return 53; }
+    catch (int) {} if (live != 0) return 54;
+    if (made != 4) return 55;
+    made = 10; auto p = new R[3][2]; if (live != 6) return 56;
+    if (p[2][1].v != 5) return 57;
+    delete[] p; if (live != 0) return 58;
+    return 42;
+}

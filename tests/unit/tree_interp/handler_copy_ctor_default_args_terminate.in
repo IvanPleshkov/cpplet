@@ -1,0 +1,11 @@
+// #3319 — [except.terminate]/1: the copy of a handler's object that exits by
+// an exception, through a copy constructor with default arguments.
+#include <exception>
+#include <cstdlib>
+#include <utility>
+struct Th { int v; Th(int x) : v(x) {} Th(const Th& o, int = 0) : v(o.v) { if (v == 7) throw 3; } Th(Th&& o) : v(o.v) {} };
+int main() {
+    std::set_terminate([] { std::_Exit(42); }); try { throw Th(7); } catch (Th t) { return 50; }
+    catch (int) { return 51; }
+    return 52;
+}

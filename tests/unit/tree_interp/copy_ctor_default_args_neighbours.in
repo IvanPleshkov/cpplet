@@ -1,0 +1,32 @@
+// #3319 — neighbours: a further parameter WITHOUT a default argument is no
+// copy constructor (`P(const P&, int)`), `N(N&, int = 5)` beside `N(const N&,
+// int = 6)`, class templates, a copy that throws, handlers.
+int log_ = 0; struct Tm { int v; Tm(int x) : v(x) {} ~Tm() { ++log_; } };
+struct P { int v; P(int x) : v(x) {} P(const P& o, int a) : v(o.v + a + 100) {} };
+struct K { int v; K(int x) : v(x) {} K(const K& o, const Tm& t = Tm(4)) : v(o.v + t.v) {} ~K() {} };
+struct A { K k[2]; }; struct H { K k; };
+template<class T> struct Bx { T v; Bx(T x) : v(x) {} Bx(const Bx& o, T d = T(3)) : v(o.v + d) {} };
+struct N { int v; N(int x) : v(x) {} N(N& o, int d = 5) : v(o.v + d) {} N(const N& o, int d = 6) : v(o.v + d) {} };
+struct Th { int v; Th(int x) : v(x) {} Th(const Th& o, int = 0) : v(o.v) { if (v == 7) throw 3; } };
+struct U { union { int a; float f; }; K k; };
+int main() {
+    P p(1); P q = p; if (q.v != 1) return 50;
+    P r(p, 2); if (r.v != 103) return 51;
+    A a{{K(1), K(2)}}; log_ = 0; A b = a; if (b.k[1].v != 6) return 52;
+    if (log_ != 2) return 53;
+    H h{K(1)}; log_ = 0; H i = h; if (i.k.v != 5 || log_ != 1) return 54;
+    Bx<int> x(1); Bx<int> y = x; if (y.v != 4) return 55;
+    auto l = [x] { return x.v; }; if (l() != 4) return 56;
+    try { throw x; } catch (Bx<int> z) { if (z.v != 7) return 57; }
+    try { throw Bx<double>(1.0); } catch (Bx<double> z) { if (z.v != 4) return 58; }
+    N n(1); N m = n; if (m.v != 6) return 59;
+    const N cn(1); N o = cn; if (o.v != 7) return 60;
+    try { throw N(1); } catch (N z) { if (z.v != 6) return 61; }
+    try { throw K(1); } catch (K z) { log_ = 0; if (z.v != 5) return 62; }
+    Th t(7); try { Th u = t; return 63; }
+    catch (int e) { if (e != 3) return 64; }
+    try { Th arr[2] = {Th(1), t}; return 65; }
+    catch (int) {}
+    U u{{1}, K(2)}; U w = u; if (w.k.v != 6 || w.a != 1) return 66;
+    return 42;
+}

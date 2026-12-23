@@ -57,6 +57,10 @@ tests/unit/tree_interp/t7c2b_ub_indeterminate_subscript_diagnosed.in undefined: 
 tests/unit/tree_interp/t7c2b_ub_indeterminate_switch_diagnosed.in undefined: reads an uninitialised variable
 tests/unit/tree_interp/t7c2b_ub_indeterminate_to_integer_diagnosed.in undefined: reads an uninitialised variable
 tests/unit/tree_interp/t7c2b_ub_indeterminate_widen_diagnosed.in undefined: reads an uninitialised variable
+tests/unit/tree_interp/t7c2c_ub_bridge_ctor_template_diagnosed.in undefined: reads a member no constructor writes
+tests/unit/tree_interp/t7c2c_ub_bridge_defarg_class_template_diagnosed.in undefined: reads a member no constructor writes
+tests/unit/tree_interp/t7c2c_ub_bridge_defarg_ctor_diagnosed.in undefined: reads a member no constructor writes
+tests/unit/tree_interp/t7c2c_ub_bridge_defarg_out_of_line_diagnosed.in undefined: reads a member no constructor writes
 tests/unit/tree_interp/class_conversion_indirect_nonconst_ref_diagnosed.in ill-formed: binds a B& to an object of another class
 tests/unit/tree_interp/heap_free_reuses_by_capacity_oob_diagnosed.in undefined: leaves the bounds of an object
 tests/unit/tree_interp/heap_oob_pointer_arith_diagnosed.in undefined: leaves the bounds of an object

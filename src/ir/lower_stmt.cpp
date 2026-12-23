@@ -2229,6 +2229,8 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             v->ast_back = &pd;
             Variable* v_ptr = v.get();
             out->var_ref = v_ptr;
+            if (full_t && full_t->kind == TypeKind::Struct && full_t->class_def)
+                out->callee = handler_copy_function(full_t->class_def, pd);
             param_decl_map_.emplace(NodeKey{&pd}, v_ptr);
             // #2937 — the handler's scope, as a `block_locals_` depth:
             // its body's frame is pushed at the depth the try-statement
@@ -3585,13 +3587,7 @@ bool Lowerer::class_has_nontrivial_copy_or_move(const Class* c, int depth) {
         // never a copy/move special member, even when its substituted
         // parameter is V& or V&&. Materializing one must not change
         // the calling convention or trivial-copy status of V.
-        if (!m || m->owning_class != c || m->is_template_instance) continue;
-        if (!m->is_constructor || m->params.size() != 2
-            || !m->params[1] || !m->params[1]->type
-            || m->params[1]->type->kind != TypeKind::Reference
-            || !m->params[1]->type->pointee
-            || m->params[1]->type->pointee->kind != TypeKind::Struct
-            || m->params[1]->type->pointee->class_def != c) continue;
+        if (!m || !callable_select::is_copy_or_move_ctor(*m, c)) continue;
         any_copy_or_move = true;
         const Node* a = m->ast_back;
         if (!a) continue;                     // synthesized: memberwise
@@ -5433,13 +5429,18 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         if (elem->kind == TypeKind::Array) {
             any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
                                             linear_base + k * stride);
-        } else if (emit_member_ctor_call(block, elem->class_def,
-                                          *subscript, empty_init,
-                                          /*check_access=*/true)) {   // #2956
-            any = true;
-            if (!block.children.empty() && block.children.back()) {
-                mark_ctor_progress(*block.children.back(), owner,
-                                   linear_base + k);
+        } else {
+            // [class.temporary]/5 — a default argument's temporaries die
+            // before the next element is constructed.
+            SpanFrame element(*this, block, src);
+            if (emit_member_ctor_call(block, elem->class_def,
+                                      *subscript, empty_init,
+                                      /*check_access=*/true)) {   // #2956
+                any = true;
+                if (!block.children.empty() && block.children.back()) {
+                    mark_ctor_progress(*block.children.back(), owner,
+                                       linear_base + k);
+                }
             }
         }
     }

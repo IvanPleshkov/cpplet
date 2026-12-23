@@ -1597,10 +1597,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             call->callee = fd;
             call->type = module_->types.void_t();
             call->children.push_back(std::move(addr));
-            append_ctor_default_args(*call, *fd, 0);   // #2300 T7d-2a
             auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
             stmt->children.push_back(std::move(call));
-            block->children.push_back(std::move(stmt));
+            block->children.push_back(
+                with_ctor_default_args(std::move(stmt), mem_init_list));   // #2300 T7d-2a
         }
         return true;
     };

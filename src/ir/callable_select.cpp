@@ -118,6 +118,18 @@ bool ctor_accepts_arity(const Function& ctor, std::size_t count) {
                          : fixed - count <= ctor_trailing_defaults(ctor);
 }
 
+CopyMoveCtor copy_move_ctor(const Function& ctor, const Class* cls) {
+    if (!cls || !ctor.is_constructor || ctor.owning_class != cls || ctor.is_template_instance
+        || ctor.params.size() < 2 || !ctor.params[1] || !ctor_accepts_arity(ctor, 1))
+        return CopyMoveCtor::No;
+    const TypePtr t = ctor.params[1]->type;
+    if (!t) return CopyMoveCtor::Unlowered;
+    if (t->kind != TypeKind::Reference) return CopyMoveCtor::No;
+    if (!t->pointee) return CopyMoveCtor::Unlowered;
+    if (t->pointee->kind != TypeKind::Struct || t->pointee->class_def != cls) return CopyMoveCtor::No;
+    return t->ref_is_rvalue ? CopyMoveCtor::Move : CopyMoveCtor::Copy;
+}
+
 // Does this parameter have rvalue-reference type (`T&&`) rather than
 // lvalue-reference type (`T&` / `const T&`)?
 //

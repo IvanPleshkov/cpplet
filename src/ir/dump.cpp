@@ -242,6 +242,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             break;
         case IrKind::Catch:
             if (n.int_value == kUnwindCleanupCatch) out << " cleanup";
+            if (n.callee) out << ' ' << n.callee->name;
             break;
         case IrKind::FloatConst:
             out << ' ' << n.float_value;

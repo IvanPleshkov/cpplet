@@ -1,0 +1,13 @@
+// #3354 — [class.temporary]/5: the temporaries of a default argument die
+// before the next array element is constructed (`new S[n]`: 1 = temporary
+// made, 3 = element constructed, 2 = temporary destroyed).
+int log_[64]; int ln;
+struct Tm { int v; Tm(int x) : v(x) { log_[ln++] = 1; } ~Tm() { log_[ln++] = 2; } };
+struct S { int v; S(const Tm& t = Tm(7)) : v(t.v) { log_[ln++] = 3; } ~S() {} };
+
+int main() {
+    S* p = new S[2]; if (ln != 6) return 50;
+    if (log_[2] != 2) return 51;
+    if (p[1].v != 7) return 52;
+    delete[] p; return 42;
+}

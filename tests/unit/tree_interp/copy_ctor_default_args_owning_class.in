@@ -1,0 +1,15 @@
+// #3319 — a copy constructor with a default argument that owns memory: no two
+// objects share it.
+struct R { int* p; R(int x) : p(new int(x)) {} R(const R& o, int d = 0) : p(new int(*o.p + d)) {} R& operator=(const R& o) { *p = *o.p; return *this; } ~R() { delete p; } };
+struct H { R r; H(int x) : r(x) {} }; R f(R r) { R q = r; return q; } struct D : H { using H::H; };
+struct C { R r; C(int x) : r(x) {} C(const C& o, int d = 1) : r(o.r, d) {} };
+int main() {
+    R a(3); R b = f(a); if (*b.p != 3) return 50;
+    H h(4); H i = h; *i.r.p = 9; if (*h.r.p != 4) return 51;
+    D d(5); D e = d; *e.r.p = 1; if (*d.r.p != 5) return 52;
+    C c(1); C k = c; if (*k.r.p != 2) return 53;
+    C cs[2] = {c, k}; if (*cs[1].r.p != 3) return 54;
+    a = b; if (*a.p != 3) return 55;
+    auto l = [a, k]() mutable { return *a.p + *k.r.p; }; auto m = l; if (m() != 7) return 56;
+    return 42;
+}

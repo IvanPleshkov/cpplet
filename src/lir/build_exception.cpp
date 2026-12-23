@@ -339,7 +339,7 @@ void FunctionBuilder::handler(const IrNode& h, Reg found, BlockId done) {
             Place from;
             from.addr = found;
             from.type = p.type;
-            if (const ir::Function* copy = ir::handler_copy_constructor(class_of(p.type)))
+            if (const ir::Function* copy = ir::handler_copy_constructor(h))
                 contained([&] {   // [except.terminate]/1
                     set_storage(p, ir::NsdmiMode::CtorOwned, false, &h);
                     emit_call(*copy, {address_of(p), found}, &h);

@@ -1,0 +1,14 @@
+// #3354 — a braced `new S[n]{…}` with a list shorter than the array: the
+// elements left out are constructed with the default arguments.
+int log_[64]; int ln;
+struct Tm { int v; Tm(int x) : v(x) { log_[ln++] = 1; } ~Tm() { log_[ln++] = 2; } };
+struct S { int v; S(const Tm& t = Tm(7)) : v(t.v) { log_[ln++] = 3; } ~S() {} };
+
+int main() {
+    int n = 3; S* p = new S[n]{Tm(1)}; if (ln != 9) return 50;
+    if (p[0].v != 1) return 51;
+    if (p[2].v != 7) return 52;
+    if (log_[4] != 2) return 53;
+    if (log_[5] != 1 || log_[8] != 2) return 54;
+    delete[] p; return 42;
+}

@@ -1,0 +1,33 @@
+// #3319 — [class.copy.ctor]/1-2: a constructor whose first parameter is a
+// reference to its class and whose others have default arguments IS a copy or
+// move constructor; every copy runs it.
+struct K {
+    int v = 0;
+    K() {}
+    K(const K& o, int d = 2) : v(o.v + d) {}
+};
+struct M {
+    int v = 0;
+    M() {}
+    M(M&& o, int d = 10) : v(o.v + d) {}
+};
+struct H { K k; };
+K gk;
+K get() { return gk; }
+int take(K k) { return k.v; }
+int main() {
+    K a;
+    K b = a;
+    if (b.v != 2) return 50;
+    if (take(a) != 2) return 51;
+    if (get().v != 2) return 52;
+    H h;
+    H i = h;                            // the implicit copy of H copies `k` with K's copy constructor
+    if (i.k.v != 2) return 53;
+    auto l = [a] { return a.v; };
+    if (l() != 2) return 54;
+    M m;
+    M n = static_cast<M&&>(m);
+    if (n.v != 10) return 55;
+    return 42;
+}

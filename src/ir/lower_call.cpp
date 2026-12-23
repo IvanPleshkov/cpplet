@@ -1720,6 +1720,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // the block (KNewArrayCtor). Null when the class has no
             // user default ctor — plain default-init then.
             out->callee = default_ctor_or_template(elem->class_def, n);
+        } else if (elem->kind == TypeKind::Array) {
+            // `new T[n][2]`: the elements are arrays, whose elements are
+            // default-initialised in turn ([dcl.init.general]/7.2).
+            TypePtr inner = elem;
+            while (inner && inner->kind == TypeKind::Array) inner = inner->array.elem;
+            if (inner && inner->kind == TypeKind::Struct && inner->class_def)
+                out->callee = default_ctor_or_template(inner->class_def, n);
         }
         const IrNode* count_ir = count.get();
         // #2300 T7d-2b review r1 B2 — every element a new-initializer
@@ -1789,6 +1796,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         if (init_n) out->bool_value = true;
         if (!init_n || (init_n->kind != NodeKind::InitList
                          && init_n->kind != NodeKind::Block)) {
+            add_new_array_element_ctor(*out, n);
             return out;
         }
         // #2383 — a brace-elided list reads as the braced one it means
@@ -1815,7 +1823,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             && elems.size() > static_cast<std::size_t>(count_ir->int_value)) {
             elems.resize(static_cast<std::size_t>(count_ir->int_value));
         }
-        if (elems.empty()) return out;
+        if (elems.empty()) {
+            add_new_array_element_ctor(*out, n);
+            return out;
+        }
         // #1047 — the elements below are COPY-INITIALISED from the
         // brace list ([expr.new]/24), so the per-element default ctor
         // the `New` carries for #426 must not also run on them: it
@@ -1825,6 +1836,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // TAIL (`new T[3]{x}`) is value-initialised.
         out->new_array_init_count =
             static_cast<std::uint32_t>(elems.size());
+        if (count_ir && count_ir->kind == IrKind::IntConst && count_ir->int_value >= 0
+            && elems.size() == static_cast<std::size_t>(count_ir->int_value)) {
+            // No tail: the default arguments are not used.
+            if (out->callee && out->callee->params.size() > 1) out->callee = nullptr;
+        } else {
+            add_new_array_element_ctor(*out, n);
+        }
         TypePtr ptr_t = out->type;
         IrNodePtr mat = make_materialize(std::move(out), ptr_t, n);
         Variable* tmp = (mat && mat->kind == IrKind::Materialize)
@@ -6329,11 +6347,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 // because `Class::name` is not yet spelled while the lowerer runs
 // (`Lowerer::qualify_class_names` fills it later), so a name comparison
 // here reads unset storage.
-// Exactly one user parameter (`params[0]` is `this`): a ctor template
-// that deduced a longer parameter list is not the copy/move signature.
+// Any further parameter has a default argument ([class.copy.ctor]/1, #3319):
+// a ctor template that deduced a parameter list one argument does not fill is
+// not the copy/move signature.
 static bool ctor_signature_is_copy_or_move(const Function& f,
                                            const Class* cls) {
-    if (!cls || f.params.size() != 2 || !f.params[1]) return false;
+    if (!cls || f.params.size() < 2 || !f.params[1]
+        || !callable_select::ctor_accepts_arity(f, 1)) return false;
     TypePtr pt = f.params[1]->type;
     if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
     return pt && pt->kind == TypeKind::Struct && pt->class_def == cls;

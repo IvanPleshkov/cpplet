@@ -432,7 +432,7 @@ std::vector<Function*> ctors_accepting(Class* c, std::size_t argc) {
     for (Function* m : c->methods) {
         if (!m->is_constructor || m->owning_class != c) continue;
         if (!ctor_defaults_cover(m, argc)) continue;
-        if (argc == 1 && m->params.size() == 2) {
+        if (argc == 1 && m->params.size() >= 2) {
             TypePtr pt = m->params[1] ? m->params[1]->type : nullptr;
             while (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
             if (pt && pt->kind == TypeKind::Struct
@@ -4632,17 +4632,13 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         bool user_copy_or_move = false;
         for (const Function* m : cls->methods) {
             if (!m || !m->is_constructor || m->owning_class != cls
-                || m->implicitly_declared || m->is_template_instance
-                || m->params.size() != 2 || !m->params[1]) {
+                || m->implicitly_declared) {
                 continue;
             }
             // An unlowered parameter type may be the self reference
             // (CB-180): counted as one, so the leg runs as before.
-            const TypePtr pt = m->params[1]->type;
-            if (!pt || (pt->kind == TypeKind::Reference
-                        && (!pt->pointee
-                            || (pt->pointee->kind == TypeKind::Struct
-                                && pt->pointee->class_def == cls)))) {
+            if (callable_select::copy_move_ctor(*m, cls)
+                != callable_select::CopyMoveCtor::No) {
                 user_copy_or_move = true;
                 break;
             }
@@ -8081,6 +8077,38 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
             pass_arg(std::move(lowered), pt, init_ast,
                      InitCategory::AsWritten, &ctor, pidx));
     }
+}
+
+IrNodePtr Lowerer::with_ctor_default_args(IrNodePtr stmt, const Node& src) {
+    IrNode& call = *stmt->children[0];
+    const std::size_t supplied = call.children.size() - 1;
+    if (supplied + 1 >= call.callee->params.size()) return stmt;
+    FullExprFrame frame(*this, FrameKind::FullExpr);
+    append_ctor_default_args(call, *call.callee, supplied);
+    return frame.close_around(std::move(stmt), src);
+}
+
+void Lowerer::add_new_array_element_ctor(IrNode& array_new, const Node& src) {
+    Function* ctor = array_new.callee;
+    if (!ctor || ctor->params.size() < 2) return;
+    TypePtr elem = array_new.type->pointee;
+    while (elem->kind == TypeKind::Array) elem = elem->array.elem;
+    TypePtr ptr = module_->types.pointer_to(elem);
+    // Set by the backend before each element; nothing owns or destroys it.
+    Variable* at = mint_temp(ptr, src, SlotPolicy::ConsumerOwns,
+                             TempSpec{"__new_elem_", /*numbered=*/true,
+                                      /*is_temp=*/false});
+    auto ref = make_node(IrKind::VarRef, src);
+    ref->var_ref = at;
+    ref->type = ptr;
+    auto call = make_node(IrKind::Call, src);
+    call->callee = ctor;
+    call->type = module_->types.void_t();
+    call->children.push_back(to_rvalue(std::move(ref)));
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(call));
+    array_new.var_ref = at;
+    array_new.children.push_back(with_ctor_default_args(std::move(stmt), src));
 }
 
 void Lowerer::emit_value_init_store(IrNode& block, Class* cls,

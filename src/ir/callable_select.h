@@ -284,6 +284,21 @@ std::optional<ArityWindow> arity_window(const Node* fn_ast);
 std::size_t ctor_trailing_defaults(const Function& ctor);
 bool ctor_has_c_ellipsis(const Function& ctor);
 bool ctor_accepts_arity(const Function& ctor, std::size_t count);
+// [class.copy.ctor]/1-2 (#3319) — is `ctor` a copy or move constructor of
+// `cls`: its own, no template's instance, the first parameter a reference to
+// `cls` and every other one with a default argument (`K(const K&, int = 2)`)?
+enum class CopyMoveCtor {
+    No,
+    Copy,
+    Move,
+    Unlowered,   // only as far as arity goes: the first parameter's type, or
+                 // what it refers to, has no IR type (CB-180)
+};
+CopyMoveCtor copy_move_ctor(const Function& ctor, const Class* cls);
+inline bool is_copy_or_move_ctor(const Function& ctor, const Class* cls) {
+    const CopyMoveCtor k = copy_move_ctor(ctor, cls);
+    return k == CopyMoveCtor::Copy || k == CopyMoveCtor::Move;
+}
 
 // Does this Function stand for a DEFINITION (a body exists in the
 // source) rather than a bare forward declaration?

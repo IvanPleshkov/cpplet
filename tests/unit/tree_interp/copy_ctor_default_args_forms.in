@@ -1,0 +1,39 @@
+// #3319 — the same for members, bases, arrays, captures, std:: containers,
+// `new`, handlers and structured bindings.
+struct K { int v = 0; K() {} K(const K& o, int d = 2) : v(o.v + d) {} };
+struct A { K k[2]; }; struct B : K { int z = 1; }; struct V : virtual K {};
+struct Ag { K k; int n; }; K gk; K two[2];
+K ret(K k) { return k; } struct M { K k; M(const K& s) : k(s) {} }; template<class T> int tv(T t) { return t.v; }
+struct Dl { int v; Dl(int x) : v(x) {} Dl(const Dl& o) : Dl(o.v) {} };
+#include <vector>
+#include <utility>
+#include <optional>
+int main() {
+    K a; A x; A y = x; if (y.k[0].v != 2 || y.k[1].v != 2) return 50;
+    B b; B c = b; if (c.v != 2 || c.z != 1) return 51;
+    V v; V w(v); if (w.v != 2) return 52;
+    Ag g{a, 3}; if (g.k.v != 2) return 53;
+    Ag h = g; if (h.k.v != 4) return 54;
+    if (ret(a).v != 4) return 55;
+    M m(a); if (m.k.v != 2) return 56;
+    if (tv(a) != 2) return 57;
+    K* p = new K(a); if (p->v != 2) return 58;
+    K q{a}; if (q.v != 2) return 59;
+    K r(a, 5); if (r.v != 5) return 60;
+    K s = r; if (s.v != 7) return 61;
+    K arr[2] = {a, r}; if (arr[0].v != 2 || arr[1].v != 7) return 62;
+    auto l = [arr] { return arr[1].v; }; if (l() != 9) return 63;
+    auto l2 = [k = a] { return k.v; }; if (l2() != 2) return 64;
+    std::vector<K> vv; vv.push_back(a); if (vv[0].v != 2) return 65;
+    std::pair<K, int> pr(a, 1); if (pr.first.v != 2) return 66;
+    std::optional<K> o(a); if (o->v != 2) return 67;
+    auto o2 = o; if (o2->v != 4) return 68;
+    try { throw a; } catch (K k) { if (k.v != 4) return 69; }
+    try { throw b; } catch (K k) { if (k.v != 4) return 70; }
+    K t = true ? a : r; if (t.v != 2) return 71;
+    auto [st, sn] = g; if (st.v != 4) return 72;
+    K cp = K(); if (cp.v != 0) return 73;
+    const K ck = a; K cc = ck; if (cc.v != 4) return 74;
+    K e = std::move(a); if (e.v != 2) return 75;
+    return 42;
+}

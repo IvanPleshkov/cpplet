@@ -36,6 +36,7 @@
 // observable sooner because full-expression temps die on time. Which
 // is why completeness is measured (`verify_by_value_args`), not hoped.
 #include "ir/lower_internal.h"
+#include "ir/object_init.h"
 #include "ir/result_lend.h"
 #include "ir/callable_select.h"
 #include "semantics/ast_helpers.h"
@@ -1322,14 +1323,8 @@ OwnTraits traits_for(ConsumerKind kind) {
 static bool class_has_deleted_copy_or_move_ctor(const Class* c) {
     if (!c) return false;
     for (const Function* m : c->methods) {
-        if (!m || m->owning_class != c || !m->is_constructor) continue;
-        if (m->params.size() != 2 || !m->params[1]
-            || !m->params[1]->type) continue;
-        const Type* pt = m->params[1]->type;
-        if (pt->kind != TypeKind::Reference || !pt->pointee) continue;
-        if (pt->pointee->kind != TypeKind::Struct
-            || pt->pointee->class_def != c) continue;
-        if (callable_select::is_deleted_function(m)) return true;
+        if (m && callable_select::is_copy_or_move_ctor(*m, c)
+            && callable_select::is_deleted_function(m)) return true;
     }
     return false;
 }
@@ -3505,19 +3500,18 @@ OwnedValue Lowerer::own_declared_object(IrNodePtr val, Variable* v,
 
 void Lowerer::report_deleted_handler_copy(Class* cls, const Node& site) {
     if (!cls || callable_select::class_declares_ctor_template(cls)) return;
-    const Function* nonconst_copy = nullptr;
-    const Function* const_copy = nullptr;
-    for (const Function* m : cls->methods) {
-        if (!m || m->owning_class != cls || !m->is_constructor) continue;
-        // [class.copy.ctor]/1: a copy constructor's later parameters, if
-        // any, all have default arguments (`M(M&, int = 0)`).
-        if (!callable_select::ctor_accepts_arity(*m, 1) || m->params.size() < 2
-            || !m->params[1] || !m->params[1]->type)
-            continue;
-        const Type* pt = m->params[1]->type;
-        if (pt->kind != TypeKind::Reference || pt->ref_is_rvalue
-            || !pt->pointee || pt->pointee->kind != TypeKind::Struct
-            || pt->pointee->class_def != cls)
+    const Function* pick = handler_copy_pick(cls);
+    if (pick && callable_select::is_deleted_function(pick)) {
+        report_deleted_ctor_pick(site, *pick);
+    }
+}
+
+Function* Lowerer::handler_copy_pick(Class* cls) {
+    Function* nonconst_copy = nullptr;
+    Function* const_copy = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || callable_select::copy_move_ctor(*m, cls)
+                      != callable_select::CopyMoveCtor::Copy)
             continue;
         const Node* pd = m->params[1]->ast_back;
         const Node* tn = pd && pd->kind == NodeKind::ParamDecl
@@ -3533,10 +3527,46 @@ void Lowerer::report_deleted_handler_copy(Class* cls, const Node& site) {
     }
     // A non-const lvalue binds `T&` better than `const T&`
     // ([over.ics.rank]/3.2.6).
-    const Function* pick = nonconst_copy ? nonconst_copy : const_copy;
-    if (pick && callable_select::is_deleted_function(pick)) {
-        report_deleted_ctor_pick(site, *pick);
+    return nonconst_copy ? nonconst_copy : const_copy;
+}
+
+Function* Lowerer::handler_copy_function(Class* cls, const Node& site) {
+    Function* const ctor = handler_copy_pick(cls);
+    if (!ctor || ctor->params.size() < 3 || !callable_select::ctor_has_runtime_body(ctor))
+        return nullptr;
+    const auto [it, fresh] = handler_copies_.emplace(cls, nullptr);
+    if (!fresh) return it->second;
+    auto fn = std::make_unique<Function>();
+    fn->name = "__handler_copy";
+    fn->return_type = module_->types.void_t();
+    fn->owning_class = cls;
+    fn->start_loc = ctor->start_loc;
+    fn->ast_back = cls->ast_back;
+    fn->implicitly_declared = true;
+    auto call = make_node(IrKind::Call, site);
+    call->callee = ctor;
+    call->type = module_->types.void_t();
+    for (std::size_t i = 0; i < 2; ++i) {
+        auto p = std::make_unique<Variable>();
+        p->name = i == 0 ? st_.intern("this") : st_.intern("__other");
+        p->type = i == 0 ? module_->types.pointer_to(module_->types.struct_of(cls))
+                         : ctor->params[1]->type;
+        p->start_loc = cls->start_loc;
+        auto ref = make_node(IrKind::VarRef, site);
+        ref->var_ref = p.get();
+        ref->type = p->type;
+        call->children.push_back(i == 0 ? to_rvalue(std::move(ref))
+                                        : bind_ref(std::move(ref), p->type, site,
+                                                   RefBind::Initialise, nullptr));
+        fn->params.push_back(std::move(p));
     }
+    auto stmt = make_node(IrKind::ExprStmt, site);
+    stmt->children.push_back(std::move(call));
+    fn->body = make_node(IrKind::Block, site);
+    fn->body->children.push_back(complete_ctor_call_in(fn.get(), std::move(stmt), site));
+    Function* const made = fn.get();
+    module_->functions.push_back(std::move(fn));
+    return handler_copies_[cls] = made;
 }
 
 bool Lowerer::is_registered_block_local(const Variable* v) const {
@@ -4962,12 +4992,14 @@ struct TypedVerifier {
         if (why == Exempt::No && n.kind == IrKind::Placeholder) {
             child_why = Exempt::UnderPlaceholder;
         }
+        const IrNode* const element_ctor = new_array_element_ctor(n);
         switch (n.kind) {
             case IrKind::Call:
             case IrKind::VirtualCall:
             case IrKind::Construct:
             case IrKind::New:
                 for (std::size_t i = 0; i < n.children.size(); ++i) {
+                    if (n.children[i].get() == element_ctor) continue;   // a statement
                     at(n, i, TypePos::CallArg, why);
                 }
                 break;

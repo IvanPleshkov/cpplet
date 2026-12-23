@@ -134,7 +134,10 @@ HandlerValue handler_value(TypePtr thrown, const IrNode& handler) {
     return v;
 }
 
-const Function* handler_copy_constructor(const Class* c) {
+const Function* handler_copy_constructor(const IrNode& handler) {
+    if (handler.callee) return handler.callee;
+    const TypePtr t = handler.var_ref ? handler.var_ref->type : nullptr;
+    const Class* c = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
     if (!c) return nullptr;
     for (const Function* m : c->methods) {
         if (!m || m->owning_class != c || !m->is_constructor || !m->body || m->params.size() != 2 || !m->params[1])

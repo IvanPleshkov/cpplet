@@ -1,0 +1,15 @@
+// #2426 — `new D[2][3]` constructs and destroys six elements; `new int[2][3]()`
+// zeroes them.
+int ctors = 0, dtors = 0;
+struct D { int v; D() : v(1) { ++ctors; } ~D() { ++dtors; } };
+int main() {
+    D (*aa)[3] = new D[2][3];
+    if (ctors != 6) return 50;
+    if (aa[1][2].v != 1) return 51;
+    delete[] aa;
+    if (dtors != 6) return 52;
+    int (*ii)[3] = new int[2][3]();
+    if (ii[1][2] != 0) return 53;
+    delete[] ii;
+    return 42;
+}

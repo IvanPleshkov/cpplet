@@ -1,0 +1,14 @@
+// #3354 — `new T[n]`: default arguments of class type, by value and by
+// reference, for a constructor template and an inherited constructor.
+struct A { int v; A(int x) : v(x) {} ~A() {} }; struct S { int v; S(A a = A(3), const A& b = 4) : v(a.v * 10 + b.v) {} };
+template<class T> int f(int n) { T* p = new T[n]; int r = 0; for (int i = 0; i < n; ++i) r += p[i].v; delete[] p; return r; }
+struct U { int v; template<class T = int> U(T t = T(6)) : v(t) {} };
+struct L2 { S a[2]; int k; }; struct D : S { using S::S; int z = 1; };
+int main() {
+    if (f<S>(3) != 102) return 50;
+    if (f<U>(2) != 12) return 51;
+    L2* l = new L2[2]; if (l[1].a[1].v != 34) return 52;
+    D* d = new D[2]; if (d[1].v != 34 || d[1].z != 1) return 53;
+    auto lam = [](int n) { return new S[n]; }; if (lam(2)[1].v != 34) return 54;
+    return 42;
+}

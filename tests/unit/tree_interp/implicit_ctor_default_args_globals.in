@@ -1,0 +1,19 @@
+// #3354 — an implicitly declared constructor passes the default arguments of
+// its members' and bases' constructors, one that names a global included.
+int c = 0; int glob = 5; int fn(int x) { return x + glob; }
+struct N { int v; N(int a = ++c) : v(a) {} };
+struct HN { N n; }; struct HA { N n[2]; }; struct HB : N {}; struct HV : virtual N {};
+struct F { int v; F(int a = fn(1), const int& r = glob) : v(a + r) {} }; struct HF { F f; };
+struct Hu { N n; int k; Hu() : k(1) {} };
+int main() {
+    HN a; if (a.n.v != 1) return 50;
+    HA b; if (b.n[0].v != 2 || b.n[1].v != 3) return 51;
+    HB d; if (d.v != 4) return 52;
+    HV e; if (e.v != 5) return 53;
+    HF f; if (f.f.v != 11) return 54;
+    Hu u; if (u.n.v != 6) return 55;
+    HN* p = new HN; if (p->n.v != 7) return 56;
+    HN* q = new HN[2]; if (q[1].n.v != 9) return 57;
+    if (q[0].n.v != 8) return 58;
+    return 42;
+}

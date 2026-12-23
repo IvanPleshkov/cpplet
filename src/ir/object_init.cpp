@@ -123,6 +123,10 @@ std::vector<AggregatePart> aggregate_parts(const IrNode& n) {
     return out;
 }
 
+const IrNode* new_array_element_ctor(const IrNode& array_new) {
+    return array_new.kind == IrKind::New && array_new.var_ref ? array_new.children.back().get() : nullptr;
+}
+
 Variable* cleanup_target(const IrNode* n) {
     while (n && n->kind != IrKind::VarRef && !n->children.empty()) n = n->children[0].get();
     return n && n->kind == IrKind::VarRef ? n->var_ref : nullptr;

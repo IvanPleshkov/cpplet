@@ -1,0 +1,28 @@
+// #3354 — an element's constructor, or a default argument, exits by an
+// exception: the elements built and the argument's temporaries are destroyed
+// and the storage is given back ([expr.new]/26, [except.ctor]/3).
+#include <cstddef>
+#include <new>
+int live, tl, cnt, news, dels; int boom(int at) { if (++cnt == at) throw 5; return cnt; } int lim = 3;
+struct T { T(int) { ++tl; } ~T() { --tl; } };
+struct R { int v; R(const T& t = T(1), int a = boom(lim)) : v(a) { ++live; } ~R() { --live; }
+  static void* operator new[](std::size_t n) { ++news; return ::operator new(n); } static void operator delete[](void* p) { ++dels; ::operator delete(p); } };
+struct H { R r[2]; R s; };
+int main() {
+    try { new R[5]; return 50; }
+    catch (int) {} if (live || tl || news != 1 || dels != 1) return 51;
+    cnt = 0; try { R a[4]; return 52; }
+    catch (int) {} if (live || tl) return 53;
+    cnt = 0; try { H h; return 54; }
+    catch (int) {} if (live || tl) return 55;
+    cnt = 0; lim = 5; try { new R[4][2]; return 56; }
+    catch (int) {} if (live || tl) return 57;
+    cnt = 0; try { new R[7]{T(1), T(2)}; return 58; }
+    catch (int) {} if (live || tl) return 59;
+    cnt = 0; try { new H[4]; return 60; }
+    catch (int) {} if (live || tl) return 61;
+    cnt = 10; auto x = new R[2][2]; R* p = new R[3]; if (p[2].v != 17) return 62;
+    delete[] p; if (live != 4) return 63;
+    if (tl) return 64;
+    return 42;
+}

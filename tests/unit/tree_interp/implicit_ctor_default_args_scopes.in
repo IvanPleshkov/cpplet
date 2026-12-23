@@ -1,0 +1,18 @@
+// #3354 — the names in a default argument an implicit constructor passes are
+// those of the called constructor's scope ([dcl.fct.default]/5).
+struct In; struct Out { int v; Out(int a = sizeof(int) + 1, bool b = noexcept(1)) : v(a + b) {} }; namespace N { int q = 8; int h(int x) { return x; } struct Z { static int st; enum E { A = 4 }; int v; Z(int a = st + A + h(q)) : v(a) {} }; int Z::st = 1; }
+struct W { N::Z z; N::Z y[2]; int k; }; struct O2 { struct In2 { int v; In2(int x = sec()) : v(x) {} }; In2 i; In2 j[2]; private: static int sec() { return 77; }
+    friend struct In2; };
+template<class T, int K> struct Tm { T v; Tm(T a = T(K), T b = K * 2) : v(a + b) {} }; struct UT { Tm<int, 3> a; Tm<long, 4> b[2]; };
+int main() {
+    W w; if (w.z.v != 13 || w.y[1].v != 13) return 50;
+    W* p = new W[2]; if (p[1].z.v != 13) return 51;
+    O2 o; if (o.i.v != 77 || o.j[1].v != 77) return 52;
+    UT u; if (u.a.v != 9 || u.b[1].v != 12) return 53;
+    auto t = new Tm<int, 5>[2]; if (t[1].v != 15) return 54;
+    Out* z = new Out[2]; if (z[1].v != 6) return 55;
+    struct Loc { static int si() { return 6; }
+    int v; Loc(int a = si()) : v(a) {} }; Loc* l = new Loc[2]; if (l[1].v != 6) return 56;
+    struct LH { Loc a[2]; Loc b; }; LH lh; if (lh.a[1].v != 6 || lh.b.v != 6) return 57;
+    return 42;
+}

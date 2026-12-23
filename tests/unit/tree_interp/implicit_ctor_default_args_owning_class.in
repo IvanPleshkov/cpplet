@@ -1,0 +1,24 @@
+// #3354 — the same with parameters that own memory: nothing leaks and nothing
+// is destroyed twice.
+extern int live;
+struct H; struct S;
+struct In { int* p; In() : p(new int(3)) { ++live; } In(const In& o) : p(new int(*o.p)) { ++live; } ~In() { delete p; --live; } };
+struct A { In i; int k = 2; };
+struct S { int v; S(A a = A(), const A& b = A()) : v(*a.i.p * 10 + *b.i.p) {} };
+struct H { S s; S t[2]; }; struct D : S {};
+int take(A a) { return *a.i.p; }
+int live = 0;
+int main() {
+    { H h; if (h.s.v != 33 || h.t[1].v != 33) return 50;
+    if (live != 0) return 51;
+    D d; if (d.v != 33) return 52;
+    if (live != 0) return 53;
+    A a; if (take(a) != 3) return 54;
+    if (live != 1) return 55;
+}
+    if (live != 0) return 56;
+    H* p = new H[2]; if (p[1].t[1].v != 33) return 57;
+    if (live != 0) return 58;
+    delete[] p; S* q = new S[2]; if (live != 0) return 59;
+    delete[] q; return 42;
+}
