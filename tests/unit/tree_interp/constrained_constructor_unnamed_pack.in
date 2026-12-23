@@ -1,0 +1,20 @@
+// A constructor template with a leading requires-clause and an unnamed
+// parameter pack is a member of its class, like the named one.
+template<class T> concept Small = sizeof(T) <= 4;
+struct A { int n; template<class... U> requires (sizeof...(U) == 2) A(U...) : n(2) {} A(int) : n(1) {} };
+struct B { int n = 0; template<class... U> requires (sizeof...(U) == 2) B(U&&...) { n = 2; } template<class... U> requires (sizeof...(U) == 3) B(const U&...) { n = 3; } };
+struct C { int n; template<class U> requires Small<U> C(U&&) : n(1) {} template<class U = int> requires (!Small<U>) C(U&&) noexcept : n(2) {} };
+struct D { int n; template<class... U> requires true D(U...) : n(sizeof...(U)) {} template<class U> requires requires(U u) { u.x; } D(U) : n(9) {} };
+template<class T> struct E { int n; template<class... U> requires (sizeof...(U) > 0) explicit E(U*...) : n(sizeof...(U)) {} template<class U> requires Small<U> E(U, T) : n(7) {} };
+struct F { int n; template<class U> requires Small<U> F(U) = delete; template<class U> F(U...) : n(5) {} };
+int main() {
+    int i = 1; long l = 2;
+    if (A(1, 2).n != 2 || A(1).n != 1) return 50;
+    if (B(i, l).n != 2 || B(1, 2, 3).n != 3) return 51;
+    if (C(1).n != 1 || C(l).n != 2) return 52;
+    if (D(1, 2, 3).n != 3 || D().n != 0) return 53;
+    if (E<int>(&i, &l).n != 2 || E<int>('a', 1).n != 7) return 54;
+    if (__is_constructible(A) || __is_constructible(A, int, int, int) || !__is_constructible(A, int, long)) return 55;
+    if (__is_constructible(E<int>) || __is_constructible(E<int>, long, int)) return 56;
+    return 42;
+}

@@ -7578,6 +7578,25 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         return o;
                     }
                 }
+                // Unary `+` of an array or a function is the pointer it
+                // decays to ([expr.unary.op]/7).
+                if (expr.punct_id == PunctuatorId::Plus) {
+                    const Node* v = o.get();
+                    if (v->kind == NodeKind::ReferenceType && !v->children.empty())
+                        v = v->children[0].get();
+                    v = peel_type_alias_chain(v, st, scope, registry);
+                    if (v && ((v->kind == NodeKind::ArrayType && !v->children.empty()
+                               && v->children[0])
+                              || v->kind == NodeKind::FunctionType)) {
+                        auto ptr = std::make_unique<Node>();
+                        ptr->kind = NodeKind::PointerType;
+                        ptr->start_loc = expr.start_loc;
+                        ptr->end_loc = expr.end_loc;
+                        ptr->children.push_back(deep_copy(
+                            v->kind == NodeKind::ArrayType ? *v->children[0] : *v));
+                        return ptr;
+                    }
+                }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Star) {
                     if (NodePtr fp = closure_pointer_type(*o, expr, st, scope, registry)) {
@@ -14385,7 +14404,7 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
         // called the pair a prvalue). A cv-qualified arm keeps the
         // earlier reading (see `ternary_arms_cv_free_base_derived_pair`).
         if (ternary_arms_cv_free_base_derived_pair(ternary, st)) return false;
-        if (ac && bc) {
+        if ((ac && (bc || provably_non_class(*pb))) || (bc && provably_non_class(*pa))) {
             const Declaration* ab = nullptr;
             const Declaration* ba = nullptr;
             const bool to_b = user_conversion_exists(*ta, ac, *tb, bc, st, scope_of(a),
@@ -14396,9 +14415,14 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
             if (conversion && conversion->ast_node) {
                 const Node& fn = *conversion->ast_node;
                 if (semantics::is_ctor_node(fn)) return true;
-                if (!fn.children.empty() && fn.children[0]
-                    && value_category::return_type_category(fn.children[0].get())
-                        == value_category::OpCallCategory::PRValue) return true;
+                // Only an lvalue the conversion yields is bound by the
+                // reference to the lvalue arm's type; `operator A&&()` gives
+                // the prvalue form of /4.3.
+                if (!fn.children.empty() && fn.children[0]) {
+                    const auto yields = value_category::return_type_category(fn.children[0].get());
+                    if (yields == value_category::OpCallCategory::PRValue
+                        || yields == value_category::OpCallCategory::XValue) return true;
+                }
             }
         }
     }

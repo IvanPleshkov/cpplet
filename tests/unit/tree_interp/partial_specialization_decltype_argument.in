@@ -1,0 +1,18 @@
+// A `decltype` argument of a partial specialisation is not deduced; its type
+// has to be the argument for the specialisation to match.
+struct C { int x; };
+struct S;
+template<class T> struct Undefined;
+template<class T, class = void> struct Size { static constexpr int value = 0; };
+template<class T> struct Size<T, decltype(sizeof(T))> { static constexpr int value = 1; };
+template<class T, class = void> struct Sum { static constexpr int value = 0; };
+template<class T> struct Sum<T, decltype(T{} + 1)> { static constexpr int value = 1; };
+template<class T, class = void> struct Complete { static constexpr int value = 0; };
+template<class T> struct Complete<T, decltype((void)sizeof(T))> { static constexpr int value = 1; };
+int main() {
+    if (Size<C>::value != 0 || Size<int>::value != 0 || Size<int, decltype(sizeof(0))>::value != 1) return 50;
+    if (Sum<int>::value != 0 || Sum<int, int>::value != 1 || Sum<long, int>::value != 0 || Sum<long, long>::value != 1) return 51;
+    if (Complete<C>::value != 1 || Complete<S>::value != 0 || Complete<Undefined<int>>::value != 0) return 52;
+    if (Complete<C, int>::value != 0) return 53;
+    return 42;
+}

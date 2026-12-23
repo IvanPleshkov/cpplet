@@ -1360,6 +1360,27 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         std::stable_partition(dtors.begin(), dtors.end(),
                               [](const CopyOperationState& d) { return d.viable; });
     }
+    // The same among copy and move members with one parameter and object type
+    // ([special]/6): `S(const S&) requires C = default` makes `S(const S&)`
+    // beside it not eligible.
+    for (std::size_t i = 0; i < result.operations.size(); ++i) {
+        if (i == index(CopyOperation::Dtor)) continue;
+        for (auto& plain : result.operations[i]) {
+            if (!plain.viable || !plain.decl) continue;
+            for (const auto& other : result.operations[i]) {
+                if (&other == &plain || !other.viable || !other.constraint_satisfied || !other.decl
+                    || other.by_value != plain.by_value || other.parameter_cv != plain.parameter_cv
+                    || other.object_cv != plain.object_cv
+                    || other.decl->punct_id != plain.decl->punct_id) continue;
+                if (!plain.constraint_satisfied
+                    || member_more_constrained(*other.decl, *plain.decl, st,
+                                               scope ? scope : &st.root())) {
+                    plain.viable = plain.eligible = false;
+                    break;
+                }
+            }
+        }
+    }
     const bool user_move = !result.operations[index(CopyOperation::MoveCtor)].empty()
         || !result.operations[index(CopyOperation::MoveAssign)].empty();
     const bool suppress_move = user_move

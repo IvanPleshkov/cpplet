@@ -486,10 +486,15 @@ public:
         // ellipsis as an operator operand.
         if (name && is_punct(name, PunctuatorId::Ellipsis)) {
             const Node* after = peek(p, i, 3);
-            if (after && after->kind == NodeKind::TokenPunct
-                && (after->punct_id == PunctuatorId::Comma
-                    || after->punct_id == PunctuatorId::Greater
-                    || after->punct_id == PunctuatorId::RightShift)) {
+            // In the parentheses of a function declarator it is a parameter
+            // pack: `f(U*...)`, `f(const U*... u)`.
+            const bool parameter = p.kind == NodeKind::ParenGroup && p.is_pack
+                && (!after || after->kind == NodeKind::NameRef);
+            if (parameter
+                || (after && after->kind == NodeKind::TokenPunct
+                    && (after->punct_id == PunctuatorId::Comma
+                        || after->punct_id == PunctuatorId::Greater
+                        || after->punct_id == PunctuatorId::RightShift))) {
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

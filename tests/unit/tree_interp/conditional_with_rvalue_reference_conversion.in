@@ -1,0 +1,9 @@
+// A conversion function to `T&&` gives a conditional with an lvalue arm the
+// prvalue form ([expr.cond]/4.3), one to `T&` keeps it an lvalue.
+struct A{int v;}; int moves; struct B{A a; operator A&&(){return static_cast<A&&>(a);}}; struct M{int i; operator int&&(){return static_cast<int&&>(i);}};
+template<class T> int cat(T&) { return 1; } template<class T> int cat(T&&) { return 2; }
+int main(){ A a{3}; B b{{4}}; int i = 5; M m{6}; bool t = true, f = false;
+ if (cat(t ? a : b) != 2 || (t ? a : b).v != 3 || (f ? a : b).v != 4) return 50;
+ if (cat(t ? i : m) != 2 || (t ? i : m) != 5 || (f ? i : m) != 6) return 51;
+ A c = f ? a : b; c.v = 9; if (b.a.v != 4) return 52;
+ return 42; }

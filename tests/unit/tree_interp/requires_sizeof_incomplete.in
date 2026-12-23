@@ -1,0 +1,15 @@
+// `sizeof` / `alignof` of an incomplete type is no valid requirement.
+struct S; struct C { int x; };
+template<class T> struct Box { T t; };
+template<class T> struct Fwd;
+template<class T> struct Later { T a, b; };
+template<class T> concept Sized = requires { sizeof(T); };
+template<class T> concept Aligned = requires { alignof(T); };
+template<class T> concept Obj = requires(T& t) { sizeof(t); };
+template<class T, class = void> struct has { static constexpr bool value = false; };
+template<class T> struct has<T, decltype((void)sizeof(T))> { static constexpr bool value = true; };
+enum class E : char;
+int main() {
+  if (Sized<S> || Aligned<S> || Obj<S>) return 50;
+  if (!Sized<C> || !Aligned<C> || !Obj<C> || !Sized<int[3]> || !Sized<int*> || !Sized<S*> || !Sized<Box<int>> || !Aligned<Later<Box<char>>> || Sized<Fwd<int>> || !Sized<E> || Sized<int[]> || Sized<Box<int>[]>) return 51;
+  if (has<S>::value || !has<C>::value || has<Fwd<char>>::value || !has<Box<long>>::value) return 52; return 42; }

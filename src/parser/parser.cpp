@@ -1731,7 +1731,32 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                             return false;
                     }
                 };
-                if (is_member_boundary(before)) decl_context = true;
+                // Behind a template head, with or without its requires-clause
+                // (`template<class... U> requires (…) S(U...) {}`): the
+                // member starts at `template`, and what follows the `)`
+                // continues a constructor.
+                auto ends_template_head = [&](const Node* n) {
+                    if (!n || (n->kind == NodeKind::TokenPunct
+                               && n->punct_id != PunctuatorId::Greater
+                               && n->punct_id != PunctuatorId::RightShift)) return false;
+                    if (!next || !(rules::is_punct(next, PunctuatorId::LeftBrace)
+                                   || rules::is_punct(next, PunctuatorId::Colon)
+                                   || rules::is_punct(next, PunctuatorId::Semicolon)
+                                   || rules::is_punct(next, PunctuatorId::Assign)
+                                   || rules::is_kw(next, KeywordId::Noexcept)
+                                   || rules::is_kw(next, KeywordId::Requires)
+                                   || rules::is_kw(next, KeywordId::Try))) return false;
+                    for (std::size_t z = before_idx + 1; z-- > 0;) {
+                        const Node* x = sibs2[z].get();
+                        if (!x) continue;
+                        if (rules::is_punct(x, PunctuatorId::Semicolon)
+                            || x->kind == NodeKind::ClassBody) return false;
+                        if (rules::is_kw(x, KeywordId::Template)) return true;
+                    }
+                    return false;
+                };
+                if (is_member_boundary(before) || ends_template_head(before))
+                    decl_context = true;
             }
             // #763 — a LAMBDA's declarator parens. Unlike the
             // silhouettes above this one needs no decl-scope gate: the

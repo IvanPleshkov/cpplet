@@ -1128,6 +1128,39 @@ ConstraintResult eval_requires_expr(const Node& re,
             || assignment_provably_deleted(e, st, eval_scope)
             || expression_provably_selects_deleted(e, st, eval_scope)
             || compound_assignment_provably_ambiguous(e, st, eval_scope)) return false;
+        // [expr.sizeof]/1, [expr.alignof]/1: no incomplete type.
+        if ((e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType)
+            && e.children.size() == 1 && e.children[0]
+            && !tree_has_dependent_name_ref(*e.children[0])) {
+            const NodePtr expression_type = infer_type(*e.children[0], st, eval_scope);
+            const Node* type = expression_type ? expression_type.get() : e.children[0].get();
+            if (type->kind == NodeKind::ReferenceType && !type->children.empty())
+                type = type->children[0].get();
+            const Node* array = peel_type_alias_chain(type, st, eval_scope,
+                                                      st.instance_registry());
+            if (e.keyword_id != KeywordId::Alignof && array && array->kind == NodeKind::ArrayType
+                && (array->children.size() < 2 || !array->children[1])) return false;
+            // A specialisation of a class template that is only declared.
+            if (array && array->kind == NodeKind::TemplateId && !array->children.empty()
+                && array->children[0]) {
+                const Node* head = array->children[0].get();
+                if (!head->resolved_decl && head->kind == NodeKind::QualifiedName
+                    && !head->children.empty() && head->children.back())
+                    head = head->children.back().get();
+                const Declaration* primary = head->resolved_decl;
+                const Node* cls = primary && primary->is_template ? primary->ast_node : nullptr;
+                if (cls && cls->kind == NodeKind::ClassDecl
+                    && std::none_of(cls->children.begin(), cls->children.end(),
+                           [](const NodePtr& c) { return c && c->kind == NodeKind::ClassBody; })
+                    && st.specializations_of(primary).empty()) return false;
+            }
+            semantics::AstLayoutRefusal refusal;
+            if (e.keyword_id == KeywordId::Alignof)
+                semantics::ast_alignof(*type, st, eval_scope, &refusal);
+            else
+                semantics::ast_sizeof(*type, st, eval_scope, &refusal);
+            if (refusal.kind == semantics::AstLayoutRefusal::Incomplete) return false;
+        }
         // CPO-style dispatcher: `obj(arg)` where `obj` is a
         // namespace-scope `inline constexpr` Variable of class type
         // (the customization-point-object shape) is satisfied when

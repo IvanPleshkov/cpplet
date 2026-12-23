@@ -2708,6 +2708,7 @@ AssociatedConstraints spec_associated_constraints(const Declaration& spec) {
 }
 
 bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
+                            const std::vector<const Node*>& requested_args,
                             const SpecMatch& m, bool* undecided) {
     // Explicit specialisations carry no constraint and nothing to
     // substitute; a self-referential constraint (a trait whose own
@@ -2737,7 +2738,11 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
     }
     if (spec.specialization_args
         && spec.specialization_args->kind == NodeKind::TemplateArgList) {
+        std::size_t position = 0;
+        bool behind_pack = false;
         for (const auto& a : spec.specialization_args->children) {
+            const std::size_t at = position++;
+            if (a && a->kind == NodeKind::PackExpansion) behind_pack = true;
             if (!a || a->kind == NodeKind::PackExpansion) continue;
             SubstitutionResult sub =
                 substitute(*a, m.spec_mapping, m.spec_pack_mapping, st.target_info());
@@ -2758,6 +2763,22 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                                  std::string(spec.name).c_str());
                 }
                 return false;
+            }
+            // A `decltype` takes no part in deduction; its type, once the
+            // parameters are known, has to be the argument
+            // ([temp.deduct.type]/4). Read where both are fundamental types.
+            if (a->kind == NodeKind::DecltypeExpr && sub.ok && !behind_pack
+                && at < requested_args.size() && requested_args[at]) {
+                const NodePtr denoted = infer_decltype_type(*sub.tree, st, scope);
+                const Node* pattern = denoted
+                    ? peel_type_alias_chain(denoted.get(), st, scope, st.instance_registry())
+                    : nullptr;
+                const Node* argument = peel_type_alias_chain(requested_args[at], st, scope,
+                                                             st.instance_registry());
+                if (pattern && argument && pattern->kind == NodeKind::BuiltinType
+                    && argument->kind == NodeKind::BuiltinType
+                    && !ast_helpers::is_auto_builtin(*pattern)
+                    && !types_equal(*pattern, *argument)) return false;
             }
         }
     }
@@ -2813,7 +2834,7 @@ SpecMatch select_specialization(SymbolTable& st,
         bool undecided = false;
         const long wildcards_before = strict_wildcard_accept_count();
         if (try_match_spec(st, primary, *spec, requested_args, cand.match)
-            && matched_spec_is_viable(st, *spec, cand.match, &undecided)) {
+            && matched_spec_is_viable(st, *spec, requested_args, cand.match, &undecided)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
                 || strict_wildcard_accept_count() != wildcards_before;

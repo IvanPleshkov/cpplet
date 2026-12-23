@@ -1,0 +1,27 @@
+// `U*... u` is a parameter pack of pointers wherever parameters are declared;
+// `(x * ...)` in an expression stays a fold.
+template<class... U> int unnamed(U*...) { return sizeof...(U); }
+template<class... U> int total(U*... u) { return (*u + ... + 0); }
+template<class... U> int constant(const U*... u) { return (*u * ...); }
+template<class... U> int rest(int* first, U*... u) { return *first * 100 + total(u...); }
+template<class... U> int fixed(U* const... u) { return sizeof...(u); }
+template<class... U> int twice(U**... u) { return (**u + ...); }
+template<class... U> int product(U... u) { return (u * ...); }
+template<class... U> int kind(U...) { return 1; }
+template<class... U> int kind(U*...) { return 2; }
+template<class... U> struct Call { int operator()(U*... u) const { return total(u...); } int later(U*...) const; };
+template<class... U> int Call<U...>::later(U*... u) const { return sizeof...(u); }
+struct Make { int n; template<class... U> Make(int, U*... u) : n(total(u...)) {} };
+int main() {
+    int i = 2; long l = 3; int* p = &i; long* q = &l;
+    if (unnamed(&i, &l) != 2 || unnamed() != 0) return 50;
+    if (total(&i, &l) != 5 || constant(&i, &l) != 6 || rest(&i, &l, &i) != 205) return 51;
+    if (fixed(&i, &l, &i) != 3 || twice(&p, &q) != 5 || product(2, 3, 4) != 24) return 52;
+    if (kind(&i, &l) != 2 || kind(1, &l) != 1) return 53;
+    Call<int, long> c;
+    if (c(&i, &l) != 5 || c.later(&i, &l) != 2) return 54;
+    if (Make(0, &i, &l).n != 5 || Make(0).n != 0) return 55;
+    auto f = [](auto*... x) { return (*x - ...); };
+    if (f(&l, &i) != 1) return 56;
+    return 42;
+}
