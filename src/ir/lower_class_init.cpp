@@ -2377,9 +2377,13 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
         && elem_type && elem_type->kind == TypeKind::Struct
         && elem_type->class_def
         && list_init_needs_call(elem_type->class_def, elem_ast)) {
-        return emit_member_ctor_call(block, elem_type->class_def,
-                                     *subs, elem_ast,
-                                     /*check_access=*/true);   // #2956
+        if (!emit_member_ctor_call(block, elem_type->class_def, *subs,
+                                   elem_ast, /*check_access=*/true))   // #2956
+            return false;
+        // [except.ctor]/3 — as below: `sum({{1}, {throwing()}})` ends the
+        // first element alone.
+        mark_ctor_progress(*block.children.back(), arr_var, k);
+        return true;
     }
     // #1050 B3 — the backing array's element slot is an aggregate
     // element like any other, and `lower_aggregate_element` IS the

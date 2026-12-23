@@ -1,0 +1,54 @@
+// [except.ctor]/3, [dcl.init.list]/6 — when a later element of a
+// `std::initializer_list` throws, exactly the elements built before it are
+// destroyed, in reverse order, however each element is written: `{1}`, `{1, 2}`,
+// `{}`, `S(1)`, `{S(1)}`.
+#include <initializer_list>
+int lg = 0, live = 0, r = 0;
+struct S {
+    int id;
+    S() : S(9) {}
+    S(int i) : id(i) { ++live; }
+    S(int a, int b) : S(a + b) {}
+    S(const S& o) : id(o.id) { ++live; }
+    ~S() { --live; lg = lg * 10 + id; id = -7; }
+};
+struct Box {
+    int n = 0;
+    Box(std::initializer_list<S> l) { for (auto& v : l) n = n * 10 + v.id; }
+};
+struct Two { S a; S b; };
+int sum(std::initializer_list<S> l) { int k = 0; for (auto& v : l) k = k * 10 + v.id; return k; }
+int twos(std::initializer_list<Two> l) { int k = 0; for (auto& v : l) k = k * 100 + v.a.id * 10 + v.b.id; return k; }
+int boxes(std::initializer_list<Box> l) { int k = 0; for (auto& v : l) k = k * 100 + v.n; return k; }
+int th(int k, bool b) { if (b) throw k; return k; }
+
+template <class F> int run(F f) {
+    lg = 0; r = 0;
+    try { r = f(); } catch (int k) { return k; }
+    return 0;
+}
+int main() {
+    for (int b = 0; b < 2; ++b) {
+        const bool t = b == 1;
+        const int c = t ? 2 : 0;
+        if (run([&] { return sum({{1}, {th(2, t)}, {3}}); }) != c) return 50;
+        if (r != (t ? 0 : 123) || lg != (t ? 1 : 321) || live) return 51;
+        if (run([&] { return sum({{1}, {}, {th(2, t)}}); }) != c) return 52;
+        if (r != (t ? 0 : 192) || lg != (t ? 91 : 291) || live) return 53;
+        if (run([&] { return sum({{1, 2}, {4, th(2, t)}}); }) != c) return 54;
+        if (r != (t ? 0 : 36) || lg != (t ? 3 : 63) || live) return 55;
+        if (run([&] { return sum({S(1), {4}, S(th(2, t)), {5}}); }) != c) return 56;
+        if (r != (t ? 0 : 1425) || lg != (t ? 41 : 5241) || live) return 57;
+        if (run([&] { return sum({{S(1)}, {S(th(2, t))}}); }) != c) return 58;
+        if (r != (t ? 0 : 12) || lg != (t ? 1 : 21) || live) return 59;
+        if (run([&] { Box x({{1}, {th(2, t)}}); return x.n; }) != c) return 60;
+        if (r != (t ? 0 : 12) || lg != (t ? 1 : 21) || live) return 61;
+        if (run([&] { std::initializer_list<S> l = {{4}, {th(2, t)}}; return l.begin()[1].id; }) != c) return 62;
+        if (r != (t ? 0 : 2) || lg != (t ? 4 : 24) || live) return 63;
+        if (run([&] { return boxes({{{1}, {3}}, {{4}, {th(2, t)}}}); }) != c) return 64;
+        if (r != (t ? 0 : 1342) || live) return 65;
+        if (run([&] { return twos({{S(1), S(3)}, {4, 5}, {S(6), S(th(2, t))}}); }) != c) return 66;
+        if (r != (t ? 0 : 134562) || live) return 67;
+    }
+    return 42;
+}
