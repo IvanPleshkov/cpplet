@@ -1,0 +1,33 @@
+// ... and those of `a::C<int>` are not those of `b::C<int>`.
+namespace a {
+    template<class T> struct C {
+        int f() { return 1; }
+        static const int n;
+    };
+    template<class T> const int C<T>::n = 1;
+}
+namespace b {
+    template<class T> struct C {
+        int f() { return 2; }
+        static const int n;
+    };
+    template<class T> const int C<T>::n = 2;
+}
+namespace a {
+    template<> int C<int>::f() { return 7; }
+    template<> const int C<int>::n = 7;
+}
+template<> int b::C<char>::f() { return 8; }
+int main() {
+    a::C<int> x;
+    b::C<int> y;
+    a::C<char> z;
+    b::C<char> w;
+    if (x.f() != 7) return 50;
+    if (y.f() != 2) return 51;
+    if (z.f() != 1) return 52;
+    if (w.f() != 8) return 53;
+    if (a::C<int>::n != 7) return 54;
+    if (b::C<int>::n != 2) return 55;
+    return 42;
+}

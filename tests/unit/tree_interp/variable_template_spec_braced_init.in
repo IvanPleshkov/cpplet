@@ -1,0 +1,45 @@
+// #3352 — `template <> int v<char>{7};`: an explicit specialisation of a
+// variable template with a braced initialiser, also for arrays, pointers,
+// aggregates and class members.
+struct P{int a,b;};
+int x=4;
+template<class T> int v{1};
+template<> int v<char>{7};
+template<> inline constexpr long v<long>{9};
+template<class T> int v<T*>{5};
+template<class T> P pv{1,2};
+template<> P pv<int>{3,4};
+template<> const P pv<char>{.a=5,.b=6};
+template<class T> int arr[2]={1,2};
+template<> int arr<int>[2]{3,4};
+template<class T> T* gp=nullptr;
+template<> int* gp<int>{&x};
+template<> const char* gp<const char>{"ab"};
+template<class T,int N> int w=0;
+template<> int w<int,3>{7};
+template<> int w<int,(4>2)>{8};
+template<> unsigned int w<char,3>{9};
+template<class T> bool e=true;
+template<> bool e<int>{};
+namespace n { template<class T> int q=1; }
+template<> int n::q<int>{7};
+struct S {
+    template<class T> static constexpr int k=1;
+    template<> static constexpr int k<int>{7};
+};
+template<class T> auto au=1;
+template<> auto au<int>{7};
+template<class T> decltype(x) dv{2};
+template<> decltype(x) dv<int>{7};
+int main(){
+    if(v<char>!=7||v<long>!=9||v<int>!=1||v<int*>!=5) return 50;
+    if(pv<int>.b!=4||pv<char>.a!=5||pv<long>.b!=2) return 51;
+    if(arr<int>[1]!=4||arr<char>[1]!=2) return 52;
+    if(gp<int>!=&x||gp<const char>[1]!='b'||gp<char>!=nullptr) return 53;
+    if(w<int,3>!=7||w<int,1>!=8||w<char,3>!=9||w<int,2>!=0) return 54;
+    if(e<int>||!e<char>) return 55;
+    if(n::q<int>!=7||n::q<char>!=1) return 56;
+    if(S::k<int>!=7||S::k<char>!=1) return 57;
+    if(au<int>!=7||dv<int>!=7||dv<char>!=2) return 59;
+    return 42;
+}

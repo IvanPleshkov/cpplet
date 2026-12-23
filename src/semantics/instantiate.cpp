@@ -3734,6 +3734,30 @@ const Node* function_template_definition(const Node* chosen,
     return chosen;
 }
 
+// #3327 — a specialisation is filed under the declaration of its primary
+// it was written after (`template <class T> int h(T); template <> int
+// h<int>(int) { … } template <class T> int h(T) { … }`), and the request
+// carries the definition. Both declare one template ([basic.def]/1), so
+// its specialisations are those of any of its declarations
+// ([temp.expl.spec]/7 asks only that one precede the first use). Returns
+// the earlier declaration of `definition` that has some; null when none
+// provably declares the same template.
+const Declaration* specialized_declaration_of(const SymbolTable& st,
+                                              const Declaration& definition) {
+    if (!definition.owning_scope || !definition.is_template) return nullptr;
+    const auto* bucket = definition.owning_scope->find_direct(definition.name);
+    if (!bucket) return nullptr;
+    for (const Declaration* d : *bucket) {
+        if (d && d != &definition && d->is_template
+            && d->tu_local_index == definition.tu_local_index
+            && !st.specializations_of(d).empty()
+            && function_template_definition_of(d, &definition)) {
+            return d;
+        }
+    }
+    return nullptr;
+}
+
 // #1176 — the CLASS-template declaration a qualified TemplateId head
 // is PINNED to, when that pin names a class template owned by a CLASS
 // scope. `templates` is keyed by the BARE name, so two class templates
@@ -8082,6 +8106,37 @@ namespace {
 // tree reaches the scope builder — so the specialized body is scoped,
 // resolved and lowered exactly like an in-class member of the instance.
 thread_local std::vector<semantics::MemberSpecialization> g_member_specs;
+// Whether any of them specialises a member variable template (#3337).
+thread_local bool g_member_variable_specs = false;
+
+// The last name of a class name or a template-id's head.
+std::string_view template_id_leaf_name(const Node& n) {
+    const Node* h = &n;
+    while (h && (h->kind == NodeKind::TemplateId
+                 || h->kind == NodeKind::QualifiedName)
+           && !h->children.empty()) {
+        h = h->kind == NodeKind::TemplateId ? h->children.front().get()
+                                            : h->children.back().get();
+    }
+    return h && h->kind == NodeKind::NameRef ? h->text : std::string_view{};
+}
+
+// Is the head of the template-id `tid` pinned to a template other than
+// the one `template_decl` declares?
+bool names_another_template(const Node& tid, const Node& template_decl,
+                            const SymbolTable& st) {
+    const Node* head = tid.kind == NodeKind::TemplateId && !tid.children.empty()
+        ? tid.children[0].get() : nullptr;
+    const Declaration* d = head ? head->resolved_decl : nullptr;
+    if (!d && head && head->kind == NodeKind::QualifiedName
+        && !head->children.empty() && head->children.back()) {
+        d = head->children.back()->resolved_decl;
+    }
+    if (!d || !d->template_decl_node || d->specialization_of) return false;
+    const Declaration* named = st.primary_for_template_decl(d->template_decl_node);
+    const Declaration* own = st.primary_for_template_decl(&template_decl);
+    return named && own && named != own && named->name == own->name;
+}
 
 // Apply every collected specialization whose qualifier spells the same
 // canonical name as this instance. Runs BEFORE `register_declaration`:
@@ -8090,23 +8145,58 @@ thread_local std::vector<semantics::MemberSpecialization> g_member_specs;
 // The instance is offered under two spellings because `materialize_one`
 // may decorate its own: `bare` is what `spell_canonical` produced,
 // `canonical` may carry the #357 namespace prefix. The qualifier in the
-// source (`C<int>`) spells like the bare one.
+// source (`C<int>`) spells like the bare one — but so does the qualifier
+// of another template of that name, so the bare match counts only for a
+// class that is no member of another instance (`R<int>::In<char>` is not
+// the `In<char>` of the global `In`), and not against the qualifier's pin.
 void apply_member_specializations(SymbolTable& st,
+                                  const Node& template_decl,
+                                  bool member_of_instance,
                                   const std::string& canonical,
                                   const std::string& bare,
                                   NodePtr& class_tree,
                                   std::vector<const Node*>& spliced) {
     if (g_member_specs.empty()) return;
     if (!class_tree || class_tree->kind != NodeKind::ClassDecl) return;
+    const semantics::ParamTypeSpeller speller =
+        [&st](const Node& type, std::string& out) {
+            return spell_with_st(type, out, st);
+        };
     for (const semantics::MemberSpecialization& ms : g_member_specs) {
         if (!ms.qualifier || !ms.def) continue;
-        std::string key;
         // #1228: an unspellable qualifier names no instance. It used to
         // spell as `<expr>`, which could match a filed `<expr>` key and
         // splice a specialization into an unrelated instance; declining
         // is the same answer the registry would give.
-        if (!spell_with_st(*ms.qualifier, key, st)) continue;
-        if (key != canonical && key != bare) continue;
+        auto names_instance = [&](const Node& qualifier) {
+            std::string key;
+            return spell_with_st(qualifier, key, st)
+                   && (key == canonical
+                       || (key == bare && !member_of_instance
+                           && !names_another_template(qualifier,
+                                                      template_decl, st)));
+        };
+        if (!names_instance(*ms.qualifier)) {
+            // As the instance's key has it: `R<1 + 1>` is `R<2>`, and
+            // `In<char>` is `In<char, 2>` for `class U, int N = 2`.
+            const NodePtr valued = deep_copy(*ms.qualifier);
+            const DefaultFillScratch scratch{valued.get()};
+            const InstanceRegistry* reg = st.instance_registry();
+            semantics::fold_template_arg_constants(*valued, st);
+            fold_nttp_args_in_instance_body(*valued, st,
+                                            reg ? reg->root_ast() : nullptr);
+            const Node* declared = template_wrapped_decl(template_decl);
+            if (declared && declared->kind == NodeKind::ClassDecl
+                && !declared->children.empty() && declared->children[0]
+                && template_id_leaf_name(*valued)
+                       == template_id_leaf_name(*declared->children[0])) {
+                SubstitutionMap fill_only;
+                SubstitutionPackMap fill_only_packs;
+                build_mapping(template_decl, *valued, fill_only,
+                              fill_only_packs, st);
+            }
+            if (!names_instance(*valued)) continue;
+        }
         if (ms.replaces_class) {
             NodePtr replacement = deep_copy(*ms.def);
             replacement->children[0] = std::move(class_tree->children[0]);
@@ -8116,7 +8206,9 @@ void apply_member_specializations(SymbolTable& st,
         }
 
         if (const Node* sp =
-                semantics::splice_member_specialization(*class_tree, *ms.def)) {
+                semantics::splice_member_specialization(*class_tree, *ms.def,
+                                                        ms.member_template,
+                                                        &speller)) {
             const_cast<Node*>(sp)->is_concrete_member_specialization = true;
             spliced.push_back(sp);
         }
@@ -11219,6 +11311,13 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
         spec_match = select_specialization(st, *primary, requested_args);
+        if (!spec_match.spec && primary->kind == DeclKind::Function) {
+            if (const Declaration* declared =
+                    specialized_declaration_of(st, *primary)) {
+                spec_match =
+                    select_specialization(st, *declared, requested_args);
+            }
+        }
         if (spec_match.constraint_undecided && spec_pick_wait) {
             *spec_pick_wait = true;   // #3002 — see g_spec_pick_wait_out
             return nullptr;
@@ -11923,7 +12022,8 @@ Instance* materialize_one(const Node& template_decl,
     // #556: an explicit specialization of one member replaces that
     // member's substituted body before anything downstream sees it.
     inst->explicit_member_specializations.clear();
-    apply_member_specializations(st, inst->name, bare_canonical, inst->tree,
+    apply_member_specializations(st, template_decl, outer_class_inst != nullptr,
+                                 inst->name, bare_canonical, inst->tree,
                                  inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);
@@ -12158,6 +12258,14 @@ Instance* materialize_one(const Node& template_decl,
                 *inst->tree, st, registry.root_ast());
         }
     }
+    // #3337 — `vt<long>` in this instance of `R` names the member variable
+    // template's specialisation placed in THIS class (`template <> template
+    // <> constexpr int R<int>::vt<long> = 7;`), so it is read now that the
+    // class is registered and its names are bound to its own members.
+    if (g_member_variable_specs && registry.root_ast()) {
+        semantics::materialize_var_template_objects_in(
+            *inst->tree, st, registry.root_ast(), true);
+    }
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
     // to their values BEFORE its body is scanned for requests. The
@@ -12224,6 +12332,7 @@ void reset_instantiation_process_state() {
     g_pack_closure_fresh_id = 0;
     g_synthesized_closure_tags.clear();
     g_member_specs.clear();
+    g_member_variable_specs = false;
 }
 
 namespace {
@@ -12570,6 +12679,11 @@ int instantiate_all(SymbolTable& st,
     // entries are borrowed pointers into it.
     g_member_specs.clear();
     semantics::collect_member_specializations(root, g_member_specs);
+    g_member_variable_specs = std::any_of(
+        g_member_specs.begin(), g_member_specs.end(),
+        [](const semantics::MemberSpecialization& ms) {
+            return ms.variable_template;
+        });
     // A per-round `reduce_member_alias_args_walk(root, …)` used to run
     // here, so the `Tmpl<Args>::alias` args of USER-written code
     // (`is_same_v<duration<float, milli>::rep, float>`) reduced before

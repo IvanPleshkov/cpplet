@@ -1,0 +1,41 @@
+// #3327 with operators, overload sets, a type head beside a value head
+// (`s<3>` / `s<int>`), packs, and the address of the specialisation.
+struct X{int v;};
+template<class T> int operator+(X, T);
+template<> int operator+(X, int){return 8;}
+template<class T> int operator+(X,T){return 9;}
+template<class T> int p(T);
+template<> int p<int>(int){return 8;}
+template<class T> int p(T){return 9;}
+template<> int p<char>(char){return 7;}
+template<class T> int q(T);
+template<class T> int q(T,int);
+template<> int q<int>(int){return 8;}
+template<> int q<int>(int,int){return 18;}
+template<class T> int q(T,int){return 19;}
+template<class T> int q(T){return 9;}
+template<class T> T r();
+template<> int r<int>(){return 8;}
+template<class T> T r(){return T(9);}
+template<int N> int s();
+template<class T> int s();
+template<> int s<3>(){return 8;}
+template<> int s<int>(){return 7;}
+template<int N> int s(){return N;}
+template<class T> int s(){return 9;}
+template<class... A> int w(A...);
+template<> int w<int,char>(int,char){return 8;}
+template<class... A> int w(A...){return sizeof...(A);}
+int main(){
+    X x{};
+    if(x+1!=8) return 50;
+    if(x+'c'!=9) return 51;
+    int(*fp)(int)=&p<int>;
+    if(fp(1)!=8) return 53;
+    if(p('c')!=7||p(1L)!=9) return 54;
+    if(q(1)!=8||q(1,1)!=18||q('c')!=9||q('c',1)!=19) return 55;
+    if(r<int>()!=8||r<char>()!=9) return 56;
+    if(s<3>()!=8||s<4>()!=4||s<int>()!=7||s<char>()!=9) return 57;
+    if(w(1,'c')!=8||w(1)!=1) return 58;
+    return 42;
+}

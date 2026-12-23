@@ -1,0 +1,27 @@
+// #3337 — `R<int>::vt<long>` says nothing about another `vt<long>`.
+template<class T> struct R {
+    template<class U> struct In { static const int n; };
+    template<class U> static constexpr int vt = 1;
+};
+template<class T> template<class U> const int R<T>::In<U>::n = 1;
+template<class U> constexpr int vt = 3;
+struct S {
+    template<class U> static constexpr int vt = 4;
+    int f() { return vt<long>; }
+    static const int n = 9;
+};
+template<> template<> const int R<int>::In<char>::n = 7;
+template<> template<> constexpr int R<int>::vt<long> = 7;
+template<class T> int g() { return vt<T>; }
+template<class T> int s() { return S::vt<T>; }
+int main() {
+    if (R<int>::In<char>::n != 7 || R<int>::vt<long> != 7) return 50;
+    if (vt<long> != 3) return 51;
+    if (S::vt<long> != 4) return 52;
+    if (S().f() != 4) return 53;
+    if (g<long>() != 3) return 54;
+    if (s<long>() != 4) return 55;
+    if (S::n != 9) return 56;
+    static_assert(vt<long> == 3 && S::vt<long> == 4);
+    return 42;
+}

@@ -1,0 +1,31 @@
+// The class-template and member forms of #3327: the specialisation comes
+// before the definition of the template / of the primary's member.
+template<class T> struct C;
+template<> struct C<int>{ static int g(){return 8;} };
+template<class T> struct C { static int g(){return 9;} };
+template<class T> struct D;
+template<class T> struct D<T*>;
+template<class T> struct D { static int g(){return 9;} };
+template<class T> struct D<T*>{ static int g(){return 8;} };
+template<class T> struct M {
+    int f();
+    static int n;
+    struct I { int f(); };
+};
+template<> int M<int>::f(){return 8;}
+template<> int M<int>::n=8;
+template<> int M<int>::I::f(){return 8;}
+template<class T> int M<T>::f(){return 9;}
+template<class T> int M<T>::n=9;
+template<class T> int M<T>::I::f(){return 9;}
+int main(){
+    if(C<int>::g()!=8) return 50;
+    if(C<char>::g()!=9) return 51;
+    if(D<int*>::g()!=8) return 52;
+    if(D<int>::g()!=9) return 53;
+    if(M<int>().f()!=8) return 54;
+    if(M<int>::n!=8) return 55;
+    if(M<int>::I().f()!=8) return 56;
+    if(M<char>().f()!=9||M<char>::n!=9||M<char>::I().f()!=9) return 57;
+    return 42;
+}

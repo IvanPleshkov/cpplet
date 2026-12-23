@@ -1,0 +1,31 @@
+// #3327 — an explicit specialisation written between the declaration of
+// its function template and the definition is still the function that runs
+// ([temp.expl.spec]/7 asks only that it comes before the first use).
+template<class T> int a(T);
+template<class T> int a(T){return 9;}
+template<> int a<int>(int){return 8;}
+template<class T> int b(T);
+template<> int b<int>(int){return 8;}
+template<class U> int b(U){return 9;}
+template<class T> int c(T);
+template<> int c(int){return 8;}
+template<class T> int c(T){return 9;}
+template<class T> int c(T*);
+template<class T> int c(T*){return 10;}
+template<> int c(int*){return 11;}
+template<class T> int d(T);
+template<> int d<int>(int);
+int use() { return d(1); }
+template<> int d<int>(int) { return 8; }
+template<class T> int d(T) { return 9; }
+int main(){
+    if(a(1)!=8) return 50;
+    if(b(1)!=8) return 51;
+    if(c(1)!=8) return 52;
+    int i=0;
+    if(c(&i)!=11) return 53;
+    long l=0;
+    if(c(&l)!=10||c(l)!=9||b(l)!=9||a(l)!=9) return 54;
+    if (use() != 8 || d(1L) != 9) return 55;
+    return 42;
+}

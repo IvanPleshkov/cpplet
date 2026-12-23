@@ -582,6 +582,20 @@ inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long de
     }
 }
 
+// #3352 — does the declaration whose type is at raw index `i` stand
+// under a template head (`template <> [inline constexpr …] int vt<char>`)?
+// There a type followed by a template-id is the declarator of a variable
+// template's specialisation and can be nothing else.
+inline bool under_folded_template_head(const Node& parent, std::size_t i) {
+    for (int off = -1; ; --off) {
+        const std::size_t at = index_alive_offset(parent, i, off);
+        if (at == static_cast<std::size_t>(-1)) return false;
+        const Node& prev = *parent.children[at];
+        if (prev.kind == NodeKind::TemplateParamList) return true;
+        if (prev.kind != NodeKind::TokenKw) return false;
+    }
+}
+
 // ---------------------------------------------------------------------
 // ALIVE count -> RAW span (#1191, #1209).
 //

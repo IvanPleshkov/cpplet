@@ -1,0 +1,24 @@
+// The other side of #3327: a specialisation is not taken for another
+// template of the same name (other parameter types, a constrained head,
+// another namespace).
+template<class T> int f(T, long);
+template<> int f<int>(int,long){return 8;}
+template<class T> int f(T, char){return 9;}
+template<class T> int f(T, long){return 10;}
+template<class T> concept sm = sizeof(T)==1;
+template<class T> int g(T);
+template<> int g<char>(char){return 8;}
+template<sm T> int g(T){return 7;}
+template<class T> int g(T){return 9;}
+namespace A{ template<class T> int h(T); template<> int h<int>(int){return 8;} }
+namespace B{ template<class T> int h(T){return 9;} }
+namespace A{ template<class T> int h(T){return 10;} }
+int main(){
+    if(f(1,'c')!=9) return 50;
+    if(f(1,1L)!=8) return 51;
+    if(f('c',1L)!=10) return 52;
+    if(g('c')!=7) return 53;
+    if(g(1)!=9) return 54;
+    if(A::h(1)!=8||B::h(1)!=9||A::h('c')!=10) return 55;
+    return 42;
+}

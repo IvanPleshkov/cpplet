@@ -1,0 +1,17 @@
+// A constructor of one instance of a class template, defined by itself.
+template<class T> struct C {
+    int v;
+    C(T);
+    C(T,int):v(1){}
+    C():v(0){}
+};
+template<class T> C<T>::C(T):v(1){}
+template<> C<int>::C(int):v(7){}
+template<> C<int>::C(int,int):v(8){}
+int main(){
+    if(C<int>(1).v!=7) return 50;
+    if(C<int>(1,1).v!=8) return 51;
+    if(C<char>('a').v!=1) return 52;
+    if(C<int>().v!=0) return 53;
+    return 42;
+}

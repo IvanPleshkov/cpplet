@@ -72,7 +72,9 @@ public:
     bool accepts_second_kind(NodeKind k) const override {
         // Named form: `Type Name [N]`. Anonymous form (param list):
         // `Type [N]` where the bracket follows the type directly.
-        return k == NodeKind::NameRef || k == NodeKind::BracketGroup;
+        // `Type Name<args> [N]`: a specialisation (below).
+        return k == NodeKind::NameRef || k == NodeKind::BracketGroup
+            || k == NodeKind::TemplateId;
     }
     // No third-kind narrow: in the named form the 3rd slot is the
     // first BracketGroup, but in the anonymous form the brackets sit
@@ -270,11 +272,16 @@ public:
         // Unfolded, the definition stayed loose tokens: the member's
         // storage never got its initializer, and every `S::a[i]` read
         // an untyped subscript base.
+        // `template <> int arr<int>[2] = {3, 4};` (#3352) likewise: the
+        // declarator-id of a variable template's specialisation.
         const bool qualified_declarator =
-            !anon && nm && nm->kind == NodeKind::QualifiedName
-            && (p.kind == NodeKind::Root
-                || p.kind == NodeKind::NamespaceBody
-                || p.kind == NodeKind::Block);
+            !anon && nm
+            && ((nm->kind == NodeKind::QualifiedName
+                 && (p.kind == NodeKind::Root
+                     || p.kind == NodeKind::NamespaceBody
+                     || p.kind == NodeKind::Block))
+                || (nm->kind == NodeKind::TemplateId
+                    && under_folded_template_head(p, i)));
         if (!anon) {
             if (!nm || (nm->kind != NodeKind::NameRef
                         && !qualified_declarator)) return {};

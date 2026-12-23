@@ -1,0 +1,11 @@
+template <class T> int v{1};
+template <> int v<char>{7};
+template <class T> int v<T*>{5};
+template <> inline constexpr long v<long>{9};
+template <class T> int a[2]{1, 2};
+template <> int a<int>[2]{3, 4};
+struct S {
+    template <class T> static constexpr int k = 1;
+    template <> static constexpr int k<int>{7};
+};
+bool f(int a, int b, int c) { return a < b > c; }

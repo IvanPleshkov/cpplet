@@ -1,0 +1,16 @@
+// A specialised static data member called `value` is read like any other.
+template<class T> struct C {
+    static const int value;
+    static const int n;
+};
+template<class T> const int C<T>::value = 1;
+template<class T> const int C<T>::n = 1;
+template<> const int C<int>::value = 7;
+template<> const int C<int>::n = 7;
+using CI = C<int>;
+int main() {
+    if (C<int>::value != 7) return 50;
+    if (C<char>::value != 1) return 51;
+    if (CI::value != 7 || CI::n != 7) return 52;
+    return 42;
+}

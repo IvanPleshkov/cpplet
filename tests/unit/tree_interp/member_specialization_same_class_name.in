@@ -1,0 +1,25 @@
+// The specialised members of a global `In<char>` are not those of
+// `R<int>::In<char>`, whose instance has the same last name.
+template<class T> struct R {
+    template<class U> struct In {
+        int g() { return 1; }
+        static const int n;
+    };
+};
+template<class T> template<class U> const int R<T>::In<U>::n = 1;
+template<class U> struct In {
+    int g() { return 2; }
+    static const int n;
+};
+template<class U> const int In<U>::n = 2;
+template<> int In<char>::g() { return 7; }
+template<> const int In<char>::n = 7;
+int main() {
+    R<int>::In<char> x;
+    In<char> y;
+    if (x.g() != 1) return 50;
+    if (y.g() != 7) return 51;
+    if (R<int>::In<char>::n != 1) return 52;
+    if (In<char>::n != 7) return 53;
+    return 42;
+}

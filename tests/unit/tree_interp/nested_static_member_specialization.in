@@ -1,0 +1,52 @@
+// #3337 — static data members and a member variable template specialised
+// for one instance, read from inside and outside the class, in constant
+// expressions, through aliases, a derived class and templates.
+template<class T> struct R {
+    template<class U> struct In {
+        static const int n;
+        static const int value;
+    };
+    struct P { static const int n; };
+    template<class U> static constexpr int vt = 1;
+    static constexpr int inside() { return vt<long>; }
+    static int in2() { return In<char>::n; }
+    static int in3() { return P::n; }
+    template<class W> static int w() { return vt<W>; }
+};
+template<class T> template<class U> const int R<T>::In<U>::n = 1;
+template<class T> template<class U> const int R<T>::In<U>::value = 1;
+template<class T> const int R<T>::P::n = 1;
+template<> template<> const int R<int>::In<char>::n = 7;
+template<> template<> const int R<int>::In<char>::value = 7;
+template<> const int R<int>::P::n = 7;
+template<> template<> constexpr int R<int>::vt<long> = 7;
+template<class T> int f() {
+    return R<T>::template vt<long> * 100 + R<T>::template In<char>::n * 10 + R<T>::P::n;
+}
+using RI = R<int>;
+using IC = R<int>::In<char>;
+template<class T> using AR = R<T>;
+struct D : R<int> {};
+static_assert(R<int>::In<char>::n == 7 && R<int>::In<int>::n == 1 && R<long>::In<char>::n == 1);
+static_assert(R<int>::vt<long> == 7 && R<int>::vt<int> == 1);
+int arr[R<int>::vt<long>];
+int arr2[R<int>::In<char>::n];
+int main() {
+    if (R<int>::In<char>::n != 7) return 50;
+    if (R<int>::In<char>::value != 7) return 51;
+    if (R<int>::P::n != 7) return 52;
+    if (R<int>::inside() != 7) return 53;
+    if (R<long>::inside() != 1) return 54;
+    if (sizeof arr != 28 || sizeof arr2 != 28) return 55;
+    if (R<int>::in2() != 7 || R<long>::in2() != 1) return 57;
+    if (R<int>::in3() != 7 || R<long>::in3() != 1) return 58;
+    if (R<int>::w<long>() != 7 || R<int>::w<int>() != 1
+        || R<long>::w<long>() != 1) return 59;
+    if (f<int>() != 777 || f<long>() != 111) return 60;
+    if (RI::In<char>::n != 7 || RI::vt<long> != 7 || RI::P::n != 7) return 61;
+    if (IC::n != 7 || IC::value != 7) return 62;
+    if (AR<int>::vt<long> != 7 || AR<int>::In<char>::n != 7) return 63;
+    if (D::P::n != 7) return 64;
+    if (RI::vt<int> != 1 || AR<long>::vt<long> != 1) return 65;
+    return 42;
+}

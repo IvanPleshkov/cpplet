@@ -108,8 +108,14 @@ void reset_evaluate_first_pick_memo();
 // `drain_var_template_objects` inserts them into `root` after their
 // primaries — called by the fold itself and once more before lowering,
 // for the objects instance bodies declared later.
+// #2808 — a `constexpr` / `const` one with specialisations is likewise left
+// by the pattern's fold and read here, now that its arguments pick one.
+// `member_specializations`: the TU explicitly specialises a member
+// variable template of an instance (`R<int>::vt<long>`, #3337), so a use
+// may name one without its own template being specialised.
 void materialize_var_template_objects_in(Node& body, SymbolTable& st,
-                                         const Node* tu_root);
+                                         const Node* tu_root,
+                                         bool member_specializations = false);
 void drain_var_template_objects(Node& root, SymbolTable& st);
 
 // #3296 — the folds above take their declarations from the TU root, and

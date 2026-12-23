@@ -1,0 +1,75 @@
+// #3337 — `template <> template <> int R<int>::In<char>::g(char)`:
+// members of an instance of a member class template, each specialised for
+// one pair of arguments: functions, const and non-const, constructor,
+// destructor, operator, static data, a member template, a nested class.
+namespace n {
+    template<class T> struct R {
+        template<class U> struct In {
+            int v;
+            In():v(1){}
+            In(U);
+            ~In();
+            int g(U){return 1;}
+            int g(U,int){return 2;}
+            int c() const {return 1;}
+            int c(){return 2;}
+            static int n;
+            int operator()(U){return 1;}
+            template<class W> int mt(W){return 1;}
+            struct Deep{int d(){return 1;}};
+        };
+        struct P{
+            int g(){return 1;}
+            static int n;
+        };
+    };
+    template<class T> template<class U> int R<T>::In<U>::n = 1;
+    template<class T> int R<T>::P::n=1;
+}
+int log_=0;
+template<class T> template<class U> n::R<T>::In<U>::In(U u):v(2){}
+template<class T> template<class U> n::R<T>::In<U>::~In(){log_+=1;}
+template<> template<> int n::R<int>::In<char>::g(char){return 7;}
+template<> template<> int n::R<int>::In<char>::c() const {return 7;}
+template<> template<> int n::R<int>::In<char>::n = 7;
+template<> template<> int n::R<int>::In<char>::operator()(char){return 7;}
+template<> template<> n::R<int>::In<char>::In(char c):v(7){}
+template<> template<> n::R<int>::In<char>::~In(){log_+=10;}
+template<> template<> template<> int n::R<int>::In<char>::mt<int>(int){return 7;}
+template<> template<> int n::R<int>::In<char>::Deep::d(){return 7;}
+template<> int n::R<int>::P::g(){return 7;}
+template<> int n::R<int>::P::n=7;
+using I=n::R<int>::In<char>;
+using J=n::R<int>::In<int>;
+using K=n::R<char>::In<char>;
+int main(){
+    {
+        I i('a');
+        if(i.v!=7) return 50;
+        if(I().v!=1) return 51;
+        if(i.g('a')!=7) return 52;
+        if(i.g('a',1)!=2) return 53;
+        const I&ci=i;
+        if(ci.c()!=7) return 54;
+        if(i.c()!=2) return 55;
+        if(I::n!=7) return 56;
+        if(i('a')!=7) return 57;
+        if(i.mt(1)!=7) return 58;
+        if(i.mt('c')!=1) return 59;
+        I::Deep d;
+        if(d.d()!=7) return 60;
+        log_=0;
+    }
+    if(log_!=10) return 61;
+    if(n::R<int>::P().g()!=7) return 62;
+    if(n::R<int>::P::n!=7) return 63;
+    {
+        J j(1);
+        K k('a');
+        if(j.v!=2||k.v!=2||j.g(1)!=1||k.g('a')!=1||J::n!=1||K::n!=1||j(1)!=1
+            ||k('a')!=1||j.mt(1)!=1||k.mt(1)!=1) return 64;
+        if(J::Deep().d()!=1||K::Deep().d()!=1) return 65;
+        if(n::R<char>::P().g()!=1||n::R<char>::P::n!=1) return 66;
+    }
+    return 42;
+}

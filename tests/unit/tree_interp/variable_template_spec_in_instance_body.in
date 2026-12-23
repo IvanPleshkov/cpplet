@@ -1,0 +1,45 @@
+// #2808 — `vt<T>` in a template body names the specialisation the
+// instance's arguments select, not the primary.
+template<class T> constexpr int vt = 1;
+template<> constexpr int vt<int> = 7;
+template<class T> constexpr int vt<T*> = 5;
+template<class T> struct Tr { static constexpr int k = 1; };
+template<class T> constexpr bool is_i = false;
+template<> inline constexpr bool is_i<int> = true;
+template<class T> int get() { return vt<T>; }
+template<class T> struct W {
+    int g() { return vt<T>; }
+    static int h() { if constexpr (is_i<T>) return 1; else return 2; }
+    int a[vt<T>];
+    int d = vt<T>;
+    template<class U> int q() { return vt<U> * 10 + vt<T>; }
+    static constexpr int v = vt<T>;
+};
+template<class T, class U> auto both() { return vt<T> + vt<U>; }
+template<class T> auto lam() {
+    return [](auto x) { return vt<decltype(x)> * 10 + vt<T>; }(T{});
+}
+template<class T> long sz() { return sizeof(decltype(vt<T>)); }
+namespace n {
+    template<class T> constexpr long nv = 1;
+    template<> constexpr long nv<char> = 3;
+    template<class T> long gn() { return nv<T>; }
+}
+template<class T> long gq() { return n::nv<T>; }
+template<class T> int def(int x = vt<T>) { return x; }
+int main() {
+    if (get<int>() != 7 || get<long>() != 1 || get<int*>() != 5) return 50;
+    W<int> w;
+    W<long> l;
+    W<char*> p;
+    if (w.g() != 7 || l.g() != 1 || p.g() != 5) return 51;
+    if (W<int>::h() != 1 || W<long>::h() != 2) return 52;
+    if (sizeof(w.a) != 28 || sizeof(l.a) != 4 || w.d != 7 || p.d != 5) return 53;
+    if (w.q<char>() != 17 || l.q<int*>() != 51) return 54;
+    if (W<int>::v != 7 || W<char>::v != 1) return 55;
+    if (both<int, int*>() != 12) return 56;
+    if (lam<int>() != 77 || lam<long>() != 11) return 57;
+    if (n::gn<char>() != 3 || n::gn<int>() != 1 || gq<char>() != 3) return 59;
+    if (def<int>() != 7 || def<long>() != 1) return 60;
+    return 42;
+}

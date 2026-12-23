@@ -1,5 +1,7 @@
 #include "semantics/merge_out_of_line_template_members.h"
 
+#include "semantics/ast_helpers.h"
+
 #include "parser/ast.h"
 
 #include <cstddef>
@@ -221,6 +223,23 @@ std::string spell_params(const Node& fn,
         out += ';';
     }
     return out;
+}
+
+// The same types under one spelling each, whatever alias the source wrote
+// (`ParamTypeSpeller`); a top-level cv is no part of a signature
+// ([dcl.fct]/5). False when one of them has no such spelling.
+bool canonical_params(const Node& fn, const ParamTypeSpeller& speller,
+                      std::string& out) {
+    const Node* pl = param_list_of(fn);
+    if (!pl) return true;
+    for (const auto& p : pl->children) {
+        if (!p || p->kind != NodeKind::ParamDecl) continue;
+        if (p->is_pack || p->children.empty() || !p->children[0]) return false;
+        const Node* type = ast_helpers::peel_cv(p->children[0].get());
+        if (!type || !speller(*type, out)) return false;
+        out += ';';
+    }
+    return true;
 }
 
 // A template head's parameters, in order: name, flavour, pack-ness.
@@ -617,6 +636,9 @@ bool same_member_name(const Node& decl, const Node& def) {
 // apart by the member's cv- and ref-qualifiers, which are part of its
 // signature ([over.load]/2.1-2.2; lower_collect's #944 asks the same of
 // the IR route).
+//
+// `speller` (with `def`): when no declaration of the overload set is
+// spelled like the definition, the types themselves decide (#3337).
 bool same_member_quals(const Node& a, const Node& b) {
     return (a.keyword_id == KeywordId::Const)
                == (b.keyword_id == KeywordId::Const)
@@ -626,12 +648,14 @@ bool same_member_quals(const Node& a, const Node& b) {
 bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
                         const Node& name,
                         std::size_t nparams, const std::string& def_sig,
-                        Slot& out, const Node* def = nullptr) {
+                        Slot& out, const Node* def = nullptr,
+                        const ParamTypeSpeller* speller = nullptr) {
     const std::vector<std::string_view> no_rename;
     DefLayout lay;
     if (!def_layout(want, lay)) return false;
     Slot by_arity, by_type, by_quals;
     std::size_t n_arity = 0, n_type = 0, n_quals = 0;
+    std::vector<Slot> overloads;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
@@ -642,6 +666,7 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
         if (param_count(*fn) != nparams) continue;
         if (n_arity++ == 0) by_arity = slot;
+        overloads.push_back(slot);
         if (spell_params(*fn, no_rename, no_rename) == def_sig) {
             if (n_type++ == 0) by_type = slot;
             if (def && same_member_quals(*fn, *def)) {
@@ -661,7 +686,23 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         out = by_quals;
         return true;
     }
-    return false;
+    std::string want_types;
+    if (n_type || !def || !speller
+        || !canonical_params(*def, *speller, want_types)) {
+        return false;
+    }
+    for (const Slot& slot : overloads) {
+        std::string types;
+        if (!canonical_params(*slot.node(), *speller, types)) return false;
+        if (types != want_types) continue;
+        if (n_type++ == 0) by_type = slot;
+        if (same_member_quals(*slot.node(), *def)) {
+            if (n_quals++ == 0) by_quals = slot;
+        }
+    }
+    if (n_type != 1 && n_quals != 1) return false;
+    out = n_type == 1 ? by_type : by_quals;
+    return true;
 }
 
 bool find_splice_target(Node& body, NodeKind want, const Node& name,
@@ -1639,6 +1680,81 @@ void walk(Node& n, Node& root, std::vector<std::string_view>& ns_path,
     }
 }
 
+bool member_specialization_of(const Node& d, MemberSpecialization& out);
+
+// `R<1 + 1>::In<char>::c`: an argument that folds after the name it
+// stands in leaves the components side by side, where `R<2>::In<char>::c`
+// nests what precedes a template-id into its head. The nested form is
+// the one everything below reads; a leaf template-id stays as it is.
+void nest_name_components(Node& name) {
+    if (name.kind != NodeKind::QualifiedName) return;
+    for (std::size_t i = 1; i + 1 < name.children.size(); ++i) {
+        const Node* c = name.children[i].get();
+        if (!c || c->kind != NodeKind::TemplateId || c->children.empty()
+            || !c->children[0] || c->children[0]->kind != NodeKind::NameRef) {
+            continue;
+        }
+        NodePtr id = std::move(name.children[i]);
+        auto head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->tu_index = id->tu_index;
+        head->start_loc = name.start_loc;
+        head->end_loc = id->children[0]->end_loc;
+        for (std::size_t k = 0; k < i; ++k) {
+            head->children.push_back(std::move(name.children[k]));
+        }
+        head->children.push_back(std::move(id->children[0]));
+        id->start_loc = name.start_loc;
+        // erase + insert: `ChildList` caches each child's kind.
+        id->children.erase(id->children.begin());
+        id->children.insert(id->children.begin(), std::move(head));
+        ChildList rest;
+        rest.push_back(std::move(id));
+        for (std::size_t k = i + 1; k < name.children.size(); ++k) {
+            rest.push_back(std::move(name.children[k]));
+        }
+        name.children = std::move(rest);
+        i = 0;
+    }
+}
+
+// … in the name of every explicit specialisation of the TU.
+void nest_specialization_names(Node& n) {
+    if (n.kind != NodeKind::TemplateDecl) {
+        if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceDecl
+            && n.kind != NodeKind::NamespaceBody) {
+            return;
+        }
+        for (auto& c : n.children) {
+            if (c) nest_specialization_names(*c);
+        }
+        return;
+    }
+    Node* d = &n;
+    while (d && d->kind == NodeKind::TemplateDecl) {
+        if (d->children.size() < 2 || !d->children[0]
+            || !d->children[0]->children.empty()) {
+            return;
+        }
+        d = d->children[1].get();
+    }
+    if (d && d->kind == NodeKind::DeclModifierList) {
+        Node* inner = nullptr;
+        for (auto& c : d->children) {
+            if (c && c->kind != NodeKind::TokenKw) inner = c.get();
+        }
+        d = inner;
+    }
+    if (!d) return;
+    const std::size_t at = d->kind == NodeKind::ClassDecl
+                                   || d->kind == NodeKind::CtorDef
+                                   || d->kind == NodeKind::OutOfLineDtorDef
+        ? 0 : 1;
+    if (at < d->children.size() && d->children[at]) {
+        nest_name_components(*d->children[at]);
+    }
+}
+
 // #2980 — the member NAME of every `template <>` definition of a
 // qualified static data member in the TU (`template <> int
 // O<int>::J::n = 5;` gives `n`), at any namespace depth. See
@@ -1651,6 +1767,10 @@ void collect_specialized_static_leaves(const Node& n,
             || !n.children[0]->children.empty()) {
             return;
         }
+        // #3337 — one the instantiator places in the instance its
+        // qualifier spells replaces the primary's definition there.
+        MemberSpecialization placed;
+        if (member_specialization_of(n, placed)) return;
         const Node* d = n.children[1].get();
         while (d && d->kind == NodeKind::TemplateDecl
                && d->children.size() >= 2) {
@@ -1663,10 +1783,9 @@ void collect_specialized_static_leaves(const Node& n,
             }
             d = inner;
         }
-        // #3227 — a function of an explicitly specialised member class,
-        // `template <> template <> int R<int>::In<char>::g(char) {…}`,
-        // filed as `g()`: `member_specialization_of` does not take it, so
-        // the primary's own definition must not hide that it is missing.
+        // #3227 — a function specialisation `member_specialization_of`
+        // does not take: the primary's own definition must not hide that
+        // it is missing.
         if (d && n.children[1]->kind == NodeKind::TemplateDecl
             && d->kind != NodeKind::VarDecl) {
             out.insert(specialized_function_leaf(*d));
@@ -1693,6 +1812,85 @@ void collect_specialized_static_leaves(const Node& n,
     }
 }
 
+// `C<int>::m`, `R<int>::In<char>::m` or `C<int>::P::m`: a qualified name
+// that starts with the template-id of an instance and goes on with plain
+// names — the classes nested in that instance, down to the one the
+// member (the last component, of any kind) belongs to.
+bool is_template_id_then_names(const Node& qn) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return false;
+    }
+    for (std::size_t k = 0; k < qn.children.size(); ++k) {
+        if (!qn.children[k]) return false;
+        if (k == 0 && qn.children[k]->kind != NodeKind::TemplateId) return false;
+        if (k > 0 && k + 1 < qn.children.size()
+            && qn.children[k]->kind != NodeKind::NameRef) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The declaration a (possibly `inline` / `constexpr`) `template <>` head
+// wraps, when it is a VarDecl; null otherwise.
+const Node* specialization_var_decl(const Node& head_decl) {
+    const Node* d = head_decl.children.size() == 2
+        ? head_decl.children[1].get() : nullptr;
+    while (d && d->kind == NodeKind::DeclModifierList) {
+        const Node* inner = nullptr;
+        for (const auto& c : d->children) {
+            if (!c || c->kind == NodeKind::TokenKw) continue;
+            if (inner) return nullptr;
+            inner = c.get();
+        }
+        d = inner;
+    }
+    return d && d->kind == NodeKind::VarDecl ? d : nullptr;
+}
+
+// The `QualifiedName(Q…, vt)` in the declarator-id `Q::vt<args>` of a
+// member variable template's specialisation; null for any other head.
+const Node* member_variable_template_spec_name(const Node& head_decl) {
+    const Node* vd = specialization_var_decl(head_decl);
+    if (!vd || vd->children.size() < 2 || !vd->children[1]) return nullptr;
+    const Node& tid = *vd->children[1];
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList
+        || tid.children[0]->kind != NodeKind::QualifiedName
+        || tid.children[0]->children.empty()
+        || !tid.children[0]->children.back()
+        || tid.children[0]->children.back()->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    return tid.children[0].get();
+}
+
+// The body of the class nested in `class_decl` that `qn` reaches through
+// its components between the first (the instance itself) and the last (the
+// member): `W<int>::In::f` is a member of the instance's `In`. Null when a
+// step names no nested class with a body, or more than one.
+Node* nested_owner_body(Node& class_decl, const Node& qn) {
+    Node* body = class_body_of(class_decl);
+    for (std::size_t k = 1; body && k + 1 < qn.children.size(); ++k) {
+        Node* next = nullptr;
+        for (auto& m : body->children) {
+            if (!m || m->kind != NodeKind::ClassDecl || m->children.empty()
+                || !m->children[0]
+                || m->children[0]->kind != NodeKind::NameRef
+                || m->children[0]->text != qn.children[k]->text) {
+                continue;
+            }
+            Node* b = class_body_of(*m);
+            if (!b) continue;                 // a forward declaration
+            if (next) return nullptr;         // ambiguous
+            next = b;
+        }
+        body = next;
+    }
+    return body;
+}
+
 // The `template <> R C<int>::m(…) { … }` shape, if `d` is one: the
 // qualifier TemplateId and the definition come back through `out`.
 // The empty template head is what tells a member SPECIALIZATION from
@@ -1706,6 +1904,8 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     // Each specialized enclosing template contributes an empty head.
     // A fully specialized member class template replaces the entire inner
     // instance, keyed by its qualified template-id, not a member of O<int>.
+    const Node* innermost = &d;       // the last `template <>` head
+    std::size_t heads = 1;
     const Node* nested = d.children[1].get();
     bool multiple_heads = false;
     while (nested && nested->kind == NodeKind::TemplateDecl) {
@@ -1713,6 +1913,8 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             || nested->children[0]->kind != NodeKind::TemplateParamList
             || !nested->children[0]->children.empty()) return false;
         multiple_heads = true;
+        ++heads;
+        innermost = nested;
         nested = nested->children[1].get();
     }
     if (multiple_heads && nested && nested->kind == NodeKind::ClassDecl
@@ -1738,11 +1940,18 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     // explicit specialisation `template <> int f<int>(int) { … }`
     // (`splice_member_specialization`), filed by the scope builder under
     // the instance's member template.
-    if (multiple_heads && d.children[1]->kind == NodeKind::TemplateDecl
-        && d.children[1]->children.size() == 2
-        && d.children[1]->children[1]
-        && d.children[1]->children[1]->kind != NodeKind::TemplateDecl) {
-        const Node* fn = specialization_func_def(*d.children[1]->children[1]);
+    //
+    // #3337 — the qualifier may itself take several heads: in `template
+    // <> template <> int R<int>::In<char>::g(char)` both belong to it
+    // and `g` is an ordinary member of the instance `R<int>::In<char>`.
+    // A member template there has one head more than the qualifier has
+    // template-ids; with every argument deduced nothing else tells the
+    // two apart, and an enclosing class that is itself explicitly
+    // specialised takes no head ([temp.expl.spec]/5), so an equal count
+    // leaves it to the class: `splice_member_specialization` looks for
+    // the ordinary member first.
+    if (multiple_heads && nested) {
+        const Node* fn = specialization_func_def(*nested);
         const Node* member = nullptr;
         std::vector<QualComp> comps;
         if (fn && member_template_spec_name(*fn, member, comps)) {
@@ -1754,21 +1963,27 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             // [temp.expl.spec]/11) the name slot is the bare qualified
             // name itself (#3165's form, under a template-id qualifier).
             const Node& qn = member_template_spec_qualified_name(*fn);
-            bool plain_nested = qn.children.size() >= 2
-                && qn.children[0]->kind == NodeKind::TemplateId;
-            for (std::size_t k = 1; plain_nested && k + 1 < qn.children.size();
-                 ++k) {
-                if (qn.children[k]->kind != NodeKind::NameRef) {
-                    plain_nested = false;
-                }
+            if (!is_template_id_then_names(qn)) return false;
+            std::size_t ids = 0;
+            for (const QualComp& qc : comps) {
+                if (qc.args) ++ids;
             }
-            if (plain_nested) {
-                out.qualifier = qn.children[0].get();
-                out.def = d.children[1].get();
-                return true;
-            }
+            out.qualifier = qn.children[0].get();
+            out.def = innermost;
+            out.member_template = heads > ids;
+            return true;
         }
-        return false;
+        // `template <> template <> constexpr int R<int>::vt<long> = 7;`:
+        // a specialisation of a member VARIABLE template, handed over
+        // under its own head like a member function template's.
+        if (const Node* qn = member_variable_template_spec_name(*innermost)) {
+            if (!is_template_id_then_names(*qn)) return false;
+            out.qualifier = qn->children[0].get();
+            out.def = innermost;
+            out.member_template = true;
+            out.variable_template = true;
+            return true;
+        }
     }
     // `inline` / `constexpr` / `consteval` between `template <>` and the
     // declarator wrap the definition in a DeclModifierList (#1785: the
@@ -1779,7 +1994,8 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     // member of a class template specialization must agree with that
     // declaration on `constexpr` ([dcl.constexpr]/1), so only the
     // definition moves.
-    const Node* defp = d.children[1].get();
+    const Node* defp = nested;
+    if (!defp) return false;
     if (defp->kind == NodeKind::DeclModifierList) {
         const Node* inner = nullptr;
         for (const auto& c : defp->children) {
@@ -1790,6 +2006,7 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
         }
         if (!inner || (inner->kind != NodeKind::FuncDef
                        && inner->kind != NodeKind::VarDecl
+                       && inner->kind != NodeKind::CtorDef
                        && inner->kind != NodeKind::OutOfLineDtorDef)) {
             return false;
         }
@@ -1827,10 +2044,8 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {
         const Node& name = *def.children[0];
-        if (name.kind != NodeKind::QualifiedName || name.children.size() != 2
-            || !name.children[0] || !name.children[1]
-            || name.children[0]->kind != NodeKind::TemplateId
-            || name.children[1]->kind != NodeKind::NameRef) return false;
+        if (!is_template_id_then_names(name)
+            || name.children.back()->kind != NodeKind::NameRef) return false;
         out.qualifier = name.children[0].get();
         out.def = &def;
         return true;
@@ -1842,29 +2057,42 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (def.kind == NodeKind::VarDecl) {
         if (def.children.size() < 2 || !def.children[1]) return false;
         const Node& vq = *def.children[1];
-        if (vq.kind != NodeKind::QualifiedName || vq.children.size() != 2) {
-            return false;
-        }
-        if (!vq.children[0] || !vq.children[1]) return false;
-        if (vq.children[0]->kind != NodeKind::TemplateId) return false;
-        if (vq.children[1]->kind != NodeKind::NameRef) return false;
+        if (!is_template_id_then_names(vq)
+            || vq.children.back()->kind != NodeKind::NameRef) return false;
         out.qualifier = vq.children[0].get();
         out.def = &def;
         return true;
     }
-    // Otherwise functions only: a specialized constructor names the
-    // class, not a member — a target the ClassBody splice below cannot
-    // address.
-    if (def.kind != NodeKind::FuncDef) return false;
-    if (def.children.size() < 4) return false;
-    if (!def.children[1] || !def.children[3]) return false;
-    if (!is_function_body(*def.children[3])) return false;
-    const Node& qn = *def.children[1];
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
-    if (!qn.children[0] || !qn.children[1]) return false;
-    if (qn.children[0]->kind != NodeKind::TemplateId) return false;
-    if (qn.children[1]->kind != NodeKind::NameRef
-        && qn.children[1]->kind != NodeKind::OperatorName) return false;
+    // A member function or a constructor. A constructor is one of the
+    // CLASS's only when every head is the qualifier's; with one more
+    // (`template <> template <> C<int>::C(int)`) it specialises a
+    // constructor template, which nothing here places.
+    if (def.kind != NodeKind::FuncDef && def.kind != NodeKind::CtorDef) {
+        return false;
+    }
+    DefLayout lay;
+    if (!def_layout(def.kind, lay)) return false;
+    if (def.children.size() <= lay.param_idx + 1) return false;
+    if (!def.children[lay.name_idx]) return false;
+    const Node* body = def.kind == NodeKind::CtorDef
+        ? def.children.back().get() : def.children[3].get();
+    if (!body || !is_function_body(*body)) return false;
+    const Node& qn = *def.children[lay.name_idx];
+    if (!is_template_id_then_names(qn)) return false;
+    if (qn.children.back()->kind != NodeKind::NameRef
+        && (def.kind == NodeKind::CtorDef
+            || qn.children.back()->kind != NodeKind::OperatorName)) {
+        return false;
+    }
+    if (def.kind == NodeKind::CtorDef) {
+        std::vector<QualComp> comps;
+        if (!flatten_qualifier(*qn.children[0], comps)) return false;
+        std::size_t ids = 0;
+        for (const QualComp& qc : comps) {
+            if (qc.args) ++ids;
+        }
+        if (heads > ids) return false;
+    }
     out.qualifier = qn.children[0].get();
     out.def = &def;
     return true;
@@ -1889,9 +2117,55 @@ void collect_walk(const Node& n, std::vector<MemberSpecialization>& out) {
     }
 }
 
+// The index in `members` just past the last member variable template
+// `name`; SIZE_MAX when the class declares none.
+std::size_t member_variable_template_position(const ChildList& members,
+                                              std::string_view name) {
+    std::size_t at = SIZE_MAX;
+    for (std::size_t k = 0; k < members.size(); ++k) {
+        const Node* d = members[k].get();
+        if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() != 2
+            || !d->children[0]
+            || d->children[0]->kind != NodeKind::TemplateParamList
+            || d->children[0]->children.empty()) {
+            continue;
+        }
+        const Node* vd = specialization_var_decl(*d);
+        if (vd && vd->children.size() >= 2 && vd->children[1]
+            && vd->children[1]->kind == NodeKind::NameRef
+            && vd->children[1]->text == name) {
+            at = k + 1;
+        }
+    }
+    return at;
+}
+
+// #3337 — `R<int>::vt<long>` specialised out of class: copied into the
+// instance's class (or the class nested in it that `qn` names) right after
+// the member variable template, unqualified, as the in-class explicit
+// specialisation the scope builder files under that template.
+Node* splice_member_variable_template_spec(Node& class_decl, const Node& def,
+                                           const Node& qn) {
+    Node* body = nested_owner_body(class_decl, qn);
+    if (!body) return nullptr;
+    const std::size_t at = member_variable_template_position(
+        body->children, qn.children.back()->text);
+    if (at == SIZE_MAX) return nullptr;
+    NodePtr copy = deep_copy(def);
+    Node& tid = *const_cast<Node*>(specialization_var_decl(*copy))->children[1];
+    NodePtr bare = std::move(tid.children[0]->children.back());
+    tid.children[0] = std::move(bare);
+    Node* result = copy.get();
+    body->children.insert(
+        body->children.begin() + static_cast<std::ptrdiff_t>(at),
+        std::move(copy));
+    return result;
+}
+
 }  // namespace
 
 void merge_out_of_line_template_members(Node& root) {
+    nest_specialization_names(root);
     std::set<std::string> spec_leaves;
     collect_specialized_static_leaves(root, spec_leaves);
     std::vector<std::string_view> ns_path;
@@ -1904,24 +2178,25 @@ void collect_member_specializations(const Node& root,
     collect_walk(root, out);
 }
 
-Node* splice_member_specialization(Node& class_decl, const Node& def) {
+Node* splice_member_specialization(Node& class_decl, const Node& def,
+                                   bool member_template_only,
+                                   const ParamTypeSpeller* speller) {
     if (class_decl.kind != NodeKind::ClassDecl) return nullptr;
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {
         const Node& name = *def.children[0];
-        if (name.kind != NodeKind::QualifiedName || name.children.size() != 2
-            || !name.children[1]) return nullptr;
-        for (auto& child : class_decl.children) {
-            if (!child || child->kind != NodeKind::ClassBody) continue;
-            auto& members = child->children;
+        if (name.kind != NodeKind::QualifiedName || name.children.size() < 2
+            || !name.children.back()) return nullptr;
+        if (Node* owner = nested_owner_body(class_decl, name)) {
+            auto& members = owner->children;
             for (std::size_t i = 0; i < members.size(); ++i) {
                 const Node* member = members[i].get();
                 if (!member || member->kind != NodeKind::ClassDecl
                     || member->children.empty() || !member->children[0]
                     || member->children[0]->kind != NodeKind::NameRef
-                    || member->children[0]->text != name.children[1]->text) continue;
+                    || member->children[0]->text != name.children.back()->text) continue;
                 NodePtr replacement = deep_copy(def);
-                replacement->children[0] = deep_copy(*name.children[1]);
+                replacement->children[0] = deep_copy(*name.children.back());
                 Node* result = replacement.get();
                 auto position = members.erase(members.begin() + static_cast<std::ptrdiff_t>(i));
                 members.insert(position, std::move(replacement));
@@ -1936,21 +2211,20 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         // primary's spliced definition) with a copy of this one.
         if (def.children.size() < 2 || !def.children[1]) return nullptr;
         const Node& vq = *def.children[1];
-        if (vq.kind != NodeKind::QualifiedName || vq.children.size() != 2
-            || !vq.children[1] || vq.children[1]->kind != NodeKind::NameRef) {
+        if (vq.kind != NodeKind::QualifiedName || vq.children.size() < 2
+            || !vq.children.back()
+            || vq.children.back()->kind != NodeKind::NameRef) {
             return nullptr;
         }
-        Node* vbody = nullptr;
-        for (auto& c : class_decl.children) {
-            if (c && c->kind == NodeKind::ClassBody) vbody = c.get();
-        }
+        Node* vbody = nested_owner_body(class_decl, vq);
         if (!vbody) return nullptr;
         Slot vt;
-        if (!find_static_var_target(*vbody, vq.children[1]->text, false, vt)) {
+        if (!find_static_var_target(*vbody, vq.children.back()->text, false,
+                                    vt)) {
             return nullptr;
         }
         NodePtr vd = deep_copy(def);
-        vd->children[1] = deep_copy(*vq.children[1]);
+        vd->children[1] = deep_copy(*vq.children.back());
         vd->is_out_of_line_static_def = true;
         Node* spliced = vd.get();
         ChildList& vlist = *vt.list;
@@ -1963,9 +2237,9 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         // #1250 — the member template's specialisation, under its own
         // `template <>` head: copied in unqualified, right after the
         // instance's member template (see `member_specialization_of`).
-        Node* tbody = class_body_of(class_decl);
-        if (!tbody || def.children.size() != 2 || !def.children[1]) {
-            return nullptr;
+        if (def.children.size() != 2 || !def.children[1]) return nullptr;
+        if (const Node* vqn = member_variable_template_spec_name(def)) {
+            return splice_member_variable_template_spec(class_decl, def, *vqn);
         }
         const Node* fn = specialization_func_def(*def.children[1]);
         const Node* member = nullptr;
@@ -1973,27 +2247,21 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         if (!fn || !member_template_spec_name(*fn, member, comps)) {
             return nullptr;
         }
+        // #3337 — with as many heads as template-ids, an ordinary member
+        // of the instance (`R<int>::In<char>::g`) unless there is none.
+        if (!member_template_only
+            && fn->children[1]->kind == NodeKind::QualifiedName) {
+            if (Node* spliced = splice_member_specialization(
+                    class_decl, *fn, false, speller)) {
+                return spliced;
+            }
+        }
         // #2990 — `W<int>::In::f<int>`: down through the instance's
         // nested classes (`member_specialization_of` let only plain
         // names through between the template-id and the member).
-        const Node& qn = member_template_spec_qualified_name(*fn);
-        for (std::size_t k = 1; k + 1 < qn.children.size(); ++k) {
-            Node* next = nullptr;
-            for (auto& m : tbody->children) {
-                if (!m || m->kind != NodeKind::ClassDecl || m->children.empty()
-                    || !m->children[0]
-                    || m->children[0]->kind != NodeKind::NameRef
-                    || m->children[0]->text != qn.children[k]->text) {
-                    continue;
-                }
-                Node* b = class_body_of(*m);
-                if (!b) continue;                 // a forward declaration
-                if (next) return nullptr;         // ambiguous
-                next = b;
-            }
-            if (!next) return nullptr;
-            tbody = next;
-        }
+        Node* tbody = nested_owner_body(
+            class_decl, member_template_spec_qualified_name(*fn));
+        if (!tbody) return nullptr;
         const std::size_t at =
             member_template_spec_position(tbody->children, *member);
         if (at == SIZE_MAX) return nullptr;
@@ -2063,17 +2331,35 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         dlist.insert(dpos, std::move(rep));
         return spliced;
     }
-    if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return nullptr;
-    if (!def.children[1]) return nullptr;
-    const Node& qn = *def.children[1];
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return nullptr;
-    if (!qn.children[1]) return nullptr;
-    Node* body = nullptr;
-    for (auto& c : class_decl.children) {
-        if (c && c->kind == NodeKind::ClassBody) body = c.get();
-    }
+    DefLayout lay;
+    const bool is_ctor = def.kind == NodeKind::CtorDef;
+    if ((def.kind != NodeKind::FuncDef && !is_ctor)
+        || !def_layout(def.kind, lay)
+        || def.children.size() <= lay.param_idx + 1) return nullptr;
+    if (!def.children[lay.name_idx]) return nullptr;
+    const Node& qn = *def.children[lay.name_idx];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) return nullptr;
+    if (!qn.children.back()) return nullptr;
+    Node* body = nested_owner_body(class_decl, qn);
     if (!body) return nullptr;
-    const Node& bare = *qn.children[1];
+    // A constructor is matched under the name the instance's own
+    // constructors carry (a class has no others).
+    const Node* bare_name = qn.children.back().get();
+    if (is_ctor) {
+        bare_name = nullptr;
+        for (std::size_t i = 0; i < body->children.size() && !bare_name; ++i) {
+            Slot slot;
+            if (!inner_decl_slot(body->children, i, slot)) continue;
+            const Node* c = slot.node();
+            if (c && (c->kind == NodeKind::CtorDecl
+                      || c->kind == NodeKind::CtorDef)
+                && !c->children.empty()) {
+                bare_name = c->children[0].get();
+            }
+        }
+        if (!bare_name) return nullptr;
+    }
+    const NodePtr bare = deep_copy(*bare_name);
 
     // The instance's members are already substituted, so both sides
     // spell concrete types and there is nothing to rename. The target
@@ -2082,16 +2368,18 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
     // specialization overrides that body for this instance only).
     const std::vector<std::string_view> no_rename;
     Slot target;
-    if (!find_splice_target(*body, NodeKind::FuncDecl, NodeKind::FuncDef,
-                            bare, param_count(def),
+    if (!find_splice_target(*body,
+                            is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl,
+                            is_ctor ? NodeKind::CtorDef : NodeKind::FuncDef,
+                            *bare, param_count(def),
                             spell_params(def, no_rename, no_rename), target,
-                            &def)) {
+                            &def, speller)) {
         return nullptr;
     }
     // Copy, never move: the same specialization has to survive every
     // re-materialisation of the instance.
     NodePtr fn = deep_copy(def);
-    fn->children[1] = deep_copy(bare);
+    fn->children[lay.name_idx] = deep_copy(*bare);
     carry_default_args(*target.node(), *fn);
     // erase + insert, not assign: `ChildList` caches each child's kind.
     Node* spliced = fn.get();

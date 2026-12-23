@@ -1,0 +1,56 @@
+// #3352 — the forms around it: `(5)`, `= 6`, `= {7}`, partial
+// specialisations, function pointers, and the braces of a class, of a
+// function and of a local variable.
+struct A{int v; A(int x):v(x){} };
+template<class T> struct B{ T x; };
+template<class T> int gv = 1;
+template<class T> B<T> bv{T(2)};
+template<> B<char> bv<char>{'c'};
+template<> inline B<long> bv<long>{9};
+template<class T> A av{3};
+template<> A av<int>{4};
+template<> A av<char>(5);
+template<> A av<long> = 6;
+template<> A av<short> = {7};
+template<class T, int N> constexpr int m2 = N;
+template<int N> constexpr int m2<int, N>{N * 2};
+template<> constexpr int m2<int, 5>{50};
+namespace n {
+    inline namespace v1 {
+        template<class T> const char* nm{"p"};
+        template<> const char* nm<int>{"i"};
+    }
+    template<class T> int a2[2][2] = {{1,2},{3,4}};
+    template<> int a2<int>[2][2]{{5,6},{7,8}};
+}
+template<class T> concept C = sizeof(T) == 1;
+template<C T> int cv{1};
+template<> int cv<char>{2};
+template<class R> auto fp = (R(*)(int))nullptr;
+int idf(int x){return x;}
+template<> int (*fp<int>)(int){idf};
+template<class T> struct Q;
+template<> struct Q<int> { int z{5}; };
+template<class T> struct Q<T*> { int z{6}; };
+template<class T> int f1() {
+    int l{3};
+    B<int> b{4};
+    return l + b.x;
+}
+template<> int f1<int>() { return 9; }
+int main(){
+    int a = 6, b = 3, c = 2;
+    bool r = a < b > (c);
+    int arr[2]{1, 2};
+    if (r) return 49;
+    if (bv<int>.x != 2 || bv<char>.x != 'c' || bv<long>.x != 9) return 50;
+    if (av<int>.v != 4 || av<char>.v != 5 || av<long>.v != 6 || av<short>.v != 7
+        || av<A>.v != 3) return 51;
+    if (m2<int, 3> != 6 || m2<int, 5> != 50 || m2<char, 5> != 5) return 52;
+    if (n::nm<int>[0] != 'i' || n::nm<char>[0] != 'p' || n::a2<int>[1][0] != 7
+        || n::a2<char>[1][1] != 4) return 53;
+    if (cv<char> != 2 || cv<signed char> != 1) return 54;
+    if (Q<int>{}.z != 5 || Q<int*>{}.z != 6 || f1<int>() != 9 || f1<char>() != 7
+        || arr[1] != 2) return 55;
+    return 42;
+}

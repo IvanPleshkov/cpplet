@@ -1,0 +1,25 @@
+// #3337 — non-type, pack and template template arguments; `R<1 + 1>`
+// names the instance `R<2>`.
+template<int N> struct R {
+    template<class... U> struct In { static int c() { return sizeof...(U); } };
+    template<template<class> class C> static constexpr int tt = 1;
+    template<class U, class V = int> static constexpr int d = 1;
+    template<auto V> static constexpr int a = 1;
+    enum E { x, y };
+};
+template<class T> struct B {};
+template<class T> struct C {};
+template<> template<> int R<3>::In<int, char>::c() { return 7; }
+template<> template<> int R<1 + 1>::In<>::c() { return 8; }
+template<> template<> constexpr int R<3>::tt<B> = 7;
+template<> template<> constexpr int R<3>::d<long> = 7;
+template<> template<> constexpr int R<3>::a<5> = 7;
+int main() {
+    if (R<3>::In<int, char>::c() != 7 || R<3>::In<int>::c() != 1
+        || R<4>::In<int, char>::c() != 2 || R<2>::In<>::c() != 8) return 50;
+    if (R<3>::tt<B> != 7 || R<3>::tt<C> != 1 || R<4>::tt<B> != 1) return 51;
+    if (R<3>::d<long> != 7 || R<3>::d<long, int> != 7 || R<3>::d<long, char> != 1
+        || R<2>::d<long> != 1) return 52;
+    if (R<3>::a<5> != 7 || R<3>::a<2 + 3> != 7 || R<3>::a<6> != 1) return 53;
+    return 42;
+}

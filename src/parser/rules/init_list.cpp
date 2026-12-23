@@ -111,6 +111,16 @@ public:
                     ok = true;
                 }
             }
+            // `template <> int gv<char>{7};` (#3352): the declarator-id
+            // of a variable-template specialisation is a template-id.
+            else if (prev && prev->kind == NodeKind::TemplateId
+                     && i >= 2 && peek(p, i, -2)
+                     && is_type_kind(peek(p, i, -2)->kind)
+                     && under_folded_template_head(
+                            p, index_alive_offset(p, i, -2))
+                     && is_punct(peek(p, i, 1), PunctuatorId::Semicolon)) {
+                ok = true;
+            }
             // Brace-init for a var-decl: `Type Name {init}` shape.
             // Fire when the preceding NameRef sits at the tail of a
             // `Type Name` declarator (its left neighbour is a type-

@@ -1,0 +1,30 @@
+// #3327 in a namespace, from outside it, with only template arguments
+// ([temp.expl.spec]/8), and in constant expressions.
+namespace n {
+    template<class T> int h(T);
+    template<> int h<int>(int){return 8;}
+    template<class T> int h(T){return 9;}
+    template<class T> int k(T);
+    int uk(){return k(1);}
+}
+template<> int n::k<char>(char){return 8;}
+namespace n { template<class T> int k(T){return 9;} }
+template<class T,int N> int g();
+template<> int g<int,3>(){return 8;}
+template<class T,int N> int g(){return N;}
+template<class T> constexpr int ce(T);
+template<> constexpr int ce<int>(int){return 8;}
+template<class T> constexpr int ce(T){return 9;}
+static_assert(ce(1)==8);
+static_assert(ce('a')==9);
+int main(){
+    if(n::h(1)!=8) return 50;
+    if(n::h('a')!=9) return 51;
+    if(n::k('a')!=8) return 52;
+    if(n::uk()!=9) return 53;
+    if(g<int,3>()!=8) return 54;
+    if(g<int,4>()!=4||g<char,3>()!=3) return 55;
+    int arr[ce(2)];
+    if(sizeof(arr)!=8*sizeof(int)) return 56;
+    return 42;
+}

@@ -1,0 +1,26 @@
+// #3337 with a partial specialisation of the member template, a member
+// defined out of line, and uses from a template and from the class.
+template<class T> struct R {
+    template<class U> struct In {
+        int g();
+        static int s(){return 1;}
+    };
+    template<class U> struct In<U*> {
+        int g(){return 2;}
+        static int s(){return 2;}
+    };
+    int via(){ return In<char>::s()*10 + In<char*>::s(); }
+};
+template<class T> template<class U> int R<T>::In<U>::g(){return 1;}
+template<> template<> int R<int>::In<char>::g(){return 7;}
+template<> template<> int R<int>::In<char>::s(){return 7;}
+template<> template<> int R<int>::In<char*>::s(){return 6;}
+template<class T> int t(){ typename R<T>::template In<char> x; return x.g(); }
+int main(){
+    if(t<int>()!=7) return 50;
+    if(t<char>()!=1) return 51;
+    if(R<int>().via()!=76) return 52;
+    if(R<char>().via()!=12) return 53;
+    if(R<int>::In<char*>().g()!=2) return 54;
+    return 42;
+}

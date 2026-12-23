@@ -21096,6 +21096,15 @@ const Declaration* select_by_target_core(SymbolTable& st,
             if (signature_is(*d->ast_node, *ft, st)) plain.push_back(d);
             continue;
         }
+        // #3327 — a forward declaration and the definition declare ONE
+        // template ([basic.def]/1); the definition answers for both.
+        if (std::any_of(cands.begin(), cands.end(),
+                        [&](const Declaration* other) {
+                            return other->owning_scope == d->owning_scope
+                                && function_template_definition_of(d, other);
+                        })) {
+            continue;
+        }
         if (const Declaration* inst = deduce_from_target(
                 *d, explicit_args, ft, st, registry, diagnostics)) {
             // The probe (no registry) gets the TEMPLATE back; it is

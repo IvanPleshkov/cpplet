@@ -10,6 +10,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -4564,6 +4565,16 @@ bool function_specialization_matches(const Node& td, const Node& spec,
         if (args && i < args->children.size() && args->children[i]) {
             NodePtr arg = deep_copy(*args->children[i]);
             normalize_template_signature_type(arg, st, spec_scope);
+            // `template <> int s<int>()` beside `template <int N> int s()`
+            // and `template <class T> int s()` specialises the second: a
+            // written argument of the wrong kind names no specialisation
+            // of this primary ([temp.arg]/1), whatever deduction says of a
+            // parameter the signature never mentions.
+            if (explicit_template_arg_fit(*params.children[i], *arg,
+                                          injected_name_at(spec_scope), ti)
+                == ExplicitArgFit::Misfits) {
+                return false;
+            }
             mapping[name->text] = arg.get();
             storage.push_back(std::move(arg));
         }

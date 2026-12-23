@@ -1,0 +1,27 @@
+// #3337 with the qualifier spelled through an alias template, and a
+// constructor of a plain nested class.
+template<class T> using Al = T;
+template<class T> struct R {
+    template<class U> struct In { int g() { return 1; } };
+    struct P {
+        int g() { return 1; }
+        int x = 0;
+        P() {}
+        P(int);
+    };
+};
+template<class T> using RR = R<T>;
+using RI = R<int>;
+template<> template<> int RR<int>::In<char>::g() { return 7; }
+template<> int R<Al<long>>::P::g() { return 7; }
+template<> R<long>::P::P(int a) : x(a + 1) {}
+template<class T> R<T>::P::P(int a) : x(a) {}
+int main() {
+    if (R<int>::In<char>().g() != 7) return 50;
+    if (RI::In<char>().g() != 7) return 51;
+    if (R<long>::P().g() != 7 || R<int>::P().g() != 1) return 52;
+    R<long>::P a(1);
+    R<int>::P b(1);
+    if (a.x != 2 || b.x != 1) return 53;
+    return 42;
+}

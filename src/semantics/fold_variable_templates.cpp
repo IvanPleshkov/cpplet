@@ -685,6 +685,15 @@ struct CollectedMaps {
     std::map<std::pair<const Declaration*, std::string>,
              std::vector<const Node*>>
         member_specializations;
+    // #3337 — the specialisations whose argument lists are spread over
+    // SEVERAL template-ids: a static data member of a member class
+    // template (`template <> template <> const int R<int>::In<char>::n =
+    // 7;`), one of a class nested in an instance (`R<int>::P::n`), and
+    // a member variable template (`R<int>::vt<long>`). Keyed by the
+    // member's name alone, to their VarDecls: `pick_spread_member_
+    // specialization` compares the whole qualified name.
+    std::map<std::string, std::vector<const Node*>>
+        spread_member_specializations;
 
     // False: no declaration a use could fold through.
     bool names_a_target() const {
@@ -962,6 +971,36 @@ void record_member_definition(const Node& tdecl, const Node& vd,
         std::make_pair(owner, std::string(qn.children[1]->text)), &tdecl);
 }
 
+// One component of a qualified name, whatever way the parser nests it:
+// `ns::R<int>::In<char>::n` is `ns`, `R<int>`, `In<char>`, `n`.
+struct PathStep {
+    std::string_view name;
+    const Node* node = nullptr;   // the NameRef that spells the name
+    const Node* tid = nullptr;    // the TemplateId, for one with arguments
+};
+
+// False: a component that is neither a name nor a template-id.
+bool path_steps(const Node& n, std::vector<PathStep>& out) {
+    if (n.kind == NodeKind::NameRef) {
+        out.push_back({n.text, &n, nullptr});
+        return true;
+    }
+    if (n.kind == NodeKind::QualifiedName) {
+        for (const auto& c : n.children) {
+            if (!c || !path_steps(*c, out)) return false;
+        }
+        return !n.children.empty();
+    }
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+        && n.children[0] && n.children[1]
+        && n.children[1]->kind == NodeKind::TemplateArgList) {
+        if (!path_steps(*n.children[0], out)) return false;
+        out.back().tid = &n;
+        return true;
+    }
+    return false;
+}
+
 // `template <> const int C<char>::n = 4;` — an explicit specialisation of
 // ONE static data member of a class template: an empty template head
 // over a VarDecl whose declarator is `<qualifier>::C<args>::n`. Filed
@@ -974,6 +1013,23 @@ void record_member_specialization(const Node& tdecl, const Node& vd,
         return;
     }
     if (vd.children.size() < 2 || !vd.children[1]) return;
+    {
+        // Whether the arguments sit in one template-id right before the
+        // member's plain name, or are spread (the note at
+        // `spread_member_specializations`).
+        std::vector<PathStep> steps;
+        if (!path_steps(*vd.children[1], steps) || steps.size() < 2) return;
+        std::size_t ids = 0;
+        for (const PathStep& step : steps) {
+            if (step.tid) ++ids;
+        }
+        if (ids > 1 || (ids == 1 && !steps[steps.size() - 2].tid
+                        && !steps.back().tid)) {
+            out.spread_member_specializations[std::string(steps.back().name)]
+                .push_back(&vd);
+            return;
+        }
+    }
     const Node& qn = *vd.children[1];
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2
         || !qn.children.back()
@@ -985,25 +1041,7 @@ void record_member_specialization(const Node& tdecl, const Node& vd,
         || !tid->children[0]) {
         return;
     }
-    // Only a member of a class template named from namespace scope
-    // (`C<char>::n`, `ns::C<char>::n`): a member class template's
-    // (`O<int>::I<char>::n`) arguments are not all in this template-id,
-    // and the read below compares only those.
-    auto names_a_template = [](const Node& n) {
-        if (n.kind == NodeKind::TemplateId) return true;
-        if (n.kind != NodeKind::QualifiedName) return false;
-        for (const auto& c : n.children) {
-            if (!c || c->kind == NodeKind::TemplateId) return true;
-        }
-        return false;
-    };
-    for (std::size_t k = 0; k + 2 < qn.children.size(); ++k) {
-        if (!qn.children[k] || names_a_template(*qn.children[k])) return;
-    }
     const Node* head = tid->children[0].get();
-    if (head->kind == NodeKind::QualifiedName && names_a_template(*head)) {
-        return;
-    }
     const Declaration* d = head->resolved_decl;
     if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty()
         && head->children.back()) {
@@ -1766,6 +1804,14 @@ std::string qualified_head_spelling(const Node& tid) {
     return out;
 }
 
+// Is `d` a member of the substituted class of an instance (rather than of
+// the class template it was made from)?
+bool is_member_of_instance(const Declaration& d) {
+    const Scope* s = d.owning_scope;
+    return s && s->kind == ScopeKind::Class && s->owning_decl
+        && s->owning_decl->specialization_of;
+}
+
 // Pick the variable template a use site actually names. A qualified
 // spelling (`b::V`) beats the first-wins bare-name map when it names
 // a collected declaration: the use site's own namespace path is tried
@@ -1796,6 +1842,9 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
         const Declaration* want =
             maps.st->primary_for_template_decl(pinned->template_decl_node);
         if (!want) want = pinned;
+        // #3337 — the instance's own copy of a member variable template,
+        // with the specialisations placed beside it.
+        if (is_member_of_instance(*want)) return want->template_decl_node;
         if (auto ait = maps.collected->var_templates_all.find(nm);
             ait != maps.collected->var_templates_all.end()) {
             for (const Node* td : ait->second) {
@@ -2865,6 +2914,20 @@ NodePtr keep_member_value_type(NodePtr value,
 
 NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps);
 
+// The answer to "is this static data member explicitly specialised for the
+// arguments of the class it is read in?". `Spec` hands back that
+// specialisation's VarDecl (it has an initialiser); `Undecided` — an
+// unspellable argument or a specialisation without an initialiser (its
+// definition is elsewhere) — means the member read must not be folded
+// at all: the primary's value would be a guess.
+enum class MemberSpecPick { None, Spec, Undecided };
+NodePtr try_inline_class_member(const Node& qname, const TargetMaps& maps,
+                                const Node** member_type_out = nullptr);
+MemberSpecPick pick_static_member_specialization(const Node& primary_tdecl,
+                                                 const Node& head,
+                                                 std::string_view leaf,
+                                                 const TargetMaps& maps,
+                                                 const Node*& out_vd);
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
                                 const TargetMaps& maps) {
     std::string_view nm = template_id_name(head);
@@ -2969,6 +3032,27 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
+    // A `value` explicitly specialised for these arguments (`template <>
+    // const int C<int>::value = 7;`) is read by the member fold, which
+    // knows such definitions; the class's own initialiser is not it.
+    if (const Node* spec_vd = nullptr;
+        declares_own_value(*cd)
+        && pick_static_member_specialization(*primary_tdecl, head, "value",
+                                             maps, spec_vd)
+               != MemberSpecPick::None) {
+        Node qualified;
+        qualified.kind = NodeKind::QualifiedName;
+        qualified.start_loc = loc_from.start_loc;
+        qualified.end_loc = loc_from.end_loc;
+        qualified.children.push_back(deep_copy(head));
+        auto leaf = std::make_unique<Node>();
+        leaf->kind = NodeKind::NameRef;
+        leaf->text = "value";
+        leaf->start_loc = loc_from.start_loc;
+        leaf->end_loc = loc_from.end_loc;
+        qualified.children.push_back(std::move(leaf));
+        return try_inline_class_member(qualified, maps, nullptr);
+    }
     const Node* expr = extract_value_expr(*cd, &maps.collected->type_aliases);
     // Fallback for the indirection chain `: AnotherValueAliasClass<...>`
     // — used by traits like `uses_allocator<T, A>` whose body is
@@ -3270,8 +3354,6 @@ NodePtr bool_member_value(const Node* declared, NodePtr value) {
 
 // `member_type_out` (optional): the member's DECLARED type node as
 // written in its class, set when the read folds.
-NodePtr try_inline_class_member(const Node& qname, const TargetMaps& maps,
-                                const Node** member_type_out = nullptr);
 
 // A name nothing bound: neither pinned to a declaration nor a template
 // parameter (`const __underlying_type(S)` parses today as a function
@@ -3359,16 +3441,67 @@ NodePtr inherited_member_read(const Node& cd, const Node& qname,
     return qn;
 }
 
+// Do the template-ids `head` and `tid` of the template `primary_tdecl`
+// give it the same arguments? Both lists are bound against its
+// parameters, defaults filled, and compared as an instance key spells
+// them.
+enum class SameArguments { No, Yes, Undecided };
+SameArguments compare_template_arguments(const Node& primary_tdecl,
+                                         const Node& head, const Node& tid,
+                                         const TargetMaps& maps) {
+    if (primary_tdecl.children.empty() || !primary_tdecl.children[0]
+        || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return SameArguments::Undecided;
+    }
+    const Node& params = *primary_tdecl.children[0];
+    SubstitutionMap use_map;
+    SubstitutionPackMap use_packs;
+    std::vector<NodePtr> use_owned;
+    SubstitutionMap spec_map;
+    SubstitutionPackMap spec_packs;
+    std::vector<NodePtr> spec_owned;
+    if (!build_mapping(primary_tdecl, head, use_map, *maps.ti, &use_packs,
+                       &use_owned)
+        || !build_mapping(primary_tdecl, tid, spec_map, *maps.ti,
+                          &spec_packs, &spec_owned)) {
+        return SameArguments::Undecided;
+    }
+    for (const auto& p : params.children) {
+        const Node* pn = p ? ast_helpers::template_param_name_node(*p)
+                           : nullptr;
+        if (!pn) return SameArguments::Undecided;
+        std::vector<const Node*> a;
+        std::vector<const Node*> b;
+        if (p->is_pack) {
+            auto ua = use_packs.find(pn->text);
+            auto sb = spec_packs.find(pn->text);
+            if (ua != use_packs.end()) a = ua->second;
+            if (sb != spec_packs.end()) b = sb->second;
+        } else {
+            auto ua = use_map.find(pn->text);
+            auto sb = spec_map.find(pn->text);
+            if (ua == use_map.end() || sb == spec_map.end()) {
+                return SameArguments::Undecided;
+            }
+            a.push_back(ua->second);
+            b.push_back(sb->second);
+        }
+        if (a.size() != b.size()) return SameArguments::No;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            std::string sa;
+            std::string sb;
+            if (!a[k] || !b[k] || !canonical::spell(*a[k], sa, *maps.ti)
+                || !canonical::spell(*b[k], sb, *maps.ti)) {
+                return SameArguments::Undecided;
+            }
+            if (sa != sb) return SameArguments::No;
+        }
+    }
+    return SameArguments::Yes;
+}
+
 // Does an explicit specialisation of the static data member `leaf`
-// (`member_specializations`) name the class `head` denotes? Both
-// argument lists are bound against the PRIMARY's parameters — so
-// defaults are filled on either side — and compared argument by
-// argument under the registry-key spelling. `Spec` hands back that
-// specialisation's VarDecl (it has an initialiser); `Undecided` — an
-// unspellable argument or a specialisation without an initialiser (its
-// definition is elsewhere) — means the member read must not be folded
-// at all: the primary's value would be a guess.
-enum class MemberSpecPick { None, Spec, Undecided };
+// (`member_specializations`) name the class `head` denotes?
 MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
                                           const Node& head,
                                           std::string_view leaf,
@@ -3382,64 +3515,14 @@ MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
     if (!owner) return MemberSpecPick::None;
     auto it = maps.collected->member_specializations.find(std::make_pair(owner, leaf_s));
     if (it == maps.collected->member_specializations.end()) return MemberSpecPick::None;
-    if (primary_tdecl.children.empty() || !primary_tdecl.children[0]
-        || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
-        return MemberSpecPick::Undecided;
-    }
-    const Node& params = *primary_tdecl.children[0];
-    SubstitutionMap use_map;
-    SubstitutionPackMap use_packs;
-    std::vector<NodePtr> use_owned;
-    if (!build_mapping(primary_tdecl, head, use_map, *maps.ti, &use_packs,
-                       &use_owned)) {
-        return MemberSpecPick::Undecided;
-    }
-    auto spelled = [&maps](const Node* n, std::string& out) {
-        return n && canonical::spell(*n, out, *maps.ti);
-    };
     for (const Node* vd : it->second) {
         const Node& qn = *vd->children[1];
         const Node& tid = *qn.children[qn.children.size() - 2];
-        SubstitutionMap spec_map;
-        SubstitutionPackMap spec_packs;
-        std::vector<NodePtr> spec_owned;
-        if (!build_mapping(primary_tdecl, tid, spec_map, *maps.ti,
-                           &spec_packs, &spec_owned)) {
-            return MemberSpecPick::Undecided;
+        switch (compare_template_arguments(primary_tdecl, head, tid, maps)) {
+        case SameArguments::Undecided: return MemberSpecPick::Undecided;
+        case SameArguments::No: continue;
+        case SameArguments::Yes: break;
         }
-        bool same = true;
-        for (const auto& p : params.children) {
-            const Node* pn = p ? ast_helpers::template_param_name_node(*p)
-                               : nullptr;
-            if (!pn) return MemberSpecPick::Undecided;
-            std::vector<const Node*> a;
-            std::vector<const Node*> b;
-            if (p->is_pack) {
-                auto ua = use_packs.find(pn->text);
-                auto sb = spec_packs.find(pn->text);
-                if (ua != use_packs.end()) a = ua->second;
-                if (sb != spec_packs.end()) b = sb->second;
-            } else {
-                auto ua = use_map.find(pn->text);
-                auto sb = spec_map.find(pn->text);
-                if (ua == use_map.end() || sb == spec_map.end()) {
-                    return MemberSpecPick::Undecided;
-                }
-                a.push_back(ua->second);
-                b.push_back(sb->second);
-            }
-            if (a.size() != b.size()) { same = false; break; }
-            for (std::size_t k = 0; k < a.size(); ++k) {
-                std::string sa;
-                std::string sb;
-                if (!spelled(a[k], sa) || !spelled(b[k], sb)) {
-                    return MemberSpecPick::Undecided;
-                }
-                if (sa != sb) { same = false; break; }
-            }
-            if (!same) break;
-        }
-        if (!same) continue;
         if (vd->children.size() < 3 || !vd->children[2]) {
             return MemberSpecPick::Undecided;
         }
@@ -3447,6 +3530,179 @@ MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
         return MemberSpecPick::Spec;
     }
     return MemberSpecPick::None;
+}
+
+// Rewrite the plain class name that starts `path` (`RI::vt<long>`,
+// `D::vt<long>`) into the template-id of the class whose member the next
+// step names: an alias by its target, a plain class that does not declare
+// that name by its one base. Any other name is left as written.
+void name_class_of_step(std::vector<PathStep>& path, const TargetMaps& maps) {
+    for (int hop = 0; hop < 16; ++hop) {
+        std::size_t k = 0;
+        while (k + 1 < path.size() && !path[k].tid && path[k].node
+               && path[k].node->resolved_decl
+               && path[k].node->resolved_decl->kind == DeclKind::Namespace) {
+            ++k;
+        }
+        if (k + 1 >= path.size() || path[k].tid || !path[k].node) return;
+        const Node* target = alias_head_target(
+            path[k].node, k ? path[k - 1].node : nullptr, maps);
+        if (target == path[k].node) {
+            const Declaration* d = path[k].node->resolved_decl;
+            const Node* cd = d && d->kind == DeclKind::Type
+                ? d->ast_node : nullptr;
+            if (!cd || cd->kind != NodeKind::ClassDecl
+                || class_body_declares(*cd, path[k + 1].name)) {
+                return;
+            }
+            target = nullptr;
+            for (const auto& c : cd->children) {
+                if (!c || c->kind != NodeKind::BaseSpec) continue;
+                if (target || c->children.empty()) return;
+                target = c->children[0].get();
+            }
+        }
+        std::vector<PathStep> steps;
+        if (!target || !path_steps(*target, steps)) return;
+        path.erase(path.begin(),
+                   path.begin() + static_cast<std::ptrdiff_t>(k + 1));
+        path.insert(path.begin(), steps.begin(), steps.end());
+    }
+}
+
+// Is the entity a compared step names no member of a class `owner`? Its
+// pin decides: it is declared at namespace scope, or by a class of
+// another name.
+bool step_is_no_member_of(const PathStep& step, std::string_view owner) {
+    const Declaration* d = step.tid ? pinned_template_decl(*step.tid)
+                         : step.node ? step.node->resolved_decl : nullptr;
+    const Scope* s = d ? d->owning_scope : nullptr;
+    if (!s) return false;
+    if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
+        return true;
+    }
+    if (s->kind != ScopeKind::Class || !s->owning_decl) return false;
+    const Node* cd = s->owning_decl->ast_node;
+    if (!cd || cd->kind != NodeKind::ClassDecl || cd->children.empty()
+        || !cd->children[0]) {
+        return false;
+    }
+    std::vector<PathStep> name;
+    return path_steps(*cd->children[0], name) && name.back().name != owner;
+}
+
+// #3337 — does an explicit specialisation filed in
+// `spread_member_specializations` declare the member `use` names
+// (`R<int>::In<char>::n`, `R<int>::vt<long>`)? The two qualified names are
+// compared component by component from the member outwards, up to the
+// outermost template-id of the specialisation: the same class template
+// at each step, with the same arguments. `Spec` needs every step proven
+// equal, `None` one step proven different for every specialisation of the
+// member; whatever else — a step spelled through an alias or an
+// injected-class-name, a dependent argument, a use that names fewer
+// classes (inside the instance) — is Undecided, and the caller does not
+// fold.
+MemberSpecPick pick_spread_member_specialization(
+        std::vector<PathStep> want, const TargetMaps& maps,
+        const Node*& out_vd) {
+    const auto& all = maps.collected->spread_member_specializations;
+    if (all.empty() || want.empty()) return MemberSpecPick::None;
+    auto it = all.find(std::string(want.back().name));
+    if (it == all.end()) return MemberSpecPick::None;
+    name_class_of_step(want, maps);
+    // The TemplateDecl whose parameters a step's arguments are bound to.
+    auto template_of = [&](const PathStep& step, bool member) -> const Node* {
+        const auto& by_name = member ? maps.collected->var_templates
+                                     : maps.collected->class_templates;
+        auto t = by_name.find(step.name);
+        if (t == by_name.end()) return nullptr;
+        return member ? pick_var_template(*step.tid, step.name, maps,
+                                          std::string())
+                      : class_template_for_use(*step.tid, t->second, maps,
+                                               nullptr);
+    };
+    auto only_a_class_template = [&](std::string_view name) {
+        return maps.collected->class_templates_all.count(name) != 0
+               && maps.collected->alias_templates_all.count(name) == 0;
+    };
+    auto same_step = [&](const PathStep& u, const PathStep& s,
+                         bool member) -> SameArguments {
+        if (u.name != s.name) {
+            return u.tid && s.tid && only_a_class_template(u.name)
+                       && only_a_class_template(s.name)
+                ? SameArguments::No : SameArguments::Undecided;
+        }
+        if (!u.tid && !s.tid) return SameArguments::Yes;
+        if (!u.tid || !s.tid) return SameArguments::Undecided;
+        if (!member) {
+            const Declaration* a = pinned_class_template(*u.tid, maps.st);
+            const Declaration* b = pinned_class_template(*s.tid, maps.st);
+            if (a && b && a != b) return SameArguments::No;
+            if ((!a || !b) && names_several_templates(u.name, maps)) {
+                return SameArguments::Undecided;
+            }
+        }
+        const Node* tdecl = template_of(u, member);
+        if (!tdecl || any_dependent_name_ref(*u.tid->children[1])
+            || has_unresolved_decltype_argument(*u.tid->children[1], maps.st)) {
+            return SameArguments::Undecided;
+        }
+        return compare_template_arguments(*tdecl, *u.tid, *s.tid, maps);
+    };
+    bool undecided = false;
+    for (const Node* vd : it->second) {
+        std::vector<PathStep> have;
+        if (!path_steps(*vd->children[1], have)) {
+            undecided = true;
+            continue;
+        }
+        std::size_t outermost = 0;
+        while (!have[outermost].tid) ++outermost;
+        SameArguments verdict = SameArguments::Yes;
+        for (std::size_t k = 1; have.size() - k + 1 > outermost; ++k) {
+            const PathStep& s = have[have.size() - k];
+            const SameArguments step = k > want.size()
+                ? SameArguments::Undecided
+                : same_step(want[want.size() - k], s, k == 1);
+            if (step == SameArguments::No) {
+                verdict = SameArguments::No;
+                break;
+            }
+            if (step == SameArguments::Undecided) verdict = step;
+            if (have.size() - k == outermost) break;
+            if (k <= want.size()
+                && step_is_no_member_of(want[want.size() - k],
+                                        have[have.size() - k - 1].name)) {
+                verdict = SameArguments::No;   // another entity's name
+                break;
+            }
+        }
+        if (verdict == SameArguments::No) continue;
+        if (verdict == SameArguments::Undecided || vd->children.size() < 3
+            || !vd->children[2]) {
+            undecided = true;
+            continue;
+        }
+        out_vd = vd;
+        return MemberSpecPick::Spec;
+    }
+    return undecided ? MemberSpecPick::Undecided : MemberSpecPick::None;
+}
+
+// The explicit specialisation that declares the static data member `leaf`
+// of the class `head` names, a specialisation of `primary_tdecl`.
+MemberSpecPick pick_static_member_specialization(const Node& primary_tdecl,
+                                                 const Node& head,
+                                                 std::string_view leaf,
+                                                 const TargetMaps& maps,
+                                                 const Node*& out_vd) {
+    const MemberSpecPick picked =
+        pick_member_specialization(primary_tdecl, head, leaf, maps, out_vd);
+    if (picked != MemberSpecPick::None) return picked;
+    std::vector<PathStep> path;
+    if (!path_steps(head, path)) return MemberSpecPick::None;
+    path.push_back({leaf, nullptr, nullptr});
+    return pick_spread_member_specialization(path, maps, out_vd);
 }
 
 NodePtr try_inline_class_member(
@@ -3560,8 +3816,8 @@ NodePtr try_inline_class_member(
     bool from_member_spec = false;
     if (init || declared_without_init) {
         const Node* msvd = nullptr;
-        switch (pick_member_specialization(*primary_tdecl, head, leaf.text,
-                                           maps, msvd)) {
+        switch (pick_static_member_specialization(*primary_tdecl, head,
+                                                  leaf.text, maps, msvd)) {
         case MemberSpecPick::Undecided:
             return nullptr;
         case MemberSpecPick::Spec:
@@ -4728,6 +4984,20 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (dependent_args && (has_specs || object_primary)) {
         return nullptr;
     }
+    // #3337 — a member variable template specialised for this instance of
+    // its class (`template <> template <> constexpr int R<int>::vt<long>
+    // = 7;`) is in no list of `primary`, which every instance shares.
+    // A use pinned to an instance's own copy asks that copy's list: the
+    // instantiator placed there the ones that name the instance.
+    const Node* spread_spec = nullptr;
+    std::vector<PathStep> tid_path;
+    const Declaration* pinned = pinned_template_decl(tid);
+    if (!(pinned && is_member_of_instance(*pinned))
+        && path_steps(tid, tid_path)
+        && pick_spread_member_specialization(tid_path, maps, spread_spec)
+               == MemberSpecPick::Undecided) {
+        return nullptr;
+    }
     // …and so is an argument naming a class template's injected-class-
     // name (`sv<B*>` inside `template<class T> struct B`): each instance
     // substitutes `B<int>` and names THAT object; spelled now it would
@@ -4779,7 +5049,10 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
-    if (has_specs) {
+    if (spread_spec) {
+        body_vd = spread_spec;
+        used_spec = true;
+    } else if (has_specs) {
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *use_tid->children[1],
                                              spec_match, pad_storage)) {
@@ -4824,8 +5097,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         && body_vd->children[0]) {
         SubstitutionResult ty_sub =
             substitute(*body_vd->children[0], mapping, pack_map, *maps.ti);
-        const Node* wrapper = used_spec ? spec_match.spec->ast_node
-                                        : primary_tdecl;
+        const Node* wrapper = used_spec && spec_match.spec
+            ? spec_match.spec->ast_node : primary_tdecl;
         if (ty_sub.ok && ty_sub.tree
             && var_template_names_object(wrapper, ty_sub.tree.get())) {
             NodePtr obj_init;
@@ -5578,6 +5851,9 @@ const char* first_difference(const CollectedMaps& a, const CollectedMaps& b) {
         return "member_definitions";
     if (!same_entries(a.member_specializations, b.member_specializations))
         return "member_specializations";
+    if (!same_entries(a.spread_member_specializations,
+                      b.spread_member_specializations))
+        return "spread_member_specializations";
     return nullptr;
 }
 }  // namespace
@@ -5963,8 +6239,9 @@ bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {
 }
 
 namespace {
-// #2791 — the head of `tid` pins an object-naming variable template.
-const Node* object_var_template_of(const Node& tid) {
+// The TemplateDecl of the variable template the head of `tid` pins; null
+// when it pins none.
+const Node* pinned_var_template_of(const Node& tid) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
         || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
@@ -5974,19 +6251,36 @@ const Node* object_var_template_of(const Node& tid) {
     if (head->kind == NodeKind::QualifiedName && !head->children.empty())
         head = head->children.back().get();
     const Declaration* d = head ? head->resolved_decl : nullptr;
+    // A qualified head may carry its pin on the whole name.
+    if (!d) d = tid.children[0]->resolved_decl;
     if (!d || d->kind != DeclKind::Variable || !d->is_template
         || !d->template_decl_node
         || d->template_decl_node->kind != NodeKind::TemplateDecl) {
         return nullptr;
     }
-    return primary_names_object(*d->template_decl_node)
-        ? d->template_decl_node : nullptr;
+    return d->template_decl_node;
 }
 
-bool mentions_object_var_template(const Node& n) {
-    if (object_var_template_of(n)) return true;
+// #2791 — the head of `tid` pins an object-naming variable template.
+const Node* object_var_template_of(const Node& tid) {
+    const Node* td = pinned_var_template_of(tid);
+    return td && primary_names_object(*td) ? td : nullptr;
+}
+
+// #2808 — a use the pattern could not fold because the template has
+// specialisations: which of them `vt<T>` names is known in the instance.
+bool names_specialized_var_template(const Node& tid, const SymbolTable& st) {
+    const Node* td = pinned_var_template_of(tid);
+    const Declaration* primary = td ? st.primary_for_template_decl(td) : nullptr;
+    return primary && !st.specializations_of(primary).empty();
+}
+
+bool mentions_instance_var_template(const Node& n, const SymbolTable& st) {
+    if (object_var_template_of(n) || names_specialized_var_template(n, st)) {
+        return true;
+    }
     for (const auto& c : n.children) {
-        if (c && mentions_object_var_template(*c)) return true;
+        if (c && mentions_instance_var_template(*c, st)) return true;
     }
     return false;
 }
@@ -5997,6 +6291,19 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
         // `decltype` observes the declared type, not an object (#2357);
         // a specialisation's own declarator is its pattern.
         if (c->kind == NodeKind::DecltypeExpr) continue;
+        if (n.kind == NodeKind::VarDecl && n.children.size() >= 2
+            && c.get() == n.children[1].get()) {
+            continue;
+        }
+        if (c->kind == NodeKind::TemplateId && !object_var_template_of(*c)
+            && (names_specialized_var_template(*c, *maps.st)
+                || maps.collected->spread_member_specializations.count(
+                       std::string(template_id_name(*c))) != 0)) {
+            if (NodePtr value = try_inline_var_template(*c, maps, std::string())) {
+                c = std::move(value);
+                continue;
+            }
+        }
         if (const Node* primary = object_var_template_of(*c)) {
             if (NodePtr ref = try_inline_var_template(*c, maps, std::string())) {
                 c = std::move(ref);
@@ -6060,8 +6367,12 @@ bool find_anchor_slot(Node& container, const Node* anchor, Node*& out,
 }  // namespace
 
 void materialize_var_template_objects_in(Node& body, SymbolTable& st,
-                                         const Node* tu_root) {
-    if (!tu_root || !mentions_object_var_template(body)) return;
+                                         const Node* tu_root,
+                                         bool member_specializations) {
+    if (!tu_root || (!member_specializations
+                     && !mentions_instance_var_template(body, st))) {
+        return;
+    }
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
     const std::shared_ptr<const CollectedMaps> collected =
         root_maps(*tu_root, st);

@@ -49,7 +49,11 @@ public:
             && !is_spec_decl) return {};
         if ((is_qualified_decl || is_spec_decl)
             && p.kind != NodeKind::Root
-            && p.kind != NodeKind::NamespaceBody) return {};
+            && p.kind != NodeKind::NamespaceBody
+            // [temp.expl.spec]/5 — `template <> static constexpr int k<int>
+            // = 7;` may stand in the class that declares `k`, too (#3352).
+            && !(is_spec_decl && p.kind == NodeKind::ClassBody
+                 && under_folded_template_head(p, i))) return {};
         if (!third) return {};
 
         // No-init form: `Type Name ;`

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <string>
 #include <vector>
 
 struct Node;
@@ -73,6 +75,11 @@ struct MemberSpecialization {
     const Node* qualifier = nullptr;   // the `C<int>` TemplateId
     const Node* def = nullptr;         // the FuncDef / VarDecl / ClassDecl
     bool replaces_class = false;      // fully specialized nested class template
+    // More `template <>` heads than template-ids in the qualifier: the
+    // last head is the member's own, so `def` specialises a member
+    // TEMPLATE and never the ordinary member of that name (#3337).
+    bool member_template = false;
+    bool variable_template = false;    // … a member VARIABLE template
 };
 void collect_member_specializations(const Node& root,
                                     std::vector<MemberSpecialization>& out);
@@ -84,6 +91,13 @@ void collect_member_specializations(const Node& root,
 // instance's copy of `def`), or null — leaving `class_decl` untouched —
 // when the class has no unique member matching the definition's name and
 // parameter types.
-Node* splice_member_specialization(Node& class_decl, const Node& def);
+// `member_template_only`: `MemberSpecialization::member_template`.
+// `speller` spells the type a parameter has, aliases and all; it splits
+// an overload set the specialisation spells another way (`g(Ch)` for
+// `g(U)` with `U` = `char`).
+using ParamTypeSpeller = std::function<bool(const Node& type, std::string& out)>;
+Node* splice_member_specialization(Node& class_decl, const Node& def,
+                                   bool member_template_only = false,
+                                   const ParamTypeSpeller* speller = nullptr);
 
 }  // namespace semantics

@@ -1,0 +1,33 @@
+// #3337 — default template arguments in the qualifier, and an overload
+// set whose specialisation spells its parameter through an alias.
+typedef char Ch;
+template<class T> struct Id { using type = T; };
+template<class T> using Al = T;
+template<class T, class A = int> struct R {
+    template<class U, int N = 2> struct In {
+        int g(U) { return 1; }
+        int g(U*) { return 2; }
+        int h(typename Id<U>::type) { return 1; }
+        int h(long*) { return 3; }
+        int k(const U&, int d = 5) { return d; }
+    };
+};
+template<> template<> int R<int>::In<char>::g(Ch) { return 7; }
+template<> template<> int R<int>::In<char>::g(Al<char>*) { return 8; }
+template<> template<> int R<int>::In<char>::h(char) { return 7; }
+template<> template<> int R<int>::In<char>::k(const char&, int d) { return d + 10; }
+int main() {
+    R<int>::In<char> x;
+    char c = 'c';
+    if (x.g(c) != 7) return 50;
+    if (x.g(&c) != 8) return 51;
+    if (x.h(c) != 7) return 52;
+    if (x.k(c) != 15) return 53;
+    R<int, int>::In<char, 1 + 1> y;
+    if (y.g(c) != 7) return 54;
+    R<int, long>::In<char> z;
+    if (z.g(c) != 1) return 55;
+    R<int>::In<char, 3> w;
+    if (w.g(c) != 1 || w.g(&c) != 2 || w.k(c) != 5) return 56;
+    return 42;
+}
