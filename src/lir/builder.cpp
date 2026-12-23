@@ -495,8 +495,10 @@ bool ModuleBuilder::constant_data(const IrNode& n, TypePtr t, std::uint32_t id) 
 // ---- the program ------------------------------------------------------------
 
 std::unique_ptr<Module> ModuleBuilder::run() {
-    const auto attempt = [&](auto&& f, const std::string& function = {}) {
-        try { f(); } catch (const Unsupported& u) { report(u, function); }
+    const auto attempt = [&](auto&& f, std::uint32_t function = kNoReg) {
+        try { f(); } catch (const Unsupported& u) {
+            report(u, function == kNoReg ? std::string() : out->functions[function].name);
+        }
     };
     attempt([&] {
         out->entry = function(*ir.entry, nullptr);
@@ -516,7 +518,7 @@ std::unique_ptr<Module> ModuleBuilder::run() {
                 f.address_taken = out->functions[j.id].address_taken;   // set while it was built
                 out->functions[j.id] = std::move(f);
                 bookkeeping[j.id] = b.bookkeeping();
-            }, out->functions[j.id].name);
+            }, j.id);
         }
     };
     work();
