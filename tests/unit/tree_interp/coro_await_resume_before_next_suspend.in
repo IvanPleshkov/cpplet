@@ -1,0 +1,110 @@
+// #3284 — [expr.await]/5: `await_resume()` is called when the coroutine is
+// resumed, so with two `co_await`s in an expression the first one's value is
+// taken before the second suspends: operands of an operator, elements of a
+// braced list, arguments, arms of `&&` and `?:`. 42 under
+// clang 18. g++ 13 returns 50: it suspends for both operands of a built-in
+// `+` first (they are unsequenced), and does the same for the elements of an
+// array, against [dcl.init.list]/4; it agrees on pairs and arguments.
+#include <coroutine>
+#include <string>
+#include <utility>
+char log_[512];
+int n_ = 0;
+void ev(const char* s, int v = -1) {
+  for (; *s; ++s) log_[n_++] = *s;
+  if (v >= 0) log_[n_++] = static_cast<char>('0' + v % 10);
+  log_[n_++] = ' ';
+}
+bool logged(const char* s) {
+  int i = 0;
+  for (; s[i]; ++i) if (i >= n_ || log_[i] != s[i]) return false;
+  const bool all = i == n_;
+  n_ = 0;
+  return all;
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() {}
+    void return_void() {}
+    struct Y {
+      int v;
+      bool await_ready() { return false; }
+      void await_suspend(std::coroutine_handle<>) {}
+      int await_resume() { return v * 2; }
+    };
+    Y yield_value(int v) { return {v}; }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+void run(G g) {
+  while (!g.h.done()) g.h.resume();
+  g.h.destroy();
+}
+struct Channel {   // one slot, overwritten by each `await_suspend`
+  int next = 0, slot = 0;
+  struct Aw {
+    Channel* c;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) { c->slot = ++c->next; }
+    int await_resume() { return c->slot; }
+  };
+  Aw recv() { return Aw{this}; }
+};
+template <class T> struct A {
+  int v;
+  ~A() { ev("~A", v); }
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev("s", v); }
+  T await_resume() { ev("r", v); return T{v}; }
+};
+struct Plain { int v; };
+struct S {
+  int v;
+  S(int i) : v(i) { ev("+S", v); }
+  S(const S& o) : v(o.v) { ev("cS", v); }
+  ~S() { ev("~S", v); }
+};
+struct Ref {
+  int* p;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int& await_resume() { return *p; }
+};
+int failed = 0;
+void check(int n, bool b) { if (!failed && !b) failed = n; }
+int sub(int a, int b) { return a * 10 + b; }
+int plain(Plain a, Plain b) { return a.v * 10 + b.v; }
+int bound(const S& a, const S& b) { ev("f"); return a.v * 10 + b.v; }
+int first(int& a, int b) { a += b; return a; }
+G values() {
+  { Channel c; check(50, co_await c.recv() * 10 + co_await c.recv() == 12); }
+  { Channel c; std::pair<int, int> p{co_await c.recv(), co_await c.recv()}; check(51, p.first == 1 && p.second == 2); }
+  { Channel c; auto p = std::pair{co_await c.recv(), co_await c.recv()}; check(52, p.first == 1 && p.second == 2); }
+  { Channel c; int a[3] = {co_await c.recv(), co_await c.recv(), co_await c.recv()}; check(53, a[0] == 1 && a[1] == 2 && a[2] == 3); }
+  { Channel c; check(54, sub(co_await c.recv(), co_await c.recv()) == 12); }
+  { Channel c; bool b = (co_await c.recv() == 1 && co_await c.recv() == 2) && co_await c.recv() == 3; check(55, b && c.next == 3); }
+  { Channel c; bool b = (co_await c.recv() == 5 && co_await c.recv() == 2) || co_await c.recv() == 2; check(56, b && c.next == 2); }
+  { Channel c; int k = (c.next == 0 ? co_await c.recv() : co_await c.recv() + 5) * 10 + co_await c.recv(); check(57, k == 12); }
+  { Channel c; int k = (co_await c.recv(), co_await c.recv()) * 10 + co_await c.recv(); check(58, k == 23); }
+  { std::pair<int, int> p{co_yield 1, co_yield 2}; check(64, p.first == 2 && p.second == 4); }
+  { int x = 1; Channel c; check(59, first(co_await Ref{&x}, co_await c.recv()) == 2 && x == 2); }
+}
+G log_scalars() { int y = co_await A<int>{4} + co_await A<int>{5}; ev("=", y); }
+G log_plain() { int y = plain(co_await A<Plain>{1}, co_await A<Plain>{2}); ev("=", y); }
+G log_bound() { int y = bound(co_await A<S>{1}, co_await A<S>{2}); ev("=", y); }
+int main() {
+  run(values());
+  if (failed) return failed;
+  run(log_scalars());
+  if (!logged("s4 r4 s5 r5 ~A5 ~A4 =9 ")) return 60;
+  run(log_plain());
+  if (!logged("s1 r1 s2 r2 ~A2 ~A1 =2 ")) return 61;
+  run(log_bound());
+  if (!logged("s1 r1 +S1 s2 r2 +S2 f ~S2 ~A2 ~S1 ~A1 =2 ")) return 62;
+  { G g = log_bound(); g.h.resume(); g.h.destroy(); }   // `S(1)` is alive
+  if (!logged("s1 r1 +S1 s2 ~A2 ~S1 ~A1 ")) return 63;
+  return 42;
+}

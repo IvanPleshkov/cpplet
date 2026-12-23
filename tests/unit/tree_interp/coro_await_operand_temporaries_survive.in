@@ -1,0 +1,136 @@
+// #3305 #3306 #3309 #3310 (and two operands #3308 names) — a temporary of the
+// operand of a co_await lives to the end of the full-expression, however the
+// call that takes it is written ([class.temporary]/4, [expr.await]/5):
+// through a pointer, an overloaded operator, a function pointer, an
+// overloaded or template await_transform, an overloaded yield_value.
+#include <coroutine>
+int lg = 0;
+void ev(int k) { lg = lg * 10 + k; }
+struct L { int id; L(int i) : id(i) {} L(const L& o) : id(o.id) {} ~L() { ev(1); id = -1; } };
+struct Aw {
+    const L* a; const L* b; int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) { ev(2); }
+    int await_resume() { ev(3); return (a ? a->id * 10 : 0) + (b ? b->id : 0) + k; }
+};
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+        Aw await_transform(const L& l) { return {nullptr, &l, 0}; }
+        Aw await_transform(int k) { return {nullptr, nullptr, k}; }
+        Aw await_transform(Aw a) { return a; }
+        Aw yield_value(const L& l) { return {nullptr, &l, 0}; }
+        Aw yield_value(int k) { return {nullptr, nullptr, k}; }
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { lg = 0; while (!h.done()) h.resume(); h.destroy(); }
+};
+struct Task2 {
+    struct promise_type {
+        Task2 get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+        template <class T> Aw await_transform(const T& t) { return {nullptr, &t, 0}; }
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { lg = 0; while (!h.done()) h.resume(); h.destroy(); }
+};
+int made = 0, r = 0;
+struct S : L { S(int i) : L(i) { ++made; } };
+struct Ch {
+    int n = 0;
+    Aw send(const L& l) { ++n; return {nullptr, &l, 0}; }
+    Aw send2(int z, const L& l) { ++n; return {nullptr, &l, z}; }
+    Aw val(L) { return {nullptr, nullptr, 4}; }
+    Aw def(L = L(1)) { return {nullptr, nullptr, 4}; }
+    Aw operator[](L) { return {nullptr, nullptr, 4}; }
+    Aw operator+(L) { return {nullptr, nullptr, 4}; }
+    Task m() { r = co_await this->send(S(2)); }
+};
+struct Hold { Ch* c; };
+Aw fn(L) { return {nullptr, nullptr, 4}; }
+struct F {
+    L z;
+    F(int k) : z(k) {}
+    Aw operator()(const L& x) const { return {&z, &x, 0}; }
+    Aw operator+(const L& x) const { return {&z, &x, 0}; }
+};
+Aw refer(const L& x) { return {nullptr, &x, 0}; }
+
+Task p1(Ch* p) { r = co_await p->send(S(40)); }
+Task p2(Ch* p) { r = co_await (*p).send(S(41)); }
+Task p3(Hold h) { r = co_await h.c->send(S(42)); }
+Task p4(Ch* p, int z) { r = co_await p->send2(z, S(5)); }
+Task b1(Ch* p) { r = co_await p->val(L(1)); }
+Task b2(Ch& o) { r = co_await o[L(1)]; }
+Task b3(Ch& o) { r = co_await (o + L(1)); }
+Task b4(Aw (*fp)(L)) { r = co_await fp(L(1)); }
+Task b5(Ch& o) { r = co_await o.def(); }
+Task b6(Ch& o) { r = co_await o[7]; }
+Task b7(Ch& o) { r = co_await (o + 7); }
+Task t1() { r = co_await 2; r += co_await L(40); }
+Task2 t2() { r = co_await L(43); }
+Task t3() { r = co_yield L(44); r += co_yield 1; }
+Task o1() { r = co_await F(7)(L(8)); }
+Task o2() { r = co_await (F(1) + L(2)); }
+Task o3() { r = co_await refer(static_cast<const L&>(L(9))); }
+
+// #3308: the callee and the left operand are evaluated before the co_awaits
+// ([expr.call]/8, [over.match.oper]/2). g++ 13 reads `s.fp` last: it returns 69.
+int sub(int a, int b) { return a - b; }
+int add(int a, int b) { return a + b; }
+struct Fp { int (*fp)(int, int); };
+struct Turn {
+    Fp* s;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) { s->fp = add; }
+    int await_resume() { return 5; }
+};
+struct Out { int v; Out(int x) : v(x) { ev(4); } };
+int operator<<(const Out& o, int k) { return o.v * 10 + k; }
+struct Task3 {
+    struct promise_type {
+        Task3 get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { lg = 0; while (!h.done()) h.resume(); h.destroy(); }
+};
+Task3 c1(Fp& s) { r = s.fp(co_await Turn{&s}, co_await Turn{&s} - 3); }
+Task3 c2(int i) { r = Out(i) << co_await Aw{nullptr, nullptr, 2}; }
+
+int main() {
+    Ch c;
+    p1(&c).run(); if (r != 40 || lg != 231) return 50;
+    p2(&c).run(); if (r != 41 || lg != 231) return 51;
+    p3(Hold{&c}).run(); if (r != 42 || lg != 231) return 52;
+    p4(&c, 60).run(); if (r != 65 || lg != 231) return 53;
+    c.m().run(); if (r != 2 || lg != 231) return 54;
+    if (c.n != 5 || made != 5) return 55;
+    b1(&c).run(); if (r != 4 || lg != 231) return 56;
+    b2(c).run(); if (r != 4 || lg != 231) return 57;
+    b3(c).run(); if (r != 4 || lg != 231) return 58;
+    b4(fn).run(); if (r != 4 || lg != 231) return 59;
+    b5(c).run(); if (r != 4 || lg != 231) return 60;
+    b6(c).run(); if (r != 4 || lg != 231) return 61;
+    b7(c).run(); if (r != 4 || lg != 231) return 62;
+    t1().run(); if (r != 42 || lg != 23231) return 63;
+    t2().run(); if (r != 43 || lg != 231) return 64;
+    t3().run(); if (r != 45 || lg != 23123) return 65;
+    o1().run(); if (r != 78 || lg != 2311) return 66;
+    o2().run(); if (r != 12 || lg != 2311) return 67;
+    o3().run(); if (r != 9 || lg != 231) return 68;
+    Fp s{sub};
+    c1(s).run(); if (r != 3) return 69;
+    c2(4).run(); if (r != 42 || lg != 423) return 70;
+    return 42;
+}

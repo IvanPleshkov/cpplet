@@ -1,0 +1,178 @@
+// #3305 #3346 - [class.temporary]/6, [dcl.init.list]/6: a temporary whose
+// lifetime a declaration extends (the array of an initializer_list, what a
+// reference or a reference member binds) lives in a coroutine until the
+// declared object's scope ends, whether a co_await stands inside the
+// initializer, behind it, or both: each element is destroyed exactly once, at
+// the end of the scope, on an exception, by destroy() or on each pass of a
+// loop, never at a suspension. (The logs are clang++'s; g++ runs a co_await in
+// a braced list ahead of the elements before it, against [dcl.init.list]/4.)
+#include <coroutine>
+#include <initializer_list>
+
+char log_[400];
+int len = 0;
+int live = 0;
+void put(char c) { log_[len++] = c; log_[len] = 0; }
+void ev(char k, int id) { put(k); if (id >= 10) put((char)('0' + id / 10)); put((char)('0' + id % 10)); }
+
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; ev('+', id); }
+    S(const S& o) : id(o.id) { ++live; ev('c', id); }
+    ~S() { --live; ev('-', id); id = -1; }
+};
+struct Pair { S a, b; };
+struct Refs { const S& a; const S& b; };
+
+struct A {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+    int await_resume() { ev('r', k); return k; }
+};
+struct T {
+    struct promise_type {
+        T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { put('E'); }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+int sum(const std::initializer_list<S>& l) { int n = 0; for (const S& s : l) n += s.id; return n; }
+
+// The end of the scope.
+T l_end() { std::initializer_list<S> l = {S(1), S(co_await A{2})}; ev('=', sum(l)); }
+T l_auto() { { auto l = {S(1), S(co_await A{2})}; ev('=', sum(l)); } ev('.', 0); }
+T l_braced() { std::initializer_list<S> l = {{1}, {co_await A{2}}}; ev('=', sum(l)); }
+T l_pairs() { std::initializer_list<Pair> l = {{S(1), S(2)}, {S(3), S(co_await A{4})}}; ev('=', (int)l.size()); }
+T l_if() { if (std::initializer_list<S> l = {S(1), S(co_await A{2})}; l.size() == 2) ev('=', sum(l)); ev('.', 0); }
+T l_later() { std::initializer_list<S> l = {S(1), S(2)}; co_await A{3}; ev('=', sum(l)); }
+T l_both() { std::initializer_list<S> l = {S(1), S(co_await A{2})}; co_await A{3}; ev('=', sum(l)); }
+T l_ref() { const std::initializer_list<S>& l = {S(1), S(2)}; co_await A{3}; ev('=', sum(l)); }
+T l_goto() { int n = 0; again: { auto l = {S(1), S(co_await A{2})}; if (++n < 3) goto again; } ev('.', n); }
+T r_end() { for (const S& s : {S(1), S(co_await A{2})}) ev('=', s.id); ev('.', 0); }
+T r_init() { for (std::initializer_list<S> l = {S(1), S(co_await A{2})}; const S& s : l) ev('=', s.id); ev('.', 0); }
+T r_later() { for (const S& s : {S(1), S(2)}) { co_await A{3}; ev('=', s.id); } ev('.', 0); }
+T r_both() { for (const S& s : {S(1), S(co_await A{2})}) { co_await A{3}; ev('=', s.id); } ev('.', 0); }
+// An exception behind the declaration, and in its initializer.
+T l_throw() { std::initializer_list<S> l = {S(1), S(co_await A{2})}; ev('=', sum(l)); throw 1; }
+T l_throw_later() { std::initializer_list<S> l = {S(1), S(2)}; co_await A{3}; throw 1; }
+int boom() { throw 1; }
+T l_throw_inside() { std::initializer_list<S> l = {S(1), S(co_await A{2}), S(boom())}; ev('=', sum(l)); }
+T l_throw_plain() { std::initializer_list<S> l = {S(1), S(boom())}; co_await A{3}; }
+T l_caught() {
+    S s(9);
+    try { std::initializer_list<S> l = {S(1), S(co_await A{2})}; co_await A{3}; throw 1; }
+    catch (int) { ev('.', 0); }
+}
+T r_throw() { for (const S& s : {S(1), S(co_await A{2})}) { co_await A{3}; throw s.id; } }
+T r_caught() {
+    try { for (const S& s : {S(1), S(2)}) { co_await A{3}; throw s.id; } } catch (int n) { ev('.', n); }
+}
+// Left by a jump.
+T l_return() { S s(9); { std::initializer_list<S> l = {S(1), S(co_await A{2})}; co_await A{3}; if (l.size()) co_return; } ev('.', 0); }
+T r_break() { for (const S& s : {S(1), S(co_await A{2})}) { co_await A{3}; if (s.id == 1) break; } ev('.', 0); }
+// Each pass of a loop.
+T l_loop() { for (int i = 1; i < 3; ++i) { std::initializer_list<S> l = {S(i), S(co_await A{i + 4})}; ev('=', sum(l)); } }
+T l_loop_continue() {
+    for (int i = 1; i < 4; ++i) {
+        auto l = {S(i), S(i + 4)};
+        co_await A{i};
+        if (i == 2) continue;
+        ev('=', sum(l));
+    }
+}
+T r_loop() { for (int i = 1; i < 3; ++i) for (const S& s : {S(i), S(co_await A{i + 4})}) ev('=', s.id); }
+// References and reference members.
+S keep(7);
+T ref_cond(int c) { const S& r = c ? keep : S(5); co_await A{6}; ev('=', r.id); }
+T ref_aggr() { Refs r{S(1), S(co_await A{2})}; co_await A{3}; ev('=', r.a.id + r.b.id); }
+T ref_array() { Refs r[2] = {{S(1), S(2)}, {S(3), S(co_await A{4})}}; co_await A{5}; ev('=', r[0].a.id + r[1].b.id); }
+T ref_later() { S s(9); Refs r{S(1), s}; co_await A{3}; ev('=', r.a.id + r.b.id); }
+T ref_member() { const S& r = Pair{S(1), S(co_await A{2})}.b; co_await A{3}; ev('=', r.id); }
+T ref_capture() { auto f = [&r = static_cast<const S&>(S(1))] { return r.id; }; co_await A{3}; ev('=', f()); }
+// Objects without a destructor.
+T ints() {
+    std::initializer_list<int> l = {1, 2, 3};
+    co_await A{4};
+    int n = 0;
+    for (int i : l) n = n * 3 + i;
+    for (int i : {4, 5, 6}) { co_await A{i}; n += i; }
+    ev('=', n);
+}
+struct Two { const int& a; int b; };
+T int_member() { Two t{co_await A{3}, 4}; co_await A{5}; ev('=', t.a + t.b); }
+
+bool same(const char* e) {
+    for (int i = 0;; ++i) {
+        if (log_[i] != e[i]) return false;
+        if (!e[i]) return live == 1;
+    }
+}
+// `stop`: destroyed after so many resumptions.
+bool runs(T t, const char* expected, int stop = 99) {
+    while (stop-- > 0 && !t.h.done()) t.h.resume();
+    t.h.destroy();
+    bool ok = same(expected);
+    len = 0;
+    log_[0] = 0;
+    return ok;
+}
+
+int main() {
+    len = 0;
+    log_[0] = 0;
+    if (!runs(l_end(), "+1s2r2+2=3-2-1")) return 50;
+    if (!runs(l_auto(), "+1s2r2+2=3-2-1.0")) return 51;
+    if (!runs(l_braced(), "+1s2r2+2=3-2-1")) return 52;
+    if (!runs(l_pairs(), "+1+2+3s4r4+4=2-4-3-2-1")) return 53;
+    if (!runs(l_if(), "+1s2r2+2=3-2-1.0")) return 54;
+    if (!runs(l_later(), "+1+2s3r3=3-2-1")) return 55;
+    if (!runs(l_both(), "+1s2r2+2s3r3=3-2-1")) return 56;
+    if (!runs(r_end(), "+1s2r2+2=1=2-2-1.0")) return 57;
+    if (!runs(r_init(), "+1s2r2+2=1=2-2-1.0")) return 58;
+    if (!runs(r_later(), "+1+2s3r3=1s3r3=2-2-1.0")) return 59;
+    if (!runs(r_both(), "+1s2r2+2s3r3=1s3r3=2-2-1.0")) return 60;
+    if (!runs(l_throw(), "+1s2r2+2=3-2-1E")) return 61;
+    if (!runs(l_throw_later(), "+1+2s3r3-2-1E")) return 62;
+    if (!runs(l_throw_inside(), "+1s2r2+2-2-1E")) return 63;
+    if (!runs(l_throw_plain(), "+1-1E")) return 64;
+    if (!runs(l_caught(), "+9+1s2r2+2s3r3-2-1.0-9")) return 65;
+    if (!runs(r_throw(), "+1s2r2+2s3r3-2-1E")) return 66;
+    if (!runs(r_caught(), "+1+2s3r3-2-1.1")) return 67;
+    if (!runs(l_end(), "+1s2r2+2=3-2-1", 2)) return 68;
+    if (!runs(l_later(), "+1+2s3r3=3-2-1", 2)) return 69;
+    if (!runs(l_both(), "+1s2r2+2s3-2-1", 2)) return 70;
+    if (!runs(l_both(), "+1s2r2+2s3r3=3-2-1", 3)) return 71;
+    if (!runs(r_later(), "+1+2s3r3=1s3-2-1", 2)) return 72;
+    if (!runs(r_both(), "+1s2r2+2s3r3=1s3-2-1", 3)) return 73;
+    if (!runs(l_caught(), "+9+1s2r2+2s3-2-1-9", 2)) return 74;
+    if (!runs(l_caught(), "+9+1s2r2+2s3r3-2-1.0-9", 3)) return 75;
+    if (!runs(r_caught(), "+1+2s3r3-2-1.1", 2)) return 76;
+    if (!runs(l_return(), "+9+1s2r2+2s3r3-2-1-9")) return 77;
+    if (!runs(r_break(), "+1s2r2+2s3r3-2-1.0")) return 78;
+    if (!runs(l_loop(), "+1s5r5+5=6-5-1+2s6r6+6=8-6-2")) return 79;
+    if (!runs(l_loop(), "+1s5r5+5=6-5-1+2s6r6+6=8-6-2", 3)) return 80;
+    if (!runs(l_loop_continue(), "+1+5s1r1=6-5-1+2+6s2r2-6-2+3+7s3r3=10-7-3")) return 81;
+    if (!runs(r_loop(), "+1s5r5+5=1=5-5-1+2s6r6+6=2=6-6-2")) return 82;
+    if (!runs(ref_cond(0), "+5s6r6=5-5")) return 83;
+    if (!runs(ref_cond(1), "c7s6r6=7-7")) return 84;
+    if (!runs(ref_cond(0), "+5s6r6=5-5", 2)) return 85;
+    if (!runs(ref_aggr(), "+1s2r2+2s3r3=3-2-1")) return 86;
+    if (!runs(ref_aggr(), "+1s2r2+2s3r3=3-2-1", 3)) return 87;
+    if (!runs(ref_later(), "+9+1s3r3=10-1-9")) return 88;
+    if (!runs(ref_member(), "+1s2r2+2s3r3=2-2-1")) return 89;
+    if (!runs(ref_capture(), "+1s3r3=1-1")) return 90;
+    if (!runs(ref_capture(), "+1s3r3=1-1", 2)) return 91;
+    if (!runs(ints(), "s4r4s4r4s5r5s6r6=33")) return 92;
+    if (!runs(int_member(), "s3r3s5r5=7")) return 93;
+    if (!runs(l_ref(), "+1+2s3r3=3-2-1")) return 94;
+    if (!runs(l_ref(), "+1+2s3r3=3-2-1", 2)) return 95;
+    if (!runs(l_goto(), "+1s2r2+2-2-1+1s2r2+2-2-1+1s2r2+2-2-1.3")) return 96;
+    if (!runs(ref_array(), "+1+2+3s4r4+4s5r5=5-4-3-2-1")) return 97;
+    if (!runs(ref_array(), "+1+2+3s4r4+4s5r5=5-4-3-2-1", 3)) return 98;
+    return 42;
+}

@@ -1,0 +1,70 @@
+// A coroutine suspended inside a `std::initializer_list` whose elements are
+// written in braces: destroy() and an exception end the elements that are
+// complete and no other ([except.ctor]/3, [dcl.init.list]/6).
+// clang++ leaks the complete elements on destroy() (it returns 50) and agrees
+// without the destroy() loop; g++ 13 crashes on this file.
+#include <coroutine>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { caught = true; }
+        bool caught = false;
+    };
+    std::coroutine_handle<promise_type> h;
+};
+int live = 0, got = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; }
+    S(int a, int b) : S(a * b) {}
+    S(const S& o) : id(o.id) { ++live; }
+    ~S() { --live; id = -7; }
+};
+struct A {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { if (k < 0) throw k; return k; }
+};
+void sum(std::initializer_list<S> l) { got = 0; for (auto& v : l) got = got * 10 + v.id; }
+void words(std::initializer_list<std::string> l) { got = 0; for (auto& v : l) got = got * 100 + int(v.size()); }
+void pairs(std::initializer_list<std::pair<std::string, int>> l) { got = 0; for (auto& v : l) got = got * 100 + int(v.first.size()) + v.second; }
+void rows(std::initializer_list<std::vector<int>> l) { got = 0; for (auto& v : l) got = got * 10 + int(v.size()) + v[0]; }
+
+Task f(int k) { sum({{co_await A{1}}, {co_await A{k}}, {co_await A{3}}}); }
+Task g(int k) { sum({S(co_await A{1}), {2, co_await A{k}}, {4}, {co_await A{3}}}); }
+Task s(int k) { words({{"a long enough string to be on the heap"}, {"xy", std::size_t(co_await A{k})}, {co_await A{3} ? "abc" : "d"}}); }
+Task p(int k) { pairs({{"a long enough string to be on the heap", co_await A{1}}, {"key", co_await A{k}}}); }
+Task v(int k) { rows({{co_await A{1}, 2}, {3, co_await A{k}, 5}}); }
+
+int main() {
+    using F = Task (*)(int);
+    const F fs[] = {f, g, s, p, v};
+    const int stops[] = {3, 3, 2, 2, 2};
+    const int want[] = {123, 1443, 380203, 3905, 36};
+    for (int i = 0; i < 5; ++i) {
+        for (int n = 0; n <= stops[i]; ++n) {   // destroyed at every suspension
+            Task t = fs[i](2);
+            for (int j = 0; j < n; ++j) t.h.resume();
+            t.h.destroy();
+            if (live) return 50 + i;
+        }
+        Task t = fs[i](2);
+        while (!t.h.done()) t.h.resume();
+        if (got != want[i] || live) return 60 + i;
+        t.h.destroy();
+        Task e = fs[i](-2);                     // the second element throws
+        got = 0;
+        while (!e.h.done()) e.h.resume();
+        if (!e.h.promise().caught || got || live) return 70 + i;
+        e.h.destroy();
+    }
+    return 42;
+}

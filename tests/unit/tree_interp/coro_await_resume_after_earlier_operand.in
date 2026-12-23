@@ -1,0 +1,57 @@
+// #3305, #3306 — the value of a `co_await` is not taken ahead of an operand
+// evaluated before it: a scalar read, a call, the awaited value of a class
+// that is not kept, a comma's side effect. The right operand of an assignment
+// is evaluated first ([expr.ass]/1). 42 under clang 18; g++ 13 returns 58: it
+// evaluates the arguments of a call right to left, which is allowed.
+#include <coroutine>
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() {}
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+struct Suspends {
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+};
+struct Add5 : Suspends { int& n; Add5(int& r) : n(r) {} int await_resume() { return n += 5; } };
+struct Val : Suspends { int v; Val(int k) : v(k) {} int await_resume() { return v; } };
+struct Q { int i = 0; int pop() { return ++i; } };
+struct Pop : Suspends { Q& q; Pop(Q& r) : q(r) {} int await_resume() { return q.pop(); } };
+struct Nm { int v; Nm(int k) : v(k) {} Nm(const Nm& o) : v(o.v) {} };
+struct PopNm : Suspends { Q& q; PopNm(Q& r) : q(r) {} Nm await_resume() { return Nm(q.pop()); } };
+struct Set7 : Suspends { int& n; Set7(int& r) : n(r) {} void await_resume() { n = 7; } };
+struct Read : Suspends { int& n; Read(int& r) : n(r) {} int await_resume() { return n; } };
+struct Os { int s = 0; Os& operator<<(int k) { s = s * 10 + k; return *this; } };
+struct Write : Suspends {
+  Os& o;
+  int v;
+  Write(Os& r, int k) : o(r), v(k) {}
+  int await_resume() { o << v; return v + 1; }
+};
+struct T3 { int a, b, c; };
+struct M { Nm a; int b, c; };
+struct Obj { int k = 100; int f(int a, int b) { return k + a * 10 + b; } };
+int failed = 0;
+void check(int n, bool b) { if (!failed && !b) failed = n; }
+G f() {
+  { int n = 1; T3 t{n, co_await Add5{n}, co_await Val{2}}; check(50, t.a == 1 && t.b == 6 && t.c == 2); }
+  { Q q; int r = q.pop() * 100 + co_await Pop{q} * 10 + co_await Pop{q}; check(51, r == 123); }
+  { Q q; M m{co_await PopNm{q}, co_await Pop{q}, co_await Pop{q}}; check(52, m.a.v == 1 && m.b == 2 && m.c == 3); }
+  { Q q; int a[4] = {0, 0, 0, 0}; a[co_await Pop{q}] = co_await Pop{q} + 10; check(53, a[1] == 0 && a[2] == 11); }
+  { Q q; int a[4] = {0, 0, 0, 0}; a[co_await Pop{q}] += co_await Pop{q} + 10; check(54, a[1] == 0 && a[2] == 11); }
+  { int n = 1; int k = (co_await Set7{n}, n += 1) * 10 + co_await Read{n} + co_await Read{n}; check(55, k == 96); }
+  { int n = 1; int m = (co_await Set7{n}, 1) * 10 + co_await Read{n}; check(56, m == 17); }
+  { Os o; o << 1 << co_await Write{o, 2} << co_await Write{o, 4}; check(57, o.s == 12345); }
+  { Q q; Obj o; check(58, o.f(co_await Pop{q}, co_await Pop{q}) == 112); }
+}
+int main() {
+  G g = f();
+  while (!g.h.done()) g.h.resume();
+  g.h.destroy();
+  return failed ? failed : 42;
+}

@@ -741,7 +741,9 @@ Val FunctionBuilder::new_object(const IrNode& n) {
     const ir::Class* c = class_of(t);
     const bool no_default = mode == 3 && c && c->lacks_default_ctor && ir::result_lend::construct_arg_count(n) == 0;
     guarded([&] { release(p.addr); }, [&] {
-        set_storage(p, mode == 3 ? storage : NsdmiMode::Eager, n.bool_value || no_default, &n);
+        // (`new_array_init_count`: stores that follow build the object)
+        set_storage(p, mode == 3 ? storage : n.new_array_init_count != 0 ? NsdmiMode::None : NsdmiMode::Eager,
+                    n.bool_value || no_default, &n);
         if (mode == 3 && n.callee && (constructs || !n.callee->undefined_ctor_reason.empty()))
             call_constructor(*n.callee, p.addr, n, 0);
     });
@@ -919,7 +921,7 @@ void FunctionBuilder::delete_object(const IrNode& n) {
             bytes = op_const(Op::Add, pint, op_const(Op::Mul, pint, count, static_cast<std::int64_t>(size)),
                              static_cast<std::int64_t>(cookie.size));
             // [expr.delete]/7: the storage goes whatever a destructor does.
-            if (needs_destruction(t))
+            if (!n.bool_value && needs_destruction(t))
                 guarded([&] { call_deallocation(mb_.alloc.array_delete(t), base, bytes, t, &n); },
                         [&] { destroy_elements(p, t, constant(pint, 0), count, &n); });
         }

@@ -7994,7 +7994,8 @@ private:
                     // deallocated, then the exception leaves the
                     // delete-expression (`raise_dtor_throw`).
                     DtorThrow dtor_threw;
-                    // The object has ended already (a coroutine frame).
+                    // The object has ended already (a coroutine frame; an
+                    // array whose initialisation was given up).
                     const bool storage_only = c.node && c.node->bool_value;
                     if (is_gptr(reg_)) {
                         // #2300 T7a — deleting a block of bytes: the
@@ -8063,7 +8064,7 @@ private:
                                     gmem().check_access(g, n * es,
                                         static_cast<std::uint64_t>(
                                             type_byte_align(module_->target, pe)), fail);
-                                for (std::uint64_t i = n; i > 0; --i) {
+                                for (std::uint64_t i = storage_only ? 0 : n; i > 0; --i) {
                                     GuestAddr e = g;
                                     e.addr += (i - 1) * es;
                                     destroy_bytes(e, pe, &dtor_threw);
@@ -10213,8 +10214,9 @@ private:
                 // eagerly and applying it again would double its side
                 // effects. Synthesized ctor bodies are built before
                 // the flag is computed, so their nodes go in
-                // unconditionally and are inert here.
-                if (!c->nsdmi_ctor_owned) break;
+                // unconditionally and are inert here. (`bool_value`: there
+                // was no storage build.)
+                if (!c->nsdmi_ctor_owned && !n.bool_value) break;
                 if (fi >= c->field_init_ir.size() || !c->field_init_ir[fi]) {
                     break;
                 }
@@ -10637,9 +10639,11 @@ private:
                     // reaches this arm is ill-formed ([expr.new]/24).
                     reg_ = alloc_bytes(n.type, n.type->pointee, 1,
                                        /*array=*/false, n.bool_value);
-                    // #2300 T7c — a class's default member initialisers.
-                    init_bytes_nsdmi(ir::get<GuestAddr>(reg_.payload),
-                                     n.type->pointee, NsdmiMode::Eager);
+                    // #2300 T7c — a class's default member initialisers
+                    // (`new_array_init_count`: stores that follow build it).
+                    if (n.new_array_init_count == 0)
+                        init_bytes_nsdmi(ir::get<GuestAddr>(reg_.payload),
+                                         n.type->pointee, NsdmiMode::Eager);
                     return;
                 }
                 refuse_unless_bytes(n.type->pointee, "new");   // Q9 a

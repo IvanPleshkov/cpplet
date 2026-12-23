@@ -980,7 +980,9 @@ enum class IrKind {
                      // class — runtime indexes dyn->vtable[slot].
     Construct,       // children: [args...], payload: class_ref
     New,             // `type` = Pointer(T); int_value selects the mode:
-                     // 0: scalar, or array with child[0] = count;
+                     // 0: scalar, or array with child[0] = count
+                     //    (a scalar with new_array_init_count != 0:
+                     //    storage alone, stores that follow build it);
                      // 2: scalar init (child[0]); 3: ctor (args);
                      // 4: placement (address, ctor args);
                      // 5: implicit class copy (child[0]);
@@ -1205,7 +1207,9 @@ enum class IrKind {
     // the mem-initializer list does NOT name ([class.base.init]/9),
     // and only for a class whose `nsdmi_ctor_owned` is set — that
     // flag is what tells a backend's storage build to stop applying
-    // the same initializer eagerly.
+    // the same initializer eagerly. `bool_value`: the object is built
+    // member by member with no storage build at all (an aggregate taken
+    // apart at a suspension), so the node applies it for any class.
     NsdmiInit,
     // #2300 T7c — the zero-initialisation step of VALUE-initialisation
     // ([dcl.init.general]/9: zero-initialise, then default-initialise) of
@@ -1449,7 +1453,8 @@ struct IrNodePayload {
                               // on a Call: it is constant-evaluated
                               // (mark_constant_evaluated);
                               // on a Delete: the storage goes, its object
-                              // has ended (a coroutine frame);
+                              // has ended (a coroutine frame), or its
+                              // elements have (the array form);
                               // on an aggregate Construct: `T()`,
                               // zero-initialised (padding too);
                               // on a VarDecl: members zeroed

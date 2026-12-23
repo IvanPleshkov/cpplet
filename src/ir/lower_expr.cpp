@@ -1776,6 +1776,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::PostfixUnaryOp:
             return lower_unary_op(n);
         case NodeKind::CallExpr: {
+            if (n.children.size() == 3 && n.children[2]
+                && n.children[2]->kind == NodeKind::Block
+                && names_temporaries(n.children[2]->text))
+                return lower_suspended_call(n);
             auto call = lower_call_expr(n);
             if (n.constant_evaluated && call) mark_constant_evaluated(*call);
             return call;

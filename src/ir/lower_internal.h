@@ -2279,7 +2279,40 @@ private:
     static std::size_t array_flat_len(TypePtr t);
 
     IrNodePtr lower_expr_stmt(const Node& n);
+
+    // A coroutine suspension inside a full-expression (lower_suspend.cpp).
+    // `lower_suspended_call`: an `await_resume()` call with its suspend
+    // protocol attached (lower_coroutines.cpp, `place_suspends`).
+    // `split_suspended_stmt`: the statement that holds one, taken apart so
+    // that the resume label is a statement of a list. `lower_temporaries_end`:
+    // the end of the temporaries of the full-expression `group`, filled in by
+    // `finish_suspensions` once the whole body is lowered.
+    struct SuspendSplitter;
+    IrNodePtr lower_suspended_call(const Node& n);
+    IrNodePtr split_suspended_stmt(IrNodePtr stmt, std::string_view group, const Node& n);
+    IrNodePtr lower_temporaries_end(std::string_view group, const Node& n);
+    static bool names_temporaries(std::string_view member);
+    void finish_suspensions(IrNode& body);
+    // The end of a spilled local, with the temporaries it extends behind it;
+    // of the object alone.
     IrNodePtr lower_spilled_local_end(const Node& place_n, const Node& n);
+    IrNodePtr lower_spilled_object_end(const Node& place_n, const Node& n);
+
+    // The temporaries a coroutine local extends: they live in the frame with
+    // it, as the group `group`, and `ends` destroys them, last built first.
+    struct ExtendedTemps {
+        std::string_view group;
+        std::vector<Variable*> vars;
+        std::vector<IrNodePtr> ends;
+    };
+    ExtendedTemps extended_temps_;   // of the statement being lowered
+    void choose_extended_temps(const IrNode& out, const Node& vd, bool static_decl);
+    void take_extended_temps(IrNode& decl, const Node& vd, std::string_view member,
+                             std::size_t locals_before);
+    // `__temps_<member>`; empty when the frame has no such group (the local
+    // extends nothing), or outside a coroutine's resume function.
+    std::string_view extended_temps_group(std::string_view member);
+    Variable* coroutine_frame_param() const;
 
     IrNodePtr lower_throw(const Node& n);
 
@@ -8778,6 +8811,16 @@ private:
     // ([stmt.for]/1) — its `continue` must reach `step`, the label
     // it pushes, not the loop head.
     std::vector<std::string_view> continue_ctx_;
+
+    // lower_suspend.cpp. The full-expression of the suspensions lowered in
+    // the current statement (empty: none); the statement of a protocol that
+    // leaves its suspensions to the enclosing one; how the temporaries of each
+    // full-expression of the body end; whether the body asks for one.
+    std::string_view suspend_group_;
+    const Node* unsplit_stmt_ = nullptr;
+    std::unordered_map<std::string_view, IrNodePtr> suspend_ends_;
+    bool suspend_marks_ = false;
+    int suspend_labels_ = 0;
 
     // Bumped per lowered `switch`, so the labels of two switches in
     // one function (or a nested switch) never collide.

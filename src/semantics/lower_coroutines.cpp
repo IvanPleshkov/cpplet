@@ -331,6 +331,8 @@ void append_await_suspend(NodePtr call, SuspendResult kind, Node& if_body,
 // Defined with the awaiter-lifetime state below.
 NodePtr track_awaiter(SymbolTable& st, Declaration* frame_decl, std::string_view field,
                       const Node& src);
+// Defined with the suspensions of a full-expression.
+void drop_suspend_protocols(Node& e);
 // Defined with the liveness flags of the spilled locals.
 NodePtr end_if_alive(SymbolTable& st, Declaration* frame_decl, std::string_view member,
                      const Node& src);
@@ -421,10 +423,12 @@ std::vector<NodePtr> build_suspend_protocol(
     std::vector<NodePtr> out;
     if (!e) return out;
 
-    // E.await_ready(), the `else` suspends
+    // E.await_ready(), the `else` suspends. A suspension in E itself is in
+    // its first evaluation only.
     auto ready_call = make_call(
         make_member_access(deep_copy(*e), "await_ready", src),
         {}, src);
+    drop_suspend_protocols(*e);
 
     // { __frame->state = K; E.await_suspend(); return; }
     auto if_body = make_block(src);
@@ -683,8 +687,10 @@ void record_local_decl(Node& stmt, Scope* func_scope, LifetimeFrame& f) {
                   ? *stmt.children.back() : stmt;
     if (c.kind != NodeKind::VarDecl || c.children.size() < 2
         || !c.children[1] || c.children[1]->kind != NodeKind::NameRef
-        || !c.children[0] || c.children[0]->kind == NodeKind::ReferenceType)
+        || !c.children[0])
         return;
+    // A reference too: the temporaries it extends end with it
+    // (`extends_temporaries`).
     if (Declaration* d = find_decl_for_vardecl(func_scope, &c))
         if (!d->is_static_local) f.decls.push_back({&c, d});
 }
@@ -1102,21 +1108,14 @@ Node* coro_frame_body_for_spill = nullptr;
 Scope* coro_frame_scope_for_spill = nullptr;
 // [class.temporary]/4 — the awaiter of a `co_await` / `co_yield` is a
 // temporary of the full-expression that holds it: it lives in its
-// `__awaiter_K` member across the suspension and is destroyed where that
-// full-expression ends. While `rewrite_co_constructs` rewrites a statement
-// whose end it can name (an expression statement, a declaration, a whole
-// `co_await` / `co_yield` statement), `coro_awaiter_ends` collects the
-// members the statement's suspensions construct, in construction order;
-// each gets a liveness flag (`__alive___awaiter_K`, raised by
-// `build_spilled_protocol` after the store, as `add_liveness_flags` does
-// for a local), and the statement is followed by their ends in reverse
-// order. `coro_awaiter_flagged` lists the function's flagged awaiters for
-// the unwind entry, which destroys one a `destroy()` or an exception at its
-// suspension leaves alive. Null elsewhere (an `if` / loop condition, a
-// `co_return` operand, the initial and final suspends): those awaiters are
-// not destroyed, as before.
+// `__awaiter_K` member across the suspension, and a flag
+// (`__alive___awaiter_K`, `track_awaiter`) says whether it is there. The
+// member a protocol stores its awaiter in is reported here; null where no
+// flag is wanted.
 std::vector<std::string_view>* coro_awaiter_ends = nullptr;
-std::vector<std::string_view> coro_awaiter_flagged;
+// The function's full-expressions that suspend (`declare_temporaries`), for
+// the unwind entry.
+std::vector<std::string_view> coro_temporaries;
 const Scope* coro_user_body_scope = nullptr;
 // The resume function's scope: a spilled local is already
 // `__frame->member` when the awaiter is typed, and `__frame` is the
@@ -1473,8 +1472,7 @@ NodePtr track_awaiter(SymbolTable& st, Declaration* frame_decl, std::string_view
         || member->children[0]->kind == NodeKind::ReferenceType)
         return nullptr;
     std::string_view flag = st.intern("__alive_" + std::string(field));
-    if (std::find(coro_awaiter_flagged.begin(), coro_awaiter_flagged.end(), field)
-        == coro_awaiter_flagged.end()) {
+    if (!coro_frame_scope_for_spill || !coro_frame_scope_for_spill->find_direct(flag)) {
         auto vd = make_node(NodeKind::VarDecl, *member);
         auto int_t = make_node(NodeKind::BuiltinType, *member);
         int_t->keyword_id = KeywordId::Int;
@@ -1483,10 +1481,9 @@ NodePtr track_awaiter(SymbolTable& st, Declaration* frame_decl, std::string_view
         vd->children.push_back(make_state_value(0, *member));
         Node& vd_ref = *vd;
         coro_frame_body_for_spill->children.push_back(std::move(vd));
-        if (coro_frame_scope_for_spill && !coro_frame_scope_for_spill->find_direct(flag))
+        if (coro_frame_scope_for_spill)
             st.make_declaration(flag, DeclKind::Variable, coro_frame_scope_for_spill, &vd_ref)
                 ->location = member->start_loc;
-        coro_awaiter_flagged.push_back(field);
     }
     coro_awaiter_ends->push_back(field);
     auto assign = make_node(NodeKind::BinaryOp, src);
@@ -1512,718 +1509,127 @@ void declare_awaiter_member(SymbolTable& st, std::string_view fld) {
     st.make_declaration(fld, DeclKind::Variable, fs, m)->location = m->start_loc;
 }
 
-// ---- Temporaries of an expression that holds a suspension point ----------
+// ---- An expression that holds a suspension point --------------------------
 //
-// #3284 — [class.temporary]/4, [intro.execution]/5: a temporary of the
-// full-expression a `co_await` / `co_yield` is in lives until that
-// full-expression ends, across the suspension. The operand (and an operand
-// sequenced before it) becomes a statement of its own in front of the
-// suspend protocol, so a temporary in it died there, before
-// `await_suspend`: `co_await A{L(1).id}` ended `L(1)` early, and an awaiter
-// that refers to one (`co_await X{}` with `A& X::operator co_await()`, `Aw
-// f(const S&)` called with `S(1)`) named a released object. A temporary an
-// object expression or a reference parameter binds is therefore built in a
-// frame member first, and named there; it ends with the statement's
-// awaiters, in reverse order of construction (`track_awaiter`).
+// [intro.execution]/8, [expr.call]/8, [class.temporary]/4: when an
+// expression suspends, every operand sequenced before the suspension has been
+// evaluated already, and every temporary of the full-expression lives until
+// that full-expression ends. Neither can be written down here: which
+// conversions, constructors and temporaries an operand has is the IR
+// lowering's to decide. So the suspension stays WHERE IT IS WRITTEN. A
+// `co_await` / `co_yield` becomes its `<awaiter>.await_resume()` call, whose
+// third child is the suspend protocol that runs before it:
 //
-// Only what is proved is moved: a class prvalue whose type is known, bound
-// by a member access, an implicit object parameter or a reference parameter
-// (or an aggregate's reference member), and a temporary the conversion to
-// such a parameter makes (`temporary_type`). A by-value parameter is no
-// temporary of this kind, and nothing evaluated only
-// conditionally, or sequenced after a side effect that stays behind, moves.
+//     CallExpr
+//       MemberAccess  __frame->__awaiter_K . await_resume
+//       ArgList
+//       Block "__temps_N"
+//         __frame->__awaiter_K = <operand>;
+//         __frame->__alive___awaiter_K = 1;
+//         if (<awaiter>.await_ready()) {} else { state = K; … return; }
+//         __coro_resume_K: {}
+//         if (__alive___awaiter_K) { … <the awaiter ends>; }
+//
+// and the IR lowering (src/ir/lower_suspend.cpp) splits the statement at its
+// suspensions: what was evaluated before one is kept in the frame. The last
+// statement of the protocol is not run there: it says how the awaiter ends,
+// with the full-expression's other temporaries.
+//
+// `__temps_N` names the full-expression. It is an `int` frame member, set
+// while the full-expression is under way; "the end of `__temps_N`" (ast.h
+// `ends_spilled_local`), in the unwind entry and in the `try` blocks around
+// the statement, ends the temporaries alive (lower_stmt.cpp).
 const Declaration* class_named_by(SymbolTable& st, const Node* t, const Scope* at);
-bool binds_converted_class_temporary(SymbolTable& st, const Node* from, const Node* to,
-                                     const Scope* at);
 bool names_enum(const Node* t);
-bool is_prvalue_init(const Node& e);
-NodePtr operand_or_declared_type(const Node& e, SymbolTable& st);
-std::string_view frame_member_named(const Node* e);
 int coro_temporary_counter = 0;   // reset by `process_funcdef`
-struct OperandTemporaries {
-    SymbolTable& st;
-    Declaration* frame_decl;
-    std::vector<NodePtr>& pre;
-    // A side effect that stays in the expression precedes this point.
-    bool blocked = false;
-    // So does the read of an object.
-    bool loaded = false;
+constexpr std::string_view kTemporariesPrefix = "__temps_";
+bool names_temporaries(std::string_view member) {
+    return member.substr(0, kTemporariesPrefix.size()) == kTemporariesPrefix;
+}
 
-    // The functions `call` may run, or none when they are not known.
-    std::vector<const Declaration*> callees(const Node& call) const {
-        const Node& callee = *call.children[0];
-        const Declaration* d = call.resolved_decl ? call.resolved_decl : callee.resolved_decl;
-        if (!d && callee.kind == NodeKind::MemberAccess && callee.children.size() >= 2
-            && callee.children[1])
-            d = callee.children[1]->resolved_decl;
-        if (d) return d->kind == DeclKind::Function ? std::vector<const Declaration*>{d}
-                                                    : std::vector<const Declaration*>{};
-        // The protocol's own calls on the promise.
-        if (callee.kind == NodeKind::MemberAccess && callee.children.size() >= 2
-            && callee.children[1]
-            && frame_member_named(callee.children[0].get()) == "promise"
-            && (callee.children[1]->text == "yield_value"
-                || callee.children[1]->text == "await_transform")) {
-            auto fns = class_functions(st, coro_promise_cls, callee.children[1]->text);
-            for (const Declaration* f : fns) if (f->is_template) return {};
-            return fns;
-        }
-        return {};
-    }
+// `int <name> = 0;` in the frame.
+void declare_temporaries_member(SymbolTable& st, std::string_view name, const Node& src) {
+    auto vd = make_node(NodeKind::VarDecl, src);
+    auto int_t = make_node(NodeKind::BuiltinType, src);
+    int_t->keyword_id = KeywordId::Int;
+    vd->children.push_back(std::move(int_t));
+    vd->children.push_back(make_name_ref(name, src));
+    vd->children.push_back(make_state_value(0, src));
+    coro_frame_body_for_spill->children.push_back(std::move(vd));
+    declare_awaiter_member(st, name);
+}
 
-    // The types the arguments of one candidate are bound to, in order; null
-    // for one that cannot be read.
-    using Slots = std::vector<const Node*>;
+// The member `__temps_N` of a full-expression that suspends.
+std::string_view declare_temporaries(SymbolTable& st, const Node& src) {
+    std::string_view name =
+        st.intern(std::string(kTemporariesPrefix) + std::to_string(++coro_temporary_counter));
+    if (!coro_frame_body_for_spill) return name;
+    declare_temporaries_member(st, name, src);
+    coro_temporaries.push_back(name);
+    return name;
+}
 
-    static Slots parameter_slots(const Node& param_list) {
-        Slots out;
-        for (const Node* p : param_decls(param_list))
-            out.push_back(p->is_pack || p->children.empty() ? nullptr : p->children[0].get());
-        return out;
-    }
+// [class.temporary]/6, [dcl.init.list]/6 — may the declaration `vd` give a
+// temporary its own lifetime: a reference, an object of a braced list (an
+// `initializer_list`'s array, what a reference member binds), a closure (what
+// its by-reference init-capture binds)? Such temporaries are the group
+// `__temps_<member>` of the frame member the local lives in: the IR lowering,
+// which knows them, ends them behind each end of the local.
+bool holds_list_or_closure(const Node& e) {
+    if (e.kind == NodeKind::InitList || e.kind == NodeKind::LambdaExpr) return true;
+    return std::any_of(e.children.begin(), e.children.end(),
+                       [](const NodePtr& c) { return c && holds_list_or_closure(*c); });
+}
+bool extends_temporaries(const Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3 || !vd.children[0]
+        || !vd.children[2])
+        return false;
+    const Node* t = vd.children[0].get();
+    for (int hop = 0; t && t->kind != NodeKind::ReferenceType && hop < 8; ++hop)
+        t = value_category::alias_hop_through_pin(t);
+    return t || holds_list_or_closure(*vd.children[2]);
+}
+std::string_view extended_temporaries_of(SymbolTable& st, std::string_view member) {
+    return st.intern(std::string(kTemporariesPrefix) + std::string(member));
+}
 
-    // The type of the temporary the parameter `i` of a call with `n`
-    // arguments is bound to when it is given `arg`, or null when it is not
-    // provably bound to one: every candidate takes the class prvalue `arg`
-    // by a reference to its class or a base of it, or the one candidate
-    // takes a reference to another type `arg` converts to ([dcl.init.ref]
-    // /5.4: `const int&` given `5`, `const std::string&` given `"abc"`).
-    NodePtr temporary_type(const std::vector<Slots>& candidates, std::size_t i, std::size_t n,
-                           const Node& arg) const {
-        const Scope* at = coro_user_body_scope;
-        std::vector<const Node*> targets;
-        for (const Slots& c : candidates) {
-            if (c.size() < n) continue;
-            if (i >= c.size() || !c[i] || c[i]->kind != NodeKind::ReferenceType
-                || c[i]->children.empty() || !c[i]->children[0])
-                return nullptr;
-            targets.push_back(c[i]->children[0].get());
-        }
-        if (targets.empty()) return nullptr;
-        NodePtr t;
-        if (const Declaration* cls = prvalue_class(arg, t)) {
-            bool direct = true;
-            for (const Node* target : targets) {
-                const Node* core = strip_ref_cv_alias(target);
-                const Declaration* to = core ? class_named_by(st, core, at) : nullptr;
-                if (!to || (to != cls && !is_derived_from(cls, to))) direct = false;
-            }
-            if (direct) return t;
-        }
-        if (targets.size() != 1) return nullptr;
-        const Node* target = targets[0];
-        while (target->kind == NodeKind::QualifiedType && !target->children.empty()
-               && target->children[0])
-            target = target->children[0].get();
-        const Node* core = strip_ref_cv_alias(target);
-        if (!core || type_has_auto_placeholder(*core)) return nullptr;
-        auto scalar = [&](const Node* x) {
-            return x && ((x->kind == NodeKind::BuiltinType && x->keyword_id != KeywordId::Void
-                          && x->keyword_id != KeywordId::Auto)
-                         || x->kind == NodeKind::PointerType || names_enum(x));
-        };
-        const bool to_scalar = scalar(core);
-        const Declaration* to_cls = to_scalar ? nullptr : class_named_by(st, core, at);
-        if (!to_scalar && !to_cls) return nullptr;
-        if (arg.kind == NodeKind::StringLit) return to_cls ? deep_copy(*target) : nullptr;
-        NodePtr from_t = operand_or_declared_type(arg, st);
-        const Node* from = from_t ? strip_ref_cv_alias(from_t.get()) : nullptr;
-        if (!from) return nullptr;
-        bool converts = binds_converted_class_temporary(st, from, core, at);
-        if (!converts && scalar(from))
-            converts = to_cls || is_prvalue_init(arg)
-                       || (from->kind == NodeKind::BuiltinType
-                           && core->kind == NodeKind::BuiltinType
-                           && (from->keyword_id != core->keyword_id
-                               || builtin_identity_modifiers(from->keyword_id,
-                                                             from->type_modifiers)
-                                      != builtin_identity_modifiers(core->keyword_id,
-                                                                    core->type_modifiers)));
-        return converts ? deep_copy(*target) : nullptr;
-    }
+// The protocol block of a call `place_suspends` built, or null.
+Node* suspend_protocol_of(const Node& call) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 3 || !call.children[2]
+        || call.children[2]->kind != NodeKind::Block || !names_temporaries(call.children[2]->text))
+        return nullptr;
+    return call.children[2].get();
+}
 
-    // What `cls(…)` / `cls{…}` binds its arguments to: the parameters of
-    // each constructor but for a copy or move constructor (its argument
-    // would be a `cls`), or an aggregate's members in order. None when the
-    // class has a member this cannot read as either, or bases without
-    // constructors.
-    std::vector<Slots> construction_slots(const Declaration& cls) const {
-        std::vector<Slots> out;
-        Slots members;
-        bool has_constructor = false;
-        const Node* body = nullptr;
-        if (cls.ast_node)
-            for (const NodePtr& c : cls.ast_node->children)
-                if (c && c->kind == NodeKind::ClassBody) body = c.get();
-        if (!body) return {};
-        for (const NodePtr& m : body->children) {
-            const Node* c = m.get();
-            bool is_static = false;
-            if (c && c->kind == NodeKind::DeclModifierList && !c->children.empty()) {
-                for (const NodePtr& k : c->children)
-                    if (k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Static)
-                        is_static = true;
-                c = c->children.back().get();
-            }
-            if (!c) continue;
-            if (c->kind == NodeKind::TemplateDecl && !c->children.empty()
-                && c->children.back()
-                && (c->children.back()->kind == NodeKind::CtorDef
-                    || c->children.back()->kind == NodeKind::CtorDecl
-                    || c->children.back()->kind == NodeKind::DeclModifierList))
-                return {};
-            if (c->kind == NodeKind::UsingDecl) return {};
-            if (c->kind == NodeKind::VarDecl && !is_static)
-                members.push_back(c->children.empty() ? nullptr : c->children[0].get());
-            if (c->kind != NodeKind::CtorDef && c->kind != NodeKind::CtorDecl) continue;
-            has_constructor = true;
-            if (c->children.size() < 2 || !c->children[1]
-                || c->children[1]->kind != NodeKind::ParamList)
-                return {};
-            Slots ps = parameter_slots(*c->children[1]);
-            if (ps.size() == 1 && ps[0]) {
-                const Node* t = strip_ref_cv_alias(ps[0]);
-                if (t && class_named_by(st, t, coro_user_body_scope) == &cls) continue;
-            }
-            out.push_back(std::move(ps));
-        }
-        if (!has_constructor && cls.bases.empty()) out.push_back(std::move(members));
-        return out;
-    }
+// Leave the values of the suspensions in `e`, which has been evaluated once,
+// for its second evaluation.
+void drop_suspend_protocols(Node& e) {
+    if (suspend_protocol_of(e)) e.children.pop_back();
+    for (NodePtr& c : e.children)
+        if (c) drop_suspend_protocols(*c);
+}
 
-    // `x = v`, `x += v`, `++x`, `x--` and the like.
-    static bool is_mutation(const Node& n) {
-        if (n.kind == NodeKind::PostfixUnaryOp) return true;
-        if (n.kind != NodeKind::UnaryOp && n.kind != NodeKind::BinaryOp) return false;
-        switch (n.punct_id) {
-            case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
-            case PunctuatorId::Assign: case PunctuatorId::PlusAssign:
-            case PunctuatorId::MinusAssign: case PunctuatorId::StarAssign:
-            case PunctuatorId::SlashAssign: case PunctuatorId::PercentAssign:
-            case PunctuatorId::AmpAssign: case PunctuatorId::PipeAssign:
-            case PunctuatorId::CaretAssign: case PunctuatorId::LeftShiftAssign:
-            case PunctuatorId::RightShiftAssign:
-                return true;
-            default:
-                return false;
-        }
+// The member the awaiter of a `co_yield` is stored in: the function's shared
+// `__awaiter_yield`, or one of its own when another awaiter of the same
+// full-expression is in it (`f(co_yield 1, co_yield 2)`: both live until the
+// full-expression ends).
+bool coro_yield_member_taken = false;
+std::string_view yield_awaiter_member(SymbolTable& st, int state_K, const Node& co) {
+    if (!coro_yield_member_taken || !coro_frame_body_for_spill) {
+        coro_yield_member_taken = true;
+        return yield_spill_field;
     }
-    // Does evaluating `e` leave alone what an expression before it has read?
-    // Only the forms listed here are seen to: built-in operators on scalars,
-    // names, literals, and the construction of a class whose constructors do
-    // no more. Whatever may run a function — an overloaded operator, a
-    // conversion of a class operand, a copy, `new`, a call — does not count.
-    // `e` stands for its object here; `converts_quietly` is about its value.
-    bool is_harmless(const Node& e, int depth = 0) const {
-        const auto child = [&](std::size_t i) {
-            return i < e.children.size() ? e.children[i].get() : nullptr;
-        };
-        const auto scalar = [&](std::size_t i) {
-            return child(i) && is_harmless_scalar(*child(i), depth);
-        };
-        switch (e.kind) {
-            case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit:
-            case NodeKind::BoolLit: case NodeKind::NullPtrLit: case NodeKind::StringLit:
-                return e.ud_suffix.empty();
-            case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::ThisExpr:
-            case NodeKind::SizeofExpr: case NodeKind::NoexceptExpr:
-                return true;
-            case NodeKind::ParenExpr:
-                return e.children.size() == 1 && child(0) && is_harmless(*child(0), depth);
-            case NodeKind::MemberAccess:
-                if (!frame_member_named(&e).empty()) return true;
-                return e.punct_id == PunctuatorId::Dot ? child(0) && is_harmless(*child(0), depth)
-                                                       : scalar(0);
-            case NodeKind::SubscriptExpr: {
-                if (e.resolved_decl || e.children.size() != 2 || !child(0)) return false;
-                NodePtr t = operand_or_declared_type(*child(0), st);
-                const Node* core = t ? strip_ref_cv_alias(t.get()) : nullptr;
-                return core
-                       && (core->kind == NodeKind::PointerType
-                           || core->kind == NodeKind::ArrayType)
-                       && is_harmless(*child(0), depth) && scalar(1);
-            }
-            case NodeKind::UnaryOp:
-                if (e.resolved_decl || is_mutation(e) || !child(0)) return false;
-                return e.punct_id == PunctuatorId::Amp ? is_harmless(*child(0), depth) : scalar(0);
-            case NodeKind::BinaryOp:
-                return !e.resolved_decl && !is_mutation(e) && scalar(0) && scalar(1);
-            case NodeKind::TernaryExpr:
-                return scalar(0) && scalar(1) && scalar(2);
-            case NodeKind::NamedCast:
-                return e.keyword_id == KeywordId::StaticCast && child(0) && child(1)
-                       && converts_quietly(*child(0), *child(1), depth);
-            case NodeKind::CallExpr: {
-                const Node* args = child(1);
-                const Node* target = value_category::functional_cast_target(e);
-                if (target && target->kind == NodeKind::BuiltinType)
-                    return args->children.size() <= 1
-                           && (args->children.empty()
-                               || (args->children[0]
-                                   && converts_quietly(*target, *args->children[0], depth)));
-                const Declaration* d = e.resolved_decl;
-                // `B<int>{5}`: the call has no pin, its template-id names a class.
-                if (!d && target) d = class_named_by(st, target, coro_user_body_scope);
-                return d && d->kind == DeclKind::Type && constructs_quietly(*d, args, depth);
-            }
-            default:
-                return false;
-        }
-    }
-    bool is_scalar(const Node* core) const {
-        return core && !type_has_auto_placeholder(*core)
-               && ((core->kind == NodeKind::BuiltinType && core->keyword_id != KeywordId::Void
-                    && core->keyword_id != KeywordId::Auto)
-                   || core->kind == NodeKind::PointerType || names_enum(core));
-    }
-    // The type of the scalar `e` is, or null.
-    NodePtr scalar_type(const Node& e) const {
-        NodePtr t = operand_or_declared_type(e, st);
-        const Node* core = t ? strip_ref_cv_alias(t.get()) : nullptr;
-        return is_scalar(core) ? deep_copy(*core) : nullptr;
-    }
-    bool is_harmless_scalar(const Node& e, int depth) const {
-        return is_harmless(e, depth)
-               && (e.kind == NodeKind::StringLit || e.kind == NodeKind::NullPtrLit
-                   || scalar_type(e));
-    }
-    // The same of initializing an object or a reference of type `to` with `e`.
-    bool converts_quietly(const Node& to, const Node& e, int depth) const {
-        const Node* core = strip_cv_alias(&to);
-        const bool reference = core && core->kind == NodeKind::ReferenceType;
-        if (reference)
-            core = core->children.empty() ? nullptr
-                                          : strip_ref_cv_alias(core->children[0].get());
-        if (!core) return false;
-        if (is_scalar(core)) {
-            if (e.kind != NodeKind::InitList) return is_harmless_scalar(e, depth);
-            return e.children.empty()
-                   || (e.children.size() == 1 && e.children[0]
-                       && e.children[0]->kind != NodeKind::InitList
-                       && is_harmless_scalar(*e.children[0], depth));
-        }
-        const Declaration* cls = class_named_by(st, core, coro_user_body_scope);
-        if (!cls) return false;
-        if (e.kind == NodeKind::InitList) return constructs_quietly(*cls, &e, depth);
-        NodePtr t;
-        const Declaration* from = prvalue_class(e, t);
-        if (!from && reference) {
-            t = operand_or_declared_type(e, st);
-            const Node* c = t ? strip_ref_cv_alias(t.get()) : nullptr;
-            from = c ? class_named_by(st, c, coro_user_body_scope) : nullptr;
-        }
-        // Another class converts; an object of this one is copied or moved.
-        return from && (from == cls || (reference && is_derived_from(from, cls)))
-               && is_harmless(e, depth);
-    }
-    // The same of constructing a `cls` from `args`.
-    bool constructs_quietly(const Declaration& cls, const Node* args, int depth) const {
-        const Node* body = nullptr;
-        if (cls.ast_node && cls.ast_node->kind == NodeKind::ClassDecl)
-            for (const NodePtr& c : cls.ast_node->children)
-                if (c && c->kind == NodeKind::ClassBody) body = c.get();
-        if (!body || !cls.bases.empty() || depth > 3) return false;
-        const std::size_t n = args ? args->children.size() : 0;
-        if (n == 1 && args->children[0]) {
-            NodePtr t;
-            // Elided ([dcl.init.general]/16.6.1).
-            if (prvalue_class(*args->children[0], t) == &cls)
-                return is_harmless(*args->children[0], depth);
-        }
-        bool viable = n == 0;
-        for (const Slots& c : construction_slots(cls)) {
-            if (c.size() < n) continue;
-            viable = true;
-            for (std::size_t i = 0; i < n; ++i)
-                if (!c[i] || !args->children[i]
-                    || !converts_quietly(*c[i], *args->children[i], depth))
-                    return false;
-        }
-        if (!viable) return false;
-        std::unordered_map<std::string_view, const Node*> members;
-        std::vector<const Node*> ctors;
-        for (const NodePtr& m : body->children) {
-            const Node* c = m.get();
-            if (c && c->kind == NodeKind::DeclModifierList && !c->children.empty())
-                c = c->children.back().get();
-            if (!c) continue;
-            if (c->kind == NodeKind::CtorDecl || c->kind == NodeKind::TemplateDecl
-                || c->kind == NodeKind::UsingDecl)
-                return false;
-            if (c->kind == NodeKind::CtorDef) ctors.push_back(c);
-            if (c->kind != NodeKind::VarDecl) continue;
-            const Node* t = c->children.empty() ? nullptr : strip_cv_alias(c->children[0].get());
-            if (!t || (!is_scalar(t) && t->kind != NodeKind::ReferenceType)
-                || c->children.size() < 2 || !c->children[1])
-                return false;
-            if (c->children.size() > 2 && c->children[2]
-                && !converts_quietly(*c->children[0], *c->children[2], depth + 1))
-                return false;
-            members.emplace(c->children[1]->text, c->children[0].get());
-        }
-        for (const Node* c : ctors)
-            for (const NodePtr& part : c->children)
-                if (part && !constructor_part_is_harmless(*part, members, depth + 1)) return false;
-        return true;
-    }
-    bool constructor_part_is_harmless(
-        const Node& part, const std::unordered_map<std::string_view, const Node*>& members,
-        int depth) const {
-        switch (part.kind) {
-            case NodeKind::NameRef: case NodeKind::NoexceptSpec:
-                return true;
-            case NodeKind::ParamList:
-                for (const Node* p : param_decls(part))   // default arguments
-                    if (p->children.size() > 2 && p->children[2]
-                        && !converts_quietly(*p->children[0], *p->children[2], depth))
-                        return false;
-                return true;
-            case NodeKind::MemInitList:
-                for (const NodePtr& m : part.children) {
-                    if (!m || m->children.size() != 2 || !m->children[0] || !m->children[1])
-                        return false;
-                    const auto to = members.find(m->children[0]->text);
-                    const Node& from = *m->children[1];
-                    if (to == members.end() || from.children.size() > 1) return false;
-                    if (!from.children.empty()
-                        && (!from.children[0]
-                            || !converts_quietly(*to->second, *from.children[0], depth)))
-                        return false;
-                }
-                return true;
-            case NodeKind::Block:
-                for (const NodePtr& c : part.children)
-                    if (c && c->kind != NodeKind::EmptyStmt) return false;
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    // The class prvalue `e` names, or null.
-    const Declaration* prvalue_class(const Node& e, NodePtr& type) const {
-        if (e.kind == NodeKind::CoAwaitExpr || !is_prvalue_init(e)) return nullptr;
-        NodePtr t = operand_or_declared_type(e, st);
-        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
-               && !t->children.empty()) {
-            NodePtr inner = std::move(t->children[0]);
-            t = std::move(inner);
-        }
-        const Declaration* d =
-            t ? class_named_by(st, t.get(), coro_user_body_scope) : nullptr;
-        if (d) type = std::move(t);
-        return d;
-    }
-
-    // `e`, already walked, initializes the temporary of type `t` a
-    // reference binds: it moves to a frame member of its own. `was_blocked`
-    // / `was_loaded` are the states before `e`.
-    // With `parameter`, `e` initializes the by-value parameter itself
-    // ([expr.call]/7), which the callee is given (ast.h `is_init_assign`).
-    void bind(NodePtr& e, NodePtr t, bool was_blocked, bool was_loaded,
-              bool parameter = false) {
-        if (was_blocked || !coro_awaiter_ends || !coro_frame_body_for_spill
-            || !coro_frame_scope_for_spill || !coro_user_body_scope)
-            return;
-        if (!t || (was_loaded && !converts_quietly(*t, *e, 0))) return;
-        const bool is_class = class_named_by(st, t.get(), coro_user_body_scope) != nullptr;
-        const NodePtr at = make_node(NodeKind::EmptyStmt, *e);
-        const Node& src = *at;
-        const std::string k = std::to_string(++coro_temporary_counter);
-        std::string_view fld = st.intern("__temp_" + k);
-        std::string_view name = st.intern("__coro_temp_" + k);
-        if (!add_awaiter_field(st, coro_frame_body_for_spill, t.get(), fld, src)) return;
-        coro_frame_body_for_spill->children.back()->is_init_assign = true;
+    for (const NodePtr& m : coro_frame_body_for_spill->children) {
+        if (!m || m->kind != NodeKind::VarDecl || m->children.size() < 2 || !m->children[0]
+            || !m->children[1] || m->children[1]->text != yield_spill_field)
+            continue;
+        std::string_view fld = st.intern("__awaiter_" + std::to_string(state_K));
+        NodePtr type = deep_copy(*m->children[0]);
+        if (!add_awaiter_field(st, coro_frame_body_for_spill, type.get(), fld, co)) break;
         declare_awaiter_member(st, fld);
-        NodePtr cast_type = deep_copy(*t);
-        NodePtr vd = make_var_decl(std::move(t), name, std::move(e), src);
-        st.make_declaration(name, DeclKind::Variable, const_cast<Scope*>(coro_user_body_scope),
-                            vd.get())
-            ->location = src.start_loc;
-        auto store = make_node(NodeKind::BinaryOp, src);
-        store->punct_id = PunctuatorId::Assign;
-        store->is_init_assign = true;
-        store->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
-        store->children.push_back(std::move(vd));
-        pre.push_back(make_expr_stmt(std::move(store), src));
-        if (is_class)
-            if (NodePtr raise = track_awaiter(st, frame_decl, fld, src))
-                pre.push_back(std::move(raise));
-        auto rr = make_node(NodeKind::ReferenceType, src);
-        rr->punct_id = PunctuatorId::LogicalAnd;
-        rr->children.push_back(std::move(cast_type));
-        auto cast = make_node(NodeKind::NamedCast, src);
-        cast->text = st.intern("static_cast");
-        cast->keyword_id = KeywordId::StaticCast;
-        cast->children.push_back(std::move(rr));
-        cast->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
-        cast->is_init_assign = parameter;
-        e = std::move(cast);
-        blocked = was_blocked;
-        loaded = was_loaded;
+        return fld;
     }
-
-    void walk_and_bind(NodePtr& e) {
-        const bool was = blocked, was_loaded = loaded;
-        walk(*e);
-        NodePtr t;
-        if (prvalue_class(*e, t)) bind(e, std::move(t), was, was_loaded);
-    }
-
-    // Is `e` the same whenever it is evaluated, and without effect?
-    static bool is_constant(const Node& e) {
-        switch (e.kind) {
-            case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit:
-            case NodeKind::BoolLit: case NodeKind::NullPtrLit: case NodeKind::StringLit:
-                return e.ud_suffix.empty();
-            case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp:
-                if (e.resolved_decl || is_mutation(e)
-                    || (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Star))
-                    return false;
-                for (const NodePtr& c : e.children)
-                    if (c && !is_constant(*c)) return false;
-                return true;
-            default:
-                return e.resolved_decl && e.resolved_decl->kind == DeclKind::Enumerator;
-        }
-    }
-    // Does `e` only name an object (`x`, `x.m`), reading nothing?
-    static bool names_object(const Node& e) {
-        if (e.kind == NodeKind::NameRef || e.kind == NodeKind::QualifiedName
-            || !frame_member_named(&e).empty())   // `x`, spilled
-            return true;
-        return e.kind == NodeKind::MemberAccess && e.punct_id == PunctuatorId::Dot
-               && !e.children.empty() && e.children[0] && names_object(*e.children[0]);
-    }
-
-    // An operand whose value is used, and what keeps it when a temporary
-    // of a later operand moves in front of the expression.
-    struct Earlier {
-        NodePtr* slot = nullptr;
-        NodePtr type;          // the scalar type its value is saved with
-        bool settled = false;  // constant, or saved already
-    };
-    // `e`, the operand in `slot`, before it is walked. No type when its
-    // value cannot be saved.
-    Earlier earlier(NodePtr& slot) const {
-        Earlier out;
-        out.slot = &slot;
-        out.settled = is_constant(*slot);
-        if (out.settled) return out;
-        out.type = scalar_type(*slot);
-        return out;
-    }
-    // The value of `x` goes to a frame member, read before the statement
-    // `at` of `pre`; the operand names the member from then on.
-    void save(Earlier& x, std::size_t& at) {
-        if (x.settled) return;
-        x.settled = true;
-        const NodePtr here = make_node(NodeKind::EmptyStmt, **x.slot);
-        const Node& src = *here;
-        std::string_view fld = st.intern("__temp_" + std::to_string(++coro_temporary_counter));
-        add_awaiter_field(st, coro_frame_body_for_spill, x.type.get(), fld, src);
-        declare_awaiter_member(st, fld);
-        auto store = make_node(NodeKind::BinaryOp, src);
-        store->punct_id = PunctuatorId::Assign;
-        store->children.push_back(make_arrow_access(frame_ref(frame_decl, src), fld, src));
-        store->children.push_back(std::move(*x.slot));
-        pre.insert(pre.begin() + static_cast<std::ptrdiff_t>(at),
-                   make_expr_stmt(std::move(store), src));
-        ++at;
-        *x.slot = make_arrow_access(frame_ref(frame_decl, src), fld, src);
-    }
-    bool can_save() const {
-        return coro_awaiter_ends && coro_frame_body_for_spill && coro_frame_scope_for_spill;
-    }
-
-    // The arguments of a call or a constructor. Those in parentheses are
-    // indeterminately sequenced ([expr.call]/8): one with a side effect
-    // does not keep the next from moving in front of it. Those in braces
-    // are evaluated in order ([dcl.init.list]/4): a scalar one before the
-    // one a temporary moves out of is evaluated, and saved, first.
-    void walk_arguments(Node& list, const std::vector<Slots>& candidates, bool function) {
-        const bool before = blocked;
-        const bool loaded_before = loaded;
-        bool after = blocked, after_loaded = loaded;
-        std::vector<Earlier> done;
-        bool all_saveable = can_save();
-        for (std::size_t i = 0; i < list.children.size(); ++i) {
-            NodePtr& a = list.children[i];
-            if (!a) continue;
-            if (list.kind == NodeKind::ArgList || all_saveable) {
-                blocked = before;
-                loaded = loaded_before;
-            }
-            // The object bound to a reference is named, not read.
-            bool by_value = !candidates.empty(), by_reference = !candidates.empty();
-            for (const Slots& c : candidates) {
-                if (c.size() < list.children.size()) continue;
-                const Node* t = i < c.size() && c[i] ? strip_cv_alias(c[i]) : nullptr;
-                if (!t || t->kind == NodeKind::ReferenceType) by_value = false;
-                if (!t || t->kind != NodeKind::ReferenceType) by_reference = false;
-            }
-            Earlier x = earlier(a);
-            const bool named = by_reference && names_object(*a);
-            const std::size_t mark = pre.size();
-            const bool was = blocked, was_loaded = loaded;
-            walk(*a);
-            NodePtr t = temporary_type(candidates, i, list.children.size(), *a);
-            bool parameter = false;
-            if (!t && function && by_value && candidates.size() == 1) {
-                // A class prvalue is the by-value parameter of its class; a
-                // glvalue of it initializes one by a copy or a move.
-                const Node* slot = strip_cv_alias(candidates[0][i]);
-                const Declaration* want = class_named_by(st, slot, coro_user_body_scope);
-                const Declaration* cls = want ? prvalue_class(*a, t) : nullptr;
-                if (want && !cls && a->kind != NodeKind::InitList) {
-                    NodePtr from = operand_or_declared_type(*a, st);
-                    const Node* core = from ? strip_ref_cv_alias(from.get()) : nullptr;
-                    cls = core ? class_named_by(st, core, coro_user_body_scope) : nullptr;
-                    t = deep_copy(*slot);
-                }
-                parameter = cls && cls == want;
-                if (!parameter) t = nullptr;
-            }
-            bind(a, std::move(t), was, was_loaded, parameter);
-            if (pre.size() > mark) {
-                std::size_t at = mark;
-                for (Earlier& e : done)
-                    if (e.type) save(e, at);
-            }
-            if (named) {
-                x.settled = true;
-                loaded = was_loaded;
-            }
-            if (!x.settled && !(by_value && x.type)) {
-                x.type = nullptr;
-                all_saveable = false;
-            }
-            done.push_back(std::move(x));
-            after = after || blocked;
-            after_loaded = after_loaded || loaded;
-            if (!all_saveable) {
-                blocked = after;
-                loaded = after_loaded;
-            }
-        }
-        blocked = after;
-        loaded = after_loaded;
-    }
-
-    // The operands of the built-in operator `e` in order: the left one is
-    // saved ahead of a temporary that moves out of the right one. False,
-    // nothing walked, when its value cannot be.
-    bool walk_operands(Node& e) {
-        Earlier left = earlier(e.children[0]);
-        if (!left.settled && !left.type) return false;
-        const bool was = blocked, was_loaded = loaded;
-        walk(*e.children[0]);
-        const bool left_blocked = blocked, left_loaded = loaded;
-        blocked = was;
-        loaded = was_loaded;
-        std::size_t mark = pre.size();
-        walk(*e.children[1]);
-        if (pre.size() > mark) save(left, mark);
-        blocked = blocked || left_blocked;
-        loaded = loaded || left_loaded;
-        return true;
-    }
-
-    void walk(Node& e) {
-        switch (e.kind) {
-            case NodeKind::LambdaExpr: case NodeKind::SizeofExpr: case NodeKind::NoexceptExpr:
-            case NodeKind::DecltypeExpr:
-                return;
-            case NodeKind::NamedCast:
-                if (e.children.size() >= 2 && e.children[1]) walk(*e.children[1]);
-                return;
-            case NodeKind::ParenExpr: case NodeKind::InitList:
-            case NodeKind::SubscriptExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp:
-            case NodeKind::PostfixUnaryOp:
-                if (e.kind == NodeKind::BinaryOp && !e.resolved_decl
-                    && (e.punct_id == PunctuatorId::LogicalAnd
-                        || e.punct_id == PunctuatorId::LogicalOr)) {
-                    if (e.children[0]) walk(*e.children[0]);
-                    blocked = true;
-                    return;
-                }
-                if (e.kind == NodeKind::BinaryOp && !e.resolved_decl && !is_mutation(e)
-                    && e.children.size() == 2 && e.children[0] && e.children[1] && can_save()
-                    && walk_operands(e))
-                    return;
-                for (NodePtr& c : e.children)
-                    if (c) walk(*c);
-                if (e.resolved_decl || is_mutation(e)) blocked = true;
-                return;
-            case NodeKind::MemberAccess:
-                if (e.children.empty() || !e.children[0]) return;
-                if (e.punct_id == PunctuatorId::Dot) walk_and_bind(e.children[0]);
-                else {
-                    walk(*e.children[0]);
-                    loaded = true;
-                }
-                return;
-            case NodeKind::CallExpr: {
-                if (e.children.empty() || !e.children[0]) { blocked = true; return; }
-                Node* args = e.children.size() > 1 ? e.children[1].get() : nullptr;
-                std::vector<Slots> candidates;
-                bool function = false;
-                if (e.resolved_decl && e.resolved_decl->kind == DeclKind::Type) {
-                    NodePtr t;
-                    if (const Declaration* cls = prvalue_class(e, t)) {
-                        // `S(s)` with an `S` copies or elides: no temporary.
-                        NodePtr a;
-                        if (args && args->children.size() == 1 && args->children[0]
-                            && prvalue_class(*args->children[0], a) == cls) {
-                            walk(*args->children[0]);
-                            blocked = true;
-                            return;
-                        }
-                        candidates = construction_slots(*cls);
-                    }
-                } else {
-                    // The object `x` of `x.f(…)` is named, not read.
-                    const bool was_loaded = loaded;
-                    Node& callee = *e.children[0];
-                    if (callee.kind == NodeKind::MemberAccess) walk(callee);
-                    if (callee.punct_id == PunctuatorId::Dot && !callee.children.empty()
-                        && callee.children[0]
-                        && (callee.children[0]->kind == NodeKind::NameRef
-                            || !frame_member_named(callee.children[0].get()).empty()))
-                        loaded = was_loaded;
-                    function = true;
-                    for (const Declaration* f : callees(e))
-                        if (const Node* pl = function_param_list(*f))
-                            candidates.push_back(parameter_slots(*pl));
-                        else
-                            candidates.push_back(Slots(args ? args->children.size() : 0, nullptr));
-                }
-                if (args) walk_arguments(*args, candidates, function);
-                blocked = true;
-                return;
-            }
-            case NodeKind::NameRef: case NodeKind::QualifiedName:
-                loaded = true;
-                return;
-            case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit: case NodeKind::BoolLit:
-            case NodeKind::StringLit: case NodeKind::NullPtrLit: case NodeKind::ThisExpr:
-                return;
-            default:
-                blocked = true;
-                return;
-        }
-    }
-};
-
-// Move the temporaries of `e` that outlive its own statement to the frame:
-// their stores go to `pre`. With `whole`, `e` itself is a discarded operand
-// (`(L(9), co_await a)`), so a class prvalue there is one of them.
-void keep_operand_temporaries(SymbolTable& st, NodePtr& e, Declaration* frame_decl,
-                              std::vector<NodePtr>& pre, bool whole) {
-    if (!e || !coro_awaiter_ends) return;
-    OperandTemporaries t{st, frame_decl, pre};
-    if (whole) t.walk_and_bind(e);
-    else t.walk(*e);
+    return yield_spill_field;
 }
 
 std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
@@ -2231,13 +1637,6 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     std::vector<NodePtr> rep;
     if (co.children.empty()) return rep;
     const int state_K = ++co_await_counter;
-    // The operand's temporaries, constructed ahead of the protocol.
-    std::vector<NodePtr> temporaries;
-    auto after_temporaries = [&](std::vector<NodePtr> protocol) {
-        protocol.insert(protocol.begin(), std::make_move_iterator(temporaries.begin()),
-                        std::make_move_iterator(temporaries.end()));
-        return protocol;
-    };
 
     if (co.kind == NodeKind::CoYieldExpr) {
         // The awaiter is the `promise.yield_value(V)` prvalue.
@@ -2253,13 +1652,11 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
             NodePtr t = deep_copy(*yield_operator_operand);
             yield_call = apply_operator_co_await(st, std::move(yield_call), t, co);
         }
-        keep_operand_temporaries(st, yield_call, frame_decl, temporaries, false);
         if (!yield_spill_field.empty()) {
-            return after_temporaries(build_spilled_protocol(st, std::move(yield_call),
-                                             frame_decl, state_K,
-                                             yield_spill_field, co,
-                                             kStoreSlotNumber,
-                                             yield_suspend));
+            return build_spilled_protocol(st, std::move(yield_call),
+                                          frame_decl, state_K,
+                                          yield_awaiter_member(st, state_K, co), co,
+                                          kStoreSlotNumber, yield_suspend);
         }
         // `yield_value` overloads that return DIFFERENT awaiter types
         // (`promise_method_return_type` answers none): the awaiter of
@@ -2274,16 +1671,15 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                     declare_awaiter_member(st, fld);
                     const AwaitSuspend kind =
                         await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
-                    return after_temporaries(
-                        build_spilled_protocol(st, std::move(yield_call), frame_decl,
-                                               state_K, fld, co, kStoreSlotNumber, kind));
+                    return build_spilled_protocol(st, std::move(yield_call), frame_decl,
+                                                  state_K, fld, co, kStoreSlotNumber, kind);
                 }
             }
         }
-        return after_temporaries(build_suspend_protocol(st, std::move(yield_call),
-                                         frame_decl, state_K, co,
-                                         kStoreSlotNumber,
-                                         yield_suspend));
+        return build_suspend_protocol(st, std::move(yield_call),
+                                      frame_decl, state_K, co,
+                                      kStoreSlotNumber,
+                                      yield_suspend);
     }
     if (co.kind != NodeKind::CoAwaitExpr) return rep;
 
@@ -2333,7 +1729,6 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     operand = apply_operator_co_await(st, std::move(operand), awaiter_type, co);
     const AwaitSuspend kind =
         await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
-    keep_operand_temporaries(st, operand, frame_decl, temporaries, false);
 
     // Spill the awaiter into a fresh `__awaiter_K` frame field and emit
     // the single-evaluation protocol. Falls back to the 3-eval protocol
@@ -2355,7 +1750,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         rep = build_suspend_protocol(st, std::move(operand), frame_decl,
                                         state_K, co, kStoreSlotNumber, kind);
     }
-    return after_temporaries(std::move(rep));
+    return rep;
 }
 
 // True when `n` holds a `co_await` / `co_yield` of THIS statement list.
@@ -2488,108 +1883,36 @@ NodePtr store_switch_value(SymbolTable& st, NodePtr cond, const Node& type,
     return make_expr_stmt(std::move(assign), src);
 }
 
-// Hoist the suspend protocol of every `co_await` / `co_yield` in the
-// expression at `slot` into `pre`, in evaluation order, and leave each
-// one's `await_resume()` call where it was. A suspend point evaluated
-// only CONDITIONALLY stays conditional (#3245): the right operand of a
-// built-in `&&` / `||` ([expr.log.and]/1, [expr.log.or]/1) and the arms
-// of a `?:` ([expr.cond]/1) hoist under a jump on the left operand /
-// condition, whose value a `bool` frame member keeps for the statement:
-//
-//   __frame->__sc_K = (L) ? true : false;
-//   if (__frame->__sc_K) {} else goto __sc_end_K;    // `||`: if (F) goto
-//   <the protocols of R>
-//   __sc_end_K: {}
-//   … __frame->__sc_K && R' …                         // R' reads await_resume()
-//
-// and the operands a built-in comma sequences BEFORE a suspend point
-// ([expr.comma]/1) are hoisted ahead of it as statements of their own
-// (#3244), instead of running after the protocol in the statement left
-// behind. An overloaded `&&` / `||` / `,` (a call: both operands are
-// evaluated) is walked like any other expression.
-void hoist_suspends(SymbolTable& st, NodePtr& slot, Declaration* frame_decl,
-                    std::vector<NodePtr>& pre) {
+// Replace every `co_await` / `co_yield` in the expression at `slot` by its
+// `await_resume()` call with the suspend protocol attached (the comment on
+// `kTemporariesPrefix`), the innermost of `co_await (co_await e)` first.
+// `temporaries` is the member of the full-expression, declared for its first
+// suspension.
+void place_suspends(SymbolTable& st, NodePtr& slot, Declaration* frame_decl,
+                    std::string_view& temporaries) {
     if (!slot || !has_suspend(*slot)) return;
+    for (NodePtr& ch : slot->children) place_suspends(st, ch, frame_decl, temporaries);
     Node& n = *slot;
-    const bool builtin = !n.resolved_decl;
-    const bool logical = n.kind == NodeKind::BinaryOp && builtin && n.children.size() == 2
-                         && (n.punct_id == PunctuatorId::LogicalAnd
-                             || n.punct_id == PunctuatorId::LogicalOr)
-                         && n.children[0] && n.children[1] && has_suspend(*n.children[1]);
-    const bool conditional = n.kind == NodeKind::TernaryExpr && n.children.size() == 3
-                             && n.children[0] && n.children[1] && n.children[2]
-                             && (has_suspend(*n.children[1]) || has_suspend(*n.children[2]));
-    if ((logical || conditional) && coro_frame_body_for_spill) {
-        hoist_suspends(st, n.children[0], frame_decl, pre);
-        keep_operand_temporaries(st, n.children[0], frame_decl, pre, false);
-        const int k = ++flatten_label_counter;
-        std::string_view fld = st.intern("__sc_" + std::to_string(k));
-        std::string_view end_lbl = st.intern("__sc_end_" + std::to_string(k));
-        NodePtr store = store_branch_flag(st, std::move(n.children[0]), frame_decl, fld, n);
-        if (store) {
-            pre.push_back(std::move(store));
-            n.children[0] = make_arrow_access(frame_ref(frame_decl, n), fld, n);
-            auto flag = [&] { return make_arrow_access(frame_ref(frame_decl, n), fld, n); };
-            if (logical) {
-                if (n.punct_id == PunctuatorId::LogicalAnd) {
-                    pre.push_back(unless_cond(flag(), make_goto_stmt(end_lbl, n), n));
-                } else {
-                    auto if_goto = make_node(NodeKind::IfStmt, n);
-                    if_goto->children.push_back(flag());
-                    if_goto->children.push_back(make_goto_stmt(end_lbl, n));
-                    pre.push_back(std::move(if_goto));
-                }
-                hoist_suspends(st, n.children[1], frame_decl, pre);
-            } else {
-                std::string_view else_lbl = st.intern("__sc_else_" + std::to_string(k));
-                pre.push_back(unless_cond(flag(), make_goto_stmt(else_lbl, n), n));
-                hoist_suspends(st, n.children[1], frame_decl, pre);
-                pre.push_back(make_goto_stmt(end_lbl, n));
-                pre.push_back(make_label_stmt(else_lbl, nullptr, n));
-                hoist_suspends(st, n.children[2], frame_decl, pre);
-            }
-            pre.push_back(make_label_stmt(end_lbl, nullptr, n));
-            return;
-        }
-        // No frame member: `n.children[0]` was not moved (the store is
-        // built only once the member is in place).
-    }
-    if (n.kind == NodeKind::CommaExpr && builtin && n.children.size() >= 2) {
-        std::size_t last = 0;
-        for (std::size_t i = 0; i < n.children.size(); ++i)
-            if (n.children[i] && has_suspend(*n.children[i])) last = i;
-        if (last > 0) {
-            for (std::size_t i = 0; i < last; ++i) {
-                if (!n.children[i]) continue;
-                hoist_suspends(st, n.children[i], frame_decl, pre);
-                keep_operand_temporaries(st, n.children[i], frame_decl, pre, true);
-                pre.push_back(make_expr_stmt(std::move(n.children[i]), n));
-            }
-            n.children.erase(n.children.begin(),
-                             n.children.begin() + static_cast<std::ptrdiff_t>(last));
-            if (n.children.size() == 1) {
-                NodePtr only = std::move(n.children[0]);
-                slot = std::move(only);   // `n` is gone from here on
-            }
-            hoist_suspends(st, slot, frame_decl, pre);
-            return;
-        }
-    }
-    if (n.kind == NodeKind::CoAwaitExpr || n.kind == NodeKind::CoYieldExpr) {
-        // The innermost suspension of `co_await (co_await e)` runs first.
-        for (NodePtr& ch : n.children) hoist_suspends(st, ch, frame_decl, pre);
-        std::vector<NodePtr> rep = build_co_sequence(st, n, frame_decl);
-        if (rep.empty()) return;
-        NodePtr resume_stmt = std::move(rep.back());
-        rep.pop_back();
-        if (!resume_stmt || resume_stmt->kind != NodeKind::ExprStmt
-            || resume_stmt->children.empty() || !resume_stmt->children[0])
-            return;
-        for (NodePtr& s : rep) pre.push_back(std::move(s));
-        slot = std::move(resume_stmt->children[0]);
+    if (n.kind != NodeKind::CoAwaitExpr && n.kind != NodeKind::CoYieldExpr) return;
+    std::vector<std::string_view> awaiter;
+    coro_awaiter_ends = &awaiter;
+    std::vector<NodePtr> rep = build_co_sequence(st, n, frame_decl);
+    coro_awaiter_ends = nullptr;
+    if (rep.empty()) return;
+    NodePtr resume = std::move(rep.back());
+    rep.pop_back();
+    if (!resume || resume->kind != NodeKind::ExprStmt || resume->children.empty()
+        || !resume->children[0])
         return;
-    }
-    for (NodePtr& ch : n.children) hoist_suspends(st, ch, frame_decl, pre);
+    if (temporaries.empty()) temporaries = declare_temporaries(st, n);
+    auto protocol = make_block(n);
+    protocol->text = temporaries;
+    protocol->children = std::move(rep);
+    if (!awaiter.empty())
+        protocol->children.push_back(end_if_alive(st, frame_decl, awaiter[0], n));
+    NodePtr call = std::move(resume->children[0]);
+    call->children.push_back(std::move(protocol));
+    slot = std::move(call);
 }
 
 void rewrite_co_constructs(Node& node, Declaration* frame_decl,
@@ -2609,147 +1932,61 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
-
-        // `co_yield V;` / `co_await E;` as a whole statement: the
-        // protocol sequence REPLACES the statement (its trailing
-        // `await_resume()` call is the statement's own value, discarded).
-        // An operand that holds a suspend point of its own (`co_yield
-        // co_await a;`, `co_yield c ? co_await a : 0;`) takes the
-        // embedded hoist below instead, which hoists the inner one first:
-        // here it was left in the `yield_value` / awaiter argument (a
-        // Placeholder at run time).
-        auto operand_suspends = [&](const Node& co) {
-            for (const NodePtr& ch : co.children)
-                if (ch && has_suspend(*ch)) return true;
-            return false;
-        };
-        // The awaiters a statement constructs end after it, in reverse
-        // order (`coro_awaiter_ends`), when the statement's end is the
-        // end of their full-expression.
-        std::vector<std::string_view> awaiter_ends;
-        auto end_awaiters = [&](std::size_t at) {
-            std::size_t n = 0;
-            for (auto it = awaiter_ends.rbegin(); it != awaiter_ends.rend(); ++it, ++n)
-                node.children.insert(node.children.begin() + static_cast<std::ptrdiff_t>(at + n),
-                                     end_if_alive(st, frame_decl, *it, c));
-            awaiter_ends.clear();
-            return n;
-        };
-        if (c.kind == NodeKind::ExprStmt
-            && !c.children.empty()
-            && (c.children[0]->kind == NodeKind::CoYieldExpr
-                 || c.children[0]->kind == NodeKind::CoAwaitExpr)
-            && !(node.kind == NodeKind::Block && operand_suspends(*c.children[0]))) {
-            if (node.kind == NodeKind::Block) coro_awaiter_ends = &awaiter_ends;
-            std::vector<NodePtr> rep =
-                build_co_sequence(st, *c.children[0], frame_decl);
-            coro_awaiter_ends = nullptr;
-            if (!rep.empty()) {
-                node.children.erase(node.children.begin() + i);
-                for (std::size_t j = 0; j < rep.size(); ++j) {
-                    node.children.insert(node.children.begin() + i + j,
-                                            std::move(rep[j]));
+        coro_yield_member_taken = false;
+        std::string_view temporaries;
+        // Only the condition of an `if` / `switch` is searched
+        // (`needs_flatten_for_co`; the exit test of a flattened loop
+        // included): a branch holds no suspend point, or the statement
+        // would have been flattened.
+        if ((c.kind == NodeKind::IfStmt || c.kind == NodeKind::SwitchStmt)
+            && !c.children.empty() && !header_decl(c) && c.children[0]
+            && has_suspend(*c.children[0])) {
+            // The condition is a full-expression: its temporaries end
+            // before the branch, which reads it from a frame member. A
+            // `switch` on a type that is not known here keeps it, and the
+            // IR lowering ends its temporaries behind the statement.
+            NodePtr holder;
+            const Node* switch_type =
+                c.kind == NodeKind::SwitchStmt && node.kind == NodeKind::Block
+                    ? switch_value_type(st, *c.children[0], holder) : nullptr;
+            place_suspends(st, c.children[0], frame_decl, temporaries);
+            if (node.kind == NodeKind::Block && (c.kind == NodeKind::IfStmt || switch_type)) {
+                std::string_view fld =
+                    st.intern("__sc_" + std::to_string(++flatten_label_counter));
+                NodePtr store =
+                    switch_type
+                        ? store_switch_value(st, std::move(c.children[0]), *switch_type,
+                                             frame_decl, fld, c)
+                        : store_branch_flag(st, std::move(c.children[0]), frame_decl, fld, c);
+                if (store) {
+                    c.children[0] = make_arrow_access(frame_ref(frame_decl, c), fld, c);
+                    node.children.insert(node.children.begin() + static_cast<std::ptrdiff_t>(i),
+                                         std::move(store));
+                    ++i;   // `c` binds the node, which has only moved
                 }
-                i += rep.size() - 1;
-                i += end_awaiters(i + 1);
-                continue;
             }
-            awaiter_ends.clear();
-        }
-
-        // Embedded co_* — `int a = co_await e;`, `x = co_await e;`,
-        // `f(co_await e);`, `co_return co_await e;`. Only the whole-
-        // statement forms above used to be recognised; everywhere else
-        // the co_* node survived into IR lowering as a Placeholder
-        // (#391). Hoist the suspend protocol in front of the statement
-        // and leave the awaited value — the protocol's trailing
-        // `<awaiter>.await_resume()` call — where the co_* node was.
-        // Restricted to statement lists: the hoisted statements need
-        // sibling slots, and the resume label has to stay a sibling of
-        // the dispatcher's `goto` (which only ever walks UP).
-        //
-        // The condition of an `if` / `switch` (`needs_flatten_for_co`),
-        // the exit test of a flattened `while` / `for` / `do` included:
-        // only its condition slot is searched — a branch holds no
-        // suspend point here, or the statement would have been
-        // flattened.
-        const bool cond_only = (c.kind == NodeKind::IfStmt
-                                || c.kind == NodeKind::SwitchStmt)
-                               && !c.children.empty() && !header_decl(c);
-        if (node.kind == NodeKind::Block
-            && (c.kind == NodeKind::VarDecl
-                 || c.kind == NodeKind::ExprStmt
-                 || c.kind == NodeKind::ReturnStmt
-                 || c.kind == NodeKind::CoReturnStmt
-                 || cond_only)) {
-            std::vector<NodePtr> pre;
-            if (cond_only) {
-                // An `if` condition (a flattened loop's exit test
-                // included) is a full-expression: its awaiters end
-                // before the branch, so the branch reads the condition
-                // from a frame flag stored ahead of their ends. So is the
-                // condition of a `switch`, stored as the value it is; one
-                // whose type is not known here keeps its awaiters unended.
-                NodePtr holder;
-                const Node* switch_type =
-                    c.kind == NodeKind::SwitchStmt && body_has_co(*c.children[0])
-                        ? switch_value_type(st, *c.children[0], holder) : nullptr;
-                if (c.kind == NodeKind::IfStmt || switch_type)
-                    coro_awaiter_ends = &awaiter_ends;
-                hoist_suspends(st, c.children[0], frame_decl, pre);
-                coro_awaiter_ends = nullptr;
-                if (!awaiter_ends.empty()) {
-                    const int k = ++flatten_label_counter;
-                    std::string_view fld = st.intern("__sc_" + std::to_string(k));
-                    NodePtr store =
-                        switch_type
-                            ? store_switch_value(st, std::move(c.children[0]), *switch_type,
-                                                 frame_decl, fld, c)
-                            : store_branch_flag(st, std::move(c.children[0]), frame_decl, fld, c);
-                    if (store) {
-                        pre.push_back(std::move(store));
-                        c.children[0] = make_arrow_access(frame_ref(frame_decl, c), fld, c);
-                    }
-                }
-            } else {
-                if (c.kind == NodeKind::VarDecl || c.kind == NodeKind::ExprStmt
-                    || c.kind == NodeKind::CoReturnStmt)
-                    coro_awaiter_ends = &awaiter_ends;
-                for (NodePtr& ch : c.children) hoist_suspends(st, ch, frame_decl, pre);
-                coro_awaiter_ends = nullptr;
-            }
-            if (!pre.empty()) {
-                // `c` binds the Node, not the vector slot, so it stays
-                // valid across the insert — only its index moves.
-                for (std::size_t j = 0; j < pre.size(); ++j) {
-                    node.children.insert(node.children.begin() + i + j,
-                                            std::move(pre[j]));
-                }
-                i += pre.size();
-            }
-            if (cond_only) i += end_awaiters(i);
+        } else if (c.kind == NodeKind::VarDecl || c.kind == NodeKind::ExprStmt
+                   || c.kind == NodeKind::ReturnStmt || c.kind == NodeKind::CoReturnStmt) {
+            // `int a = co_await e;`, `f(co_await e);`, `co_yield v;`,
+            // `co_return co_await e;` (the `return_value` call is then the
+            // full-expression). A `static` local is initialised under its
+            // guard, where no resumption can jump to: left alone, it is
+            // refused.
+            const Declaration* d =
+                c.kind == NodeKind::VarDecl
+                    ? find_decl_for_vardecl(const_cast<Scope*>(coro_user_body_scope), &c)
+                    : nullptr;
+            if (d && d->is_static_local) continue;
+            for (NodePtr& ch : c.children) place_suspends(st, ch, frame_decl, temporaries);
         }
 
         if (c.kind == NodeKind::CoReturnStmt) {
-            NodePtr rep = rewrite_co_return(st, c, frame_decl, final_label);
-            if (rep) {
-                // The operand's awaiters end with its full-expression, the
-                // `return_value` call — before the locals the jump ends.
-                if (rep->kind == NodeKind::Block && !rep->children.empty()) {
-                    std::size_t n = 0;
-                    for (auto it = awaiter_ends.rbegin(); it != awaiter_ends.rend(); ++it, ++n)
-                        rep->children.insert(
-                            rep->children.begin() + static_cast<std::ptrdiff_t>(1 + n),
-                            end_if_alive(st, frame_decl, *it, c));
-                    awaiter_ends.clear();
-                }
+            if (NodePtr rep = rewrite_co_return(st, c, frame_decl, final_label)) {
                 node.children[i] = std::move(rep);
                 continue;
             }
         }
-
         rewrite_co_constructs(c, frame_decl, final_label, st);
-        i += end_awaiters(i + 1);
     }
 }
 
@@ -5047,7 +4284,8 @@ std::string_view member_constructed_by(const Node& s) {
 // of locals alive together, since each one's scope encloses the next one's
 // declaration. A reference, scalar, pointer or scalar-array local has no flag:
 // its lifetime end destroys nothing (lower_stmt.cpp). Returns the
-// flagged members in declaration order.
+// flagged members in declaration order, each behind the group of the
+// temporaries it extends, which outlive it (`extends_temporaries`).
 std::vector<std::string_view> add_liveness_flags(
         SymbolTable& st, Node& user_body, const std::vector<SpilledLocal>& spilled,
         Node* frame_body, Scope* frame_scope, Declaration* frame_decl) {
@@ -5055,6 +4293,12 @@ std::vector<std::string_view> add_liveness_flags(
     if (!frame_body) return flagged;
     std::unordered_map<std::string_view, std::string_view> flag_of;
     for (const SpilledLocal& s : spilled) {
+        if (s.decl && s.decl->ast_node && coro_frame_body_for_spill == frame_body
+            && extends_temporaries(*s.decl->ast_node)) {
+            std::string_view group = extended_temporaries_of(st, s.field_name);
+            declare_temporaries_member(st, group, *s.decl->ast_node);
+            flagged.push_back(group);
+        }
         const Node* member = nullptr;
         for (const NodePtr& m : frame_body->children)
             if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
@@ -5152,10 +4396,13 @@ std::vector<std::string_view> add_liveness_flags(
 // (`Machine::coro_unwind`, #3212).
 NodePtr end_if_alive(SymbolTable& st, Declaration* frame_decl,
                      std::string_view member, const Node& src) {
-    std::string_view flag = st.intern("__alive_" + std::string(member));
     auto end = make_node(NodeKind::ExprStmt, src);
     end->ends_spilled_local = true;
     end->children.push_back(make_arrow_access(frame_ref(frame_decl, src), member, src));
+    // The temporaries of a full-expression: the IR lowering, which knows
+    // them, tests which are alive.
+    if (names_temporaries(member)) return end;
+    std::string_view flag = st.intern("__alive_" + std::string(member));
     auto clear = make_node(NodeKind::BinaryOp, src);
     clear->punct_id = PunctuatorId::Assign;
     clear->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
@@ -5180,21 +4427,17 @@ void collect_flagged_members(const Node& n, const std::vector<std::string_view>&
             break;
     }
     if (std::string_view m = member_constructed_by(n); !m.empty()) {
-        if (std::find(flagged.begin(), flagged.end(), m) != flagged.end())
-            out.push_back(m);
-        return;
+        const std::string group = std::string(kTemporariesPrefix) + std::string(m);
+        for (std::string_view f : flagged)   // the group precedes its local
+            if (f == group || f == m) out.push_back(f);
     }
-    // An awaiter's store (`build_spilled_protocol`, flagged by
-    // `track_awaiter`): constructed after the locals declared before its
-    // statement, so a landing cleanup or a `destroy()` in a `try` ends it
-    // before them.
-    if (n.kind == NodeKind::ExprStmt && n.children.size() == 1 && n.children[0]
-        && n.children[0]->is_init_assign && n.children[0]->children.size() == 2) {
-        std::string_view m = frame_member_named(n.children[0]->children[0].get());
-        if (!m.empty() && std::find(flagged.begin(), flagged.end(), m) != flagged.end())
-            out.push_back(m);
-        return;
-    }
+    // The temporaries of a full-expression that suspends: newer than the
+    // locals declared before its statement, so a landing cleanup or a
+    // `destroy()` in a `try` ends them before those.
+    if (const Node* protocol = suspend_protocol_of(n);
+        protocol && std::find(flagged.begin(), flagged.end(), protocol->text) != flagged.end()
+        && std::find(out.begin(), out.end(), protocol->text) == out.end())
+        out.push_back(protocol->text);
     for (const NodePtr& c : n.children)
         if (c) collect_flagged_members(*c, flagged, out);
 }
@@ -7232,7 +6475,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // Expose the frame's ClassBody so the walker can splice new
     // `__awaiter_K` fields for user-level `co_await E` spilling.
     coro_frame_body_for_spill = frame_body;
-    coro_awaiter_flagged.clear();
+    coro_temporaries.clear();
     coro_frame_scope_for_spill = frame_class_scope(func_scope->parent, frame_class_name);
     coro_user_body_scope = func_scope;
     coro_resume_scope = resume_scope;
@@ -7327,11 +6570,11 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     std::vector<std::string_view> unwind_fields = add_liveness_flags(
         st, *user_body, spilled, frame_body,
         frame_class_scope(func_scope->parent, frame_class_name), frame_param);
-    // An awaiter alive at a suspension is newer than every local alive
-    // there: the unwind entry, which ends them in reverse, ends it first.
-    unwind_fields.insert(unwind_fields.end(), coro_awaiter_flagged.begin(),
-                         coro_awaiter_flagged.end());
-    coro_awaiter_flagged.clear();
+    // The temporaries alive at a suspension are newer than every local alive
+    // there: the unwind entry, which ends them in reverse, ends them first.
+    unwind_fields.insert(unwind_fields.end(), coro_temporaries.begin(),
+                         coro_temporaries.end());
+    coro_temporaries.clear();
     // #3284 — the initial and the final awaiter end with their own await
     // expression ([dcl.fct.def.coroutine]/5: `co_await initial_suspend()`
     // and `co_await final_suspend()` are full-expressions), or, suspended
@@ -7354,7 +6597,6 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         };
         if ((init_raise = raise(init_spill_field))) unwind_fields.push_back(init_spill_field);
         if ((final_raise = raise(final_spill_field))) unwind_fields.push_back(final_spill_field);
-        coro_awaiter_flagged.clear();
     }
     ResumeTargets resume_targets;
     {

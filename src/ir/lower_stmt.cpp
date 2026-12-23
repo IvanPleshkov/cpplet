@@ -79,10 +79,92 @@ bool is_ref_bind_shape(const IrNode* x) {
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
 static void extend_closure_reference_capture_temps(const IrNode& decl);
+static void collect_ref_bound_temps(const IrNode* e, std::vector<Variable*>& out);
+
+// Which temporaries of the innermost full-expression frame the declaration
+// `vd`, lowered to `out`, keeps alive: `lives_with_declaration` for those of
+// an object, `discarded_operand_temp` for those a reference does not keep.
+void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool static_decl) {
+    const bool ref_decl = out.kind == IrKind::VarDecl && out.var_ref && out.var_ref->type
+                          && out.var_ref->type->kind == TypeKind::Reference;
+    if (!ref_decl) {
+        extend_aggregate_reference_member_temps(out, vd);   // #2504
+        extend_closure_reference_capture_temps(out);        // #2743
+        return;
+    }
+    if (block_locals_.empty()) return;
+    // A temporary of a discarded comma operand is not extended by
+    // the reference (`ir.h` `discarded_operand_temp`) — except in
+    // a range-for's `__range_K` (desugar_range_for.cpp), whose
+    // for-range-initializer keeps EVERY temporary alive for the
+    // whole loop ([class.temporary]/5, the fourth context: P2718),
+    // and in a static local's declaration, whose temporaries
+    // `wrap_static_local_once` destroys at the end of its
+    // initialiser unless the reference binds them.
+    if (static_decl || out.var_ref->name.substr(0, 8) == "__range_") {
+        for (Variable* v : block_locals_.back())
+            if (v) v->discarded_operand_temp = false;
+    } else if (!out.children.empty()) {
+        // #3141 — only the temporary the reference binds is
+        // extended; an argument's or a subexpression's dies here.
+        mark_temps_the_reference_does_not_bind(out.children.back().get(),
+                                               block_locals_.back());
+    }
+}
+
+// The declaration `vd` of a coroutine local that lives in the frame member
+// `member`, lowered to `decl`: the temporaries it extends leave the enclosing
+// scope's list, whose cleanup runs when the resume function returns. They
+// become members of the frame too (`split_suspended_stmt`), ended behind the
+// ends of the local (`lower_spilled_local_end`). `locals_before`: the
+// function's locals at the start of the declaration.
+void Lowerer::take_extended_temps(IrNode& decl, const Node& vd, std::string_view member,
+                                  std::size_t locals_before) {
+    const std::string_view group = extended_temps_group(member);
+    if (group.empty() || block_locals_.empty() || !current_fn_) return;
+    choose_extended_temps(decl, vd, false);
+    if (decl.kind == IrKind::VarDecl && decl.var_ref && decl.var_ref->type
+        && decl.var_ref->type->kind == TypeKind::Reference) {
+        for (Variable* v : block_locals_.back())
+            if (v && v->is_temp && !v->discarded_operand_temp) v->lives_with_declaration = true;
+        std::vector<Variable*> bound;
+        if (!decl.children.empty()) collect_ref_bound_temps(decl.children.back().get(), bound);
+        for (Variable* v : bound)
+            if (v && v->is_temp) v->lives_with_declaration = true;
+        // The list object of `const std::initializer_list<T>& r = {…};` has no
+        // end of its own; it is not marked as a temporary.
+        for (std::size_t i = locals_before; i < current_fn_->locals.size(); ++i) {
+            Variable* v = current_fn_->locals[i].get();
+            if (v && v != decl.var_ref && callable_select::is_initializer_list_type(v->type))
+                v->lives_with_declaration = true;
+        }
+    }
+    ExtendedTemps taken;
+    for (std::size_t i = locals_before; i < current_fn_->locals.size(); ++i) {
+        Variable* v = current_fn_->locals[i].get();
+        if (v && v->lives_with_declaration && !v->is_static) taken.vars.push_back(v);
+    }
+    if (taken.vars.empty()) return;
+    taken.group = group;
+    std::vector<Variable*> ended;
+    for (auto it = block_locals_.back().rbegin(); it != block_locals_.back().rend(); ++it)
+        if (std::find(taken.vars.begin(), taken.vars.end(), *it) != taken.vars.end())
+            ended.push_back(*it);
+    for (Variable* v : ended) unregister_temp(v);
+    IrNode* roots[1] = {&decl};
+    taken.ends = emit_frame_temp_dtors(ended, roots, roots + 1, vd);
+    extended_temps_ = std::move(taken);
+}
 
 IrNodePtr Lowerer::lower_stmt(const Node& n) {
     Scope* saved = current_scope_;
     if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
+    const bool splits = unsplit_stmt_ != &n;
+    unsplit_stmt_ = nullptr;
+    const std::string_view enclosing_group = suspend_group_;
+    if (splits) suspend_group_ = {};
+    ExtendedTemps enclosing_extended;
+    std::swap(extended_temps_, enclosing_extended);
     IrNodePtr out;
     switch (n.kind) {
         case NodeKind::Block:        out = lower_block(n); break;
@@ -155,30 +237,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 && callable_select::declared_cv_levels(n.children[0].get()) == std::vector<unsigned>{1u}
                 && const_evaluable_init(*out->children[0], true))
                 out->var_ref->is_constexpr = true;
-            if (out && !ref_decl) {
-                extend_aggregate_reference_member_temps(*out, n);   // #2504
-                extend_closure_reference_capture_temps(*out);       // #2743
-            }
-            // A temporary of a discarded comma operand is not extended by
-            // the reference (`ir.h` `discarded_operand_temp`) — except in
-            // a range-for's `__range_K` (desugar_range_for.cpp), whose
-            // for-range-initializer keeps EVERY temporary alive for the
-            // whole loop ([class.temporary]/5, the fourth context: P2718),
-            // and in a static local's declaration, whose temporaries
-            // `wrap_static_local_once` destroys at the end of its
-            // initialiser unless the reference binds them.
-            if (ref_decl && !block_locals_.empty()
-                && (static_decl
-                    || out->var_ref->name.substr(0, 8) == "__range_")) {
-                for (Variable* v : block_locals_.back())
-                    if (v) v->discarded_operand_temp = false;
-            } else if (ref_decl && !block_locals_.empty()
-                       && !out->children.empty()) {
-                // #3141 — only the temporary the reference binds is
-                // extended; an argument's or a subexpression's dies here.
-                mark_temps_the_reference_does_not_bind(
-                    out->children.back().get(), block_locals_.back());
-            }
+            if (out) choose_extended_temps(*out, n, static_decl);
             out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
         }
@@ -455,6 +514,12 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 + std::string(node_kind_name(n.kind)));
             break;
     }
+    if (splits) {
+        if (!suspend_group_.empty() || !extended_temps_.group.empty())
+            out = split_suspended_stmt(std::move(out), suspend_group_, n);
+        suspend_group_ = enclosing_group;
+    }
+    std::swap(extended_temps_, enclosing_extended);
     current_scope_ = saved;
     return out;
 }
@@ -4797,6 +4862,21 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
 // `ends_spilled_local`).
 IrNodePtr Lowerer::lower_spilled_local_end(const Node& place_n, const Node& n) {
     if (place_n.kind != NodeKind::MemberAccess) return make_node(IrKind::Block, n);
+    if (place_n.children.size() > 1 && place_n.children[1]
+        && names_temporaries(place_n.children[1]->text))
+        return lower_temporaries_end(place_n.children[1]->text, n);
+    IrNodePtr end = lower_spilled_object_end(place_n, n);
+    const std::string_view group =
+        place_n.children.size() > 1 && place_n.children[1]
+            ? extended_temps_group(place_n.children[1]->text) : std::string_view{};
+    if (group.empty()) return end;
+    auto both = make_node(IrKind::Block, n);
+    both->children.push_back(std::move(end));
+    both->children.push_back(lower_temporaries_end(group, n));
+    return both;
+}
+
+IrNodePtr Lowerer::lower_spilled_object_end(const Node& place_n, const Node& n) {
     IrNodePtr place = lower_expr(place_n);
     // #2614 — an array member: its elements, last first ([stmt.dcl]/3,
     // as `emit_local_dtor_call` destroys an array local).

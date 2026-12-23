@@ -1,0 +1,97 @@
+// #3305, #3306 — an operand written before a `co_await` is evaluated before the
+// coroutine is suspended, a `co_await` before it is resumed included, and its
+// value is kept: a scalar read, a call, a reference, `this`, a bit-field.
+// Traces of clang 18. g++ 13 suspends for every operand of a list or of `+`
+// before it resumes one, and evaluates call arguments right to left.
+#include <vector>
+#include <coroutine>
+char trace[4096];
+int used = 0, live = 0, events = 0, throw_at = 0;
+void put(char c) { trace[used++] = c; trace[used] = 0; }
+void ev(char c, int k) { put(c); put(static_cast<char>('0' + k % 10)); put(' '); }
+void tick() { if (++events == throw_at) { put('!'); put(' '); throw 1; } }
+bool same(const char* want) {
+  int i = 0;
+  for (; want[i] && want[i] == trace[i]; ++i) {}
+  return want[i] == trace[i];
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { put('u'); put(' '); }
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+// An awaiter that suspends: `s` suspended, `r` resumed, `a` destroyed.
+struct A {
+  int k;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+  int await_resume() { tick(); ev('r', k); return k; }
+  ~A() { ev('a', k); }
+};
+// A class that must stay where it was built: `+`, `-`; `X` when it moved.
+struct S {
+  int v;
+  const S* self;
+  S(int k) : v(k), self(this) { tick(); ++live; ev('+', v); }
+  S(const S& o) : v(o.v), self(this) { tick(); o.ok(); ++live; ev('c', v); }
+  ~S() { ok(); --live; ev('-', v); self = nullptr; }
+  void ok() const { if (self != this) ev('X', v); }
+  int add(int a, int b) const { ok(); ev('m', v); return v * 100 + a * 10 + b; }
+};
+int n(int k) { tick(); ev('n', k); return k; }
+// Runs `f`; `stop`: destroys it at that suspension instead.
+void run(G (*f)(), int stop = 0, int fail = 0) {
+  used = 0; trace[0] = 0; events = 0; throw_at = fail;
+  G g = f();
+  for (int i = 0; !g.h.done() && (stop == 0 || i < stop); ++i) g.h.resume();
+  g.h.destroy();
+  throw_at = 0;
+}
+int f2(int a, int b) { ev('f', a + b); return a * 10 + b; }
+int by_ref(const int& a, int&& b, int c) { ev('f', a + b + c); return a; }
+int cell[4] = {4, 5, 6, 7};
+int& at(int k) { tick(); ev('i', k); return cell[k]; }
+struct Bits { unsigned a : 3; unsigned b : 5; };
+struct Fp { int (*fp)(int, int); };
+int sub(int a, int b) { ev('d', a - b); return a - b; }
+int failed = 0;
+void check(int id, G (*f)(), const char* want) {
+  run(f);
+  if (!failed && (!same(want) || live != 0)) failed = id;
+}
+G c0() { ev('=', f2(n(1), co_await A{2})); co_return; }
+G c1() { ev('=', f2(co_await A{1}, co_await A{2})); co_return; }
+G c2() { ev('=', n(1) + co_await A{2} * n(3) + co_await A{4}); co_return; }
+G c3() { int x = 1; int r = f2(x, (x = 5, co_await A{2})); ev('=', r / 10); ev('=', x); co_return; }
+G c4() { ev('=', by_ref(n(1), n(2) + co_await A{3}, co_await A{4})); co_return; }
+G c5() { S s(3); ev('=', s.add(n(1), co_await A{2})); co_return; }
+G c6() { int (S::*pm)(int, int) const = &S::add; S s(3); ev('=', (s.*pm)(co_await A{1}, n(2))); co_return; }
+G c7() { ev('=', at(1) + co_await A{2}); at(co_await A{3}) = 8; ev('=', cell[3]); cell[3] = 7; co_return; }
+G c8() { std::vector<int> v{1, 2, 3}; ev('=', v[2] + co_await A{2}); v[0] = v[1] + co_await A{4}; ev('=', v[0]); co_return; }
+G c9() { std::vector<int> v{co_await A{1}, n(2), co_await A{3}}; ev('=', v[0] * 4 + v[1] * 2 + v[2] - 4); co_return; }
+G c10() { Bits b{3, 1}; int r = f2(b.a, (b.a = 1, co_await A{2})); ev('=', r / 10); ev('=', b.a); co_return; }
+G c11() { Fp p{f2}; int r = p.fp(co_await A{1}, (p.fp = sub, co_await A{2})); ev('=', r); co_return; }
+G c12() { int a[3] = {n(1), co_await A{2}, n(3)}; int i = 0; a[i++] += i + co_await A{4}; ev('=', a[0]); ev('=', i); co_return; }
+G c13() { ev('=', -n(1) + (co_await A{2} > n(1)) + static_cast<int>(co_await A{3} * 1.5)); co_return; }
+int main() {
+  check(50, c0, "n1 s2 r2 f3 =2 a2 ");
+  check(51, c1, "s1 r1 s2 r2 f3 =2 a2 a1 ");
+  check(52, c2, "n1 s2 r2 n3 s4 r4 =1 a4 a2 ");
+  check(53, c3, "s2 r2 f3 a2 =1 =5 ");
+  check(54, c4, "n1 n2 s3 r3 s4 r4 f0 =1 a4 a3 ");
+  check(55, c5, "+3 n1 s2 r2 m3 =2 a2 -3 ");
+  check(56, c6, "+3 s1 r1 n2 m3 =2 a1 -3 ");
+  check(57, c7, "i1 s2 r2 =7 a2 s3 r3 i3 a3 =8 ");
+  check(58, c8, "s2 r2 =5 a2 s4 r4 a4 =6 ");
+  check(59, c9, "s1 r1 n2 s3 r3 a3 a1 =7 ");
+  check(60, c10, "s2 r2 f5 a2 =3 =1 ");
+  check(61, c11, "s1 r1 s2 r2 f3 a2 a1 =2 ");
+  check(62, c12, "n1 s2 r2 n3 a2 s4 r4 a4 =5 =1 ");
+  check(63, c13, "n1 s2 r2 n1 s3 r3 =4 a3 a2 ");
+  return failed ? failed : 42;
+}

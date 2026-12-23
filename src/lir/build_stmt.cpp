@@ -203,7 +203,7 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
         case IrKind::ZeroFill: break;   // see ModuleBuilder::wants_zero
         case IrKind::NsdmiInit: {
             const ir::Class* c = n.class_ref;
-            if (!c || !n.var_ref || !c->nsdmi_ctor_owned || n.field_index >= c->field_init_ir.size()
+            if (!c || !n.var_ref || !(c->nsdmi_ctor_owned || n.bool_value) || n.field_index >= c->field_init_ir.size()
                 || !c->field_init_ir[n.field_index])
                 break;
             Place object;

@@ -1,0 +1,114 @@
+// #3305, #3308 — the elements of a brace list are initialised in their order
+// around the suspensions in it ([dcl.init.list]/4), each where it stays: a
+// local aggregate, a temporary, an array, and the object of a `new`, whose
+// storage comes first. The members the list leaves out take their turn too.
+// Traces of clang 18; g++ 13 suspends for every element before it builds one.
+#include <new>
+#include <coroutine>
+char trace[4096];
+int used = 0, live = 0, events = 0, throw_at = 0;
+void put(char c) { trace[used++] = c; trace[used] = 0; }
+void ev(char c, int k) { put(c); put(static_cast<char>('0' + k % 10)); put(' '); }
+void tick() { if (++events == throw_at) { put('!'); put(' '); throw 1; } }
+bool same(const char* want) {
+  int i = 0;
+  for (; want[i] && want[i] == trace[i]; ++i) {}
+  return want[i] == trace[i];
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { put('u'); put(' '); }
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+// An awaiter that suspends: `s` suspended, `r` resumed, `a` destroyed.
+struct A {
+  int k;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+  int await_resume() { tick(); ev('r', k); return k; }
+  ~A() { ev('a', k); }
+};
+// A class that must stay where it was built: `+`, `-`; `X` when it moved.
+struct S {
+  int v;
+  const S* self;
+  S(int k) : v(k), self(this) { tick(); ++live; ev('+', v); }
+  S(const S& o) : v(o.v), self(this) { tick(); o.ok(); ++live; ev('c', v); }
+  ~S() { ok(); --live; ev('-', v); self = nullptr; }
+  void ok() const { if (self != this) ev('X', v); }
+  int add(int a, int b) const { ok(); ev('m', v); return v * 100 + a * 10 + b; }
+};
+int n(int k) { tick(); ev('n', k); return k; }
+// Runs `f`; `stop`: destroys it at that suspension instead.
+void run(G (*f)(), int stop = 0, int fail = 0) {
+  used = 0; trace[0] = 0; events = 0; throw_at = fail;
+  G g = f();
+  for (int i = 0; !g.h.done() && (stop == 0 || i < stop); ++i) g.h.resume();
+  g.h.destroy();
+  throw_at = 0;
+}
+struct Ag { S a; int k; S b; };
+struct Def { S a; int k; int j = k + 1; S z = S(j); };
+struct Num { int k; Num(int v) : k(v) { ev('N', k); } Num(const Num& o) : k(o.k) { ev('C', k); } };
+struct Nums { Num a; int b; Num c; };
+struct Own {
+  S a; int k;
+  static void* operator new(std::size_t n) { ev('w', 0); return ::operator new(n); }
+  static void operator delete(void* p) { ev('x', 0); ::operator delete(p); }
+};
+struct None {
+  S a;
+  None(int k) : a(k) {}
+  static void* operator new[](std::size_t) noexcept { ev('w', 0); return nullptr; }
+  static void operator delete[](void*) { ev('x', 0); }
+};
+struct Dv { S s; static int next; Dv() : s(next++) {} Dv(int k) : s(k) {} };
+int Dv::next = 7;
+int ag(const Ag& g) { g.a.ok(); g.b.ok(); ev('g', g.a.v + g.b.v); return g.k; }
+int def(const Def& g) { g.a.ok(); g.z.ok(); ev('g', g.a.v + g.z.v); return g.j; }
+alignas(16) char room[256];
+int failed = 0;
+void check(int id, G (*f)(), const char* want) {
+  run(f);
+  if (!failed && (!same(want) || live != 0)) failed = id;
+}
+G c0() { Ag g{S(1), co_await A{2}, S(3)}; ev('=', ag(g)); co_return; }
+G c1() { ev('=', ag(Ag{S(1), co_await A{2}, S(co_await A{3})})); co_return; }
+G c2() { Def g{S(1), co_await A{2}}; ev('=', def(g)); co_return; }
+G c3() { ev('=', def(Def{S(1), co_await A{2}})); co_return; }
+G c4() { S a[3] = {S(1), S(co_await A{2}), S(3)}; a[2].ok(); a[1].ok(); co_return; }
+G c5() { Ag a[2] = {{S(1), co_await A{2}, S(3)}, {S(4), n(5), S(co_await A{6})}}; ag(a[1]); co_return; }
+G c6() { Nums g{Num(1), co_await A{2}, Num(co_await A{3})}; ev('=', g.a.k + g.b + g.c.k); co_return; }
+G c7() { Ag g = n(1) ? Ag{S(1), co_await A{2}, S(3)} : Ag{S(4), co_await A{5}, S(6)}; ev('=', ag(g)); co_return; }
+G c8() { Ag* p = new Ag{S(1), co_await A{2}, S(3)}; ev('=', ag(*p)); delete p; co_return; }
+G c9() { Def* p = new Def{S(1), co_await A{2}}; ev('=', def(*p)); delete p; co_return; }
+G c10() { Own* p = new Own{S(1), co_await A{2}}; p->a.ok(); delete p; co_return; }
+G c11() { Ag* p = new (room) Ag{S(1), co_await A{2}, S(3)}; ev('=', ag(*p)); p->~Ag(); co_return; }
+G c12() { S* p = new S[2]{S(1), S(co_await A{2})}; p[1].ok(); delete[] p; co_return; }
+G c13() { Dv* p = new Dv[n(4)]{Dv(1), Dv(co_await A{2})}; p[3].s.ok(); delete[] p; co_return; }
+G c14() { None* p = new None[2]{None(1), None(co_await A{2})}; ev('=', p == nullptr); co_return; }
+G c15() { int* p = new int[co_await A{4}]{n(1), co_await A{2}, 5}; ev('=', p[0] + p[1]); ev('=', p[2] + p[3]); delete[] p; co_return; }
+int main() {
+  check(50, c0, "+1 s2 r2 +3 a2 g4 =2 -3 -1 ");
+  check(51, c1, "+1 s2 r2 s3 r3 +3 g4 =2 -3 -1 a3 a2 ");
+  check(52, c2, "+1 s2 r2 +3 a2 g4 =3 -3 -1 ");
+  check(53, c3, "+1 s2 r2 +3 g4 =3 -3 -1 a2 ");
+  check(54, c4, "+1 s2 r2 +2 +3 a2 -3 -2 -1 ");
+  check(55, c5, "+1 s2 r2 +3 +4 n5 s6 r6 +6 a6 a2 g0 -6 -4 -3 -1 ");
+  check(56, c6, "N1 s2 r2 s3 r3 N3 a3 a2 =6 ");
+  check(57, c7, "n1 +1 s2 r2 +3 a2 g4 =2 -3 -1 ");
+  check(58, c8, "+1 s2 r2 +3 a2 g4 =2 -3 -1 ");
+  check(59, c9, "+1 s2 r2 +3 a2 g4 =3 -3 -1 ");
+  check(60, c10, "w0 +1 s2 r2 a2 -1 x0 ");
+  check(61, c11, "+1 s2 r2 +3 a2 g4 =2 -3 -1 ");
+  check(62, c12, "+1 s2 r2 +2 a2 -2 -1 ");
+  check(63, c13, "n4 +1 s2 r2 +2 +7 +8 a2 -8 -7 -2 -1 ");
+  check(64, c14, "w0 =1 ");
+  check(65, c15, "s4 r4 n1 s2 r2 a2 a4 =3 =5 ");
+  return failed ? failed : 42;
+}

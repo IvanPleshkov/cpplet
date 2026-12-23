@@ -1479,6 +1479,7 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
         // relocating read's slot (`Variable::relocated_by_read`), which
         // the constructing store lends the member's address — `x` is
         // BUILT in the member ([dcl.init]/17.6.1), never imaged into it.
+        const std::size_t locals_before = current_fn_ ? current_fn_->locals.size() : 0;
         IrNodePtr decl = lower_var_decl(init_n);
         Variable* x = nullptr;
         if (current_fn_)
@@ -1494,6 +1495,9 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
         if (!x || !x->type)
             return placeholder(n, "frame initialization: the spilled local did not lower");
         unregister_temp(x);
+        if (place_n.kind == NodeKind::MemberAccess && place_n.children.size() > 1
+            && place_n.children[1])
+            take_extended_temps(*decl, init_n, place_n.children[1]->text, locals_before);
         auto vr = make_node(IrKind::VarRef, init_n);
         vr->var_ref = x;
         vr->type = x->type;

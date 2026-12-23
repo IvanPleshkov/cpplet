@@ -2504,11 +2504,6 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
     // funnel's `ArgShape`, read off `src` exactly as before.
     // #1403 — `cat` is `AsWritten` for every callsite that HAS an
     // argument AST; a synthesized argument states its category instead.
-    // #3284 — a coroutine's parameter object that lives in the frame.
-    if (src.kind == NodeKind::NamedCast && src.is_init_assign
-        && param_t->class_def->passed_by_address)
-        return bind_ref(std::move(arg), module_->types.reference_to(param_t, RefKind::RValue), src,
-                        RefBind::Initialise, nullptr);
     OwnedValue owned = own_into(std::move(arg), param_t, src,
                                 ConsumerKind::ByValueParam,
                                 SlotPolicy::FullExpr, cat);

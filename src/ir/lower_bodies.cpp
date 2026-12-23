@@ -170,8 +170,12 @@ void Lowerer::lower_bodies() {
         // receiver-class fallback chain at every BinaryOp.
         bind_callsites_in_body(*body_ast);
         nrvo_permitted_ = nrvo_scan(*body_ast);   // #2420
+        suspend_group_ = {};
+        suspend_ends_.clear();
+        suspend_labels_ = 0;
         IrNodePtr body = lower_stmt(*body_ast);
         nrvo_permitted_ = false;
+        if (body) finish_suspensions(*body);
         // Ctor prologue runs even without a mem-init-list — a
         // ctor whose source spells just `B() { ... }` still needs
         // implicit base default-ctor calls AND (#466) implicit

@@ -1,0 +1,97 @@
+// #3305, #3308, #3310 — a coroutine destroyed at a suspension in the middle of
+// an expression ends the operands and temporaries built so far, and nothing
+// else, in reverse order ([class.temporary]/4, [dcl.fct.def.coroutine]/12); so
+// does an exception out of an operand. Traces of clang 18, but for the
+// elements of a list on `destroy()`, which clang never ends (they are
+// complete objects: [dcl.init.aggr]/5, checks from 70 on).
+#include <coroutine>
+char trace[4096];
+int used = 0, live = 0, events = 0, throw_at = 0;
+void put(char c) { trace[used++] = c; trace[used] = 0; }
+void ev(char c, int k) { put(c); put(static_cast<char>('0' + k % 10)); put(' '); }
+void tick() { if (++events == throw_at) { put('!'); put(' '); throw 1; } }
+bool same(const char* want) {
+  int i = 0;
+  for (; want[i] && want[i] == trace[i]; ++i) {}
+  return want[i] == trace[i];
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { put('u'); put(' '); }
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+// An awaiter that suspends: `s` suspended, `r` resumed, `a` destroyed.
+struct A {
+  int k;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+  int await_resume() { tick(); ev('r', k); return k; }
+  ~A() { ev('a', k); }
+};
+// A class that must stay where it was built: `+`, `-`; `X` when it moved.
+struct S {
+  int v;
+  const S* self;
+  S(int k) : v(k), self(this) { tick(); ++live; ev('+', v); }
+  S(const S& o) : v(o.v), self(this) { tick(); o.ok(); ++live; ev('c', v); }
+  ~S() { ok(); --live; ev('-', v); self = nullptr; }
+  void ok() const { if (self != this) ev('X', v); }
+  int add(int a, int b) const { ok(); ev('m', v); return v * 100 + a * 10 + b; }
+};
+int n(int k) { tick(); ev('n', k); return k; }
+// Runs `f`; `stop`: destroys it at that suspension instead.
+void run(G (*f)(), int stop = 0, int fail = 0) {
+  used = 0; trace[0] = 0; events = 0; throw_at = fail;
+  G g = f();
+  for (int i = 0; !g.h.done() && (stop == 0 || i < stop); ++i) g.h.resume();
+  g.h.destroy();
+  throw_at = 0;
+}
+struct Ag { S a; int k; S b; };
+int two(S a, const S& b) { a.ok(); b.ok(); ev('f', a.v + b.v); return a.v; }
+S operator+(const S& a, const S& b) { a.ok(); b.ok(); return S(a.v + b.v); }
+int len(const S& s) { s.ok(); return s.v; }
+int failed = 0;
+void check(int id, const char* want) { if (!failed && (!same(want) || live != 0)) failed = id; }
+void early(int id, G (*f)(), int stop, const char* want) { run(f, stop); check(id, want); }
+void fails(int id, G (*f)(), int event, const char* want) { run(f, 0, event); check(id, want); }
+G c0() { ev('=', two(S(1), S(co_await A{2} + co_await A{3}))); co_return; }
+G c1() { S t(9); ev('=', len(S(1) + S(co_await A{2})) + (n(0) ? len(S(4)) : len(S(5))) + co_await A{6}); co_return; }
+G c2() { ev('=', (co_await A{0} && len(S(1))) || (len(S(2)) && co_await A{3})); co_return; }
+G c3() { ev('g', Ag{S(1), co_await A{2}, S(co_await A{3})}.k); co_return; }
+G c4() { S* p = new S[2]{S(1), S(co_await A{2})}; delete[] p; co_return; }
+G c5() { Ag* p = new Ag{S(1), co_await A{2}, S(3)}; delete p; co_return; }
+G c6() { S a[2] = {S(1), S(co_await A{2})}; a[1].ok(); co_return; }
+int main() {
+  early(50, c0, 1, "+1 s2 a2 -1 ");
+  early(51, c0, 2, "+1 s2 r2 s3 a3 a2 -1 ");
+  early(52, c1, 1, "+9 +1 s2 a2 -1 -9 ");
+  early(53, c1, 2, "+9 +1 s2 r2 +2 +3 n0 +5 s6 a6 -5 -3 -2 a2 -1 -9 ");
+  early(54, c2, 1, "s0 a0 ");
+  early(55, c2, 2, "s0 r0 +2 s3 a3 -2 a0 ");
+  fails(56, c0, 2, "+1 s2 ! a2 -1 u ");
+  fails(57, c0, 3, "+1 s2 r2 s3 ! a3 a2 -1 u ");
+  fails(58, c0, 4, "+1 s2 r2 s3 r3 ! a3 a2 -1 u ");
+  fails(59, c1, 3, "+9 +1 s2 ! a2 -1 -9 u ");
+  fails(60, c1, 4, "+9 +1 s2 r2 ! a2 -1 -9 u ");
+  fails(61, c1, 7, "+9 +1 s2 r2 +2 +3 n0 ! -3 -2 a2 -1 -9 u ");
+  fails(62, c2, 1, "s0 ! a0 u ");
+  fails(63, c2, 3, "s0 r0 +2 s3 ! a3 -2 a0 u ");
+  fails(64, c3, 1, "! u ");
+  fails(65, c3, 2, "+1 s2 ! a2 -1 u ");
+  fails(66, c4, 2, "+1 s2 ! a2 -1 u ");
+  fails(67, c4, 3, "+1 s2 r2 ! a2 -1 u ");
+  fails(68, c5, 2, "+1 s2 ! a2 -1 u ");
+  fails(69, c5, 3, "+1 s2 r2 ! a2 -1 u ");
+  early(70, c3, 1, "+1 s2 a2 -1 ");
+  early(71, c3, 2, "+1 s2 r2 s3 a3 a2 -1 ");
+  early(72, c4, 1, "+1 s2 a2 -1 ");
+  early(73, c5, 1, "+1 s2 a2 -1 ");
+  early(74, c6, 1, "+1 s2 a2 -1 ");
+  return failed ? failed : 42;
+}

@@ -1,0 +1,58 @@
+// #3284 — a class result of a `co_await` is taken before the next one in the
+// expression suspends: bound by the reference parameter of an operator,
+// passed by value to one (one object, no copy), and a library class as an
+// element of an array or a braced list. 42 under clang 18; g++ 13 has an
+// internal compiler error here (build_special_member_call, cp/call.cc:11096).
+#include <coroutine>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() {}
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+struct Channel { int next = 0, slot = 0; };   // one slot, overwritten by each suspension
+struct Aw {
+  Channel* c;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { c->slot = ++c->next; }
+};
+struct Str : Aw { std::string await_resume() { return std::string(3, static_cast<char>('0' + c->slot)); } };
+struct Up : Aw { std::unique_ptr<int> await_resume() { return std::make_unique<int>(c->slot); } };
+int live = 0, copies = 0;
+struct S {
+  int v;
+  S(int i) : v(i) { ++live; }
+  S(const S& o) : v(o.v) { ++live; ++copies; }
+  ~S() { --live; }
+  S operator+(const S& o) const { return S(v * 10 + o.v); }
+};
+bool operator<(S a, S b) { return a.v * 10 + b.v == 12; }
+struct Obj : Aw { S await_resume() { return S(c->slot); } };
+int failed = 0;
+void check(int n, bool b) { if (!failed && !b) failed = n; }
+G f() {
+  { Channel c; std::string s = co_await Str{&c} + co_await Str{&c}; check(50, s == "111222"); }
+  { Channel c; std::string s[2] = {co_await Str{&c}, co_await Str{&c}}; check(51, s[0] == "111" && s[1] == "222"); }
+  { Channel c; std::pair<std::string, std::string> s{co_await Str{&c}, co_await Str{&c}}; check(52, s.first == "111" && s.second == "222"); }
+  { Channel c; std::vector<std::string> s{co_await Str{&c}, co_await Str{&c}}; check(53, s[0] == "111" && s[1] == "222"); }
+  { Channel c; check(54, *co_await Up{&c} * 10 + *co_await Up{&c} == 12); }
+  { Channel c; S s = co_await Obj{&c} + co_await Obj{&c}; check(55, s.v == 12 && live == 1 && copies == 0); }
+  check(56, live == 0);
+  { Channel c; bool b = co_await Obj{&c} < co_await Obj{&c}; check(57, b && live == 0 && copies == 0); }
+}
+int main() {
+  G g = f();
+  while (!g.h.done()) g.h.resume();
+  g.h.destroy();
+  { G k = f(); k.h.resume(); k.h.destroy(); }   // a string of the first pair is alive
+  if (!failed && live != 0) return 58;
+  return failed ? failed : 42;
+}
