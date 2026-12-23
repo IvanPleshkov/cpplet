@@ -988,7 +988,9 @@ enum class IrKind {
                      // Array modes share the per-element callee and
                      // new_array_init_count; mode 6 reuses storage.
     Delete,          // children: [ptr]; `int_value == 1` marks the
-                     // array form (`delete[]`). Runs the dtor of the
+                     // array form (`delete[]`), `field_index == 1` the
+                     // global one (`::delete`: no class-scope `operator
+                     // delete` takes the storage). Runs the dtor of the
                      // pointee's dynamic class (with most-derived vbase
                      // tail). Array form runs that sequence on each
                      // element from base..base+N, where N comes from

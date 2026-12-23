@@ -1,0 +1,25 @@
+struct Arena { int used; };
+struct At { int k; };
+int calls = 0;
+alignas(8) unsigned char buf[64];
+void* operator new(decltype(sizeof 0), void* p) noexcept;
+void* operator new(decltype(sizeof 0) n, Arena* a) { a->used += (int)n; ++calls; return buf; }
+void* operator new(decltype(sizeof 0) n, int slot) { calls += 10; return buf + 8 * slot; }
+void* operator new(decltype(sizeof 0) n, void* p, At at) noexcept { calls += at.k; return p; }
+void* operator new(decltype(sizeof 0) n, Arena& a, int x, const char* s) { calls += 1000 * x + (s[0] - 'a'); return buf + 16; }
+void operator delete(void*, Arena*) { calls += 50000; }
+struct S { int v; explicit S(int x) : v(x) { if (x < 0) throw 1; } };
+int main() {
+    Arena a{0};
+    S* p = new (&a) S(5);
+    if ((void*)p != buf || a.used != 4 || calls != 1 || p->v != 5) return 50;
+    S* q = new (2) S(6);
+    if ((void*)q != buf + 16 || calls != 11 || q->v != 6) return 51;
+    S* r = new (static_cast<void*>(buf + 24), At{100}) S(7);
+    if ((void*)r != buf + 24 || calls != 111 || r->v != 7) return 52;
+    int* i = new (a, 1, "c") int(8);
+    if ((void*)i != buf + 16 || calls != 1113 || *i != 8) return 53;
+    try { new (&a) S(-1); return 54; } catch (int) {}
+    if (calls != 51114) return 55;
+    return 42;
+}

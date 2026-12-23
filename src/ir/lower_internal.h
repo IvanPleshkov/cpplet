@@ -4283,17 +4283,30 @@ private:
     // Re-route a heap-allocating `New` node through the pointee class's
     // own `operator new` ([expr.new]/9), leaving `out` untouched when
     // the class declares none. #689.
-    // `forced` / `extra_arg` (#2471): the allocation function a
+    // `forced` / `extra_args` (#2471): the allocation function a
     // new-placement of a class argument selected, and that argument;
     // `forced_dealloc` / `dealloc_extra`: its matching placement
     // deallocation function ([expr.new]/28-29), if any, and the same
     // argument lowered again for it.
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n,
                                        const Function* forced = nullptr,
-                                       IrNodePtr extra_arg = nullptr,
+                                       std::vector<PlacementArg> extra_args = {},
                                        const Function* forced_dealloc = nullptr,
-                                       IrNodePtr dealloc_extra = nullptr);
+                                       std::vector<PlacementArg> dealloc_extra = {});
+    IrNodePtr lower_new_with_placement_args(const Node& n);
+    // `::new` / `::delete`: the allocation or deallocation function is
+    // looked up in the global scope only ([expr.new]/12, [expr.delete]/9).
+    static bool is_global_form(const Node& n) {
+        return n.punct_id == PunctuatorId::ScopeResolution;
+    }
+    // The argument of the storage form, lowered before the form was known.
+    IrNodePtr placed_arg_;
     // #2471 — `new (std::nothrow) T(args)` and every new-placement whose
+    // One argument of a new-placement: its value and the expression.
+    struct PlacementArg {
+        IrNodePtr value;
+        const Node* ast = nullptr;
+    };
     // one argument is a named CLASS object: null when the argument is no
     // such object (an address: the placement form proper).
     IrNodePtr lower_new_with_class_placement_arg(const Node& n);

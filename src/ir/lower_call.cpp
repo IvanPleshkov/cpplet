@@ -1,6 +1,7 @@
 #include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
 #include <algorithm>
+#include "ir/allocation.h"
 #include "ir/callable_select.h"
 #include "semantics/fold_constants.h"  // #1500 — explicit(false)
 
@@ -251,9 +252,10 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
 // placement form itself (`::new (p) T`, which allocates nothing) never
 // reach here. #689.
 IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
-                                            const Function* forced, IrNodePtr extra_arg,
+                                            const Function* forced,
+                                            std::vector<PlacementArg> extra_args,
                                             const Function* forced_dealloc,
-                                            IrNodePtr dealloc_extra) {
+                                            std::vector<PlacementArg> dealloc_extra) {
     if (!out || out->kind != IrKind::New) return out;
     if (!forced && placement_new_pending_ == &n) return out;   // #2471
     const std::int64_t mode = out->int_value;
@@ -278,10 +280,11 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     bool opnew_aligned = false;
     Function* opnew = const_cast<Function*>(forced);
     std::vector<const Function*> class_decls;
+    const bool global = is_global_form(n);
     if (forced) {
         // #2471 — selected by the new-placement's argument (no alignment
         // argument: the forms with one are not considered here).
-    } else if (is_class) {
+    } else if (is_class && !global) {
         opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
             pointee->class_def, "operator new", extended_align, &opnew_aligned));
         if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
@@ -319,10 +322,10 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
         return al;
     };
     if (opnew_aligned) call->children.push_back(align_arg(*opnew, 1));
-    if (forced && extra_arg)
-        call->children.push_back(pass_arg(std::move(extra_arg), opnew->params[1]->type,
-                                          *n.children[0], InitCategory::AsWritten,
-                                          opnew, 1));
+    for (std::size_t i = 0; forced && i < extra_args.size(); ++i)
+        call->children.push_back(pass_arg(std::move(extra_args[i].value),
+                                          opnew->params[i + 1]->type, *extra_args[i].ast,
+                                          InitCategory::AsWritten, opnew, i + 1));
     auto place = make_node(IrKind::Convert, n);
     place->type = ptr_t;
     place->children.push_back(std::move(call));
@@ -364,7 +367,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     // ([expr.new]/28-29), chosen by the caller (none: none is called),
     // and given the placement argument again.
     const Function* dealloc = forced ? forced_dealloc
-        : new_init_dealloc_fn(is_class ? pointee->class_def : nullptr, &dealloc_sized,
+        : new_init_dealloc_fn(is_class && !global ? pointee->class_def : nullptr, &dealloc_sized,
                               extended_align, &dealloc_aligned);
     // #2419 — a scalar's initializer is a store through the pointer, which
     // needs it twice.
@@ -406,10 +409,11 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
                        : module_->types.pointer_to(module_->types.void_t());
         vp->children.push_back(checked_ref());
         call->children.push_back(std::move(vp));
-        if (forced && dealloc_extra && dealloc->params.size() == 2 && dealloc->params[1])
-            call->children.push_back(pass_arg(std::move(dealloc_extra),
-                                              dealloc->params[1]->type, *n.children[0],
-                                              InitCategory::AsWritten, dealloc, 1));
+        for (std::size_t i = 0; forced && i < dealloc_extra.size(); ++i)
+            call->children.push_back(pass_arg(std::move(dealloc_extra[i].value),
+                                              dealloc->params[i + 1]->type,
+                                              *dealloc_extra[i].ast,
+                                              InitCategory::AsWritten, dealloc, i + 1));
         if (dealloc_sized) {
             auto dsz = make_node(IrKind::IntConst, n);
             dsz->int_value = sizeof_of_type(pointee);
@@ -591,6 +595,36 @@ bool ctor_miss_is_certain(const Class* cls, std::size_t n_args) {
     }
     return any_ctor;
 }
+
+// How well parameter `i` (after the size) of the allocation function `f`
+// takes `v`; -1 when it does not. `ctor_param_score` gives every pair of
+// pointers one score, and here `operator new(std::size_t, void*)` stands
+// beside `operator new(std::size_t, Arena*)`: identity, then the
+// conversions of [conv.ptr] / [conv.qual], and nothing else.
+int placement_arg_score(const target::TargetInfo& ti, const Function& f, std::size_t i,
+                        const IrNode& v) {
+    const auto peel = [](TypePtr t) {
+        return t && t->kind == TypeKind::Reference ? t->pointee : t;
+    };
+    const Variable* param = i + 1 < f.params.size() ? f.params[i + 1].get() : nullptr;
+    const TypePtr to = param ? peel(param->type) : nullptr;
+    const TypePtr from = peel(v.type);
+    if (to && from && to->kind == TypeKind::Pointer && from->kind == TypeKind::Pointer
+        && to->pointee && from->pointee) {
+        if (to == from) return 65;
+        if (v.kind == IrKind::NullPtrConst) return 59;
+        if (to->pointee->kind == TypeKind::Void
+            && from->pointee->kind != TypeKind::Function)
+            return 58;
+        if (to->pointee->kind == TypeKind::Struct && from->pointee->kind == TypeKind::Struct
+            && callable_select::class_is_base_of(to->pointee->class_def,
+                                                 from->pointee->class_def))
+            return 59;
+        return -1;
+    }
+    return callable_select::ctor_param_score(ti, f, i, v.type, /*allow_udc=*/false,
+                                             v.kind == IrKind::NullPtrConst);
+}
 }  // namespace
 
 IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
@@ -634,7 +668,7 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     // [expr.new]/12: the class scope of T first; a class declaring the
     // name hides the global ones.
     std::vector<const Function*> class_decls;
-    if (elem->kind == TypeKind::Struct && elem->class_def)
+    if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
         ir::class_alloc_overloads(elem->class_def, want, class_decls);
     const Function* af = nullptr;
     for (const Function* f : class_decls)
@@ -704,7 +738,7 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
                 && af->params[1] && f->params[1]->type == af->params[1]->type;
         };
         std::vector<const Function*> del_decls;
-        if (elem->kind == TypeKind::Struct && elem->class_def)
+        if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
             ir::class_alloc_overloads(elem->class_def, "operator delete", del_decls);
         for (const Function* f : del_decls)
             if (matches(f)) { pdel = f; break; }
@@ -719,19 +753,172 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     }
     IrNodePtr del_arg = pdel ? lower_expr(arg_n) : nullptr;
     if (!del_arg) pdel = nullptr;
-    return apply_class_operator_new(std::move(out), n, af, std::move(arg_ir),
-                                    pdel, std::move(del_arg));
+    std::vector<PlacementArg> args, del_args;
+    args.push_back({std::move(arg_ir), &arg_n});
+    if (pdel) del_args.push_back({std::move(del_arg), &arg_n});
+    return apply_class_operator_new(std::move(out), n, af, std::move(args),
+                                    pdel, std::move(del_args));
+}
+
+// [expr.new]/19 — a new-placement whose arguments select an allocation
+// function of the program: `new (&arena) T`, `new (p, tag) T`. Null when
+// the storage form `operator new(std::size_t, void*)` is the one, whose
+// address the caller builds at; `placed_arg_` then holds the argument if
+// it had to be lowered to tell.
+IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
+    std::vector<const Node*> args;
+    if (n.children[0]->kind == NodeKind::CommaExpr) {
+        for (const auto& c : n.children[0]->children) if (c) args.push_back(c.get());
+    } else {
+        args.push_back(n.children[0].get());
+    }
+    const Node& type_n = *n.children[1];
+    // `S[n]` has no type of its own: its bound is a run-time value.
+    const Node* elem_n = &type_n;
+    while (elem_n->kind == NodeKind::ArrayType && !elem_n->children.empty() && elem_n->children[0])
+        elem_n = elem_n->children[0].get();
+    TypePtr elem = lower_type(*elem_n);
+    const bool array = elem_n != &type_n || (elem && elem->kind == TypeKind::Array);
+    while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
+    if (!elem) return nullptr;
+    const std::string_view want = array ? "operator new[]" : "operator new";
+    const auto is_storage_form = [](const Function& f) {
+        return !f.owning_class && f.params.size() == 2 && f.params[1] && f.params[1]->type
+            && f.params[1]->type->kind == TypeKind::Pointer && f.params[1]->type->pointee
+            && f.params[1]->type->pointee->kind == TypeKind::Void;
+    };
+    std::vector<const Function*> named, candidates;
+    if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
+        ir::class_alloc_overloads(elem->class_def, want, named);
+    if (named.empty()) {
+        for (const Function* f : module_->functions_named(nullptr, want)) named.push_back(f);
+    }
+    bool program_owned = false;
+    for (const Function* f : named) {
+        if (!f || f->params.size() != args.size() + 1) continue;
+        const bool defined = f->body || f->has_pending_definition
+            || (f->ast_back && f->ast_back->kind == NodeKind::FuncDef);
+        if (!defined && !is_storage_form(*f)) continue;
+        candidates.push_back(f);
+        program_owned |= defined && !is_storage_form(*f);
+    }
+    if (!program_owned) {
+        if (args.size() == 1) return nullptr;
+        return placeholder(n, "no usable `operator new` takes the arguments of this "
+                              "new-placement");
+    }
+    std::vector<PlacementArg> lowered;
+    for (const Node* a : args) {
+        lowered.push_back({lower_expr(*a), a});
+        if (!lowered.back().value) return placeholder(n, "new-placement argument didn't lower");
+    }
+    // The implicit `(std::size_t, void*)` form is a candidate whether or
+    // not <new> declares it here.
+    const Function* best = nullptr;
+    int best_score = -1;
+    bool tie = false;
+    for (const Function* f : candidates) {
+        int total = 0;
+        for (std::size_t i = 0; i < lowered.size() && total >= 0; ++i) {
+            const int score = placement_arg_score(module_->target.info, *f, i,
+                                                  *lowered[i].value);
+            total = score < 0 ? -1 : total + score;
+        }
+        if (total < 0) continue;
+        if (total == best_score) tie = true;
+        if (total > best_score) { best = f; best_score = total; tie = false; }
+    }
+    if (args.size() == 1 && (!best || is_storage_form(*best))) {
+        placed_arg_ = std::move(lowered[0].value);
+        return nullptr;
+    }
+    if (!best || tie)
+        return placeholder(n, "no single `operator new` fits the arguments of this "
+                              "new-placement");
+    if (array)
+        return placeholder(n, "unsupported: an array new-expression whose new-placement "
+                              "selects a user-defined `operator new[]` (#2471)");
+    // The new-expression without its new-placement, as above.
+    Node& mn = const_cast<Node&>(n);
+    NodePtr held = std::move(mn.children[0]);
+    mn.children.erase(mn.children.begin());
+    mn.is_pack = false;
+    mn.int_value = 0;
+    const Node* held_pending = placement_new_pending_;
+    placement_new_pending_ = &n;
+    IrNodePtr out = lower_new_expr(mn);
+    placement_new_pending_ = held_pending;
+    mn.is_pack = true;
+    mn.int_value = 4;
+    mn.children.insert(mn.children.begin(), std::move(held));
+    if (!out) return out;
+    // [expr.new]/28-29 — the placement deallocation function with the same
+    // extra parameters; its arguments are read again, so only names,
+    // addresses of names and literals are handed on.
+    const Function* pdel = nullptr;
+    const auto repeatable = [](const Node* a) {
+        while (a->kind == NodeKind::ParenExpr && a->children.size() == 1 && a->children[0])
+            a = a->children[0].get();
+        if (a->kind == NodeKind::UnaryOp && a->punct_id == PunctuatorId::Amp
+            && !a->resolved_decl && a->children.size() == 1 && a->children[0])
+            a = a->children[0].get();
+        switch (a->kind) {
+            case NodeKind::NameRef: case NodeKind::QualifiedName:
+            case NodeKind::IntegerLit: case NodeKind::BoolLit: case NodeKind::CharLit:
+            case NodeKind::StringLit: case NodeKind::NullPtrLit:
+                return true;
+            default:
+                return false;
+        }
+    };
+    if (std::all_of(args.begin(), args.end(), repeatable)) {
+        std::vector<const Function*> dels;
+        if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
+            ir::class_alloc_overloads(elem->class_def, "operator delete", dels);
+        if (dels.empty()) {
+            for (const Function* f : module_->functions_named(nullptr, "operator delete"))
+                dels.push_back(f);
+        }
+        for (const Function* f : dels) {
+            if (!f || f->params.size() != best->params.size()) continue;
+            bool same = true;
+            for (std::size_t i = 1; i < f->params.size(); ++i)
+                same = same && f->params[i] && best->params[i]
+                    && f->params[i]->type == best->params[i]->type;
+            if (same) { pdel = f; break; }
+        }
+    }
+    std::vector<PlacementArg> del_args;
+    for (std::size_t i = 0; pdel && i < args.size(); ++i) {
+        del_args.push_back({lower_expr(*args[i]), args[i]});
+        if (!del_args.back().value) { pdel = nullptr; del_args.clear(); }
+    }
+    return apply_class_operator_new(std::move(out), n, best, std::move(lowered),
+                                    pdel, std::move(del_args));
 }
 
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
+    // The array form's allocation is chosen by the executors, by type.
+    if (is_global_form(n) && !n.is_pack && n.children[0]
+        && n.children[0]->kind == NodeKind::ArrayType) {
+        const TypePtr t = lower_type(*n.children[0]);
+        if (ir::AllocationRules::class_declares(t, "operator new[]")
+            || ir::AllocationRules::class_declares(t, "operator delete[]"))
+            return placeholder(n, "unsupported: `::new` of an array whose class declares its "
+                                  "own `operator new[]` or `operator delete[]`");
+    }
     // #2471 — [expr.new]/16-19: a new-placement is the extra arguments of
     // the allocation function call; one whose argument is a class object
     // (`std::nothrow`) selects `operator new(std::size_t, const
     // std::nothrow_t&)`, not the placement form's address.
     if (n.is_pack && n.int_value == 4 && n.children.size() >= 2 && n.children[0]
         && n.children[1]) {
-        if (IrNodePtr r = lower_new_with_class_placement_arg(n)) return r;
+        placed_arg_ = nullptr;
+        if (n.children[0]->kind != NodeKind::CommaExpr) {
+            if (IrNodePtr r = lower_new_with_class_placement_arg(n)) return r;
+        }
+        if (IrNodePtr r = lower_new_with_placement_args(n)) return r;
     }
     // Placement-new: `::new ((void*)p) T(args)` — parser flagged
     // the NewExpr with `is_pack` + `int_value == 4` and prepended
@@ -757,7 +944,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // a by-address class with NO pointer conversion, which is
         // ill-formed C++.
         IrNodePtr place_ir =
-            decay(contextual_convert(lower_expr(place_n),
+            decay(contextual_convert(placed_arg_ ? std::move(placed_arg_) : lower_expr(place_n),
                                      BuiltinOperand::Pointer,
                                      "placement-new address", place_n),
                   "placement-new address", place_n);
@@ -1575,7 +1762,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         out->children.push_back(std::move(count));
         if (placement) {
             const Node& place = *n.children[0];
-            auto address = decay(contextual_convert(lower_expr(place),
+            auto address = decay(contextual_convert(placed_arg_ ? std::move(placed_arg_) : lower_expr(place),
                 BuiltinOperand::Pointer, "placement-new address", place),
                 "placement-new address", place);
             if (!address) return placeholder(n, "placement-new: place didn't lower");
@@ -2402,7 +2589,15 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     // and then hands the storage to it instead of to the built-in
     // free path. Looked up on the STATIC pointee type; the array form
     // would need `operator delete[]` and is left alone.
-    if (out->int_value == 0 && ptr && ptr->type
+    if (is_global_form(n)) {
+        const TypePtr t = ptr && ptr->type && ptr->type->kind == TypeKind::Pointer
+                              ? ptr->type->pointee : nullptr;
+        if (n.is_pack && (ir::AllocationRules::class_declares(t, "operator new[]")
+                          || ir::AllocationRules::class_declares(t, "operator delete[]")))
+            return placeholder(n, "unsupported: `::delete[]` of an array whose class declares "
+                                  "its own `operator new[]` or `operator delete[]`");
+        if (!n.is_pack) out->field_index = 1;
+    } else if (out->int_value == 0 && ptr && ptr->type
         && ptr->type->kind == TypeKind::Pointer
         && ptr->type->pointee
         && ptr->type->pointee->kind == TypeKind::Struct) {

@@ -925,12 +925,14 @@ void FunctionBuilder::delete_object(const IrNode& n) {
             for (const ir::Function* m : c->methods)
                 if (m && m->is_destructor && m->is_virtual && (!dtor || m->owning_class == c)) dtor = m;
         if (dtor) {
-            delete_virtual(p, *dtor, n);
+            if (n.field_index == 1) delete_virtual_globally(p, *dtor, t, n);
+            else delete_virtual(p, *dtor, n);
             jump(done);
             at(done);
             return;
         }
-        ir::Deallocation d = mb_.alloc.object_delete(t, n.callee);
+        ir::Deallocation d = n.field_index == 1 ? mb_.alloc.global_object_delete(t, true)
+                                                : mb_.alloc.object_delete(t, n.callee);
         if (d.fn && !d.fn->body) d = {};
         const auto free = [&] { call_deallocation(d, p, constant(pint, static_cast<std::int64_t>(size)), t, &n); };
         if (!n.bool_value) guarded(free, [&] { destroy(o, &n); });

@@ -41,6 +41,9 @@ public:
     // The `operator delete` of `delete p` for an object of type `t` (its
     // dynamic type). `named`: the class one the lowering recorded.
     Deallocation object_delete(TypePtr t, const Function* named) const;
+    // The one of `::delete p` ([expr.delete]/9): no class scope is searched.
+    // `size_known`: the object's size is `t`'s (no virtual destructor).
+    Deallocation global_object_delete(TypePtr t, bool size_known) const;
 
 private:
     Deallocation class_array_delete(TypePtr t) const;

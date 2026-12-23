@@ -1,0 +1,58 @@
+// `::new` and `::delete` search no class for the allocation functions
+#include <cstddef>
+#include <new>
+int own_new = 0, own_del = 0, all_new = 0, all_del = 0, gone = 0;
+alignas(16) static unsigned char arena[1024];
+static std::size_t used = 0;
+void* operator new(std::size_t n) { ++all_new; void* p = arena + used; used += (n + 15) / 16 * 16; return p; }
+void operator delete(void*) noexcept { ++all_del; }
+void operator delete(void*, std::size_t) noexcept { ++all_del; }
+struct S {
+    int v;
+    S(int x) : v(x) { if (x < 0) throw 1; }
+    ~S() { ++gone; }
+    static void* operator new(std::size_t) { ++own_new; static int st[8]; return st; }
+    static void* operator new(std::size_t, void* p) { own_new += 10; return p; }
+    static void operator delete(void*) { ++own_del; }
+};
+struct Pad { virtual ~Pad() {} long long z = 1; };
+struct B { virtual ~B() { ++gone; } int b = 2; static void operator delete(void*) { ++own_del; } };
+struct D : Pad, B { ~D() { gone += 10; } int d = 3; static void operator delete(void*) { own_del += 100; } };
+template <class T> T* make(int v) { return ::new T(v); }
+template <class T> void drop(T* p) { ::delete p; }
+int main() {
+    S* a = new S(1);
+    if (own_new != 1 || all_new != 0) return 50;
+    delete a;
+    if (own_del != 1 || gone != 1) return 51;
+    S* b = ::new S(2);
+    if (own_new != 1 || all_new != 1 || b->v != 2) return 52;
+    ::delete b;
+    if (own_del != 1 || all_del != 1 || gone != 2) return 53;
+    alignas(S) unsigned char buf[sizeof(S)];
+    S* c = ::new (static_cast<void*>(buf)) S(3);
+    if (own_new != 1 || (void*)c != buf || c->v != 3) return 54;
+    c->~S();
+    S* c2 = new (static_cast<void*>(buf)) S(4);
+    if (own_new != 11 || c2->v != 4) return 55;
+    try { ::new S(-1); return 56; } catch (int) {}
+    if (own_del != 1 || all_del != 2 || all_new != 2) return 57;
+    gone = 0;
+    drop(make<S>(7));
+    if (own_del != 1 || all_del != 3 || all_new != 3 || gone != 1) return 58;
+    B* d = new D;
+    gone = 0;
+    ::delete d;
+    if (own_del != 1 || all_del != 4 || gone != 11) return 59;
+    delete static_cast<B*>(new D);
+    if (own_del != 101 || all_del != 4) return 60;
+    B* none = nullptr;
+    ::delete none;
+    if (all_del != 4) return 61;
+    int* i = ::new int[3]{1, 2, 3};
+    const int sum = i[0] + i[1] + i[2];
+    ::delete[] i;
+    int k = 1;
+    if (k) ::delete ::new int(1);
+    return sum == 6 ? 42 : 62;
+}

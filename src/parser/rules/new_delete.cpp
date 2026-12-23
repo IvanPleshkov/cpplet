@@ -27,6 +27,16 @@ public:
     // (`new (p) T[N]{…}` — offsets 0..4 from the `new` pivot, #687).
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
+        // `global-new-prefix` left the `::` on the keyword.
+        const Node* kw = peek(p, i);
+        const PunctuatorId global = kw ? kw->punct_id : PunctuatorId::Invalid;
+        RuleResult r = parse(p, i);
+        if (r.replacement) r.replacement->punct_id = global;
+        return r;
+    }
+
+private:
+    RuleResult parse(Node& p, std::size_t i) const {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
         // `::new` — optional global-scope prefix on a new-expression.
@@ -417,9 +427,10 @@ public:
         if (!dc || dc->kind != NodeKind::TokenPunct
             || dc->punct_id != PunctuatorId::ScopeResolution) return {};
         const Node* nw = peek(p, i, 1);
-        if (!is_kw(nw, KeywordId::New)) return {};
+        if (!is_kw(nw, KeywordId::New) && !is_kw(nw, KeywordId::Delete)) return {};
         auto rep = fresh(NodeKind::TokenKw, *dc, *nw);
-        rep->keyword_id = KeywordId::New;
+        rep->keyword_id = nw->keyword_id;
+        rep->punct_id = PunctuatorId::ScopeResolution;
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
@@ -455,12 +466,14 @@ public:
             if (!e || !is_expr_kind(e->kind)) return {};
             auto rep = fresh(NodeKind::DeleteExpr, *k, *e);
             rep->is_pack = true;
+            rep->punct_id = k->punct_id;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `delete expr`.
         if (is_expr_kind(second->kind)) {
             auto rep = fresh(NodeKind::DeleteExpr, *k, *second);
+            rep->punct_id = k->punct_id;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }

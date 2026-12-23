@@ -75,6 +75,15 @@ Deallocation AllocationRules::object_delete(TypePtr t, const Function* named) co
     return d;
 }
 
+Deallocation AllocationRules::global_object_delete(TypePtr t, bool size_known) const {
+    Deallocation d;
+    const bool ext = extended_align(t);
+    d.fn = replaced_.select_dealloc(false, ext, size_known, &d.sized);
+    d.sized = d.fn && d.sized;
+    d.aligned = d.fn && ext;
+    return d;
+}
+
 const Function* forwarded_alloc_fn(const Function& fn, const ReplacedAllocFns& r, std::size_t& align_arg) {
     align_arg = 0;
     const AllocFnForm form = alloc_fn_form(fn);

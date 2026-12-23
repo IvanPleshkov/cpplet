@@ -498,6 +498,24 @@ void FunctionBuilder::delete_virtual(Reg p, const ir::Function& d, const IrNode&
     emit(Op::CallPtr, Ty::None, kNoReg).args = {f, p};
 }
 
+void FunctionBuilder::delete_virtual_globally(Reg p, const ir::Function& d, TypePtr t, const IrNode& n) {
+    const ir::Class* c = d.owning_class;
+    const std::int64_t slot = ir::virtual_member_offset(&d);
+    if (slot < 0 || !c) unsupported(&n, "a virtual call of a function without a vtable slot");
+    const Reg vptr = load_at(Ty::Ptr, p, c->layout.record.vptr_offset);
+    const Reg whole = op(Op::PtrAdd, Ty::Ptr, p,
+                         load_at(pointer_int(*mb_.out), vptr, -2 * static_cast<std::int64_t>(byte_size(*mb_.out, Ty::Ptr))));
+    ir::Deallocation dealloc = mb_.alloc.global_object_delete(t, false);
+    if (dealloc.fn && !dealloc.fn->body) dealloc = {};
+    // The dynamic type's size is not known here.
+    if (dealloc.sized) unsupported(&n, "`::delete` through a virtual destructor with only a sized `operator delete`");
+    const auto free = [&] { call_deallocation(dealloc, whole, constant(pointer_int(*mb_.out), 0), t, &n); };
+    guarded(free, [&] {
+        emit(Op::CallPtr, Ty::None, kNoReg).args = {load_at(Ty::Ptr, vptr, slot), p};
+    });
+    free();
+}
+
 // ---- RTTI -------------------------------------------------------------------
 
 Val FunctionBuilder::type_id(const IrNode& n) {

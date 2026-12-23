@@ -320,6 +320,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             break;
         case IrKind::Delete:
             if (n.bool_value) out << " storage";
+            if (n.field_index == 1) out << " global";
             break;
         case IrKind::ZeroFill:
             // #2300 T7d-3 — a base subobject's zero step (its non-virtual

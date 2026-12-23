@@ -510,6 +510,8 @@ private:
     Val convert_to_virtual_base(const IrNode& n, const IrNode& e);
     Val virtual_call(const IrNode& n, const Place* built_at = nullptr);
     void delete_virtual(Reg p, const ir::Function& dtor, const IrNode& n);
+    // `::delete p`: the complete destructor, then the global function.
+    void delete_virtual_globally(Reg p, const ir::Function& dtor, TypePtr t, const IrNode& n);
     Val type_id(const IrNode& n);
     Val dynamic_cast_(const IrNode& n);
 

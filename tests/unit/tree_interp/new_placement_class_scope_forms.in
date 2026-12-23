@@ -1,0 +1,39 @@
+// class-scope placement forms, a class argument beside others, plain storage form
+#include <new>
+struct Pool { alignas(8) unsigned char b[64]; int n = 0; int freed = 0; };
+struct Base { int z = 3; };
+struct D : Base {};
+int hits = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 9) throw 9; }
+    static void* operator new(std::size_t s, Pool& p) { void* r = p.b + p.n; p.n += (int)s; ++hits; return r; }
+    static void* operator new(std::size_t, void* p) { hits += 100; return p; }
+    static void* operator new(std::size_t, Pool& p, int k) { hits += k; return p.b + 32; }
+    static void operator delete(void*, Pool& p, int k) { p.freed += k; }
+};
+void* operator new(std::size_t, Base* b, int) { static int st[4]; hits += b->z; return st; }
+int main() {
+    Pool p;
+    T* a = new (p) T(1);
+    if (hits != 1 || (void*)a != p.b || a->v != 1) return 50;
+    T* b = new (static_cast<void*>(p.b + 8)) T(2);
+    if (hits != 101 || (void*)b != p.b + 8 || b->v != 2) return 51;
+    T* c = new (p, 7) T(3);
+    if (hits != 108 || (void*)c != p.b + 32 || c->v != 3) return 52;
+    try { new (p, 5) T(9); return 53; } catch (int e) { if (e != 9) return 54; }
+    if (p.freed != 5) return 55;
+    D d; hits = 0;
+    int* q = new (&d, 1) int(4);
+    if (hits != 3 || *q != 4) return 56;
+    int buf[2];
+    int side = 0;
+    int* r = new ((side++, buf + 1)) int(6);
+    if (side != 1 || r != buf + 1 || buf[1] != 6) return 57;
+    int* w = ::new (buf) int(8);
+    if (w != buf || buf[0] != 8) return 58;
+    int* nt = new (std::nothrow) int(5);
+    if (*nt != 5) return 59;
+    delete nt;
+    return 42;
+}

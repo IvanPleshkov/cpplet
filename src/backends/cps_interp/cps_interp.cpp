@@ -8002,7 +8002,10 @@ private:
                             // class here, so through a virtual destructor
                             // that is the most-derived object's size.
                             Deallocation od;
-                            if (!c.flag) {
+                            if (!c.flag && c.node && c.node->field_index == 1) {
+                                od = alloc_rules().global_object_delete(
+                                    pe, !has_virtual_destructor(pe->class_def));
+                            } else if (!c.flag) {
                                 od = alloc_rules().object_delete(pe, c.node ? c.node->callee : nullptr);
                             } else {
                                 od.fn = find_class_alloc_fn(pe->class_def, "operator delete[]");
