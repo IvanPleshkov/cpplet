@@ -1164,7 +1164,28 @@ struct CopyabilityState {
     // read; a trait folded before the pipeline's last fold waits for a
     // later one instead of answering from it.
     bool pending = false;
+    // [class.default.ctor]/3: the default constructor is not user-provided, no member has
+    // an initializer, and those of the bases and members are trivial too. A deleted one is
+    // not eligible ([special]/6), a private one is.
+    bool default_ctor_trivial = true;
 };
+
+// `int x = 1;`, `int b : 3 = 1;`
+bool has_member_initializer(const Node& member) {
+    return member.children.size() > (member.kind == NodeKind::BitFieldDecl ? 3u : 2u);
+}
+
+bool declares_member_initializer(const Node& class_body) {
+    std::vector<DataMember> members;
+    collect_data_members(class_body, members);
+    for (const DataMember& m : members)
+        if (m.decl && has_member_initializer(*m.decl)) return true;
+    for (const auto& c : class_body.children)
+        if (c && c->kind == NodeKind::ClassDecl && !c->children.empty() && c->children[0]
+            && c->children[0]->kind == NodeKind::ClassBody
+            && declares_member_initializer(*c->children[0])) return true;
+    return false;
+}
 
 // Does `type` name a class template specialisation (`Box<int>`,
 // `std::unique_ptr<int>`)?
@@ -1260,11 +1281,31 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         return type;
     };
     KeywordId access = default_member_access(*body);
+    bool declares_ctor = false, declares_default_ctor = false;
     for (const auto& child : body->children) {
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
         const Node* fn = peel_member(child.get());
         if (!fn) continue;
+        // An anonymous union's member with an initializer.
+        if (fn->kind == NodeKind::ClassDecl && !fn->children.empty() && fn->children[0]
+            && fn->children[0]->kind == NodeKind::ClassBody
+            && declares_member_initializer(*fn->children[0])) {
+            result.default_ctor_trivial = false;
+        }
+        const Node* const plain = fn->kind == NodeKind::TemplateDecl
+            ? template_wrapped_decl(*fn) : fn;
+        if (plain && is_ctor_node(*plain)) {
+            declares_ctor = true;
+            const auto params = std::find_if(plain->children.begin(), plain->children.end(),
+                [](const NodePtr& c) { return c && c->kind == NodeKind::ParamList; });
+            if (plain == fn && (params == plain->children.end()
+                || std::all_of((*params)->children.begin(), (*params)->children.end(),
+                       [](const NodePtr& p) { return p && p->children.size() >= 3; }))) {
+                declares_default_ctor = true;
+                if (!fn->is_defaulted || fn->is_deleted) result.default_ctor_trivial = false;
+            }
+        }
         if (fn->kind == NodeKind::TemplateDecl) {
             result.has_member_templates = true;
             continue;
@@ -1441,6 +1482,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv) {
         result.known &= sub.known;
         result.pending |= sub.pending;
+        result.default_ctor_trivial &= sub.default_ctor_trivial;
         result.assignment_proof_known &= sub.assignment_proof_known && !sub.has_member_templates;
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
@@ -1563,6 +1605,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     for (const DataMember& member : members) {
         if (!member.decl || member.decl->children.empty()) { result.known = false; continue; }
+        if (has_member_initializer(*member.decl)) result.default_ctor_trivial = false;
         const Node* type = member_type(member.decl->children[0].get());
         bool constant = false, volatile_member = false;
         while (type && (type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ArrayType)
@@ -1617,6 +1660,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)
             result.known = false;
     }
+    if (declares_ctor && !declares_default_ctor) result.default_ctor_trivial = false;
     // Determine the implicit copy signature from ALL subobjects before
     // selecting any operation; field order cannot change eligibility.
     for (CopyOperation op : {CopyOperation::CopyCtor, CopyOperation::CopyAssign}) {
@@ -1634,12 +1678,31 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // virtual itself (stamped where it is declared, and carried in from a
     // base's), never about other virtual functions or virtual bases.
     if (has_virtual_member(*body) || declares_virtual_base(cls)) {
+        result.default_ctor_trivial = false;
         for (std::size_t i = 0; i < result.operations.size(); ++i) {
             if (i == index(CopyOperation::Dtor)) continue;
             for (auto& op : result.operations[i]) op.trivial = false;
         }
     }
     return result;
+}
+
+// Has the class `type` a trivial default constructor? Unknown for a class not seen yet.
+std::optional<bool> default_ctor_trivial(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType)
+            && !t->children.empty()) t = t->children[0].get();
+        else break;
+    }
+    const Declaration* cls = t ? class_decl_for_type(*t, st, scope, st.instance_registry()) : nullptr;
+    if (!cls || cls->is_dependent || cls->is_template || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return std::nullopt;
+    const CopyabilityState state = copyability_state(cls, st, 0);
+    if (state.pending && !t_final_fold) return std::nullopt;
+    if (!state.default_ctor_trivial) return false;
+    return state.known ? std::optional<bool>(true) : std::nullopt;
 }
 
 std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, const Scope* scope) {
@@ -5068,6 +5131,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // scalar types too, but `classify` tags them `Enum` rather
             // than `None`, so they need their own arm here or they fall
             // into the false branch below (#456).
+            if (name == "__is_trivial" && cf.kind == ClassFlavour::None) {
+                const NodePtr type = denoted_type(*args.children[0]);
+                const Node* t = type ? ast_helpers::peel_cv(type.get()) : nullptr;
+                if (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::FunctionType
+                          || (t->kind == NodeKind::BuiltinType
+                              && t->keyword_id == KeywordId::Void)))
+                    return make_bool_lit(false, call);
+            }
             return make_bool_lit(true, call);
         }
         if (cf.kind != ClassFlavour::ClassOrStruct
@@ -5119,6 +5190,21 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
             }
             if (constrained) return nullptr;
+        }
+        // [class.prop]/2: trivially copyable, and every eligible default constructor
+        // trivial, those of the members included.
+        if (name == "__is_trivial") {
+            const Node* t = strip_cv(args.children[0].get());
+            if (const Node* element = t ? subscript_array_element(t) : nullptr) t = element;
+            const std::optional<bool> copyable =
+                t ? type_trivially_copyable(*t, st, scope) : std::nullopt;
+            if (!copyable && !t_final_fold) return nullptr;
+            if (copyable) {
+                if (!*copyable) return make_bool_lit(false, call);
+                const std::optional<bool> constructor = default_ctor_trivial(*t, st, scope);
+                if (!constructor && !t_final_fold) return nullptr;
+                if (constructor) return make_bool_lit(*constructor, call);
+            }
         }
         // Trivially-X is broken by a user ctor/dtor OR a virtual member
         // (vptr) anywhere in the class or its bases. A union is scanned
@@ -5288,6 +5374,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         bool undecided = false;
         const bool value = can_construct_type(*target, ctor_args, st,
             enclosing_scope, trivial, nothrow, false, &undecided);
+        if (!undecided && value && trivial && ctor_args.empty()) {
+            const std::optional<bool> constructor =
+                default_ctor_trivial(*target, st, enclosing_scope);
+            if (!constructor && !t_final_fold) {
+                const Declaration* cls = class_decl_for_type(*target, st, enclosing_scope,
+                                                             st.instance_registry());
+                if (cls && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl)
+                    return nullptr;
+            }
+            if (constructor == false) return make_bool_lit(false, call);
+        }
         return undecided ? nullptr : make_bool_lit(value, call);
     }
     // #2872 / #780 — [meta.rel]: whether INVOKE(declval<Fn>(),

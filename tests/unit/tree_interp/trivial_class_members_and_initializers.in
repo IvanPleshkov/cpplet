@@ -1,0 +1,42 @@
+// [class.prop]/2, [class.default.ctor]/3: a trivial class is trivially copyable and its
+// default constructor is trivial, which a member initializer or a member's own constructor
+// prevents.
+#include <type_traits>
+struct Plain { char c; int i; };
+struct Assigns { int x; Assigns& operator=(const Assigns&) { return *this; } };
+struct Ctor { Ctor() : v(1) {} int v; };
+struct Holds { Ctor c; };
+struct Derives : Ctor {};
+struct Init { int x = 1; };
+struct BitInit { int x : 3 = 1; };
+struct HoldsInit { Init i[2]; };
+struct AnonymousInit { union { int a = 1; float b; }; int c; };
+struct Anonymous { union { int a; float b; }; int c; };
+struct Defaulted { Defaulted() = default; Defaulted(int) {} int x; };
+struct AllDefault { AllDefault(int = 0) {} };
+struct OtherCtor { OtherCtor(int) {} int x; };
+struct Later { Later(); int x; };
+Later::Later() = default;
+class Private { Private() = default; int x; };
+template<class T> struct Box { T t; };
+template<class T> constexpr bool triv = std::is_trivial_v<T>;
+template<class T> constexpr bool ctor = std::is_trivially_default_constructible_v<T>;
+
+int main() {
+    if (!triv<Plain> || !ctor<Plain>) return 50;
+    if (triv<Assigns> || std::is_trivially_copyable_v<Assigns> || !ctor<Assigns>) return 51;
+    if (triv<Ctor> || triv<Holds> || triv<Derives>) return 52;
+    if (ctor<Ctor> || ctor<Holds> || ctor<Derives>) return 53;
+    if (triv<Init> || triv<BitInit> || triv<HoldsInit>) return 54;
+    if (ctor<Init> || ctor<BitInit> || ctor<HoldsInit>) return 55;
+    if (triv<AnonymousInit> || !triv<Anonymous>) return 56;
+    if (!triv<Defaulted> || !ctor<Defaulted>) return 57;
+    if (triv<AllDefault> || ctor<AllDefault>) return 58;
+    if (triv<OtherCtor> || ctor<OtherCtor>) return 59;
+    if (triv<Later> || ctor<Later>) return 60;
+    if (!triv<Box<int>> || triv<Box<Init>> || ctor<Box<Ctor>>) return 61;
+    if (!std::is_trivially_copyable_v<Holds> || !std::is_trivially_copyable_v<Init>) return 62;
+    if (!triv<int> || !triv<Plain[3]> || triv<int&> || triv<void>) return 63;
+    if (!triv<Private> || ctor<Private>) return 64;
+    return 42;
+}
