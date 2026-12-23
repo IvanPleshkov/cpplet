@@ -163,6 +163,9 @@ public:
     // instance's default member initializer outside a constructor that uses
     // it. The caller seeds it narrowly; in doubt a body stays unreached.
     bool instantiated_only = false;
+    // With it: an object of an instance class whose storage build evaluates
+    // the default member initializers (no constructor owns them) uses them.
+    bool storage_uses_nsdmis = false;
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
     // docs/design/on-use-units.md — root every OWN default member

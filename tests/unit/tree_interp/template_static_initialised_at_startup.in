@@ -1,0 +1,56 @@
+// [temp.inst]/4, [basic.start.dynamic]: a static data member of a class
+// template that instantiated code names is initialised before `main`, whether
+// or not the code naming it runs or reads it. One that only an uninstantiated
+// member names is not initialised at all.
+int seen = 0;
+template <int Bit> struct Reg { Reg() { seen |= Bit; } };
+
+template <class D> struct Auto {
+    static inline Reg<1> r;
+    Auto() { (void)&r; }
+    virtual ~Auto() {}
+};
+struct Used : Auto<Used> {};
+
+template <class T, class R> struct InVirtual {
+    static inline R r;
+    virtual void f() { (void)&r; }
+};
+template <class T, class R> struct InField {
+    static inline R r;
+    int k = ((void)&r, 1);
+};
+template <class T, class R> struct OutOfLine { static R r; };
+template <class T, class R> R OutOfLine<T, R>::r;
+template <class T, class R> struct Unused {
+    static inline R r;
+    void f() { (void)&r; }
+};
+template <class T> int local_class() {
+    struct L { int h() { (void)OutOfLine<char, Reg<32>>::r; return 1; } };
+    return L{}.h();
+}
+
+int count = 0;
+int bump() { return ++count; }
+template <class T> struct Counted { static inline int reg = bump(); };
+
+int main() {
+    const int at_start = seen;
+    const int counted = count;
+    {
+        Used u;
+        InField<int, Reg<4>> field;
+        InVirtual<int, Reg<8>> virt;
+        Unused<int, Reg<64>> unused;
+        auto lambda = [] { (void)&InField<char, Reg<16>>::r; };
+        local_class<int>();
+        (void)sizeof(Unused<char, Reg<64>>::r);
+    }
+    (void)Counted<long>::reg;
+    if (at_start != 1 + 4 + 8 + 16 + 32) return 50;
+    if (seen != at_start) return 51;
+    if (counted != 1) return 52;
+    if (count != 1) return 53;
+    return 42;
+}

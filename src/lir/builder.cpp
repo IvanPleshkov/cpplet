@@ -505,7 +505,7 @@ std::unique_ptr<Module> ModuleBuilder::run() {
         out->entry_takes_args = !ir.entry->params.empty();
     });
     for (const auto& g : ir.globals)
-        if (g && !g->definition_on_use && !g->declared_only)
+        if (g && !g->declared_only && (!g->definition_on_use || (g->definition_needed && !g->is_thread_local)))
             attempt([&] { global(*g, g->init.get()); });
     std::unordered_map<std::uint32_t, std::unordered_set<Reg>> bookkeeping;
     const auto work = [&] {

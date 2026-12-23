@@ -2172,6 +2172,11 @@ struct GlobalVar {
     // An implicitly instantiated static member definition is needed only
     // when reached code names its storage. Source definitions remain roots.
     bool definition_on_use = false;
+    // Its definition is needed ([temp.inst]/4): instantiated code names it, so it
+    // is initialised at startup like any other, evaluated there or not
+    // (`(void)W<int>::registered;`).
+    bool definition_needed = false;
+    bool initialised_at_startup() const { return !definition_on_use || definition_needed; }
     // …and its initialiser is provably NOT a constant expression
     // (`Lowerer::stamp_ordered_dynamic_init`): the variable is
     // zero-initialised first and initialised at its own turn, so an

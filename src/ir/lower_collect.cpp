@@ -10374,7 +10374,7 @@ void detail::ReachWalker::live_class(const Class* c) {
         if (own && via_ctor_only) continue;
         if (instantiated_only) {
             const Class* origin = own ? c : c->field_origin[i];
-            if (!origin || origin->origin_unproven) continue;
+            if (!origin || (origin->origin_unproven && !storage_uses_nsdmis)) continue;
         }
         if (own) {
             reach_nsdmi(c, i);
@@ -10489,6 +10489,29 @@ void detail::ReachWalker::run() {
     }
 }
 
+// [temp.inst]/4 — a static data member of a template instance is defined, and
+// so initialised at startup, when instantiated code names it. The walk is the
+// narrow one: an instance member or an implicit special member nothing uses
+// is not instantiated, and what only it names is not either.
+static void mark_needed_static_definitions(Module& m) {
+    if (std::none_of(m.globals.begin(), m.globals.end(),
+                     [](const auto& g) { return g && g->definition_on_use; })) return;
+    detail::ReachWalker used(m);
+    used.instantiated_only = true;
+    used.storage_uses_nsdmis = true;
+    used.root(m.entry);
+    for (const auto& f : m.functions) {
+        if (!f) continue;
+        if (!f->origin_unproven && !f->on_use && !detail::is_defined_on_use(f.get())) used.root(f.get());
+        if (detail::is_coroutine_resume_name(f->name)) used.attach_to_frame(f.get());
+    }
+    for (const auto& g : m.globals)
+        if (g && !g->definition_on_use && !g->declared_only) used.root_global(g.get());
+    used.run();
+    for (const auto& g : m.globals)
+        if (g && g->definition_on_use && used.reached(g.get())) g->definition_needed = true;
+}
+
 void drop_unreferenced_instance_bodies(Module& m) {
     // ---- candidates ---------------------------------------------------
     // A body cpplet materialised eagerly for a template instance, minus
@@ -10584,6 +10607,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
 
     // ---- fixpoint -----------------------------------------------------
     walk.run();
+    mark_needed_static_definitions(m);
 
     // ---- errors of bodies the program does not instantiate ------------
     // The walk above keeps what the executor MIGHT enter: every method of a
