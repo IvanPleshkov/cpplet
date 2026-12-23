@@ -1180,6 +1180,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if ((e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType)
             && e.children.size() == 1 && e.children[0]
             && !tree_has_dependent_name_ref(*e.children[0])) {
+            if (type_provably_ill_formed(*e.children[0], st, eval_scope)) return false;
             const NodePtr expression_type = infer_type(*e.children[0], st, eval_scope);
             const Node* type = expression_type ? expression_type.get() : e.children[0].get();
             if (type->kind == NodeKind::ReferenceType && !type->children.empty())

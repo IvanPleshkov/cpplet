@@ -1,0 +1,26 @@
+// An array of a negative or zero number of elements is a substitution failure
+// ([temp.deduct.general]/11).
+template<class T, class = void> struct D { static constexpr int v = 1; };
+template<class T> struct D<T, decltype(void(sizeof(int[sizeof(T) == 4 ? 1 : -1])))> {
+    static constexpr int v = 2;
+};
+template<class T> int by_parameter(int(*)[sizeof(T) == 4 ? 1 : -1]) { return 1; }
+template<class T> int by_parameter(...) { return 2; }
+template<int N> int even(char(*)[N % 2 == 0]) { return 1; }
+template<int N> int even(...) { return 2; }
+template<class T, class = char[sizeof(T) == 4 ? 1 : -1]> int by_default(T) { return 1; }
+int by_default(...) { return 2; }
+template<class T> using probe = char[sizeof(T) == 4 ? 1 : -1];
+template<class T> int by_alias(probe<T>*) { return 1; }
+template<class T> int by_alias(...) { return 2; }
+template<class T> concept wide = requires { sizeof(char[int(sizeof(T)) - 5]); };
+
+int main() {
+    if (D<double>::v != 1 || D<int>::v != 2) return 50;
+    if (by_parameter<int>(nullptr) != 1 || by_parameter<double>(nullptr) != 2) return 51;
+    if (even<2>(nullptr) != 1 || even<3>(nullptr) != 2) return 52;
+    if (by_default(1) != 1 || by_default(1.0) != 2) return 53;
+    if (by_alias<int>(nullptr) != 1 || by_alias<double>(nullptr) != 2) return 54;
+    if (wide<int> || !wide<double>) return 55;
+    return 42;
+}

@@ -7403,7 +7403,7 @@ bool qualified_member_provably_missing(const Node& qn,
 // `expression_well_formed` with the candidate's (substituted)
 // parameter list, so an operand naming a parameter (`decltype(t.m)`)
 // can be typed — `param_list` is the candidate's ParamList, null when
-// the caller has none. Array bounds are not probed.
+// the caller has none.
 // #3139 — a template-id's NON-TYPE argument is an expression, and a type
 // it names is substituted with it: `enable_if_t<is_convertible_v<T,
 // inner_t<T>>>` (whose variable template the fold has already inlined to
@@ -7452,6 +7452,23 @@ bool expression_argument_type_prunes(const Node& e,
     return false;
 }
 
+// [temp.deduct.general]/11: `int[sizeof(T) == 4 ? 1 : -1]`, an array of a negative or zero
+// number of elements.
+bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+                              const Scope* scope) {
+    if (array.children.size() < 2 || !array.children[1]) return false;
+    SubstitutionResult sub =
+        substitute(*array.children[1], mapping, pack_mapping, st.target_info());
+    if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) return false;
+    const NodePtr bound = semantics::try_fold_constant(*sub.tree, st, scope);
+    if (!bound) return false;
+    if (bound->kind == NodeKind::BoolLit) return bound->keyword_id == KeywordId::False;
+    return bound->kind == NodeKind::IntegerLit
+        && (bound->int_value == 0
+            || (bound->int_value < 0 && !(bound->type_modifiers & kTypeModUnsigned)));
+}
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
@@ -7467,6 +7484,8 @@ bool signature_type_prunes(const Node& t,
         case NodeKind::QualifiedType:
         case NodeKind::ArrayType:
         case NodeKind::MemberPointerType:
+            if (t.kind == NodeKind::ArrayType
+                && array_bound_not_positive(t, mapping, pack_mapping, st, scope)) return true;
             return !t.children.empty() && t.children[0]
                 && signature_type_prunes(*t.children[0], mapping, pack_mapping,
                                          st, scope, param_list);
