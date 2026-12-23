@@ -3120,7 +3120,8 @@ Class* Lowerer::out_of_line_owner_class(const Node& def,
 
 // The one member of `cands` (all owned by `cls`, same name, body-less)
 // whose LOWERED parameter types equal the definition's `def_params`,
-// or null when none or several do. `TypePtr` is canonical, so pointer
+// or null when none or several do (the cv that lowering drops decides
+// between several). `TypePtr` is canonical, so pointer
 // equality is type equality — which is what makes `f(I)` with a
 // class-scope `using I = int;` match `S::f(int)` / `S::f(S::I)`, a pair
 // an AST-spelling comparison cannot see as the same signature. Lowered
@@ -3143,7 +3144,7 @@ Function* Lowerer::pick_out_of_line_by_param_types(
     }
     current_scope_ = saved;
     if (want.size() != def_params.size()) return nullptr;
-    Function* target = nullptr;
+    std::vector<Function*> matches;
     for (Function* m : cands) {
         // The implicit object parameter exists iff the member is
         // non-static — a property of the CANDIDATE, never read off a
@@ -3157,6 +3158,26 @@ Function* Lowerer::pick_out_of_line_by_param_types(
                 same = false;
                 break;
             }
+        }
+        if (same) matches.push_back(m);
+    }
+    if (matches.size() < 2) return matches.empty() ? nullptr : matches[0];
+    // The lowered types have no cv: `G(int&)` and `G(const int&)` are told
+    // apart by what the declarations write. A parameter's own top-level cv
+    // is no part of the signature ([dcl.fct]/5).
+    const auto levels = [](const Node& pd, TypePtr type) {
+        std::vector<unsigned> cv = callable_select::declared_cv_levels(
+            pd.children.empty() ? nullptr : pd.children[0].get());
+        if (type->kind != TypeKind::Reference) cv[0] = 0;
+        return cv;
+    };
+    Function* target = nullptr;
+    for (Function* m : matches) {
+        const std::size_t off = m->is_static ? 0 : 1;
+        bool same = true;
+        for (std::size_t k = 0; k < want.size() && same; ++k) {
+            const Node* pd = m->params[k + off]->ast_back;
+            same = pd && levels(*pd, want[k]) == levels(*def_params[k], want[k]);
         }
         if (!same) continue;
         if (target) return nullptr;  // still ambiguous

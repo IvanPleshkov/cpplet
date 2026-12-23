@@ -987,9 +987,12 @@ static const Node* conversion_declared_enum(const Function* m) {
 // ([dcl.ref]/1), so the reference itself contributes no entry (the IR
 // type already tells `A&` from `A&&` from `A`).
 static std::vector<unsigned> conversion_declared_cv(const Function* m) {
+    return declared_cv_levels(m ? m->ret_type_ast : nullptr);
+}
+
+std::vector<unsigned> declared_cv_levels(const Node* t) {
     std::vector<unsigned> out;
     unsigned cur = 0;
-    const Node* t = m ? m->ret_type_ast : nullptr;
     for (int hop = 0; t && hop < 32; ++hop) {
         if (t->kind == NodeKind::QualifiedType) {
             if (t->keyword_id == KeywordId::Const) cur |= 1u;
@@ -1002,7 +1005,7 @@ static std::vector<unsigned> conversion_declared_cv(const Function* m) {
             t = t->children.empty() ? nullptr : t->children[0].get();
             continue;
         }
-        if (t->kind == NodeKind::PointerType) {
+        if (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType) {
             out.push_back(cur);
             cur = 0;
             t = t->children.empty() ? nullptr : t->children[0].get();

@@ -321,6 +321,10 @@ bool is_definition(const Function& fn);
 // across when it is declared once and defined again (#763, CB-167).
 bool same_signature(const Function& a, const Function& b);
 
+// The cv-qualifiers the written type `t` carries at every level, outermost
+// first (`conversion_declared_cv` says what an entry is).
+std::vector<unsigned> declared_cv_levels(const Node* t);
+
 // The default-argument expression for parameter `index` of `fn`, or
 // null when that parameter has none.
 //

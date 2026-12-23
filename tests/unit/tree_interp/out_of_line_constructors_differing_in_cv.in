@@ -1,0 +1,38 @@
+// Constructors that differ only in the cv of what a parameter points or
+// refers to, defined outside the class.
+struct T {};
+struct G {
+    int r;
+    G(int&);
+    G(const int&);
+    G(const int*, int);
+    G(int*, int);
+    G(T&);
+    G(const T&);
+    G(volatile T&);
+    G(const char*);
+    G(char*);
+};
+using CI = const int;
+G::G(CI&) : r(2) {}
+G::G(int& i) : r(i) {}
+G::G(int a[], const int k) : r(k) {}
+G::G(const int*, const int) : r(4) {}
+G::G(volatile T&) : r(7) {}
+G::G(T&) : r(5) {}
+G::G(const T&) : r(6) {}
+G::G(char*) : r(8) {}
+G::G(const char*) : r(9) {}
+int main() {
+    int i = 1;
+    const int ci = 0;
+    T t;
+    const T ct{};
+    volatile T vt;
+    char c = 0;
+    if (G(i).r != 1 || G(ci).r != 2 || G(3).r != 2) return 50;
+    if (G(&i, 3).r != 3 || G(&ci, 3).r != 4) return 51;
+    if (G(t).r != 5 || G(ct).r != 6 || G(vt).r != 7) return 52;
+    if (G(&c).r != 8 || G("a").r != 9) return 53;
+    return 42;
+}
