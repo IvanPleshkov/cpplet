@@ -717,13 +717,35 @@ bool patterns_equivalent(
 // current list does not declare is bound unchecked, as before.
 class TtpParamListScope {
 public:
-    explicit TtpParamListScope(const Node* template_param_list);
+    TtpParamListScope(const Node* template_param_list, SymbolTable* symbols);
     ~TtpParamListScope();
     TtpParamListScope(const TtpParamListScope&) = delete;
     TtpParamListScope& operator=(const TtpParamListScope&) = delete;
 private:
     const Node* prev_;
+    SymbolTable* prev_symbols_;   // for the type of a non-type argument
 };
+
+// [temp.deduct.type]/17, /20: `P<I>` deduces the non-type parameter `I` only
+// when its type is the type of the parameter it stands for — `template<int I>
+// struct P<I>` of `template<auto V> struct P` takes neither `P<true>` nor
+// `P<1L>` — and a type parameter in that type (`template<class T, T V>`) is
+// deduced from it. False when the two types provably differ. `slot_params` is
+// the parameter list of the template the arguments `args` name, `index` the
+// argument's position; the deducing template's own list is the current
+// `TtpParamListScope`.
+bool match_nttp_slot_type(const Node& pattern, const Node* slot_params,
+                          const std::vector<const Node*>& args, std::size_t index,
+                          const std::unordered_set<std::string_view>& names,
+                          SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
+                          const target::TargetInfo& ti, SubstitutionPackMap* pack_mapping);
+
+// The two templates' patterns match each other. `template<int V> P<V>` is
+// still more specialised than `template<auto V> P<V>`: `auto` is deduced from
+// an `int`, not the reverse. True when each non-type parameter of `b` that
+// `a` types is a placeholder one and none is the other way round.
+bool nttp_types_more_specialized(const Node& a_params, const Node& a_pattern,
+                                 const Node& b_params, const Node& b_pattern);
 
 // #3268 — how many times the STRICT (partial-specialisation /
 // partial-ordering) leg of `deduce_pattern` accepted a position it

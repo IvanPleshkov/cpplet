@@ -1,0 +1,65 @@
+// [temp.deduct.type]/17, /20: a value parameter of a pattern is deduced only
+// from an argument of its own type, and a type parameter in that type is
+// deduced from the argument's type.
+template<auto V> struct W {};
+template<auto... V> struct L {};
+
+template<auto V> struct P { static constexpr int id = 0; };
+template<int V> struct P<V> { static constexpr int id = 1; };
+template<bool V> struct P<V> { static constexpr int id = 2; };
+template<char V> struct P<V> { static constexpr int id = 3; };
+template<double V> struct P<V> { static constexpr int id = 4; };
+enum class Color { red, green };
+template<Color V> struct P<V> { static constexpr int id = 5; };
+template<class R, class... A, R (*F)(A...)> struct P<F> {
+    static constexpr int id = 100 * sizeof...(A) + sizeof(R);
+};
+struct S { int data; long call(char); };
+template<class C, class M, M C::* F> struct P<F> { static constexpr int id = 6; };
+
+int two(int, char);
+long none();
+
+// The type of the value.
+template<class T> struct type_size { static constexpr int v = 0; };
+template<class T, T V> struct type_size<W<V>> { static constexpr int v = sizeof(T); };
+
+// Packs, and a template template parameter's argument.
+template<class T> struct ints { static constexpr int v = -1; };
+template<int... V> struct ints<L<V...>> { static constexpr int v = sizeof...(V); };
+template<template<auto> class T, class U> struct apply { static constexpr int v = 0; };
+template<template<auto> class T, int V> struct apply<T, T<V>> { static constexpr int v = V; };
+
+// `int` is more specialised than `auto`.
+template<class T> struct pick { static constexpr int v = 0; };
+template<auto V> struct pick<W<V>> { static constexpr int v = 1; };
+template<int V> struct pick<W<V>> { static constexpr int v = 2; };
+template<auto V> int call(W<V>) { return 1; }
+template<int V> int call(W<V>) { return 2; }
+
+template<class T, decltype(sizeof 0) N> struct Array {};
+template<class T, int N> int length(Array<T, N>) { return N; }
+template<class T> int length(T) { return -1; }
+template<class T, int N> int bound(T (&)[N]) { return N; }
+
+int main() {
+    if (P<7>::id != 1 || P<true>::id != 2 || P<'x'>::id != 3 || P<1.5>::id != 4) return 50;
+    if (P<1L>::id != 0 || P<1u>::id != 0 || P<1.5f>::id != 0) return 51;
+    if (P<Color::green>::id != 5 || P<nullptr>::id != 0) return 52;
+    if (P<&two>::id != 204 || P<two>::id != 204) return 53;
+    if (P<&none>::id != sizeof(long)) return 54;
+    if (P<&S::data>::id != 6) return 55;
+
+    if (type_size<W<1>>::v != 4 || type_size<W<'a'>>::v != 1 || type_size<W<1LL>>::v != 8) return 56;
+
+    if (ints<L<1, 2, 3>>::v != 3 || ints<L<1, 2L>>::v != -1) return 57;
+    if (apply<W, W<9>>::v != 9 || apply<W, W<9u>>::v != 0) return 58;
+
+    if (pick<W<1>>::v != 2 || pick<W<1u>>::v != 1) return 59;
+    if (call(W<1>{}) != 2 || call(W<'c'>{}) != 1) return 60;
+
+    if (length(Array<char, 3>{}) != -1) return 61;
+    int three[3];
+    if (bound(three) != 3) return 62;
+    return 42;
+}

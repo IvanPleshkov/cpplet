@@ -1037,7 +1037,7 @@ bool try_match_spec_list(SymbolTable& st,
                == NodeKind::TemplateParamList) {
         spec_params = spec.template_decl_node->children[0].get();
     }
-    TtpParamListScope ttp_scope(spec_params);
+    TtpParamListScope ttp_scope(spec_params, &st);
 
     // Locate at most one PackExpansion in spec args.
     std::size_t pack_pos = SIZE_MAX;
@@ -2348,6 +2348,10 @@ bool try_match_spec_list(SymbolTable& st,
     // Head positions.
     for (std::size_t i = 0; i < head_count; ++i) {
         cur_param = param_at(i);
+        if (!match_nttp_slot_type(*args[i], primary_params, requested_args, i, spec_tp, out.spec_mapping,
+                                  out.mapping_storage, st.target_info(), &out.spec_pack_mapping)) {
+            return false;
+        }
         if (!match_at(*args[i], *requested_args[i])) return false;
     }
     // Tail positions.
@@ -2355,6 +2359,11 @@ bool try_match_spec_list(SymbolTable& st,
         const std::size_t tail_base = requested_args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
             cur_param = param_at(tail_base + k);
+            if (!match_nttp_slot_type(*args[pack_pos + 1 + k], primary_params, requested_args,
+                                      tail_base + k, spec_tp, out.spec_mapping,
+                                      out.mapping_storage, st.target_info(), &out.spec_pack_mapping)) {
+                return false;
+            }
             if (!match_at(*args[pack_pos + 1 + k],
                           *requested_args[tail_base + k])) return false;
         }
@@ -2379,6 +2388,10 @@ bool try_match_spec_list(SymbolTable& st,
         std::vector<std::vector<const Node*>> pack_elements(pack_names.size());
         const std::size_t pack_end = requested_args.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
+            if (!match_nttp_slot_type(elem_pattern, primary_params, requested_args, i, spec_tp, out.spec_mapping,
+                                      out.mapping_storage, st.target_info(), &out.spec_pack_mapping)) {
+                return false;
+            }
             SubstitutionMap dummy_map;
             std::vector<NodePtr> dummy_storage;
             if (spec_tp.empty()) {
@@ -2920,6 +2933,16 @@ SpecMatch select_specialization(SymbolTable& st,
         if (patterns_more_specialized(spec_args_cache[i], spec_tp_cache[i],
                                       spec_args_cache[j], spec_tp_cache[j],
                                       st.target_info())) {
+            return true;
+        }
+        if (!spec_tp_cache[i].empty() && !spec_tp_cache[j].empty()
+            && nttp_types_more_specialized(
+                *matches[i].spec->template_decl_node->children[0],
+                *matches[i].spec->specialization_args,
+                *matches[j].spec->template_decl_node->children[0],
+                *matches[j].spec->specialization_args)
+            && patterns_equivalent(spec_args_cache[i], spec_tp_cache[i], spec_args_cache[j],
+                                   spec_tp_cache[j], st.target_info())) {
             return true;
         }
         if (!constraint_cache[i]) return false;   // cannot be MORE constrained

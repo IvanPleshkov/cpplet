@@ -11174,14 +11174,157 @@ const Node* infer_type_memo(const Node& expr, SymbolTable& st,
 // checks an argument template against.
 namespace {
 thread_local const Node* t_ttp_param_list = nullptr;
+thread_local SymbolTable* t_ttp_symbols = nullptr;
 }  // namespace
 
-TtpParamListScope::TtpParamListScope(const Node* template_param_list)
-    : prev_(t_ttp_param_list) {
+TtpParamListScope::TtpParamListScope(const Node* template_param_list, SymbolTable* symbols)
+    : prev_(t_ttp_param_list), prev_symbols_(t_ttp_symbols) {
     t_ttp_param_list = template_param_list;
+    t_ttp_symbols = symbols;
 }
 
-TtpParamListScope::~TtpParamListScope() { t_ttp_param_list = prev_; }
+TtpParamListScope::~TtpParamListScope() {
+    t_ttp_param_list = prev_;
+    t_ttp_symbols = prev_symbols_;
+}
+
+namespace {
+
+// What `match_nttp_slot_type` compares: `NttpLiteralType` with the types a
+// literal of it cannot have.
+constexpr int kNttpFloating = 5;   // detail: FloatKind
+constexpr int kNttpPointer = 6;    // detail: the form alone, see below
+constexpr int kNttpNullptr = 7;
+
+std::optional<semantics::NttpLiteralType> nttp_type_class(const Node& type,
+                                                          const target::TargetInfo& ti) {
+    if (const auto k = canonical::integral_type_of_binding(&type, ti))
+        return semantics::NttpLiteralType{3, static_cast<std::uint32_t>(*k)};
+    if (const Declaration* e = canonical::enumeration_of_binding(&type, ti))
+        return semantics::NttpLiteralType{4, 0, e};
+    const Node* t = ast_helpers::peel_cv(&type);
+    if (!t) return std::nullopt;
+    if ((t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType)
+        && !t->children.empty()) {
+        const Node* to = t->children[0].get();
+        const bool member = t->kind == NodeKind::MemberPointerType;
+        const bool function = to && to->kind == NodeKind::FunctionType;
+        return semantics::NttpLiteralType{kNttpPointer,
+                                          (member ? 2u : 0u) + (function ? 1u : 0u)};
+    }
+    if (t->kind == NodeKind::BuiltinType) {
+        if (const auto k = semantics::float_kind_of(*t, ti))
+            return semantics::NttpLiteralType{kNttpFloating, static_cast<std::uint32_t>(*k)};
+    }
+    return std::nullopt;
+}
+
+// The type `auto` is deduced as from the template argument `arg`
+// ([dcl.type.auto.deduct]); null when it is not certain.
+NodePtr placeholder_nttp_type(const Node& arg, const target::TargetInfo& ti) {
+    if (arg.kind == NodeKind::FloatLit) {
+        const auto k = semantics::floating_literal_kind_of(arg, ti);
+        return k ? semantics::float_kind_type_node(*k, arg) : nullptr;
+    }
+    if (const auto t = semantics::nttp_literal_type(arg, ti)) {
+        if (t->category == 3) {
+            return semantics::int_kind_type_node(static_cast<target::IntKind>(t->detail), arg);
+        }
+        if (t->category == 4 && t->enumeration) {
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = t->enumeration->name;
+            name->resolved_decl = t->enumeration;
+            name->start_loc = arg.start_loc;
+            name->end_loc = arg.end_loc;
+            return name;
+        }
+        return nullptr;
+    }
+    const bool address = arg.kind == NodeKind::UnaryOp && arg.punct_id == PunctuatorId::Amp;
+    if (!t_ttp_symbols || (!address && arg.kind != NodeKind::NameRef
+                           && arg.kind != NodeKind::QualifiedName)) {
+        return nullptr;
+    }
+    NodePtr t = infer_operand_type(arg, *t_ttp_symbols, nullptr);
+    if (t && t->kind == NodeKind::FunctionType) {
+        auto pointer = std::make_unique<Node>();
+        pointer->kind = NodeKind::PointerType;
+        pointer->start_loc = arg.start_loc;
+        pointer->end_loc = arg.end_loc;
+        pointer->children.push_back(std::move(t));
+        t = std::move(pointer);
+    }
+    return t;
+}
+
+bool names_unbound(const Node& n, const std::unordered_set<std::string_view>& names,
+                   const SubstitutionMap& mapping, const SubstitutionPackMap* packs) {
+    if (n.kind == NodeKind::NameRef && names.count(n.text) && !mapping.count(n.text)
+        && !(packs && packs->count(n.text))) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && names_unbound(*c, names, mapping, packs)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool match_nttp_slot_type(const Node& pattern, const Node* slot_params,
+                          const std::vector<const Node*>& args, std::size_t index,
+                          const std::unordered_set<std::string_view>& names,
+                          SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
+                          const target::TargetInfo& ti, SubstitutionPackMap* pack_mapping) {
+    if (pattern.kind != NodeKind::NameRef || !t_ttp_param_list || !slot_params
+        || slot_params->children.empty() || index >= args.size() || !args[index]) {
+        return true;
+    }
+    const Node* own = nullptr;
+    for (const auto& p : t_ttp_param_list->children) {
+        if (p && p->kind == NodeKind::TemplateNonTypeParam
+            && ast_helpers::template_param_name(*p) == pattern.text) {
+            own = p.get();
+        }
+    }
+    const std::size_t at = std::min(index, slot_params->children.size() - 1);
+    const Node* slot = slot_params->children[at].get();
+    if (!own || own->children.empty() || !own->children[0] || !slot
+        || slot->kind != NodeKind::TemplateNonTypeParam || slot->children.empty()
+        || !slot->children[0] || (at != index && !slot->is_pack)) {
+        return true;
+    }
+    const Node& expected = *own->children[0];
+    const Node* actual = nullptr;
+    NodePtr deduced;
+    const std::size_t earlier = canonical::nttp_param_type_index(slot, slot_params);
+    if (earlier < args.size()) {
+        actual = args[earlier];
+    } else if (semantics::nttp_identity_of_param(*slot) == semantics::NttpIdentity::TypedValue) {
+        const Node& arg = *args[index];
+        if (arg.kind == NodeKind::NullPtrLit) {
+            const auto e = nttp_type_class(expected, ti);
+            return !e || e->category == kNttpNullptr;
+        }
+        deduced = placeholder_nttp_type(arg, ti);
+        actual = deduced.get();
+    } else {
+        actual = slot->children[0].get();
+    }
+    if (!actual) return true;
+    if (names_unbound(expected, names, mapping, pack_mapping)) {
+        // [temp.deduct.type]/17: `template<class T, T V> struct P<V>`
+        // deduces `T` from the argument's type.
+        const bool ok = deduce_pattern_public(expected, *actual, names, mapping, owned_storage, ti,
+                                              /*strict_partial_spec=*/true, pack_mapping);
+        if (deduced) owned_storage.push_back(std::move(deduced));
+        return ok;
+    }
+    const auto e = nttp_type_class(expected, ti);
+    const auto a = nttp_type_class(*actual, ti);
+    return !e || !a || *e == *a;
+}
 
 namespace {
 
@@ -12516,10 +12659,25 @@ bool deduce_pattern(const Node& pattern,
         const Node* primary_params = primary && primary->template_decl_node
             && !primary->template_decl_node->children.empty()
             ? primary->template_decl_node->children[0].get() : nullptr;
+        // Under a template template parameter's name the argument's template
+        // declares the slots.
+        const Node* slot_params = primary_params;
+        if (!slot_params) {
+            const Declaration* given = class_template_primary(*arg_list_owner->children[0]);
+            if (given && given->template_decl_node && !given->template_decl_node->children.empty())
+                slot_params = given->template_decl_node->children[0].get();
+        }
+        auto slot_type_fits = [&](const Node& pattern_slot, std::size_t k) {
+            if (pattern_slot.kind != NodeKind::NameRef || !slot_params) return true;
+            std::vector<const Node*> list;
+            for (const auto& a : a_args.children) list.push_back(a.get());
+            return match_nttp_slot_type(pattern_slot, slot_params, list, k, type_param_names,
+                                        mapping, owned_storage, ti, pack_mapping);
+        };
         auto match_slot = [&](std::size_t k) {
             const Node* pp = p_args.children[k].get();
             const Node* ap = a_args.children[k].get();
-            if (!pp || !ap) return false;
+            if (!pp || !ap || !slot_type_fits(*pp, k)) return false;
             // A default such as N = sizeof(T) is a non-deduced value:
             // compare it after substituting the earlier type bindings.
             // Fixed-type parameters compare values; placeholder NTTPs
@@ -12571,6 +12729,9 @@ bool deduce_pattern(const Node& pattern,
             // Match leading slots positionally.
             for (std::size_t k = 0; k + 1 < pn; ++k) {
                 if (!match_slot(k)) return false;
+            }
+            for (std::size_t k = pn - 1; k < an; ++k) {
+                if (!slot_type_fits(*p_args.children[pn - 1]->children[0], k)) return false;
             }
             // Accumulate the rest into the pack name. Deep-copy each
             // arg slot into owned_storage so the pointers we store
@@ -13660,7 +13821,7 @@ bool deduce_template_args(const Node& template_decl,
     if (params.kind != NodeKind::TemplateParamList) return false;
     // c6-r2 — the ttp arm's [temp.arg.template]/3 fit check reads
     // this template's template-template parameters.
-    TtpParamListScope ttp_scope(&params);
+    TtpParamListScope ttp_scope(&params, &st);
     // FuncDef / FuncDecl: ParamList lives at children[2] (after the
     // return type and the name). CtorDef / CtorDecl: ParamList lives
     // at children[1] (after the name; no return type slot). CB-72 —
@@ -15174,6 +15335,25 @@ void trim_to_call_args(std::vector<const Node*>& params, bool& variadic,
 
 namespace {
 
+// The non-type parameters `pattern` names, in order of appearance: is the
+// declared type a placeholder?
+void collect_nttp_placeholders(const Node& n, const Node& params,
+                               std::unordered_set<std::string_view>& seen,
+                               std::vector<bool>& out) {
+    if (n.kind == NodeKind::NameRef) {
+        for (const auto& p : params.children) {
+            if (p && p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty()
+                && ast_helpers::template_param_name(*p) == n.text && seen.insert(n.text).second) {
+                out.push_back(semantics::nttp_identity_of_param(*p)
+                              == semantics::NttpIdentity::TypedValue);
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_nttp_placeholders(*c, params, seen, out);
+    }
+}
+
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
 PartialOrder partial_order(const Node& a, const Node& b,
@@ -15236,6 +15416,22 @@ PartialOrder partial_order(const Node& a, const Node& b,
         if (a_unused_pack && !b_unused_pack && !b_var) {
             return PartialOrder::BMore;
         }
+        auto parameters = [](const Node& decl) -> const Node* {
+            const Node* w = template_wrapped_decl(decl);
+            for (std::size_t i = 0; w && i < w->children.size(); ++i) {
+                if (w->children[i] && w->children[i]->kind == NodeKind::ParamList)
+                    return w->children[i].get();
+            }
+            return nullptr;
+        };
+        const Node* ap = parameters(a);
+        const Node* bp = parameters(b);
+        if (ap && bp && !conversion) {
+            if (nttp_types_more_specialized(*a.children[0], *ap, *b.children[0], *bp))
+                return PartialOrder::AMore;
+            if (nttp_types_more_specialized(*b.children[0], *bp, *a.children[0], *ap))
+                return PartialOrder::BMore;
+        }
         return PartialOrder::Equivalent;
     };
     // NOTE: no arity guard — `patterns_match` handles differing
@@ -15273,6 +15469,21 @@ PartialOrder partial_order(const Node& a, const Node& b,
 }
 
 }  // namespace
+
+bool nttp_types_more_specialized(const Node& a_params, const Node& a_pattern,
+                                 const Node& b_params, const Node& b_pattern) {
+    std::vector<bool> a, b;
+    std::unordered_set<std::string_view> a_seen, b_seen;
+    collect_nttp_placeholders(a_pattern, a_params, a_seen, a);
+    collect_nttp_placeholders(b_pattern, b_params, b_seen, b);
+    if (a.size() != b.size()) return false;
+    bool more = false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i] && !b[i]) return false;
+        more = more || (b[i] && !a[i]);
+    }
+    return more;
+}
 
 bool is_more_specialized(const Node& a, const Node& b,
                          const target::TargetInfo& ti, std::size_t call_args) {
