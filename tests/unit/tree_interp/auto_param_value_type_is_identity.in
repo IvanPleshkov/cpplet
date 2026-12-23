@@ -1,0 +1,17 @@
+template <auto V> struct Y { static constexpr int size = sizeof(V); static int n; };
+template <auto V> int Y<V>::n = 0;
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+int main() {
+    if (Y<'a'>::size != 1) return 50;
+    if (Y<97>::size != 4) return 51;
+    if (Y<(char)97>::size != 1) return 52;
+    if (Y<97u>::size != 4) return 53;
+    if (Y<97LL>::size != 8) return 54;
+    if (Y<true>::size != 1) return 55;
+    Y<97>::n = 5;
+    if (Y<97u>::n != 0 || Y<'a'>::n != 0) return 56;
+    if (Same<Y<97>, Y<97u>>::v || Same<Y<'a'>, Y<97>>::v || !Same<Y<'a'>, Y<(char)97>>::v) return 57;
+    if (Same<Y<1>, Y<true>>::v) return 58;
+    return 42;
+}

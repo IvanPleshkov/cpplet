@@ -1,0 +1,12 @@
+template <auto V> struct W { static constexpr auto v = V; template <int K> static int g(int x) { return x + K; } };
+template <class T> constexpr int sz() { return sizeof(T); }
+int main() {
+    if ((int)W<40>::v + (int)W<(char)2>::v != 42) return 50;
+    if ((int)sz<char>() != 1 || (int)W<(char)1>::g<(int)2>(3) != 5) return 51;
+    int a = 1, b = 5, c = 9, d = 2;
+    if (!((int)a < b && c > (d))) return 52;
+    if (!((int)a < b)) return 53;
+    if ((long)a < (b) == false) return 54;
+    bool e = (int)a < (int)b && (int)c > (int)d;
+    return e ? (int)W<(char)42>::v : 55;
+}

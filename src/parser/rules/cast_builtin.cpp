@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -61,6 +62,23 @@ bool is_decorated_named_type_spec(const Node& n) {
     return true;
 }
 
+
+// `(int)W<(char)2>::v`, `(int)f<(char)2>()` — is the `<` at raw index `lt`
+// the start of the argument list of a template-id that is not folded yet?
+// Only when its closer is followed by `::` or by a call's parentheses, and
+// no `&&` / `||` sits between them: `(int)a < b && c > (d)` compares.
+bool opens_pending_template_id(const Node& p, std::size_t lt) {
+    const angle::Match m = angle::match_forward(p, lt, angle::kFwdBinaryOpArgList);
+    if (!m.matched) return false;
+    for (std::size_t k = lt + 1; k < m.close_idx; ++k) {
+        const Node* n = p.children[k].get();
+        if (is_punct(n, PunctuatorId::LogicalAnd) || is_punct(n, PunctuatorId::LogicalOr))
+            return false;
+    }
+    const Node* next = peek(p, m.close_idx, 1);
+    return next && (is_punct(next, PunctuatorId::ScopeResolution)
+                    || next->kind == NodeKind::ParenGroup);
+}
 
 // `[ParenGroup{single BuiltinType-only type spec}, Expr]`
 //   → `CastExpr(Type, Expr)`.
@@ -125,6 +143,9 @@ public:
                 case PunctuatorId::PlusPlus:
                 case PunctuatorId::MinusMinus:
                     return {};
+                case PunctuatorId::Less:
+                    if (opens_pending_template_id(p, index_alive_offset(p, i, 2))) return {};
+                    break;
                 default:
                     break;
             }
