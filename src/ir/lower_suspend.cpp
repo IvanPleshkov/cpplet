@@ -442,7 +442,7 @@ struct Lowerer::SuspendSplitter {
             holds = true;
             suspensions.push_back(++clock);
         }
-        if (n.kind == IrKind::Try || n.kind == IrKind::New) position_of[&n] = ++clock;
+        if (n.kind == IrKind::Try || n.kind == IrKind::New || n.kind == IrKind::Throw) position_of[&n] = ++clock;
         const bool builds = n.var_ref && (n.kind == IrKind::VarDecl || n.kind == IrKind::Materialize
                                           || n.kind == IrKind::Construct);
         const bool list = (n.kind == IrKind::Construct && !n.callee) || n.new_array_init_block;
@@ -885,6 +885,45 @@ struct Lowerer::SuspendSplitter {
         return eb;
     }
 
+    // `throw T{e1, …}` with a class object up to its last suspension: the
+    // exception object's storage first, then the object where it is. False
+    // when the operand may stay as it is.
+    bool split_throw(IrNode& n) {
+        if (n.int_value != 0 || n.children.size() != 1 || !holds(n.children[0])
+            || !builds_elements(*n.children[0]))
+            return false;
+        TypePtr t = n.children[0]->type;
+        if (!t || t->kind != TypeKind::Struct) return false;
+        TypePtr pt = lw.module_->types.pointer_to(t);
+        const int f = new_field(pt, "__temp_");
+        new_storage.insert(static_cast<std::uint32_t>(f));
+        const int due = new_flag();
+        auto storage = node(IrKind::New);
+        storage->type = pt;
+        storage->int_value = 7;
+        auto eb = node(IrKind::ExprBlock);
+        eb->type = pt;
+        eb->children.push_back(stmt(store(member(f), std::move(storage))));
+        eb->children.push_back(set_flag(due, 1));
+        auto release = node(IrKind::Delete);
+        release->type = lw.module_->types.void_t();
+        release->int_value = 2;
+        release->children.push_back(load(member(f), pt));
+        Ending e;
+        e.position = position_of[&n];
+        e.stmt = if_due(due, stmt(std::move(release)));
+        e.unwind_only = true;
+        open.back()->push_back(std::move(e));
+        eb->children.push_back(held(stmt(store(unary(UnOp::Deref, t, load(member(f), pt)),
+                                               std::move(n.children[0])))));
+        eb->children.push_back(set_flag(due, 0));
+        eb->children.push_back(load(member(f), pt));
+        suspended.insert(eb.get());
+        n.children[0] = std::move(eb);
+        n.int_value = 1;
+        return true;
+    }
+
     IrNodePtr subscript(IrNodePtr base, TypePtr elem, std::int64_t i) {
         auto n = node(IrKind::Subscript);
         n->type = elem;
@@ -1085,6 +1124,7 @@ struct Lowerer::SuspendSplitter {
                 normalize_children(*n);
                 return;
             }
+        if (n->kind == IrKind::Throw && split_throw(*n)) return normalize_children(*n);
         if (IrNodePtr nearer = reach_elements(*n)) {
             replace(n, std::move(nearer));
             normalize_children(*n);
@@ -1380,9 +1420,8 @@ struct Lowerer::SuspendSplitter {
             && is_stable_place(*e->children[0]))
             return;
         // An object its consumer builds in place, in a place that is not known
-        // yet (an element of a thrown aggregate, `throw T{S(1), co_await a}`),
-        // can neither be kept elsewhere nor moved: it is built with its owner,
-        // after the suspension.
+        // yet, can neither be kept elsewhere nor moved: it is built with its
+        // owner, after the suspension.
         if (is_class_object(t) && must_stay_in_place(t)) return;
         if (is_place_kind(*e)) e = load(std::move(e), t);
         const int f = new_field(t, "__kept_");

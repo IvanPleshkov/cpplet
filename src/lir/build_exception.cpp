@@ -231,18 +231,33 @@ Reg FunctionBuilder::throwing_runtime(const char* name, Ty result, std::vector<R
 
 // ---- throw ------------------------------------------------------------------
 
+// The storage of an exception object of type `t`, caught as a `thrown`.
+Reg FunctionBuilder::exception_storage(TypePtr t, TypePtr thrown, const IrNode* at) {
+    const Ty pint = pointer_int(*mb_.out);
+    const Reg size = constant(pint, static_cast<std::int64_t>(mb_.size_of(t, at)));
+    const Reg align = constant(pint, static_cast<std::int64_t>(mb_.align_of(t)));
+    const Reg type = data_address(mb_.thrown_type(thrown));
+    const Reg r = reg(Ty::Ptr);
+    Inst& i = emit(Op::CallRt, Ty::Ptr, r);
+    i.text = "cpl_exc_allocate";
+    i.args = {size, align, type};
+    return r;
+}
+
 // [except.throw]/3: the exception object is initialised from the operand in
 // storage of its own; the runtime keeps it from then on.
 void FunctionBuilder::throw_(const IrNode& n) {
-    const auto runtime = [&](const char* name, std::vector<Reg> args) {
+    if (n.children.empty() || !n.children[0]) {
         const Reg r = reg(Ty::Ptr);
-        Inst& i = emit(Op::CallRt, Ty::Ptr, r);
-        i.text = name;
-        i.args = std::move(args);
-        return r;
-    };
-    if (n.children.empty() || !n.children[0]) unwind(runtime("cpl_exc_rethrow", {}));
+        emit(Op::CallRt, Ty::Ptr, r).text = "cpl_exc_rethrow";
+        unwind(r);
+    }
     const IrNode& e = *n.children[0];
+    if (n.int_value == 1) {   // built already, in the storage of a `New` of mode 7
+        const Reg p = scalar(e).reg;
+        call_runtime("cpl_exc_throw", {p});
+        unwind(p);
+    }
     Place p;
     p.type = strip_ref(e.type);
     if (e.kind == IrKind::Placeholder) never_reached(e);
@@ -250,10 +265,7 @@ void FunctionBuilder::throw_(const IrNode& n) {
     // (what its operand's type cannot say: a null pointer constant's, and
     // the const of what a pointer points to)
     const TypePtr thrown = n.type && (n.type->is_nullptr_t || n.type->exc_cv_of) ? n.type : p.type;
-    const Ty pint = pointer_int(*mb_.out);
-    const Reg size = constant(pint, static_cast<std::int64_t>(mb_.size_of(p.type, &n)));
-    const Reg align = constant(pint, static_cast<std::int64_t>(mb_.align_of(p.type)));
-    p.addr = runtime("cpl_exc_allocate", {size, align, data_address(mb_.thrown_type(thrown))});
+    p.addr = exception_storage(p.type, thrown, &n);
     guarded([&] { call_runtime("cpl_exc_free", {p.addr}); }, [&] { initialise(p, e); });
     call_runtime("cpl_exc_throw", {p.addr});
     unwind(p.addr);

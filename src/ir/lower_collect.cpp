@@ -10632,7 +10632,8 @@ void detail::ReachWalker::tree(const IrNode& n) {
         break;
     case IrKind::Throw:         // the exception object is a copy
         if (!n.children.empty() && n.children[0]) {
-            live_type(n.children[0]->type);
+            const TypePtr t = n.children[0]->type;
+            live_type(n.int_value == 1 && t ? t->pointee : t);
         }
         break;
     case IrKind::NsdmiInit:     // a ctor prologue evaluates the member's NSDMI

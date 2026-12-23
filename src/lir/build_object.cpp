@@ -731,6 +731,11 @@ Val FunctionBuilder::new_object(const IrNode& n) {
             call_constructor(*n.callee, p.addr, n, 1);
         return {p.addr};
     }
+    if (mode == 7) {
+        p.addr = exception_storage(t, t, &n);
+        set_storage(p, NsdmiMode::None, false, &n);
+        return {p.addr};
+    }
     p.addr = allocate(constant(pint, static_cast<std::int64_t>(mb_.size_of(t, &n))), t);
     if (mode == 2 || mode == 5) {
         if (!only_child(n)) unsupported(&n, "`new` without its initialiser");
@@ -905,6 +910,7 @@ void FunctionBuilder::delete_object(const IrNode& n) {
     const Ty pint = pointer_int(*mb_.out);
     const Reg p = scalar(*only_child(n)).reg;
     if (p == kNoReg || ty(p) != Ty::Ptr) unsupported(&n, "`delete` of no pointer");
+    if (n.int_value == 2) return call_runtime("cpl_exc_free", {p});
     const BlockId some = block(), done = block();
     branch(compare(Op::Ne, p, constant(Ty::Ptr, 0)), some, done);
     at(some);

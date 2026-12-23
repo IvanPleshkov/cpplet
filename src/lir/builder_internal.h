@@ -439,6 +439,7 @@ private:
 
     // ---- build_exception.cpp ----
     [[noreturn]] void throw_(const IrNode& n);
+    Reg exception_storage(TypePtr t, TypePtr thrown, const IrNode* at);
     void try_(const IrNode& n);
     void handler(const IrNode& h, Reg found, BlockId done);
     void null_pointer(const Place& p, const IrNode* at);

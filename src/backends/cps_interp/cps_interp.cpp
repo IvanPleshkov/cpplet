@@ -8079,6 +8079,11 @@ private:
                 }
                 case Ctrl::KDelete: {
                     Value voidv; voidv.type = c.type;
+                    if (c.node && c.node->int_value == 2) {
+                        gmem().release(ir::get<GuestAddr>(reg_.payload));
+                        reg_ = voidv;
+                        break;
+                    }
                     // #2810 — [expr.delete]/7, [except.spec]/8: a
                     // destructor that exits by an exception does not end
                     // the delete-expression early: the storage is still
@@ -8850,6 +8855,11 @@ private:
                     unwinding_ = true;
                     break;
                 case Ctrl::KThrow:
+                    if (c.node) {   // built already
+                        const GuestAddr g = ir::get<GuestAddr>(reg_.payload);
+                        begin_unwind_of(g, pointee_of(c.type));
+                        break;
+                    }
                     if (is_gptr(c.held)) {   // #2300 T7c-2c review r1 F2
                         drop_result_lends(c.lend_mark);
                         TypePtr et = c.type;
@@ -8872,12 +8882,7 @@ private:
                                  + " whose operand is a " + render_type_or_unknown(v.type)
                                  + " (#2300 T7c-2c)");
                         store_object(et, g, v);   // the bytes it was built in
-                        ExcObject* o = new_exception_object(Value{}, et);
-                        o->at = g;
-                        uw_ = Unwind{Unwind::Throw, Value{}, {}, c.type};
-                        uw_.exc = o;   // the unwind is its holder (refs = 1)
-                        unwinding_ = true;
-                        ++exc().uncaught;
+                        begin_unwind_of(g, c.type);
                         break;
                     }
                     // #2300 T7d-4 — a scalar operand: `new_exception_object`
@@ -9863,6 +9868,25 @@ private:
         }
     }
 
+    // The storage of an exception object of a class type.
+    GuestAddr exception_storage(TypePtr t) {
+        refuse_unless_bytes(t, "throw");
+        return gmem().allocate(static_cast<std::uint64_t>(type_byte_size(module_->target, t)),
+                               static_cast<std::uint64_t>(type_byte_align(module_->target, t)),
+                               mem::BlockKind::Exception, nullptr);
+    }
+    // The exception object at `g` is built: it is thrown, as a `thrown`.
+    void begin_unwind_of(GuestAddr g, TypePtr thrown) {
+        TypePtr et = thrown;
+        while (et && et->kind == TypeKind::Reference) et = et->pointee;
+        ExcObject* o = new_exception_object(Value{}, et);
+        o->at = g;
+        uw_ = Unwind{Unwind::Throw, Value{}, {}, thrown};
+        uw_.exc = o;   // the unwind is its holder (refs = 1)
+        unwinding_ = true;
+        ++exc().uncaught;
+    }
+
     // Start an `IrKind::Throw`. Shared by the statement executor and
     // the rvalue descent: per [expr.throw]/1 a throw-expression is an
     // expression of type void, so the SAME structural IR node appears
@@ -9894,6 +9918,12 @@ private:
             ++exc().uncaught;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+            if (n.int_value == 1) {
+                k.node = &n;
+                push(std::move(k));
+                push_node(Ctrl::EvalRV, n.children[0].get());
+                return;
+            }
             // #2511 — a `std::nullptr_t` operand: the operand reads as its
             // `void*` carrier, the exception object is a `std::nullptr_t`
             // (lower_throw stamps the record on the `Throw`). Likewise a
@@ -9911,10 +9941,7 @@ private:
             // stored into the block too, never decoded into a cell around
             // its members' images.)
             if (et && et->kind == TypeKind::Struct && et->class_def && byte_repr(et)) {
-                const GuestAddr g = gmem().allocate(
-                    static_cast<std::uint64_t>(type_byte_size(module_->target, et)),
-                    static_cast<std::uint64_t>(type_byte_align(module_->target, et)),
-                    mem::BlockKind::Exception, nullptr);
+                const GuestAddr g = exception_storage(et);
                 k.held = gptr_val(nullptr, g);
                 k.lend_mark = lend_mark();
                 collect_lends(n.children[0].get(), g, et);
@@ -10722,6 +10749,12 @@ private:
                 if (!n.children.empty() && n.children[0]) {
                     Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 1;
                     push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
+                    return;
+                }
+                if (mode == 7) {   // an exception object's
+                    const GuestAddr g = exception_storage(n.type->pointee);
+                    default_init_bytes(g, n.type->pointee, NsdmiMode::None, false);
+                    reg_ = gptr_val(n.type, g);
                     return;
                 }
                 if (byte_repr(n.type->pointee)) {   // #2300 T7a: `new T`

@@ -1,0 +1,105 @@
+// `throw T{e1, co_await a, …}`: the exception object's elements are initialised
+// in their order around the suspension ([dcl.init.list]/4), in the exception
+// object itself; an exception on the way ends those that are there.
+// Traces of clang 18; g++ 13 suspends for every element before it builds one.
+#include <new>
+#include <coroutine>
+char trace[4096];
+int used = 0, live = 0, events = 0, throw_at = 0;
+void put(char c) { trace[used++] = c; trace[used] = 0; }
+void ev(char c, int k) { put(c); put(static_cast<char>('0' + k % 10)); put(' '); }
+void tick() { if (++events == throw_at) { put('!'); put(' '); throw 1; } }
+bool same(const char* want) {
+  int i = 0;
+  for (; want[i] && want[i] == trace[i]; ++i) {}
+  return want[i] == trace[i];
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { put('u'); put(' '); }
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+// An awaiter that suspends: `s` suspended, `r` resumed, `a` destroyed.
+struct A {
+  int k;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+  int await_resume() { tick(); ev('r', k); return k; }
+  ~A() { ev('a', k); }
+};
+// A class that must stay where it was built: `+`, `-`; `X` when it moved.
+struct S {
+  int v;
+  const S* self;
+  S(int k) : v(k), self(this) { tick(); ++live; ev('+', v); }
+  S(const S& o) : v(o.v), self(this) { tick(); o.ok(); ++live; ev('c', v); }
+  ~S() { ok(); --live; ev('-', v); self = nullptr; }
+  void ok() const { if (self != this) ev('X', v); }
+  int add(int a, int b) const { ok(); ev('m', v); return v * 100 + a * 10 + b; }
+};
+int n(int k) { tick(); ev('n', k); return k; }
+// Runs `f`; `stop`: destroys it at that suspension instead.
+void run(G (*f)(), int stop = 0, int fail = 0) {
+  used = 0; trace[0] = 0; events = 0; throw_at = fail;
+  G g = f();
+  for (int i = 0; !g.h.done() && (stop == 0 || i < stop); ++i) g.h.resume();
+  g.h.destroy();
+  throw_at = 0;
+}
+struct Ag { S a; int k; S b; };
+struct Def { S a; int k; int j = k + 1; S z = S(j); };
+struct Me { S a; int k; const Me* me = this; };
+struct Base { S b; };
+struct Dr : Base { int k; S z; };
+struct In { Ag g; int k; };
+int blocks = 0;
+int ag(const Ag& g) { g.a.ok(); g.b.ok(); return g.k; }
+int failed = 0;
+// The trace of `f`; then with an exception at every event of it.
+void check(int id, G (*f)(), const char* want) {
+  run(f);
+  if (!failed && (!same(want) || live != 0 || blocks != 0)) failed = id;
+  const int all = events;
+  for (int k = 1; k <= all && !failed; ++k) {
+    run(f, 0, k);
+    if (live != 0 || blocks != 0) failed = id + 20;
+    for (int i = 0; i < used; ++i)
+      if (trace[i] == 'X') failed = id + 40;
+  }
+}
+G c0() { try { throw Ag{S(1), co_await A{2}, S(3)}; } catch (Ag& g) { ev('=', ag(g)); } co_return; }
+G c1() { try { throw Ag{S(1), co_await A{2}, S(co_await A{3})}; } catch (const Ag& g) { ev('=', ag(g)); } co_return; }
+G c2() { try { throw Def{S(1), co_await A{2}}; } catch (Def& g) { g.a.ok(); g.z.ok(); ev('=', g.z.v); } co_return; }
+G c3() { try { throw Me{S(1), co_await A{2}}; } catch (Me& g) { ev('=', g.me == &g); } co_return; }
+G c4() { try { throw Dr{{S(1)}, co_await A{2}, S(3)}; } catch (Base& g) { g.b.ok(); ev('=', g.b.v); } co_return; }
+G c5() { try { throw In{{S(1), co_await A{2}, S(3)}, co_await A{4}}; } catch (In& g) { ev('=', ag(g.g) + g.k); } co_return; }
+G c6() {
+  int r = 0;
+  try { r = co_await A{1} ? throw Ag{S(4), co_await A{2}, S(3)} : 5; } catch (Ag& g) { ev('=', ag(g)); }
+  ev('r', r);
+  co_return;
+}
+G c7() {   // in flight, from one coroutine frame to the next handler
+  try {
+    try { throw Ag{S(1), co_await A{2}, S(3)}; } catch (Ag& g) { ag(g); g.k = 7; throw; }
+  } catch (Ag& g) { ev('=', ag(g)); }
+  co_return;
+}
+G c8() { try { throw (n(5), Ag{S(1), co_await A{2}, S(3)}); } catch (Ag& g) { ev('=', ag(g)); } co_return; }
+int main() {
+  check(50, c0, "+1 s2 r2 +3 a2 =2 -3 -1 ");
+  check(51, c1, "+1 s2 r2 s3 r3 +3 a3 a2 =2 -3 -1 ");
+  check(52, c2, "+1 s2 r2 +3 a2 =3 -3 -1 ");
+  check(53, c3, "+1 s2 r2 a2 =1 -1 ");
+  check(54, c4, "+1 s2 r2 +3 a2 =1 -3 -1 ");
+  check(55, c5, "+1 s2 r2 +3 s4 r4 a4 a2 =6 -3 -1 ");
+  check(56, c6, "s1 r1 +4 s2 r2 +3 a2 a1 =2 -3 -4 r0 ");
+  check(57, c7, "+1 s2 r2 +3 a2 =7 -3 -1 ");
+  check(58, c8, "n5 +1 s2 r2 +3 a2 =2 -3 -1 ");
+  return failed ? failed : 42;
+}

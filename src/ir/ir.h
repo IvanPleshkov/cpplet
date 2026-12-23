@@ -987,14 +987,17 @@ enum class IrKind {
                      // 2: scalar init (child[0]); 3: ctor (args);
                      // 4: placement (address, ctor args);
                      // 5: implicit class copy (child[0]);
-                     // 6: placement array (count, address).
+                     // 6: placement array (count, address);
+                     // 7: the storage of an exception object of type T,
+                     //    for the `Throw` that has it built already.
                      // Array modes share the per-element callee and
                      // new_array_init_count; mode 6 reuses storage. A
                      // callee with parameters has its whole call, the
                      // default arguments included, in the statement
                      // `new_array_element_ctor` finds (#3354).
     Delete,          // children: [ptr]; `int_value == 1` marks the
-                     // array form (`delete[]`), `field_index == 1` the
+                     // array form (`delete[]`), 2 the storage of a `New`
+                     // of mode 7 given up, `field_index == 1` the
                      // global one (`::delete`: no class-scope `operator
                      // delete` takes the storage). Runs the dtor of the
                      // pointee's dynamic class (with most-derived vbase
@@ -1139,7 +1142,10 @@ enum class IrKind {
     // Adding an EH feature that only the interpreter can express is
     // the one change to reject here.
     Throw,           // children: [(operand?)] — operand's type is
-                     // the static exception type (post-decay). Bare
+                     // the static exception type (post-decay);
+                     // `int_value == 1`: the operand is the address of
+                     // the exception object, built already in the
+                     // storage of a `New` of mode 7. Bare
                      // `throw;` (no operand) is a RETHROW of the
                      // exception whose handler is currently active;
                      // it is also how the ctor-function-try-block's
