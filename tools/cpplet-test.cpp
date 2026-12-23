@@ -283,6 +283,7 @@ const std::string& backend_file() {
 struct BackendList {
     std::map<std::string, std::string> differs;       // test path -> reason
     std::set<std::string> this_target;                // listed for `--target` alone
+    std::set<std::string> by_chance;                  // `<test>.in?`: may agree
     std::map<std::string, std::size_t> least_passed;  // suite directory -> count
 };
 const BackendList& backend_list() {
@@ -315,6 +316,9 @@ const BackendList& backend_list() {
                     continue;
                 }
                 l.this_target.insert(first);
+            } else if (first.size() > 4 && first.compare(first.size() - 4, 4, ".in?") == 0) {
+                first.pop_back();
+                l.by_chance.insert(first);
             }
             if (!file_exists(first) || reason.empty() || !l.differs.emplace(first, reason).second)
                 die(backend_file() + ": '" + line + "': a line is `<test>.in <reason>`,"
@@ -1100,7 +1104,8 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
             fail = false;
         }
         const auto known = backend_list().differs.find(path);
-        if (known != backend_list().differs.end() && fail) {
+        if (known != backend_list().differs.end()
+            && (fail || backend_list().by_chance.count(path) != 0) && r.outcome != Outcome::DidNotRun) {
             out << "DIFF " << rel << "  " << known->second << '\n';
             return Grade::KnownDifference;
         }

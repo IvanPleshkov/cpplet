@@ -2,6 +2,7 @@
 # (docs/design/codegen.md §8). `<test>.in <reason>`: the program is graded and
 # must differ; one that agrees fails the run, so no line outlives its reason.
 # `<test>.in@<triple> <reason>`: only in a run for that target.
+# `<test>.in? <reason>`: it differs or agrees by chance, as with a schedule.
 # `@passed <suite> <count>`: at least that many tests of the suite pass;
 # `@passed <suite>@<triple> <count>`: in a run for that target.
 
@@ -10,7 +11,7 @@ tests/unit/tree_interp/t7b_global_address_determinism.in pins the interpreter's 
 tests/unit/tree_interp/t7a_heap_first_fit_quarantine.in pins the order the interpreter's heap reuses addresses in
 tests/unit/tree_interp/target_t7b_host_handle_index.in pins the interpreter's own file handles
 tests/unit/tree_interp/exception_ptr_handle_slots_recycled.in pins the interpreter's numbering of exception objects
-tests/unit/tree_interp/coop_interleave.in pins the interpreter's schedule of cooperative threads
+tests/unit/tree_interp/coop_interleave.in? pins the interpreter's schedule of cooperative threads
 
 # --- Undefined or erroneous behaviour: the interpreter reports it, generated
 # --- code does what the processor does.

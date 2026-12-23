@@ -739,6 +739,10 @@ depends on. It should not move while we lean on it.
 - **`__int128` on i386 was in the plan by mistake.** The type does not exist
   there. No bit-field needs it either: none crosses 64 bits without `packed`,
   which neither backend supports.
+- **One known difference was a matter of chance**: the test that pins the
+  interpreter's schedule of cooperative threads agrees in about 4% of the runs
+  with OS threads, and a run that agreed failed as a stale line. Such a test is
+  listed as `<test>.in?`.
 - **`@passed <suite>@<triple>`** pins the count for each target in both runners.
   The nightly CI runs both suites for both targets.
 - **qemu proves less than hardware**: on an x86_64 host it hides most of

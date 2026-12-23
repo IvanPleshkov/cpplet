@@ -941,7 +941,8 @@ rm -rf "${bless_dir}"
 # The rules of `--backend=c` / CPPLET_BACKEND=c (tests/lib/backend.sh)
 # ---------------------------------------------------------------------------
 BACKEND_FIXTURES=tests/harness-fixtures-backend
-backend_expected="DIFF listed.in
+backend_expected="DIFF by_chance.in
+DIFF listed.in
 FAIL late_trap.in
 FAIL signal.in
 FAIL stale.in
@@ -951,7 +952,8 @@ PASS trap.in
 TODO unsupported.in"
 # A line for `<test>.in@i386-unknown-linux-gnu` counts in a run for that
 # target alone, and there it may not be stale; a plain one may.
-backend_expected_i386="DIFF listed.in
+backend_expected_i386="DIFF by_chance.in
+DIFF listed.in
 DIFF wrong_exit.in
 FAIL agrees.in
 FAIL late_trap.in

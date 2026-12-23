@@ -8,7 +8,8 @@
 #   DIFF  the test is on tests/backend-c.txt, with its reason, and differs;
 #   a listed test that agrees is a FAIL: its line is stale (for the default
 #   target; another one may lack what makes it differ). A line for
-#   `<test>.in@<triple>` is read only in a run for that target.
+#   `<test>.in@<triple>` is read only in a run for that target. One for
+#   `<test>.in?` is a DIFF either way: the outcome depends on chance.
 
 backend_init() {
     BACKEND="${CPPLET_BACKEND:-interp}"
@@ -42,6 +43,7 @@ backend_listed_reason() {
     local first rest
     while read -r first rest; do
         [[ "${first}" == "$1" ]] && { echo "${rest}"; return; }
+        [[ "${first}" == "$1?" ]] && { echo "?${rest}"; return; }
         [[ -n "${TARGET_CANON}" && "${first}" == "$1@${TARGET_CANON}" ]] && { echo "@${rest}"; return; }
     done < "${BACKEND_LIST}"
 }
@@ -75,7 +77,8 @@ backend_verdict() {
     if [[ -n "${reason}" ]]; then
         # ("@": listed for this target alone, so it must differ here)
         # (another target may not have what makes it differ: padding, say)
-        if [[ "${ok}" -eq 0 ]]; then echo "DIFF ${reason#@}"
+        # ("?": differs or not by chance)
+        if [[ "${ok}" -eq 0 || "${reason}" == \?* ]]; then echo "DIFF ${reason#[@?]}"
         elif [[ -n "${TARGET_CANON}" && "${reason}" != @* ]]; then echo "PASS"
         else echo "STALE"; fi
     elif [[ "${ok}" -eq 1 ]]; then echo "PASS"
