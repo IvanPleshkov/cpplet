@@ -51,6 +51,9 @@ const Declaration* resolve_class_type(const Node& type_node, Scope* from,
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
+    // `struct S` beside a function `S`: the name is the function's.
+    for (const Declaration* d : res.candidates)
+        if (d->kind != DeclKind::Type) return nullptr;
     for (const Declaration* d : res.candidates) {
         if (d->kind == DeclKind::Type
             && d->ast_node
@@ -142,70 +145,120 @@ bool collect_ctor_windows(const Node& body, std::vector<ArityWindow>& out) {
     return true;
 }
 
-void check_var_decl(const Node& type_n, const Node& init, Scope* scope,
-                    const SymbolTable& st, Diagnostics& diag) {
+// A literal: its type is never the class, so it is no copy or move.
+bool is_literal(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit:
+        case NodeKind::BoolLit: case NodeKind::StringLit: case NodeKind::NullPtrLit:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// `args`: the elements of `T x{…}` / `T{…}` (an InitList) or the arguments
+// of `T x(…)` / `T(…)` (an ArgList).
+void check_construction(const Node& type_n, const Node& args, Scope* scope,
+                        const SymbolTable& st, Diagnostics& diag) {
     std::size_t elems = 0;
-    for (const auto& c : init.children) {
+    bool literals = true;
+    for (const auto& c : args.children) {
         if (!c) continue;
         // A designated list is validate_designated_inits' business, and
         // a pack expansion has an element count nobody knows here.
         if (c->kind == NodeKind::DesignatedInit) return;
         if (c->kind == NodeKind::PackExpansion) return;
+        literals = literals && is_literal(*c);
         ++elems;
     }
     // 0 elements is value-initialisation and 1 element can be a copy,
     // move or converting construction — deciding either needs the
     // element's type, which this pass does not compute.
-    if (elems < 2) return;
+    if (elems == 0 || (elems == 1 && !literals)) return;
 
-    const Declaration* class_decl = resolve_class_type(type_n, scope, st);
-    if (!class_decl) return;
-    // ONLY the "user-declared constructor" leg. The other non-aggregate
-    // legs (private data, virtual function, bad base) reject a
-    // positional list for a different reason and are out of scope here.
-    if (semantics::classify_aggregate(class_decl)
-        != semantics::AggregateVerdict::DeclaredCtor) {
+    if (type_n.kind == NodeKind::ArrayType && !type_n.children.empty() && type_n.children[0]) {
+        for (const auto& c : args.children) {
+            if (c && c->kind == NodeKind::InitList)
+                check_construction(*type_n.children[0], *c, scope, st, diag);
+        }
         return;
     }
+    const Declaration* class_decl = resolve_class_type(type_n, scope, st);
+    if (!class_decl) return;
+    const bool braces = args.kind == NodeKind::InitList;
+    const semantics::AggregateVerdict verdict = semantics::classify_aggregate(class_decl);
     const Node* body = semantics::class_body_of(class_decl);
     if (!body) return;
-
+    switch (verdict) {
+        case semantics::AggregateVerdict::NotAClass:
+        case semantics::AggregateVerdict::Aggregate:
+            return;
+        case semantics::AggregateVerdict::DeclaredCtor:
+            // The overload resolution of a parenthesised call reports it.
+            if (!braces || elems < 2) return;
+            break;
+        case semantics::AggregateVerdict::NonPublicData:
+        case semantics::AggregateVerdict::BadBase:
+        case semantics::AggregateVerdict::VirtualFn:
+        case semantics::AggregateVerdict::InheritedVirtualFn:
+            // The implicit constructors take no argument or an object of
+            // the class. A specialisation may declare others.
+            if (class_decl->is_template || class_decl->template_decl_node) return;
+            break;
+    }
     std::vector<ArityWindow> windows;
     if (!collect_ctor_windows(*body, windows)) return;
-    if (windows.empty()) return;  // cannot happen given DeclaredCtor
+    if (windows.empty() && verdict == semantics::AggregateVerdict::DeclaredCtor) return;
     for (const ArityWindow& w : windows) {
         if (w.accepts(elems)) return;
     }
-    diag.error(loc_of(init),
-        "brace-initializer with " + std::to_string(elems)
-        + " elements matches no constructor of non-aggregate '"
-        + std::string(class_decl->name) + "'");
+    const std::string name(class_decl->name);
+    diag.error(loc_of(args),
+        std::string(braces ? "brace-initializer with " : "initializer with ")
+        + std::to_string(elems) + (elems == 1 ? " element" : " elements")
+        + " matches no constructor of non-aggregate '" + name + "'");
 }
 
-void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
-    // VarDecl is the one position whose target type is known without
-    // overload resolution: declared type in children[0], initialiser in
-    // children[2]. `T{…}` prvalue expressions, new-expressions, NSDMIs
-    // and member-init lists need the callee's parameter type and are
-    // left to the routing fix.
+const Node* call_arguments(const Node& init) {
+    if (init.kind == NodeKind::InitList || init.kind == NodeKind::ArgList) return &init;
+    if (init.kind == NodeKind::ParenGroup && init.children.size() == 1 && init.children[0]
+        && init.children[0]->kind == NodeKind::ArgList) return init.children[0].get();
+    return nullptr;
+}
+
+// `returned`: the declared return type of the enclosing function, null in a
+// lambda.
+void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag,
+          const Node* returned) {
+    const Node* type = nullptr;
+    const Node* args = nullptr;
     if (n.kind == NodeKind::VarDecl && n.children.size() >= 3
         && n.children[0] && n.children[2]) {
-        const Node& init = *n.children[2];
-        if (init.kind == NodeKind::InitList) {
-            check_var_decl(*n.children[0], init, current, st, diag);
-        }
+        type = n.children[0].get();
+        args = call_arguments(*n.children[2]);
+    } else if (n.kind == NodeKind::CallExpr && n.children.size() == 2
+               && n.children[0] && n.children[1]) {
+        type = n.children[0].get();
+        args = call_arguments(*n.children[1]);
+    } else if (n.kind == NodeKind::ReturnStmt && n.children.size() == 1 && n.children[0]
+               && n.children[0]->kind == NodeKind::InitList) {
+        type = returned;
+        args = n.children[0].get();
     }
+    if (type && args) check_construction(*type, *args, current, st, diag);
+    if (n.kind == NodeKind::FuncDef && !n.children.empty()) returned = n.children[0].get();
+    if (n.kind == NodeKind::LambdaExpr) returned = nullptr;
     Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     for (auto& c : n.children) {
-        if (c) walk(*c, child_scope, st, diag);
+        if (c) walk(*c, child_scope, st, diag, returned);
     }
 }
 
 }  // namespace
 
 void validate_aggregate_init(SymbolTable& st, Diagnostics& diag, Node& root) {
-    walk(root, &st.root(), st, diag);
+    walk(root, &st.root(), st, diag, nullptr);
 }
 
 namespace {

@@ -1,0 +1,24 @@
+// [dcl.init.aggr]/1: private data, a virtual function and a private or
+// virtual base make a class no aggregate, and its implicit constructors
+// take nothing or an object of the class.
+class Q { int a; int b; };
+struct V { virtual ~V() {} int a; int b; };
+struct B { int x; };
+struct P : private B { int c; };
+struct I : virtual B { int c; };
+struct W : V { int c; };
+struct H { Q member{1, 2}; };
+Q returned() { return {1, 2}; }
+int main() {
+    Q q{7, 3};
+    Q paren(7, 3);
+    V v = {7, 3};
+    P p{{1}, 2};
+    I i{{1}, 2};
+    W w{{}, 2};
+    Q one{7};
+    Q array[2] = {{1, 2}, {}};
+    auto t = V{7, 3};
+    auto u = V(7, 3);
+    return 42;
+}

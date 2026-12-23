@@ -1,0 +1,29 @@
+class Q { int a = 1; int b = 2; public: int sum() const { return a + b; } friend struct Maker; };
+struct V { virtual ~V() {} int a = 3; };
+struct FromInts : private V { using V::V; FromInts(int x, int y) { a = x + y; } int get() const { return a; } };
+class Pair { int a, b; public: Pair(int x, int y = 5) : a(x), b(y) {} int sum() const { return a + b; } };
+struct Base { int k; Base(int x, int y) : k(x * y) {} };
+struct Inherits : Base { using Base::Base; virtual int f() { return k; } };
+template<class T> class Box { T v; public: Box(T a, T b) : v(a + b) {} T get() const { return v; } };
+template<class T> class Hidden { T v; };
+template<> class Hidden<int> { public: int a, b; };
+struct Outer { struct S { int a, b; }; int S(int, int); };
+struct ToQ { operator Q() const { return Q(); } };
+Q made() { return {}; }
+Q copied(const Q& q) { return {q}; }
+auto lambda_in() { return [] { struct L { int a, b; }; return L{1, 2}; }(); }
+struct Fn { int a, b; };
+int Fn(int x, int y) { return x - y; }
+int main() {
+    Q q{}; Q r{q}; Q s(r); Q t = {s}; Q arr[2] = {q, {}}; Q u{ToQ()};
+    if (q.sum() + r.sum() + s.sum() + t.sum() + arr[1].sum() + u.sum() != 18) return 50;
+    if (made().sum() != 3 || copied(q).sum() != 3) return 51;
+    V v{}; V w(v); if (w.a != 3) return 52;
+    FromInts f{4, 5}; if (f.get() != 9) return 53;
+    if (Pair{1}.sum() != 6 || Pair(1, 2).sum() != 3) return 54;
+    Inherits i{6, 7}; if (i.f() != 42) return 55;
+    Box b{1, 2}; if (b.get() != 3 || Box<int>{2, 3}.get() != 5) return 56;
+    Hidden<int> h{1, 2}; if (h.a + h.b != 3) return 57;
+    if (lambda_in().b != 2 || Fn(5, 3) != 2) return 58;
+    return 42;
+}
