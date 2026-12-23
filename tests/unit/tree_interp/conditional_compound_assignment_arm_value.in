@@ -1,0 +1,47 @@
+// [expr.cond]/7, [expr.ass]/1 — a conditional with one arm that is the lvalue
+// of a compound assignment or of a comma and one prvalue arm is the VALUE of
+// that lvalue, in every value position.
+int add(int a) { return a + 1; }
+int cref(const int& a) { return a; }
+double dbl(double d) { return d * 2; }
+long wide(long v) { return v; }
+struct F { int a : 3; int b : 5; };
+int main() {
+    int x = 3, g = 1, n = 0;
+    bool c = true, f = false;
+    if (add(c ? (x += g) : (x + 5)) != 5) return 50;
+    if (add(f ? (x += g) : (x + 5)) != 10) return 51;
+    if (add(f ? 7 : (n++, x += 2)) != 7 || n != 1) return 52;
+    if (add(c ? (n++, x) : 7) != 7 || n != 2) return 53;
+    if (cref(c ? (x += g) : 9) != 7) return 54;
+    if (cref(c ? (x, g) : 9) != 1) return 55;
+    short s = 5;
+    if (wide(c ? (s += 1) : 70000) != 6) return 56;
+    if (dbl(c ? (x += 1) : 2.5) != 16) return 57;
+    double d = 1.5;
+    if (dbl(c ? (d += 1) : x) != 5) return 58;
+    int y = c ? (x -= 6) : 1;
+    if (y != 2) return 59;
+    y = (c ? (x *= 2) : 1) + 1;
+    if (y != 5) return 60;
+    if (c ? (x -= x) : 1) return 61;
+    bool b = c ? (x += 5) : 0;
+    if (!b || x != 5) return 62;
+    int arr[4] = {1, 2, 3, 4};
+    int* p = arr;
+    int* q = c ? (p += 2) : nullptr;
+    if (q != arr + 2 || *(c ? (p += 1) : arr + 0) != 4) return 63;
+    if (arr[c ? (x -= 4) : 0] != 2) return 64;
+    switch (c ? (x += 2) : 0) { case 3: break; default: return 65; }
+    if (add(f ? 1 : c ? (x += 1) : 2) != 5) return 66;
+    int z = 0;
+    for (int i = 0; i < (c ? (z += 1) : 0) && z < 5;) ++i, z = 4;
+    if (z != 5) return 67;
+    auto fn = [&](int k) { return add(k ? (x += k) : 0); };
+    if (fn(2) != 7 || x != 6) return 68;
+    F bf{1, 2};                            // a bit-field arm: no address
+    if (add(c ? (bf.a += 1) : 9) != 3) return 69;
+    if (add(c ? (n++, bf.b) : 9) != 3 || add(c ? (n++, bf.a) : bf.b) != 3) return 70;
+    if (add(c ? (bf.b += 1) : bf.a) != 4 || add(c ? (bf.b += 1) : x) != 5) return 71;
+    return 42;
+}

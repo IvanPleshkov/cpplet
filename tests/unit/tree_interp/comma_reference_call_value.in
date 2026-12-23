@@ -1,0 +1,35 @@
+// [expr.comma]/1, [conv.lval] — the value of `(n++, ref())` with a call that returns
+// a reference is the value of the object it names, in every value position.
+int n=0,g=5;
+    int& ref(){return g;} int add(int a){return a+1;} int* gp=&g;
+    int*& rp(){return gp;}
+int main(){ if(add((n++,ref()))!=6) return 50;
+    if((n++,ref())+1!=6) return 51;
+    int k=(n++,ref());
+    if(k!=5) return 52;
+    if(*(n++,rp())!=5) return 53;
+    if (!(n++,ref())) return 54;
+    bool b=(n++,ref());
+    if(!b) return 55;
+    double d=(n++,ref());
+    if(d!=5) return 56;
+    if((n++,rp())[0]!=5) return 57;
+    int j;
+    j=(n++,ref());
+    if(j!=5) return 58;
+    if (add((n++,(n++,ref())))!=6) return 59;
+    (n++,ref())=7;
+    if(g!=7) return 60;
+    if((n++,ref())>8) return 61;
+    switch((n++,ref())){case 7:break;default:return 62;} int a[9]={};
+    a[7]=1;
+    if(!a[(n++,ref())]) return 63;
+    int x=1;
+    x+=(n++,ref());
+    if(x!=8) return 64;
+    long l=(n++,ref());
+    if (l!=7) return 65;
+    if (-(n++,ref())!=-7) return 66;
+    if((n++,ref())++!=7||g!=8) return 67;
+    return 42;
+    }

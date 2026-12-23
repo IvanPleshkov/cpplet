@@ -5548,6 +5548,18 @@ private:
                 expr->type = expr->children.back()->type;
                 return expr;
             }
+            // The same block over a SCALAR tail that names its object by
+            // address — a call returning a reference (`(n, ref())`), the
+            // lvalue a conditional's arm was bound as (`c ? (x += g) : 5`)
+            // — yields the object's value: [conv.lval] applies to the tail.
+            if (expr->kind == IrKind::ExprBlock && !expr->children.empty()
+                && expr->children.back() && expr->children.back()->type
+                && expr->children.back()->type->kind == TypeKind::Reference
+                && is_scalar_kind(expr->children.back()->type->pointee)) {
+                expr->children.back() = to_rvalue(std::move(expr->children.back()));
+                expr->type = rvalue_type(expr->children.back()->type);
+                return expr;
+            }
             return expr;
         }
         // Array-to-pointer decay: an array lvalue used in an

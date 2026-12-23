@@ -2555,6 +2555,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // Nested glvalue-ternaries also count as glvalue arms.
             auto then_lv = lower_expr(*n.children[1]);
             auto else_lv = lower_expr(*n.children[2]);
+            const IrNode* const then_written = then_lv.get();
+            const IrNode* const else_written = else_lv.get();
             // w21 — [expr.cond]/4.3: when exactly one operand has class
             // type `T` and the other a NON-class type `S`, an implicit
             // conversion sequence is attempted in BOTH directions: the
@@ -2754,7 +2756,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // carries its `T&&` type. Scalar and pointer arms only; a
             // class arm is the ownership funnel's.
             const auto settle_assignment_arm = [&](IrNodePtr& arm,
-                                                   const Node& ast) {
+                                                   const Node& ast,
+                                                   const IrNode* written) {
                 if (!arm || !arm->type
                     || arm->type->kind == TypeKind::Reference) {
                     return;
@@ -2775,15 +2778,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     arm = std::move(load);
                     return;
                 }
-                if (!lvalue) return;
+                // A converted arm is no longer the expression `ast` spells.
+                if (!lvalue || arm.get() != written) return;
+                // A bit-field has no address: the block stays the value.
+                const IrNode* named = arm.get();
+                while (named && named->kind == IrKind::ExprBlock)
+                    named = named->children.empty() ? nullptr
+                                                    : named->children.back().get();
+                if (!named || designates_bit_field(*named)) return;
                 arm = bind_ref(std::move(arm),
                                module_->types.reference_to(vt, RefKind::LValue),
                                ast, RefBind::SameObject,
                                /*dest_type_ast=*/nullptr);  // no declared
                                                             // reference
             };
-            if (!then_throws) settle_assignment_arm(then_lv, *n.children[1]);
-            if (!else_throws) settle_assignment_arm(else_lv, *n.children[2]);
+            if (!then_throws) settle_assignment_arm(then_lv, *n.children[1], then_written);
+            if (!else_throws) settle_assignment_arm(else_lv, *n.children[2], else_written);
             // #1820 — [expr.cond]/4: an array lvalue and a string literal
             // of the SAME array type `charT[N]` are two lvalues of one
             // type, so the conditional is an lvalue of it (`c ? g_arr :
