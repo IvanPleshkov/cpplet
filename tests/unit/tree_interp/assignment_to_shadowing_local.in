@@ -1,0 +1,49 @@
+// An assignment to a local that hides a parameter, a member or a global of
+// class type is the local's own: the pass that binds overloaded operators
+// before a body is lowered looks a name up where it stands, not at the
+// function's scope. Before, `access = 42` was a call of `Nd::operator=`.
+struct V {
+    int n = 0;
+    V() {}
+    V(const V& o) : n(o.n) {}
+    V& operator=(const V& o) { n = o.n + 1; return *this; }
+    ~V() {}
+};
+struct Nd { int k = 0; V v; };
+Nd global;
+
+int of_parameter(const Nd& access) {
+    { int access = 0; { access = 42; } return access; }
+}
+int of_value_parameter(Nd access) {
+    int r = 0;
+    { int access = 1; access += 41; r = access; }
+    return r + access.k;
+}
+int of_global() { int global = 0; global = 42; return global; }
+struct M {
+    Nd member;
+    int f() { int member = 0; member = 42; return member; }
+    int g() {
+        for (int member = 0; member < 3; ++member) { int k = 0; k = member; if (k == 2) return 42; }
+        return 0;
+    }
+};
+// The other way round: the local is the class object, the outer name an int.
+int of_int(int access) {
+    { Nd access; Nd other; other.v.n = 41; access = other; if (access.v.n != 42) return 0; }
+    access = 42;
+    return access;
+}
+
+int main() {
+    Nd n;
+    M m;
+    if (of_parameter(n) != 42) return 50;
+    if (of_value_parameter(n) != 42) return 51;
+    if (of_global() != 42) return 52;
+    if (m.f() != 42) return 53;
+    if (m.g() != 42) return 54;
+    if (of_int(1) != 42) return 55;
+    return 42;
+}

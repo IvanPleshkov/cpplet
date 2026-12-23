@@ -81,11 +81,10 @@ RescueCensus g_rescue_census;
 // CtorDef / DtorDef / LambdaExpr) — those get their own
 // `pending_bodies_` entries and bind themselves.
 void Lowerer::bind_callsites_in_body(const Node& root) {
-    // #1089 — the walk runs at the FUNCTION scope (the #647 note), so
-    // a body-block local has no inferable type here; a resolution
-    // that had to guess because of that must not be memoised, or the
-    // guess outlives the moment the answer becomes knowable. See the
-    // tie-break in `resolve_binary_op_target`.
+    // #1089 — the walk runs before the body is lowered: a resolution that
+    // had to guess because a local's type is not known yet must not be
+    // memoised, or the guess outlives the moment the answer becomes
+    // knowable. See the tie-break in `resolve_binary_op_target`.
     struct BindingPass {
         Lowerer& lo; bool prev;
         explicit BindingPass(Lowerer& l) : lo(l), prev(l.binding_pass_) { lo.binding_pass_ = true; }
@@ -93,7 +92,18 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
     } __bp(*this);
     struct Walker {
         Lowerer& self;
+        // Names are looked up where they stand, as `lower_stmt` does: a local
+        // of an inner block hides a parameter, a member or a global.
         void visit(const Node& n) {
+            Scope* const outer = self.current_scope_;
+            if (n.kind != NodeKind::FuncDef && n.kind != NodeKind::CtorDef && n.kind != NodeKind::DtorDef
+                && n.kind != NodeKind::LambdaExpr && n.kind != NodeKind::ClassDecl) {
+                if (Scope* s = self.st_.scope_for(&n)) self.current_scope_ = s;
+            }
+            visit_in_scope(n);
+            self.current_scope_ = outer;
+        }
+        void visit_in_scope(const Node& n) {
             if (n.kind == NodeKind::BinaryOp) {
                 if (Function* tgt = self.resolve_binary_op_target(n)) {
                     self.callsite_target_[NodeKey{&n}] = tgt;
