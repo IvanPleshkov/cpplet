@@ -761,6 +761,25 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
                                     pdel, std::move(del_args));
 }
 
+// The value of a scalar new-placement argument, computed once: `value` keeps
+// it in a temporary, the result reads it there. Null for another argument.
+IrNodePtr Lowerer::keep_placement_arg(IrNodePtr& value, const Variable& param, const Node& arg) {
+    const auto scalar = [](const TypePtr& t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                     || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer);
+    };
+    if (!value || !scalar(param.type)) return nullptr;
+    TypePtr t = value->type;
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (!scalar(t)) return nullptr;
+    value = make_materialize(to_rvalue(std::move(value)), t, arg);
+    if (!value || value->kind != IrKind::Materialize || !value->var_ref) return nullptr;
+    auto kept = make_node(IrKind::VarRef, arg);
+    kept->var_ref = value->var_ref;
+    kept->type = t;
+    return to_rvalue(std::move(kept));
+}
+
 // [expr.new]/19 — a new-placement whose arguments select an allocation
 // function of the program: `new (&arena) T`, `new (p, tag) T`. Null when
 // the storage form `operator new(std::size_t, void*)` is the one, whose
@@ -854,8 +873,8 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
     mn.children.insert(mn.children.begin(), std::move(held));
     if (!out) return out;
     // [expr.new]/28-29 — the placement deallocation function with the same
-    // extra parameters; its arguments are read again, so only names,
-    // addresses of names and literals are handed on.
+    // extra parameters, given the same arguments: names, addresses of names
+    // and literals are read again, another scalar is kept in a temporary.
     const Function* pdel = nullptr;
     const auto repeatable = [](const Node* a) {
         while (a->kind == NodeKind::ParenExpr && a->children.size() == 1 && a->children[0])
@@ -872,7 +891,7 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
                 return false;
         }
     };
-    if (std::all_of(args.begin(), args.end(), repeatable)) {
+    {
         std::vector<const Function*> dels;
         if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
             ir::class_alloc_overloads(elem->class_def, "operator delete", dels);
@@ -891,7 +910,11 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
     }
     std::vector<PlacementArg> del_args;
     for (std::size_t i = 0; pdel && i < args.size(); ++i) {
-        del_args.push_back({lower_expr(*args[i]), args[i]});
+        if (repeatable(args[i])) {
+            del_args.push_back({lower_expr(*args[i]), args[i]});
+        } else {
+            del_args.push_back({keep_placement_arg(lowered[i].value, *best->params[i + 1], *args[i]), args[i]});
+        }
         if (!del_args.back().value) { pdel = nullptr; del_args.clear(); }
     }
     return apply_class_operator_new(std::move(out), n, best, std::move(lowered),

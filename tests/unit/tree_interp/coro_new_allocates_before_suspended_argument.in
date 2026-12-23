@@ -1,0 +1,106 @@
+// `new T(co_await a)` with an allocation function of the class: the storage
+// comes first, whatever suspends in the initializer ([expr.new]/19), and goes
+// back when the initialization exits by an exception ([expr.new]/26, /28).
+// Traces of clang 18; g++ 13 does not compile some of them.
+#include <new>
+#include <coroutine>
+char trace[4096];
+int used = 0, live = 0, events = 0, throw_at = 0;
+void put(char c) { trace[used++] = c; trace[used] = 0; }
+void ev(char c, int k) { put(c); put(static_cast<char>('0' + k % 10)); put(' '); }
+void tick() { if (++events == throw_at) { put('!'); put(' '); throw 1; } }
+bool same(const char* want) {
+  int i = 0;
+  for (; want[i] && want[i] == trace[i]; ++i) {}
+  return want[i] == trace[i];
+}
+struct G {
+  struct promise_type {
+    G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void unhandled_exception() { put('u'); put(' '); }
+    void return_void() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+// An awaiter that suspends: `s` suspended, `r` resumed, `a` destroyed.
+struct A {
+  int k;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) { ev('s', k); }
+  int await_resume() { tick(); ev('r', k); return k; }
+  ~A() { ev('a', k); }
+};
+// A class that must stay where it was built: `+`, `-`; `X` when it moved.
+struct S {
+  int v;
+  const S* self;
+  S(int k) : v(k), self(this) { tick(); ++live; ev('+', v); }
+  S(const S& o) : v(o.v), self(this) { tick(); o.ok(); ++live; ev('c', v); }
+  ~S() { ok(); --live; ev('-', v); self = nullptr; }
+  void ok() const { if (self != this) ev('X', v); }
+  int add(int a, int b) const { ok(); ev('m', v); return v * 100 + a * 10 + b; }
+};
+int n(int k) { tick(); ev('n', k); return k; }
+// Runs `f`; `stop`: destroys it at that suspension instead.
+void run(G (*f)(), int stop = 0, int fail = 0) {
+  used = 0; trace[0] = 0; events = 0; throw_at = fail;
+  G g = f();
+  for (int i = 0; !g.h.done() && (stop == 0 || i < stop); ++i) g.h.resume();
+  g.h.destroy();
+  throw_at = 0;
+}
+struct Ag { S a; int k; S b; };
+struct Def { S a; int k; int j = k + 1; S z = S(j); };
+int blocks = 0;
+template <class T> struct Heap {
+  void* operator new(std::size_t n) { ++blocks; ev('w', 0); return ::operator new(n); }
+  void* operator new(std::size_t n, int k) { ++blocks; ev('w', k); return ::operator new(n); }
+  void operator delete(void* p) { --blocks; ev('x', 0); ::operator delete(p); }
+  void operator delete(void* p, int k) { --blocks; ev('x', k); ::operator delete(p); }
+};
+struct C : Heap<C> { S a; int k; C(int x, int y = 4) : a(x), k(y) {} };
+struct By : Heap<By> { S a; By(int x, const S& q) : a(x + q.v) { q.ok(); } };
+struct Dg { S a; int k; S z = S(6);
+  void* operator new(std::size_t n) { return Heap<Dg>::operator new(n); }
+  void operator delete(void* p) { Heap<Dg>::operator delete(p); } };
+struct Nil {
+  int a; Nil(int x) : a(x) {}
+  void* operator new(std::size_t, int) noexcept { ev('w', 0); return nullptr; }
+  void operator delete(void*) { ev('x', 0); }
+};
+int failed = 0;
+// The trace of `f`; then with an exception at every event of it.
+void check(int id, G (*f)(), const char* want) {
+  run(f);
+  if (!failed && (!same(want) || live != 0 || blocks != 0)) failed = id;
+  const int all = events;
+  for (int k = 1; k <= all && !failed; ++k) {
+    run(f, 0, k);
+    if (live != 0 || blocks != 0) failed = id + 20;
+    for (int i = 0; i < used; ++i)
+      if (trace[i] == 'X') failed = id + 40;
+  }
+}
+G c0() { C* p = new C(co_await A{1}); ev('=', p->k); delete p; co_return; }
+G c1() { C* p = new C(n(1), co_await A{2}); ev('=', p->k); delete p; co_return; }
+G c2() { C* p = new C{co_await A{1}, co_await A{2}}; ev('=', p->k); delete p; co_return; }
+G c3() { By* p = new By(co_await A{1}, S(3)); ev('=', p->a.v); delete p; co_return; }
+G c4() { By* p = new By(1, S(co_await A{3})); ev('=', p->a.v); delete p; co_return; }
+G c5() { Dg* p = new Dg{S(1), co_await A{2}}; p->z.ok(); ev('=', p->k); delete p; co_return; }
+G c6() { C* p = new (n(7)) C(co_await A{2}); ev('=', p->k); delete p; co_return; }
+G c7() { C* p = new (co_await A{5}) C(co_await A{2}, n(3)); ev('=', p->k); delete p; co_return; }
+G c8() { Nil* p = new (n(5)) Nil(co_await A{2}); ev('=', p == nullptr); co_return; }
+int main() {
+  check(50, c0, "w0 s1 r1 +1 a1 =4 -1 x0 ");
+  check(51, c1, "w0 n1 s2 r2 +1 a2 =2 -1 x0 ");
+  check(52, c2, "w0 s1 r1 s2 r2 +1 a2 a1 =2 -1 x0 ");
+  check(53, c3, "w0 s1 r1 +3 +4 -3 a1 =4 -4 x0 ");
+  check(54, c4, "w0 s3 r3 +3 +4 -3 a3 =4 -4 x0 ");
+  check(55, c5, "w0 +1 s2 r2 +6 a2 =2 -6 -1 x0 ");
+  check(56, c6, "n7 w7 s2 r2 +2 a2 =4 -2 x0 ");
+  check(57, c7, "s5 r5 w5 s2 r2 n3 +2 a2 a5 =3 -2 x0 ");
+  check(58, c8, "n5 w0 =1 ");
+  return failed ? failed : 42;
+}

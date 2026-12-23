@@ -4409,6 +4409,7 @@ private:
         IrNodePtr value;
         const Node* ast = nullptr;
     };
+    IrNodePtr keep_placement_arg(IrNodePtr& value, const Variable& param, const Node& arg);
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n,
                                        const Function* forced = nullptr,
                                        std::vector<PlacementArg> extra_args = {},

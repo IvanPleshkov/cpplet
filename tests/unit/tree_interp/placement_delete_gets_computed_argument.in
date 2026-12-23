@@ -1,0 +1,46 @@
+// [expr.new]/28-29: when the initialization exits by an exception, the
+// placement deallocation function gets the arguments of the allocation
+// function, whatever expression gave them; each is evaluated once.
+#include <cstddef>
+#include <new>
+
+int calls, tag, freed;
+void* given;
+void* returned;
+
+int next(int k) { ++calls; return k; }
+
+struct P {
+    int a;
+    P(int x) : a(x) { if (x < 0) throw x; }
+    static void* operator new(std::size_t n, int k) { given = ::operator new(n); tag = k; return given; }
+    static void operator delete(void* p, int k) { returned = p; freed = k; ::operator delete(p); }
+    static void* operator new(std::size_t n, int k, char* c) { *c = 'n'; given = ::operator new(n); tag = k; return given; }
+    static void operator delete(void* p, int k, char* c) { *c = 'd'; returned = p; freed = k; ::operator delete(p); }
+    static void operator delete(void* p) { ::operator delete(p); }
+};
+struct Arena { char last = 0; char* slot() { ++calls; return &last; } };
+
+int main() {
+    P* p = new (next(7)) P(1);
+    if (calls != 1 || tag != 7 || freed != 0) return 50;
+    delete p;
+    try { p = new (next(8)) P(-1); return 51; } catch (int e) { if (e != -1) return 52; }
+    if (calls != 2) return 53;
+    if (freed != 8 || returned != given) return 54;
+
+    int n = 3;
+    try { p = new (n * 2) P(-2); return 55; } catch (int) {}
+    if (freed != 6) return 56;
+    try { p = new (n++) P(-2); return 57; } catch (int) {}
+    if (freed != 3 || n != 4) return 58;
+
+    Arena a;
+    calls = 0;
+    try { p = new (next(9), a.slot()) P(-3); return 59; } catch (int) {}
+    if (calls != 2 || freed != 9 || a.last != 'd' || returned != given) return 60;
+    p = new (next(9), a.slot()) P(3);
+    if (calls != 4 || a.last != 'n' || p->a != 3) return 61;
+    delete p;
+    return 42;
+}
