@@ -4030,13 +4030,20 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
         case FoldSpecPick::Undecided:
             return nullptr;   // #2033 / #2058 — undecided, not the primary
         case FoldSpecPick::Primary: {
-            // Nor is the primary proven while an argument is a `decltype`
-            // with no answer yet: it matches no specialisation.
+            // Nor is the primary proven while a type argument is a `decltype`
+            // with no answer yet: it matches no specialisation. (A value is
+            // decided by the pick itself: `conditional_t<requires { typename
+            // iter_reference_t<I>; } && false, …>` in std/iterator.)
             const Declaration* primary = maps.st
                 ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
-            if (primary && !maps.st->specializations_of(primary).empty()
-                && has_unresolved_decltype_argument(*head.children[1], maps.st)) {
-                return nullptr;
+            if (primary && !maps.st->specializations_of(primary).empty()) {
+                const auto& args = head.children[1]->children;
+                for (std::size_t i = 0; i < args.size(); ++i) {
+                    if (args[i] && !binds_non_type_parameter(primary_tdecl, i)
+                        && has_unresolved_decltype_argument(*args[i], maps.st)) {
+                        return nullptr;
+                    }
+                }
             }
             break;
         }

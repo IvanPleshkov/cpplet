@@ -91,6 +91,11 @@ struct SpecMatch {
     bool constraint_undecided = false;
 };
 
+// Argument `index` of `template_decl` binds a non-type parameter. A match
+// reads its value alone: a `decltype` inside such an argument (the operand
+// of a requires-expression) decides nothing by its type.
+bool binds_non_type_parameter(const Node* template_decl, std::size_t index);
+
 // Specialisation selection — given a primary template Declaration
 // and the args the user wrote (or the synthesised canonical args
 // after deduction), find the best matching specialisation if any.

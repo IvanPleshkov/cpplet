@@ -2699,6 +2699,19 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
 
 }  // namespace
 
+bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
+    if (!template_decl || template_decl->kind != NodeKind::TemplateDecl
+        || template_decl->children.empty() || !template_decl->children[0]
+        || template_decl->children[0]->kind != NodeKind::TemplateParamList
+        || template_decl->children[0]->children.empty()) {
+        return false;
+    }
+    const auto& params = template_decl->children[0]->children;
+    const Node* param = params[std::min(index, params.size() - 1)].get();
+    return param && param->kind == NodeKind::TemplateNonTypeParam
+        && (index < params.size() || param->is_pack);
+}
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {

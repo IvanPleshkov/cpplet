@@ -3075,13 +3075,17 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
         if (sm.undecided) ++g_undecided_alias_picks;
-        // An argument that is a `decltype` with no answer yet (a call of a
+        // A type argument that is a `decltype` with no answer yet (a call of a
         // function whose return type is still to be deduced) matches no
         // specialisation, and proves nothing about the primary: the member
         // is read once the argument has a type.
         if (!sm.spec) {
-            for (const Node* arg : spec_requested) {
-                if (!arg || !holds_decltype(*arg, /*through_aliases=*/true)) continue;
+            for (std::size_t i = 0; i < spec_requested.size(); ++i) {
+                const Node* arg = spec_requested[i];
+                if (!arg || binds_non_type_parameter(primary->template_decl_node, i)
+                    || !holds_decltype(*arg, /*through_aliases=*/true)) {
+                    continue;
+                }
                 NodePtr type = deep_copy(*arg);
                 reduce_inferred_alias_ids(type, st);
                 if (type && !has_dependent(*type) && holds_decltype(*type, false)) return nullptr;
