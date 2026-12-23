@@ -4470,6 +4470,11 @@ static void mark_reference_member_temps(const IrNode& node, const Variable* obj)
             if (c) mark_reference_member_temps(*c, obj);
         return;
     }
+    // The members after one with a destructor (`ladder_aggregate_init`).
+    if (node.kind == IrKind::Try && !node.children.empty() && node.children[0]) {
+        mark_reference_member_temps(*node.children[0], obj);
+        return;
+    }
     if (node.kind == IrKind::VarDecl && node.var_ref == obj && !node.children.empty()) {
         mark_aggregate_element_temps(node.children.back().get(), obj);
         return;

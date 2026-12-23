@@ -8509,6 +8509,8 @@ IrNodePtr Lowerer::build_declared_aggregate_init(const Node& var_decl_ast,
     if (cls->aggregate_verdict
         > static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
         return build_class_brace_init_block(var_decl_ast, v_ptr, args_holder);
+    // The temporaries of a `Construct` that is not used are never built.
+    FullExprFrame tried(*this, FrameKind::Speculative);
     IrNodePtr built = lower_class_construct(args_holder, cls, v_ptr->type);
     // The `Construct` builds its elements in order but cannot unwind
     // them: an element that throws after a sibling needing destruction
@@ -8518,6 +8520,8 @@ IrNodePtr Lowerer::build_declared_aggregate_init(const Node& var_decl_ast,
     // route (the prvalue spelling's leak is the open residue).
     if (built && built->kind != IrKind::Placeholder && aggregate_init_may_leak_on_throw(*built))
         built.reset();
+    if (built) tried.commit();
+    else tried.drop();
     if (built) {
         auto vd = make_node(IrKind::VarDecl, var_decl_ast);
         vd->var_ref = v_ptr;

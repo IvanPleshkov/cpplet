@@ -1,0 +1,41 @@
+// A temporary bound to a reference member of a declared aggregate lives as
+// long as the aggregate ([class.temporary]/6), also when the member follows
+// one with a destructor. The aggregate is complete last, so it ends first; g++ 13
+// ends the temporary before it.
+int log_[64];
+int n = 0;
+void ev(int k) { log_[n++] = k; }
+struct S {
+    int id;
+    S(int i) : id(i) { if (i == 9) throw 9; ev(i); }
+    S(const S& o) : id(o.id) { ev(100 + id); }
+    ~S() { ev(-id); }
+};
+struct Mx { S a; const S& b; };
+struct My { const S& b; S a; };
+struct Mz { S a; const S& b; S c; };
+struct Mn { S s; Mx m; };
+template <int N> bool is(const int (&want)[N]) {
+    if (n != N) return false;
+    for (int i = 0; i < N; ++i) if (log_[i] != want[i]) return false;
+    n = 0;
+    return true;
+}
+int main() {
+    { Mx r{S(1), S(2)}; ev(50 + r.b.id); }
+    if (int w[] = {1, 2, 52, -1, -2}; !is(w)) return 50;
+    { My r{S(1), S(2)}; ev(50 + r.b.id); }
+    if (int w[] = {1, 2, 51, -2, -1}; !is(w)) return 51;
+    { Mz r{S(1), S(2), S(3)}; ev(50 + r.b.id); }
+    if (int w[] = {1, 2, 3, 52, -3, -1, -2}; !is(w)) return 52;
+    { Mx r = {S(4), S(5)}; ev(50 + r.b.id); }
+    if (int w[] = {4, 5, 55, -4, -5}; !is(w)) return 53;
+    { Mn r{S(1), {S(2), S(3)}}; ev(50 + r.m.b.id); }
+    if (int w[] = {1, 2, 3, 53, -2, -1, -3}; !is(w)) return 54;
+    try { Mz r{S(1), S(2), S(9)}; ev(99); } catch (int) { ev(60); }
+    if (n != 5 || log_[0] != 1 || log_[1] != 2 || log_[2] + log_[3] != -3 || log_[4] != 60) return 55;
+    n = 0;
+    try { Mx r{S(1), S(9)}; ev(99); } catch (int) { ev(60); }
+    if (int w[] = {1, -1, 60}; !is(w)) return 56;
+    return 42;
+}
