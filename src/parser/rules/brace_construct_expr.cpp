@@ -167,6 +167,17 @@ public:
                 || is_kw(prev, KeywordId::CoAwait)
                 || is_kw(prev, KeywordId::CoYield)
                 || is_kw(prev, KeywordId::CoReturn);
+            // #3339 — a nested requirement `requires T{1}.g() == 2;`
+            // ([expr.prim.req.nested]): a `requires` that begins a
+            // requirement is followed by a constraint-expression. One
+            // after a declarator is a trailing requires-clause, and the
+            // brace after it opens the function's body.
+            if (!ok_prev && p.kind == NodeKind::Block
+                && is_kw(prev, KeywordId::Requires)) {
+                const Node* before = peek(p, i, -2);
+                ok_prev = !before || is_punct(before, PunctuatorId::Semicolon)
+                    || (is_stmt_kind(before->kind) && before->kind != NodeKind::Block);
+            }
             // #3104 — a PACK init-capture `[...xs{args}]`
             // ([expr.prim.lambda.capture]/1, `... identifier
             // initializer`): the prefix `...` opens a capture entry of a

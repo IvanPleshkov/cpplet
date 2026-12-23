@@ -1,0 +1,31 @@
+struct P { int x; constexpr int g() const { return x; } constexpr bool big(int k) const { return x > k; } };
+struct C { int x; long y; constexpr C(int a) : x(a), y{a + 1L} {} constexpr C(const C&) = default;
+           constexpr int g() const { return x + 1; } };
+struct D { int a, b; constexpr D(int p, int q) : a(p * q), b() {} };
+template <class T> concept K1 = requires { requires T{1}.g() == 2; };
+template <class T> concept K2 = T{1}.g() == 2;
+template <class T> concept K3 = requires(T t) { t.g(); requires T{3}.x == 3; requires T(1).x == 1; };
+template <class T> int o(T) requires (T{1}.g() == 2) { return 1; }
+template <class T> int o(T) { return 2; }
+template <class T> struct S { int v() requires (T{1}.g() == 1) { return 7; } int v() requires K1<T> { return 8; } };
+template <class T> requires (T(4).x == 4) struct R { T t{2}; int g() const requires (sizeof(T) > 1) { return t.g(); } };
+constexpr P p{1}; constexpr C c{1}; constexpr C c2(5); constexpr C c3 = C{6}; constexpr C c4 = 7; constexpr D d(3, 4);
+struct FL { bool b; }; constexpr FL fl{false};
+template <class T> bool f() { return requires { requires T{1}.g() == 2; }; }
+int main() {
+    if (K1<P> || !K1<C>) return 50;
+    if (K2<P> || !K2<C>) return 51;
+    if (!K3<P> || !K3<C>) return 52;
+    if (o(P{1}) != 2 || o(C{1}) != 1) return 53;
+    if (S<P>{}.v() != 7 || S<C>{}.v() != 8) return 54;
+    if (R<C>{}.g() != 3 || R<P>{}.g() != 2) return 55;
+    if (f<P>() || !f<C>()) return 56;
+    if (requires { requires c.y == 1; } || !requires { requires c.y == 2; }) return 57;
+    if (!requires { requires c2.g() == 6; requires c3.x == 6; requires c4.y == 8; }) return 58;
+    if (!requires { requires d.a == 12; requires d.b == 0; }) return 59;
+    if (requires { requires p.big(1); } || !requires { requires p.big(0); }) return 60;
+    if constexpr (requires { requires P{1}.g() == 2; }) return 61;
+    static_assert(!K1<P> && K1<C> && !requires { requires c.x == 2; });
+    if (requires { requires (p.big(2)); } || requires { requires fl.b; } || !requires { requires FL{true}.b; }) return 62;
+    return 42;
+}

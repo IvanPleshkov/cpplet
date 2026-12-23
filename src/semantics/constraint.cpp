@@ -4072,6 +4072,14 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (constexpr_call_atom_verdict(*sub.tree, expr, st, called)) {
                 return called;
             }
+            // #3339 — `p.big(1)`, `is_even(4)`: a call the constant folder
+            // computes, when its value is a `bool`.
+            const semantics::FoldCallArgumentsScope call_arguments;
+            NodePtr value = semantics::try_fold_constant(*sub.tree, st.target_info());
+            if (value && value->kind == NodeKind::BoolLit) {
+                const bool v = (value->keyword_id == KeywordId::True);
+                return {v, v ? nullptr : &expr};
+            }
         }
     }
     // Atoms that are ordinary integral constant expressions —
@@ -4086,7 +4094,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // #1152 — a bare non-type parameter (`template<bool B> requires B`)
     // is the same kind of atom once substituted.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
-        || expr.kind == NodeKind::NameRef) {
+        || expr.kind == NodeKind::NameRef || expr.kind == NodeKind::MemberAccess) {
         // `sizeof(x)` over a function parameter: see
         // `replace_pinned_variable_sizeof`.
         NodePtr typed;
@@ -4119,7 +4127,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
                     v = (folded->keyword_id == KeywordId::True);
                     decided = true;
                 } else if (folded->kind == NodeKind::IntegerLit
-                           && expr.kind != NodeKind::NameRef) {
+                           && expr.kind != NodeKind::NameRef
+                           && expr.kind != NodeKind::MemberAccess) {
                     v = (folded->int_value != 0);
                     decided = true;
                 }

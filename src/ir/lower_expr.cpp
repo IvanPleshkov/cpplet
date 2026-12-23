@@ -3577,6 +3577,31 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto out = make_node(IrKind::BoolConst, n);
             out->bool_value = cr.satisfied;
             out->type = module_->types.bool_t();
+            if (!cr.satisfied || !cr.undecided || n.children.empty() || !n.children.back()
+                || n.children.back()->kind != NodeKind::Block) return out;
+            // #3339 — `satisfied` is then a guess. A nested requirement
+            // the constraint folder could not compute is a constant
+            // expression like any other ([expr.prim.req.nested]/2): its
+            // own value answers, computed where the whole expression is.
+            const Node& reqs = *n.children.back();
+            for (std::size_t i = 0; i + 1 < reqs.children.size(); ++i) {
+                const Node* kw = reqs.children[i].get();
+                const Node* stmt = reqs.children[i + 1].get();
+                if (!kw || kw->kind != NodeKind::TokenKw
+                    || kw->keyword_id != KeywordId::Requires || !stmt
+                    || stmt->kind != NodeKind::ExprStmt || stmt->children.empty()
+                    || !stmt->children[0]) continue;
+                if (!evaluate_constraint(*stmt->children[0], empty_m, empty_p, st_,
+                                         current_scope_).undecided) continue;
+                IrNodePtr value = to_rvalue(lower_expr(*stmt->children[0]));
+                if (!value || !value->type || value->type->kind != TypeKind::Bool) continue;
+                auto both = make_node(IrKind::BinaryOp, n);
+                both->bin_op = BinOp::LogicalAnd;
+                both->type = module_->types.bool_t();
+                both->children.push_back(std::move(out));
+                both->children.push_back(std::move(value));
+                out = std::move(both);
+            }
             return out;
         }
         case NodeKind::CommaExpr: {

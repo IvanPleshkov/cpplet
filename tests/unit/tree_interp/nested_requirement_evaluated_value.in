@@ -1,0 +1,15 @@
+constexpr int len(const char* s) { int n = 0; while (s[n]) ++n; return n; }
+struct V { int a[3]; constexpr int sum() const { int r = 0; for (int x : a) r += x; return r; } };
+constexpr V v{{1, 2, 3}};
+template <class T> int f() { return requires(T t) { t + 1; requires len("abc") == 4; } ? 1 : 2; }
+template <class T> int g() { if constexpr (requires { requires len("abc") == sizeof(T) - 1; }) return 1; else return 2; }
+int main() {
+    if (requires { requires len("abc") == 4; }) return 50;
+    if (!requires { requires len("abc") == 3; requires v.sum() == 6; }) return 51;
+    if (requires { requires v.sum() == 5; }) return 52;
+    if (f<int>() != 2) return 53;
+    if (g<int>() != 1 || g<long long>() != 2) return 54;
+    if (requires { requires len("abc") == 3 && v.sum() == 7; }) return 55;
+    static_assert(!requires { requires v.sum() == 5; });
+    return 42;
+}
