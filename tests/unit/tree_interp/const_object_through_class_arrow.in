@@ -1,0 +1,35 @@
+// The object that `p->` of a class with `operator->` designates is const when
+// the operator returns a pointer to const, directly or through a second class:
+// the const member overload is the one a `decltype` or an `auto` reads.
+struct M {
+    int x[2] = {1, 2};
+    int* b() { return x; }
+    const int* b() const { return x + 1; }
+    int* f(int) { return x; }
+    const int* f(int) const { return x + 1; }
+};
+struct C { M m; };
+template <class T> struct P { T* p; T* operator->() const { return p; } T& operator*() const { return *p; } };
+struct H { P<const C> c; const C* r; };
+template <class T> struct is { static constexpr int v = 0; };
+template <> struct is<const int*> { static constexpr int v = 1; };
+struct Q { P<const C> p; P<const C> operator->() const { return p; } };
+int main() {
+    C object{};
+    H h{{&object}, &object}; const H& k = h; bool o = false; Q q{{&object}};
+    if (!is<decltype(h.c->m.b())>::v) return 50;
+    if (!is<decltype(o ? h.c->m.b() : h.c->m.b())>::v) return 51;
+    if (!is<decltype(o ? h.r->m.b() : h.r->m.b())>::v) return 52;
+    if (!is<decltype(k.c->m.b())>::v) return 53;
+    if (!is<decltype(o ? k.c->m.b() : k.c->m.b())>::v) return 54;
+    if (!is<decltype((*h.c).m.b())>::v) return 55;
+    if (!is<decltype(o ? k.c->m.f(1) : k.c->m.b())>::v) return 56;
+    if (!is<decltype(q->m.b())>::v) return 57;
+    P<C> n{&object};
+    if (is<decltype(n->m.b())>::v) return 58;
+    auto a = o ? k.c->m.f(1) : k.c->m.b();
+    if (!is<decltype(a)>::v || *a != 2) return 59;
+    auto b = n->m.b();
+    if (*b != 1) return 60;
+    return 42;
+}

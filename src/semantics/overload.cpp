@@ -14643,7 +14643,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
 const Declaration* access_member_decl(const Node& e, SymbolTable* st,
                                       const Scope* scope) {
     const Declaration* f = e.children[1]->resolved_decl;
-    if (!f && st) f = member_access_field_decl(e, *st, scope);
+    if (!f && st) f = member_access_field_decl(e, *st, scope, st->instance_registry());
     return f;
 }
 
@@ -14700,10 +14700,50 @@ RecvCv constexpr_object_own_cv(RecvCv own, const Declaration* d,
         ? qcv : static_cast<RecvCv>(static_cast<unsigned>(own) | 1u);
 }
 
+RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
+                             SymbolTable* st);
+
 // The cv of the object `e` designates (`pointee`: of the object `e`
-// points to).
+// points to, by itself or through its class's `operator->`).
 RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
                       SymbolTable* st) {
+    const RecvCv cv = expr_object_cv_direct(e, scope, pointee, st);
+    if (cv != RecvCv::Unknown || !pointee || !st || e.is_dependent) return cv;
+    // `e->` on a class is `e.operator->()->` ([over.ref]/1), repeated while
+    // that is a class again.
+    NodePtr object = deep_copy(e);
+    for (int hop = 0; hop < 4; ++hop) {
+        auto access = std::make_unique<Node>();
+        access->kind = NodeKind::MemberAccess;
+        access->punct_id = PunctuatorId::Dot;
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = "operator->";
+        auto call = std::make_unique<Node>();
+        call->kind = NodeKind::CallExpr;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::ArgList;
+        for (Node* n : {access.get(), name.get(), call.get(), args.get()}) {
+            n->start_loc = e.start_loc;
+            n->end_loc = e.end_loc;
+            n->tu_index = e.tu_index;
+            n->tu_order = e.tu_order;
+        }
+        access->children.push_back(std::move(object));
+        access->children.push_back(std::move(name));
+        call->children.push_back(std::move(access));
+        call->children.push_back(std::move(args));
+        NodePtr type = infer_operand_type(*call, *st, scope, st->instance_registry());
+        if (!type || tree_has_dependent_name_ref(*type)) return RecvCv::Unknown;
+        const RecvCv through = declared_receiver_cv(type.get(), true, st);
+        if (through != RecvCv::Unknown) return through;
+        object = std::move(call);
+    }
+    return RecvCv::Unknown;
+}
+
+RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
+                             SymbolTable* st) {
     if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
         && e.children[0]) {
         return expr_object_cv(*e.children[0], scope, pointee, st);
