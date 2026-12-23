@@ -1093,6 +1093,54 @@ ConstraintResult eval_requires_expr(const Node& re,
         return d->is_static_member || d->is_const_method
             || ast_helpers::has_explicit_object_parameter(fn);
     };
+    // A call operator that takes any argument of its parameter's type: no
+    // `requires`, no `decltype` or defaulted template parameter that could
+    // refuse one. An object with such an operator is no customization point
+    // over the member of its own name, `ranges::begin` over `x.begin()`.
+    // Nor is a pointer to a function.
+    auto has_plain_call_operator = [&](const Node& object) -> bool {
+        const NodePtr type = infer_type(object, st, eval_scope);
+        const Node* named = type ? peel_ref_cv(type.get()) : nullptr;
+        if (named && named->kind == NodeKind::PointerType) return true;
+        if (named && named->kind == NodeKind::TemplateId && !named->children.empty())
+            named = named->children[0].get();
+        if (!named || (named->kind != NodeKind::NameRef && named->kind != NodeKind::QualifiedName))
+            return false;
+        const Declaration* cls = resolve_class_decl_for_concept(*named, st, eval_scope);
+        const std::vector<Declaration*>* operators = nullptr;
+        for (int depth = 0; cls && !operators && depth < 16; ++depth) {
+            const Scope* members = cls->ast_node ? st.scope_for(cls->ast_node) : nullptr;
+            operators = members ? members->find_direct("operator()") : nullptr;
+            cls = cls->bases.size() == 1 ? cls->bases[0] : nullptr;
+        }
+        if (!operators) return false;
+        const std::function<bool(const Node&)> computes = [&](const Node& t) {
+            return t.kind == NodeKind::DecltypeExpr || t.kind == NodeKind::QualifiedName
+                || t.kind == NodeKind::TemplateId
+                || std::any_of(t.children.begin(), t.children.end(),
+                               [&](const NodePtr& c) { return c && computes(*c); });
+        };
+        return std::any_of(operators->begin(), operators->end(), [&](const Declaration* d) {
+            const Node* fn = d->ast_node;
+            if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+            if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+                || fn->children.size() < 3 || !fn->children[0] || !fn->children[2]) return false;
+            if (!d->is_template) return true;
+            const Node* params = d->template_decl_node && !d->template_decl_node->children.empty()
+                ? d->template_decl_node->children[0].get() : nullptr;
+            if (!params || d->associated_constraints() || computes(*fn->children[0])) return false;
+            for (const auto& c : fn->children)
+                if (c && c->kind == NodeKind::DecltypeExpr) return false;
+            for (const auto& p : params->children)
+                if (!p || ast_helpers::template_param_default(*p)) return false;
+            // The overload for arrays stands beside the others.
+            const Node& list = *fn->children[2];
+            const Node* param = list.children.size() == 1 && list.children[0]
+                    && !list.children[0]->children.empty() ? list.children[0]->children[0].get() : nullptr;
+            const Node* base = param ? peel_ref_cv(param) : nullptr;
+            return base && base->kind != NodeKind::ArrayType;
+        });
+    };
     // The free `nm(x)` of the standard ranges is no way around that: it is
     // `-> decltype(x.nm())`, or takes an array ([iterator.range]) or a
     // `std::initializer_list` ([support.initlist.range]).
@@ -1198,7 +1246,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         == ScopeKind::Namespace
                     || callee_decl->owning_scope->kind
                         == ScopeKind::Global)
-                && !nm.empty();
+                && !nm.empty()
+                && !has_plain_call_operator(callee);
             if (is_cpo_object) {
                 NodePtr arg_ty =
                     infer_type(*e.children[1]->children[0], st, eval_scope);

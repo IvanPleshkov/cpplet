@@ -71,9 +71,14 @@ static_assert(!std::ranges::sized_range<int>);
 // hard-coded name list.
 namespace user_ns {
     struct __my_op_fn {
-        template<class T> constexpr auto operator()(T&& t) const { throw 0; }
+        template<class T> constexpr auto operator()(T&& t) const -> decltype(t.my_op()) { throw 0; }
     };
     inline constexpr __my_op_fn my_op{};
+    // An object that constrains nothing takes every argument.
+    struct any_fn {
+        template<class T> constexpr auto operator()(T&&) const { return 0; }
+    };
+    inline constexpr any_fn any{};
 }
 
 struct HasMyOp { int my_op(); };
@@ -83,5 +88,9 @@ concept user_has_my_op = requires(T& t) { user_ns::my_op(t); };
 static_assert(user_has_my_op<HasMyOp>);
 static_assert(!user_has_my_op<NoMembers>);
 static_assert(!user_has_my_op<int>);
+template<class T>
+concept user_has_any = requires(T& t) { user_ns::any(t); };
+static_assert(user_has_any<NoMembers>);
+static_assert(user_has_any<int>);
 
 int main() { return 0; }

@@ -1,0 +1,50 @@
+// A function object at namespace scope called in a requires-expression: its
+// own `operator()` decides, never a member of the argument named like the
+// object. Only an object whose call operators are all constrained is read as
+// a customization point (`size` below).
+template<class T> T&& dv();
+struct F { template<class T> constexpr auto operator()(const T& t) const { return 'c'; } };
+inline constexpr F fa{};
+struct S {};
+struct Only { int operator()(S) const { return 1; } };
+inline constexpr Only only{};
+int fun(int) { return 1; }
+int (*const pf)(int) = fun;
+inline constexpr auto generic = [](auto x) { return x; };
+inline constexpr auto closure = [](int x) { return x; };
+template<class A> struct G { A operator()(A a) const { return a; } };
+inline constexpr G<int> gi{};
+struct size_fn { template<class T> constexpr auto operator()(const T& t) const -> decltype(t.size()) { return t.size(); } };
+inline constexpr size_fn size{};
+struct Sized { int size() const { return 3; } };
+namespace n { inline constexpr F fb{}; }
+struct D : F {}; inline constexpr D derived{};
+template<class T> concept CF = requires(T t) { fa(t); };
+template<class T> concept CO = requires(T t) { only(t); };
+template<class T> concept CP = requires(T t) { pf(t); };
+template<class T> concept CG = requires(T t) { generic(t); };
+template<class T> concept CL = requires(T t) { closure(t); };
+template<class T> concept CI = requires(T t) { gi(t); };
+template<class T> concept CS = requires(T t) { size(t); };
+template<class T> concept CN = requires(T t) { n::fb(t); };
+template<class T> concept CD = requires(T t) { derived(t); };
+template<class T, class = decltype(fa(dv<T&>()))> int k(T) { return 1; }
+int k(...) { return 0; }
+int main() {
+    if (!CF<int> || !CF<S> || !CF<int*>) return 50;
+    if (!CO<S>) return 51;
+    if (CO<int>) return 52;
+    if (!CP<int>) return 53;
+    if (CP<S>) return 54;
+    if (!CG<int> || !CG<S>) return 55;
+    if (!CL<int>) return 56;
+    if (CL<S>) return 57;
+    if (!CI<int>) return 58;
+    if (CI<S>) return 59;
+    if (!CS<Sized>) return 60;
+    if (CS<S> || CS<int>) return 61;
+    if (!CN<int> || !CN<S>) return 62;
+    if (!CD<int> || !CD<S>) return 63;
+    if (k(1) != 1 || k(S{}) != 1) return 64;
+    return 42;
+}

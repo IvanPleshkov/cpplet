@@ -65,16 +65,13 @@ template<class T> concept CastHasBegin =
 static_assert(CastHasBegin<Yes>);
 static_assert(!CastHasBegin<Neither>);
 
-// CPO-style heuristic: `ranges::<name>(arg)` is treated as
-// equivalent to `arg.<name>()` for the well-formed check, so
-// `range<T>`-like concepts written against `std::ranges::begin`
-// behave the same as the direct-member form. Only qualified
-// `ranges::<name>` is recognised — bare `begin(t)` could be an
-// arbitrary ADL free function we don't model.
+// A customization point `ranges::<name>(arg)` whose call operator is
+// constrained by `arg.<name>()`: `range<T>`-like concepts written against
+// `std::ranges::begin` behave the same as the direct-member form.
 namespace ranges {
-    struct __begin_cpo { template<class T> auto operator()(T&) const; };
+    struct __begin_cpo { template<class T> auto operator()(T& t) const -> decltype(t.begin()); };
     inline constexpr __begin_cpo begin{};
-    struct __end_cpo { template<class T> auto operator()(T&) const; };
+    struct __end_cpo { template<class T> auto operator()(T& t) const -> decltype(t.end()); };
     inline constexpr __end_cpo end{};
 }
 template<class T> concept Range =

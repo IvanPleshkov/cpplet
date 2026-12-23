@@ -26776,31 +26776,14 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         }
         return false;
     };
-    // #892 — the class's one `operator()`, not a template, hides every base's,
-    // the object converts to no function that could stand in for it, and an
-    // argument cannot reach its parameter (`requires(F f, int& x) { f(x); }`
-    // for a lambda taking `int&&`): the verdict an evaluated call gets.
-    auto sole_operator_refuses = [&](const Declaration* cls) -> bool {
-        if (!cls || cls->kind != DeclKind::Type || cls->is_template
-            || !cls->ast_node || class_has_unfolded_operator_member(cls)
-            || !(verdict_is_closure_class(cls)
-                 || class_has_no_conversion_function(*cls, 0, &st, registry))
-            || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) {
-            return false;
-        }
-        const Scope* cs = class_scope_of(*cls);
-        const auto* ops = cs ? cs->find_direct("operator()") : nullptr;
-        if (!ops) return false;
-        const std::vector<const Declaration*> found(ops->begin(), ops->end());
-        const Declaration* op = sole_function_named(found);
-        if (!op || op->is_template || op->is_deleted || !op->ast_node
-            || decl_has_c_ellipsis(*op) || param_list_has_pack(*op)
-            || ast_helpers::has_explicit_object_parameter(*op->ast_node)) {
-            return false;
-        }
-        std::vector<const Node*> args;
-        std::vector<NodePtr> pinned;
-        std::vector<NodePtr> types;
+    // The arguments and their types; false when one is not known.
+    std::vector<const Node*> args;
+    std::vector<NodePtr> pinned;
+    std::vector<NodePtr> types;
+    auto read_arguments = [&]() -> bool {
+        args.clear();
+        types.clear();
+        if (!call.children[1] || call.children[1]->kind != NodeKind::ArgList) return false;
         for (const NodePtr& a : call.children[1]->children) {
             if (!a || a->kind == NodeKind::PackExpansion
                 || a->kind == NodeKind::InitList || tree_has_dependent_name_ref(*a)) {
@@ -26826,6 +26809,30 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
                 return false;
             }
         }
+        return true;
+    };
+    // #892 — the class's one `operator()`, not a template, hides every base's,
+    // the object converts to no function that could stand in for it, and an
+    // argument cannot reach its parameter (`requires(F f, int& x) { f(x); }`
+    // for a lambda taking `int&&`): the verdict an evaluated call gets.
+    auto sole_operator_refuses = [&](const Declaration* cls) -> bool {
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template
+            || !cls->ast_node || class_has_unfolded_operator_member(cls)
+            || !(verdict_is_closure_class(cls)
+                 || class_has_no_conversion_function(*cls, 0, &st, registry))) {
+            return false;
+        }
+        const Scope* cs = class_scope_of(*cls);
+        const auto* ops = cs ? cs->find_direct("operator()") : nullptr;
+        if (!ops) return false;
+        const std::vector<const Declaration*> found(ops->begin(), ops->end());
+        const Declaration* op = sole_function_named(found);
+        if (!op || op->is_template || op->is_deleted || !op->ast_node
+            || decl_has_c_ellipsis(*op) || param_list_has_pack(*op)
+            || ast_helpers::has_explicit_object_parameter(*op->ast_node)) {
+            return false;
+        }
+        if (!read_arguments()) return false;
         std::string why;
         return candidate_provably_nonviable(*op, args, types, st, scope, why,
                                             /*ranker_refused=*/false);
@@ -26863,7 +26870,23 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     case NodeKind::PointerType:
         // A pointer to function is callable; a pointer to an object type
         // is not ([expr.call]/1).
-        return !v->children.empty() && names_object_type(peel(v->children[0].get()));
+        if (v->children.empty() || !v->children[0]) return false;
+        if (names_object_type(peel(v->children[0].get()))) return true;
+        // The parameters of the function type.
+        if (const Node* fn = v->children[0].get();
+            fn->kind == NodeKind::FunctionType && fn->children.size() >= 2 && fn->children[1]
+            && fn->children[1]->kind == NodeKind::ParamList && read_arguments()) {
+            const auto& params = fn->children[1]->children;
+            if (std::any_of(params.begin(), params.end(), [](const NodePtr& p) {
+                    return !p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
+                        || !p->children[0];
+                })) return false;
+            if (args.size() != params.size()) return true;
+            for (std::size_t i = 0; i < args.size(); ++i)
+                if (param_provably_unreachable(*params[i]->children[0], *types[i], *args[i], st, scope))
+                    return true;
+        }
+        return false;
     case NodeKind::NameRef:
     case NodeKind::QualifiedName:
     case NodeKind::TemplateId: {
