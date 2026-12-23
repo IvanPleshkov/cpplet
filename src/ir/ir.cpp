@@ -335,6 +335,28 @@ TypePtr TypeArena::struct_of(Class* cls) {
 // outlive the Lowerer, because `Function::ast_back` points into them).
 Module::~Module() = default;
 
+const std::vector<Function*>& FunctionsByName::find(const std::vector<std::unique_ptr<Function>>& all,
+                                                    std::string_view name) {
+    if (read_ > all.size() || (read_ != 0 && all[read_ - 1].get() != last_)) {
+        lists_.clear();
+        read_ = 0;
+    }
+    for (; read_ < all.size(); ++read_) {
+        last_ = all[read_].get();
+        if (last_) lists_[last_->name].push_back(all[read_].get());
+    }
+    static const std::vector<Function*> none;   // no function has the name
+    auto it = lists_.find(name);
+    return it == lists_.end() ? none : it->second;
+}
+
+void FunctionsByName::drop_last(const std::vector<std::unique_ptr<Function>>& all) {
+    if (read_ != all.size() || !last_) return;   // not read yet, or read anew
+    lists_[last_->name].pop_back();
+    --read_;
+    last_ = read_ == 0 ? nullptr : all[read_ - 1].get();
+}
+
 TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params,
                                std::uint8_t fn_quals) {
     for (const auto& t : owned_) {
@@ -521,24 +543,18 @@ const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view wan
 
 ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
     ReplacedAllocFns r;
-    for (const auto& up : m.functions) {
-        const Function* f = up.get();
-        if (!f || f->owning_class || f->params.empty()) continue;
-        const std::string_view nm = f->name;
-        const bool is_new = nm == "operator new" || nm == "operator new[]";
-        const bool is_delete = nm == "operator delete" || nm == "operator delete[]";
-        if (!is_new && !is_delete) continue;
+    const auto take = [&](const Function* f, bool is_new, bool array) {
+        if (f->owning_class || f->params.empty()) return;
         // A DEFINITION of the program's: a body, or one still queued (a
         // definition below its first use).
-        if (!alloc_fn_defined(*f)) continue;
+        if (!alloc_fn_defined(*f)) return;
         const AllocFnForm form = alloc_fn_form(*f);
-        if (form.nothrow || form.other) continue;   // not a usual one
+        if (form.nothrow || form.other) return;   // not a usual one
         const std::size_t want_params =
             1u + (form.size ? 1u : 0u) + (form.align ? 1u : 0u);
-        if (f->params.size() != want_params) continue;
-        const bool array = nm.back() == ']';
+        if (f->params.size() != want_params) return;
         if (is_new) {
-            if (form.size) continue;   // `(std::size_t, std::size_t)`: not usual
+            if (form.size) return;   // `(std::size_t, std::size_t)`: not usual
             const Function*& slot = r.alloc[array][form.align];
             if (!slot) slot = f;
         } else {
@@ -546,7 +562,11 @@ ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
             if (!slot) slot = f;
         }
         r.any = true;
-    }
+    };
+    for (const Function* f : m.functions_named("operator new")) take(f, true, false);
+    for (const Function* f : m.functions_named("operator new[]")) take(f, true, true);
+    for (const Function* f : m.functions_named("operator delete")) take(f, false, false);
+    for (const Function* f : m.functions_named("operator delete[]")) take(f, false, true);
     return r;
 }
 

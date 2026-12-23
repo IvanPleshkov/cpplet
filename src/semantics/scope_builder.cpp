@@ -2972,14 +2972,27 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
         }
     }
 
-    Declaration* decl = st.make_declaration(nm, DeclKind::Namespace,
-                                            parent, &nd);
-    decl->location = nd.start_loc;
-
+    // One Declaration a translation unit: a later re-opening says nothing the
+    // first did not, and every `std::x` reads all the Declarations of `std`
+    // (a header opens it, so a program of 200 units had 8000).
+    bool declared = false;
+    if (auto it = parent->by_name.find(nm); body_scope && it != parent->by_name.end()) {
+        // The last one of this unit, if any, is near the end.
+        for (auto d = it->second.rbegin(); d != it->second.rend() && !declared; ++d) {
+            declared = (*d)->kind == DeclKind::Namespace && (*d)->introduced_scope == body_scope
+                       && (*d)->ast_node && (*d)->ast_node->kind == NodeKind::NamespaceDecl
+                       && (*d)->ast_node->tu_index == nd.tu_index;
+        }
+    }
     if (!body_scope) {
         body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
     }
-    decl->introduced_scope = body_scope;
+    if (!declared) {
+        Declaration* decl = st.make_declaration(nm, DeclKind::Namespace,
+                                                parent, &nd);
+        decl->location = nd.start_loc;
+        decl->introduced_scope = body_scope;
+    }
     // #989 — canonical spelling qualifies a class's registry key with
     // its enclosing namespaces, and the Scope is the only handle it
     // has. Written here (once per namespace; a re-open reuses the

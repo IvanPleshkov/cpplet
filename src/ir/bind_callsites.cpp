@@ -1200,10 +1200,8 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
             }
             if (lhs_cls) {
                 std::string_view fn_name = n.resolved_decl->name;
-                for (auto& fn : module_->functions) {
-                    if (!fn) continue;
+                for (Function* fn : module_->functions_named(fn_name)) {
                     if (fn->owning_class) continue;
-                    if (fn->name != fn_name) continue;
                     // A free operator used in a binary position takes
                     // exactly two parameters. Without this check a free
                     // *unary* `operator-` / `operator*` / `operator&`
@@ -1221,7 +1219,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     }
                     if (pt && pt->kind == TypeKind::Struct
                         && pt->class_def == lhs_cls) {
-                        target = fn.get();
+                        target = fn;
                         break;
                     }
                 }
@@ -2407,9 +2405,8 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
 // pipeline.
 Function* Lowerer::prefer_definition_over_declaration(Function* target) {
     if (!target || callable_select::is_definition(*target)) return target;
-    for (const auto& cand : module_->functions) {
-        Function* f = cand.get();
-        if (!f || f == target || !callable_select::is_definition(*f)) continue;
+    for (Function* f : module_->functions_named(target->name)) {
+        if (f == target || !callable_select::is_definition(*f)) continue;
         if (callable_select::same_signature(*f, *target)) return f;
     }
     return target;

@@ -247,9 +247,8 @@ const Node* default_arg_for_param(const Module& module, const Function& fn,
     if (same_home_namespace(fn.home_scope, home)) {
         if (const Node* own = own_default_arg(fn, index)) return own;
     }
-    for (const auto& cand : module.functions) {
-        const Function* f = cand.get();
-        if (!f || f == &fn) continue;
+    for (const Function* f : module.functions_named(fn.name)) {
+        if (f == &fn) continue;
         if (!same_signature(*f, fn)) continue;
         if (!same_home_namespace(f->home_scope, home)) continue;
         if (const Node* d = own_default_arg(*f, index)) return d;

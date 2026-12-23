@@ -6974,7 +6974,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // empty (both containers were only appended to).
         auto discard_last_fn = [&]() {
             c->methods.pop_back();
-            module_->functions.pop_back();
+            module_->drop_last_function();
         };
         auto add_most_derived = [&](Function* fn) -> Variable* {
             auto md = std::make_unique<Variable>();

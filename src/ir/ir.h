@@ -2495,8 +2495,31 @@ struct StaticAssert {
     const ::Node*    ast_back = nullptr;
 };
 
+// The functions of a module by `Function::name`, each list in module order.
+// Lowering appends functions while it asks, so an answer first reads what
+// was added; a name does not change once its function is in the module.
+class FunctionsByName {
+public:
+    const std::vector<Function*>& find(const std::vector<std::unique_ptr<Function>>& all,
+                                       std::string_view name);
+    // `all` is about to lose its last function.
+    void drop_last(const std::vector<std::unique_ptr<Function>>& all);
+
+private:
+    std::unordered_map<std::string_view, std::vector<Function*>> lists_;
+    std::size_t read_ = 0;
+    const Function* last_ = nullptr;   // the last one read: gone when functions were taken out
+};
+
 struct Module {
     std::vector<std::unique_ptr<Function>>  functions;
+    const std::vector<Function*>& functions_named(std::string_view name) const {
+        return by_name_.find(functions, name);
+    }
+    void drop_last_function() {
+        by_name_.drop_last(functions);
+        functions.pop_back();
+    }
     std::vector<std::unique_ptr<Class>>     classes;
     std::vector<std::unique_ptr<GlobalVar>> globals;
     // Temp `Variable`s that belong to no function — the receiver
@@ -2664,6 +2687,9 @@ struct Module {
     // type is a KIND); the executor reads it the same way.
     const ::target::Target& target;
     TypeArena types;
+
+private:
+    mutable FunctionsByName by_name_;
 };
 
 
