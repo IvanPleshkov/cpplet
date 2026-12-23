@@ -239,6 +239,8 @@ enum class NodeKind {
                    // ([enum.udecl]) is the same node with
                    // keyword_id == Enum; the ordinary form leaves it
                    // Invalid. Single child: NameRef or QualifiedName.
+                   // `int_value` 1: it names constructors (`using A::A;`,
+                   // `ast_helpers::using_names_constructors`).
                    // Kept SEPARATE from UsingDirective (#1064) — the two
                    // used to share a kind and be told apart only by
                    // `keyword_id`, so any consumer that forgot the test

@@ -225,6 +225,15 @@ inline bool is_synthesised_name(std::string_view name) {
     return name.size() >= 2 && name[0] == '_' && name[1] == '_';
 }
 
+// Does the using-declaration name constructors ([class.qual]/2.2)? Decided
+// by the parser on the names as written (`using A::A;`): in an instance the
+// qualifier may be another one (`using B<int>::A;` for a base `A` that is a
+// template parameter).
+inline bool using_names_constructors(const Node& n) {
+    return n.kind == NodeKind::UsingDecl && n.keyword_id != KeywordId::Enum
+        && n.int_value == 1;
+}
+
 // THE answer to "is this ClassBody child a NON-STATIC DATA MEMBER, and
 // which node declares it" (#785, #1052 one predicate per question). A
 // data member with a leading specifier is wrapped: `mutable int m;` is

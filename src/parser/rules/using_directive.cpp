@@ -21,6 +21,25 @@ namespace {
 // child. The `using <Name> = Type;` (using-alias) shape is handled
 // by `using_alias.cpp` at higher priority — this rule explicitly
 // refuses when a `=` follows the name.
+// [class.qual]/2.2 — `using A::A;`, `using A<T>::A;`: the name is the
+// identifier in the last component of the nested-name-specifier.
+bool names_constructors(const Node& name) {
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2) return false;
+    const Node* leaf = name.children.back().get();
+    const Node* qual = name.children[name.children.size() - 2].get();
+    if (qual && qual->kind == NodeKind::TemplateId && !qual->children.empty())
+        qual = qual->children[0].get();
+    if (qual && qual->kind == NodeKind::QualifiedName && !qual->children.empty())
+        qual = qual->children.back().get();
+    return leaf && qual && leaf->kind == NodeKind::NameRef
+        && qual->kind == NodeKind::NameRef && leaf->text == qual->text;
+}
+
+void mark_constructors(Node& decl) {
+    if (decl.kind == NodeKind::UsingDecl && decl.keyword_id == KeywordId::Invalid)
+        decl.int_value = names_constructors(*decl.children[0]) ? 1 : 0;
+}
+
 class UsingDirectiveRule : public Rule {
 public:
     std::string_view name() const override { return "using-directive"; }
@@ -63,6 +82,7 @@ public:
             auto rep = fresh(node_kind, *k, *name);
             rep->keyword_id = kind;
             rep->children.push_back(std::move(p.children[cur]->children[0]));
+            mark_constructors(*rep);
             return {cur + 1 - i, std::move(rep)};
         }
         // `using Ts::operator()...;` — a pack using-declaration. By
@@ -91,11 +111,13 @@ public:
         if (packed) {
             NodePtr pe = std::move(p.children[cur]);
             rep->children.push_back(std::move(pe->children[0]));
+            mark_constructors(*rep);
             pe->children.clear();
             pe->children.push_back(std::move(rep));
             return {cur + 2 - i, std::move(pe)};
         }
         rep->children.push_back(std::move(p.children[cur]));
+        mark_constructors(*rep);
         return {cur + 2 - i, std::move(rep)};
     }
 };

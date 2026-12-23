@@ -1,0 +1,30 @@
+// #3332: `using T::T;` with a template parameter as the base names its
+// constructors in every instance ([class.qual]/2.2).
+int log_ = 0;
+struct R { int k; R(int x = 9) : k(x) { ++log_; } };
+struct A { int a = 0; A() {} A(int x) : a(x) {} };
+struct S { int s = 0; S() {} S(const char* p) : s(p[0]) {} };
+template <class... Bs> struct M : Bs... { using Bs::Bs...; R r; };
+template <class T> struct O { struct I : T { using T::T; R r; }; };
+template <class T> struct TB { T t{}; TB() {} TB(T x) : t(x) {} };
+template <template <class> class X, class U> struct P : X<U> { using X<U>::X; R r; };
+template <class X> struct Q : X { using Base = X; using Base::Base; R r; };
+template <class X> struct L { template <class Y> struct N : X, Y { using X::X; R r; }; };
+int main() {
+  M<A, S> m(4); if (m.a != 4 || m.s != 0 || m.r.k != 9) return 50;
+  M<A, S> n("z"); if (n.a != 0 || n.s != 'z' || n.r.k != 9) return 51;
+  O<A>::I i(5); if (i.a != 5 || i.r.k != 9) return 52;
+  P<TB, int> p(6); if (p.t != 6 || p.r.k != 9) return 53;
+  P<TB, const char*> p2("q"); if (p2.t[0] != 'q' || p2.r.k != 9) return 54;
+  Q<A> q(7); if (q.a != 7 || q.r.k != 9) return 55;
+  L<A>::N<S> l(8); if (l.a != 8 || l.r.k != 9) return 56;
+  O<TB<int>>::I j(3); if (j.t != 3 || j.r.k != 9) return 57;
+  if (log_ != 8) return 58;
+  O<A>::I* h = new O<A>::I(5); if (h->a != 5 || h->r.k != 9) return 59; delete h;
+  if (O<A>::I(2).r.k != 9) return 60;
+  O<A>::I c = 6; if (c.a != 6 || c.r.k != 9) return 61;
+  O<A>::I d; if (d.a != 0 || d.r.k != 9) return 62;
+  O<A>::I e{}; if (e.a != 0 || e.r.k != 9) return 63;
+  O<A>::I f{4}; if (f.a != 4 || f.r.k != 9) return 64;
+  return 42;
+}

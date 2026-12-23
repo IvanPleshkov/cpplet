@@ -1,0 +1,21 @@
+// #3332: with an own, a private, a virtual base and a second instance in
+// between.
+struct A { int a = 0; A() {} A(int x) : a(x) {} A(int x, int y) : a(x + y) {} };
+struct R { int k; R(int x = 9) : k(x) {} };
+template <class T> struct D : T { using T::T; R r; int w = 0; D(int x) : T(x * 2), w(1) {} };
+template <class T> struct P : private T { using T::T; R r; int get() const { return this->a; } };
+template <class T> struct V : virtual T { using T::T; R r; };
+template <class A> struct Z : A { using A::A; using A::a; R r; };
+template <class T> struct Two : T { using T::T; R r; };
+template <class T> struct Three : Two<T> { using Two<T>::Two; int q = 8; };
+int main() {
+  D<A> d(4); if (d.a != 8 || d.w != 1) return 50;
+  D<A> e(4, 5); if (e.a != 9 || e.w != 0 || e.r.k != 9) return 51;
+  P<A> p(3); if (p.get() != 3 || p.r.k != 9) return 52;
+  V<A> v(6); if (v.a != 6 || v.r.k != 9) return 53;
+  Z<A> z(7); if (z.a != 7 || z.r.k != 9) return 54;
+  Three<A> t(1, 2); if (t.a != 3 || t.r.k != 9 || t.q != 8) return 55;
+  static Three<A> st(5); if (st.a != 5 || st.q != 8 || st.r.k != 9) return 56;
+  struct Loc { Two<A> m; Loc() : m(4) {} } l; if (l.m.a != 4 || l.m.r.k != 9) return 57;
+  return 42;
+}

@@ -5577,10 +5577,17 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
             qual_name = qual_name->children.back().get();
         }
     }
-    if (qual_name->kind != NodeKind::NameRef) return nullptr;
     // `using A::A;` — the last two components spell the same
-    // name. `using A::f;` (an ordinary member) never does.
-    if (qual_name->text != nm->text) return nullptr;
+    // name. `using A::f;` (an ordinary member) never does. Two forms
+    // ([class.qual]/2) spell two names, and then the qualifier is
+    // resolved as a type below:
+    //   - /2.2 in an instance (#3332), a base that is a template
+    //     parameter: the parser's mark says so;
+    //   - /2.1, the injected-class-name of the class an alias names:
+    //     `using std::string::basic_string;`.
+    const bool renamed = qual_name->kind != NodeKind::NameRef
+                         || qual_name->text != nm->text;
+    const bool marked = ast_helpers::using_names_constructors(ud);
     // A base's `Class` name is either the plain class name or
     // an instance spelling `Name<args>`; both name the ctor
     // `Name`.
@@ -5591,6 +5598,19 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
                && bn.compare(0, want.size(), want) == 0
                && bn[want.size()] == '<';
     };
+    // The injected-class-name of `b`: an instance's leaf keeps its
+    // namespace (`n::TB<int>`).
+    auto injected_name = [](const Class& b) {
+        std::string_view n = b.leaf;
+        n = n.substr(0, n.find('<'));
+        const std::size_t colons = n.rfind("::");
+        return colons == std::string_view::npos ? n : n.substr(colons + 2);
+    };
+    if (renamed && !marked
+        && std::none_of(c->bases.begin(), c->bases.end(), [&](const Class* b) {
+               return b && injected_name(*b) == nm->text;
+           }))
+        return nullptr;
     // #559 — an instantiated base `Class` carries its arguments
     // in its name (`A<char>`), so spell the qualifier the same
     // way and match exactly. Matching on the head component
@@ -5601,13 +5621,13 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
     // the mem-init matcher (#547, lower_bodies.cpp).
     std::string qual_canon;
     Class* base = nullptr;
-    if (qual->kind == NodeKind::TemplateId
+    if (!renamed && qual->kind == NodeKind::TemplateId
         && canonicalize_template_id(*qual, qual_canon)) {
         for (Class* b : c->bases) {
             if (b && b->name == qual_canon) { base = b; break; }
         }
     }
-    if (!base) {
+    if (!base && !renamed) {
         // No exact spelling to match on: a plain NameRef
         // qualifier (a non-template base, or the injected
         // class name inside the template), or a TemplateId
@@ -5624,7 +5644,7 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
             base = b;
         }
     }
-    if (!base && qual->kind == NodeKind::NameRef) {
+    if (!base && (renamed || qual->kind == NodeKind::NameRef)) {
         // #2952 — the qualifier names the base through an ALIAS (`using
         // AB::AB;` with `using AB = B;`, `using AT::AT;` with `using AT =
         // n::TB<long>;`): no spelling above can match, but the qualifier
@@ -5651,7 +5671,11 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
         }
         if (qt && qt->kind == TypeKind::Struct && qt->class_def) {
             for (Class* b : c->bases) {
-                if (b == qt->class_def) { base = b; break; }
+                if (b == qt->class_def
+                    && (!renamed || marked || injected_name(*b) == nm->text)) {
+                    base = b;
+                    break;
+                }
             }
         }
     }

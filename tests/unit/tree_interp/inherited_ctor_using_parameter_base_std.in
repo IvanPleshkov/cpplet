@@ -1,0 +1,21 @@
+// #3332: bases of std/, constructor templates, default arguments, explicit.
+#include <string>
+#include <vector>
+#include <stdexcept>
+struct R { int k; R(int x = 9) : k(x) {} };
+struct C { int n = 0; C() {} template <class T> C(T, int y = 2) : n(sizeof(T) + y) {} explicit C(char c) : n(c) {} };
+template <class B> struct D : B, R { using B::B; std::string name = "nm"; };
+template <class E> struct X : E { using E::E; int code = 5; };
+int main() {
+  D<std::string> s("hello"); if (s.size() != 5 || s.k != 9 || s.name != "nm") return 50;
+  D<std::string> s2(3, 'x'); if (s2 != "xxx" || s2.k != 9) return 51;
+  D<std::vector<int>> v(4, 7); if (v.size() != 4 || v[3] != 7 || v.k != 9) return 52;
+  D<std::vector<int>> v2{1, 2, 3}; if (v2.size() != 3 || v2.k != 9 || v2.name != "nm") return 53;
+  D<C> c(1LL); if (c.n != 10 || c.k != 9) return 54;
+  D<C> c2(1LL, 5); if (c2.n != 13 || c2.k != 9) return 55;
+  D<C> c3('a'); if (c3.n != 'a') return 56;
+  try { throw X<std::runtime_error>("boom"); } catch (const X<std::runtime_error>& x) { if (x.code != 5 || std::string(x.what()) != "boom") return 57; }
+  D<std::string> t = s; if (t != "hello" || t.name != "nm") return 58;
+  D<std::string> u = std::move(t); if (u != "hello") return 59;
+  return 42;
+}

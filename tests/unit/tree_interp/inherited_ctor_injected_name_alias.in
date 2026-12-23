@@ -1,0 +1,25 @@
+// #3332: [class.qual]/2.1, the injected-class-name names the constructors when
+// the qualifier is an alias of the base.
+#include <string>
+#include <type_traits>
+namespace n { template <class T> struct BS { T a; BS() : a() {} BS(T x) : a(x) {} BS(T x, T y) : a(x + y) {} int BSx = 3; };
+  using str = BS<int>; struct K { int q; K(int x) : q(x) {} }; using KK = K; }
+struct R { int k; R(int x = 9) : k(x) {} };
+struct A : n::str, R { using n::str::BS; };
+struct B : n::KK, R { using n::KK::K; };
+struct C : n::str, R { using n::str::BSx; };
+template <class T> struct X : T, R { using T::T; int code = 5; };
+struct S : std::string { using std::string::basic_string; int z = 1; };
+int main() {
+  A a(4); if (a.a != 4 || a.k != 9) return 50;
+  A b{4, 5}; if (b.a != 9 || b.k != 9) return 51;
+  A c; if (c.a != 0 || c.k != 9) return 52;
+  A d = 6; if (d.a != 6 || d.k != 9) return 53;
+  B e(7); if (e.q != 7 || e.k != 9) return 54;
+  C f{n::str(3)}; if (f.a != 3) return 55;
+  X<n::K> g(8); if (g.q != 8 || g.k != 9 || g.code != 5) return 56;
+  X<n::str> h{1, 2}; if (h.a != 3 || h.k != 9 || h.code != 5) return 57;
+  S s("abc"); if (s != "abc" || s.z != 1) return 58;
+  S t(2, 'q'); if (t != "qq" || t.z != 1) return 59;
+  return 42;
+}
