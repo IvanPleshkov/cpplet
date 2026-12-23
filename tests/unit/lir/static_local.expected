@@ -7,23 +7,24 @@ bb0:
   ret %1
 func @1:once() -> i32
 bb0:
-  %0 = data_addr $1:guard_value
-  %1 = load i8 [%0]
-  cond_br %1, bb2, bb1
+  %1 = data_addr $1:guard_value
+  %0 = rt cpl_guard_acquire(%1)
+  cond_br %0, bb1, bb2
 bb1:
-  %2 = const i8 1
-  store i8 [%0], %2
-  %3 = data_addr $0:value
-  %4 = call @2:get()
-  store i32 [%3], %4
+  %2 = data_addr $0:value
+  %3 = call @2:get()
+  store i32 [%2], %3
+  %4 = data_addr $1:guard_value
+  %5 = const i8 1
+  rt cpl_guard_set(%4, %5)
   br bb2
 bb2:
-  %5 = data_addr $0:value
-  %6 = load i32 [%5]
-  %7 = const i32 1
-  %8 = add i32 %6, %7
-  store i32 [%5], %8
-  ret %6
+  %6 = data_addr $0:value
+  %7 = load i32 [%6]
+  %8 = const i32 1
+  %9 = add i32 %7, %8
+  store i32 [%6], %9
+  ret %7
 func @2:get() -> i32
 bb0:
   %0 = const i32 7

@@ -7,10 +7,11 @@
 // between writes. Final assertion is shape-only — exact
 // interleaving depends on scheduler order — but both threads must
 // reach their three-iteration count.
+#include "atomic"
 #include "thread"
 
 int g_log[10];
-int g_idx = 0;
+std::atomic<int> g_idx{0};
 
 void worker(int tag) {
     for (int i = 0; i < 3; ++i) {

@@ -2,27 +2,36 @@
 
 // https://en.cppreference.com/w/cpp/header/latch
 
+#include "__atomic_ops"
 #include "cstddef"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/latch
-//
-// Bodies stay `throw 0` until cpplet gains real multi-thread
-// support. A single-thread no-op fake "works" syntactically but
-// obscures the absence of actual synchronization.
 class latch {
 public:
-    static constexpr ptrdiff_t max() noexcept { return -1; }
+    static constexpr ptrdiff_t max() noexcept { return __PTRDIFF_MAX__; }
     constexpr explicit latch(ptrdiff_t expected) : count_(expected) {}
     ~latch() = default;
     latch(const latch&) = delete;
     latch& operator=(const latch&) = delete;
-    void count_down(ptrdiff_t update = 1) { throw 0; }
-    [[nodiscard]] bool try_wait() const noexcept { throw 0; }
-    void wait() const { throw 0; }
-    void arrive_and_wait(ptrdiff_t update = 1) { throw 0; }
+    void count_down(ptrdiff_t update = 1) {
+        if (__cpplet_atomic_fetch(&count_, update, sizeof count_, 1, 3) == update) __cpplet_wake(&count_, 1);
+    }
+    [[nodiscard]] bool try_wait() const noexcept { return left() == 0; }
+    void wait() const {
+        for (ptrdiff_t n = left(); n != 0; n = left()) __cpplet_wait(&count_, &n, sizeof n, -1, nullptr);
+    }
+    void arrive_and_wait(ptrdiff_t update = 1) {
+        count_down(update);
+        wait();
+    }
 private:
+    ptrdiff_t left() const noexcept {
+        ptrdiff_t n;
+        __cpplet_atomic_load(&count_, &n, sizeof n, 2);
+        return n;
+    }
     ptrdiff_t count_;
 };
 

@@ -1,0 +1,29 @@
+// A barrier runs its completion once in every phase.
+#include <atomic>
+#include <barrier>
+#include <latch>
+#include <thread>
+#include <vector>
+
+int phases_test() {
+    int done = 0; std::atomic<int> in{0}, bad{0};
+    auto end = [&]() noexcept { ++done; if (in != 4 * done) ++bad; };
+    std::barrier b(4, end); std::latch l(4);
+    std::vector<std::thread> v;
+    for (int i = 0; i < 4; ++i) v.emplace_back([&] { for (int k = 0; k < 50; ++k) { ++in; b.arrive_and_wait(); } l.count_down(); });
+    l.wait();
+    for (auto& t : v) t.join();
+    return done == 50 && bad == 0 && l.try_wait();
+}
+int drops() {
+    std::barrier<> b(2);
+    std::thread t([&] { b.arrive_and_drop(); });
+    b.arrive_and_wait(); t.join();
+    b.arrive_and_wait();
+    return 1;
+}
+int main() {
+    if (!phases_test()) return 50;
+    if (!drops()) return 51;
+    return 42;
+}

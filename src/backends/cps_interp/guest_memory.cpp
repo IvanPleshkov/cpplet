@@ -754,6 +754,17 @@ void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
     copy_blocks(*d.block, d.off, *s.block, s.off, n);
 }
 
+bool GuestMemory::same_bytes(GuestAddr a, GuestAddr b, std::uint64_t n, const FailFn& fail) {
+    if (n == 0) return true;
+    const mem::Resolved x = resolve(a, n, 1, mem::Access::Read, fail);
+    const mem::Resolved y = resolve(b, n, 1, mem::Access::Read, fail);
+    for (std::uint64_t i = 0; i < n; ++i)
+        if (x.block->byte_init(x.off + i) && y.block->byte_init(y.off + i)
+            && x.block->bytes[x.off + i] != y.block->bytes[y.off + i])
+            return false;
+    return true;
+}
+
 void GuestMemory::copy_in(GuestAddr dst, const mem::Block& sb,
                           std::uint64_t soff, std::uint64_t n,
                           const FailFn& fail) {

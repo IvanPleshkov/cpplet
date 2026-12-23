@@ -2,31 +2,50 @@
 
 // https://en.cppreference.com/w/cpp/header/semaphore
 
+#include "__timed_wait"
 #include "chrono"
 #include "cstddef"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/counting_semaphore
-//
-// Bodies stay `throw 0` until cpplet gains real multi-thread
-// support. A single-thread no-op fake satisfies the call-site
-// surface but doesn't actually synchronize.
-template<ptrdiff_t LeastMaxValue = -1>
+template<ptrdiff_t LeastMaxValue = __PTRDIFF_MAX__>
 class counting_semaphore {
 public:
     static constexpr ptrdiff_t max() noexcept { return LeastMaxValue; }
-    constexpr explicit counting_semaphore(ptrdiff_t desired) {}
+    constexpr explicit counting_semaphore(ptrdiff_t desired) : count_(desired) {}
     ~counting_semaphore() = default;
     counting_semaphore(const counting_semaphore&) = delete;
     counting_semaphore& operator=(const counting_semaphore&) = delete;
-    void release(ptrdiff_t update = 1) { throw 0; }
-    void acquire() { throw 0; }
-    bool try_acquire() noexcept { throw 0; }
+    void release(ptrdiff_t update = 1) {
+        if (update == 0) return;
+        __cpplet_atomic_fetch(&count_, update, sizeof count_, 0, 3);
+        __cpplet_wake(&count_, update > 1);
+    }
+    void acquire() { take([] { return -1LL; }); }
+    bool try_acquire() noexcept { return take([] { return 0LL; }); }
     template<class Rep, class Period>
-    bool try_acquire_for(const chrono::duration<Rep, Period>&) { throw 0; }
+    bool try_acquire_for(const chrono::duration<Rep, Period>& rel) { return try_acquire_until(__after(rel)); }
     template<class Clock, class Duration>
-    bool try_acquire_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
+    bool try_acquire_until(const chrono::time_point<Clock, Duration>& abs) {
+        return take([&] { return __time_left(abs); });
+    }
+private:
+    template<class Left> bool take(Left left) {
+        ptrdiff_t n;
+        __cpplet_atomic_load(&count_, &n, sizeof n, 0);
+        while (true) {
+            while (n > 0) {
+                const ptrdiff_t rest = n - 1;
+                if (__cpplet_atomic_compare_exchange(&count_, &n, &rest, sizeof n, 2, 0)) return true;
+            }
+            const long long ns = left();
+            if (ns == 0) return false;
+            __cpplet_wait(&count_, &n, sizeof n, ns, nullptr);
+            __cpplet_atomic_load(&count_, &n, sizeof n, 0);
+        }
+    }
+    ptrdiff_t count_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/counting_semaphore (binary_semaphore alias)

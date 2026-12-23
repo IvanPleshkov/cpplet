@@ -1,0 +1,58 @@
+#pragma once
+
+// Internal: what <atomic>, <mutex>, <memory> and the other thread headers take
+// from the implementation (docs/design/codegen.md §6.3).
+//
+// The interpreter switches threads only where a thread waits or yields, so
+// there each of these is an ordinary operation. Generated code runs on real
+// threads: they are the processor's atomic instructions, or take a lock for a
+// size it has none for.
+
+#include "cstddef"
+
+// On the `size` bytes of an object. `order` is a `memory_order` as an int.
+extern "C" void __cpplet_atomic_load(const volatile void* object, void* value, std::size_t size, int order);
+extern "C" void __cpplet_atomic_store(volatile void* object, const void* value, std::size_t size, int order);
+extern "C" void __cpplet_atomic_exchange(volatile void* object, const void* value, void* old,
+                                         std::size_t size, int order);
+// 1: the object held `*expected` and holds `*desired` now; 0: `*expected` is
+// what it holds. Compares bytes.
+extern "C" int __cpplet_atomic_compare_exchange(volatile void* object, void* expected, const void* desired,
+                                                std::size_t size, int success, int failure);
+// On an integer of 1, 2, 4 or 8 bytes: op 0 `+`, 1 `-`, 2 `&`, 3 `|`, 4 `^`.
+// The value it had.
+extern "C" long long __cpplet_atomic_fetch(volatile void* object, long long operand, std::size_t size,
+                                           int op, int order);
+extern "C" void __cpplet_atomic_fence(int order);
+
+// Waits while the object holds the bytes of `old`, until a wake at its address
+// or for `nanoseconds` (negative: without limit). May return for no reason.
+// `*timed_out`, unless null, tells whether the time ran out.
+extern "C" void __cpplet_wait(const volatile void* object, const void* old, std::size_t size,
+                              long long nanoseconds, int* timed_out);
+extern "C" void __cpplet_wake(const volatile void* object, int all);
+
+namespace std {
+
+// A reference count shared between threads.
+inline void __count_up(long& n) noexcept { __cpplet_atomic_fetch(&n, 1, sizeof n, 0, 0); }
+// True for the last one, which then sees what every other owner did.
+inline bool __count_down(long& n) noexcept {
+    return static_cast<long>(__cpplet_atomic_fetch(&n, 1, sizeof n, 1, 4)) == 1;
+}
+inline long __count(const long& n) noexcept {
+    long v;
+    __cpplet_atomic_load(&n, &v, sizeof n, 2);
+    return v;
+}
+// One more, unless there is none (`weak_ptr::lock`).
+inline bool __count_up_unless_zero(long& n) noexcept {
+    long v = __count(n);
+    while (v != 0) {
+        const long next = v + 1;
+        if (__cpplet_atomic_compare_exchange(&n, &v, &next, sizeof n, 4, 2)) return true;
+    }
+    return false;
+}
+
+}  // namespace std

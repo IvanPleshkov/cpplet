@@ -1,0 +1,18 @@
+// A latch opens when its count reaches zero.
+#include <latch>
+#include <thread>
+#include <atomic>
+
+int opens() {
+    std::latch l(3); std::atomic<int> n{0};
+    if (l.try_wait()) return 0;
+    std::thread a([&] { ++n; l.count_down(2); }), b([&] { ++n; l.arrive_and_wait(); if (n != 2) n = 100; });
+    l.wait();
+    const int seen = n;
+    a.join(); b.join();
+    return seen == 2 && n == 2 && l.try_wait() && std::latch::max() > 1000;
+}
+int main() {
+    if (!opens()) return 50;
+    return 42;
+}

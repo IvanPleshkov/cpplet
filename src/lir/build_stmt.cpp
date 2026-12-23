@@ -245,8 +245,11 @@ void FunctionBuilder::loop(const IrNode& n) {
 void FunctionBuilder::var_decl(const IrNode& n) {
     if (!n.var_ref) unsupported(&n, "a declaration of no variable");
     const ir::Variable& v = *n.var_ref;
-    if (!v.type) return;   // no storage: a use of it is refused
     const IrNode* init = n.children.empty() ? nullptr : n.children[0].get();
+    if (!v.type) {   // no storage: a use of it is refused
+        if (init) statement_or_value(init);
+        return;
+    }
     const bool ref = v.type->kind == TypeKind::Reference;
     const bool persistent = v.is_static || v.is_thread_local;
 
@@ -277,20 +280,25 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         const bool ends = mb_.exit_function(&v) != kNoReg;
         if (!dynamic && !ends) return;
         if (!dynamic && mb_.exit_guard(&v)) { reached_statics_.push_back(&v); return; }
-        const Reg guard = reg(Ty::Ptr), done = reg(Ty::I8);
-        emit(Op::DataAddr, Ty::Ptr, guard).id = mb_.static_guard(v);
-        emit(Op::Load, Ty::I8, done, guard);
+        // One thread initialises it; others wait ([stmt.dcl]/3).
+        const Reg todo = reg(Ty::I8);
+        {
+            const Reg guard = data_address(mb_.static_guard(v));
+            Inst& i = emit(Op::CallRt, Ty::I8, todo);
+            i.text = "cpl_guard_acquire";
+            i.args = {guard};
+        }
+        const auto guard_becomes = [&](int to) {
+            const Reg guard = data_address(mb_.static_guard(v));
+            call_runtime("cpl_guard_set", {guard, constant(Ty::I8, to)});
+        };
         const BlockId first = block(), rest = block();
-        branch(done, rest, first);
+        branch(todo, first, rest);
         at(first);
-        emit(Op::Store, Ty::I8, kNoReg, guard, constant(Ty::I8, 1));
         {
             const Conditional c(conditional_);
             // [stmt.dcl]/3: an exception leaves it uninitialised.
-            const auto undo = [&] {
-                emit(Op::Store, Ty::I8, kNoReg, data_address(mb_.static_guard(v)), constant(Ty::I8, 0));
-            };
-            guarded(undo, [&] {
+            guarded([&] { guard_becomes(0); }, [&] {
                 try {
                     if (dynamic && ref) bind(*init);
                     else if (dynamic && init) initialise(variable(v, &n), *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
@@ -299,6 +307,7 @@ void FunctionBuilder::var_decl(const IrNode& n) {
             });
             if (ends && mb_.exit_guard(&v)) reached_statics_.push_back(&v);
             else if (ends) at_exit(&v, v.is_thread_local);
+            guard_becomes(1);
         }
         jump(rest);
         at(rest);

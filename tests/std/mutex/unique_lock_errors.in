@@ -1,0 +1,32 @@
+// unique_lock reports misuse with system_error.
+#include <mutex>
+#include <system_error>
+#include <utility>
+
+template<class F> bool fails(F f, std::errc c) {
+    try { f(); } catch (const std::system_error& e) { return e.code() == c; }
+    return false;
+}
+int misuse() {
+    std::mutex m; std::unique_lock<std::mutex> none, l(m);
+    if (!fails([&] { l.lock(); }, std::errc::resource_deadlock_would_occur)) return 0;
+    if (!fails([&] { none.lock(); }, std::errc::operation_not_permitted)) return 0;
+    if (!fails([&] { none.unlock(); }, std::errc::operation_not_permitted)) return 0;
+    l.unlock();
+    return fails([&] { l.unlock(); }, std::errc::operation_not_permitted);
+}
+int moves() {
+    std::mutex m; std::unique_lock<std::mutex> a(m), b(std::move(a));
+    if (a || a.mutex() || !b || b.mutex() != &m) return 0;
+    a.swap(b);
+    if (!a || b) return 0;
+    std::mutex* r = a.release();
+    if (a || r != &m || m.try_lock()) return 0;
+    r->unlock();
+    return m.try_lock() ? (m.unlock(), 1) : 0;
+}
+int main() {
+    if (!misuse()) return 50;
+    if (!moves()) return 51;
+    return 42;
+}

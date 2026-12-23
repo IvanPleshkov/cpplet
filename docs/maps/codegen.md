@@ -1,7 +1,7 @@
 # Code generation — module map (2026-12-23)
 
-Design and reasons: docs/design/codegen.md. State: step 5 (everything but
-threads). A construct without a translation is
+Design and reasons: docs/design/codegen.md. State: step 5t (threads
+included). A construct without a translation is
 refused by name, never approximated.
 
 ## Flow
@@ -70,6 +70,11 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   first initialiser that reads it. Destruction registers with `cpl_at_exit` or
   `cpl_at_thread_exit`; all namespace-scope `thread_local`s share one function,
   called before each use.
+- **Threads.** Atomic operations, the mutex and the guard of a function-local
+  static are `static inline` functions of the prelude (c_prelude.h), so that the
+  thread sanitizer sees them; `cpl_wait` / `cpl_wake`, thread start, join and the
+  clocks are in src/rt/runtime.cpp. A static's guard: `cpl_guard_acquire` says
+  whether this thread initialises, `cpl_guard_set` 1 ends it and 0 gives it up.
 
 ## Virtual functions and bases
 

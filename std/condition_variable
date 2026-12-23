@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/condition_variable
 
+#include "__timed_wait"
 #include "chrono"
 #include "mutex"
 #include "stop_token"
@@ -11,6 +12,60 @@ namespace std {
 // https://en.cppreference.com/w/cpp/thread/cv_status
 enum class cv_status { no_timeout, timeout };
 
+// What both condition variables are: a count of notifications. A thread waits
+// while the count is what it read when it still held the lock, so it misses
+// none that came after.
+class __condition {
+    unsigned notified_ = 0;
+    unsigned waiting_ = 0;                          // threads inside `wait`
+    static constexpr unsigned __ending = 1u << 31;  // the destructor waits for them
+public:
+    __condition() {}
+    // [thread.condition.condvar]/5: all are notified by now, but they may not
+    // have left yet.
+    ~__condition() {
+        unsigned n = static_cast<unsigned>(__cpplet_atomic_fetch(&waiting_, __ending, sizeof waiting_, 3, 2)) | __ending;
+        while (n != __ending) {
+            __cpplet_wait(&waiting_, &n, sizeof n, -1, nullptr);
+            __cpplet_atomic_load(&waiting_, &n, sizeof n, 2);
+        }
+    }
+    void notify(bool all) noexcept {
+        __cpplet_atomic_fetch(&notified_, 1, sizeof notified_, 0, 3);
+        __cpplet_wake(&notified_, all);
+    }
+    unsigned count() const noexcept {
+        unsigned n;
+        __cpplet_atomic_load(&notified_, &n, sizeof n, 2);
+        return n;
+    }
+    // Until a notification after `seen`, or `nanoseconds` from now.
+    template<class Lock>
+    void wait(Lock& lock, unsigned seen, long long nanoseconds) {
+        __cpplet_atomic_fetch(&waiting_, 1, sizeof waiting_, 0, 0);
+        struct relock {
+            Lock& lock;
+            __condition& c;
+            bool unlocked = false;
+            ~relock() {
+                if (static_cast<unsigned>(__cpplet_atomic_fetch(&c.waiting_, 1, sizeof c.waiting_, 1, 3)) == (__ending | 1))
+                    __cpplet_wake(&c.waiting_, 1);
+                if (unlocked) lock.lock();
+            }
+        } r{lock, *this};
+        lock.unlock();
+        r.unlocked = true;
+        __cpplet_wait(&notified_, &seen, sizeof seen, nanoseconds, nullptr);
+    }
+    template<class Lock> void wait(Lock& lock) { wait(lock, count(), -1); }
+    template<class Lock, class Clock, class Duration>
+    cv_status wait_until(Lock& lock, const chrono::time_point<Clock, Duration>& abs) {
+        const unsigned seen = count();
+        wait(lock, seen, __time_left(abs));
+        return Clock::now() < abs ? cv_status::no_timeout : cv_status::timeout;
+    }
+};
+
 // https://en.cppreference.com/w/cpp/thread/condition_variable
 class condition_variable {
 public:
@@ -19,19 +74,33 @@ public:
     ~condition_variable() = default;
     condition_variable(const condition_variable&) = delete;
     condition_variable& operator=(const condition_variable&) = delete;
-    void notify_one() noexcept { throw 0; }
-    void notify_all() noexcept { throw 0; }
-    void wait(unique_lock<mutex>&) { throw 0; }
-    template<class Predicate> void wait(unique_lock<mutex>&, Predicate) { throw 0; }
+    void notify_one() noexcept { c_.notify(false); }
+    void notify_all() noexcept { c_.notify(true); }
+    void wait(unique_lock<mutex>& lock) { c_.wait(lock); }
+    template<class Predicate> void wait(unique_lock<mutex>& lock, Predicate pred) {
+        while (!pred()) c_.wait(lock);
+    }
     template<class Rep, class Period>
-    cv_status wait_for(unique_lock<mutex>&, const chrono::duration<Rep, Period>&) { throw 0; }
+    cv_status wait_for(unique_lock<mutex>& lock, const chrono::duration<Rep, Period>& rel) {
+        return c_.wait_until(lock, __after(rel));
+    }
     template<class Rep, class Period, class Predicate>
-    bool wait_for(unique_lock<mutex>&, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    bool wait_for(unique_lock<mutex>& lock, const chrono::duration<Rep, Period>& rel, Predicate pred) {
+        return wait_until(lock, __after(rel), static_cast<Predicate&&>(pred));
+    }
     template<class Clock, class Duration>
-    cv_status wait_until(unique_lock<mutex>&, const chrono::time_point<Clock, Duration>&) { throw 0; }
+    cv_status wait_until(unique_lock<mutex>& lock, const chrono::time_point<Clock, Duration>& abs) {
+        return c_.wait_until(lock, abs);
+    }
     template<class Clock, class Duration, class Predicate>
-    bool wait_until(unique_lock<mutex>&, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    bool wait_until(unique_lock<mutex>& lock, const chrono::time_point<Clock, Duration>& abs, Predicate pred) {
+        while (!pred())
+            if (c_.wait_until(lock, abs) == cv_status::timeout) return pred();
+        return true;
+    }
+    native_handle_type native_handle() { return &c_; }
+private:
+    __condition c_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/condition_variable_any
@@ -41,24 +110,59 @@ public:
     ~condition_variable_any() = default;
     condition_variable_any(const condition_variable_any&) = delete;
     condition_variable_any& operator=(const condition_variable_any&) = delete;
-    void notify_one() noexcept { throw 0; }
-    void notify_all() noexcept { throw 0; }
-    template<class Lock> void wait(Lock&) { throw 0; }
-    template<class Lock, class Predicate> void wait(Lock&, Predicate) { throw 0; }
+    void notify_one() noexcept { c_.notify(false); }
+    void notify_all() noexcept { c_.notify(true); }
+    template<class Lock> void wait(Lock& lock) { c_.wait(lock); }
+    template<class Lock, class Predicate> void wait(Lock& lock, Predicate pred) {
+        while (!pred()) c_.wait(lock);
+    }
     template<class Lock, class Rep, class Period>
-    cv_status wait_for(Lock&, const chrono::duration<Rep, Period>&) { throw 0; }
+    cv_status wait_for(Lock& lock, const chrono::duration<Rep, Period>& rel) {
+        return c_.wait_until(lock, __after(rel));
+    }
     template<class Lock, class Rep, class Period, class Predicate>
-    bool wait_for(Lock&, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    bool wait_for(Lock& lock, const chrono::duration<Rep, Period>& rel, Predicate pred) {
+        return wait_until(lock, __after(rel), static_cast<Predicate&&>(pred));
+    }
     template<class Lock, class Clock, class Duration>
-    cv_status wait_until(Lock&, const chrono::time_point<Clock, Duration>&) { throw 0; }
+    cv_status wait_until(Lock& lock, const chrono::time_point<Clock, Duration>& abs) {
+        return c_.wait_until(lock, abs);
+    }
     template<class Lock, class Clock, class Duration, class Predicate>
-    bool wait_until(Lock&, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
+    bool wait_until(Lock& lock, const chrono::time_point<Clock, Duration>& abs, Predicate pred) {
+        while (!pred())
+            if (c_.wait_until(lock, abs) == cv_status::timeout) return pred();
+        return true;
+    }
+    // [thread.condvarany.intwait]: a stop request ends the wait too.
     template<class Lock, class Predicate>
-    bool wait(Lock&, stop_token, Predicate) { throw 0; }
+    bool wait(Lock& lock, stop_token stop, Predicate pred) {
+        return interruptible(lock, stop, pred, [] { return -1LL; });
+    }
     template<class Lock, class Rep, class Period, class Predicate>
-    bool wait_for(Lock&, stop_token, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    bool wait_for(Lock& lock, stop_token stop, const chrono::duration<Rep, Period>& rel, Predicate pred) {
+        const auto abs = __after(rel);
+        return interruptible(lock, stop, pred, [&] { return __time_left(abs); });
+    }
     template<class Lock, class Clock, class Duration, class Predicate>
-    bool wait_until(Lock&, stop_token, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
+    bool wait_until(Lock& lock, stop_token stop, const chrono::time_point<Clock, Duration>& abs, Predicate pred) {
+        return interruptible(lock, stop, pred, [&] { return __time_left(abs); });
+    }
+private:
+    template<class Lock, class Predicate, class Left>
+    bool interruptible(Lock& lock, const stop_token& stop, Predicate& pred, Left left) {
+        const auto wake = [this] { notify_all(); };
+        const stop_callback<decltype(wake)> on_stop(stop, wake);
+        while (true) {
+            const unsigned seen = c_.count();   // (before it asks for a stop)
+            if (stop.stop_requested()) return pred();
+            if (pred()) return true;
+            const long long ns = left();
+            if (ns == 0) return false;
+            c_.wait(lock, seen, ns);
+        }
+    }
+    __condition c_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/notify_all_at_thread_exit

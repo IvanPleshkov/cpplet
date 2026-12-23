@@ -1,0 +1,10 @@
+// A member template called in its class template with an argument that depends
+// on nothing: the untyped operands of the instance the primary asks for are no
+// debt (run under CPPLET_UNTYPED_STRICT).
+extern "C" void __cpplet_wake(const volatile void* object, int all);
+template<int N> struct S {
+    long c = 5;
+    bool go() { return take([] { return 0LL; }); }
+    template<class F> bool take(F f) { __cpplet_wake(&c, 1); return f() == 0; }
+};
+int main() { S<1> s; return s.go() ? 42 : 50; }

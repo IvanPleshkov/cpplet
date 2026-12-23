@@ -3,9 +3,7 @@
 // Internal: the ONE definition of the lock-free answers, shared by <atomic>
 // and <stdatomic.h> so neither include order can change them (#2300).
 //
-// cpplet's cooperative scheduler switches threads only at sync
-// intrinsics, so every atomic operation runs without pre-emption and
-// without any lock. The answer is nevertheless the TARGET's — what a
+// The answer is the TARGET's, in the interpreter too — what a
 // program compiled for it observes: the target layer's
 // `__GCC_ATOMIC_*_LOCK_FREE`, 2 for every size its atomic instructions
 // cover (design §3.2), and `is_lock_free()` answers the same (#2576: an

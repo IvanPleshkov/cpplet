@@ -1,0 +1,22 @@
+// A counting semaphore limits, a binary one signals.
+#include <atomic>
+#include <chrono>
+#include <semaphore>
+#include <thread>
+#include <vector>
+using namespace std::chrono_literals;
+
+int semaphore_test() {
+    std::counting_semaphore<> s(2); std::atomic<int> in{0}, most{0}; std::binary_semaphore go(0);
+    std::vector<std::thread> v;
+    for (int i = 0; i < 5; ++i) v.emplace_back([&] { for (int k = 0; k < 50; ++k) { s.acquire(); int n = ++in; int m = most; while (n > m && !most.compare_exchange_weak(m, n)) {} std::this_thread::yield(); --in; s.release(); } });
+    for (auto& t : v) t.join();
+    if (go.try_acquire() || go.try_acquire_for(2ms)) return 0;
+    std::thread t([&] { go.release(); });
+    go.acquire(); t.join();
+    return most <= 2 && most >= 1;
+}
+int main() {
+    if (!semaphore_test()) return 50;
+    return 42;
+}

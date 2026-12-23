@@ -1,6 +1,6 @@
 // A function is given up at its first construct without a translation; the
 // others are still built, so each construct is named, once.
-extern "C" void __cpplet_thread_yield();
+extern "C" void __cpplet_memcpy(void*, const void*);
 struct NoLayout { int n; int none[0]; };
 int fail() {
     NoLayout x;
@@ -11,7 +11,7 @@ int again() {
     return x.n + 1;
 }
 int wait() {
-    __cpplet_thread_yield();
+    __cpplet_memcpy(nullptr, nullptr);
     return 2;
 }
 int main() { return fail() + again() + wait(); }

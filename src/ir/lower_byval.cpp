@@ -5045,10 +5045,14 @@ struct TypedVerifier {
 // (`Scope::lambda_enclosing`); the primary is the enclosing function
 // whose tree holds a dependent name, reached through every enclosing
 // closure of a nested lambda.
-bool Lowerer::closure_member_of_primary(const Node& fd) const {
+bool Lowerer::member_of_primary(const Node& fd) const {
     const Scope* s = st_.scope_for(&fd);
     for (int hops = 0; s && hops < 256; ++hops) {
         if (s->kind == ScopeKind::Class) {
+            // A member template called in the primary's own body with
+            // arguments that depend on nothing (`take([] {…})`) is
+            // instantiated for the primary; `this` has no type there.
+            if (s->owning_decl && s->owning_decl->is_template) return true;
             if (!s->lambda_enclosing) return false;
             s = s->lambda_enclosing;
             continue;
@@ -5097,7 +5101,7 @@ void Lowerer::verify_typed_operands() {
         // empty by construction and only the primary scan is left.
         v.fn_dependent = fn->ast_back
                          && (tree_has_dependent_name_ref(*fn->ast_back)
-                             || closure_member_of_primary(*fn->ast_back));
+                             || member_of_primary(*fn->ast_back));
         v.fn_deferred = has_pending_deferred_diag(fn.get());
         v.walk(*fn->body, v.fn_dependent ? Exempt::PrimaryBody : Exempt::No);
     }

@@ -176,6 +176,9 @@ public:
     void copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
               const FailFn& fail, bool overlap_ok = true);
     // memset: `n` bytes of value `byte`, initialised, provenance cleared.
+    // Do two objects hold the same bytes? One not initialised equals any: it
+    // is padding, or its reader traps.
+    bool same_bytes(GuestAddr a, GuestAddr b, std::uint64_t n, const FailFn& fail);
     void fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
               const FailFn& fail);
     // #2300 T7b — `n` bytes at `at` start a new object with an

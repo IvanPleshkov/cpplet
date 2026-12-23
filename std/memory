@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/memory
 
+#include "__atomic_ops"
 #include "cstddef"
 #include "type_traits"
 #include "utility"
@@ -964,7 +965,7 @@ public:
     shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        if (ctrl_) ++ctrl_->strong;
+        if (ctrl_) __count_up(ctrl_->strong);
     }
     shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = r.ptr_;
@@ -978,7 +979,7 @@ public:
     // to be outlived by the original (#329).
     template<class U> shared_ptr(const shared_ptr<U>& r, element_type* p) noexcept
         : ptr_(p), ctrl_(r.__ctrl()) {
-        if (ctrl_) ++ctrl_->strong;
+        if (ctrl_) __count_up(ctrl_->strong);
     }
     template<class U> shared_ptr(shared_ptr<U>&& r, element_type* p) noexcept
         : ptr_(p), ctrl_(r.__ctrl()) {
@@ -998,7 +999,7 @@ public:
     template<class Y>
     requires (is_convertible_v<Y*, T*>)
     shared_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) ++ctrl_->strong;
+        if (ctrl_) __count_up(ctrl_->strong);
     }
     template<class Y>
     requires (is_convertible_v<Y*, T*>)
@@ -1101,7 +1102,7 @@ public:
     T& operator*() const noexcept { return *ptr_; }
     T* operator->() const noexcept { return ptr_; }
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/use_count
-    long use_count() const noexcept { return ctrl_ ? ctrl_->strong : 0; }
+    long use_count() const noexcept { return ctrl_ ? __count(ctrl_->strong) : 0; }
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_bool
     explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
@@ -1112,7 +1113,12 @@ public:
     void __adopt(element_type* p, __sp_ctrl* c) noexcept {
         ptr_ = p;
         ctrl_ = c;
-        if (ctrl_) ++ctrl_->strong;
+        if (ctrl_) __count_up(ctrl_->strong);
+    }
+    // The caller has counted this owner already.
+    void __take(element_type* p, __sp_ctrl* c) noexcept {
+        ptr_ = p;
+        ctrl_ = c;
     }
     // Give up the strong reference WITHOUT releasing it — the caller
     // has taken it over (aliasing move ctor).
@@ -1124,8 +1130,7 @@ public:
 private:
     void _release() noexcept {
         if (!ctrl_) return;
-        --ctrl_->strong;
-        if (ctrl_->strong == 0) {
+        if (__count_down(ctrl_->strong)) {
             // Destroy the managed object through the ctrl block's
             // deleter — `object` is the whole original allocation, so
             // this is right even when `ptr_` aims at a subobject and
@@ -1136,10 +1141,7 @@ private:
                 ctrl_->deleter->__destroy_object(ctrl_->object);
                 ctrl_->object = nullptr;
             }
-            --ctrl_->weak;
-            if (ctrl_->weak == 0) {
-                __sp_dispose(ctrl_);
-            }
+            if (__count_down(ctrl_->weak)) __sp_dispose(ctrl_);
         }
     }
     element_type* ptr_;
@@ -1309,10 +1311,10 @@ public:
     using element_type = remove_extent_t<T>;
     constexpr weak_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
     weak_ptr(const shared_ptr<T>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
     }
     weak_ptr(const weak_ptr& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
     }
     weak_ptr(weak_ptr&& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
         r.ptr_ = nullptr;
@@ -1327,12 +1329,12 @@ public:
     template<class Y>
     requires (is_convertible_v<Y*, T*>)
     weak_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
     }
     template<class Y>
     requires (is_convertible_v<Y*, T*>)
     weak_ptr(const weak_ptr<Y>& r) noexcept : ptr_(nullptr), ctrl_(r.__ctrl()) {
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
         shared_ptr<Y> s = r.lock();
         ptr_ = s.get();
     }
@@ -1348,14 +1350,14 @@ public:
         _release();
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
         return *this;
     }
     weak_ptr& operator=(const shared_ptr<T>& r) noexcept {
         _release();
         ptr_ = r.get();
         ctrl_ = r.__ctrl();
-        if (ctrl_) ++ctrl_->weak;
+        if (ctrl_) __count_up(ctrl_->weak);
         return *this;
     }
     weak_ptr& operator=(weak_ptr&& r) noexcept {
@@ -1394,15 +1396,13 @@ public:
         __sp_ctrl* tc = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = tc;
     }
     // https://en.cppreference.com/w/cpp/memory/weak_ptr/use_count
-    long use_count() const noexcept { return ctrl_ ? ctrl_->strong : 0; }
+    long use_count() const noexcept { return ctrl_ ? __count(ctrl_->strong) : 0; }
     // https://en.cppreference.com/w/cpp/memory/weak_ptr/expired
     bool expired() const noexcept { return use_count() == 0; }
     // https://en.cppreference.com/w/cpp/memory/weak_ptr/lock
     shared_ptr<T> lock() const noexcept {
         shared_ptr<T> r;
-        if (ctrl_ && ctrl_->strong > 0) {
-            r.__adopt(ptr_, ctrl_);
-        }
+        if (ctrl_ && __count_up_unless_zero(ctrl_->strong)) r.__take(ptr_, ctrl_);
         return r;
     }
 
@@ -1412,8 +1412,7 @@ public:
 private:
     void _release() noexcept {
         if (!ctrl_) return;
-        --ctrl_->weak;
-        if (ctrl_->weak == 0 && ctrl_->strong == 0) {
+        if (__count_down(ctrl_->weak)) {
             // Same teardown as shared_ptr::_release — routed through
             // the ctrl block's own deleter so a combined
             // (make_shared) block is deleted as __sp_block<U> for the
@@ -1421,9 +1420,8 @@ private:
             // plain `delete ctrl_` skipped ~U and freed only the
             // prefix (issue #326); casting to __sp_block<T> here used
             // T from *this* weak_ptr, which need not be U (#329).
-            // The strong==0 guard is belt-and-braces: the strong
-            // family collectively holds one weak ref, so weak can
-            // only hit 0 after the last shared_ptr released.
+            // The strong family collectively holds one weak ref, so
+            // weak only hits 0 after the last shared_ptr released.
             __sp_dispose(ctrl_);
         }
     }
@@ -1434,8 +1432,8 @@ private:
 // shared_ptr ctor from weak_ptr (defined here so weak_ptr is complete).
 template<class T>
 inline shared_ptr<T>::shared_ptr(const weak_ptr<T>& r) : ptr_(nullptr), ctrl_(nullptr) {
-    if (r.__ctrl() && r.__ctrl()->strong > 0) {
-        __adopt(r.__ptr(), r.__ctrl());
+    if (r.__ctrl() && __count_up_unless_zero(r.__ctrl()->strong)) {
+        __take(r.__ptr(), r.__ctrl());
     } else {
         throw bad_weak_ptr();
     }

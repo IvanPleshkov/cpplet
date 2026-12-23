@@ -1,0 +1,16 @@
+// call_once tries again after an exception ([thread.once.callonce]).
+#include <mutex>
+#include <thread>
+#include <vector>
+
+int once_test() {
+    std::once_flag f; int calls = 0, threw = 0; std::mutex m;
+    auto g = [&] { try { std::call_once(f, [&](int k) { if (++calls < k) throw 1; }, 3); } catch (int) { std::lock_guard<std::mutex> l(m); ++threw; } };
+    std::vector<std::thread> v; for (int i = 0; i < 6; ++i) v.emplace_back(g);
+    for (auto& t : v) t.join();
+    return calls == 3 && threw == 2;
+}
+int main() {
+    if (!once_test()) return 50;
+    return 42;
+}

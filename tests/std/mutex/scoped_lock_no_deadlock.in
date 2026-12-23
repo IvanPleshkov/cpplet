@@ -1,0 +1,30 @@
+// scoped_lock and lock take several mutexes in any order.
+#include <mutex>
+#include <thread>
+
+int scoped_test() {
+    std::mutex x, y, z; long n = 0;
+    std::thread a([&] { for (int i = 0; i < 300; ++i) { std::scoped_lock l(x, y, z); ++n; } });
+    std::thread b([&] { for (int i = 0; i < 300; ++i) { std::scoped_lock l(z, y, x); ++n; } });
+    a.join(); b.join();
+    x.lock();
+    if (std::try_lock(y, x, z) != 1) return 0;
+    x.unlock();
+    return n == 600 && std::try_lock(x, y, z) == -1;
+}
+int few() {
+    std::mutex m; std::unique_lock<std::mutex> a(m, std::defer_lock);
+    { std::scoped_lock<> none; std::scoped_lock one(m); if (a.try_lock()) return 0; }
+    std::mutex k; std::unique_lock<std::mutex> b(k, std::defer_lock);
+    std::lock(a, b);
+    { std::unique_lock<std::mutex> t(m, std::try_to_lock); if (t) return 0; }
+    a.unlock(); b.unlock();
+    std::lock(m, k);
+    std::scoped_lock l(std::adopt_lock, m, k);
+    return a.owns_lock() || b.owns_lock() ? 0 : 1;
+}
+int main() {
+    if (!scoped_test()) return 50;
+    if (!few()) return 51;
+    return 42;
+}

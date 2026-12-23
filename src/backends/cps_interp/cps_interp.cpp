@@ -747,7 +747,8 @@ public:
     struct Nested {};
     Machine(Machine& parent, Nested)
         : module_(parent.module_), symbols_(parent.symbols_),
-          shared_(parent.shared_), tls_host_(&parent.tls_host()) {
+          shared_(parent.shared_), sched_(parent.sched_), nested_(true),
+          self_tid_(parent.self_tid_), tls_host_(&parent.tls_host()) {
         const_eval_ = parent.const_eval_;
         (void)symbols_; (void)module_;
     }
@@ -804,8 +805,6 @@ public:
     bool terminated_by_throw() const {
         return ctrl_.empty() && unwinding_ && uw_.kind == Unwind::Throw;
     }
-    int  wait_tid() const { return wait_tid_; }
-    void clear_wait() { wait_tid_ = -1; }
     // Self-tid: the Scheduler stamps this on `spawn()` so the
     // `__cpplet_thread_current_tid` intrinsic (used by
     // `std::this_thread::get_id`) can read it back. Defaults to -1
@@ -829,15 +828,46 @@ public:
                          boom_fail());
         wait_mutex_word_ = GuestAddr{};
     }
+    // Does this Machine wait at an address (`__cpplet_wait`)? The first to
+    // wait is the first a wake finds (`wait_turn`).
+    bool waits_at_address() const { return wait_at_.addr != 0; }
+    GuestAddr wait_address() const { return wait_at_; }
+    std::uint64_t wait_turn() const { return wait_turn_; }
+    std::int64_t wait_deadline() const { return wait_deadline_; }   // -1: none
+    void end_wait(bool timed_out) {
+        wait_at_ = GuestAddr{};
+        if (timed_out && wait_timed_out_.addr != 0)
+            gmem().store(wait_timed_out_t_, wait_timed_out_,
+                         make_int_value(tinfo(), wait_timed_out_t_, Wide::from_i64(1)), boom_fail());
+    }
     Value result_value() const { return result_; }
     // #2300 T7b — the guest thread this Machine runs has finished.
     void end_thread() { release_thread_storage(); }
     TypePtr uncaught_throw_type() const { return uw_.thrown_type; }
 
+    // May this Machine go on? What it waited for is taken: the end of the
+    // joined thread, the mutex.
+    bool try_end_wait() {
+        if (wait_tid_ >= 0) {
+            if (!sched_thread_done(wait_tid_)) return false;
+            wait_tid_ = -1;
+        }
+        if (waits_on_mutex()) {
+            if (!mutex_word_free()) return false;
+            acquire_mutex();
+        }
+        return !waits_at_address();   // until a wake
+    }
+
     // Bridges to the Scheduler (out-of-line below — Scheduler is forward-
     // declared at the top of this anon namespace).
     int  sched_spawn(const Function& fn, const std::vector<Value>& args);
     bool sched_thread_done(int tid) const;
+    void sched_wake(GuestAddr at, bool all);
+    std::int64_t sched_time() const;     // the waiting threads' clock, in ns
+    std::uint64_t sched_turn();
+    std::int64_t sched_clock(bool of_the_day);
+    void sched_wait_nested();
 
     // [basic.start.dynamic] (#483) — materialise every namespace-scope
     // global once, in declaration order, before the entry point runs.
@@ -1071,6 +1101,7 @@ private:
     Shared* shared_ = nullptr;               // pointed at the live shared state
     Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
     bool suspended_ = false;                 // yield/join → trampoline exits
+    bool nested_ = false;                    // runs inside another Machine's step
     // C++23 P1938 — true while this Machine is performing a COMPILE-
     // TIME evaluation (`CpsInterpBackend::evaluate_expr` and friends).
     // Read by `IrKind::IsConstantEvaluated`; inherited by nested
@@ -1106,6 +1137,11 @@ private:
     std::size_t tls_exit_next_ = 0;
     bool tls_exit_env_ = false;
     GuestAddr wait_mutex_word_;              // the mutex word to acquire (or 0)
+    GuestAddr wait_at_;                      // the address waited at (or 0)
+    std::uint64_t wait_turn_ = 0;
+    std::int64_t wait_deadline_ = -1;
+    GuestAddr wait_timed_out_;               // where to say so (or 0)
+    TypePtr wait_timed_out_t_ = nullptr;
     TypePtr wait_mutex_t_ = nullptr;
     // The handle a coroutine that suspended transferred to (`CoroTransfer`):
     // whoever resumed it resumes this one next. The thread's (`tls_host()`).
@@ -3243,6 +3279,76 @@ private:
     void set_mutex_word(TypePtr t, GuestAddr g, std::int64_t v) {
         gmem().store(t, g, make_int_value(tinfo(), t, Wide::from_i64(v)), boom_fail());
     }
+    // std/__atomic_ops.
+    bool atomic_intrinsic(const Function& fn, const std::vector<Value>& args, Value& out) {
+        out = Value{};
+        if (fn.intrinsic == Intrinsic::AtomicFence) return true;
+        const auto at = [&](std::size_t k) {
+            if (k >= args.size() || !is_gptr(args[k]) || !to_bool(args[k]))
+                boom(std::string(fn.name) + " through a null pointer");
+            return ir::get<GuestAddr>(args[k].payload);
+        };
+        const auto size = [&](std::size_t k) { return static_cast<std::uint64_t>(to_int(args[k])); };
+        const GuestAddr object = at(0);
+        switch (fn.intrinsic) {
+            case Intrinsic::AtomicLoad:
+                gmem().copy(at(1), object, size(2), boom_fail(), true);
+                return true;
+            case Intrinsic::AtomicStore:
+                gmem().copy(object, at(1), size(2), boom_fail(), true);
+                return true;
+            case Intrinsic::AtomicExchange:
+                gmem().copy(at(2), object, size(3), boom_fail(), true);
+                gmem().copy(object, at(1), size(3), boom_fail(), true);
+                return true;
+            case Intrinsic::AtomicCompareExchange: {
+                const bool same = gmem().same_bytes(object, at(1), size(3), boom_fail());
+                if (same) gmem().copy(object, at(2), size(3), boom_fail(), true);
+                else gmem().copy(at(1), object, size(3), boom_fail(), true);
+                out.payload = Wide::from_i64(same);
+                return true;
+            }
+            case Intrinsic::AtomicFetch: {
+                const TypePtr t = atomic_integer(size(2));
+                const std::uint64_t a = static_cast<std::uint64_t>(to_int(gmem().load(t, object, boom_fail())));
+                const std::uint64_t b = static_cast<std::uint64_t>(to_int(args[1]));
+                const int op = static_cast<int>(to_int(args[3]));
+                const std::uint64_t r = op == 0 ? a + b : op == 1 ? a - b : op == 2 ? a & b : op == 3 ? a | b : a ^ b;
+                gmem().store(t, object, make_int_value(tinfo(), t, Wide::from_u64(r)), boom_fail());
+                out.payload = Wide::from_i64(static_cast<std::int64_t>(a));
+                return true;
+            }
+            case Intrinsic::Wait: {
+                if (to_bool(args[4])) {
+                    wait_timed_out_ = at(4);
+                    wait_timed_out_t_ = pointee_of(args[4].type);
+                    gmem().store(wait_timed_out_t_, wait_timed_out_,
+                                 make_int_value(tinfo(), wait_timed_out_t_, Wide::from_i64(0)), boom_fail());
+                } else {
+                    wait_timed_out_ = GuestAddr{};
+                }
+                if (!gmem().same_bytes(object, at(1), size(2), boom_fail())) return true;
+                if (!sched_) boom("a thread that waits where no other can wake it");
+                const std::int64_t ns = to_int(args[3]);
+                const std::int64_t now = sched_time();
+                wait_deadline_ = ns < 0 ? -1 : ns > INT64_MAX - now ? INT64_MAX : now + ns;
+                wait_turn_ = sched_turn();
+                wait_at_ = object;
+                suspended_ = true;
+                return true;
+            }
+            default:
+                if (sched_) sched_wake(object, to_int(args[1]) != 0);
+                return true;
+        }
+    }
+    // The integer type of `size` bytes an atomic operation computes in.
+    TypePtr atomic_integer(std::uint64_t size) {
+        using ::target::IntKind;
+        for (const IntKind k : {IntKind::SChar, IntKind::Short, IntKind::Int, IntKind::Long, IntKind::LongLong})
+            if (tinfo().int_rep(k).size == size) return const_cast<TypeArena&>(module_->types).int_t(k);
+        boom("an atomic operation on an integer of " + std::to_string(size) + " bytes");
+    }
     // #2300 T7d-2b review r1 B2 — which optional parameters a replaceable
     // global (de)allocation function declares, past its first
     // (`ir::alloc_fn_form`, which the lowering asks too), cached.
@@ -3490,6 +3596,9 @@ private:
             out.payload = Wide::from_i64(static_cast<std::int64_t>(tid));
             return true;
         }
+        case Intrinsic::ThreadDetach:   // the scheduler runs it to its end
+            out = Value{};
+            return true;
         case Intrinsic::ThreadJoin: {
             // Block this thread until target finishes; scheduler clears
             // `wait_tid_` once that thread is done and resumes us.
@@ -3543,6 +3652,26 @@ private:
             }
             return true;   // a null pointer: no mutex word
         }
+        // ---- atomic operations: no thread switch happens inside one ----
+        case Intrinsic::AtomicLoad:
+        case Intrinsic::AtomicStore:
+        case Intrinsic::AtomicExchange:
+        case Intrinsic::AtomicCompareExchange:
+        case Intrinsic::AtomicFetch:
+        case Intrinsic::AtomicFence:
+        case Intrinsic::Wait:
+        case Intrinsic::Wake:
+            return atomic_intrinsic(fn, args, out);
+        case Intrinsic::ClockNow:
+            // The scheduler's time; the time of day goes on from the host's.
+            if (!sched_) boom("reads a clock where no time passes");
+            out = Value{};
+            out.payload = Wide::from_i64(sched_clock(to_int(args[0]) != 0));
+            return true;
+        case Intrinsic::ThreadConcurrency:
+            out = Value{};
+            out.payload = Wide::from_i64(1);
+            return true;
         case Intrinsic::CoroInit: {
             // The ramp's `__frame` is typed: the frame is filed by its
             // address with its class (#2300 T7c-2c).
@@ -8625,6 +8754,14 @@ private:
                     break;
             }
         }
+        if (suspended_ && nested_) {
+            const IrNode* const at = g_step_node;
+            sched_wait_nested();
+            g_step_node = at;
+            set_indeterminate_use_handler(&fail);
+            suspended_ = false;
+            continue;
+        }
         break;
         } catch (NestedThrow& t) {
             // #2508 — a guest exception that escaped a nested Machine
@@ -10622,63 +10759,116 @@ public:
     }
 
     void run() {
-        // Cooperative round-robin. Stops when all threads finish or no
-        // runnable thread made progress in a full pass (deadlock).
-        // Iteration is INDEX-BASED, not range-for over `threads_` —
-        // `m->resume()` may invoke `__cpplet_thread_spawn`, which
-        // calls `sched_spawn` → `threads_.push_back`. A reallocation
-        // would invalidate a `for (auto& t : threads_)` iterator
-        // (the `t` reference dangles after the vector grows). The
-        // index walks until the current `size()` only, so newly-
-        // spawned threads are picked up on the next outer pass.
         while (true) {
-            bool any_progress = false;
             bool any_alive = false;
-            const std::size_t snap = threads_.size();
-            for (std::size_t i = 0; i < snap; ++i) {
-                auto& t = threads_[i];
-                if (t->done) continue;
-                any_alive = true;
-                Machine* m = t->machine.get();
-                const int wid = m->wait_tid();
-                if (wid >= 0) {
-                    if (thread_done_id(wid)) m->clear_wait();
-                    else continue;   // still waiting on tid
-                }
-                if (m->waits_on_mutex()) {
-                    if (m->mutex_word_free()) m->acquire_mutex();   // free → take
-                    else continue;                                  // still held
-                }
-                m->resume();
-                any_progress = true;
-                // `m->resume()` may have grown `threads_` — refresh
-                // the reference before touching it again.
-                auto& t_after = threads_[i];
-                if (m->terminated_by_throw()) {
-                    // Uncaught throw in this thread → terminate program
-                    // (std::terminate semantics).
-                    m->terminate_uncaught();
-                }
-                if (m->finished_ok()) {
-                    // #3206 — [basic.start.term]: the thread's thread_locals
-                    // are destroyed on the thread, whose result is latched.
-                    if (!t_after->exiting) {
-                        t_after->exiting = true;
-                        t_after->result = m->result_value();
-                    }
-                    if (m->start_next_thread_local_dtor()) continue;
-                    t_after->done = true;
-                    // #2300 T7b — a spawned thread's thread_locals end
-                    // with it ([basic.stc.thread]/1): a pointer to one
-                    // used afterwards is a use after free. (Main's live
-                    // until the static destructors have run.)
-                    if (i != 0) m->end_thread();
-                }
-            }
+            const bool any_progress = pass(any_alive);
             if (!any_alive) break;
-            if (!any_progress)
+            if (!any_progress && !run_out_first())
                 throw std::runtime_error("deadlock: all threads blocked");
         }
+    }
+
+    // `m`, which runs inside a step of its thread's Machine (a destructor
+    // that a `delete` runs, an initialiser), waits: the other threads run
+    // until it may go on. A thread that waits so is on the host's stack
+    // below, and goes on only after `m` has.
+    void wait_nested(Machine& m) {
+        const std::size_t tid = static_cast<std::size_t>(m.self_tid());
+        Machine* const outer = threads_[tid]->nested;
+        threads_[tid]->nested = &m;
+        do {
+            bool any_alive = false;
+            const bool any_progress = pass(any_alive);
+            if (m.try_end_wait()) break;
+            if (!any_progress && !run_out_first()) {
+                for (std::size_t i = 0; i < threads_.size(); ++i)
+                    if (i != tid && threads_[i]->nested)
+                        throw std::runtime_error("cps-interp: not supported: threads that wait for each other "
+                                                 "inside destructors, coroutines or initialisers");
+                throw std::runtime_error("deadlock: all threads blocked");
+            }
+        } while (!m.try_end_wait());
+        threads_[tid]->nested = outer;
+    }
+
+private:
+    // Resumes every thread that can run, once each; false when none could.
+    // Iteration is INDEX-BASED: `resume()` may spawn, which grows
+    // `threads_` — a reference into it dangles. The new threads are picked
+    // up by the next pass.
+    bool pass(bool& any_alive) {
+        bool any_progress = false;
+        const std::size_t snap = threads_.size();
+        for (std::size_t i = 0; i < snap; ++i) {
+            Thread* const t = threads_[i].get();
+            if (t->done) continue;
+            any_alive = true;
+            Machine* const m = t->machine.get();
+            if (t->nested || !m->try_end_wait()) continue;
+            m->resume();
+            any_progress = true;
+            // Uncaught throw in this thread → terminate program
+            // (std::terminate semantics).
+            if (m->terminated_by_throw()) m->terminate_uncaught();
+            if (m->finished_ok()) {
+                // #3206 — [basic.start.term]: the thread's thread_locals
+                // are destroyed on the thread, whose result is latched.
+                if (!t->exiting) {
+                    t->exiting = true;
+                    t->result = m->result_value();
+                }
+                if (m->start_next_thread_local_dtor()) continue;
+                t->done = true;
+                // #2300 T7b — a spawned thread's thread_locals end
+                // with it ([basic.stc.thread]/1): a pointer to one
+                // used afterwards is a use after free. (Main's live
+                // until the static destructors have run.)
+                if (i != 0) m->end_thread();
+            }
+        }
+        return any_progress;
+    }
+
+public:
+    // Nothing can run: the wait that ends first runs out of time. Time
+    // passes only here, so the order never depends on the machine's speed.
+    bool run_out_first() {
+        Machine* first = nullptr;
+        for (const auto& t : threads_) {
+            Machine* m = t->waiting();
+            if (!m->waits_at_address() || m->wait_deadline() < 0) continue;
+            if (!first || m->wait_deadline() < first->wait_deadline()
+                || (m->wait_deadline() == first->wait_deadline() && m->wait_turn() < first->wait_turn()))
+                first = m;
+        }
+        if (!first) return false;
+        time_ = first->wait_deadline();
+        first->end_wait(true);
+        return true;
+    }
+    void wake(GuestAddr at, bool all) {
+        while (true) {
+            Machine* first = nullptr;
+            for (const auto& t : threads_) {
+                Machine* m = t->waiting();
+                if (!m->waits_at_address() || m->wait_address().addr != at.addr) continue;
+                if (!first || m->wait_turn() < first->wait_turn()) first = m;
+            }
+            if (!first) return;
+            first->end_wait(false);
+            if (!all) return;
+        }
+    }
+    std::int64_t time() const { return time_; }
+    std::uint64_t next_turn() { return ++turns_; }
+    // Every reading takes a microsecond, so a loop that polls a clock ends.
+    std::int64_t clock(bool of_the_day) {
+        time_ += 1000;
+        if (!of_the_day) return time_;
+        if (start_ < 0)
+            start_ = static_cast<std::int64_t>(shared_->runtime_host ? shared_->runtime_host->time_now()
+                                                                     : std::time(nullptr)) * 1000000000;
+        return start_ + time_;
     }
 
     Value main_result() const {
@@ -10696,6 +10886,8 @@ public:
 private:
     struct Thread {
         std::unique_ptr<Machine> machine;
+        Machine* nested = nullptr;   // the one that waits, inside a step of `machine`
+        Machine* waiting() const { return nested ? nested : machine.get(); }
         Value result;
         bool exiting = false;   // its entry function has returned
         bool done = false;
@@ -10704,6 +10896,9 @@ private:
     const SymbolTable* symbols_;
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<Thread>> threads_;
+    std::int64_t time_ = 0;
+    std::int64_t start_ = -1;   // the time of day at `time_` 0
+    std::uint64_t turns_ = 0;
 };
 
 // Machine ↔ Scheduler bridge — defined out-of-line so the Machine class can
@@ -10715,6 +10910,14 @@ inline int  Machine::sched_spawn(const Function& fn,
 inline bool Machine::sched_thread_done(int tid) const {
     return sched_->thread_done_id(tid);
 }
+inline void Machine::sched_wake(GuestAddr at, bool all) { sched_->wake(at, all); }
+inline std::int64_t Machine::sched_time() const { return sched_->time(); }
+inline void Machine::sched_wait_nested() {
+    if (!sched_) boom("a thread that waits where no other can wake it");
+    sched_->wait_nested(*this);
+}
+inline std::uint64_t Machine::sched_turn() { return sched_->next_turn(); }
+inline std::int64_t Machine::sched_clock(bool of_the_day) { return sched_->clock(of_the_day); }
 
 // --- #843: guest (argc, argv) marshalling ----------------------------------
 // Build `(argc, argv)` for an `int main(int, char**)` inside `sh`: each

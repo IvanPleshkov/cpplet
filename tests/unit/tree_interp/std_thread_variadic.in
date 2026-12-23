@@ -4,9 +4,10 @@
 // them and runs `f(args...)` per [thread.thread.constr]/3. Three
 // threads, three arities, joined in order; final exit code sums
 // their independent contributions to a shared total.
+#include "atomic"
 #include "thread"
 
-int g_total = 0;
+std::atomic<int> g_total{0};
 void one(int a) { g_total += a; }
 void two(int a, int b) { g_total += a * b; }
 void three(int a, int b, int c) { g_total += a + b + c; }

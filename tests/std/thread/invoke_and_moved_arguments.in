@@ -1,0 +1,19 @@
+// The callable is INVOKEd with moved copies of the arguments; misuse throws.
+#include <thread>
+#include <memory>
+#include <functional>
+#include <atomic>
+struct Acc { int v = 0; void add(int a, int b) { v += a * b; } void operator()(int k) { v = k; } };
+void set(int& r, std::unique_ptr<int> p) { r = *p; }
+int main() {
+    Acc a; std::thread t(&Acc::add, &a, 6, 7); t.join(); if (a.v != 42) return 50;
+    int r = 0; std::thread u(set, std::ref(r), std::make_unique<int>(9)); u.join(); if (r != 9) return 51;
+    std::thread w(std::ref(a), 5); w.join(); if (a.v != 5) return 52;
+    std::atomic<int> n{0};
+    { std::jthread j([&] { ++n; }); std::jthread k([&](int d) { n += d; }, 10); std::jthread l([&](std::stop_token s, int d) { while (!s.stop_requested()) std::this_thread::yield(); n += d; }, 100); }
+    if (n != 111) return 53;
+    std::thread x; try { x.join(); return 54; } catch (const std::system_error& e) { if (e.code() != std::errc::invalid_argument) return 55; }
+    x = std::thread([&] { n = 1; }); x.join(); if (n != 1) return 56;
+    if (std::thread::hardware_concurrency() < 1) return 57;
+    return 42;
+}

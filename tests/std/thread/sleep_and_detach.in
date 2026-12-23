@@ -1,0 +1,36 @@
+// sleep_for and sleep_until sleep at least that long; a detached thread runs on.
+#include <atomic>
+#include <chrono>
+#include <thread>
+using namespace std::chrono_literals;
+
+int sleeps() {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(5ms);
+    std::this_thread::sleep_for(-1ms);
+    const auto t1 = std::chrono::steady_clock::now();
+    if (t1 - t0 < 5ms) return 0;
+    std::this_thread::sleep_until(t1 + 4ms);
+    return std::chrono::steady_clock::now() >= t1 + 4ms;
+}
+int detaches() {
+    static std::atomic<int> state{0};
+    std::thread t([] { state.wait(0); state = 2; state.notify_all(); });
+    t.detach();
+    if (t.joinable()) return 0;
+    state = 1; state.notify_all();
+    state.wait(1);
+    return state == 2;
+}
+int sleeps_in_order() {
+    std::atomic<int> n{0}; int a = 0, b = 0;
+    std::thread x([&] { std::this_thread::sleep_for(60ms); a = ++n; }), y([&] { std::this_thread::sleep_for(1ms); b = ++n; });
+    x.join(); y.join();
+    return a == 2 && b == 1;
+}
+int main() {
+    if (!sleeps()) return 50;
+    if (!detaches()) return 51;
+    if (!sleeps_in_order()) return 52;
+    return 42;
+}

@@ -9,14 +9,19 @@
 #include "text_format.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #if defined(__has_include)
@@ -41,6 +46,7 @@ DefaultRuntimeHost& host() {
 int g_report_fd = -1;
 
 // Destructors of static objects, run last first after `main` returns.
+std::mutex g_at_exit;
 std::vector<void (*)()>& at_exit() {
     static std::vector<void (*)()> v;
     return v;
@@ -166,7 +172,7 @@ struct ExcMatch {
 struct ExcHeader {
     const ExcType* type;
     void* block;                // the allocation
-    std::size_t holders;
+    std::atomic<std::size_t> holders;
 };
 ExcHeader& header(void* exception) { return static_cast<ExcHeader*>(exception)[-1]; }
 
@@ -180,17 +186,75 @@ ThreadExceptions& exceptions() {
     return t;
 }
 
-void hold(void* e) { if (e) ++header(e).holders; }
+void hold(void* e) { if (e) header(e).holders.fetch_add(1, std::memory_order_relaxed); }
 // (its destructor may leave another exception pending)
 void let_go(void* e) {
-    if (!e || --header(e).holders != 0) return;
+    if (!e || header(e).holders.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     void* const block = header(e).block;
     if (header(e).type->destroy) header(e).type->destroy(e);
     std::free(block);
 }
 
 void (*const* g_terminate_handler)() = nullptr;
-bool g_terminating = false;
+std::atomic<bool> g_terminating{false};
+
+// ---- threads ----
+
+// Threads waiting at an address, the first to wait first. A waiter compares
+// the object under the lock a wake takes, so none is missed.
+struct Waiter {
+    const void* at;
+    Waiter* next = nullptr;
+    bool woken = false;
+    std::condition_variable wake{};
+};
+struct WaitQueue {
+    std::mutex lock;
+    Waiter* first;
+    Waiter** find(const Waiter* w) {   // the link to it; null: the last one
+        Waiter** l = &first;
+        while (*l != w) l = &(*l)->next;
+        return l;
+    }
+};
+constexpr std::size_t kQueues = 64;
+std::size_t queue_of(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) >> 4) % kQueues; }
+// Neither is initialised nor destroyed when the program runs: a detached
+// thread may outlive the static objects.
+WaitQueue g_wait_queues[kQueues];
+std::mutex g_atomic_locks[kQueues];
+WaitQueue& wait_queue(const void* p) { return g_wait_queues[queue_of(p)]; }
+std::mutex& atomic_lock(const void* p) { return g_atomic_locks[queue_of(p)]; }
+
+template <class T>
+bool holds(const void* p, const void* old) {
+    T v;
+    std::memcpy(&v, old, sizeof v);
+    return __atomic_load_n(static_cast<const T*>(p), __ATOMIC_ACQUIRE) == v;
+}
+bool holds(const void* p, const void* old, std::size_t n) {
+    switch (n) {
+        case 1: return holds<std::uint8_t>(p, old);
+        case 2: return holds<std::uint16_t>(p, old);
+        case 4: return holds<std::uint32_t>(p, old);
+        case 8: return holds<std::uint64_t>(p, old);
+        default: break;
+    }
+    const std::lock_guard<std::mutex> l(atomic_lock(p));
+    return std::memcmp(p, old, n) == 0;
+}
+
+struct Threads {
+    std::mutex lock;
+    std::vector<std::thread> all;   // [id - 1]
+};
+Threads* g_threads = nullptr;       // never destroyed
+std::vector<const void*>& guards_held() {   // statics this thread initialises
+    static thread_local std::vector<const void*> v;
+    return v;
+}
+thread_local int t_id = 0;          // the program's first thread is 0
+
 
 struct Soft { std::uint64_t lo, hi; };
 
@@ -301,6 +365,7 @@ int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*e
     const target::Target* t = target::lookup(triple);
     if (!t) end_program(std::string("the runtime does not know the target ") + triple);
     g_target = &t->info;
+    g_threads = new Threads;
     init();
     report("main\n");
     host().report_entered_main();
@@ -312,7 +377,10 @@ int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*e
     return rc & 0xff;
 }
 
-void cpl_at_exit(void (*f)()) { at_exit().push_back(f); }
+void cpl_at_exit(void (*f)()) {
+    const std::lock_guard<std::mutex> l(g_at_exit);
+    at_exit().push_back(f);
+}
 void cpl_at_thread_exit(void (*f)()) { at_thread_exit().push_back(f); }
 
 // ---- exceptions ----
@@ -402,8 +470,7 @@ unsigned cpl_exc_uncaught() { return exceptions().uncaught; }
 // `e` as the exception being handled.
 [[noreturn]] void cpl_exc_terminate(void* e, const char* function) {
     const std::string type = header(e).type->name;
-    if (!g_terminating) {
-        g_terminating = true;
+    if (!g_terminating.exchange(true)) {
         if (g_terminate_handler && *g_terminate_handler) {
             cpl_catch_begin(e);
             (*g_terminate_handler)();
@@ -412,6 +479,100 @@ unsigned cpl_exc_uncaught() { return exceptions().uncaught; }
     if (function) end_program("terminate called: noexcept function '" + std::string(function)
                               + "' threw an instance of '" + type + "'");
     end_program("terminate called after throwing an instance of '" + type + "'");
+}
+
+// ---- threads ----
+
+void cpl_atomic_lock(const void* p) { atomic_lock(p).lock(); }
+void cpl_atomic_unlock(const void* p) { atomic_lock(p).unlock(); }
+
+// std/__atomic_ops `__cpplet_wait`.
+void cpl_wait(const void* p, const void* old, std::size_t n, std::int64_t nanoseconds, int* timed_out) {
+    WaitQueue& q = wait_queue(p);
+    Waiter w{p};
+    bool in_time = true;
+    {
+        std::unique_lock<std::mutex> l(q.lock);
+        if (holds(p, old, n)) {
+            *q.find(nullptr) = &w;
+            const auto woken = [&] { return w.woken; };
+            using Clock = std::chrono::steady_clock;
+            const Clock::time_point now = Clock::now();
+            // (a time past the clock's end is no limit)
+            if (nanoseconds < 0 || std::chrono::nanoseconds(nanoseconds) > Clock::time_point::max() - now)
+                w.wake.wait(l, woken);
+            else
+                in_time = w.wake.wait_until(l, now + std::chrono::nanoseconds(nanoseconds), woken);
+            if (!w.woken) *q.find(&w) = w.next;
+        }
+    }
+    if (timed_out) *timed_out = !in_time;
+}
+void cpl_wake(const void* p, int all) {
+    WaitQueue& q = wait_queue(p);
+    const std::lock_guard<std::mutex> l(q.lock);
+    for (Waiter** l = &q.first; *l;) {
+        Waiter* const w = *l;
+        if (w->at != p) { l = &w->next; continue; }
+        *l = w->next;
+        w->woken = true;
+        w->wake.notify_one();
+        if (!all) return;
+    }
+}
+
+void cpl_guard_entered(const void* p) { guards_held().push_back(p); }
+void cpl_guard_left(const void*) { guards_held().pop_back(); }   // they nest
+void cpl_guard_wait(const void* p, std::uint8_t old) {
+    const std::vector<const void*>& held = guards_held();
+    if (std::find(held.begin(), held.end(), p) != held.end())
+        end_program("a static variable's initialization reaches its own declaration ([stmt.dcl]/3: undefined behaviour)");
+    cpl_wait(p, &old, 1, -1, nullptr);
+}
+
+int cpl_thread_spawn(void (*f)(void*), void* arg) {
+    Threads& t = *g_threads;
+    const std::lock_guard<std::mutex> l(t.lock);
+    const int id = static_cast<int>(t.all.size()) + 1;
+    try {
+        t.all.emplace_back([f, arg, id] {
+            t_id = id;
+            f(arg);
+            if (void* const e = cpl_exc) {
+                cpl_exc = nullptr;
+                cpl_exc_terminate(e, nullptr);
+            }
+            run_all(at_thread_exit());
+        });
+    } catch (const std::system_error&) {
+        return -1;
+    }
+    return id;
+}
+static std::thread take_thread(int id) {
+    std::thread t;
+    Threads& all = *g_threads;
+    const std::lock_guard<std::mutex> l(all.lock);
+    if (id >= 1 && static_cast<std::size_t>(id) <= all.all.size()) t.swap(all.all[static_cast<std::size_t>(id) - 1]);
+    return t;
+}
+void cpl_thread_join(int id) {
+    std::thread t = take_thread(id);
+    if (t.joinable()) t.join();
+}
+void cpl_thread_detach(int id) {
+    std::thread t = take_thread(id);
+    if (t.joinable()) t.detach();
+}
+void cpl_thread_yield() { std::this_thread::yield(); }
+int cpl_thread_current() { return t_id; }
+int cpl_thread_concurrency() { return static_cast<int>(std::thread::hardware_concurrency()); }
+// Nanoseconds: of a clock that never goes back, or since the Unix epoch.
+std::int64_t cpl_clock_now(int of_the_day) {
+    const auto count = [](auto t) {
+        return static_cast<std::int64_t>(std::chrono::nanoseconds(t.time_since_epoch()).count());
+    };
+    return of_the_day ? count(std::chrono::system_clock::now()) : count(std::chrono::steady_clock::now());
 }
 
 // ---- memory and streams ----

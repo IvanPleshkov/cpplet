@@ -1,0 +1,42 @@
+// Read-modify-write operations of several threads lose nothing; wait sees notify.
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
+
+template<class F> void run(int n, F f) {
+    std::vector<std::thread> v;
+    for (int i = 0; i < n; ++i) v.emplace_back(f);
+    for (auto& t : v) t.join();
+}
+int counts() {
+    std::atomic<int> a{0}; std::atomic<unsigned char> b{0}; std::atomic<long long> c{0}; std::atomic<double> d{0}; std::atomic<unsigned> bits{0};
+    run(4, [&] { for (int i = 0; i < 100; ++i) { ++a; b++; c += 3; d += 0.5; bits ^= 5; } });
+    return a == 400 && b == 400 % 256 && c == 1200 && d == 200.0 && bits == 0;
+}
+struct Pair { int x, y; };
+int compares() {
+    std::atomic<Pair> p{Pair{0, 0}};
+    run(3, [&] { for (int i = 0; i < 100; ++i) { Pair o = p.load(); while (!p.compare_exchange_weak(o, Pair{o.x + 1, o.y - 1})) {} } });
+    const Pair r = p; Pair wrong{1, 1};
+    return r.x == 300 && r.y == -300 && !p.compare_exchange_strong(wrong, Pair{}) && wrong.x == 300;
+}
+int spins() {
+    std::atomic_flag f; int n = 0;
+    run(3, [&] { for (int i = 0; i < 50; ++i) { while (f.test_and_set(std::memory_order_acquire)) f.wait(true); ++n; f.clear(std::memory_order_release); f.notify_one(); } });
+    return n == 150;
+}
+int pointers() {
+    int a[4] = {1, 2, 3, 4}; std::atomic<int*> p{a};
+    if (p++ != a || *++p != 3 || p.fetch_sub(1) != a + 2) return 0;
+    std::shared_ptr<int> s = std::make_shared<int>(7);
+    run(4, [s] { for (int i = 0; i < 50; ++i) { std::shared_ptr<int> c = s; std::weak_ptr<int> w = c; if (*w.lock() != 7) return; } });
+    return p == a + 1 && s.use_count() == 1;
+}
+int main() {
+    if (!counts()) return 50;
+    if (!compares()) return 51;
+    if (!spins()) return 52;
+    if (!pointers()) return 53;
+    return 42;
+}

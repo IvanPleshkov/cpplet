@@ -2,27 +2,61 @@
 
 // https://en.cppreference.com/w/cpp/header/barrier
 
+#include "__atomic_ops"
 #include "cstddef"
 
 namespace std {
 
+struct __no_completion { void operator()() const noexcept {} };
+
 // https://en.cppreference.com/w/cpp/thread/barrier
-//
-// Bodies stay `throw 0` until cpplet gains real multi-thread
-// support.
-template<class CompletionFunction = void>
+template<class CompletionFunction = __no_completion>
 class barrier {
 public:
-    using arrival_token = void*;
-    static constexpr ptrdiff_t max() noexcept { return -1; }
-    constexpr explicit barrier(ptrdiff_t expected, CompletionFunction f = CompletionFunction()) {}
+    // The phase a thread arrived in.
+    class arrival_token {
+        friend barrier;
+        explicit arrival_token(unsigned phase) : phase_(phase) {}
+        unsigned phase_;
+    };
+    static constexpr ptrdiff_t max() noexcept { return __PTRDIFF_MAX__; }
+    constexpr explicit barrier(ptrdiff_t expected, CompletionFunction f = CompletionFunction())
+        : expected_(expected), left_(expected), completion_(static_cast<CompletionFunction&&>(f)) {}
     ~barrier() = default;
     barrier(const barrier&) = delete;
     barrier& operator=(const barrier&) = delete;
-    [[nodiscard]] arrival_token arrive(ptrdiff_t update = 1) { throw 0; }
-    void wait(arrival_token&&) const { throw 0; }
-    void arrive_and_wait() { throw 0; }
-    void arrive_and_drop() { throw 0; }
+    [[nodiscard]] arrival_token arrive(ptrdiff_t update = 1) {
+        const arrival_token t(phase());   // (it cannot end before this thread arrives)
+        if (__cpplet_atomic_fetch(&left_, update, sizeof left_, 1, 3) == update) end_phase();
+        return t;
+    }
+    void wait(arrival_token&& t) const {
+        while (phase() == t.phase_) __cpplet_wait(&phase_, &t.phase_, sizeof t.phase_, -1, nullptr);
+    }
+    void arrive_and_wait() { wait(arrive()); }
+    void arrive_and_drop() {
+        __cpplet_atomic_fetch(&expected_, 1, sizeof expected_, 1, 0);
+        (void)arrive();
+    }
+private:
+    unsigned phase() const noexcept {
+        unsigned n;
+        __cpplet_atomic_load(&phase_, &n, sizeof n, 2);
+        return n;
+    }
+    // By the last to arrive: every other waits for the next phase.
+    void end_phase() noexcept {
+        completion_();
+        ptrdiff_t n;
+        __cpplet_atomic_load(&expected_, &n, sizeof n, 0);
+        __cpplet_atomic_store(&left_, &n, sizeof n, 0);
+        __cpplet_atomic_fetch(&phase_, 1, sizeof phase_, 0, 3);
+        __cpplet_wake(&phase_, 1);
+    }
+    ptrdiff_t expected_;
+    ptrdiff_t left_;
+    unsigned phase_ = 0;
+    CompletionFunction completion_;
 };
 
 }  // namespace std

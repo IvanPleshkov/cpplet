@@ -2,40 +2,47 @@
 
 // https://en.cppreference.com/w/cpp/header/thread
 
+#include "__timed_wait"
 #include "cstddef"
 #include "memory"
 #include "type_traits"
 #include "tuple"
 #include "stop_token"
 #include "chrono"
+#include "exception"
+#include "system_error"
 #include "compare"
 
-// Backend hooks — the cooperative scheduler intercepts these and runs
-// each thread as a separate Machine over the shared Process state.
+// Backend hooks. The interpreter's scheduler switches threads only where one
+// waits or yields; generated code runs on the system's threads. A thread is a
+// number: 0 is the one `main` runs on, -1 none.
 extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
 extern "C" void __cpplet_thread_join(int tid);
+extern "C" void __cpplet_thread_detach(int tid);
 extern "C" void __cpplet_thread_yield();
 extern "C" int  __cpplet_thread_current_tid();
+extern "C" int  __cpplet_thread_concurrency();
 
 namespace std {
 
-// CB-183 + CB-189 + CB-190 resolved 2026-06-01 — canonical variadic
-// ctor restored. The arity 0/1/2/3 workaround with __thread_state
-// {1,2,3} heap structs and __thread_entry{0,1,2,3} entry functions
-// is no longer needed: pack-capture closures synthesize per-instance
-// classes inside templated ctors (CB-189c), `decltype(closure)`
-// resolves to the per-instance type (CB-189b), cross-fn TemplateId
-// deduction propagates correctly (CB-189a), and on-demand variadic-
-// ctor instantiation re-runs overload resolution on the new ctor
-// body so per-instance closure types reach the picker (CB-190).
-// A single closure-typed entry fn covers every arity.
-template<class C>
-void __thread_entry(void* arg) {
-    C* p = static_cast<C*>(arg);
-    C callable = *p;
-    callable();
-    delete p;
-}
+// What a new thread executes: its own copies of the callable and the
+// arguments ([thread.thread.constr]/3).
+template<class F, class... Args>
+struct __thread_call {
+    F f;
+    tuple<Args...> args;
+    template<class F2, class... Args2>
+    explicit __thread_call(F2&& fn, Args2&&... a) : f(static_cast<F2&&>(fn)), args(static_cast<Args2&&>(a)...) {}
+    template<size_t... I> void run(index_sequence<I...>) {
+        __invoke_detail::call<__invoke_detail::form_v<F, Args...>>
+            ::template run<void>(static_cast<F&&>(f), std::get<I>(std::move(args))...);
+    }
+    static void enter(void* p) {
+        __thread_call* const c = static_cast<__thread_call*>(p);
+        c->run(index_sequence_for<Args...>());
+        delete c;
+    }
+};
 
 // https://en.cppreference.com/w/cpp/thread/thread
 class thread {
@@ -57,41 +64,50 @@ public:
 
     thread() noexcept : tid_(-1) {}
 
-    // [thread.thread.constr]/3 — the new thread executes
-    // `INVOKE(decay-copy(f), decay-copy(args)...)`. The pack-capture
-    // closure captures decay-copies of f and args by value, so the
-    // worker reads exactly those copies. `decltype(closure)` names
-    // the per-instance closure class for the entry-template arg and
-    // `new C(closure)` ships the heap copy.
     template<class F, class... Args>
-    explicit thread(F f, Args... args) {
-        auto closure = [f, args...]() mutable { f(args...); };
-        tid_ = __cpplet_thread_spawn(
-            &__thread_entry<decltype(closure)>,
-            new decltype(closure)(closure));
+    requires (!is_same_v<remove_cvref_t<F>, thread>)
+    explicit thread(F&& f, Args&&... args) {
+        using call = __thread_call<decay_t<F>, decay_t<Args>...>;
+        call* const c = new call(static_cast<F&&>(f), static_cast<Args&&>(args)...);
+        tid_ = __cpplet_thread_spawn(&call::enter, c);
+        if (tid_ < 0) {
+            delete c;
+            throw system_error(make_error_code(errc::resource_unavailable_try_again));
+        }
     }
 
     ~thread() {
         // [thread.thread.destr]/1 — if joinable, terminate().
-        if (tid_ >= 0) __builtin_trap();
+        if (tid_ >= 0) terminate();
     }
     thread(const thread&) = delete;
     thread(thread&& other) noexcept : tid_(other.tid_) { other.tid_ = -1; }
     thread& operator=(const thread&) = delete;
     thread& operator=(thread&& other) noexcept {
-        if (tid_ >= 0) __builtin_trap();
+        if (tid_ >= 0) terminate();
         tid_ = other.tid_; other.tid_ = -1; return *this;
     }
 
     void swap(thread& o) noexcept { int t = tid_; tid_ = o.tid_; o.tid_ = t; }
     bool joinable() const noexcept { return tid_ >= 0; }
-    void join() { if (tid_ >= 0) { __cpplet_thread_join(tid_); tid_ = -1; } }
-    void detach() { tid_ = -1; }
+    void join() {
+        check();
+        if (tid_ == __cpplet_thread_current_tid())
+            throw system_error(make_error_code(errc::resource_deadlock_would_occur));
+        __cpplet_thread_join(tid_);
+        tid_ = -1;
+    }
+    void detach() { check(); __cpplet_thread_detach(tid_); tid_ = -1; }
     id get_id() const noexcept { id r; r.v = (unsigned long)(tid_ + 1); return r; }
     native_handle_type native_handle() { return (void*)(long)tid_; }
-    static unsigned int hardware_concurrency() noexcept { return 1; }
+    static unsigned int hardware_concurrency() noexcept {
+        return static_cast<unsigned>(__cpplet_thread_concurrency());
+    }
 
 private:
+    void check() const {
+        if (tid_ < 0) throw system_error(make_error_code(errc::invalid_argument));
+    }
     int tid_;
 };
 
@@ -106,29 +122,24 @@ thread::id get_id() noexcept {
     r.v = (unsigned long)(__cpplet_thread_current_tid() + 1);
     return r;
 }
-// https://en.cppreference.com/w/cpp/thread/yield — wires directly
-// into the cooperative scheduler. The cps_interp intrinsic flips
-// the current Machine to `suspended_` and yields control back to
-// the scheduler, which round-robins to another runnable thread.
+// https://en.cppreference.com/w/cpp/thread/yield
 void yield() noexcept { __cpplet_thread_yield(); }
 // https://en.cppreference.com/w/cpp/thread/sleep_until
+// A wait nothing can end but the time.
 template<class Clock, class Duration>
-void sleep_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
+void sleep_until(const chrono::time_point<Clock, Duration>& abs) {
+    const char asleep = 0;
+    for (long long ns = __time_left(abs); ns != 0; ns = __time_left(abs))
+        __cpplet_wait(&asleep, &asleep, sizeof asleep, ns, nullptr);
+}
 // https://en.cppreference.com/w/cpp/thread/sleep_for
 template<class Rep, class Period>
-void sleep_for(const chrono::duration<Rep, Period>&) { throw 0; }
+void sleep_for(const chrono::duration<Rep, Period>& rel) { sleep_until(__after(rel)); }
 }
 
 // https://en.cppreference.com/w/cpp/thread/jthread
-// `jthread` owns a `stop_source` and joins + requests-stop on
-// destruction. Worker dispatch goes through `thread`'s canonical
-// variadic ctor directly with the stop_token prepended to the arg
-// list, so the user writes `[](std::stop_token st, …){ … }` (or a
-// free function with the same signature). The standard's optional
-// `is_invocable_v<F, stop_token, Args...>` SFINAE branch (which
-// would let a non-stop-aware F run without the leading token) is
-// narrowed for now — `jthread`'s stop-aware contract is the common
-// case.
+// Owns a `stop_source`; its destructor requests the stop and joins. The
+// callable gets the token first if it takes one ([thread.jthread.cons]/5).
 class jthread {
 public:
     using id = thread::id;
@@ -136,9 +147,13 @@ public:
 
     jthread() noexcept : ssource_(nostopstate), t_() {}
     template<class F, class... Args>
-    explicit jthread(F f, Args... args)
-        : ssource_(),
-          t_(f, ssource_.get_token(), args...) {}
+    requires (!is_same_v<remove_cvref_t<F>, jthread>)
+    explicit jthread(F&& f, Args&&... args) {
+        if constexpr (is_invocable_v<decay_t<F>, stop_token, decay_t<Args>...>)
+            t_ = thread(static_cast<F&&>(f), ssource_.get_token(), static_cast<Args&&>(args)...);
+        else
+            t_ = thread(static_cast<F&&>(f), static_cast<Args&&>(args)...);
+    }
 
     ~jthread() {
         if (t_.joinable()) {

@@ -1,0 +1,24 @@
+// The clocks run, and the literals are where the standard puts them.
+#include <chrono>
+#include <ctime>
+#include <type_traits>
+using namespace std::chrono_literals;
+
+int clocks() {
+    auto a = std::chrono::steady_clock::now(); auto b = std::chrono::steady_clock::now();
+    if (b < a || !std::chrono::steady_clock::is_steady) return 0;
+    const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    if (t < 1577836800) return 0;
+    return std::chrono::system_clock::from_time_t(t).time_since_epoch() == std::chrono::seconds(t);
+}
+int arithmetic() {
+    std::chrono::steady_clock::time_point t;
+    auto s = 1s;
+    auto u = t + 5ms; auto v = 5ms + t;
+    return u == v && u - t == 5ms && (u - 2ms) - t == 3ms && std::is_same_v<decltype(s), std::chrono::seconds>;
+}
+int main() {
+    if (!clocks()) return 50;
+    if (!arithmetic()) return 51;
+    return 42;
+}

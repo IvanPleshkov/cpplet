@@ -4501,7 +4501,7 @@ private:
     IrNodePtr own_discarded_value(IrNodePtr val, const Node& src);
     // #2984 — `fd` is a member of a lambda closure written inside an
     // uninstantiated template primary (lower_byval.cpp).
-    bool closure_member_of_primary(const Node& fd) const;
+    bool member_of_primary(const Node& fd) const;
     // The operand of a cast to `void` — `(void)e`, `static_cast<void>(e)`
     // and the functional cast `void(e)`, which [expr.type.conv]/2 makes
     // the same cast expression — is a discarded-value expression

@@ -444,23 +444,26 @@ destroy and unwind entries, calling `unhandled_exception`.
 
 A guest `std::thread` is an OS thread. The interpreter keeps its cooperative
 scheduler. Both run the same std/ headers, so whatever std/ takes for granted
-about cooperative switching has to become explicit:
+about cooperative switching had to become explicit (step 5t):
 
-| Assumes cooperative switching today | Change |
+| Assumed cooperative switching | Now |
 |---|---|
-| `std::atomic`: every operation is a plain read or write of `value_` | `__cpplet_atomic_*` intrinsics (load, store, exchange, compare-exchange, fetch-op) carrying the memory order |
-| `shared_ptr` control block: `++ctrl_->strong`; `exception_ptr`, stop_token state | the same atomic operations |
-| `std::mutex`: a word the scheduler polls | keeps its word; the runtime waits on it |
-| `condition_variable`: every member is a `throw 0` stub | `__cpplet_wait(address, expected)` and `__cpplet_wake(address, count)`; mutex, condition variable and `atomic::wait` are built on this pair |
-| Function-local statics: the guard is set *before* the initialiser runs, so a second thread would use an object still being built | the Tree IR marks the guarded declaration; the builder emits acquire, release and, on a throw, abort |
+| `std::atomic`: every operation was a plain read or write of `value_` | `__cpplet_atomic_*` intrinsics (load, store, exchange, compare-exchange, fetch-op) carrying the memory order |
+| the reference counts of `shared_ptr`, `exception_ptr`, `stop_token` | the same atomic operations |
+| `std::mutex`: a word the scheduler polls | keeps its word; generated code waits on it |
+| `condition_variable`, semaphores, latches, barriers, `shared_mutex`, timed and recursive mutexes: `throw 0` stubs | plain C++ in std/ over `__cpplet_wait(address, expected, time)` and `__cpplet_wake(address, all)`, the same code for both backends |
+| Function-local statics: the guard is set *before* the initialiser runs, so a second thread would use an object still being built | `cpl_guard_acquire` and `cpl_guard_set`: the others wait; a throw lets the next one try |
 
 The interpreter implements the new intrinsics as ordinary operations: it
 switches threads only at synchronisation points, so they are atomic there by
-construction. Its behaviour does not change.
+construction. A thread that waits does so in the scheduler, and time is virtual:
+it passes when every thread waits, so a test with a timeout takes no time and
+always ends the same way.
 
-LIR gets `atomic_load`, `atomic_store`, `atomic_rmw`, `atomic_cas` and `fence`,
-each with an order. In C they are the `__atomic_*` builtins, which work on
-plain bytes.
+LIR has no atomic instruction. The operations are calls of `static inline`
+functions of the C prelude over the `__atomic_*` builtins, which work on plain
+bytes; written there and not in the runtime library, the thread sanitizer sees
+them.
 
 In generated code:
 
@@ -472,9 +475,9 @@ In generated code:
 - The exit-time destructor list and the exception reference counts are guarded.
 
 **Testing.** The interpreter's order of threads is one legal order, not the
-expected one. 27 tests start a thread or call `std::async`. Those whose result
-depends on the schedule must be rewritten or marked interpreter-only. The rest
-also run under `-fsanitize=thread`, which is what checks this table.
+expected one: one test depends on it and is listed in tests/backend-c.txt. The
+threaded tests also run under `-fsanitize=thread`, which is what checks this
+table (`CPPLET_CC="gcc -fsanitize=thread"`).
 
 ### 6.4 Globals and constants
 
@@ -542,7 +545,7 @@ again.
 | 3 | **Landed.** Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
 | 4 | **Landed.** Exceptions | the tests that use `throw` pass | L |
 | 5 | **Landed.** Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
-| 5t | Threads: the intrinsics and std/ changes of §6.3 (land first, on the interpreter), then OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
+| 5t | **Landed.** Threads: the intrinsics and std/ changes of §6.3, OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
 | 6 | cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
 | 7 | i386 and aarch64 (under qemu); WASM through clang | both corpora pass for the first two | M |
 | 8 | **Review:** should the interpreter run LIR? | a decision with numbers | – |
@@ -678,6 +681,23 @@ depends on. It should not move while we lean on it.
   ignored.
 - **One bug of step 4**: a `goto` to a label inside the same handler ended the
   handler, so it was ended twice.
+
+### 9.6 What step 5t showed
+
+- **One implementation of every primitive** serves both backends: a mutex word,
+  a wait and a wake are all the C runtime adds, about 170 lines.
+- **Unit suite through C: 4,874 tests pass**, std suite: 1,226, all of them. No test waits for
+  threads any more; the 15 that wait name something else, as after step 4.
+- **The interpreter's nested runs needed the scheduler too.** A destructor that a
+  `delete` runs, a coroutine and an initialiser execute inside a step of the
+  thread that started them. There a `join` did nothing. Now such a run waits
+  while the other threads go on. Two threads that wait for each other this way
+  are refused by name: each sits on the host's stack, and only the last can go on.
+- **Writing the headers as the standard has them found ten bugs of the front
+  end**, two in class template argument deduction and two in
+  `make_index_sequence`. Each has its own test.
+- **What is left**: `std::async`, `future` and `packaged_task` are stubs still, as
+  is `notify_all_at_thread_exit`.
 
 ## 10. Alternatives
 

@@ -139,6 +139,7 @@ RunResult NativeRunner::run(const ir::Module& m, const std::vector<std::string>&
     cc.push_back(library.string());
     cc.push_back("-lstdc++");
     cc.push_back("-lm");
+    cc.push_back("-pthread");
     if (const int status = wait_for(start(cc[0], cc, "", -1)); status != 0) {
         out.failure = "the C compiler failed on the generated program (" + cc[0] + ")";
         return out;

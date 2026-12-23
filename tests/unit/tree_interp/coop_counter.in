@@ -1,14 +1,15 @@
 // Phase 6 — cooperative scheduler smoke test. Two threads each increment a
 // shared int 3 times around a yield; main joins both → counter is exactly 6
-// (deterministic, no host threading).
+// (deterministic, no host threading; generated code adds atomically).
 extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
 extern "C" void __cpplet_thread_join(int);
 extern "C" void __cpplet_thread_yield();
+extern "C" long long __cpplet_atomic_fetch(volatile void*, long long, unsigned long, int, int);
 
 void worker(void* arg) {
     int* counter = (int*)arg;
     for (int i = 0; i < 3; ++i) {
-        ++(*counter);
+        __cpplet_atomic_fetch(counter, 1, sizeof *counter, 0, 0);
         __cpplet_thread_yield();
     }
 }

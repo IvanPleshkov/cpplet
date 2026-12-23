@@ -1,0 +1,64 @@
+// A destructor that a `delete` or a container runs waits as any other code
+// does: for a thread's end, a mutex, a condition, a time.
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+using namespace std::chrono_literals;
+
+std::atomic<int> steps{0};
+struct Joins {
+    std::thread t{[] { for (int i = 0; i < 20; ++i) { std::this_thread::yield(); ++steps; } }};
+    ~Joins() { t.join(); }
+};
+int joins() {
+    delete new Joins;
+    if (steps != 20) return 0;
+    { std::vector<std::unique_ptr<Joins>> v; for (int i = 0; i < 3; ++i) v.push_back(std::make_unique<Joins>()); }
+    if (steps != 80) return 0;
+    { std::unique_ptr<std::jthread> p = std::make_unique<std::jthread>([](std::stop_token s) { while (!s.stop_requested()) std::this_thread::yield(); ++steps; }); }
+    return steps == 81;
+}
+struct Locks {
+    std::mutex& m; int& n;
+    ~Locks() { std::lock_guard<std::mutex> l(m); const int k = n; std::this_thread::yield(); n = k + 1; }
+};
+int locks() {
+    std::mutex m; int n = 0;
+    std::vector<std::thread> v;
+    for (int i = 0; i < 3; ++i) v.emplace_back([&] { for (int k = 0; k < 20; ++k) { Locks l{m, n}; } });
+    v.emplace_back([&] { for (int k = 0; k < 20; ++k) delete new Locks{m, n}; });
+    for (auto& t : v) t.join();
+    return n == 80;
+}
+struct Awaits {
+    std::mutex& m; std::condition_variable& cv; bool& ready;
+    ~Awaits() { std::unique_lock<std::mutex> l(m); cv.wait(l, [&] { return ready; }); }
+};
+int awaits() {
+    std::mutex m; std::condition_variable cv; bool ready = false;
+    std::thread t([&] { std::this_thread::sleep_for(2ms); { std::lock_guard<std::mutex> l(m); ready = true; } cv.notify_all(); });
+    delete new Awaits{m, cv, ready};
+    t.join();
+    return ready;
+}
+std::thread::id seen;
+struct Id { ~Id() { seen = std::this_thread::get_id(); } };
+int same_thread() {
+    delete new Id;
+    if (seen != std::this_thread::get_id()) return 0;
+    std::thread t([] { delete new Id; }); const std::thread::id other = t.get_id(); t.join();
+    return seen == other;
+}
+int at_start = [] { int n = 0; std::thread t([&] { n = 7; }); t.join(); return n; }();
+int main() {
+    if (!joins()) return 50;
+    if (!locks()) return 51;
+    if (!awaits()) return 52;
+    if (!same_thread()) return 53;
+    if (at_start != 7) return 54;
+    return 42;
+}

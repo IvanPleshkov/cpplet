@@ -2,10 +2,56 @@
 
 // https://en.cppreference.com/w/cpp/header/shared_mutex
 
+#include "__timed_wait"
 #include "chrono"
 #include "mutex"
 
 namespace std {
+
+// The number of threads that share it, or -1 with one owner. (`left` tells
+// how many nanoseconds are left; negative is no limit.)
+class __shared_word {
+    int holders_ = 0;
+    bool become(int& seen, int next) noexcept {
+        return __cpplet_atomic_compare_exchange(&holders_, &seen, &next, sizeof next, 2, 0) != 0;
+    }
+    int holders() const noexcept {
+        int n;
+        __cpplet_atomic_load(&holders_, &n, sizeof n, 0);
+        return n;
+    }
+public:
+    template<class Left> bool take(Left left) {
+        for (int n = 0; !become(n, -1);) {
+            if (n == 0) continue;
+            const long long ns = left();
+            if (ns == 0) return false;
+            __cpplet_wait(&holders_, &n, sizeof n, ns, nullptr);
+            n = 0;
+        }
+        return true;
+    }
+    template<class Left> bool take_shared(Left left) {
+        for (int n = holders();;) {
+            if (n >= 0) {
+                if (become(n, n + 1)) return true;
+                continue;
+            }
+            const long long ns = left();
+            if (ns == 0) return false;
+            __cpplet_wait(&holders_, &n, sizeof n, ns, nullptr);
+            n = holders();
+        }
+    }
+    void release() noexcept {
+        const int none = 0;
+        __cpplet_atomic_store(&holders_, &none, sizeof none, 3);
+        __cpplet_wake(&holders_, 1);
+    }
+    void release_shared() noexcept {
+        if (__cpplet_atomic_fetch(&holders_, 1, sizeof holders_, 1, 3) == 1) __cpplet_wake(&holders_, 1);
+    }
+};
 
 // https://en.cppreference.com/w/cpp/thread/shared_mutex
 class shared_mutex {
@@ -15,13 +61,15 @@ public:
     ~shared_mutex() = default;
     shared_mutex(const shared_mutex&) = delete;
     shared_mutex& operator=(const shared_mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() { throw 0; }
-    void unlock() { throw 0; }
-    void lock_shared() { throw 0; }
-    bool try_lock_shared() { throw 0; }
-    void unlock_shared() { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    void lock() { lock_.take([] { return -1LL; }); }
+    bool try_lock() { return lock_.take([] { return 0LL; }); }
+    void unlock() { lock_.release(); }
+    void lock_shared() { lock_.take_shared([] { return -1LL; }); }
+    bool try_lock_shared() { return lock_.take_shared([] { return 0LL; }); }
+    void unlock_shared() { lock_.release_shared(); }
+    native_handle_type native_handle() { return &lock_; }
+private:
+    __shared_word lock_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/shared_timed_mutex
@@ -31,16 +79,26 @@ public:
     ~shared_timed_mutex() = default;
     shared_timed_mutex(const shared_timed_mutex&) = delete;
     shared_timed_mutex& operator=(const shared_timed_mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() { throw 0; }
-    template<class Rep, class Period> bool try_lock_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock() { throw 0; }
-    void lock_shared() { throw 0; }
-    bool try_lock_shared() { throw 0; }
-    template<class Rep, class Period> bool try_lock_shared_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_shared_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock_shared() { throw 0; }
+    void lock() { lock_.take([] { return -1LL; }); }
+    bool try_lock() { return lock_.take([] { return 0LL; }); }
+    template<class Rep, class Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& rel) { return try_lock_until(__after(rel)); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) {
+        return lock_.take([&] { return __time_left(abs); });
+    }
+    void unlock() { lock_.release(); }
+    void lock_shared() { lock_.take_shared([] { return -1LL; }); }
+    bool try_lock_shared() { return lock_.take_shared([] { return 0LL; }); }
+    template<class Rep, class Period>
+    bool try_lock_shared_for(const chrono::duration<Rep, Period>& rel) { return try_lock_shared_until(__after(rel)); }
+    template<class Clock, class Duration>
+    bool try_lock_shared_until(const chrono::time_point<Clock, Duration>& abs) {
+        return lock_.take_shared([&] { return __time_left(abs); });
+    }
+    void unlock_shared() { lock_.release_shared(); }
+private:
+    __shared_word lock_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/shared_lock
@@ -53,25 +111,40 @@ public:
     shared_lock(Mutex& m, defer_lock_t) noexcept : pm(&m), owns(false) {}
     shared_lock(Mutex& m, try_to_lock_t) : pm(&m), owns(m.try_lock_shared()) {}
     shared_lock(Mutex& m, adopt_lock_t) : pm(&m), owns(true) {}
-    template<class Clock, class Duration> shared_lock(Mutex&, const chrono::time_point<Clock, Duration>&) { throw 0; }
-    template<class Rep, class Period> shared_lock(Mutex&, const chrono::duration<Rep, Period>&) { throw 0; }
+    template<class Clock, class Duration>
+    shared_lock(Mutex& m, const chrono::time_point<Clock, Duration>& abs) : pm(&m), owns(m.try_lock_shared_until(abs)) {}
+    template<class Rep, class Period>
+    shared_lock(Mutex& m, const chrono::duration<Rep, Period>& rel) : pm(&m), owns(m.try_lock_shared_for(rel)) {}
     ~shared_lock() { if (owns) pm->unlock_shared(); }
     shared_lock(const shared_lock&) = delete;
-    shared_lock(shared_lock&&) noexcept { throw 0; }
+    shared_lock(shared_lock&& other) noexcept : pm(other.pm), owns(other.owns) { other.pm = nullptr; other.owns = false; }
     shared_lock& operator=(const shared_lock&) = delete;
-    shared_lock& operator=(shared_lock&&) noexcept { throw 0; }
+    shared_lock& operator=(shared_lock&& other) noexcept {
+        shared_lock(static_cast<shared_lock&&>(other)).swap(*this);
+        return *this;
+    }
 
-    void lock() { pm->lock_shared(); owns = true; }
-    bool try_lock() { return owns = pm->try_lock_shared(); }
-    template<class Rep, class Period> bool try_lock_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock() { pm->unlock_shared(); owns = false; }
-    void swap(shared_lock&) noexcept { throw 0; }
+    void lock() { check(); pm->lock_shared(); owns = true; }
+    bool try_lock() { check(); return owns = pm->try_lock_shared(); }
+    template<class Rep, class Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& rel) { check(); return owns = pm->try_lock_shared_for(rel); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) { check(); return owns = pm->try_lock_shared_until(abs); }
+    void unlock() {
+        if (!owns) __lock_error(errc::operation_not_permitted);
+        pm->unlock_shared();
+        owns = false;
+    }
+    void swap(shared_lock& u) noexcept { auto p = pm; auto o = owns; pm = u.pm; owns = u.owns; u.pm = p; u.owns = o; }
     Mutex* release() noexcept { auto p = pm; pm = nullptr; owns = false; return p; }
     Mutex* mutex() const noexcept { return pm; }
     bool owns_lock() const noexcept { return owns; }
     explicit operator bool() const noexcept { return owns; }
 private:
+    void check() const {
+        if (!pm) __lock_error(errc::operation_not_permitted);
+        if (owns) __lock_error(errc::resource_deadlock_would_occur);
+    }
     Mutex* pm;
     bool owns;
 };

@@ -1,0 +1,22 @@
+// recursive_mutex nests in one thread and excludes the others.
+#include <mutex>
+#include <thread>
+
+int recursive_test() {
+    std::recursive_mutex r; int n = 0;
+    auto f = [&] { for (int i = 0; i < 200; ++i) { std::lock_guard<std::recursive_mutex> a(r); std::lock_guard<std::recursive_mutex> b(r); ++n; } };
+    std::thread a(f), b(f); a.join(); b.join();
+    return n == 400;
+}
+int excludes() {
+    std::recursive_mutex m; bool other = true;
+    m.lock(); m.lock(); m.unlock();
+    std::thread t([&] { other = m.try_lock(); }); t.join();
+    m.unlock();
+    return !other;
+}
+int main() {
+    if (!recursive_test()) return 50;
+    if (!excludes()) return 51;
+    return 42;
+}

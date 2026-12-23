@@ -1,0 +1,40 @@
+// stop_callback: run by the request, at once after it, never when destroyed before.
+#include <functional>
+#include <stop_token>
+#include <thread>
+
+int order() {
+    int called = 0; std::stop_source s;
+    { std::stop_callback c(s.get_token(), [&] { called += 100; }); }
+    std::stop_callback c(s.get_token(), [&] { ++called; });
+    if (called || s.stop_requested() || !s.request_stop() || s.request_stop() || called != 1) return 0;
+    std::stop_callback d(s.get_token(), [&] { ++called; });
+    return called == 2 && s.stop_requested();
+}
+int possible() {
+    std::stop_token t; if (t.stop_possible()) return 0;
+    { std::stop_source u; t = u.get_token(); if (!t.stop_possible() || t.stop_requested()) return 0; }
+    if (t.stop_possible()) return 0;
+    std::stop_source n(std::nostopstate);
+    return !n.stop_possible() && !n.request_stop();
+}
+int own_callback() {
+    std::stop_source s; int n = 0;
+    std::stop_callback<std::function<void()>>* p = nullptr;
+    p = new std::stop_callback<std::function<void()>>(s.get_token(), [&] { auto* q = p; ++n; p = nullptr; delete q; });
+    s.request_stop();
+    return n == 1 && !p;
+}
+int from_thread() {
+    int n = 0; std::jthread t([](std::stop_token st) { while (!st.stop_requested()) std::this_thread::yield(); });
+    std::stop_callback c(t.get_stop_token(), [&] { ++n; });
+    t.request_stop(); t.join();
+    return n;
+}
+int main() {
+    if (!order()) return 50;
+    if (!possible()) return 51;
+    if (!own_callback()) return 52;
+    if (!from_thread()) return 53;
+    return 42;
+}

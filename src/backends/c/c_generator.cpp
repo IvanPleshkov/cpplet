@@ -135,7 +135,8 @@ private:
         for (const lir::Function& f : m_.functions)
             for (const lir::Block& b : f.blocks)
                 for (const Inst& i : b.insts) {
-                    if (i.op != Op::CallRt || seen.count(i.text)) continue;
+                    if (i.op != Op::CallRt || seen.count(i.text)
+                        || std::string_view(kCPrelude).find(i.text + '(') != std::string_view::npos) continue;
                     std::string p = std::string("extern ") + c_type(i.ty) + ' ' + i.text + '(';
                     if (i.args.empty()) p += "void";
                     for (std::size_t a = 0; a < i.args.size(); ++a)

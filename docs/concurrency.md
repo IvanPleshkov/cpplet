@@ -135,8 +135,8 @@ ourselves into a corner.
 
 Design record — this is the target shape of the layer, not a claim that
 all of it exists. What is built today is the §7 table: threads, mutexes
-and deadlock detection are live; the virtual clock, condition variables
-and interleaving exploration are not.
+deadlock detection, the virtual clock and the whole synchronisation
+library are live; interleaving exploration is not.
 
 - **Thread** = a saved CEK machine state. Scheduler holds N; runs a
   ready one until it finishes or hits a **suspend** (a sync intrinsic
@@ -195,15 +195,24 @@ Single backend entry point already exists → two backends can coexist.
 | 4 | `cps` is the runtime `--execute` default; `stack_interp` retired | ✅ **flipped** |
 | 5 | Unify: `cps` drives BOTH compile-time constexpr (`evaluate_expr` / `evaluate_to_string`) AND runtime; `tree_interp` retired entirely | ✅ **one interpreter, one source of truth** |
 | 6 | Suspend protocol + cooperative scheduler + sync intrinsics (`__cpplet_thread_{yield,spawn,join}`, `__cpplet_mutex_{lock,try_lock,unlock}`) + deadlock detection; Process/Thread partition realised (Shared globals/heap, per-thread envs/ctrl/reg/mode); `<thread>`/`<mutex>` layered on top | ✅ **two threads, deterministic round-robin, 942/942 suite** |
-| 7 | Rest of the sync surface: `<condition_variable>` (still `throw 0;` stubs — no `__cpplet_cv_*` intrinsic exists) and a virtual clock for the timed waits (`sleep_for`, `wait_for`, `wait_until`) | ❌ |
+| 7 | Rest of the sync surface: condition variables, timed, recursive and shared mutexes, semaphores, latches, barriers and stop callbacks, all plain C++ in std/ over `__cpplet_wait` / `__cpplet_wake`; a virtual clock for the timed waits and for `<chrono>`'s clocks: it moves to the earliest deadline when every thread waits, and by a microsecond per reading | ✅ (`future`, `async`: stubs) |
 | 8 | Interleaving exploration (seeded / bounded-exhaustive) + reporting | ❌ |
 | 9 | `std::execution` — schedulers on the simulated threads (issue #305) | ❌ |
-| later | Bytecode lowering (codegen), relaxed memory model, data-race detector, coroutine/thread suspend unification | ❌ |
+| – | Generated C runs the same headers on OS threads ([design/codegen.md](design/codegen.md) §6.3) | ✅ |
+| later | Relaxed memory model, data-race detector, coroutine/thread suspend unification | ❌ |
 
 This table is the single source of truth for phase status; the numbering
 is the one used throughout this document. `<atomic>` needs no phase of
-its own: exactly one thread runs at a time, so the plain read-modify-write
-bodies in [`std/atomic`](../std/atomic) already give sequential consistency.
+its own: exactly one thread runs at a time, so its intrinsics
+([`std/__atomic_ops`](../std/__atomic_ops)) are ordinary operations here and
+give sequential consistency.
+
+**A wait inside a nested run.** A destructor that a `delete` runs, a coroutine's
+resumption and an initialiser execute on a nested `Machine`, inside a step of
+their thread's own. When it waits, `Scheduler::wait_nested` runs the other
+threads from there until it may go on. Threads that wait for each other this way
+cannot both be served, because the lower one on the host's stack goes on only
+after the upper; the scheduler says so instead of reporting a deadlock.
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/

@@ -6,6 +6,7 @@ inline constexpr const char* kCPrelude = R"C(#include <stdint.h>
 #include <string.h>
 
 typedef unsigned char* cpl_ptr;
+typedef __SIZE_TYPE__ cpl_size;
 /* f80, f128, f16 and bf16: the encoding, computed on by the runtime. */
 typedef struct { uint64_t lo, hi; } cpl_soft;
 _Static_assert(sizeof(cpl_ptr) == CPL_POINTER_SIZE, "compiled for another target");
@@ -100,5 +101,111 @@ CPL_TO_INT(u128, cpl_u128, cpl_u128, -1.0, 0x1p+128, "128-bit unsigned")
 static inline cpl_soft cpl_i128_soft(cpl_u128 v) { cpl_soft r = {(uint64_t)v, (uint64_t)(v >> 64)}; return r; }
 static inline cpl_u128 cpl_soft_i128(cpl_soft v) { return (cpl_u128)v.hi << 64 | v.lo; }
 #endif
+
+/* Atomic operations: the processor's, or under a lock of the runtime for a
+   size it has none for. `order` counts as __ATOMIC_RELAXED and so on do. */
+typedef uint8_t __attribute__((may_alias)) cpl_a1;
+typedef uint16_t __attribute__((may_alias)) cpl_a2;
+typedef uint32_t __attribute__((may_alias)) cpl_a4;
+typedef uint64_t __attribute__((may_alias)) cpl_a8;
+extern void cpl_atomic_lock(const void* object);
+extern void cpl_atomic_unlock(const void* object);
+#define CPL_ATOMIC_SIZES(X) X(1, cpl_a1) X(2, cpl_a2) X(4, cpl_a4) X(8, cpl_a8)
+
+static inline void cpl_atomic_load(cpl_ptr p, cpl_ptr out, cpl_size n, uint32_t order) {
+    switch (n) {
+#define X(N, T) case N: { const T v = __atomic_load_n((const T*)p, (int)order); memcpy(out, &v, N); return; }
+        CPL_ATOMIC_SIZES(X)
+#undef X
+    }
+    cpl_atomic_lock(p); memcpy(out, p, n); cpl_atomic_unlock(p);
+}
+static inline void cpl_atomic_store(cpl_ptr p, cpl_ptr in, cpl_size n, uint32_t order) {
+    switch (n) {
+#define X(N, T) case N: { T v; memcpy(&v, in, N); __atomic_store_n((T*)p, v, (int)order); return; }
+        CPL_ATOMIC_SIZES(X)
+#undef X
+    }
+    cpl_atomic_lock(p); memcpy(p, in, n); cpl_atomic_unlock(p);
+}
+static inline void cpl_atomic_exchange(cpl_ptr p, cpl_ptr in, cpl_ptr out, cpl_size n, uint32_t order) {
+    switch (n) {
+#define X(N, T) case N: { T v; memcpy(&v, in, N); v = __atomic_exchange_n((T*)p, v, (int)order); memcpy(out, &v, N); return; }
+        CPL_ATOMIC_SIZES(X)
+#undef X
+    }
+    cpl_atomic_lock(p); memcpy(out, p, n); memcpy(p, in, n); cpl_atomic_unlock(p);
+}
+static inline uint32_t cpl_atomic_compare_exchange(cpl_ptr p, cpl_ptr expected, cpl_ptr desired, cpl_size n,
+                                                   uint32_t success, uint32_t failure) {
+    uint32_t same;
+    switch (n) {
+#define X(N, T) case N: { \
+        T e, d; memcpy(&e, expected, N); memcpy(&d, desired, N); \
+        if (__atomic_compare_exchange_n((T*)p, &e, d, 0, (int)success, (int)failure)) return 1; \
+        memcpy(expected, &e, N); return 0; }
+        CPL_ATOMIC_SIZES(X)
+#undef X
+    }
+    cpl_atomic_lock(p);
+    same = memcmp(p, expected, n) == 0;
+    if (same) memcpy(p, desired, n); else memcpy(expected, p, n);
+    cpl_atomic_unlock(p);
+    return same;
+}
+static inline uint64_t cpl_atomic_fetch(cpl_ptr p, uint64_t v, cpl_size n, uint32_t op, uint32_t order) {
+    switch (n) {
+#define X(N, T) case N: switch (op) { \
+        case 0: return __atomic_fetch_add((T*)p, (T)v, (int)order); \
+        case 1: return __atomic_fetch_sub((T*)p, (T)v, (int)order); \
+        case 2: return __atomic_fetch_and((T*)p, (T)v, (int)order); \
+        case 3: return __atomic_fetch_or((T*)p, (T)v, (int)order); \
+        default: return __atomic_fetch_xor((T*)p, (T)v, (int)order); }
+        CPL_ATOMIC_SIZES(X)
+#undef X
+    }
+    cpl_trap("an atomic operation on an integer of this size");
+}
+static inline void cpl_atomic_fence(uint32_t order) { __atomic_thread_fence((int)order); }
+
+/* A mutex is one word: 0 free, 1 held, 2 held and waited for. */
+extern void cpl_wait(cpl_ptr p, cpl_ptr old, cpl_size n, uint64_t nanoseconds, cpl_ptr timed_out);
+extern void cpl_wake(cpl_ptr p, uint32_t all);
+static inline uint32_t cpl_mutex_try_lock(cpl_ptr p) {
+    uint32_t free = 0;
+    return __atomic_compare_exchange_n((cpl_a4*)p, &free, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+static inline void cpl_mutex_lock(cpl_ptr p) {
+    uint32_t waited = 2;
+    if (cpl_mutex_try_lock(p)) return;
+    while (__atomic_exchange_n((cpl_a4*)p, 2u, __ATOMIC_ACQUIRE) != 0)
+        cpl_wait(p, (cpl_ptr)&waited, sizeof waited, (uint64_t)-1, 0);
+}
+static inline void cpl_mutex_unlock(cpl_ptr p) {
+    if (__atomic_exchange_n((cpl_a4*)p, 0u, __ATOMIC_RELEASE) == 2) cpl_wake(p, 0);
+}
+
+/* A static object's guard: 0 to do, 1 done, 2 being done, 3 the same, waited for. */
+extern void cpl_guard_entered(cpl_ptr p);
+extern void cpl_guard_left(cpl_ptr p);
+/* Ends the program if this thread is the one that initialises the object. */
+extern void cpl_guard_wait(cpl_ptr p, uint8_t old);
+static inline uint8_t cpl_guard_acquire(cpl_ptr p) {
+    uint8_t is;
+    while (CPL_UNLIKELY((is = __atomic_load_n((cpl_a1*)p, __ATOMIC_ACQUIRE)) != 1)) {
+        if (is == 0) {
+            if (!__atomic_compare_exchange_n((cpl_a1*)p, &is, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+            cpl_guard_entered(p);
+            return 1;
+        }
+        if (is == 3 || __atomic_compare_exchange_n((cpl_a1*)p, &is, 3, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            cpl_guard_wait(p, 3);
+    }
+    return 0;
+}
+static inline void cpl_guard_set(cpl_ptr p, uint8_t to) {
+    cpl_guard_left(p);
+    if (__atomic_exchange_n((cpl_a1*)p, to, __ATOMIC_RELEASE) == 3) cpl_wake(p, 1);
+}
 
 )C";

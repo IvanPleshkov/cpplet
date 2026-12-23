@@ -2,9 +2,11 @@
 
 // https://en.cppreference.com/w/cpp/header/mutex
 
+#include "__timed_wait"
 #include "chrono"
 #include "system_error"
 #include "tuple"
+#include "type_traits"
 
 // Backend hooks — the cooperative scheduler treats `lock` as a sync
 // point: a thread that finds the mutex held suspends until the owner
@@ -12,6 +14,7 @@
 extern "C" void __cpplet_mutex_lock(void* m);
 extern "C" int  __cpplet_mutex_try_lock(void* m);
 extern "C" void __cpplet_mutex_unlock(void* m);
+extern "C" int  __cpplet_thread_current_tid();
 
 namespace std {
 
@@ -32,6 +35,47 @@ private:
     int __state_ = 0;
 };
 
+// A lock its owner may take again.
+template<class Lock>
+class __recursive_lock {
+    Lock lock_{};
+    int owner_ = -1;        // the thread's number
+    unsigned depth_ = 0;    // the owner's
+    // Only this thread's own number says anything: it is there or not.
+    bool again() noexcept {
+        int owner;
+        __cpplet_atomic_load(&owner_, &owner, sizeof owner, 0);
+        if (owner != __cpplet_thread_current_tid()) return false;
+        ++depth_;
+        return true;
+    }
+    bool taken(bool ok) noexcept {
+        if (ok) {
+            const int me = __cpplet_thread_current_tid();
+            __cpplet_atomic_store(&owner_, &me, sizeof me, 0);
+            depth_ = 1;
+        }
+        return ok;
+    }
+public:
+    void lock() {
+        if (again()) return;
+        lock_.lock();
+        taken(true);
+    }
+    bool try_lock() noexcept { return again() || taken(lock_.try_lock()); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) {
+        return again() || taken(lock_.try_lock_until(abs));
+    }
+    void unlock() noexcept {
+        if (--depth_ != 0) return;
+        const int none = -1;
+        __cpplet_atomic_store(&owner_, &none, sizeof none, 0);
+        lock_.unlock();
+    }
+};
+
 // https://en.cppreference.com/w/cpp/thread/recursive_mutex
 class recursive_mutex {
 public:
@@ -40,10 +84,12 @@ public:
     ~recursive_mutex() = default;
     recursive_mutex(const recursive_mutex&) = delete;
     recursive_mutex& operator=(const recursive_mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() noexcept { throw 0; }
-    void unlock() { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    void lock() { lock_.lock(); }
+    bool try_lock() noexcept { return lock_.try_lock(); }
+    void unlock() { lock_.unlock(); }
+    native_handle_type native_handle() { return &lock_; }
+private:
+    __recursive_lock<__word_lock> lock_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/timed_mutex
@@ -54,12 +100,16 @@ public:
     ~timed_mutex() = default;
     timed_mutex(const timed_mutex&) = delete;
     timed_mutex& operator=(const timed_mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() { throw 0; }
-    template<class Rep, class Period> bool try_lock_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock() { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    void lock() { lock_.lock(); }
+    bool try_lock() { return lock_.try_lock(); }
+    template<class Rep, class Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& rel) { return lock_.try_lock_until(__after(rel)); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) { return lock_.try_lock_until(abs); }
+    void unlock() { lock_.unlock(); }
+    native_handle_type native_handle() { return &lock_; }
+private:
+    __word_lock lock_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/recursive_timed_mutex
@@ -70,12 +120,16 @@ public:
     ~recursive_timed_mutex() = default;
     recursive_timed_mutex(const recursive_timed_mutex&) = delete;
     recursive_timed_mutex& operator=(const recursive_timed_mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() noexcept { throw 0; }
-    template<class Rep, class Period> bool try_lock_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock() { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    void lock() { lock_.lock(); }
+    bool try_lock() noexcept { return lock_.try_lock(); }
+    template<class Rep, class Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& rel) { return lock_.try_lock_until(__after(rel)); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) { return lock_.try_lock_until(abs); }
+    void unlock() { lock_.unlock(); }
+    native_handle_type native_handle() { return &lock_; }
+private:
+    __recursive_lock<__word_lock> lock_;
 };
 
 struct defer_lock_t { explicit defer_lock_t() = default; };
@@ -99,16 +153,74 @@ private:
     Mutex& pm;
 };
 
+// One of several locks taken together.
+struct __lock_ref {
+    void* lock;
+    void (*take)(void*);
+    bool (*try_take)(void*);
+    void (*release)(void*);
+};
+template<class L> void __lock_take(void* l) { static_cast<L*>(l)->lock(); }
+template<class L> bool __lock_try_take(void* l) { return static_cast<L*>(l)->try_lock(); }
+template<class L> void __lock_release(void* l) { static_cast<L*>(l)->unlock(); }
+template<class L> __lock_ref __ref_of_lock(L& l) {
+    return __lock_ref{__builtin_addressof(l), &__lock_take<L>, &__lock_try_take<L>, &__lock_release<L>};
+}
+// Those from `from` on, `n` in all with `held` of them held already, or none:
+// the index of the one that is not free, or -1.
+inline int __try_take_all(__lock_ref* locks, int count, int from, int held) {
+    int k = held;
+    try {
+        for (; k < count; ++k) {
+            __lock_ref& l = locks[(from + k) % count];
+            if (!l.try_take(l.lock)) break;
+        }
+    } catch (...) {
+        while (k-- > 0) locks[(from + k) % count].release(locks[(from + k) % count].lock);
+        throw;
+    }
+    if (k == count) return -1;
+    const int busy = (from + k) % count;
+    while (k-- > 0) locks[(from + k) % count].release(locks[(from + k) % count].lock);
+    return busy;
+}
+
+// https://en.cppreference.com/w/cpp/thread/try_lock
+template<class L1, class L2, class... L3>
+int try_lock(L1& l1, L2& l2, L3&... l3) {
+    __lock_ref locks[] = {__ref_of_lock(l1), __ref_of_lock(l2), __ref_of_lock(l3)...};
+    return __try_take_all(locks, 2 + static_cast<int>(sizeof...(L3)), 0, 0);
+}
+// https://en.cppreference.com/w/cpp/thread/lock
+// Waits only for a lock while it holds none.
+template<class L1, class L2, class... L3>
+void lock(L1& l1, L2& l2, L3&... l3) {
+    __lock_ref locks[] = {__ref_of_lock(l1), __ref_of_lock(l2), __ref_of_lock(l3)...};
+    int first = 0;
+    while (first >= 0) {
+        locks[first].take(locks[first].lock);
+        first = __try_take_all(locks, 2 + static_cast<int>(sizeof...(L3)), first, 1);
+    }
+}
+
 // https://en.cppreference.com/w/cpp/thread/scoped_lock
 template<class... MutexTypes>
 class scoped_lock {
 public:
-    explicit scoped_lock(MutexTypes&...) { throw 0; }
-    explicit scoped_lock(adopt_lock_t, MutexTypes&...) {}
-    ~scoped_lock() { throw 0; }
+    explicit scoped_lock(MutexTypes&... m) : pm(m...) {
+        if constexpr (sizeof...(MutexTypes) == 1) (m.lock(), ...);
+        else if constexpr (sizeof...(MutexTypes) > 1) std::lock(m...);
+    }
+    explicit scoped_lock(adopt_lock_t, MutexTypes&... m) : pm(m...) {}
+    ~scoped_lock() { release(make_index_sequence<sizeof...(MutexTypes)>()); }
     scoped_lock(const scoped_lock&) = delete;
     scoped_lock& operator=(const scoped_lock&) = delete;
+private:
+    template<size_t... I> void release(index_sequence<I...>) { (std::get<I>(pm).unlock(), ...); }
+    tuple<MutexTypes&...> pm;
 };
+
+[[noreturn]] inline void __lock_error(errc e) { throw system_error(make_error_code(e)); }
 
 // https://en.cppreference.com/w/cpp/thread/unique_lock
 template<class Mutex>
@@ -120,25 +232,40 @@ public:
     unique_lock(Mutex& m, defer_lock_t) noexcept : pm(&m), owns(false) {}
     unique_lock(Mutex& m, try_to_lock_t) : pm(&m), owns(m.try_lock()) {}
     unique_lock(Mutex& m, adopt_lock_t) : pm(&m), owns(true) {}
-    template<class Rep, class Period> unique_lock(Mutex&, const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> unique_lock(Mutex&, const chrono::time_point<Clock, Duration>&) { throw 0; }
+    template<class Rep, class Period>
+    unique_lock(Mutex& m, const chrono::duration<Rep, Period>& rel) : pm(&m), owns(m.try_lock_for(rel)) {}
+    template<class Clock, class Duration>
+    unique_lock(Mutex& m, const chrono::time_point<Clock, Duration>& abs) : pm(&m), owns(m.try_lock_until(abs)) {}
     ~unique_lock() { if (owns) pm->unlock(); }
     unique_lock(const unique_lock&) = delete;
     unique_lock(unique_lock&& other) noexcept : pm(other.pm), owns(other.owns) { other.pm = nullptr; other.owns = false; }
     unique_lock& operator=(const unique_lock&) = delete;
-    unique_lock& operator=(unique_lock&&) noexcept { throw 0; }
+    unique_lock& operator=(unique_lock&& other) noexcept {
+        unique_lock(static_cast<unique_lock&&>(other)).swap(*this);
+        return *this;
+    }
 
-    void lock() { pm->lock(); owns = true; }
-    bool try_lock() { return owns = pm->try_lock(); }
-    template<class Rep, class Period> bool try_lock_for(const chrono::duration<Rep, Period>&) { throw 0; }
-    template<class Clock, class Duration> bool try_lock_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
-    void unlock() { pm->unlock(); owns = false; }
+    void lock() { check(); pm->lock(); owns = true; }
+    bool try_lock() { check(); return owns = pm->try_lock(); }
+    template<class Rep, class Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& rel) { check(); return owns = pm->try_lock_for(rel); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) { check(); return owns = pm->try_lock_until(abs); }
+    void unlock() {
+        if (!owns) __lock_error(errc::operation_not_permitted);
+        pm->unlock();
+        owns = false;
+    }
     void swap(unique_lock& u) noexcept { auto p = pm; auto o = owns; pm = u.pm; owns = u.owns; u.pm = p; u.owns = o; }
     Mutex* release() noexcept { auto p = pm; pm = nullptr; owns = false; return p; }
     Mutex* mutex() const noexcept { return pm; }
     bool owns_lock() const noexcept { return owns; }
     explicit operator bool() const noexcept { return owns; }
 private:
+    void check() const {
+        if (!pm) __lock_error(errc::operation_not_permitted);
+        if (owns) __lock_error(errc::resource_deadlock_would_occur);
+    }
     Mutex* pm;
     bool owns;
 };
@@ -146,20 +273,46 @@ private:
 template<class Mutex>
 void swap(unique_lock<Mutex>& x, unique_lock<Mutex>& y) noexcept { x.swap(y); }
 
-template<class L1, class L2, class... L3>
-int try_lock(L1&, L2&, L3&...) { throw 0; }
-template<class L1, class L2, class... L3>
-void lock(L1&, L2&, L3&...) { throw 0; }
-
 // https://en.cppreference.com/w/cpp/thread/once_flag
 struct once_flag {
     constexpr once_flag() noexcept = default;
     once_flag(const once_flag&) = delete;
     once_flag& operator=(const once_flag&) = delete;
+    // 0 not called, 1 done, 2 being called, 3 being called and others wait.
+    int __state_ = 0;
 };
 
 // https://en.cppreference.com/w/cpp/thread/call_once
+// True for the one that calls, which then says how it went.
+inline bool __once_begin(once_flag& f) noexcept {
+    while (true) {
+        int is;
+        __cpplet_atomic_load(&f.__state_, &is, sizeof is, 2);
+        if (is == 1) return false;
+        const int calling = 2, waited = 3;
+        if (is == 0) {
+            if (__cpplet_atomic_compare_exchange(&f.__state_, &is, &calling, sizeof is, 2, 0)) return true;
+        } else if (is == 3 || __cpplet_atomic_compare_exchange(&f.__state_, &is, &waited, sizeof is, 0, 0)) {
+            __cpplet_wait(&f.__state_, &waited, sizeof waited, -1, nullptr);
+        }
+    }
+}
+inline void __once_end(once_flag& f, int state) noexcept {
+    int old;
+    __cpplet_atomic_exchange(&f.__state_, &state, &old, sizeof old, 3);
+    if (old == 3) __cpplet_wake(&f.__state_, 1);
+}
 template<class Callable, class... Args>
-void call_once(once_flag&, Callable&&, Args&&...) { throw 0; }
+void call_once(once_flag& f, Callable&& fn, Args&&... args) {
+    if (!__once_begin(f)) return;
+    try {
+        __invoke_detail::call<__invoke_detail::form_v<Callable, Args...>>
+            ::template run<void>(static_cast<Callable&&>(fn), static_cast<Args&&>(args)...);
+    } catch (...) {
+        __once_end(f, 0);
+        throw;
+    }
+    __once_end(f, 1);
+}
 
 }  // namespace std

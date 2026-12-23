@@ -1,0 +1,66 @@
+#pragma once
+
+// Internal: waiting until a point in time, for the thread headers.
+
+#include "__atomic_ops"
+#include "chrono"
+
+namespace std {
+
+// `rel` from now, on the clock timed operations use.
+template<class Rep, class Period>
+chrono::steady_clock::time_point __after(const chrono::duration<Rep, Period>& rel) {
+    using clock = chrono::steady_clock;
+    const clock::time_point now = clock::now();
+    if (rel <= rel.zero()) return now;
+    // (centuries from now, which a `duration` in nanoseconds cannot hold)
+    if (chrono::duration<double>(rel).count() > 9.0e9) return clock::time_point::max();
+    return now + chrono::ceil<clock::duration>(rel);
+}
+
+// The nanoseconds `__cpplet_wait` waits for: 0 when `abs` is past.
+template<class Clock, class Duration>
+long long __time_left(const chrono::time_point<Clock, Duration>& abs) {
+    const auto now = Clock::now();
+    if (abs <= now) return 0;
+    if (chrono::duration<double>(abs - now).count() > 9.0e9) return -1;
+    return chrono::ceil<chrono::nanoseconds>(abs - now).count();
+}
+
+// A lock in one word: 0 free, 1 held, 2 held and others may wait.
+class __word_lock {
+    int state_ = 0;
+public:
+    bool try_lock() noexcept {
+        int expected = 0;
+        const int held = 1;
+        return __cpplet_atomic_compare_exchange(&state_, &expected, &held, sizeof held, 2, 0) != 0;
+    }
+    // Until when `left()` nanoseconds are left; negative is no limit.
+    template<class Left>
+    bool lock_while(Left left) {
+        if (try_lock()) return true;
+        const int contended = 2;
+        while (true) {
+            int old;
+            __cpplet_atomic_exchange(&state_, &contended, &old, sizeof old, 2);
+            if (old == 0) return true;
+            const long long ns = left();
+            if (ns == 0) return false;
+            __cpplet_wait(&state_, &contended, sizeof contended, ns, nullptr);
+        }
+    }
+    void lock() { lock_while([] { return -1LL; }); }
+    template<class Clock, class Duration>
+    bool try_lock_until(const chrono::time_point<Clock, Duration>& abs) {
+        return lock_while([&] { return __time_left(abs); });
+    }
+    void unlock() noexcept {
+        const int free = 0;
+        int old;
+        __cpplet_atomic_exchange(&state_, &free, &old, sizeof old, 3);
+        if (old == 2) __cpplet_wake(&state_, 0);
+    }
+};
+
+}  // namespace std
