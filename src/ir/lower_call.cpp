@@ -226,8 +226,8 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
         return f;
     }
     const Function* found = nullptr;
-    for (const Function* f : module_->functions_named("operator delete")) {
-        if (f->owning_class || f->params.size() != 1
+    for (const Function* f : module_->functions_named(nullptr, "operator delete")) {
+        if (f->params.size() != 1
             || !f->params[0] || !f->params[0]->type
             || f->params[0]->type->kind != TypeKind::Pointer)
             continue;
@@ -640,8 +640,8 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     for (const Function* f : class_decls)
         if (defined(f) && accepts(f)) { af = f; break; }
     if (class_decls.empty()) {
-        for (const Function* f : module_->functions_named(want)) {
-            if (f->owning_class || !accepts(f)) continue;
+        for (const Function* f : module_->functions_named(nullptr, want)) {
+            if (!accepts(f)) continue;
             if (defined(f)) { af = f; break; }   // the program's replacement
             if (!af) af = f;
         }
@@ -709,8 +709,8 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
         for (const Function* f : del_decls)
             if (matches(f)) { pdel = f; break; }
         if (del_decls.empty()) {
-            for (const Function* f : module_->functions_named("operator delete")) {
-                if (f->owning_class || !matches(f))
+            for (const Function* f : module_->functions_named(nullptr, "operator delete")) {
+                if (!matches(f))
                     continue;
                 if (defined(f)) { pdel = f; break; }   // the program's replacement
                 if (!pdel) pdel = f;

@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -2495,26 +2496,33 @@ struct StaticAssert {
     const ::Node*    ast_back = nullptr;
 };
 
-// The functions of a module by `Function::name`, each list in module order.
-// Lowering appends functions while it asks, so an answer first reads what
-// was added; a name does not change once its function is in the module.
+// The functions of a module by class (null: none) and `Function::name`, each
+// list in module order. Lowering appends functions while it asks, so an
+// answer first reads what was added; neither key changes once a function is
+// in the module.
 class FunctionsByName {
 public:
     const std::vector<Function*>& find(const std::vector<std::unique_ptr<Function>>& all,
-                                       std::string_view name);
+                                       const Class* of, std::string_view name);
     // `all` is about to lose its last function.
     void drop_last(const std::vector<std::unique_ptr<Function>>& all);
 
 private:
-    std::unordered_map<std::string_view, std::vector<Function*>> lists_;
+    using Key = std::pair<const Class*, std::string_view>;
+    struct Hash {
+        std::size_t operator()(const Key& k) const {
+            return std::hash<std::string_view>()(k.second) * 31 + std::hash<const Class*>()(k.first);
+        }
+    };
+    std::unordered_map<Key, std::vector<Function*>, Hash> lists_;
     std::size_t read_ = 0;
     const Function* last_ = nullptr;   // the last one read: gone when functions were taken out
 };
 
 struct Module {
     std::vector<std::unique_ptr<Function>>  functions;
-    const std::vector<Function*>& functions_named(std::string_view name) const {
-        return by_name_.find(functions, name);
+    const std::vector<Function*>& functions_named(const Class* of, std::string_view name) const {
+        return by_name_.find(functions, of, name);
     }
     void drop_last_function() {
         by_name_.drop_last(functions);

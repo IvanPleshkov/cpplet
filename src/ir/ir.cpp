@@ -336,23 +336,23 @@ TypePtr TypeArena::struct_of(Class* cls) {
 Module::~Module() = default;
 
 const std::vector<Function*>& FunctionsByName::find(const std::vector<std::unique_ptr<Function>>& all,
-                                                    std::string_view name) {
+                                                    const Class* of, std::string_view name) {
     if (read_ > all.size() || (read_ != 0 && all[read_ - 1].get() != last_)) {
         lists_.clear();
         read_ = 0;
     }
     for (; read_ < all.size(); ++read_) {
         last_ = all[read_].get();
-        if (last_) lists_[last_->name].push_back(all[read_].get());
+        if (last_) lists_[{last_->owning_class, last_->name}].push_back(all[read_].get());
     }
     static const std::vector<Function*> none;   // no function has the name
-    auto it = lists_.find(name);
+    auto it = lists_.find({of, name});
     return it == lists_.end() ? none : it->second;
 }
 
 void FunctionsByName::drop_last(const std::vector<std::unique_ptr<Function>>& all) {
     if (read_ != all.size() || !last_) return;   // not read yet, or read anew
-    lists_[last_->name].pop_back();
+    lists_[{last_->owning_class, last_->name}].pop_back();
     --read_;
     last_ = read_ == 0 ? nullptr : all[read_ - 1].get();
 }
@@ -544,7 +544,7 @@ const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view wan
 ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
     ReplacedAllocFns r;
     const auto take = [&](const Function* f, bool is_new, bool array) {
-        if (f->owning_class || f->params.empty()) return;
+        if (f->params.empty()) return;
         // A DEFINITION of the program's: a body, or one still queued (a
         // definition below its first use).
         if (!alloc_fn_defined(*f)) return;
@@ -563,10 +563,10 @@ ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
         }
         r.any = true;
     };
-    for (const Function* f : m.functions_named("operator new")) take(f, true, false);
-    for (const Function* f : m.functions_named("operator new[]")) take(f, true, true);
-    for (const Function* f : m.functions_named("operator delete")) take(f, false, false);
-    for (const Function* f : m.functions_named("operator delete[]")) take(f, false, true);
+    for (const Function* f : m.functions_named(nullptr, "operator new")) take(f, true, false);
+    for (const Function* f : m.functions_named(nullptr, "operator new[]")) take(f, true, true);
+    for (const Function* f : m.functions_named(nullptr, "operator delete")) take(f, false, false);
+    for (const Function* f : m.functions_named(nullptr, "operator delete[]")) take(f, false, true);
     return r;
 }
 
