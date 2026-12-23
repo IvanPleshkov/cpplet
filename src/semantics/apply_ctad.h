@@ -45,7 +45,9 @@ namespace semantics {
 // arguments to deduce from, or when no guide matches.
 //
 // Ordering note: this runs BEFORE `resolve_auto_types`, so an `auto`
-// in a deduced position is still a placeholder here (#667).
-void apply_ctad(SymbolTable& st, Node& root);
+// in a deduced position is still a placeholder here (#667). It runs again
+// behind the instantiation, for the arguments typed by an instance (#3307).
+// Did it deduce anything?
+bool apply_ctad(SymbolTable& st, Node& root);
 
 }  // namespace semantics

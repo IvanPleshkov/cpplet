@@ -25,9 +25,42 @@ namespace {
 
 // CTAD precedes call materialization. Use the shared unevaluated call
 // ranker to obtain argument types, including calls such as std::move.
+const Declaration* resolved_class_template_primary(const Node& type_n);
+bool names_injected_class(const Node& type_n, const Declaration* d,
+                          const Scope* scope);
+// Does `n` name a class template that stands for a class to be deduced?
+bool names_undeduced_class(const Node& n, const Scope* scope) {
+    const Declaration* primary = resolved_class_template_primary(n);
+    return primary && !names_injected_class(n, primary, scope);
+}
+bool holds_undeduced_class(const Node& expr, const Scope* scope) {
+    if (expr.kind == NodeKind::LambdaExpr) return false;
+    if (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]
+        && names_undeduced_class(*expr.children[0], scope))
+        return true;
+    for (const auto& c : expr.children)
+        if (c && holds_undeduced_class(*c, scope)) return true;
+    return false;
+}
+bool has_dependent_name(const Node& type) {
+    if (type.kind == NodeKind::NameRef && type.is_dependent) return true;
+    for (const auto& c : type.children)
+        if (c && has_dependent_name(*c)) return true;
+    return false;
+}
 NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope) {
     UnevaluatedOperandScope typing(scope);
-    return infer_operand_type(arg, st, scope);
+    NodePtr type = infer_operand_type(arg, st, scope);
+    // `Box{…}` whose own arguments are not deduced yet has no type, and
+    // `Box{…}.get()` has one in terms of the template's parameters.
+    const Node* named = type.get();
+    while (named && (named->kind == NodeKind::ReferenceType || named->kind == NodeKind::QualifiedType)
+           && !named->children.empty())
+        named = named->children[0].get();
+    if (named && (names_undeduced_class(*named, scope)
+                  || (has_dependent_name(*named) && holds_undeduced_class(arg, scope))))
+        return nullptr;
+    return type;
 }
 
 // Find the first child of `n` with the given kind.
@@ -1667,6 +1700,8 @@ NodePtr& cv_peeled_type_slot(NodePtr& type_slot) {
     return *slot;
 }
 
+bool any_deduced = false;   // in this walk
+
 void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (var_decl.children.size() < 3) return;
     if (!var_decl.children[0] || !var_decl.children[2]) return;
@@ -1680,6 +1715,7 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
                                                    *args_holder, is_brace)) {
         slot = std::move(deduced);
+        any_deduced = true;
     }
 }
 
@@ -1711,6 +1747,7 @@ void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
     if (NodePtr deduced = deduce_class_template_id(st, scope, callee,
                                                    *args_holder, is_brace)) {
         slot = std::move(deduced);
+        any_deduced = true;
     }
 }
 
@@ -1730,12 +1767,14 @@ void walk(SymbolTable& st, Node& n, const Scope* scope) {
 
 }  // namespace
 
-void apply_ctad(SymbolTable& st, Node& root) {
+bool apply_ctad(SymbolTable& st, Node& root) {
+    any_deduced = false;
     LambdaSites sites;
     collect_lambda_sites(st, root, nullptr, sites);
     g_lambda_sites = &sites;
     walk(st, root, nullptr);
     g_lambda_sites = nullptr;
+    return any_deduced;
 }
 
 }  // namespace semantics

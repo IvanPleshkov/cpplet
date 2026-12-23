@@ -1,0 +1,47 @@
+// #3307 - [over.match.class.deduct]: a class template argument is deduced from
+// the type of a call whose object is of a class template instance: a member
+// call or a co_await. That type is known only after the instance is made.
+#include <coroutine>
+#include <utility>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { while (!h.done()) h.resume(); h.destroy(); }
+};
+template <class X> struct Value {
+    X x;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    X await_resume() { return x; }
+    X get() { return x; }
+};
+template <class A, class B> struct Two { A a; B b; Two(A x, B y) : a(x), b(y) {} A first() { return a; } };
+template <class A> struct Box { A a; Box(A x) : a(x) {} A get() { return a; } };
+Value<int> one(int k) { return {k}; }
+Value<char> chr(char k) { return {k}; }
+int got = 0;
+Task awaited() {
+    auto p = std::pair{co_await one(4), co_await one(2)};
+    std::pair q{co_await one(1), co_await chr('a')};
+    static_assert(sizeof(q.second) == 1);
+    got = p.first * 100 + p.second * 10 + q.first + (q.second == 'a');
+}
+int main() {
+    awaited().run();
+    if (got != 422) return 50;
+    auto p = std::pair{one(4).get(), one(2).get()};
+    if (p.first != 4 || p.second != 2) return 51;
+    std::pair q{chr('b').get(), 2};
+    if (sizeof(q.first) != 1 || q.first != 'b' || q.second != 2) return 52;
+    Two t{one(3).get(), chr('c').get()};
+    if (t.first() != 3 || sizeof(t.b) != 1) return 53;
+    Box b{Box{one(6).get()}.get()};
+    if (b.get() != 6) return 54;
+    return 42;
+}

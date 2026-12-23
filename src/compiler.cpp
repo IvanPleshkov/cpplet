@@ -1673,6 +1673,16 @@ int Compiler::run_pipeline(Stage stop) {
         STEP("fold_intrinsics#tfor", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root, st));
         STEP("instantiate_all", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
+        // #3307 — an initializer whose type is a member of a class template
+        // instance (`std::pair{make().get(), 2}`, a `co_await` on an awaiter
+        // that is one) has that type only now: deduce what the first pass left,
+        // as long as a deduced specialisation gives the next one its type.
+        for (int round = 0; round < 8; ++round) {
+            bool deduced = false;
+            STEP("apply_ctad#post-instantiate", deduced = semantics::apply_ctad(st, *root));
+            if (!deduced) break;
+            STEP("instantiate_all#post-ctad", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
+        }
         if (full_pipeline) {
             // Re-fold intrinsics on the instance bodies — pre-instantiate
             // bails on dependent args; after substitution `__is_integral(T)`
