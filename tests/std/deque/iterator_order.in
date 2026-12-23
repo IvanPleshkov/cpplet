@@ -1,0 +1,16 @@
+// The random access operations of the deque iterators: order, `n + it`,
+// `it - n` and the mixed const / non-const forms.
+#include <deque>
+int main() {
+    std::deque<int> d{1, 2, 3, 4, 5};
+    auto b = d.begin(), e = d.end();
+    std::deque<int>::const_iterator cb = d.begin(), ce = d.end();
+    if (!(b < e) || !(b <= b) || e < b || !(e > b) || !(e >= e)) return 50;
+    if (!(cb < ce) || cb > ce) return 51;
+    if (!(b < ce) || !(cb < e) || !(ce > b) || !(e >= cb)) return 52;
+    if (*(2 + b) != 3 || *(e - 1) != 5 || *(ce - 2) != 4 || *(1 + cb) != 2) return 53;
+    if (e - cb != 5 || ce - b != 5) return 54;
+    if ((b <=> e) != std::strong_ordering::less) return 55;
+    if (e - 5 != b) return 56;
+    return 42;
+}

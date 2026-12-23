@@ -49,6 +49,8 @@ public:
     constexpr __deque_iterator& operator+=(difference_type n) { _idx += n; return *this; }
     constexpr __deque_iterator& operator-=(difference_type n) { _idx -= n; return *this; }
     constexpr __deque_iterator operator+(difference_type n) const { return __deque_iterator(_dq, _idx + n); }
+    constexpr __deque_iterator operator-(difference_type n) const { return __deque_iterator(_dq, _idx - n); }
+    friend constexpr __deque_iterator operator+(difference_type n, const __deque_iterator& it) { return it + n; }
 };
 
 // Const counterpart of `__deque_iterator`. Per [container.requirements.
@@ -84,6 +86,8 @@ public:
     constexpr __deque_const_iterator& operator+=(difference_type n) { _idx += n; return *this; }
     constexpr __deque_const_iterator& operator-=(difference_type n) { _idx -= n; return *this; }
     constexpr __deque_const_iterator operator+(difference_type n) const { return __deque_const_iterator(_dq, _idx + n); }
+    constexpr __deque_const_iterator operator-(difference_type n) const { return __deque_const_iterator(_dq, _idx - n); }
+    friend constexpr __deque_const_iterator operator+(difference_type n, const __deque_const_iterator& it) { return it + n; }
 };
 
 // Free operators for iterator — class-member operators on namespace-
@@ -140,6 +144,27 @@ constexpr bool operator==(const __deque_const_iterator<T, A>& a, const __deque_i
 template<class T, class A>
 constexpr bool operator!=(const __deque_const_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
     return a._idx != b._idx;
+}
+template<class T, class A>
+constexpr ptrdiff_t operator-(const __deque_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return (ptrdiff_t)a._idx - (ptrdiff_t)b._idx;
+}
+template<class T, class A>
+constexpr ptrdiff_t operator-(const __deque_const_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
+    return (ptrdiff_t)a._idx - (ptrdiff_t)b._idx;
+}
+// [random.access.iterators]: the order of two positions in one deque.
+template<class T, class A>
+constexpr strong_ordering operator<=>(const __deque_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
+    return (ptrdiff_t)a._idx <=> (ptrdiff_t)b._idx;
+}
+template<class T, class A>
+constexpr strong_ordering operator<=>(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return (ptrdiff_t)a._idx <=> (ptrdiff_t)b._idx;
+}
+template<class T, class A>
+constexpr strong_ordering operator<=>(const __deque_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return (ptrdiff_t)a._idx <=> (ptrdiff_t)b._idx;
 }
 
 // https://en.cppreference.com/w/cpp/container/deque
