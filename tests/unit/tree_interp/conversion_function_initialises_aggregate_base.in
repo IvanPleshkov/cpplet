@@ -1,0 +1,31 @@
+// [dcl.init.aggr]/4, /15: an element of an aggregate, a base class included,
+// takes a clause its implicit conversion accepts — by a conversion function
+// of the clause's class — and only otherwise are its own elements
+// initialised from the clauses (brace elision).
+struct Base { int a; int b; };
+struct Member { Base f; int c; };
+struct Derived : Base { int c; };
+struct Plain { operator Base() const { return Base{1, 2}; } };
+struct Inherits : Plain {};
+struct Any { template<class T> operator T() const { return T{1, 2}; } };
+template<class T> struct Of { operator T() const { return T{1, 2}; } };
+struct Number { operator int() const { return 9; } };
+bool right(const Derived& d) { return d.a == 1 && d.b == 2 && d.c == 5; }
+bool right(const Member& d) { return d.f.a == 1 && d.f.b == 2 && d.c == 5; }
+template<class C> Derived made() { return {C{}, 5}; }
+template<class C> bool all() {
+    Derived d{C{}, 5};
+    Member m{C{}, 5};
+    return right(d) && right(m) && right(Derived{C{}, 5}) && right(made<C>());
+}
+int main() {
+    if (!all<Plain>()) return 50;
+    if (!all<Inherits>()) return 51;
+    if (!all<Of<Base>>()) return 52;
+    // No conversion to `Base`: the clauses are its members'.
+    Derived e{Number{}, 8, 5};
+    if (e.a != 9 || e.b != 8 || e.c != 5) return 53;
+    Member f{Number{}, 8, 5};
+    if (f.f.a != 9 || f.f.b != 8 || f.c != 5) return 54;
+    return 42;
+}

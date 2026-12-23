@@ -8,7 +8,7 @@
     (Field c (Int int))
     (Methods ~Base ~D))
   (Class C
-    (Methods ~C operator T<int>))
+    (Methods ~C operator T<Base>))
   (Function main
     (Returns (Int int))
     (Local d (Struct D))
@@ -18,12 +18,11 @@
         (Block
           (VarDecl d
             (Construct D
-              (Construct Base
-                (Call operator T<int>
-                  (UnaryOp AddrOf
-                    (Materialize
-                      (Construct C))))
-                (IntConst 5))))
+              (Call operator T<Base>
+                (UnaryOp AddrOf
+                  (Materialize
+                    (Construct C))))
+              (IntConst 5)))
           (Cleanup
             (ExprStmt
               (Call ~C
@@ -64,11 +63,13 @@
     (Param this (Pointer (Struct C)))
     (Body
       (Block)))
-  (Function C::operator T<int>
-    (Returns (Int int))
+  (Function C::operator T<Base>
+    (Returns (Struct Base))
     (Param this (Pointer (Struct C)))
     (Body
       (Block
         (Return
-          (IntConst 0)))))
+          (Construct Base
+            (null)
+            (null))))))
   (Entry main))

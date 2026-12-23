@@ -1,0 +1,41 @@
+// [temp.deduct.conv], [temp.deduct.type]/5: a template parameter of a
+// conversion function template that the target type does not decide takes its
+// default argument, and a default that fails removes the candidate.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<bool B, class T = void> struct enable {};
+template<class T> struct enable<true, T> { using type = T; };
+struct Both {
+    int k;
+    template<class T, class X = int> Both(T&&) { k = 42; }
+    template<class T, class X = int> operator T() const { return T(k); }
+};
+struct Value { template<int N = 42> operator int() const { return N; } };
+struct Sum { template<class T, int N = 2> operator T() const { return T(40 + N); } };
+struct Chosen {
+    template<class T, class = typename enable<same<T, int>::value>::type>
+    operator T() const { return 1; }
+    template<class T, typename enable<!same<T, int>::value, int>::type = 0>
+    operator T() const { return 2; }
+};
+struct B { int v; };
+struct Same { template<class T, class U = B> requires __is_same(T, U) operator T() const { return T{42}; } };
+int take(int x) { return x; }
+int main() {
+    Both b(2.5f);
+    int x = b;
+    if (x != 42) return 50;
+    int v = Value{};
+    if (v != 42) return 51;
+    if (take(Value{}) != 42) return 52;
+    int s = Sum{};
+    long t = Sum{};
+    if (s != 42 || t != 42) return 53;
+    int c = Chosen{};
+    long d = Chosen{};
+    if (c != 1) return 54;
+    if (d != 2) return 55;
+    B r = Same{};
+    if (r.v != 42) return 56;
+    return Value{};
+}

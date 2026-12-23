@@ -38,10 +38,10 @@
         (VarDecl q)
         (VarDecl d1
           (Construct D
-            (Construct Base
-              (LValueToRValue
-                (VarRef q))
-              (IntConst 5))))
+            (Call operator Base
+              (UnaryOp AddrOf
+                (VarRef q)))
+            (IntConst 5)))
         (VarDecl r)
         (VarDecl d2
           (Construct D

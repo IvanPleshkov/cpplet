@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
+#include "semantics/default_args.h"
 #include "semantics/aggregate.h"
 #include "semantics/value_category.h"
 #include "semantics/instantiate.h"
@@ -989,8 +990,9 @@ bool Lowerer::elision_class_elements(Class* c, std::vector<TypePtr>& out) {
 // CLASS element `elem`: a literal never initialises an aggregate class;
 // any other clause is typed by a speculative lowering — an object of the
 // class (or of a class derived from it) initialises the element, a value
-// of any other class or of a non-class type does not. A class with a
-// conversion function, or a clause with no type, is not decided here.
+// of any other class does when a conversion function yields the element's
+// class, one of a non-class type does not. A clause with no type is not
+// decided here.
 Lowerer::ElideAnswer Lowerer::clause_elides_into_class(const Node& clause,
                                                        TypePtr elem) {
     if (!elem || elem->kind != TypeKind::Struct || !elem->class_def)
@@ -1029,14 +1031,18 @@ Lowerer::ElideAnswer Lowerer::clause_elides_into_class(const Node& clause,
     if (tc == elem->class_def
         || callable_select::class_is_base_of(elem->class_def, tc))
         return ElideAnswer::No;
-    // A conversion function (`operator T()`, the spelling every method
-    // scan of this layer reads it by) might reach the element's class.
-    for (const Function* m : tc->methods)
-        if (m && m->name.rfind("operator ", 0) == 0
-            && m->name.rfind("operator new", 0) != 0
-            && m->name.rfind("operator delete", 0) != 0)
-            return ElideAnswer::Unsupported;
-    return ElideAnswer::Yes;
+    // A conversion function of its own (or a base's) that yields the
+    // element's class initialises the element ([over.match.copy]).
+    if (!callable_select::class_declares_conversion_template(tc)
+        && callable_select::conversion_functions_in_hierarchy(tc).empty())
+        return ElideAnswer::Yes;
+    FullExprFrame probe(*this, FrameKind::Speculative);
+    const IrNodePtr whole = convert_class_to_class(lower_expr(clause), elem, clause);
+    TypePtr w = whole ? whole->type : nullptr;
+    if (w && w->kind == TypeKind::Reference) w = w->pointee;
+    if (!w || whole->kind == IrKind::Placeholder) return ElideAnswer::Unsupported;
+    return w->kind == TypeKind::Struct && w->class_def == elem->class_def ? ElideAnswer::No
+                                                                         : ElideAnswer::Yes;
 }
 
 // #2383 — plan the element list of an aggregate of type `target` from
@@ -1677,8 +1683,9 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                 base_not_aggregate
                     ? own_converted_aggregate_element(lower_expr(*elem),
                                                       slot_type, *elem)
-                    : own_aggregate_element(lower_expr(*elem), slot_type,
-                                            *elem);
+                    : own_aggregate_element(
+                          convert_class_to_class(lower_expr(*elem), slot_type, *elem),
+                          slot_type, *elem);
             // #1125 — the class-ness question, asked of the funnel's
             // output through `class_of_operand` so a REFERENCE to the
             // base counts as the base object it denotes (see
@@ -4014,20 +4021,26 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         } else {
             conv_target = nm.text;
         }
-        // Exactly one TYPE parameter, and the conversion target names it.
+        // The conversion target names one TYPE parameter; every other
+        // parameter has a default. Or it names none (`template<int N = 7>
+        // operator int()`), and then the type it yields decides below.
         if (member->children.empty() || !member->children[0]
-            || member->children[0]->kind != NodeKind::TemplateParamList
-            || member->children[0]->children.size() != 1
-            || !member->children[0]->children[0]
-            || member->children[0]->children[0]->kind != NodeKind::TemplateTypeParam
-            || member->children[0]->children[0]->children.empty()
-            || !member->children[0]->children[0]->children[0]
-            || member->children[0]->children[0]->children[0]->kind != NodeKind::NameRef) {
+            || member->children[0]->kind != NodeKind::TemplateParamList) {
             continue;
         }
-        const std::string_view tparam =
-            member->children[0]->children[0]->children[0]->text;
-        if (conv_target != tparam) continue;
+        const Node& tparams = *member->children[0];
+        std::string_view tparam;
+        bool deducible = true;
+        for (const auto& p : tparams.children) {
+            const Node* pn = p ? ast_helpers::template_param_name_node(*p) : nullptr;
+            if (p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack && pn
+                && pn->text == conv_target) {
+                tparam = pn->text;
+            } else if (!p || p->is_pack || !ast_helpers::template_param_default(*p)) {
+                deducible = false;
+            }
+        }
+        if (!deducible || tparams.children.empty()) continue;
         NodePtr target = make_target();
         if (!target) return nullptr;
         if (want_ptr && ptr_wraps == 0) {
@@ -4040,10 +4053,34 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         }
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap mapping;
-        mapping[tparam] = target.get();
+        if (!tparam.empty()) mapping[tparam] = target.get();
         SubstitutionPackMap pack_mapping;
+        std::vector<NodePtr> defaults;
+        bool complete = true;
+        for (const auto& p : tparams.children) {
+            const Node* pn = ast_helpers::template_param_name_node(*p);
+            if (!pn || pn->text == tparam) continue;   // an unnamed one: nothing reads it
+            defaults.push_back(fill_default_arg(*ast_helpers::template_param_default(*p),
+                                                mapping, nullptr, *p, st_.target_info()));
+            if (!defaults.back()) { complete = false; break; }
+            mapping[pn->text] = defaults.back().get();
+        }
+        if (!complete) continue;
+        if (tparams.children.size() > 1) {
+            const Scope* const scope = current_scope_ ? current_scope_ : &st_.root();
+            if (used_template_default_prunes(*member, mapping, pack_mapping, st_, scope)) continue;
+        }
         Function* f = instantiate_member_template_late(
                 *member, mapping, pack_mapping, cls, outer_inst, loc_src);
+        if (f && tparam.empty()) {
+            TypePtr rt = f->return_type;
+            if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
+            const bool same = !want_ptr && rt
+                && (dst->kind == TypeKind::Struct
+                        ? rt->kind == TypeKind::Struct && rt->class_def == dst->class_def
+                        : conversion_yields_exactly(f, dst, dst_bt));
+            if (!same) continue;
+        }
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
         if (f) {
             // Explicitness was copied from the instantiated declaration
@@ -9609,8 +9646,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 base_not_aggregate
                     ? own_converted_aggregate_element(lower_expr(*value_ast),
                                                       field_type, *value_ast)
-                    : own_aggregate_element(lower_expr(*value_ast),
-                                            field_type, *value_ast);
+                    : own_aggregate_element(
+                          convert_class_to_class(lower_expr(*value_ast), field_type,
+                                                 *value_ast),
+                          field_type, *value_ast);
             // #1125 — statement-route twin of the declaration route's
             // base-slot class test: `class_of_operand` peels the
             // reference so `return {std::move(bb), 7};` stores the
