@@ -1,0 +1,39 @@
+// `X_t<S>` names `typename X<S>::type` with the `X` of the alias's own
+// namespace, where the instance is declared too. The use is outside it, and
+// once with another `X` in sight.
+namespace n {
+template<class T> struct X { using type = decltype(f(T{})); };
+template<class T> using X_t = typename X<T>::type;
+}
+
+template<class T> struct S { T v; };
+template<class T> auto f(S<T> s) { return s.v; }
+template<class T, class U> auto operator+(S<T> a, S<U> b) { return a.v + b.v; }
+
+namespace m {
+template<class T> struct Sum { using type = decltype(T{} + T{}); };
+template<class T> using Sum_t = typename Sum<T>::type;
+}
+
+namespace other {
+template<class T> struct X { using type = char*; };
+int check() {
+    if (!__is_same(n::X_t<S<int>>, int)) return 50;
+    if (!__is_same(X<S<int>>::type, char*)) return 51;
+    return 0;
+}
+}
+
+template<class T, class C> constexpr bool sum_is = __is_same(m::Sum_t<T>, C);
+
+int main() {
+    if (int r = other::check()) return r;
+    if (!__is_same(n::X_t<S<long>>, long)) return 52;
+    if (!__is_same(m::Sum_t<S<int>>, int)) return 53;
+    if (!sum_is<S<double>, double>) return 54;
+    if (sum_is<S<double>, int>) return 55;
+    using R = m::Sum_t<S<char>>;
+    if (!__is_same(R, int)) return 56;
+    m::Sum_t<S<short>> v = 7;
+    return v == 7 ? 42 : 57;
+}

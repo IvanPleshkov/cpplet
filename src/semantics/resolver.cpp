@@ -1918,6 +1918,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 req.from_scope = cls->owning_scope;
                 req.global_qualified = false;
             }
+            // So with the head of a template-id: `X_t<int>` inlined to
+            // `X<int>::type` names the `X` the alias's own namespace
+            // declares, and the instance is filed beside that template.
+            if (const Node* tid = node.children[0].get(); tid->kind == NodeKind::TemplateId
+                && tid->children[0]->kind == NodeKind::NameRef) {
+                const Declaration* tmpl = tid->children[0]->resolved_decl;
+                if (tmpl && tmpl->kind == DeclKind::Type && tmpl->is_template
+                    && tmpl->name == tid->children[0]->text && tmpl->owning_scope
+                    && tmpl->owning_scope->kind == ScopeKind::Namespace) {
+                    req.from_scope = tmpl->owning_scope;
+                    req.global_qualified = false;
+                }
+            }
             LookupResult res = lookup(st, req);
             const Declaration* picked = nullptr;
             if (res.found_any() && !res.is_ambiguous) {
