@@ -86,6 +86,7 @@ struct WalkScratch {
     bool qualifiers_only = false;
     std::vector<Declaration*> qualifiers;
     std::vector<Declaration*> using_members;
+    std::vector<Declaration*> inline_members;   // own bucket plus the inline children's
     std::vector<Declaration*> uni;      // the unioned candidate set
     std::vector<Declaration*> nodtor;   // direct hit minus dtor entries
     // #1397 — direct hit minus the names a lambda would have to
@@ -1559,21 +1560,11 @@ const std::vector<Declaration*>* qualified_direct_members(
     if (!scope_pred::is_namespace_like(scope)
         || scope->inline_namespace_children.empty())
         return scope->find_direct(name);
-    // A declaration invisible in this TU cannot hide an unnamed child.
+    // A declaration invisible in this TU hides nothing.
     append_named_inline_members(scope, name, storage, tu);
     if (!storage.empty()) return &storage;
-    // Preserve the first-child fallback only when no visible own/named
-    // inline declaration hides it. A foreign-only bucket must not hide a
-    // later child visible in this TU, nor revive an invisible own bucket.
-    for (const Scope* child : scope->inline_namespace_children) {
-        if (!child) continue;
-        if (const auto* hit = child->find_direct(name)) {
-            for (Declaration* d : *hit) {
-                if (visible_in_tu(d, tu)) storage.push_back(d);
-            }
-            if (!storage.empty()) return &storage;
-        }
-    }
+    // An unnamed child is a nominee of its own using-directive, found
+    // beside the other nominees (`collect_from_using_directives`).
     return nullptr;
 }
 
@@ -1615,6 +1606,8 @@ void collect_from_using_directives(const Scope* ns,
     }
     std::vector<const Scope*> nominees;
     push_tu_directives(ns, tu, order, nominees);
+    for (const Scope* child : ns->inline_namespace_children)
+        if (child && child->is_unnamed_namespace) nominees.push_back(child);
     for (const Scope* ud : nominees) {
         if (!ud) continue;
         if (!seen.insert(ud).second) continue;
@@ -1810,16 +1803,29 @@ std::uint32_t point_of_declaration(const Declaration* d) {
 // declarator) does not exist there yet, so it neither answers nor hides
 // the name, and the walk goes on outward. `tu_order` is pre-order
 // (ast.cpp `stamp_tu_order`), so a VarDecl numbers below its own
-// initialiser — `int x = x;` still finds the new `x`. A class scope is
-// never filtered (a complete-class context sees later members), nor is
+// initialiser — `int x = x;` still finds the new `x`. A class scope hides
+// only the member whose own type asks (a complete-class context sees later
+// members); not filtered is
 // a namespace's own declaration (#682 / `lookup_visible_at` judge
 // those), nor a declaration with no stamped position.
 bool declared_in_block_after(const Scope* s, const Declaration* d,
                              std::uint32_t order) {
+    if (!d->ast_node || d->is_compiler_builtin) return false;
+    if (scope_pred::is_class(s)) {
+        // The type of a member is written ahead of its name, where the
+        // member is not declared yet: `decltype(a) a;` names an outer `a`.
+        const Node& own = *d->ast_node;
+        if (own.kind != NodeKind::VarDecl && own.kind != NodeKind::FieldDecl
+            && own.kind != NodeKind::FuncDecl && own.kind != NodeKind::FuncDef) {
+            return false;
+        }
+        return own.tu_order != 0 && own.children.size() >= 2 && own.children[1]
+            && own.children[1]->kind == NodeKind::NameRef
+            && own.tu_order < order && order < own.children[1]->tu_order;
+    }
     if (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function) {
         return false;
     }
-    if (!d->ast_node || d->is_compiler_builtin) return false;
     // A parameter is never cut. `tu_order` is AST pre-order, and the
     // declarator keeps a TRAILING return type ahead of the parameter
     // list, so `auto f(const V& c) -> decltype(c.size())` numbers the
@@ -1840,11 +1846,11 @@ bool visible_before(const Scope* s, const Declaration* d,
     if (d->owning_scope == s) return !declared_in_block_after(s, d, order);
     // find_direct may have folded an inline namespace's bucket. Read the
     // provenance from that actual bucket, just as the ordinary lookup does.
-    if (s->by_name.find(d->name) == s->by_name.end()) {
-        for (const Scope* child : s->inline_namespace_children) {
-            if (child->find_direct(d->name))
-                return visible_before(child, d, tu, order);
-        }
+    const bool own_bucket = s->by_name.find(d->name) != s->by_name.end();
+    for (const Scope* child : s->inline_namespace_children) {
+        const auto* hit = child->find_direct(d->name);
+        if (hit && (!own_bucket || d->owning_scope == child))
+            return visible_before(child, d, tu, order);
     }
     return using_origin_visible(s, d, nullptr, tu, order);
 }
@@ -1942,6 +1948,25 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;
+        // The members of an inline namespace are found beside the enclosing
+        // namespace's own ([namespace.def]/8).
+        if (direct && !s->inline_namespace_children.empty()
+            && scope_pred::is_namespace_like(s)) {
+            scratch.inline_members.clear();
+            append_named_inline_members(s, name, scratch.inline_members, tu);
+            // Only functions overload; a member declared after the use is
+            // not there yet.
+            auto& all = scratch.inline_members;
+            const std::uint32_t order = scratch.declared_before_order;
+            all.erase(std::remove_if(all.begin(), all.end(), [&](const Declaration* d) {
+                return d->owning_scope != s && order && point_of_declaration(d) > order;
+            }), all.end());
+            if (all.size() > direct->size()
+                && std::all_of(all.begin(), all.end(), [](const Declaration* d) {
+                       return d->kind == DeclKind::Function;
+                   }))
+                direct = &all;
+        }
         // A dependent using-declaration may have had no primary member
         // to register. Its concrete denoted set is still an own member set.
         if (!direct && scratch.definition_st && scope_pred::is_class(s)

@@ -1,0 +1,14 @@
+// The type of a member is written before the member is declared: the name it
+// shares with the member is the outer declaration there, the member later.
+int a[3];
+long f() { return 0; }
+struct X { decltype(a) a; char end; int size() { return sizeof(decltype(a)); } };
+struct Y { decltype(f()) f() { return 41; } int g() { return f() + 1; } };
+template<class T> struct Z { decltype(a) a; T b; };
+int main() {
+    if (sizeof(X::a) != 3 * sizeof(int) || X{}.size() != 3 * sizeof(int)) return 50;
+    if (__builtin_offsetof(X, end) != 3 * sizeof(int)) return 51;
+    if (Y{}.g() != 42 || sizeof(Y{}.f()) != sizeof(long)) return 52;
+    if (sizeof(Z<char>::a) != 3 * sizeof(int)) return 53;
+    return 42;
+}

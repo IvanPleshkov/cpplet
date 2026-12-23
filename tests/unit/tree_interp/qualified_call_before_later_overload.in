@@ -1,0 +1,40 @@
+// A qualified call sees what the namespace declares before it, not what a
+// later reopening adds; neither does a template's instance stand for a later
+// plain function of the same parameters.
+namespace N {
+int g(int) { return 10; }
+namespace M { int g(long) { return 12; } }
+template <class T> int t(T) { return 13; }
+template <class T> int e(int) { return 14; }
+int later(long);
+int later(int) { return 15; }
+}
+namespace A = N;
+int plain(long x) { return N::g(x); }
+int alias(long x) { return A::g(x); }
+int nested(long x) { return N::M::g(x); }
+int primary(long x) { return N::t(x); }
+int listed(long x) { return N::e<int>(x); }
+int defined_later(long x) { return N::later(x); }
+template <class T> int in_template(T x) { return N::g(x); }
+struct S { int f(long x) { return N::g(x); } };
+template <class T> int u(T) { return 16; }
+int unqualified(long x) { return u(x); }
+namespace N {
+int g(long) { return 20; }
+namespace M { int g(char) { return 20; } }
+int t(long) { return 20; }
+template <class T> int e(long) { return 20; }
+int later(long) { return 17; }
+}
+int u(long) { return 20; }
+int main() {
+    if (plain(1) != 10 || alias(1) != 10) return 50;
+    if (nested(1) != 12) return 51;
+    if (primary(1) != 13 || listed(1) != 14) return 52;
+    if (defined_later(1) != 17) return 53;
+    if (in_template(1L) != 10 || S{}.f(1) != 10) return 54;
+    if (unqualified(1) != 16) return 55;
+    if (N::g(1L) != 20 || N::t(1L) != 20 || u(1L) != 20) return 56;
+    return 42;
+}

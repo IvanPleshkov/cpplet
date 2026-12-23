@@ -1,0 +1,23 @@
+// Argument-dependent lookup looks at the parameter and return types of a
+// function (or pointer to one), and at the class of a member pointer.
+struct O { struct I {}; friend int f(void (*)(I)) { return 1; } };
+void g(O::I) {}
+namespace N {
+struct I { int x; int get() { return 1; } };
+int f(void (*)(I)) { return 2; }
+int f(I (*)()) { return 3; }
+int h(int I::*) { return 4; }
+int h(int (I::*)()) { return 5; }
+}
+void ni(N::I) {}
+N::I nr() { return {}; }
+int f(...) { return 9; }
+int h(...) { return 9; }
+int main() {
+    if (f(&g) != 1 || f(g) != 1) return 50;
+    if (f(&ni) != 2 || f(ni) != 2 || f(nr) != 3) return 51;
+    int N::I::*data = &N::I::x;
+    int (N::I::*method)() = &N::I::get;
+    if (h(data) != 4 || h(method) != 5) return 52;
+    return 42;
+}

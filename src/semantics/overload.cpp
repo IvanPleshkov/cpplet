@@ -11373,8 +11373,9 @@ std::vector<const Declaration*> function_decls_of(const LookupResult& res) {
     return out;
 }
 
-// `call_site` non-null asks for #682 point-of-declaration filtering —
-// pass it only for UNQUALIFIED ordinary lookup. It runs before the
+// `call_site` non-null asks for #682 point-of-declaration filtering: a
+// call's ordinary lookup, a qualified one included (`N::g(x)` sees what
+// `N` declares before it, whatever a later reopening adds). It runs before the
 // forward-redeclaration collapse on purpose: the collapse throws away
 // the early declaration of a function defined further down, which is
 // exactly the evidence "declared before the call" rests on.
@@ -11458,7 +11459,9 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
             if (i == j || pos[j] == 0 || pos[j] >= call_site.tu_order) {
                 continue;
             }
-            if (functions[i]->is_template != functions[j]->is_template) {
+            // An instance (`g<long>(long)`) declares no plain `g(long)`.
+            if (functions[i]->is_template != functions[j]->is_template
+                || functions[i]->is_specialization != functions[j]->is_specialization) {
                 continue;
             }
             if (functions[i]->name != functions[j]->name) continue;
@@ -13943,13 +13946,13 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
         }
     }
     if (res.is_ambiguous) return true;
-    // #682: point-of-declaration filtering applies to unqualified
-    // ordinary lookup. A qualified name names a scope, not a point in
-    // the TU, and stays unfiltered; the ADL merge below is filtered at
-    // the call outside a template only (#3127) — inside one it is the
+    // #682: point-of-declaration filtering of ordinary lookup. A
+    // qualified name sees what its scope declares before the call too
+    // ([basic.lookup.general]/1); the ADL merge below is filtered at the
+    // call outside a template only (#3127) — inside one it is the
     // point-of-instantiation half of two-phase lookup.
     auto& functions = out.functions;
-    functions = filter_functions(res, path.size() == 1 ? &callee : nullptr,
+    functions = filter_functions(res, &callee,
                                  &st.target_info());
     // #1882 — a template-id names a TEMPLATE ([temp.names]/1), and a
     // constructor is never found by name ([class.ctor.general]/1). Inside

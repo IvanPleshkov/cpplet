@@ -111,6 +111,20 @@ void collect_from_type(const Node& t,
                 collect_from_type(*c, st, call_scope, out, out_classes, seen_decls);
             }
             return;
+        case NodeKind::MemberPointerType:
+            // The class and the member's type.
+            for (const auto& c : t.children)
+                if (c) collect_from_type(*c, st, call_scope, out, out_classes, seen_decls);
+            return;
+        case NodeKind::FunctionType:
+            // The return type and the parameter types.
+            if (!t.children.empty() && t.children[0])
+                collect_from_type(*t.children[0], st, call_scope, out, out_classes, seen_decls);
+            if (t.children.size() < 2 || !t.children[1]) return;
+            for (const auto& p : t.children[1]->children)
+                if (p && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0])
+                    collect_from_type(*p->children[0], st, call_scope, out, out_classes, seen_decls);
+            return;
         case NodeKind::BuiltinType:
         case NodeKind::DecltypeExpr:
             // Builtin types have no associated namespace. `decltype(...)`
