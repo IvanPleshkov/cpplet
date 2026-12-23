@@ -1698,6 +1698,7 @@ int Compiler::run_pipeline(Stage stop) {
             // in dump_tree_ir — see docs/pipeline-inventory.md divergence #6;
             // they are load-bearing, so the unified pipeline runs them in both
             // --dump-tree-ir and --execute.
+            const ClassInstancesForLayout sizes(registry, diagnostics_);
             STEP("fold_variable_templates#post-instantiate", semantics::fold_variable_templates(*root, &st));
             STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         }

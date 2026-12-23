@@ -1372,6 +1372,7 @@ const Node* type_alias_template_for_use(const Node& tid,
 // primary as before (a gap of its own, not this predicate's).
 // `class_member_reads` false: (1) and (2) only, the calls walked whole —
 // the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
+bool any_dependent_name_ref(const Node& n);  // defined below
 bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
                           bool class_member_reads = true) {
     if (a.kind == NodeKind::TemplateId
@@ -1382,6 +1383,13 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
         && a.children[0] && a.children[0]->kind == NodeKind::NameRef
         && a.children[0]->text.size() > 2
         && a.children[0]->text[0] == '_' && a.children[0]->text[1] == '_') {
+        return true;
+    }
+    // (4) the size or the alignment of a class, which the layout answers
+    // (`K<sizeof(S) == 16>`): in the evaluated copies when `S` is complete,
+    // after the instantiator when it is an instance to be made.
+    if ((a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
+        && !any_dependent_name_ref(a) && !fold_template_arg(a, *maps.ti)) {
         return true;
     }
     if (class_member_reads

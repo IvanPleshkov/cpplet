@@ -4306,6 +4306,26 @@ bool nttp_args_are_values(const Node& tid) {
     return true;
 }
 
+// Does the alias body `typename K<sz<T>::value>::t` compute a value in the
+// arguments of its class, rather than pass its own parameters on
+// (`typename cond<B, T, F>::type`)?
+bool qualifier_computes_a_value(const Node& body) {
+    const Node* tid = body.kind == NodeKind::QualifiedName && !body.children.empty()
+        ? body.children[0].get() : nullptr;
+    if (!tid || tid->kind != NodeKind::TemplateId || tid->children.size() < 2
+        || !tid->children[1] || nttp_args_are_values(*tid)) return false;
+    const Declaration* primary = class_template_primary(*tid->children[0]);
+    const Node* decl = primary ? primary->template_decl_node : nullptr;
+    if (!decl || decl->children.empty() || !decl->children[0]) return false;
+    const auto& params = decl->children[0]->children;
+    const auto& args = tid->children[1]->children;
+    for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
+        if (args[i] && params[i] && params[i]->kind == NodeKind::TemplateNonTypeParam
+            && args[i]->kind != NodeKind::NameRef && args[i]->kind != NodeKind::PackExpansion)
+            return true;
+    return false;
+}
+
 void collect_decltype_operands(const Node& n,
                                std::vector<const Node*>& out) {
     if (n.kind == NodeKind::DecltypeExpr) {
@@ -4838,9 +4858,16 @@ void scan_for_requests(const Node& n,
                                 *body_node->children[0],
                                 *body_node->children[1], st))
                             ? body_node->children[0].get() : nullptr;
-                    if (whole_body || decltype_operands || member_qualifier) {
-                        const Node& body =
-                            member_qualifier ? *member_qualifier : *body_node;
+                    // `typename K<sizeof(Hold<T>) == 16>::t`: not requested
+                    // either, but its value is computed here, where the
+                    // classes it asks about can still be made.
+                    const Node* valued_qualifier =
+                        (body_node && !whole_body && !decltype_operands && !member_qualifier
+                         && qualifier_computes_a_value(*body_node))
+                            ? body_node->children[0].get() : nullptr;
+                    if (whole_body || decltype_operands || member_qualifier || valued_qualifier) {
+                        const Node& body = member_qualifier ? *member_qualifier
+                            : valued_qualifier ? *valued_qualifier : *body_node;
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_map;
                         if (build_mapping(tdecl, n, mapping, pack_map, st)) {
@@ -4849,7 +4876,7 @@ void scan_for_requests(const Node& n,
                             if (sub.ok && sub.tree && expanded_storage) {
                                 // #2171 (N1) — the request is keyed by
                                 // the VALUES the pick chooses by.
-                                if (whole_body || member_qualifier) {
+                                if (whole_body || member_qualifier || valued_qualifier) {
                                     fold_intrinsic_template_args(*sub.tree, st);
                                     semantics::evaluate_nttp_args_for_key_in(
                                         *sub.tree, st);
@@ -4857,8 +4884,9 @@ void scan_for_requests(const Node& n,
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
                                 std::vector<const Node*> roots;
-                                if (member_qualifier
-                                    && !nttp_args_are_values(*expanded)) {
+                                if (valued_qualifier
+                                    || (member_qualifier
+                                        && !nttp_args_are_values(*expanded))) {
                                     // keyed by no value: no request
                                 } else if (whole_body || member_qualifier) {
                                     roots.push_back(expanded);
@@ -5736,6 +5764,30 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
         changed = true;
     }
     return changed;
+}
+
+// `K<sizeof(Hold<long>) == 16>`, `K<tr<Hold<long>>::value>`: the written
+// non-type arguments that name a class whose layout was unknown when the
+// folds of the whole tree ran. What a value replaces goes to `replaced`: a
+// queued request may name a template-id inside it.
+void fold_nttp_args_reading_sizes(const Node& template_decl, const Node& tid,
+                                  SymbolTable& st, const Node* tu_root,
+                                  std::vector<NodePtr>& replaced) {
+    if (!tu_root || template_decl.children.empty() || !template_decl.children[0]
+        || template_decl.children[0]->kind != NodeKind::TemplateParamList
+        || tid.children.size() < 2 || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) return;
+    Node& args = const_cast<Node&>(*tid.children[1]);
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        NodePtr& a = args.children[i];
+        if (!a || template_arg_is_default_filled(*a)
+            || !nttp_arg_wants_evaluation(*a, *template_decl.children[0], i, st.target_info()))
+            continue;
+        NodePtr value = deep_copy(*a);
+        if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        std::swap(a, value);
+        replaced.push_back(std::move(value));
+    }
 }
 
 // `tu_root` — the live TU root, for #1228's `fold_substituted_default`
@@ -11852,6 +11904,7 @@ Instance* materialize_one(const Node& template_decl,
         // otherwise be filed as a decoy instance. #517 item 3.
         reduce_sibling_alias_template_args(*sub_result.tree);
         // …and its non-type arguments folded to their values, #2033.
+        const ClassInstancesForLayout sizes(registry, diagnostics);
         if (registry.root_ast()) {
             fold_nttp_args_in_instance_body(*sub_result.tree, st,
                                             registry.root_ast());
@@ -12259,6 +12312,7 @@ Instance* materialize_one(const Node& template_decl,
     };
     const bool redo_arg_reductions = has_dependent_decltype(*inst->tree);
     mark_dependent_names(st, *inst->tree);
+    const ClassInstancesForLayout sizes(registry, diagnostics);
     if (redo_arg_reductions) {
         reduce_typename_member_aliases_in_template_args(*inst->tree, st);
         if (registry.root_ast()) {
@@ -12744,7 +12798,13 @@ int instantiate_all(SymbolTable& st,
     // leaving the IR's class lookup unable to resolve the variable's
     // type. Scanning here is idempotent: the `scan_done` flag prevents
     // a second pass on the same instance.
-    for (const auto& inst : registry.entries()) {
+    // By index: a scanned body can ask for the size of a class, and the class
+    // is added (`ClassInstancesForLayout`), to be scanned in turn.
+    const ClassInstancesForLayout sizes(registry, diagnostics);
+    std::size_t scanned_entries = 0;
+    const auto scan_new_instances = [&] {
+    for (std::size_t& entry = scanned_entries; entry < registry.entries().size(); ++entry) {
+        Instance* const inst = registry.entries()[entry].get();
         if (!inst || inst->pruned || inst->scan_done || !inst->tree) {
             continue;
         }
@@ -12767,6 +12827,8 @@ int instantiate_all(SymbolTable& st,
                           /*alias_depth=*/0,
                           &inst_local_templates);
     }
+    };
+    scan_new_instances();
 
     // #2141 — requests a previous pass could not key yet go first.
     for (auto& d : registry.deferred_requests()) {
@@ -12777,7 +12839,9 @@ int instantiate_all(SymbolTable& st,
     registry.deferred_requests().clear();
 
     int created = 0;
-    while (!queue.empty()) {
+    for (;;) {
+        if (queue.empty()) scan_new_instances();
+        if (queue.empty()) break;
         Request req = std::move(queue.front());
         queue.pop_front();
 
@@ -12826,6 +12890,10 @@ int instantiate_all(SymbolTable& st,
             request_id = function_id.get();
         }
         DefaultFillScratch scratch{function_id.get()};
+        // [temp.inst]/2 — the classes whose size a non-type argument reads
+        // are instantiated here, and the argument is its value.
+        fold_nttp_args_reading_sizes(*req.template_decl, *request_id, st, registry.root_ast(),
+                                     alias_expanded_storage);
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *request_id,
@@ -13162,6 +13230,11 @@ void drain_pending_instances(SymbolTable& st,
             request_id = function_id.get();
         }
         DefaultFillScratch scratch{function_id.get()};
+        // [temp.inst]/2 — the classes whose size a non-type argument reads
+        // are instantiated here, and the argument is its value.
+        const ClassInstancesForLayout sizes(registry, diagnostics);
+        fold_nttp_args_reading_sizes(*req.template_decl, *request_id, st, registry.root_ast(),
+                                     alias_expanded_storage);
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *request_id,
@@ -13214,6 +13287,56 @@ void drain_pending_instances(SymbolTable& st,
         scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st,
                           &no_alias_index, &alias_expanded_storage);
     }
+}
+
+namespace {
+thread_local InstanceRegistry* g_layout_registry = nullptr;
+thread_local Diagnostics* g_layout_diagnostics = nullptr;
+thread_local int g_layout_instances_deep = 0;
+}  // namespace
+
+ClassInstancesForLayout::ClassInstancesForLayout(InstanceRegistry& registry,
+                                                 Diagnostics& diagnostics)
+    : prev_registry_(g_layout_registry), prev_diagnostics_(g_layout_diagnostics) {
+    g_layout_registry = &registry;
+    g_layout_diagnostics = &diagnostics;
+}
+
+ClassInstancesForLayout::~ClassInstancesForLayout() {
+    g_layout_registry = prev_registry_;
+    g_layout_diagnostics = prev_diagnostics_;
+}
+
+const Declaration* class_instance_for_layout(const Node& template_id, SymbolTable& st) {
+    // A size that needs a larger class of the same template, and so on.
+    constexpr int kMaxNested = 64;
+    if (!g_layout_registry || g_layout_instances_deep >= kMaxNested) return nullptr;
+    const Node* id = &template_id;
+    if (id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
+    if (!id || id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[0]
+        || !id->children[1] || !args_are_concrete(*id)) return nullptr;
+    const Declaration* primary = class_template_primary(*id->children[0]);
+    const Node* decl = primary ? primary->template_decl_node : nullptr;
+    const Node* cls = decl ? template_wrapped_decl(*decl) : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl || request_needs_outer_instance(*decl, st))
+        return nullptr;
+    NodePtr copy = deep_copy(*id);
+    DefaultFillScratch scratch{copy.get()};
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
+    if (fold_default_filled_nttp_args(*decl, *copy, st, g_layout_registry->root_ast())) {
+        mapping.clear();
+        packs.clear();
+        if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
+    }
+    if (request_key_is_dependent(mapping, packs)) return nullptr;
+    struct Deeper {
+        Deeper() { ++g_layout_instances_deep; }
+        ~Deeper() { --g_layout_instances_deep; }
+    } deeper;
+    return instantiate_on_demand(*decl, mapping, packs, st, *g_layout_registry,
+                                 *g_layout_diagnostics, g_layout_instances_deep);
 }
 
 Declaration* instantiate_on_demand(const Node& template_decl,

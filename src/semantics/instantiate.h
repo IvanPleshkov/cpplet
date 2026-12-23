@@ -734,6 +734,23 @@ Declaration* instantiate_on_demand(
     int depth = 1,
     int max_depth = 1024);
 
+// [temp.inst]/2 — `sizeof(Hold<long>)` needs the class complete, so it is
+// what instantiates it. The layout (ast_layout.cpp) asks
+// `class_instance_for_layout` for a class template-id with no instance yet;
+// it makes one only while a pass that can add to the registry holds this
+// guard, and answers null otherwise (a key or a lookup never files one).
+class ClassInstancesForLayout {
+public:
+    ClassInstancesForLayout(InstanceRegistry& registry, Diagnostics& diagnostics);
+    ~ClassInstancesForLayout();
+    ClassInstancesForLayout(const ClassInstancesForLayout&) = delete;
+    ClassInstancesForLayout& operator=(const ClassInstancesForLayout&) = delete;
+private:
+    InstanceRegistry* prev_registry_;
+    Diagnostics* prev_diagnostics_;
+};
+const Declaration* class_instance_for_layout(const Node& template_id, SymbolTable& st);
+
 // c6f4b — the instance `instantiate_on_demand(template_decl, mapping,
 // pack_mapping, outer_class_inst, …)` WOULD return, if it is already in
 // the registry; null otherwise (and for a still-dependent mapping).

@@ -14,6 +14,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -260,6 +261,8 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
             const Declaration* cls = canonical_class_decl(
                 class_decl_for_type(t, c.st, scope, /*registry=*/nullptr));
             const AstRecord* r = class_record(cls, c, depth + 1);
+            if (!r && (!cls || cls->is_template))
+                r = class_record(class_instance_for_layout(t, c.st), c, depth + 1);
             if (!r) return false;
             out = target::TypeShape{};
             out.kind = K::Record;

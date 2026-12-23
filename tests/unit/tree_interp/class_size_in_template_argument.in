@@ -1,0 +1,77 @@
+// [temp.arg.nontype], [temp.inst]/2: the size of a class in a non-type
+// template argument is its value, and a class template-id whose size is
+// asked is instantiated for it. The specialisation of that value is chosen
+// wherever the argument is written: in a function, a body of a template, a
+// default argument, a static member, an alias template, a trait.
+template<bool B> struct K { static constexpr int v = 1; using t = char; int get() { return 1; } };
+template<> struct K<true> { static constexpr int v = 2; using t = long long; int get() { return 2; } };
+template<int N> struct Size { using t = char; int get() { return 1; } };
+template<> struct Size<16> { using t = long long; int get() { return 2; } };
+template<bool B> constexpr int var = 1;
+template<> constexpr int var<true> = 2;
+template<bool B> int fun() { return 1; }
+template<> int fun<true>() { return 2; }
+template<bool B, class A, class C> struct cond { using type = A; };
+template<class A, class C> struct cond<false, A, C> { using type = C; };
+template<bool B, class T = void> struct enable {};
+template<class T> struct enable<true, T> { using type = T; };
+
+struct H { long long a, b; };
+template<class T> struct Hold { T a; T b; };
+template<class T> struct Nest : Hold<T> { Hold<T> more; };
+template<int N> struct Chars { char c[N % 3 + 1]; };
+
+template<class T> struct is16 { static constexpr bool value = sizeof(T) == 16; };
+template<class T> struct hold16 { static constexpr bool value = sizeof(Hold<T>) == 16; };
+template<class T> using by_trait = typename K<hold16<T>::value>::t;
+template<class T> using by_size = typename K<(sizeof(Nest<T>) > 31)>::t;
+
+template<class T, bool Small = (sizeof(T) <= 8)> struct Store { static constexpr int v = 1; int get() { return 1; } };
+template<class T> struct Store<T, false> { static constexpr int v = 2; int get() { return 2; } };
+
+template<class T, typename enable<(sizeof(T) > 8), int>::type = 0> int pick(T) { return 2; }
+template<class T, typename enable<(sizeof(T) <= 8), int>::type = 0> int pick(T) { return 1; }
+
+Size<sizeof(Hold<long long>)> global_hold;
+Size<sizeof(H)> global_plain;
+K<alignof(Hold<char>) == 1> global_align;
+
+template<class T> int body() {
+    int r = 0;
+    if (K<sizeof(Hold<T>) == 16>::v != 2) r |= 1;
+    if (fun<sizeof(Hold<T>) == 16>() != 2) r |= 2;
+    if (var<sizeof(Hold<T>) == 16> != 2) r |= 4;
+    if (sizeof(by_trait<T>) != 8) r |= 8;
+    if (sizeof(by_size<T>) != 8) r |= 16;
+    if (Store<Hold<T>>::v != 2) r |= 32;
+    typename cond<is16<Hold<T>>::value, int, char>::type x = 300;
+    if (x != 300) r |= 64;
+    return r;
+}
+
+int main() {
+    // A class, complete where it is named.
+    if (K<sizeof(H) == 16>::v != 2) return 50;
+    if (var<sizeof(H) == 16> != 2) return 51;
+    if (fun<sizeof(H) == 16>() != 2) return 52;
+    struct L { long long a, b; };
+    L l{};
+    Size<sizeof(l)> by_object;
+    if (by_object.get() != 2 || sizeof(typename Size<sizeof(L)>::t) != 8) return 53;
+    Store<H> plain;
+    if (plain.get() != 2 || pick(H{}) != 2 || pick(1) != 1) return 54;
+    // An instance nothing else names.
+    if (K<sizeof(Hold<long long>) == 16>::v != 2) return 55;
+    if (K<sizeof(Hold<char>) == 16>::v != 1) return 56;
+    if (var<sizeof(Hold<unsigned long long>) == 16> != 2) return 57;
+    if (sizeof(typename cond<sizeof(Chars<1>) == 1, char, int>::type) != 4) return 58;
+    if (sizeof(typename cond<is16<Chars<3>>::value, char, int>::type) != 4) return 59;
+    if (K<hold16<long long>::value>::v != 2) return 60;
+    if (K<sizeof(Nest<double>) == 32>::v != 2) return 61;
+    Store<Hold<long long>> held;
+    if (held.get() != 2 || pick(Hold<long long>{}) != 2) return 62;
+    if (global_hold.get() != 2 || global_plain.get() != 2 || global_align.get() != 2) return 63;
+    // In the body of a template.
+    if (int r = body<long long>()) return 64 + r % 50;
+    return 42;
+}
