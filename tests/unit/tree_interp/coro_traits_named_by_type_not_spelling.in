@@ -1,0 +1,103 @@
+// #3321 #3351 - [dcl.fct.def.coroutine]/4: the promise type is named by
+// `std::coroutine_traits<R, P1, ..., Pn>`, whose arguments are types: a
+// specialisation is found whatever alias or qualification spells them, and for a
+// member of a class template instance too.
+#include <coroutine>
+int which = 0;
+template <int N> struct P;
+struct R { using promise_type = P<1>; std::coroutine_handle<> h; };
+struct Bare { std::coroutine_handle<> h; };
+template <int N> struct P {
+    struct Out {
+        std::coroutine_handle<> h;
+        operator R() const { return R{h}; }
+        operator Bare() const { return Bare{h}; }
+    };
+    Out get_return_object() { which = N; return {std::coroutine_handle<P>::from_promise(*this)}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+};
+namespace n { struct X {}; enum class E { a }; using Y = X; namespace in { using Z = Y; } struct Q; }
+struct Q;
+template <class T> struct TT;
+template <class T> struct Part;
+using L3 = long;
+template <> struct std::coroutine_traits<R, L3> { using promise_type = P<2>; };
+template <> struct std::coroutine_traits<R, n::X> { using promise_type = P<3>; };
+template <> struct std::coroutine_traits<R, const n::E&> { using promise_type = P<4>; };
+template <> struct std::coroutine_traits<R, Q&, n::Y*> { using promise_type = P<5>; };
+template <> struct std::coroutine_traits<R, TT<int>&> { using promise_type = P<6>; };
+template <class... A> struct std::coroutine_traits<Bare, A...> { using promise_type = P<7>; };
+
+using LL = long;
+typedef LL LM;
+using RR = R;
+R k0(long) { co_return; }
+R k1(LL) { co_return; }
+RR k2(LM) { co_return; }
+R k3(int) { co_return; }
+R x1(n::X) { co_return; }
+R x2(n::in::Z) { co_return; }
+R e1(const n::E&) { co_return; }
+namespace n {
+R x3(X) { co_return; }
+R x4(in::Z) { co_return; }
+using C = const E;
+R e2(C& e) { co_return; }
+}
+struct Q {
+    using T = long;
+    using X = n::Y;
+    static R m(T) { co_return; }
+    R p(X*) { co_return; }
+    R out(X*);
+    static R shadow(X) { co_return; }
+};
+R Q::out(X*) { co_return; }
+template <class T> struct TT {
+    R m() { co_return; }
+    R c() const { co_return; }
+    static R s(T) { co_return; }
+    Bare b(long) const { co_return; }
+    static Bare bs(T) { co_return; }
+    template <class U> Bare bt(U) { co_return; }
+};
+template <class T> struct Part<T*> { Bare b(T) { co_return; } };
+template <class T> R fn(T) { co_return; }
+int of(int) { return which; }
+template <class C> int is(C c) { return which; }
+
+int main() {
+    if (k0(1), which != 2) return 50;
+    which = 0; if (k1(1), which != 2) return 51;
+    which = 0; if (k2(1), which != 2) return 52;
+    if (k3(1), which != 1) return 53;
+    if (x1({}), which != 3) return 54;
+    which = 0; if (x2({}), which != 3) return 55;
+    which = 0; if (n::x3({}), which != 3) return 56;
+    which = 0; if (n::x4({}), which != 3) return 57;
+    if (e1(n::E::a), which != 4) return 58;
+    which = 0; if (n::e2(n::E::a), which != 4) return 59;
+    if (Q::m(1), which != 2) return 60;
+    Q q; n::X x;
+    if (q.p(&x), which != 5) return 61;
+    which = 0; if (q.out(&x), which != 5) return 62;
+    if (Q::shadow(x), which != 3) return 63;
+    TT<int> t; TT<char> u; TT<long> l;
+    if (t.m(), which != 6) return 64;
+    if (u.m(), which != 1) return 65;
+    which = 0; if (t.c(), which != 1) return 66;
+    if (l.s(1), which != 2) return 67;
+    if (t.s(1), which != 1) return 68;
+    if (t.b(1), which != 7) return 69;
+    which = 0; if (TT<int>::bs(1), which != 7) return 70;
+    which = 0; if (t.bt('a'), which != 7) return 71;
+    Part<int*> pt;
+    which = 0; if (pt.b(1), which != 7) return 72;
+    if (fn(LL(1)), which != 2) return 73;
+    if (fn(1), which != 1) return 74;
+    if (fn(x), which != 3) return 75;
+    return 42;
+}

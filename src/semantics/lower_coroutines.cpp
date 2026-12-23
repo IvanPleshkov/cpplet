@@ -7076,6 +7076,7 @@ struct TraitsSpecialisation {
     const Node* args = nullptr;                // its TemplateArgList
     std::vector<std::string_view> params;      // its template parameters' names
     std::vector<bool> param_is_pack;
+    NodePtr canonical;                         // `args`, in one spelling
 };
 std::vector<TraitsSpecialisation> traits_specialisations;
 std::unordered_map<const Node*, NodePtr> traits_promise_fns;
@@ -7084,6 +7085,147 @@ std::unordered_map<const Node*, NodePtr> traits_promise_fns;
 // unnamed one is empty).
 bool traits_before_scopes = false;
 std::vector<std::string_view> traits_owner_path;
+
+using ScopePath = std::vector<std::string_view>;
+const Node* traits_root = nullptr;   // the translation unit
+
+// One spelling of a type for the comparison with a specialisation's
+// arguments: an alias is the type it names, a class or an enumeration is
+// spelled by its full path. Read from the tree by name, because the frames are
+// made before scopes exist; a name that is not found that way stays as it is
+// written, which proves nothing.
+struct TypeSpeller {
+    const std::vector<std::string_view>& shield;   // template parameters
+
+    // What `name` declares directly in the namespace or class at `path`.
+    struct Found {
+        const Node* alias = nullptr;    // the type of a typedef or `using`
+        bool scope = false;             // a class, an enumeration, a namespace
+        bool is_template = false;
+        ScopePath path;                 // where it is declared
+    };
+
+    static const Node* named_child(const Node& n) {
+        for (const NodePtr& c : n.children)
+            if (c && c->kind == NodeKind::NameRef) return c.get();
+        return nullptr;
+    }
+
+    static void bodies_at(const Node& body, const ScopePath& path, std::size_t at,
+                          std::vector<const Node*>& out) {
+        if (at == path.size()) {
+            out.push_back(&body);
+            return;
+        }
+        for (const NodePtr& c : body.children) {
+            const Node* d = c.get();
+            if (d && d->kind == NodeKind::TemplateDecl && !d->children.empty())
+                d = d->children.back().get();
+            if (!d || (d->kind != NodeKind::NamespaceDecl && d->kind != NodeKind::ClassDecl)
+                || d->children.empty() || !d->children[0]
+                || d->children[0]->kind != NodeKind::NameRef || d->children[0]->text != path[at])
+                continue;
+            for (const NodePtr& b : d->children)
+                if (b && (b->kind == NodeKind::NamespaceBody || b->kind == NodeKind::ClassBody))
+                    bodies_at(*b, path, at + 1, out);
+        }
+    }
+
+    static bool find_in(const ScopePath& path, std::string_view name, Found& out) {
+        std::vector<const Node*> bodies;
+        if (traits_root) bodies_at(*traits_root, path, 0, bodies);
+        for (const Node* b : bodies)
+            for (const NodePtr& c : b->children) {
+                const Node* d = c.get();
+                const bool is_template = d && d->kind == NodeKind::TemplateDecl
+                                         && !d->children.empty();
+                if (is_template) d = d->children.back().get();
+                if (!d) continue;
+                const bool alias = d->kind == NodeKind::UsingAliasDecl && d->children.size() == 2;
+                const bool typedef_ = d->kind == NodeKind::TypedefDecl && d->children.size() == 2;
+                if (!alias && !typedef_ && d->kind != NodeKind::ClassDecl
+                    && d->kind != NodeKind::EnumDecl && d->kind != NodeKind::NamespaceDecl)
+                    continue;
+                const Node* nm = typedef_ ? d->children[1].get()
+                                          : d->children.empty() ? nullptr : d->children[0].get();
+                if (!nm || nm->kind != NodeKind::NameRef || nm->text != name) continue;
+                out.alias = alias ? d->children[1].get() : typedef_ ? d->children[0].get() : nullptr;
+                out.scope = !out.alias;
+                out.is_template = is_template;
+                out.path = path;
+                return true;
+            }
+        return false;
+    }
+
+    // The names of `n`, or empty when one is no plain name.
+    static ScopePath components(const Node& n) {
+        ScopePath out;
+        if (n.kind == NodeKind::NameRef) {
+            out.push_back(n.text);
+        } else if (n.kind == NodeKind::QualifiedName) {
+            for (const NodePtr& c : n.children) {
+                if (!c || c->kind != NodeKind::NameRef) return {};
+                out.push_back(c->text);
+            }
+        }
+        return out;
+    }
+
+    bool look_up(const Node& n, const ScopePath& from, Found& out, int depth) const {
+        ScopePath names = components(n);
+        if (!names.empty() && names[0].empty()) names.erase(names.begin());   // `::T`
+        if (names.empty()) return false;
+        bool found = false;
+        for (std::size_t k = from.size() + 1; !found && k-- > 0;) {
+            const ScopePath at(from.begin(), from.begin() + static_cast<std::ptrdiff_t>(k));
+            found = find_in(at, names[0], out);
+            // The injected class name.
+            if (!found && k > 0 && from[k - 1] == names[0]) {
+                const ScopePath outer(at.begin(), at.end() - 1);
+                found = find_in(outer, names[0], out);
+            }
+        }
+        for (std::size_t i = 1; found && i < names.size(); ++i) {
+            ScopePath in;
+            if (out.alias) {
+                if (out.is_template || depth > 16) return false;
+                Found cls;
+                if (!look_up(*out.alias, out.path, cls, depth + 1) || !cls.scope) return false;
+                in = cls.path;
+                in.push_back(components(*out.alias).back());
+            } else {
+                in = out.path;
+                in.push_back(names[i - 1]);
+            }
+            out = Found{};
+            found = find_in(in, names[i], out);
+        }
+        return found;
+    }
+
+    NodePtr spell(const Node& t, const ScopePath& from, int depth = 0) const {
+        if (depth > 32) return deep_copy(t);
+        if (t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName) {
+            if (t.kind == NodeKind::NameRef
+                && std::find(shield.begin(), shield.end(), t.text) != shield.end())
+                return deep_copy(t);
+            Found f;
+            if (!look_up(t, from, f, 0)) return deep_copy(t);
+            if (f.alias) return f.is_template ? deep_copy(t) : spell(*f.alias, f.path, depth + 1);
+            const ScopePath names = components(t);
+            if (f.path.empty()) return make_name_ref(names.back(), t);
+            auto q = make_node(NodeKind::QualifiedName, t);
+            for (std::string_view p : f.path) q->children.push_back(make_name_ref(p, t));
+            q->children.push_back(make_name_ref(names.back(), t));
+            return q;
+        }
+        NodePtr out = deep_copy(t);
+        for (NodePtr& c : out->children)
+            if (c) c = spell(*c, from, depth + 1);
+        return out;
+    }
+};
 
 bool names_coroutine_traits(const Node& n) {
     const Node* h = &n;
@@ -7105,7 +7247,7 @@ const Node* traits_specialisation_args(const Node& cd) {
 
 // Every specialisation of `coroutine_traits` in `n`, with the template
 // parameters of the declaration that introduces it.
-void collect_traits_specialisations(const Node& n) {
+void collect_traits_specialisations(const Node& n, ScopePath& path) {
     switch (n.kind) {
         case NodeKind::FuncDef: case NodeKind::CtorDef: case NodeKind::DtorDef:
         case NodeKind::Block:
@@ -7128,6 +7270,7 @@ void collect_traits_specialisations(const Node& n) {
                     spec.param_is_pack.push_back(tp && tp->is_pack);
                 }
             }
+            spec.canonical = TypeSpeller{spec.params}.spell(*args, path);
             traits_specialisations.push_back(std::move(spec));
             return;
         }
@@ -7135,11 +7278,18 @@ void collect_traits_specialisations(const Node& n) {
     if (const Node* args = traits_specialisation_args(n)) {
         TraitsSpecialisation spec;
         spec.args = args;
+        spec.canonical = TypeSpeller{spec.params}.spell(*args, path);
         traits_specialisations.push_back(std::move(spec));
         return;
     }
+    const bool enters = n.kind == NodeKind::NamespaceDecl || n.kind == NodeKind::ClassDecl;
+    if (enters)
+        path.push_back(!n.children.empty() && n.children[0]
+                               && n.children[0]->kind == NodeKind::NameRef
+                           ? n.children[0]->text : std::string_view{});
     for (const NodePtr& c : n.children)
-        if (c) collect_traits_specialisations(*c);
+        if (c) collect_traits_specialisations(*c, path);
+    if (enters) path.pop_back();
 }
 
 // The type a parameter contributes to the trait's arguments: its declared
@@ -7274,7 +7424,7 @@ bool traits_specialisation_matches(const TraitsSpecialisation& spec,
         return true;
     };
     std::size_t i = 0;
-    const auto& args = spec.args->children;
+    const auto& args = spec.canonical->children;
     for (std::size_t k = 0; k < args.size(); ++k) {
         const Node* a = args[k].get();
         if (!a) return false;
@@ -7306,6 +7456,21 @@ NodePtr traits_promise_name(const std::vector<const Node*>& sig, const Node& src
     return qn;
 }
 
+constexpr std::string_view kTraitsAlias = "__cpplet_coro_traits";
+
+// The arguments of the trait the body of `fd` names, or null.
+const Node* traits_named_in(const Node& fd) {
+    if (fd.children.size() < 4 || !fd.children[3] || fd.children[3]->children.empty()) return nullptr;
+    const Node* a = fd.children[3]->children[0].get();
+    if (!a || a->kind != NodeKind::UsingAliasDecl || a->children.size() != 2 || !a->children[0]
+        || a->children[0]->text != kTraitsAlias || !a->children[1]
+        || a->children[1]->kind != NodeKind::QualifiedName || a->children[1]->children.empty())
+        return nullptr;
+    const Node* t = a->children[1]->children[0].get();
+    return t && t->kind == NodeKind::TemplateId && t->children.size() == 2 ? t->children[1].get()
+                                                                          : nullptr;
+}
+
 // `std::coroutine_traits<R, P1, …, Pn>::promise_type` for the coroutine
 // `fd` — a member of the class at the end of its owner path when `member`
 // and it has an implicit object parameter — when a user specialisation
@@ -7316,13 +7481,26 @@ NodePtr traits_promise_type(SymbolTable& st, const Node& fd, const Node& return_
     if (matches) *matches = false;
     if (traits_specialisations.empty()) return nullptr;
     NodePtr object;
-    if (member && !ast_helpers::has_explicit_object_parameter(fd)) {
-        object = implicit_object_type(
-            fd, traits_before_scopes ? traits_owner_path : scope_owner_path(st, fd));
-        if (!object) return nullptr;
+    std::vector<const Node*> written, sig;
+    if (const Node* args = traits_named_in(fd)) {
+        // An instance: its template named the trait (`name_traits_in_templates`).
+        for (const NodePtr& a : args->children)
+            if (a) written.push_back(a.get());
+    } else {
+        if (member && !ast_helpers::has_explicit_object_parameter(fd)) {
+            object = implicit_object_type(
+                fd, traits_before_scopes ? traits_owner_path : scope_owner_path(st, fd));
+            if (!object) return nullptr;
+        }
+        if (!trait_signature(fd, return_type, object.get(), written)) return nullptr;
     }
-    std::vector<const Node*> sig;
-    if (!trait_signature(fd, return_type, object.get(), sig)) return nullptr;
+    const ScopePath from = traits_before_scopes ? traits_owner_path : scope_owner_path(st, fd);
+    static const std::vector<std::string_view> no_shield;
+    std::vector<NodePtr> canonical;
+    for (const Node* t : written) {
+        canonical.push_back(TypeSpeller{no_shield}.spell(*t, from));
+        sig.push_back(canonical.back().get());
+    }
     bool matched = false;
     for (const TraitsSpecialisation& spec : traits_specialisations)
         if (traits_specialisation_matches(spec, sig)) matched = true;
@@ -7341,13 +7519,52 @@ NodePtr traits_promise_type(SymbolTable& st, const Node& fd, const Node& return_
                ? std::move(name) : nullptr;
 }
 
+// The type of the implicit object parameter of `fd` in the class template
+// `head` (`TT<T…>`, spelled with its own parameters), as `implicit_object_type`.
+NodePtr implicit_object_of(const Node& fd, const Node& head) {
+    static const std::vector<std::string_view> one{"C"};
+    NodePtr t = implicit_object_type(fd, one);
+    if (!t) return nullptr;
+    NodePtr* slot = &t->children[0];
+    if ((*slot)->kind == NodeKind::QualifiedType) slot = &(*slot)->children[0];
+    *slot = deep_copy(head);
+    return t;
+}
+
+// `TT<T, U...>` of the class template declared by `td`.
+NodePtr class_template_id(const Node& td, const Node& cls) {
+    if (cls.children.empty() || !cls.children[0]) return nullptr;
+    if (cls.children[0]->kind == NodeKind::TemplateId) return deep_copy(*cls.children[0]);
+    if (cls.children[0]->kind != NodeKind::NameRef) return nullptr;
+    auto args = make_node(NodeKind::TemplateArgList, cls);
+    for (const NodePtr& l : td.children) {
+        if (!l || l->kind != NodeKind::TemplateParamList) continue;
+        for (const NodePtr& tp : l->children) {
+            const Node* nm = tp ? TypeSpeller::named_child(*tp) : nullptr;
+            if (!nm) return nullptr;
+            NodePtr a = make_name_ref(nm->text, cls);
+            if (tp->is_pack) {
+                auto pack = make_node(NodeKind::PackExpansion, cls);
+                pack->children.push_back(std::move(a));
+                a = std::move(pack);
+            }
+            args->children.push_back(std::move(a));
+        }
+    }
+    if (args->children.empty()) return nullptr;
+    auto id = make_node(NodeKind::TemplateId, cls);
+    id->children.push_back(deep_copy(*cls.children[0]));
+    id->children.push_back(std::move(args));
+    return id;
+}
+
 // Name the trait of every coroutine TEMPLATE in the tree in its own body
 // (`using __cpplet_coro_traits = std::coroutine_traits<R, P1, …>::
 // promise_type;`), so that an instance of it instantiates the trait for its
 // own signature like any type its body names. Only in a program that
-// specialises the trait. A member of a class template is not named: its
-// object parameter's type is no name before instantiation.
-void name_traits_in_templates(Node& n) {
+// specialises the trait. A member of a class template (`owner`: `TT<T…>`) is
+// such a template too, whether or not it has parameters of its own.
+void name_traits_in_templates(Node& n, const Node* owner = nullptr) {
     for (NodePtr& c : n.children) {
         if (!c) continue;
         if (c->kind == NodeKind::NamespaceDecl) {
@@ -7360,6 +7577,7 @@ void name_traits_in_templates(Node& n) {
             continue;
         }
         if (c->kind == NodeKind::ClassDecl) {
+            if (owner) continue;   // its type is no name here
             const bool named = !c->children.empty() && c->children[0]
                                && c->children[0]->kind == NodeKind::NameRef;
             traits_owner_path.push_back(named ? c->children[0]->text : std::string_view{});
@@ -7368,9 +7586,21 @@ void name_traits_in_templates(Node& n) {
             traits_owner_path.pop_back();
             continue;
         }
-        if (c->kind != NodeKind::TemplateDecl || c->children.empty() || !c->children.back())
+        Node* fd = c.get();
+        if (c->kind == NodeKind::TemplateDecl) {
+            if (c->children.empty() || !c->children.back()) continue;
+            fd = c->children.back().get();
+            if (fd->kind == NodeKind::ClassDecl) {
+                if (owner) continue;
+                NodePtr id = class_template_id(*c, *fd);
+                for (NodePtr& cc : fd->children)
+                    if (id && cc && cc->kind == NodeKind::ClassBody)
+                        name_traits_in_templates(*cc, id.get());
+                continue;
+            }
+        } else if (!owner) {
             continue;
-        Node* fd = c->children.back().get();
+        }
         bool is_static = false;
         if (fd->kind == NodeKind::DeclModifierList && !fd->children.empty()) {
             for (const NodePtr& m : fd->children)
@@ -7387,13 +7617,14 @@ void name_traits_in_templates(Node& n) {
         NodePtr object;
         if (n.kind == NodeKind::ClassBody && !is_static
             && !ast_helpers::has_explicit_object_parameter(*fd)) {
-            object = implicit_object_type(*fd, traits_owner_path);
+            object = owner ? implicit_object_of(*fd, *owner)
+                           : implicit_object_type(*fd, traits_owner_path);
             if (!object) continue;
         }
         std::vector<const Node*> sig;
         if (!trait_signature(*fd, *fd->children[0], object.get(), sig)) continue;
         auto alias = make_node(NodeKind::UsingAliasDecl, *fd->children[3]);
-        alias->children.push_back(make_name_ref("__cpplet_coro_traits", *fd->children[3]));
+        alias->children.push_back(make_name_ref(kTraitsAlias, *fd->children[3]));
         alias->children.push_back(traits_promise_name(sig, *fd->children[3]));
         auto& stmts = fd->children[3]->children;
         stmts.insert(stmts.begin(), std::move(alias));
@@ -7800,7 +8031,9 @@ void synth_coroutine_frames(SymbolTable& st, Node& root) {
     traits_promise_fns.clear();
     name_unnamed_coroutine_params(st, root);
     traits_specialisations.clear();
-    collect_traits_specialisations(root);
+    traits_root = &root;
+    ScopePath path;
+    collect_traits_specialisations(root, path);
     traits_owner_path.clear();
     if (!traits_specialisations.empty()) name_traits_in_templates(root);
     traits_before_scopes = true;
