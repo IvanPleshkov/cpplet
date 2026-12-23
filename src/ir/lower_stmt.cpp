@@ -3747,6 +3747,24 @@ static bool unstampable_fill_of(const IrNode& n, const Variable* v) {
     return target.kind == IrKind::VarRef && target.var_ref == v;
 }
 
+// The statement that builds slot `v` in place inside an expression, the
+// shape of a converted argument: `ExprBlock{ VarDecl v; v.T(args); … }`.
+// The declaration names the storage; the object exists when the statement
+// is done.
+static IrNode* in_place_ctor_statement(IrNode& block, const Variable* v) {
+    if (block.kind != IrKind::ExprBlock || block.children.size() < 2) return nullptr;
+    const IrNode* decl = block.children[0].get();
+    IrNode* stmt = block.children[1].get();
+    if (!decl || decl->kind != IrKind::VarDecl || decl->var_ref != v
+        || (!decl->children.empty() && decl->children[0])
+        || !stmt || stmt->kind != IrKind::ExprStmt || stmt->children.size() != 1
+        || !stmt->children[0] || stmt->children[0]->kind != IrKind::Call
+        || !unstampable_fill_of(*stmt->children[0], v)) {
+        return nullptr;
+    }
+    return stmt;
+}
+
 // #1184 — see lower_internal.h. The walk stays inside the
 // full-expression's own tree: `cleanup` lists hold destruction, never
 // construction, and a nested frame that already closed carries its own
@@ -3773,6 +3791,10 @@ void Lowerer::note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
     // arm and a `Materialize` in the other, and an arm left unstamped
     // would leave the slot unarmed and leak.
     auto walk = [&](auto&& self, IrNode& n) -> void {
+        if (IrNode* built = in_place_ctor_statement(n, v)) {
+            fills.push_back(built);
+            return;
+        }
         if (unstampable_fill_of(n, v)) { unstampable = true; return; }
         if (n.var_ref == v
             && (construct_calls_ctor(n) || n.kind == IrKind::Materialize)) {

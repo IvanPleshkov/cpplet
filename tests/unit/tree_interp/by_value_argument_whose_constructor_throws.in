@@ -1,0 +1,45 @@
+// [except.ctor]/3: the parameter object of a by-value parameter that a
+// converting constructor builds exists once that constructor is done; one
+// that exits by an exception leaves nothing to destroy. Every constructor
+// and call of each shape throws in its turn. Expected: g++ and clang++.
+#include <iostream>
+int left_ = 0;
+void tick(int k) { if (--left_ == 0) { std::cout << "!" << k << " "; throw k; } }
+struct S { int v; S(int a) : v(a) { tick(a); std::cout << "+" << v << " "; } S(const S& o) : v(o.v + 100) { tick(v); std::cout << "c" << v << " "; } ~S() { std::cout << "-" << v << " "; } };
+struct A { S a; int n; S c; };
+int byval(S s) { tick(s.v); return s.v; }
+void take(const S&) {}
+void run(int w) {
+    switch (w) {
+        case 0: { byval(1); break; }
+        case 1: { int x = byval(1); break; }
+        case 2: { S s(byval(1)); break; }
+        case 3: { S s = byval(1); break; }
+        case 4: { const S& s = S(byval(1)); break; }
+        case 5: { int x = byval(byval(1)); break; }
+        case 6: { S s(1); byval(s); break; }
+        case 7: { S s(1); S t(byval(s)); break; }
+        case 8: { take(S(byval(1))); break; }
+        case 9: { byval(S(1)); break; }
+        case 10: { S t(byval(S(1))); break; }
+        case 11: { if (byval(1)) std::cout << "y"; break; }
+        case 12: { new int(byval(1)); break; }
+        case 13: { A a{1, 2, S(3)}; break; }
+        case 14: { byval(byval(byval(1))); break; }
+        case 15: { S a[2] = {S(1).v, S(2).v}; break; }
+        case 16: { throw byval(1); }
+        case 17: { int x = byval(S(2).v); break; }
+        case 18: { delete new S(byval(1)); break; }
+        case 19: { auto l = [s = S(byval(1))] { return s.v; }; l(); break; }
+    }
+}
+int main() {
+    for (int w = 0; w < 20; ++w)
+        for (int n = 1; n < 6; ++n) {
+            left_ = n;
+            std::cout << w << "." << n << ": ";
+            try { run(w); } catch (int i) { std::cout << "i" << i; } catch (S& s) { std::cout << "S" << s.v; }
+            std::cout << "\n";
+        }
+    return 42;
+}
