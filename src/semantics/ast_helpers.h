@@ -272,6 +272,13 @@ inline const Node* nonstatic_data_member(const Node* member) {
     return nullptr;
 }
 
+// A member declared under one of these names is static with or without the
+// keyword ([class.free]/1).
+inline bool names_allocation_function(const Node* name) {
+    return name && name->kind == NodeKind::OperatorName
+           && (name->keyword_id == KeywordId::New || name->keyword_id == KeywordId::Delete);
+}
+
 // The declared-type slot of the `index`-th field-like data member of a
 // class definition, in declaration order, or null when `class_decl_ast`
 // is not a `ClassDecl` / has no body / has fewer members. Field-like

@@ -1,0 +1,89 @@
+// [class.free]/1: a member `operator new` / `operator delete` is static, with
+// or without the keyword: it gets no `this`.
+#include <cstddef>
+#include <new>
+
+int size_seen, freed, tag_seen;
+
+struct N {
+    int a, b;
+    N(int x) : a(x), b(x + 1) {}
+    void* operator new(std::size_t n) { size_seen = (int)n; return ::operator new(n); }
+    void operator delete(void* p) { ++freed; ::operator delete(p); }
+};
+struct D : N { int c = 3; D() : N(7) {} };
+
+struct Sized {
+    long v[3];
+    void* operator new(std::size_t n) { return ::operator new(n); }
+    void operator delete(void* p, std::size_t n) { size_seen = (int)n; ++freed; ::operator delete(p); }
+};
+
+struct Tagged {
+    int a;
+    Tagged(int x) : a(x) { if (x < 0) throw x; }
+    void* operator new(std::size_t n, int k) { tag_seen = k; return ::operator new(n); }
+    void operator delete(void* p, int k) { tag_seen = -k; ::operator delete(p); }
+    void operator delete(void* p) { ++freed; ::operator delete(p); }
+};
+
+struct Arr {
+    int a = 5;
+    ~Arr() {}
+    void* operator new[](std::size_t n) { size_seen = (int)n; return ::operator new(n); }
+    void operator delete[](void* p) { ++freed; ::operator delete(p); }
+};
+
+struct Outside {
+    int a = 9;
+    void* operator new(std::size_t n);
+    void operator delete(void* p);
+};
+void* Outside::operator new(std::size_t n) { size_seen = (int)n; return ::operator new(n); }
+void Outside::operator delete(void* p) { ++freed; ::operator delete(p); }
+
+template <class T> struct Box {
+    T t;
+    Box(T v) : t(v) {}
+    void* operator new(std::size_t n) { size_seen = (int)n; return ::operator new(n); }
+    void operator delete(void* p) { ++freed; ::operator delete(p); }
+};
+
+int main() {
+    N* n = new N(3);
+    if (size_seen != (int)sizeof(N) || n->a != 3 || n->b != 4) return 50;
+    delete n;
+    if (freed != 1) return 51;
+    D* d = new D;
+    if (size_seen != (int)sizeof(D) || d->a != 7 || d->c != 3) return 52;
+    delete d;
+    if (freed != 2) return 53;
+    size_seen = 0;
+    Sized* s = new Sized;
+    s->v[2] = 1;
+    delete s;
+    if (freed != 3 || size_seen != (int)sizeof(Sized)) return 54;
+    Tagged* t = new (6) Tagged(2);
+    if (tag_seen != 6 || t->a != 2) return 55;
+    delete t;
+    if (freed != 4) return 56;
+    try { t = new (8) Tagged(-1); return 57; } catch (int e) { if (e != -1) return 58; }
+    if (tag_seen != -8) return 59;
+    Arr* a = new Arr[3];
+    if (size_seen < (int)(3 * sizeof(Arr)) || a[2].a != 5) return 60;
+    delete[] a;
+    if (freed != 5) return 61;
+    Outside* o = new Outside;
+    if (size_seen != (int)sizeof(Outside) || o->a != 9) return 62;
+    delete o;
+    if (freed != 6) return 63;
+    auto* b = new Box<double>(1.5);
+    if (size_seen != (int)sizeof(Box<double>) || b->t != 1.5) return 64;
+    delete b;
+    if (freed != 7) return 65;
+    void* raw = N::operator new(24);
+    if (size_seen != 24) return 66;
+    N::operator delete(raw);
+    if (freed != 8) return 67;
+    return 42;
+}
