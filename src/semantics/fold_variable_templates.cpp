@@ -1307,7 +1307,7 @@ const Node* class_template_for_use(
                            maps.st->primary_for_template_decl(tdecl), maps.st)
                      : nullptr;
     };
-    if (mapped && owner(mapped) == pinned) return mapped;
+    if (mapped && owner(mapped) == pinned && class_template_has_body(mapped)) return mapped;
     const Node* pick = nullptr;
     bool found = false;
     if (auto it = maps.collected->class_templates_all.find(template_id_name(tid));
@@ -2905,11 +2905,31 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
     shadow.insert(shadow.end(), deferred.begin(), deferred.end());
 }
 
+// The copy of `n::g(N)` has lost its pin, and nothing resolves it again before the
+// arguments are folded.
+void pin_qualified_constant_calls(Node& n, SymbolTable& st, const Scope* from) {
+    for (auto& c : n.children)
+        if (c) pin_qualified_constant_calls(*c, st, from);
+    if (n.kind != NodeKind::CallExpr || n.resolved_decl || n.children.size() != 2 || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName || n.children[0]->resolved_decl
+        || n.children[0]->children.empty() || !n.children[0]->children.back()
+        || n.children[0]->children.back()->kind != NodeKind::NameRef
+        || n.children[0]->children.back()->resolved_decl || any_dependent_name_ref(n)) return;
+    const SelectedDefinition def = constexpr_definition_of_call(st, n, const_cast<Scope*>(from));
+    if (def.function) n.children[0]->resolved_decl = const_cast<Declaration*>(def.function);
+}
+
 // Applies the rewrite to a lifted initializer `tree` of class `cd`.
 NodePtr requalify_lifted_initializer(NodePtr tree, const Node& cd,
                                      const Node* init, const Node& head,
                                      const SubstitutionMap& mapping,
-                                     const SubstitutionPackMap& pack_map, const target::TargetInfo& ti) {
+                                     const SubstitutionPackMap& pack_map, const target::TargetInfo& ti,
+                                     SymbolTable* st = nullptr) {
+    const Node* name = head.children.empty() ? nullptr : head.children[0].get();
+    if (name && !name->resolved_decl && name->kind == NodeKind::QualifiedName
+        && !name->children.empty()) name = name->children.back().get();
+    if (st && name && name->resolved_decl && name->resolved_decl->owning_scope)
+        pin_qualified_constant_calls(*tree, *st, name->resolved_decl->owning_scope);
     const ClassScopeNames names = class_scope_names(cd, init);
     if (names.aliases.empty() && names.members.empty() && names.member_templates.empty())
         return tree;
@@ -3541,7 +3561,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     if (is_member_initializer_of(*cd, expr)) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
                                                 expr, head, mapping,
-                                                pack_map, *maps.ti);
+                                                pack_map, *maps.ti, maps.st);
     }
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
@@ -4239,10 +4259,55 @@ NodePtr try_inline_class_member(
             head_raw = inlined_owner.get();
         }
     }
+    // `D<long>::period::den` or `ms::period::den`, `period` an alias of
+    // another class.
+    if (const Node* const step = qname.children.size() >= 3
+            ? qname.children[qname.children.size() - 2].get() : nullptr;
+        step && step->kind == NodeKind::NameRef && !step->resolved_decl) {
+        const std::size_t n = qname.children.size();
+        const Node* owner = alias_head_target(
+            qname.children[n - 3].get(), n >= 4 ? qname.children[n - 4].get() : nullptr, maps);
+        if (owner && owner->kind != NodeKind::TemplateId)
+            owner = canonical::peel_alias_target(*owner);   // `using ms = std::chrono::…;`
+        if (owner && owner->kind == NodeKind::TemplateId) {
+            NodePtr named = std::make_unique<Node>();
+            named->kind = NodeKind::QualifiedName;
+            named->start_loc = qname.start_loc;
+            named->end_loc = qname.end_loc;
+            named->children.push_back(deep_copy(*owner));
+            named->children.push_back(deep_copy(*qname.children[n - 2]));
+            bool found = false;
+            for (int hops = 0; hops < 32 && named->kind == NodeKind::QualifiedName; ++hops) {
+                NodePtr next = try_inline_type_alias(*named, maps, /*any_member=*/true);
+                if (!next) break;
+                named = std::move(next);
+                found = true;
+                if (named->kind != NodeKind::TemplateId)
+                    if (const Node* const target = canonical::peel_alias_target(*named))
+                        named = deep_copy(*target);   // `std::milli`
+            }
+            if (found && named->kind == NodeKind::NameRef) {
+                auto member = std::make_unique<Node>();
+                member->kind = NodeKind::QualifiedName;
+                member->start_loc = qname.start_loc;
+                member->end_loc = qname.end_loc;
+                member->children.push_back(std::move(named));
+                member->children.push_back(deep_copy(leaf));
+                const Declaration* const d = static_member_of_plain_class(*member);
+                if (!d) return nullptr;
+                member->children.back()->resolved_decl = const_cast<Declaration*>(d);
+                return member;
+            }
+            if (found) {
+                inlined_owner = std::move(named);
+                head_raw = inlined_owner.get();
+            }
+        }
+    }
     // `O<long>::In::value`: the member classes between the specialisation and
     // the member, outermost first.
     std::vector<const Node*> member_classes;
-    if (head_raw && head_raw->kind == NodeKind::NameRef) {
+    if (head_raw && head_raw->kind == NodeKind::NameRef && !inlined_owner) {
         std::size_t k = qname.children.size() - 1;
         while (k > 0 && qname.children[k - 1]
                && qname.children[k - 1]->kind == NodeKind::NameRef) {
@@ -4534,7 +4599,7 @@ NodePtr try_inline_class_member(
     // `inline_value_alias_expr`.
     if (member_classes.empty() || from_member_spec) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
-                                                head, mapping, pack_map, *maps.ti);
+                                                head, mapping, pack_map, *maps.ti, maps.st);
     } else {
         // The names of the member class hide those of the class around it.
         // Those in between are not looked for.
@@ -4544,9 +4609,9 @@ NodePtr try_inline_class_member(
         inner.children.push_back(deep_copy(head));
         for (const Node* name : member_classes) inner.children.push_back(deep_copy(*name));
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
-                                                inner, mapping, pack_map, *maps.ti);
+                                                inner, mapping, pack_map, *maps.ti, maps.st);
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *outer_cd, nullptr,
-                                                head, mapping, pack_map, *maps.ti);
+                                                head, mapping, pack_map, *maps.ti, maps.st);
         flatten_qualified_names(*sub.tree);
     }
     sub.tree->start_loc = qname.start_loc;

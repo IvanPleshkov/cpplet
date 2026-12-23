@@ -1,0 +1,45 @@
+// The constant of a class that a member alias of a specialisation names
+// (`ms::period::den`), as an enumerator's value and as an argument of an
+// explicit specialisation.
+template <int K> struct S { static constexpr int k = 0; };
+template <int A, int B = 1> struct R { static constexpr int den = A; };
+template <class T, class P = R<1>> class D;
+template <class T, class P> class D { public: using period = P; };
+using milli = R<1000>;
+using mi = milli;
+using ms = D<long, mi>;
+enum E { a = ms::period::den };
+template <> struct S<ms::period::den> { static constexpr int k = 1; };
+template <> struct S<D<int>::period::den> { static constexpr int k = 2; };
+
+// The alias names an ordinary class.
+struct P { static constexpr int den = 7; };
+template <class T> struct Q { using period = P; };
+template <> struct S<Q<int>::period::den> { static constexpr int k = 3; };
+
+// Two classes with a member alias of the same name.
+struct X { using period = R<5>; };
+template <class T> struct Y { using period = R<6>; };
+using y = Y<int>;
+template <> struct S<y::period::den> { static constexpr int k = 4; };
+template <> struct S<X::period::den> { static constexpr int k = 5; };
+
+// The initialiser calls a function by a qualified name: the one found from
+// the class.
+namespace n { constexpr long g(long) { return 5; } }
+namespace m {
+namespace n { constexpr long g(long) { return 1; } }
+template <long N> struct V { static constexpr long den = N / n::g(N); };
+}
+template <> struct S<m::V<2000>::den> { static constexpr int k = 6; };
+
+int main() {
+  if (a != 1000) return 50;
+  if (S<1000>::k != 1) return 51;
+  if (S<1>::k != 2) return 52;
+  if (S<7>::k != 3) return 53;
+  if (S<6>::k != 4) return 54;
+  if (S<5>::k != 5) return 55;
+  if (S<2000>::k != 6) return 56;
+  return 42;
+}
