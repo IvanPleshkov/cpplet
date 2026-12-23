@@ -155,6 +155,17 @@ RefPtrProof ref_to_pointer_proof(const Node& p, std::size_t i) {
     return RefPtrProof::None;
 }
 
+// Slot `i` starts the init-statement of a `for` header: the first slot of a
+// paren group with a `;` of its own. `T **p = &q` there is the declaration a
+// block would hold ([stmt.for]/1, [stmt.ambig]/1).
+bool opens_for_header(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::ParenGroup || peek_prev_alive(p, i)) return false;
+    for (std::size_t k = i; k < p.children.size(); ++k) {
+        if (is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return true;
+    }
+    return false;
+}
+
 // `[Type, *, Name, term]` → consume `[Type, *]` into a `PointerType`,
 // leaving the Name (and trailing terminator) for `var-decl` /
 // `param-list` to pick up. Two context checks keep this from firing
@@ -212,7 +223,9 @@ public:
                     int end = 2;
                     while (is_punct(peek(p, i, end), PunctuatorId::Star)) ++end;
                     const Node* operand = peek(p, i, end);
-                    if (operand && is_expr_kind(operand->kind)) return {};
+                    if (operand && is_expr_kind(operand->kind)
+                        && !(is_punct(peek(p, i, end + 1), PunctuatorId::Assign)
+                             && opens_for_header(p, i))) return {};
                 }
             }
             if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block

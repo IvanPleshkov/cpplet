@@ -1,0 +1,41 @@
+// `for (T** p = …; …; …)`: the header's init-statement is a declaration, as
+// the same tokens in a block are ([stmt.for]/1). It used to stay the
+// expression `T * (*p) = …`, so `p` named whatever the outer scope had.
+struct W { W* next; int at; };
+W* global_head = nullptr;
+
+int unlink_all(W*& head, int at) {
+    const int l = 5;
+    int n = 0;
+    for (W** l = &head; *l;) {
+        W* const w = *l;
+        if (w->at != at) { l = &w->next; continue; }
+        *l = w->next;
+        ++n;
+    }
+    return n + l;
+}
+int triple(W** q) {
+    int n = 0;
+    for (W*** p = &q; n < 3; ++n) if (**p != global_head) return 0;
+    return n;
+}
+// Still expressions in the other two places of a header.
+int product(int a, const int* b) {
+    int n = 0;
+    for (int i = 0; a * *b > i; ++i) ++n;
+    for (n = a * *b; n < 10; n += a * *b) {}
+    return n;
+}
+
+int main() {
+    W c{nullptr, 1}, b{&c, 2}, a{&b, 1};
+    W* head = &a;
+    if (unlink_all(head, 1) != 7) return 50;
+    if (head != &b || b.next) return 51;
+    global_head = head;
+    if (triple(&head) != 3) return 52;
+    int three = 3;
+    if (product(2, &three) != 12) return 53;
+    return 42;
+}
