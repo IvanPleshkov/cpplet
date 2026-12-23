@@ -2148,8 +2148,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // ([class.copy.elision]/1, [dcl.fct.def.delete]/2). A `const`
         // local's xvalue (`ConstRvalue`, read here as the lvalue probe)
         // selects the COPY constructor, so `return p;` of a `const
-        // unique_ptr` is ill-formed even though no copy would run.
-        if (report_deleted) {
+        // unique_ptr` is ill-formed even though no copy would run. Not so a
+        // coroutine's result (`is_init_assign`), which nothing copies.
+        if (report_deleted && !src.is_init_assign) {
             Function* pick = pick_copy_or_move_ctor(
                 *raw, target, src, static_cast<int>(classify_arg(*raw)),
                 peeled_ref_t, cat);
@@ -2212,8 +2213,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // — `take(mk(42))`, `take(D{B{}, 42})` and the ternary of two such
     // prvalues are valid C++ that clang runs, and the round-1 shape of
     // this gate mis-lowered every one of them into an address.
+    // Nor does a coroutine's result (`is_init_assign`).
     if (by_value_class) {
-        if (shape != ArgShape::Prvalue) {
+        if (shape != ArgShape::Prvalue && !src.is_init_assign) {
             Function* pick = pick_copy_or_move_ctor(*raw, target, src,
                                                     static_cast<int>(shape),
                                                     peeled_ref_t, cat,

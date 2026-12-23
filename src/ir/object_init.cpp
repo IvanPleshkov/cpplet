@@ -31,6 +31,8 @@ MemberDefault member_default(const Class* c, std::size_t i, NsdmiMode mode) {
     if (mode == NsdmiMode::None) return d;
     const Field& f = c->fields[i];
     const bool own = own_field(c, i), init = has_initialiser(c, i);
+    // A coroutine frame's member: the store that builds it initialises it all.
+    if (own && f.constructed_by_owner) return d;
     if (own && mode == NsdmiMode::CtorOwned) {
         // #704 — the constructor re-evaluates it in place; #787 — its
         // `NsdmiInit` applies it.

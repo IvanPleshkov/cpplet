@@ -1,0 +1,78 @@
+// [dcl.fct.def.coroutine]/13: the parameter copies are made before the
+// promise is constructed, and end after it. An exception on the way (a copy,
+// the promise's constructor, `get_return_object`) ends what exists, in
+// reverse order, and leaves the call. The promise used to come first, and an
+// exception destroyed nothing in the frame. A promise's member with a
+// default initializer was initialised twice (once as the frame was allocated).
+#include <coroutine>
+
+char log_[64];
+int len = 0, throw_at = 0, steps = 0;
+void put(char c) { log_[len++] = c; }
+void step() { if (++steps == throw_at) throw 1; }
+
+struct A {
+    char c;
+    A(char c) : c(c) {}
+    A(A&& o) : c(o.c) { step(); put(c); }
+    ~A() { put(static_cast<char>(c - 'a' + 'A')); }
+};
+struct M { M(int) { step(); put('m'); } ~M() { put('M'); } };
+
+struct Plain {
+    struct promise_type {
+        M m{1};
+        promise_type() { step(); put('p'); }
+        ~promise_type() { put('P'); }
+        Plain get_return_object() { step(); return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() { put('.'); }
+        void unhandled_exception() {}
+    };
+};
+struct Aggregate {
+    struct promise_type {
+        M m = M(1);
+        Aggregate get_return_object() { step(); return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() { put('.'); }
+        void unhandled_exception() {}
+    };
+};
+Plain plain(A, A) { co_return; }
+Aggregate aggregate(A&) { co_return; }
+
+bool logged(const char* want) {
+    int i = 0;
+    for (; want[i]; ++i) if (i >= len || log_[i] != want[i]) return false;
+    return i == len;
+}
+template <class R, class... T>
+bool run(R (*f)(T...), int at, const char* want) {
+    len = steps = 0;
+    throw_at = at;
+    A a('a');
+    try {
+        if constexpr (sizeof...(T) == 2) f(A('a'), A('b'));
+        else f(a);
+    } catch (int) { put('!'); }
+    return logged(want);
+}
+
+int main() {
+    // The last two capitals are the arguments, which the caller destroys (in
+    // either order: the implementation's choice, so both are accepted).
+    auto two = [](int at, const char* x, const char* y) { return run(plain, at, x) || run(plain, at, y); };
+    if (!two(0, "abmp.PMBAAB", "abmp.PMBABA") && !two(0, "bamp.PMABAB", "bamp.PMABBA")) return 50;
+    if (!two(1, "AB!", "BA!")) return 51;
+    if (!two(2, "aAAB!", "aABA!") && !two(2, "bBAB!", "bBBA!")) return 52;
+    if (!two(3, "abBAAB!", "abBABA!") && !two(3, "baABAB!", "baABBA!")) return 53;
+    if (!two(4, "abmMBAAB!", "abmMBABA!") && !two(4, "bamMABAB!", "bamMABBA!")) return 54;
+    if (!two(5, "abmpPMBAAB!", "abmpPMBABA!") && !two(5, "bampPMABAB!", "bampPMABBA!")) return 55;
+    if (!run(aggregate, 0, "m.M")) return 56;
+    if (!run(aggregate, 1, "!")) return 57;
+    if (!run(aggregate, 2, "mM!")) return 58;
+    return 42;
+}

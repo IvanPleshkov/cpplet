@@ -673,8 +673,9 @@ depends on. It should not move while we lean on it.
   step: the promise is constructed before the parameter copies
   ([dcl.fct.def.coroutine]/13); an exception in the ramp neither destroys what it
   built nor frees the frame; an aggregate promise that takes the coroutine's
-  parameters constructs a class member twice. A promise's own `operator new` is
-  ignored as well.
+  parameters constructs a class member twice. All three are fixed (the ramp of
+  docs/maps/coroutines-lambdas.md). A promise's own `operator new` is still
+  ignored.
 - **One bug of step 4**: a `goto` to a label inside the same handler ended the
   handler, so it was ended twice.
 

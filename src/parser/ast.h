@@ -1485,6 +1485,7 @@ struct NodePayload {
     // On a `NamedCast` that is an argument: the object it names, a frame
     // member already constructed, IS the callee's by-value class parameter
     // (lower_coroutines.cpp `OperandTemporaries::bind`), passed as it is.
+    // On the operand of the ramp's `return`: the local IS the result.
     bool is_init_assign = false;
     // #2095 — set on an `ExprStmt` lower_coroutines.cpp synthesizes where a
     // coroutine local's LIFETIME ENDS (the end of its block, a `break` /

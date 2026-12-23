@@ -1440,6 +1440,8 @@
   (Function foo
     (Returns (Struct task<int>))
     (Local __frame (Pointer (Struct __CoroFrame_foo)))
+    (Local __built (Int int))
+    (Local __promise (Struct task<int>::promise_type))
     (Local __ret (Struct task<int>))
     (Body
       (Block
@@ -1456,25 +1458,73 @@
                 (LValueToRValue
                   (VarRef __frame))))
             (IntConst 0)))
-        (VarDecl __ret
-          (Call get_return_object
-            (UnaryOp AddrOf
-              (FieldAccess __CoroFrame_foo.promise
-                (UnaryOp Deref
+        (VarDecl __built
+          (IntConst 0))
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess __CoroFrame_foo.promise
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame))))
+                (ExprBlock
+                  (VarDecl __promise)
                   (LValueToRValue
-                    (VarRef __frame)))))))
-        (ExprStmt
-          (Call __cpplet_coro_resume
-            (LValueToRValue
-              (VarRef __frame))))
-        (Return
-          (LValueToRValue
-            (VarRef __ret)))
-        (Cleanup
-          (ExprStmt
-            (Call ~task<int>
-              (UnaryOp AddrOf
-                (VarRef __ret))))))))
+                    (VarRef __promise)))))
+            (ExprStmt
+              (Assign
+                (VarRef __built)
+                (IntConst 1)))
+            (VarDecl __ret
+              (Call get_return_object
+                (UnaryOp AddrOf
+                  (FieldAccess __CoroFrame_foo.promise
+                    (UnaryOp Deref
+                      (LValueToRValue
+                        (VarRef __frame)))))))
+            (ExprStmt
+              (Assign
+                (VarRef __built)
+                (UnaryOp Neg
+                  (IntConst 1))))
+            (ExprStmt
+              (Call __cpplet_coro_resume
+                (LValueToRValue
+                  (VarRef __frame))))
+            (Return
+              (LValueToRValue
+                (VarRef __ret)))
+            (Cleanup
+              (ExprStmt
+                (Call ~task<int>
+                  (UnaryOp AddrOf
+                    (VarRef __ret))))))
+          (Catch
+            (Block
+              (If
+                (BinaryOp Gt
+                  (LValueToRValue
+                    (VarRef __built))
+                  (IntConst 0))
+                (ExprStmt
+                  (Call ~promise_type
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame))))))))
+              (If
+                (BinaryOp Gt
+                  (LValueToRValue
+                    (VarRef __built))
+                  (UnaryOp Neg
+                    (IntConst 1)))
+                (ExprStmt
+                  (Delete storage
+                    (LValueToRValue
+                      (VarRef __frame)))))
+              (Throw)))))))
   (Function main
     (Returns (Int int))
     (Body

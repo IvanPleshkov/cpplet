@@ -1,0 +1,37 @@
+// [coro.generator.promise]/14: an exception that leaves the generator's body
+// leaves the resumption, i.e. `begin()` or `++it`; the generator is then at
+// its final suspend point. It used to be swallowed and to end the sequence.
+#include <generator>
+
+int alive = 0;
+struct Counted { Counted() { ++alive; } ~Counted() { --alive; } };
+
+std::generator<int> values(int fail_at) {
+    Counted c;
+    for (int i = 0; i < 4; ++i) {
+        if (i == fail_at) throw i + 10;
+        co_yield i;
+    }
+}
+
+int main() {
+    // 1. From `++it`, after two values.
+    int sum = 0, caught = 0;
+    try {
+        for (int v : values(2)) sum += v + 1;
+        sum += 100;
+    } catch (int e) { caught = e; }
+    if (sum != 3) return 50;
+    if (caught != 12) return 51;
+    if (alive != 0) return 52;
+    // 2. From `begin()`.
+    caught = 0;
+    try {
+        for (int v : values(0)) sum += v;
+    } catch (int e) { caught = e; }
+    if (caught != 10 || sum != 3 || alive != 0) return 53;
+    // 3. No exception: the whole sequence.
+    sum = 0;
+    for (int v : values(9)) sum += v;
+    return sum == 6 && alive == 0 ? 42 : 54;
+}

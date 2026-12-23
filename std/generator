@@ -42,7 +42,8 @@ public:
             return {};
         }
         void return_void() const noexcept {}
-        void unhandled_exception() {}
+        // [coro.generator.promise]/14 — out of the resumption, to who reads.
+        void unhandled_exception() { throw; }
     };
 
     // https://en.cppreference.com/w/cpp/coroutine/generator/iterator

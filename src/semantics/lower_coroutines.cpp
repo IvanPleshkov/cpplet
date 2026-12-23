@@ -6498,15 +6498,27 @@ bool destruction_does_nothing(SymbolTable& st, const Node* t, const Scope* at) {
 // Build the ramp body for the original FuncDef. The ramp:
 //   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
 //   __frame->state = 0;
-//   [#2626: __frame->promise = <promise_type __promise(*this?, copies…)>;]
-//   R __ret = __frame->promise.get_return_object();
-//   __<fn>_resume(__frame);
-//   return __ret;
+//   int __built = 0;
+//   try {
+//       __frame->arg_<p> = <p>;  __built = 1;  …          (each parameter)
+//       __frame->promise = <promise_type __promise(…)>;  __built = n + 1;
+//       R __ret = __frame->promise.get_return_object();
+//       __built = -1;                       // the frame looks after itself now
+//       __cpplet_coro_resume(__frame);
+//       return __ret;
+//   } catch (...) {
+//       <the first __built of them end, in reverse order>
+//       <the storage goes, unless __built is -1>
+//       throw;
+//   }
+// The parameter copies come before the promise ([dcl.fct.def.coroutine]/13),
+// and an exception before the initial suspend point ends what exists (/5, /11).
 NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                           std::string_view frame_class_name,
                           std::string_view resume_fn_name,
                           bool member_coro,
-                          const Node* promise_ctor_type,
+                          const Node* promise_type,
+                          bool promise_ctor_args,
                           bool promise_ctor_this) {
     const Node& src = fd;
     auto out = make_block(src);
@@ -6566,6 +6578,29 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         out->children.push_back(make_expr_stmt(std::move(assign), src));
     }
 
+    // 2a'. int __built = 0; — how many of the frame's objects exist.
+    auto int_type = make_node(NodeKind::BuiltinType, src);
+    int_type->keyword_id = KeywordId::Int;
+    auto built_var = make_var_decl(std::move(int_type), st.intern("__built"),
+                                   make_state_value(0, src), src);
+    Declaration* const built = register_local(st, func_scope, st.intern("__built"), *built_var);
+    out->children.push_back(std::move(built_var));
+    auto built_ref = [&] {
+        auto r = make_name_ref(built->name, src);
+        r->resolved_decl = built;
+        return r;
+    };
+    auto body = make_block(src);
+    auto now_built = [&](int n) {
+        auto set = make_node(NodeKind::BinaryOp, src);
+        set->punct_id = PunctuatorId::Assign;
+        set->children.push_back(built_ref());
+        set->children.push_back(make_state_value(n, src));
+        body->children.push_back(make_expr_stmt(std::move(set), src));
+    };
+    // The members to end, in the order they are built.
+    std::vector<std::string_view> objects;
+
     // 2b. Copy each ramp parameter into its `__frame->arg_<name>`
     //     slot so the resume function (which only sees `__frame`)
     //     can still read them.
@@ -6619,7 +6654,11 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                 rhs = std::move(cast);
             }
             assign->children.push_back(std::move(rhs));
-            out->children.push_back(make_expr_stmt(std::move(assign), src));
+            body->children.push_back(make_expr_stmt(std::move(assign), src));
+            if (ptype && ptype->kind != NodeKind::ReferenceType) {
+                objects.push_back(fld);
+                now_built(static_cast<int>(objects.size()));
+            }
             // The member is constructed by this store, never by the
             // frame's default constructor (ast.h `is_init_assign` on a
             // frame member VarDecl): built there too, a class copy was
@@ -6634,32 +6673,36 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         }
     }
 
-    // 2c. #2626 — [dcl.fct.def.coroutine]/5: the promise constructed
-    //     from `*this` and the parameter copies, when
-    //     `promise_takes_parameter_copies` found a viable constructor:
+    // 2c. #2626 — [dcl.fct.def.coroutine]/5: the promise, constructed from
+    //     `*this` and the parameter copies when
+    //     `promise_takes_parameter_copies` found a viable constructor, else
+    //     default-initialised:
     //       __frame->promise = <P __promise(*this, __frame->arg_p…)>;
     //     A constructing store whose right operand is the declaration
     //     (the spilled-local form, `lower_init_store`): the declaration
     //     picks the constructor and builds the object IN the member,
-    //     which the frame then leaves alone (`is_init_assign` on the
-    //     member, `process_funcdef`).
-    if (promise_ctor_type) {
-        auto paren = make_node(NodeKind::ParenGroup, src);
-        auto args = make_arg_list(src);
-        if (promise_ctor_this) {
-            auto deref = make_node(NodeKind::UnaryOp, src);
-            deref->punct_id = PunctuatorId::Star;
-            deref->children.push_back(make_node(NodeKind::ThisExpr, src));
-            args->children.push_back(std::move(deref));
+    //     which the frame's constructor leaves alone (`is_init_assign` on
+    //     the member, `process_funcdef`).
+    if (promise_type) {
+        NodePtr paren;
+        if (promise_ctor_args) {
+            paren = make_node(NodeKind::ParenGroup, src);
+            auto args = make_arg_list(src);
+            if (promise_ctor_this) {
+                auto deref = make_node(NodeKind::UnaryOp, src);
+                deref->punct_id = PunctuatorId::Star;
+                deref->children.push_back(make_node(NodeKind::ThisExpr, src));
+                args->children.push_back(std::move(deref));
+            }
+            for (const NodePtr& p : fd.children[2]->children) {
+                if (!p || p->kind != NodeKind::ParamDecl) continue;
+                std::string fld_raw = "arg_" + std::string(p->children[1]->text);
+                args->children.push_back(make_arrow_access(
+                    frame_ref(ramp_frame, src), st.intern(fld_raw), src));
+            }
+            paren->children.push_back(std::move(args));
         }
-        for (const NodePtr& p : fd.children[2]->children) {
-            if (!p || p->kind != NodeKind::ParamDecl) continue;
-            std::string fld_raw = "arg_" + std::string(p->children[1]->text);
-            args->children.push_back(make_arrow_access(
-                frame_ref(ramp_frame, src), st.intern(fld_raw), src));
-        }
-        paren->children.push_back(std::move(args));
-        auto decl = make_var_decl(deep_copy(*promise_ctor_type),
+        auto decl = make_var_decl(deep_copy(*promise_type),
                                   st.intern("__promise"), std::move(paren), src);
         register_local(st, func_scope, st.intern("__promise"), *decl);
         auto assign = make_node(NodeKind::BinaryOp, src);
@@ -6667,7 +6710,9 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         assign->is_init_assign = true;
         assign->children.push_back(promise_ref(ramp_frame, src));
         assign->children.push_back(std::move(decl));
-        out->children.push_back(make_expr_stmt(std::move(assign), src));
+        body->children.push_back(make_expr_stmt(std::move(assign), src));
+        objects.push_back("promise");
+        now_built(static_cast<int>(objects.size()));
     }
 
     // 3. R __ret = __frame->promise.get_return_object();
@@ -6680,9 +6725,10 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                                    st.intern("__ret"),
                                    std::move(ret_init), src);
     Node& ret_var_ref = *ret_var;
-    out->children.push_back(std::move(ret_var));
+    body->children.push_back(std::move(ret_var));
     Declaration* ramp_ret =
         register_local(st, func_scope, st.intern("__ret"), ret_var_ref);
+    now_built(-1);
 
     // 4. __cpplet_coro_resume(__frame);
     //    Routes the initial resume through the same intrinsic
@@ -6696,14 +6742,47 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         auto call = make_call(
             make_name_ref(st.intern("__cpplet_coro_resume"), src),
             std::move(args), src);
-        out->children.push_back(make_expr_stmt(std::move(call), src));
+        body->children.push_back(make_expr_stmt(std::move(call), src));
     }
 
     // 5. return __ret;
     auto ret_ref = make_name_ref(ramp_ret->name, src);
     ret_ref->resolved_decl = ramp_ret;
-    out->children.push_back(make_return_stmt(std::move(ret_ref), src));
+    // /7 — `get_return_object()` initialises the call's result: `__ret` is
+    // that object, not a local to move from.
+    ret_ref->is_init_assign = true;
+    body->children.push_back(make_return_stmt(std::move(ret_ref), src));
 
+    // 6. The handler: what exists ends, the last built first.
+    auto undo = make_block(src);
+    auto when_over = [&](int n, NodePtr what) {
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::Greater;
+        cmp->children.push_back(built_ref());
+        cmp->children.push_back(make_state_value(n, src));
+        auto when = make_node(NodeKind::IfStmt, src);
+        when->children.push_back(std::move(cmp));
+        when->children.push_back(std::move(what));
+        undo->children.push_back(std::move(when));
+    };
+    for (std::size_t k = objects.size(); k-- > 0;) {
+        auto end = make_node(NodeKind::ExprStmt, src);
+        end->ends_spilled_local = true;
+        end->children.push_back(make_arrow_access(frame_ref(ramp_frame, src), objects[k], src));
+        when_over(static_cast<int>(k), std::move(end));
+    }
+    auto release = make_node(NodeKind::DeleteExpr, src);
+    release->ends_spilled_local = true;
+    release->children.push_back(frame_ref(ramp_frame, src));
+    when_over(-1, make_expr_stmt(std::move(release), src));
+    undo->children.push_back(make_expr_stmt(make_node(NodeKind::ThrowExpr, src), src));
+    auto clause = make_node(NodeKind::CatchClause, src);
+    clause->punct_id = PunctuatorId::Ellipsis;
+    clause->children.push_back(std::move(undo));
+    auto guarded = make_node(NodeKind::TryStmt, src);
+    guarded->children.push_back(std::move(body));
+    guarded->children.push_back(std::move(clause));
+    out->children.push_back(std::move(guarded));
     return out;
 }
 
@@ -7372,30 +7451,29 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
 
     // Original FuncDef body becomes the ramp; same scope-binding
     // hygiene as above.
-    // #2626 — the promise built from the parameter copies when a
-    // constructor takes them: the frame's `promise` member (slot
-    // `kPromise`, `build_frame_class`) is then constructed by the ramp's
-    // store, not by the frame's default constructor.
-    const Node* promise_ctor_type = nullptr;
-    bool promise_ctor_this = false;
+    // #2626 — the promise is built from the parameter copies when a
+    // constructor takes them. Either way the ramp's store constructs the
+    // frame's `promise` member (slot `kPromise`, `build_frame_class`), after
+    // the copies, and not the frame's default constructor.
+    const Node* promise_type = nullptr;
+    bool promise_ctor_args = false, promise_ctor_this = false;
     if (frame_body && frame_body->children.size() > coroutine_frame::kPromise) {
         Node* pm = frame_body->children[coroutine_frame::kPromise].get();
         if (pm && pm->kind == NodeKind::VarDecl && pm->children.size() >= 2
             && pm->children[0] && pm->children[1]
-            && pm->children[1]->text == "promise"
-            && promise_takes_parameter_copies(st, fd, *fn_decl, func_scope,
-                                              *pm->children[0],
-                                              !owner_class.empty() && !hidden_friend,
-                                              promise_ctor_this)) {
+            && pm->children[1]->text == "promise") {
             pm->is_init_assign = true;
-            promise_ctor_type = pm->children[0].get();
+            promise_type = pm->children[0].get();
+            promise_ctor_args = promise_takes_parameter_copies(
+                st, fd, *fn_decl, func_scope, *promise_type,
+                !owner_class.empty() && !hidden_friend, promise_ctor_this);
         }
     }
     fd.children[3] = build_ramp_body(st, fd, func_scope,
                                        frame_class_name, resume_fn_name,
                                        !owner_class.empty()
                                            && !static_member_fn(*fn_decl) && !hidden_friend,
-                                       promise_ctor_type, promise_ctor_this);
+                                       promise_type, promise_ctor_args, promise_ctor_this);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
     fn_decl->is_coroutine = false;  // rewrite consumed it

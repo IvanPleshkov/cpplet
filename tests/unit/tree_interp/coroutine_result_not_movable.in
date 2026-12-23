@@ -1,0 +1,42 @@
+// [dcl.fct.def.coroutine]/7: `get_return_object()` initialises the result of
+// the call itself, so the coroutine's type needs neither a copy nor a move
+// constructor. It used to be refused: "call to deleted constructor".
+#include <coroutine>
+
+template <class R>
+struct Promise {
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+};
+int ended = 0;
+struct Pinned {
+    struct promise_type : Promise<Pinned> { Pinned get_return_object() { return Pinned(7); } };
+    explicit Pinned(int v) : v(v), me(this) {}
+    Pinned(const Pinned&) = delete;
+    ~Pinned() { if (me == this) ++ended; }
+    int v;
+    Pinned* me;
+};
+struct Plain {
+    struct promise_type : Promise<Plain> { Plain get_return_object() { return {}; } };
+    Plain() = default;
+    Plain(Plain&&) = delete;
+    int v = 3;
+};
+Pinned pinned() { co_return; }
+Plain plain() { co_return; }
+
+int main() {
+    {
+        Pinned p = pinned();
+        if (p.v != 7) return 50;
+        if (p.me != &p) return 51;
+    }
+    if (ended != 1) return 52;
+    pinned();
+    if (ended != 2) return 53;
+    Plain q = plain();
+    return q.v == 3 ? 42 : 54;
+}
