@@ -1,0 +1,47 @@
+// The atoms of a constraint: `sizeof` of an expression, a call of a constexpr function,
+// and a member of a class only the constraint names ([temp.inst]/2).
+struct yes { char c[2]; };
+template<class X> yes free_probe(X);
+template<class X> concept two = sizeof(free_probe(X())) == 2;
+template<class X> concept sum_is_wide = sizeof(X() + 1LL) == 8;
+template<class X> concept has_wide_m = requires(X x) { requires sizeof(x.m()) == 8; };
+template<class X> int by_parameter(X x) requires (sizeof(x + 1LL) == 8) { return 1; }
+int by_parameter(...) { return 2; }
+struct W { long long m(); };
+struct N { char m(); };
+
+template<class T> constexpr int size_of() { return sizeof(T); }
+template<class X> concept four = size_of<X>() == 4;
+template<class T> struct H {
+    static constexpr int n() { return sizeof(T); }
+    static constexpr bool small() { return sizeof(T) == 1; }
+    static constexpr bool value = n() == 4;
+};
+template<class X> concept member_four = H<X>::n() == 4;
+template<class X> concept member_value = H<X>::value;
+template<class X> requires (H<X>::small()) int g(X) { return 1; }
+int g(...) { return 2; }
+
+template<class T> struct detect {
+    template<class U> static yes t(typename U::type*);
+    template<class U> static char t(...);
+    static constexpr bool value = sizeof(t<T>(0)) == sizeof(yes);
+};
+template<class X> concept detected = detect<X>::value;
+template<class X> requires (detect<X>::value) int h(X) { return 1; }
+int h(...) { return 2; }
+struct S { using type = int; };
+
+int main() {
+    if (!two<int>) return 50;
+    if (!sum_is_wide<int> || sum_is_wide<S>) return 51;
+    if (!has_wide_m<W> || has_wide_m<N> || has_wide_m<int>) return 52;
+    if (by_parameter(1) != 1 || by_parameter(S{}) != 2) return 53;
+    if (!four<int> || four<char>) return 54;
+    if (!member_four<int> || member_four<char>) return 55;
+    if (!member_value<unsigned> || member_value<short>) return 56;
+    if (g('a') != 1 || g(1) != 2) return 57;
+    if (!detected<S> || detected<int>) return 58;
+    if (h(S{}) != 1 || h(3) != 2) return 59;
+    return 42;
+}

@@ -638,6 +638,16 @@ void request_decltype_operand_classes(const Node& tree, SymbolTable& st);
 // still PENDING (the atom cannot be decided before the next round).
 bool request_constraint_decltype_classes(const Node& atom, SymbolTable& st,
                                          const Scope* scope);
+// The class template-id `tid` names is needed complete: files the request for its
+// instance. True while the request waits for the next round; false when the instance
+// exists or cannot be made.
+bool request_class_instance(const Node& tid, SymbolTable& st);
+// The same for every class that qualifies a name in `n`, `H<int>` in `H<int>::t(0)`
+// ([temp.inst]/2); made at once where a pass allows it (`ClassInstancesForLayout`).
+bool request_qualifying_classes(const Node& n, SymbolTable& st);
+// How many times a request answered "waits" so far: a constraint that is undecided while
+// this grew is to be asked again after the round.
+long class_requests_waited_for();
 // Cheap pre-check (unsubstituted): does the constraint hold a
 // `decltype`, directly or through an alias template's pattern?
 bool constraint_reaches_decltype(const Node& constraint);

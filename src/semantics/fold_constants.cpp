@@ -2785,13 +2785,31 @@ bool operator_may_call_user_function(const Node& expr) {
     return provable_user_operator(expr, nullptr, 0) != nullptr;
 }
 
-NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
-    const FoldedValue v = eval(expr, 0, EvalCtx(ti));
+static NodePtr fold_to_literal(const Node& expr, const EvalCtx& ctx) {
+    const FoldedValue v = eval(expr, 0, ctx);
     if (v.kind == FoldedValue::Int) {
-        return make_int_lit(ti, v.int_val, expr, v.ity);
+        return make_int_lit(*ctx.ti, v.int_val, expr, v.ity);
     }
     if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, expr);
     return nullptr;
+}
+
+NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
+    return fold_to_literal(expr, EvalCtx(ti));
+}
+
+NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope) {
+    const SizeofQuery sizes = [&st, scope](const Node& query) {
+        return ast_sizeof_query(query, st, scope);
+    };
+    const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* from) {
+        return constexpr_definition_of_call(st, call, from);
+    };
+    EvalCtx ctx(st.target_info());
+    ctx.sizeof_query = &sizes;
+    ctx.selected_definition = &calls;
+    ctx.call_scope = const_cast<Scope*>(scope);
+    return fold_to_literal(expr, ctx);
 }
 
 std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti,

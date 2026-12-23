@@ -2525,7 +2525,7 @@ struct ClassScopeNames {
     struct Member { int ordinal; };
     std::unordered_map<std::string_view, Alias> aliases;
     std::unordered_map<std::string_view, Member> members;
-    std::unordered_map<std::string_view, Member> class_templates;
+    std::unordered_map<std::string_view, Member> member_templates;
 };
 
 // Only the members declared BEFORE the member whose initializer is
@@ -2605,8 +2605,22 @@ ClassScopeNames class_scope_names(const Node& cd, const Node* stop_init) {
                 const Node* const cls = class_decl_from_template(*m);
                 if (cls && !cls->children.empty() && cls->children[0]
                     && cls->children[0]->kind == NodeKind::NameRef)
-                    out.class_templates.emplace(cls->children[0]->text,
-                                                ClassScopeNames::Member{ordinal});
+                    out.member_templates.emplace(cls->children[0]->text,
+                                                 ClassScopeNames::Member{ordinal});
+                const Node* const inner = template_wrapped_decl(*m);
+                const std::size_t at = inner && inner->kind == NodeKind::UsingAliasDecl ? 0 : 1;
+                if (inner && (inner->kind == NodeKind::UsingAliasDecl
+                              || inner->kind == NodeKind::VarDecl
+                              || inner->kind == NodeKind::FuncDef
+                              || inner->kind == NodeKind::FuncDecl)
+                    && inner->children.size() > at && inner->children[at]
+                    && inner->children[at]->kind == NodeKind::NameRef) {
+                    const std::string_view name = inner->children[at]->text;
+                    out.member_templates.emplace(name, ClassScopeNames::Member{ordinal});
+                    // `t(0)` deduces the arguments.
+                    if (inner->kind == NodeKind::FuncDef || inner->kind == NodeKind::FuncDecl)
+                        add_member(name);
+                }
                 break;
             }
             case NodeKind::EnumDecl: {
@@ -2850,7 +2864,8 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                 }
             }
         }
-        // `tr<int>::value`, `tr` a member class template: `O<int>::tr<int>`.
+        // `tr<int>::value`, `t<int>(0)`, `tr` and `t` member templates:
+        // `O<int>::tr<int>`, `O<int>::t<int>`.
         // Not for a later component of a qualified name (`X::tr<int>`).
         if (slot->kind == NodeKind::TemplateId && !slot->children.empty()
             && slot->children[0] && slot->children[0]->kind == NodeKind::NameRef
@@ -2858,9 +2873,9 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
             && !(n.kind == NodeKind::MemberAccess && i == 1)
             && !shadowed(shadow, slot->children[0]->text)) {
             NodePtr& name = slot->children[0];
-            const auto it = names.class_templates.find(name->text);
+            const auto it = names.member_templates.find(name->text);
             const Declaration* const rd = name->resolved_decl;
-            if (it != names.class_templates.end() && it->second.ordinal < limit
+            if (it != names.member_templates.end() && it->second.ordinal < limit
                 && (!rd || !rd->owning_scope || rd->owning_scope->kind == ScopeKind::Class)) {
                 auto qn = std::make_unique<Node>();
                 qn->kind = NodeKind::QualifiedName;
@@ -2896,7 +2911,7 @@ NodePtr requalify_lifted_initializer(NodePtr tree, const Node& cd,
                                      const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_map, const target::TargetInfo& ti) {
     const ClassScopeNames names = class_scope_names(cd, init);
-    if (names.aliases.empty() && names.members.empty() && names.class_templates.empty())
+    if (names.aliases.empty() && names.members.empty() && names.member_templates.empty())
         return tree;
     auto holder = std::make_unique<Node>();
     holder->children.push_back(std::move(tree));

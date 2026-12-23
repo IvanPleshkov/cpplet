@@ -2822,6 +2822,8 @@ ConstraintResult eval_requires_expr(const Node& re,
     auto check_substitute_ok = [&](const Node& expr) -> bool {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return false;
+        if (!tree_has_dependent_name_ref(*sub.tree)
+            && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
         return well_formed(*sub.tree);
     };
 
@@ -2952,7 +2954,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 ConstraintResult cr = evaluate_constraint(
-                    *next->children[0], mapping, pack_mapping, st, scope);
+                    *next->children[0], mapping, pack_mapping, st, eval_scope);
                 if (!cr.satisfied) return {false, next, cr.undecided};
                 if (cr.undecided) req_undecided = true;
             }
@@ -3242,6 +3244,36 @@ void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
     n.children[0] = std::move(type);
 }
 
+// The scope an atom's operands are read in: the function parameters that `atom` names
+// (`requires (sizeof(x + 1L) == 8)`), with their substituted types, inside `scope`.
+// `substitute` drops the pin of such a name.
+const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& packs, SymbolTable& st,
+                                     const Scope* scope) {
+    Scope* params = nullptr;
+    std::unordered_set<const Declaration*> seen;
+    std::function<void(const Node&)> visit = [&](const Node& n) {
+        const Declaration* d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+        if (d && d->kind == DeclKind::Variable && d->ast_node
+            && d->ast_node->kind == NodeKind::ParamDecl && !d->ast_node->is_pack
+            && seen.insert(d).second) {
+            const NodePtr type = infer_type(n, st, nullptr);
+            SubstitutionResult sub = type ? substitute(*type, mapping, packs, st.target_info())
+                                          : SubstitutionResult{};
+            if (sub.ok && sub.tree) {
+                if (!params)
+                    params = st.make_scope(ScopeKind::Function, const_cast<Scope*>(scope), &atom);
+                st.make_declaration(n.text, DeclKind::Variable, params, d->ast_node)
+                    ->synthesized_type = std::move(sub.tree);
+            }
+        }
+        for (const auto& c : n.children)
+            if (c) visit(*c);
+    };
+    visit(atom);
+    return params ? params : scope;
+}
+
 // An intrinsic call that is an OPERAND of an integral constant
 // expression atom (`__variant_fun_index(T, Ts...) < sizeof...(Ts)`,
 // `__array_rank(T) == 2`) folds the way the whole-atom call does below
@@ -3295,6 +3327,16 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
                 inferred = std::move(sub.tree);
                 operand = inferred.get();
             }
+        }
+    }
+    if (!inferred && !tree_has_dependent_name_ref(*operand)) {
+        inferred = semantics::sizeof_expression_type(*operand, st, scope);
+        if (inferred) operand = inferred.get();
+        else if (operand->kind == NodeKind::CallExpr || operand->kind == NodeKind::BinaryOp
+                 || operand->kind == NodeKind::UnaryOp || operand->kind == NodeKind::MemberAccess
+                 || operand->kind == NodeKind::PostfixUnaryOp
+                 || operand->kind == NodeKind::SubscriptExpr) {
+            if (!expression_well_formed(*operand, st, scope)) return false;
         }
     }
     semantics::AstLayoutRefusal refusal;
@@ -4132,11 +4174,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
             }
             // #3339 — `p.big(1)`, `is_even(4)`: a call the constant folder
             // computes, when its value is a `bool`.
-            NodePtr value = semantics::try_fold_constant(*sub.tree, st.target_info());
+            NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope);
             if (value && value->kind == NodeKind::BoolLit) {
                 const bool v = (value->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};
             }
+            if (!tree_has_dependent_name_ref(*sub.tree))
+                (void)request_qualifying_classes(*sub.tree, st);
         }
     }
     // Atoms that are ordinary integral constant expressions —
@@ -4162,15 +4206,17 @@ ConstraintResult evaluate_constraint(const Node& expr,
         SubstitutionResult sub = substitute(typed ? *typed : expr, mapping,
                                             pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
-            if (!fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping))
+            if (!fold_sizeof_in_place(*sub.tree, st,
+                                      parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
+                                      mapping, pack_mapping))
                 return {false, &expr, false};
             fold_intrinsic_operands_in_place(*sub.tree, st, scope);
             // #3139 — the atom's VALUE: a constexpr call with arguments
             // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).
-            NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
+            NodePtr folded = semantics::try_fold_constant(*sub.tree, st, scope);
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {
-                folded = semantics::try_fold_constant(*sub.tree, st.target_info());
+                folded = semantics::try_fold_constant(*sub.tree, st, scope);
             }
             if (!folded && (sub.tree->kind == NodeKind::BoolLit
                             || sub.tree->kind == NodeKind::IntegerLit)) {
@@ -4196,6 +4242,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
                 // no `false` at all.
                 if (decided) return {v, v ? nullptr : &expr};
             }
+            if (!tree_has_dependent_name_ref(*sub.tree))
+                (void)request_qualifying_classes(*sub.tree, st);
         }
     }
     // Unrecognised shape, or an atom no folder could compute — the

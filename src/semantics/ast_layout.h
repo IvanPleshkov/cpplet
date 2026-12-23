@@ -43,9 +43,13 @@ struct AstLayoutRefusal {
     enum Kind { None, Unsupported, Incomplete } kind = None;
     std::string reason;
 };
+// The type `sizeof` measures for the expression `operand` (`f(X())`, `a + b`), a
+// reference peeled; null for a name, a type or an expression with no type.
+NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope* scope);
+
 // #2452 — a `sizeof` / `alignof` node (SizeofType / SizeofExpr) answered
-// through `ast_sizeof` / `ast_alignof` — of a type-id, or of a variable's
-// type — for the constant folder's `SizeofQuery`; nullopt when unknown.
+// through `ast_sizeof` / `ast_alignof` — of a type-id or of an
+// expression — for the constant folder's `SizeofQuery`; nullopt when unknown.
 std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
                                              const Scope* scope);
 std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope,

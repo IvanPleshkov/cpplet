@@ -8240,10 +8240,16 @@ int rank_template_candidate(const Declaration& cand,
         return kRankIncompat;
     }
     if (cand.associated_constraints()) {
+        const long waited_before = class_requests_waited_for();
         ConstraintResult cr = evaluate_associated_constraints(cand.associated_constraints(),
                                                     out_mapping,
                                                     out_pack_mapping,
                                                     st, scope);
+        // A class the constraint names a member of has no instance yet.
+        if (cr.undecided && undecided && class_requests_waited_for() != waited_before) {
+            *undecided = true;
+            return kRankIncompat;
+        }
         if (cr.undecided && std::getenv("CPPLET_DBG_CONSTRAINT")) {
             std::fprintf(stderr, "[constraint] undecided template clause at %u:%u sat=%d\n",
                          cand.associated_constraints().first()->start_loc.line,

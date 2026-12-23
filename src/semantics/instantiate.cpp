@@ -7960,6 +7960,58 @@ bool constraint_reaches_decltype(const Node& n) {
     return false;
 }
 
+namespace {
+thread_local long g_class_requests_waited_for = 0;
+}  // namespace
+
+long class_requests_waited_for() { return g_class_requests_waited_for; }
+
+bool request_class_instance(const Node& tid, SymbolTable& st) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (!registry || tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList
+        || !args_are_concrete(*tid.children[1])) {
+        return false;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* hd = head.resolved_decl;
+    if (!hd && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        hd = head.children.back()->resolved_decl;
+    }
+    const Node* td = hd ? hd->template_decl_node : nullptr;
+    const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
+    if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
+        || wrapped->kind != NodeKind::ClassDecl) {
+        return false;
+    }
+    const NodePtr filled = deep_copy(tid);   // build_mapping fills defaults in place
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    if (!build_mapping(*td, *filled, mapping, packs, st)
+        || find_existing_instance(*td, mapping, packs, nullptr, st, *registry)
+        || !defer_object_call_request(st, *td, mapping, packs, nullptr)) {
+        return false;
+    }
+    ++g_class_requests_waited_for;
+    return true;
+}
+
+bool request_qualifying_classes(const Node& n, SymbolTable& st) {
+    bool waiting = false;
+    if (n.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+            const Node* const q = n.children[i].get();
+            if (q && q->kind == NodeKind::TemplateId && !class_instance_for_layout(*q, st))
+                waiting |= request_class_instance(*q, st);
+        }
+    }
+    for (const auto& c : n.children)
+        if (c) waiting |= request_qualifying_classes(*c, st);
+    return waiting;
+}
+
 bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
                                          const Scope* scope) {
     const InstanceRegistry* registry = st.instance_registry();
@@ -7969,33 +8021,7 @@ bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
     constexpr int kMaxAliasDepth = 8;
     // A class whose COMPLETENESS the operand needs: request its instance.
     auto need = [&](const Node& tid) {
-        if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
-            || tid.children[1]->kind != NodeKind::TemplateArgList
-            || !args_are_concrete(*tid.children[1])) {
-            return;
-        }
-        const Node& head = *tid.children[0];
-        const Declaration* hd = head.resolved_decl;
-        if (!hd && head.kind == NodeKind::QualifiedName
-            && !head.children.empty() && head.children.back()) {
-            hd = head.children.back()->resolved_decl;
-        }
-        const Node* td = hd ? hd->template_decl_node : nullptr;
-        const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
-        if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
-            || wrapped->kind != NodeKind::ClassDecl) {
-            return;
-        }
-        owned.push_back(deep_copy(tid));   // build_mapping fills defaults in place
-        SubstitutionMap mapping;
-        SubstitutionPackMap pack_mapping;
-        if (build_mapping(*td, *owned.back(), mapping, pack_mapping, st)
-            && !find_existing_instance(*td, mapping, pack_mapping, nullptr, st,
-                                       *registry)
-            && defer_object_call_request(st, *td, mapping, pack_mapping,
-                                         nullptr)) {
-            pending = true;
-        }
+        if (request_class_instance(tid, st)) pending = true;
     };
     auto need_type_of = [&](const Node& expr, const Scope* sc, bool peel_ptr) {
         UnevaluatedOperandScope unevaluated(sc);

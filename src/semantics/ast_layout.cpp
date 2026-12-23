@@ -11,6 +11,7 @@
 #include "parser/layout_attributes.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
@@ -140,23 +141,10 @@ std::optional<std::int64_t> constant_of(const Node& e, const Scope* scope,
     if (e.kind == NodeKind::IntegerLit) return e.int_value;
     return nttp_value(e, c.ti, [&](const Node& query)
                                       -> std::optional<std::int64_t> {
-        if (query.children.size() != 1 || !query.children[0]) return std::nullopt;
-        const Node* operand = query.children[0].get();
-        NodePtr inferred;
-        if (operand->kind == NodeKind::NameRef && operand->resolved_decl
-            && operand->resolved_decl->kind == DeclKind::Variable) {
-            inferred = infer_type(*operand, c.st, scope);
-            if (!inferred) return std::nullopt;
-            operand = inferred.get();
-        }
         // These queries share the cache's active-record guard with the
         // surrounding description, so a recursive/incomplete layout is
         // still unknown rather than an invented zero-sized record.
-        const std::int64_t value = query.keyword_id == KeywordId::Alignof
-            ? ast_alignof(*operand, c.st, scope)
-            : ast_sizeof(*operand, c.st, scope);
-        if (value < 0) return std::nullopt;
-        return value;
+        return ast_sizeof_query(query, c.st, scope);
     });
 }
 
@@ -634,6 +622,25 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope, AstLa
 
 }  // namespace
 
+NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope* scope) {
+    switch (operand.kind) {
+    case NodeKind::CallExpr: case NodeKind::BinaryOp: case NodeKind::UnaryOp:
+    case NodeKind::PostfixUnaryOp: case NodeKind::MemberAccess:
+    case NodeKind::SubscriptExpr: case NodeKind::ParenExpr: case NodeKind::CastExpr:
+    case NodeKind::TernaryExpr: case NodeKind::CommaExpr: case NodeKind::IntegerLit:
+    case NodeKind::StringLit:
+        break;
+    default:
+        return nullptr;
+    }
+    if (tree_has_dependent_name_ref(operand)) return nullptr;
+    (void)request_qualifying_classes(operand, st);
+    NodePtr type = infer_unevaluated_type(operand, st, scope);
+    if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
+        return std::move(type->children[0]);
+    return type;
+}
+
 std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
                                              const Scope* scope) {
     if ((query.kind != NodeKind::SizeofType && query.kind != NodeKind::SizeofExpr)
@@ -645,6 +652,8 @@ std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
         && operand->resolved_decl->kind == DeclKind::Variable) {
         inferred = infer_type(*operand, st, scope);
         if (!inferred) return std::nullopt;
+        operand = inferred.get();
+    } else if ((inferred = sizeof_expression_type(*operand, st, scope))) {
         operand = inferred.get();
     }
     const std::int64_t value = query.keyword_id == KeywordId::Alignof

@@ -1,0 +1,48 @@
+// A member template named without its class in the initializer of a static data member is
+// that class's: `t<T>(0)` is `H<S>::t<S>(0)`.
+struct yes { char c[2]; };
+template<class T> struct has_type {
+    template<class U> static yes t(typename U::type*);
+    template<class U> static char t(...);
+    static constexpr bool value = sizeof(t<T>(0)) == sizeof(yes);
+};
+template<class T> struct deduced {
+    template<class U> static long t(U*);
+    static constexpr int value = sizeof(t((T*)0));
+};
+template<class T> struct variable {
+    template<class U> static constexpr int size = sizeof(U);
+    static constexpr int value = size<T> + 1;
+};
+template<class T> struct alias {
+    template<class U> using ptr = U*;
+    static constexpr bool value = sizeof(ptr<T>) == sizeof(void*);
+};
+template<class From, class To> struct convertible {
+    static long t(To);
+    static char t(...);
+    static From&& make();
+    static const bool value = sizeof(t(make())) == sizeof(long);
+};
+template<bool> struct K { static constexpr int v = 9; };
+template<> struct K<true> { static constexpr int v = 1; };
+template<bool B, class T> struct enable {};
+template<class T> struct enable<true, T> { using type = T; };
+template<class T> typename enable<has_type<T>::value, int>::type f(T) { return 1; }
+int f(...) { return 2; }
+struct S { using type = int; };
+struct A {};
+struct B : A {};
+
+int main() {
+    if (!has_type<S>::value) return 50;
+    if (has_type<int>::value) return 51;
+    if (deduced<int>::value != sizeof(long)) return 52;
+    if (variable<char>::value != 2) return 53;
+    if (!alias<int>::value) return 54;
+    if (!convertible<B*, A*>::value || convertible<A*, B*>::value) return 55;
+    if (K<has_type<S>::value>::v != 1) return 56;
+    if (K<has_type<int>::value>::v != 9) return 57;
+    if (f(S{}) != 1 || f(3) != 2) return 58;
+    return 42;
+}
