@@ -860,6 +860,7 @@ public:
     std::unique_ptr<Module> lower(const Node& root) {
         module_ = std::make_unique<Module>(target_);
         lower_root_ = &root;
+        collect_explicit_instantiations(root);
         // Three sweeps over the AST plus a body sweep:
         //   A1: create empty ir::Class for every ClassDecl
         //   A2: resolve `bases` (now that every class is known)
@@ -7873,6 +7874,11 @@ private:
     // Stamp `Function::on_use` / `Class::on_use` from the explicit
     // origin (`from_instance`), and a synthesised member from its class.
     void stamp_on_use_origin();
+    // [temp.explicit]/10,12 — the functions an explicit instantiation
+    // definition (`template int f<N>();`, `template struct W<N>;`) names,
+    // a class's non-template members included: instantiated without a use.
+    void collect_explicit_instantiations(const Node& region);
+    std::unordered_set<const Node*> explicitly_instantiated_;
     // Is `f`'s body instance code? Its declaration lies in a registry tree
     // (`from_instance`), it is defined only when odr-used
     // (`is_defined_on_use`), or it is synthesised for an instance class.
@@ -8005,11 +8011,49 @@ private:
     // census (`deferred-error`), so an under-reach would let a body
     // that runs escape both.
     void flush_deferred_deleted_diags() {
-        if (unit_diags_.empty()) return;
+        if (unit_diags_.empty() && static_assert_units_.empty()) return;
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         seed_always_instantiated(walk);
+        // #1700 — a function whose return type was deduced may have been
+        // instantiated for that alone (`decltype(g(N{}))`,
+        // [dcl.spec.auto.general]/12): nothing in the module says so, and
+        // its `static_assert`s stay.
+        // The type may have been deduced in the template, whose copy then has
+        // it written: the place in the source tells.
+        if (!static_assert_units_.empty()) {
+            const auto place_of = [](const Node& n) {
+                return std::to_string(n.tu_index) + ":" + std::to_string(n.start_loc.line) + ":"
+                    + std::to_string(n.start_loc.column);
+            };
+            std::unordered_set<std::string> deduced;
+            for (const Node* n : st_.deduced_returns) if (n) deduced.insert(place_of(*n));
+            for (const auto& [_, u] : static_assert_units_) {
+                Function* f = u.kind == UnitKey::Kind::Function
+                    ? const_cast<Function*>(u.as_function()) : nullptr;
+                if (f && f->ast_back && deduced.count(place_of(*f->ast_back))) walk.root(f);
+            }
+        }
         walk.run();
+        // The condition of a `static_assert` is a use of what it calls: of
+        // an always-instantiated one, then of each in a body the walk
+        // reached.
+        {
+            std::vector<const UnitKey*> units(module_->static_asserts.size(), nullptr);
+            for (const auto& [at, u] : static_assert_units_) units[at] = &u;
+            std::vector<bool> walked(units.size(), false);
+            for (bool more = true; more;) {
+                more = false;
+                for (std::size_t i = 0; i < units.size(); ++i) {
+                    if (walked[i]) continue;
+                    if (units[i] && !(units[i]->kind == UnitKey::Kind::Function
+                                      && walk.reached(units[i]->as_function()))) continue;
+                    walked[i] = more = true;
+                    walk.root_tree(module_->static_asserts[i].cond.get());
+                }
+                if (more) walk.run();
+            }
+        }
         // A unit is USED when it is always instantiated, when the walk
         // reached it (a body, a static member, an NSDMI a reached ctor or a
         // live class's storage build evaluates), or when a used unit uses
@@ -8035,6 +8079,7 @@ private:
         };
         for (const auto& [u, _] : unit_uses_) if (base_used(u)) mark(u);
         for (const auto& [u, _] : unit_diags_) if (base_used(u)) mark(u);
+        for (const auto& [_, u] : static_assert_units_) if (base_used(u)) mark(u);
         while (!work.empty()) {
             const UnitKey u = work.back();
             work.pop_back();
@@ -8043,6 +8088,16 @@ private:
             for (const UnitKey& v : it->second) mark(v);
         }
         auto used = [&](const UnitKey& u) { return used_set.count(u) != 0; };
+        // #1700 — a `static_assert` in the body of a member or function
+        // template instance nothing uses was never instantiated
+        // ([temp.inst]/3). Back to front: the indices stay right.
+        for (std::size_t i = static_assert_units_.size(); i-- > 0;) {
+            const auto& [at, unit] = static_assert_units_[i];
+            if (!used(unit))
+                module_->static_asserts.erase(module_->static_asserts.begin()
+                                              + static_cast<std::ptrdiff_t>(at));
+        }
+        static_assert_units_.clear();
         // Module order keeps the output deterministic (functions, then
         // globals, then anything else in filing order). An identical
         // report (same line:col, TU and text) is emitted once: the copies
@@ -8382,6 +8437,9 @@ private:
     std::unordered_map<UnitKey, std::vector<DeferredDiag>, UnitKeyHash>
         unit_diags_;
     std::vector<UnitKey> unit_diag_order_;
+    // #1700 — the `static_assert`s written in on-use bodies: the index in
+    // `Module::static_asserts` (ascending) and the unit it belongs to.
+    std::vector<std::pair<std::size_t, UnitKey>> static_assert_units_;
     // The explicit context `UnitScope` sets (None: the body of
     // `current_fn_`) and the use edges both ways.
     UnitKey unit_override_;

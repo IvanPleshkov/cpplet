@@ -1,0 +1,19 @@
+// #1700 — the uses that do instantiate a body: a call, a virtual member of a
+// constructed class, the operand of another static_assert, a type deduced
+// from the body, and an explicit instantiation ([temp.explicit]/12).
+struct N { int q; };
+template <int K, class T> constexpr int f() { static_assert(sizeof(T) > 100, "small"); return K; }
+template <class T> auto deduced(T t) { static_assert(sizeof(T) > 100, "deduced"); return t.q; }
+template <class T> struct W { int m() { static_assert(sizeof(T) > 100, "member"); return 1; } };
+template <class T> struct V { virtual int v() { static_assert(sizeof(T) > 100, "virtual"); return 1; } };
+template <class T> struct X { int x() { static_assert(sizeof(T) > 100, "explicit"); return 1; } };
+template <class T> int through() { static_assert(f<3, T>() == 3); return 1; }
+static_assert(f<1, N>() == 1);
+template int f<2, N>();
+template struct X<N>;
+int main() {
+    W<N> w;
+    V<N> v;
+    decltype(deduced(N{})) d = 0;
+    return w.m() + through<N>() + d;
+}

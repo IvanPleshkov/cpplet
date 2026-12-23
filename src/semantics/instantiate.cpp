@@ -12542,6 +12542,13 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
     stamp_superseded_closure_decoys(st, &root, registry);
 }
 
+// #1700 — [stmt.if]/2: the classes a discarded `if constexpr` arm of an
+// instance names are not instantiated by it. Before the scan for requests,
+// where the substituted condition is already a constant.
+static void drop_discarded_arms(Instance& inst, SymbolTable& st) {
+    semantics::evaluate_if_constexpr_literal_conditions(*inst.tree, st);
+}
+
 int instantiate_all(SymbolTable& st,
                     InstanceRegistry& registry,
                     Diagnostics& diagnostics,
@@ -12618,6 +12625,7 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
         inst->scan_done = true;
+        drop_discarded_arms(*inst, st);
         // CB-206: collect class-template declarations LOCAL to the
         // instance's substituted body. A nested `template<int N>
         // class Iter { … }` inside `Wrap<int>` carries the outer
@@ -12896,6 +12904,7 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
         inst->scan_done = true;
+        drop_discarded_arms(*inst, st);
         // CB-206 — same local-template override as the seed
         // instance-scan loop above. Nested class templates in the
         // substituted body carry the outer mapping already; a
@@ -12996,6 +13005,7 @@ void drain_pending_instances(SymbolTable& st,
             || k == NodeKind::DtorDecl;
         if (!is_fn_shape) continue;
         entry->scan_done = true;
+        drop_discarded_arms(*entry, st);
         scan_for_requests(*entry->tree, templates, depth + 1, queue, st,
                           &no_alias_index, &alias_expanded_storage);
     }
@@ -13076,6 +13086,7 @@ void drain_pending_instances(SymbolTable& st,
         if (!sub || sub->pruned) continue;
         if (sub->scan_done) continue;
         sub->scan_done = true;
+        drop_discarded_arms(*sub, st);
         scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st,
                           &no_alias_index, &alias_expanded_storage);
     }

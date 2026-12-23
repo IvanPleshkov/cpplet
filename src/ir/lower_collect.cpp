@@ -10002,9 +10002,62 @@ bool detail::Lowerer::unit_on_use(const UnitKey& u) const {
     }
 }
 
+void detail::Lowerer::collect_explicit_instantiations(const Node& region) {
+    for (std::size_t i = 0; i < region.children.size(); ++i) {
+        const Node* n = region.children[i].get();
+        if (!n) continue;
+        if (n->kind == NodeKind::NamespaceDecl || n->kind == NodeKind::NamespaceBody) {
+            collect_explicit_instantiations(*n);
+            continue;
+        }
+        // `extern template …;` is a declaration: it instantiates nothing.
+        if (n->kind != NodeKind::TokenKw || n->keyword_id != KeywordId::Template
+            || i + 1 >= region.children.size() || !region.children[i + 1]
+            || (i > 0 && region.children[i - 1]
+                && region.children[i - 1]->kind == NodeKind::TokenKw
+                && region.children[i - 1]->keyword_id == KeywordId::Extern)) continue;
+        const Node* decl = region.children[i + 1].get();
+        const std::size_t slot = decl->kind == NodeKind::ClassDecl ? 0 : 1;
+        if ((decl->kind != NodeKind::ClassDecl && decl->kind != NodeKind::FuncDecl)
+            || decl->children.size() <= slot || !decl->children[slot]) continue;
+        const Node& tid = *decl->children[slot];
+        if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0])
+            continue;
+        const Declaration* head = tid.children[0]->resolved_decl;
+        if (!head && tid.children[0]->kind == NodeKind::QualifiedName
+            && !tid.children[0]->children.empty() && tid.children[0]->children.back())
+            head = tid.children[0]->children.back()->resolved_decl;
+        std::string key;
+        if (!head || !head->template_decl_node
+            || !canonical::spell(tid, canonical::registry_key(module_->target.info), key))
+            continue;
+        // The registry files a function without its namespace and a class
+        // with it.
+        const Instance* inst = reg_.find_for_template(head->template_decl_node, key);
+        if (!inst) {
+            const std::size_t colons = key.substr(0, key.find('<')).rfind("::");
+            if (colons != std::string::npos)
+                inst = reg_.find_for_template(head->template_decl_node, key.substr(colons + 2));
+        }
+        if (!inst || !inst->tree) continue;
+        std::function<void(const Node&)> mark = [&](const Node& m) {
+            if (m.kind == NodeKind::FuncDef || m.kind == NodeKind::CtorDef
+                || m.kind == NodeKind::DtorDef) {
+                explicitly_instantiated_.insert(&m);
+                return;
+            }
+            if (m.kind == NodeKind::TemplateDecl) return;
+            for (const auto& c : m.children) if (c) mark(*c);
+        };
+        mark(*inst->tree);
+    }
+}
+
 bool detail::Lowerer::function_on_use(const Function* f) const {
     if (!f) return false;
-    if (from_instance(f) || is_defined_on_use(f)) return true;
+    if (is_defined_on_use(f)) return true;
+    if (explicitly_instantiated_.count(f->ast_back)) return false;
+    if (from_instance(f)) return true;
     // A member synthesised with no declaration of its own (a closure's
     // conversion function, …) is instance code with its class.
     return !f->ast_back && from_instance(f->owning_class);

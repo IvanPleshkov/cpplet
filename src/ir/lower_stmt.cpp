@@ -361,6 +361,10 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                             sa.message_expr.reset();   // ill-formed: no message shown
                     }
                 }
+                // #1700 — in a body that is instantiated only on use the
+                // verdict waits for the use (`flush_deferred_deleted_diags`).
+                if (const UnitKey u = current_unit(); !u.is_none() && unit_on_use(u))
+                    static_assert_units_.emplace_back(module_->static_asserts.size(), u);
                 module_->static_asserts.push_back(std::move(sa));
             }
             out = make_node(IrKind::Block, n);

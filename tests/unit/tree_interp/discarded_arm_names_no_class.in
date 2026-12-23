@@ -1,0 +1,14 @@
+// #1700 — [stmt.if]/2, [temp.inst]/2: a specialisation named only in the
+// discarded arm of an `if constexpr` is not instantiated.
+template <class T> struct Bad { static_assert(sizeof(T) == 1, "Bad<T> instantiated"); T v; Bad(int) {} using type = typename T::none; };
+template <class T> struct Bad1 { static_assert(sizeof(T) == 1, "Bad1<T> instantiated"); T v; };
+template <class T> int trait() { if constexpr (sizeof(T) == 1) return __is_constructible(Bad<T>, int) ? 1 : 2; else return 42; }
+template <class T> int size() { if constexpr (sizeof(T) == 1) return sizeof(Bad1<T>); else return 42; }
+template <class T> int object() { if constexpr (sizeof(T) == 1) { Bad1<T> b{}; return b.v; } else return 42; }
+template <class T> struct Box { T t; int get() { if constexpr (sizeof(T) == 1) { Bad1<T> b{5}; return b.v; } else return 6; } };
+int main() {
+    if (trait<int>() != 42 || size<int>() != 42 || object<int>() != 42) return 50;
+    if (size<char>() != 1 || object<char>() != 0) return 51;
+    if (Box<char>{}.get() != 5 || Box<long>{}.get() != 6) return 52;
+    return 42;
+}

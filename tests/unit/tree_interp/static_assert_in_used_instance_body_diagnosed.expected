@@ -1,0 +1,7 @@
+<unknown>:5:47: error: static_assert failed: small
+<unknown>:5:47: error: static_assert failed: small
+<unknown>:9:41: error: static_assert failed: explicit
+<unknown>:7:41: error: static_assert failed: member
+<unknown>:8:49: error: static_assert failed: virtual
+<unknown>:5:47: error: static_assert failed: small
+<unknown>:6:40: error: static_assert failed: deduced

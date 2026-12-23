@@ -1,0 +1,32 @@
+// #1700 — [temp.inst]/3,4: the body of a member of a class-template
+// specialisation, or of a function template, is instantiated when it is
+// used. A static_assert in a body nothing uses says nothing.
+struct N { int q; };
+template <class T> int f(T&) { static_assert(sizeof(T) > 100, "too small"); return 0; }
+struct Beg { template <class R> int operator()(R&) const { static_assert(sizeof(R) > 100, "too small"); return 0; } };
+inline constexpr Beg beg{};
+template <class T> struct W {
+    T t;
+    int get() { return t.q; }
+    void calls() { f(t); beg(t); }
+    void own() { static_assert(sizeof(T) > 100, "too small"); }
+    template <class U> int member_template() { static_assert(sizeof(U) == 77); return 0; }
+};
+template <class T> int chain() { static_assert(sizeof(T) == 77); return 1; }
+template <class T> int asserts() { static_assert(chain<T>() == 1); return 1; }
+template <class T> struct Q { int unused() { return asserts<T>(); } int ok() { return 1; } };
+struct Holder { W<N> w; Q<N> q; };
+struct Big { char c[200]; int q; };
+extern template struct W<char[3]>;
+template int f<Big>(Big&);
+
+int main() {
+    W<N> w{{7}};
+    if (w.get() != 7) return 50;
+    Holder h{{{8}}, {}};
+    if (h.w.get() != 8 || h.q.ok() != 1) return 51;
+    W<Big> b{};
+    b.own();
+    b.calls();
+    return b.get() == 0 ? 42 : 52;
+}
