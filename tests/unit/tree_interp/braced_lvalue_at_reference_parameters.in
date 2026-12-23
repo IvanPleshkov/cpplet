@@ -1,0 +1,23 @@
+// `f({x})`: a reference parameter of a type related to x binds x itself, so
+// an rvalue reference takes no lvalue; an unrelated x makes a temporary.
+struct C { int n; };
+struct D : C { int m; };
+struct V { int n; V(int a) : n(a) {} V(const V&) = default; };
+int f(const int&) { return 1; }
+int f(int&&) { return 2; }
+int g(const C&) { return 1; }
+int g(C&&) { return 2; }
+int h(int&) { return 1; }
+int h(const int&) { return 2; }
+int v(const V&) { return 1; }
+int v(V&&) { return 2; }
+int main() {
+    int x = 1; const int cx = 1; short s = 1; C c{1}; const C cc{1}; D d{{1}, 2}; V w(3);
+    if (f({x}) != 1 || f({cx}) != 1 || f({1}) != 2) return 50;
+    if (f({static_cast<int&&>(x)}) != 2 || f({s}) != 2 || f({}) != 2) return 51;
+    if (g({c}) != 1 || g({cc}) != 1 || g({C{1}}) != 2 || g({1}) != 2) return 52;
+    if (h({x}) != 1 || h({cx}) != 2 || h({1}) != 2) return 53;
+    if (v({w}) != 1 || v({V(1)}) != 2 || v({4}) != 2) return 54;
+    if (g({d}) != 1) return 55;
+    return 42;
+}

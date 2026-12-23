@@ -10076,6 +10076,17 @@ ListConversion list_conversion(const Node& list, const Node& target,
                         result.error = "narrowing conversion in a braced argument";
                     return result;
                 }
+                // [dcl.init.list]/3.9 — an element of a reference-related type
+                // is what the reference binds, never a temporary made of it:
+                // `f({x})` does not take `f(T&&)`.
+                const Node* from = list_type_core(source.get(), st, scope, registry);
+                const Node* to = list_type_core(t, st, target_scope, registry);
+                const Declaration* from_class = class_decl_for_type(*from, st, scope, registry);
+                const Declaration* to_class = class_decl_for_type(*to, st, target_scope, registry);
+                if (rank == kRankIncompat && from->kind != NodeKind::ArrayType
+                    && (from_class || to_class ? from_class && to_class
+                            && (from_class == to_class || is_derived_from(from_class, to_class)) : types_equal(*from, *to)))
+                    return ListConversion{};
             }
         }
         const Node* referred = t->children[0].get();
