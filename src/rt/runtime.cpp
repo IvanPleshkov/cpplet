@@ -26,6 +26,7 @@
 
 #if defined(__has_include)
 #if __has_include(<unistd.h>)
+#include <sys/resource.h>
 #include <unistd.h>
 #define CPPLET_RT_POSIX 1
 #endif
@@ -360,6 +361,15 @@ int cpl_start(int argc, char** argv, const char* triple, void (*init)(), int (*e
     if (const char* v = std::getenv("CPPLET_REPORT_FD")) {
         g_report_fd = std::atoi(v);
         ::unsetenv("CPPLET_REPORT_FD");   // not the program's business
+    }
+    // Every temporary of a function has its own place in the generated C's
+    // frame, so a deep recursion needs more stack than a C++ compiler's
+    // program does. The first thread's stack grows up to the limit of now.
+    constexpr rlim_t kStack = rlim_t{64} << 20;
+    if (rlimit l; ::getrlimit(RLIMIT_STACK, &l) == 0 && l.rlim_cur != RLIM_INFINITY && l.rlim_cur < kStack
+        && (l.rlim_max == RLIM_INFINITY || l.rlim_max >= kStack)) {
+        l.rlim_cur = kStack;
+        ::setrlimit(RLIMIT_STACK, &l);
     }
 #endif
     const target::Target* t = target::lookup(triple);
