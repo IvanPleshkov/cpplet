@@ -2484,15 +2484,11 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // supplies the rest.
                     auto leaf_of = [](const std::string& in) {
                         std::string_view v(in);
-                        const std::size_t last = v.rfind("::");
-                        if (last == std::string_view::npos) return v;
-                        const std::size_t open_angle = v.find('<');
                         // A `::` INSIDE the argument list is not a
                         // qualification of the head: `A<B::C>` keeps it.
-                        if (open_angle != std::string_view::npos
-                            && last > open_angle) {
-                            return v;
-                        }
+                        const std::size_t last =
+                            v.substr(0, v.find('<')).rfind("::");
+                        if (last == std::string_view::npos) return v;
                         return v.substr(last + 2);
                     };
                     // `A<int>::B<char>::C<long>` nests: the qualifier of

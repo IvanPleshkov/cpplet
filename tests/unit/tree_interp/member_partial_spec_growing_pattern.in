@@ -1,0 +1,18 @@
+// #3262 -- `M<U, Out<Q*>>` in `Out<Q>` compares the argument with a type and
+// does not instantiate it: the pattern of `Out<int*>` names `Out<int**>`, and
+// so on without end.
+template<class Q> struct Out {
+  template<class U, class W> struct M { static constexpr int k = 1; };
+  template<class U> struct M<U, Out<Q*>> { static constexpr int k = 8; };
+  Q x;
+};
+int main() {
+  Out<int> o{3};
+  if (Out<int>::M<long, Out<int*>>::k != 8) return 50;
+  if (Out<int>::M<long, char>::k != 1) return 51;
+  if (Out<int>::M<long, Out<int>>::k != 1) return 52;
+  if (Out<char>::M<long, Out<char*>>::k != 8) return 53;
+  if (Out<char>::M<long, Out<int*>>::k != 1) return 54;
+  if (o.x != 3) return 55;
+  return 42;
+}

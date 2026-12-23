@@ -1,0 +1,51 @@
+// #3262 -- the pattern of a member's partial specialisation reads values of
+// the enclosing template's parameters, a member pointer or array of its type,
+// and the levels of a nested member template.
+template<class T, int N> struct O {
+    template<int K, class U> struct M {
+        static int id() { return 1; }
+        static constexpr int k = 1;
+    };
+    template<class U> struct M<N, U> {
+        static int id() { return 2; }
+        static constexpr int k = 2;
+    };
+    template<class U> struct M<N + 1, U> {
+        static int id() { return 3; }
+        static constexpr int k = 3;
+    };
+    template<class U> struct M<(int)sizeof(T) * 100, U> {
+        static int id() { return 4; }
+        static constexpr int k = 4;
+    };
+    struct H {
+        struct D {};
+        template<class U> struct G { static int id() { return 1; } };
+        template<class U> struct G<U T::*> { static int id() { return 5; } };
+    };
+    template<class U> struct L {
+        template<class V, class W> struct X { static int id() { return 1; } };
+        template<class V> struct X<V, L> { static int id() { return 2; } };
+        template<class V> struct X<U, V*> { static int id() { return 3; } };
+        template<class V> struct X<V, T[N]> { static int id() { return 4; } };
+    };
+};
+struct S { int a; };
+int main() {
+    using A = O<char, 5>;
+    using B = O<S, 6>;
+    if (O<char, 5>::M<5, int>::id() != 2 || O<char, 5>::M<6, int>::id() != 3
+        || O<char, 5>::M<7, int>::id() != 1 || O<S, 6>::M<6, int>::id() != 2 || O<S, 6>::M<5, int>::id() != 1) return 50;
+    if (O<char, 5>::M<100, int>::id() != 4 || O<S, 6>::M<400, int>::id() != 4
+        || O<S, 6>::M<100, int>::id() != 1) return 51;
+    if (O<char, 5>::M<5, int>::k != 2 || O<S, 6>::M<7, int>::k != 3
+        || O<S, 6>::M<8, int>::k != 1) return 52;
+    if (O<S, 6>::H::G<int S::*>::id() != 5) return 53;
+    if (O<char, 5>::L<long>::X<int, O<char, 5>::L<long>>::id() != 2
+        || O<char, 5>::L<long>::X<int, O<char, 5>::L<int>>::id() != 1) return 54;
+    if (O<char, 5>::L<long>::X<long, int*>::id() != 3
+        || O<char, 5>::L<long>::X<int, int*>::id() != 1) return 55;
+    if (O<char, 5>::L<long>::X<int, char[5]>::id() != 4
+        || O<char, 5>::L<long>::X<int, char[6]>::id() != 1) return 56;
+    return 42;
+}

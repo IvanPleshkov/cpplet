@@ -1,0 +1,20 @@
+// #3262 -- a member class of the enclosing instance in a function pointer or
+// a member pointer of the pattern.
+struct Z {};
+template<class Q> struct Out {
+    struct In {};
+    template<class U, class W> struct M { static constexpr int k = 1; };
+    template<class U> struct M<U, void(*)(In)> { static constexpr int k = 12; };
+    template<class U> struct M<U, In(*)(Q)> { static constexpr int k = 14; };
+    template<class U> struct M<U, int Out::*> { static constexpr int k = 15; };
+    template<class U> struct M<U, In(Out::*)(U)> { static constexpr int k = 16; };
+};
+int main() {
+    if (Out<int>::M<long, void(*)(Out<int>::In)>::k != 12) return 51;
+    if (Out<int>::M<long, Out<int>::In(*)(int)>::k != 14) return 53;
+    if (Out<int>::M<long, int Out<int>::*>::k != 15) return 54;
+    if (Out<int>::M<long, Out<int>::In(Out<int>::*)(long)>::k != 16) return 55;
+    if (Out<int>::M<long, void(*)(char)>::k != 1) return 57;
+    if (Out<int>::M<long, int Out<char>::*>::k != 1) return 59;
+    return 42;
+}

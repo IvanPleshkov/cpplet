@@ -1,0 +1,20 @@
+// #3262 -- `A<char>::B<char>` is another class than `A<int>::B<char>`, the
+// `B` of the pattern, also while neither of its classes has an instance.
+template <class T> struct A {
+    template <class T2> struct B {
+        template <class T3> struct C {
+            template <class U, class V> struct M { static int id() { return 1; } };
+            template <class U> struct M<U, B> { static int id() { return 5; } };
+            template <class U> struct M<U, C<T3*>> { static int id() { return 9; } };
+            template <class U> struct M<U, B<T>> { static int id() { return 10; } };
+        };
+    };
+};
+#define CC A<int>::B<char>::C<long>
+int main() {
+    if (CC::M<short, A<int>::B<char>::C<long*>>::id() != 9) return 50;
+    if (CC::M<short, A<int>::B<int>>::id() != 10) return 51;
+    if (CC::M<short, A<char>::B<char>>::id() != 1) return 52;
+    if (CC::M<short, A<int>::B<char>>::id() != 5) return 53;
+    return 42;
+}

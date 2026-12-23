@@ -1,0 +1,74 @@
+// #3262 -- the same pick where it depends on the parameter of the function,
+// class or concept around the use: `O::template M<char, char>` for
+// `using O = Out<T>;` takes `struct M<U, T>` for `T = char` only.
+template<class T> struct Out {
+    struct In {};
+    template<class U, class V> struct M {
+        static constexpr int v = 1;
+        static int id() { return 1; }
+        using t = char;
+    };
+    template<class U> struct M<U, T> {
+        static constexpr int v = 2;
+        static int id() { return 2; }
+        using t = short;
+    };
+    template<class U> struct M<U, T*> {
+        static constexpr int v = 3;
+        static int id() { return 3; }
+        using t = int;
+    };
+};
+struct Z {};
+template<class T> int f() { using O = Out<T>; return O::template M<char, char>::v; }
+template<class T> int g() {
+    typedef Out<T> O;
+    int a[O::template M<char, Z*>::v];
+    return sizeof a / 4;
+}
+template<class T> int h() {
+    using O = Out<T>;
+    if constexpr (O::template M<char, char>::v == 2) return 2;
+    else return 1;
+}
+template<class T> struct W {
+    using O = Out<T>;
+    int a[O::template M<char, char>::v];
+    int m() { return O::template M<char, char*>::v; }
+    static constexpr int k = O::template M<int, char>::v;
+    typename O::template M<char, char>::t c;
+};
+template<class T, int N = Out<T>::template M<char, char>::v> struct D { static constexpr int n = N; };
+template<class T> concept C2 = Out<T>::template M<char, char>::v == 2;
+template<C2 T> int c(T) { return 2; }
+template<class T> int c(T) { return 1; }
+template<class T> struct DT : Out<T> {};
+template<class T> int n() {
+    using O = Out<T>;
+    {
+        struct O { static int q() { return 7; } };
+        if (O::q() != 7) return 0;
+    }
+    return O::template M<char, char>::id();
+}
+template<class T> int s() {
+    using O = Out<T>;
+    using P = O;
+    return P::template M<char, char>::v * 10 + sizeof(typename P::template M<char, char>::t);
+}
+int main() {
+    if (f<int>() != 1 || f<char>() != 2) return 50;
+    if (g<int>() != 1 || g<Z>() != 3) return 51;
+    if (h<int>() != 1 || h<char>() != 2) return 52;
+    if (sizeof(W<int>::a) != 4 || sizeof(W<char>::a) != 8) return 53;
+    if (W<char>().m() != 3 || W<int>().m() != 1) return 54;
+    if (W<char>::k != 2 || W<int>::k != 1) return 55;
+    if (sizeof(W<char>::c) != 2 || sizeof(W<int>::c) != 1) return 56;
+    if (D<char>::n != 2 || D<int>::n != 1) return 57;
+    if (c('a') != 2 || c(1) != 1) return 58;
+    if (DT<char>::template M<char, char>::v != 2
+        || DT<int>::template M<char, char>::v != 1) return 59;
+    if (n<char>() != 2 || n<int>() != 1) return 60;
+    if (s<char>() != 22 || s<int>() != 11) return 61;
+    return 42;
+}

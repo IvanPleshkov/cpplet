@@ -41,6 +41,17 @@ NodePtr complete_defaulted_template_args(
 // primary's parameter list for its [temp.arg.template]/3 fit check.
 const Declaration* class_template_primary(const Node& head);
 
+// The class a member template is named through: `Out<int>` in
+// `Out<int>::M<…>`, or in `D::M<…>` when it is a base of `D`. Its instance
+// when there is one; otherwise the type as written, aliases read, which is
+// enough to read a pattern with and asks for no instance.
+struct EnclosingInstance {
+    const Declaration* instance = nullptr;
+    std::shared_ptr<const Node> written;
+    bool dependent = false;   // `written` names template parameters
+    explicit operator bool() const { return instance || written; }
+};
+
 // Result of specialisation selection. `spec` is the picked
 // Declaration (explicit or partial spec). For explicit specs,
 // `spec_mapping` is empty — the spec body is already concrete.
@@ -89,6 +100,9 @@ struct SpecMatch {
     // classes (the instantiator's request loop); every other caller
     // keeps the pick, as before.
     bool constraint_undecided = false;
+    // #3262 — whether a specialisation of the member template matches is
+    // known only for a concrete enclosing class (`EnclosingInstance`).
+    bool needs_enclosing = false;
 };
 
 // Argument `index` of `template_decl` binds a non-type parameter. A match
@@ -110,11 +124,53 @@ bool binds_non_type_parameter(const Node* template_decl, std::size_t index);
 //     fixed-head positions, tail args bind to fixed-tail, and the
 //     middle args bind into the spec's pack mapping.
 //
+// `enclosing`: for a member template of a class template, the class it is
+// named through (`Out<int>` of `Out<int>::M<…>`), whose arguments the
+// patterns are read with ([temp.spec.partial.member]).
+//
 // When multiple specs match, the unique most-specialised wins via
 // `patterns_more_specialized`. If no unique winner → empty result.
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
-                                 const std::vector<const Node*>& requested_args);
+                                 const std::vector<const Node*>& requested_args,
+                                 const EnclosingInstance& enclosing = {});
+
+// The enclosing class of the member template `primary` in the template-id
+// `head`; none when it is not named through a class, or when no
+// specialisation of `primary` reads anything of that class.
+EnclosingInstance enclosing_instance_of_head(const Node& head,
+                                             const Declaration& primary,
+                                             SymbolTable& st);
+
+// `tree`, a part of the member template `member` declared by `template_decl`,
+// as the class has it that the template-id `head` names the member through:
+// the class's parameters and members are read there. Null when it names none.
+NodePtr tree_in_enclosing_class(const Node& tree, const Node& head,
+                                const Declaration& member,
+                                const Node& template_decl, SymbolTable& st);
+
+// `head`, a template-id of the member template `member`, with the arguments
+// it leaves to defaults written out as the class has them that it is named
+// through; null when none is left, or, without `any_default`, when no such
+// default names anything of that class.
+NodePtr head_with_class_defaults(const Node& head, const Declaration& member,
+                                 const Node& template_decl, SymbolTable& st,
+                                 bool any_default = false);
+
+// Is `head` a member template of a template parameter (`O::template M<…>`,
+// `O<T>::…`)? Which one it is, only an instance knows.
+bool names_member_of_parameter(const Node& head);
+
+// Does some specialisation of the member template `primary` name a
+// parameter or a member of a class template around it?
+bool specializations_name_enclosing(const Declaration& primary,
+                                    SymbolTable& st);
+
+// Rewrite `O::template M<…>` under `root` to `Out<T>::template M<…>` for a
+// `using O = Out<T>;` of a block, class or namespace around the use, where
+// the pick of `M` reads the enclosing class: the alias has no pin yet when
+// the first fold makes that pick, and an instance's still leads to `Out<T>`.
+void name_enclosing_classes(Node& root, SymbolTable& st);
 
 // #2171 — EVALUATE FIRST, the #2058 rule at every pick. When no
 // specialisation matched the arguments as written and an argument in a

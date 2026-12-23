@@ -4,6 +4,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/constraint.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -18,6 +19,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -2801,6 +2803,1104 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
 
 }  // namespace
 
+namespace {
+
+// ---- Patterns that name the ENCLOSING class template (#3262, #1745) ----
+//
+// A partial specialisation of a member template belongs to each instance
+// of the enclosing class template with that instance's arguments in its
+// pattern ([temp.spec.partial.member]): in `Out<int>`, `template<class U>
+// struct M<U, In>` is the specialisation for `<U, Out<int>::In>`, and
+// `In<Tm<U, R...>>` in `Outer<V2>` is `In<V2<U, R...>>`. The declaration
+// the scope builder files is the class template's own, with `In` and `Tm`
+// as written, which no argument of an instance matches.
+
+// The class whose body the scope `s` is (through the scopes of template
+// heads); null at namespace scope.
+const Declaration* class_of_scope(const Scope* s) {
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    return s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+}
+
+// Does `d` denote one class of a class template (`Out<int>`), not a
+// partial specialisation, which is a template itself?
+bool is_one_specialization(const Declaration& d) {
+    if (!d.specialization_of) return false;
+    const Node* td = d.template_decl_node;
+    return !td || td->children.empty() || !td->children[0]
+           || td->children[0]->kind != NodeKind::TemplateParamList
+           || td->children[0]->children.empty();
+}
+
+// One enclosing class: as declared around the member template, and as the
+// instance the template is named through. They are one declaration for the
+// copy of the member template an instance declares; its patterns have the
+// arguments of the instance already, but still name members as written.
+// Without an instance, `written`: the component `Out<int>` / `H` that names
+// it, and `type`: the class (`Out<int>::H`).
+struct EnclosingLevel {
+    const Declaration* pattern = nullptr;
+    const Declaration* instance = nullptr;
+    const Node* written = nullptr;
+    NodePtr type;
+};
+
+// The name a class is declared with; an instance's own is its key.
+std::string_view class_name_of(const Declaration& cls) {
+    return cls.specialization_of ? cls.specialization_of->name : cls.name;
+}
+
+// The enclosing classes of `primary` within its outermost class template,
+// innermost first; empty when `enclosing` is not an instance of them.
+std::vector<EnclosingLevel> enclosing_levels(const Declaration& primary,
+                                             const Declaration* enclosing) {
+    std::vector<EnclosingLevel> out;
+    const Declaration* p = class_of_scope(primary.owning_scope);
+    const Declaration* i = enclosing;
+    while (p) {
+        if (!i) return {};
+        const Declaration* of = i->specialization_of;
+        if (p != i
+            && (of ? p != of && p->specialization_of != of
+                   : p->name != i->name)) {
+            return {};
+        }
+        out.emplace_back();
+        out.back().pattern = p;
+        out.back().instance = i;
+        p = class_of_scope(p->owning_scope);
+        i = class_of_scope(i->owning_scope);
+    }
+    return out;
+}
+
+// One component of a path: `Out<int>` or `In` of `Out<int>::In`.
+struct PathComponent {
+    const Node* name = nullptr;
+    const Node* args = nullptr;
+    const Declaration* pin = nullptr;
+};
+void append_path_components(const Node& n, std::vector<PathComponent>& out) {
+    if (n.kind == NodeKind::QualifiedName) {
+        for (const auto& c : n.children) {
+            if (c) append_path_components(*c, out);
+        }
+        if (!out.empty() && !out.back().pin) out.back().pin = n.resolved_decl;
+        return;
+    }
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+        && n.children[0]) {
+        append_path_components(*n.children[0], out);
+        if (!out.empty()) out.back().args = n.children[1].get();
+        return;
+    }
+    out.push_back({&n, nullptr, n.resolved_decl});
+}
+
+NodePtr node_at(NodeKind kind, const Node& at) {
+    auto n = std::make_unique<Node>();
+    n->kind = kind;
+    n->start_loc = at.start_loc;
+    n->end_loc = at.end_loc;
+    n->tu_index = at.tu_index;
+    return n;
+}
+
+// `qualifier::member` as one flat path.
+NodePtr path_to_member(NodePtr qualifier, NodePtr member, const Node& at) {
+    NodePtr qn = node_at(NodeKind::QualifiedName, at);
+    if (qualifier->kind == NodeKind::QualifiedName) {
+        for (auto& c : qualifier->children) qn->children.push_back(std::move(c));
+    } else {
+        qn->children.push_back(std::move(qualifier));
+    }
+    qn->children.push_back(std::move(member));
+    return qn;
+}
+
+// The same for a class that has no instance, by the type that names it.
+std::vector<EnclosingLevel> enclosing_levels(const Declaration& primary,
+                                             const Node& written) {
+    std::vector<PathComponent> path;
+    append_path_components(written, path);
+    std::vector<EnclosingLevel> out;
+    std::vector<NodePtr> components;
+    std::size_t at = path.size();
+    for (const Declaration* p = class_of_scope(primary.owning_scope); p;
+         p = class_of_scope(p->owning_scope)) {
+        if (at == 0) return {};
+        const PathComponent& c = path[--at];
+        const bool is_template = p->template_decl_node || p->specialization_of;
+        if (c.name->kind != NodeKind::NameRef
+            || c.name->text != class_name_of(*p)
+            || is_template != (c.args != nullptr)) {
+            return {};
+        }
+        const Declaration* named =
+            p->specialization_of ? p->specialization_of : p;
+        // The outermost name must be that class, not a namesake.
+        if (!class_of_scope(p->owning_scope)) {
+            const Declaration* pin = c.pin;
+            if (pin && pin->specialization_of) pin = pin->specialization_of;
+            if (!pin || (pin != named
+                         && (pin->name != named->name
+                             || pin->owning_scope != named->owning_scope))) {
+                return {};
+            }
+        }
+        NodePtr head = node_at(NodeKind::NameRef, *c.name);
+        head->text = c.name->text;
+        head->resolved_decl = const_cast<Declaration*>(named);
+        if (c.args) {
+            NodePtr tid = node_at(NodeKind::TemplateId, *c.name);
+            tid->children.push_back(std::move(head));
+            tid->children.push_back(deep_copy(*c.args));
+            head = std::move(tid);
+        }
+        components.push_back(std::move(head));
+        out.emplace_back();
+        out.back().pattern = p;
+    }
+    for (std::size_t i = out.size(); i-- > 0;) {
+        NodePtr self = deep_copy(*components[i]);
+        out[i].type = i + 1 == out.size()
+            ? std::move(self)
+            : path_to_member(deep_copy(*out[i + 1].type), std::move(self),
+                             written);
+        const Node* last = out[i].type.get();
+        if (last->kind == NodeKind::QualifiedName) {
+            last = last->children.back().get();
+        }
+        out[i].written = last;
+    }
+    return out;
+}
+
+// The type an enclosing instance is: `Out<int>`, `A<int>::B<char>`.
+NodePtr instance_type_node(const Declaration& inst, const Node& at,
+                           const InstanceRegistry* reg) {
+    const Declaration& named =
+        inst.specialization_of ? *inst.specialization_of : inst;
+    NodePtr head = node_at(NodeKind::NameRef, at);
+    head->text = named.name;
+    head->resolved_decl = const_cast<Declaration*>(&named);
+    if (const Declaration* outer = class_of_scope(inst.owning_scope)) {
+        NodePtr qualifier = instance_type_node(*outer, at, reg);
+        if (!qualifier) return nullptr;
+        head = path_to_member(std::move(qualifier), std::move(head), at);
+    }
+    if (!inst.specialization_of) return head;
+    const Node* args = instance_argument_list(inst, reg);
+    if (!args) return nullptr;
+    NodePtr tid = node_at(NodeKind::TemplateId, at);
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(deep_copy(*args));
+    return tid;
+}
+
+// The parameters of the class template `of` for the complete list `args`.
+bool bind_class_parameters(const Declaration& of,
+                           const std::vector<const Node*>& args,
+                           SubstitutionMap& map, SubstitutionPackMap& packs) {
+    const Node* td = of.template_decl_node;
+    if (!td || td->children.empty() || !td->children[0]
+        || td->children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const auto& params = td->children[0]->children;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const std::string_view name =
+            ast_helpers::template_param_name(*params[i]);
+        if (params[i]->is_pack) {
+            if (i + 1 != params.size()) return false;
+            std::vector<const Node*> rest;
+            for (std::size_t k = i; k < args.size(); ++k) rest.push_back(args[k]);
+            if (!name.empty()) packs.emplace(name, std::move(rest));
+            return true;
+        }
+        if (i >= args.size() || !args[i]
+            || args[i]->kind == NodeKind::PackExpansion) {
+            return false;
+        }
+        if (!name.empty()) map.emplace(name, args[i]);
+    }
+    return args.size() <= params.size();
+}
+
+// The names a specialisation's pattern takes from the enclosing classes.
+class EnclosingPatternBinder {
+public:
+    EnclosingPatternBinder(SymbolTable& st, const Declaration& primary,
+                           const EnclosingInstance& enclosing)
+        : st_(st),
+          levels_(enclosing.instance
+                      ? enclosing_levels(primary, enclosing.instance)
+                      : enclosing_levels(primary, *enclosing.written)) {}
+
+    bool applies() const { return !levels_.empty(); }
+
+    // `pattern` as the enclosing instance has it; null when it names
+    // nothing of the enclosing classes. `own`: the specialisation's
+    // parameters, which hide every enclosing name.
+    NodePtr bind(const Node& pattern,
+                 const std::unordered_set<std::string_view>& own) {
+        if (!mapped_) {
+            mapped_ = true;
+            for (const EnclosingLevel& l : levels_) add_arguments(l);
+        }
+        changed_ = false;
+        NodePtr copy = deep_copy(pattern);
+        rewrite(copy, own);
+        if (!changed_ || failed_) return nullptr;
+        SubstitutionResult sub =
+            substitute(*copy, map_, packs_, st_.target_info());
+        return sub.ok ? std::move(sub.tree) : nullptr;
+    }
+
+private:
+    void add_arguments(const EnclosingLevel& l) {
+        if (l.pattern == l.instance) return;
+        const InstanceRegistry* reg = st_.instance_registry();
+        const Declaration* of = nullptr;
+        const Node* args = nullptr;
+        EnclosingInstance outer;
+        if (l.instance) {
+            of = l.instance->specialization_of;
+            if (!of) return;
+            if (l.pattern == of) {
+                augment_class_template_bindings(l.instance, map_, packs_,
+                                                storage_, st_, reg);
+                return;
+            }
+            args = instance_argument_list(*l.instance, reg);
+            outer.instance = class_of_scope(l.instance->owning_scope);
+        } else {
+            if (l.written->kind != NodeKind::TemplateId) return;
+            of = l.pattern->specialization_of ? l.pattern->specialization_of
+                                              : l.pattern;
+            NodePtr full = fill_defaulted_args(*l.written, st_.target_info());
+            storage_.push_back(full ? std::move(full) : deep_copy(*l.written));
+            args = storage_.back()->children[1].get();
+        }
+        std::vector<const Node*> requested;
+        if (args) {
+            for (const auto& a : args->children) requested.push_back(a.get());
+        }
+        // The body of a partial specialisation of the enclosing class: its
+        // own parameters, as the enclosing arguments deduce them. The body
+        // of the primary, of a class with no instance: no specialisation
+        // may take the arguments.
+        if (!st_.specializations_of(of).empty()) {
+            SpecMatch m = select_specialization(st_, *of, requested, outer);
+            if (m.spec != (l.pattern == of ? nullptr : l.pattern)
+                || (!m.spec && args && tree_has_dependent_name_ref(*args))) {
+                failed_ = true;
+                return;
+            }
+            if (m.spec) {
+                for (const auto& kv : m.spec_mapping) map_.emplace(kv);
+                for (const auto& kv : m.spec_pack_mapping) packs_.emplace(kv);
+                for (NodePtr& n : m.mapping_storage) {
+                    storage_.push_back(std::move(n));
+                }
+                return;
+            }
+        }
+        failed_ = failed_ || !bind_class_parameters(*of, requested, map_, packs_);
+    }
+
+    // The class the level `l` is, as a type.
+    NodePtr type_of(const EnclosingLevel& l, const Node& at) {
+        return l.instance
+            ? instance_type_node(*l.instance, at, st_.instance_registry())
+            : deep_copy(*l.type);
+    }
+    // The template the class of `l` is made from; null for a plain class.
+    static const Declaration* template_of(const EnclosingLevel& l) {
+        if (l.instance) return l.instance->specialization_of;
+        return l.pattern->specialization_of ? l.pattern->specialization_of
+            : l.pattern->template_decl_node ? l.pattern : nullptr;
+    }
+
+    // The member or the class itself that the name `n` stands for.
+    NodePtr enclosing_name(const Node& n) {
+        for (const EnclosingLevel& l : levels_) {
+            const Declaration* d = n.resolved_decl;
+            if (d ? d == l.pattern || d == template_of(l)
+                  : n.text == class_name_of(*l.pattern)) {
+                return type_of(l, n);
+            }
+            const Scope* body = class_scope_of(*l.pattern);
+            if (!body) continue;
+            if (d) {
+                if (class_of_scope(d->owning_scope) != l.pattern) continue;
+            } else {
+                const auto* found = body->find_direct(n.text);
+                if (!found || found->empty()) continue;
+                d = found->front();
+            }
+            const Node* target = d->ast_node && !d->template_decl_node
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (target && alias_depth_ < 16) {
+                NodePtr read = deep_copy(*target);
+                ++alias_depth_;
+                rewrite(read, {});
+                --alias_depth_;
+                return read;
+            }
+            NodePtr self = type_of(l, n);
+            if (!self) return nullptr;
+            NodePtr leaf = deep_copy(n);
+            leaf->is_dependent = false;
+            leaf->resolved_decl = nullptr;
+            const Scope* in = l.instance ? class_scope_of(*l.instance) : nullptr;
+            const auto* in_instance = in ? in->find_direct(n.text) : nullptr;
+            if (in_instance && in_instance->size() == 1) {
+                leaf->resolved_decl = in_instance->front();
+            }
+            return path_to_member(std::move(self), std::move(leaf), n);
+        }
+        return nullptr;
+    }
+
+    void rewrite(NodePtr& slot,
+                 const std::unordered_set<std::string_view>& own) {
+        if (!slot) return;
+        Node& n = *slot;
+        if (n.kind == NodeKind::NameRef) {
+            if (own.count(n.text)) return;
+            if (map_.count(n.text) || packs_.count(n.text)) {
+                changed_ = true;
+                return;
+            }
+            if (NodePtr named = enclosing_name(n)) {
+                slot = std::move(named);
+                changed_ = true;
+            }
+            return;
+        }
+        if (n.kind == NodeKind::QualifiedName) {
+            // Only the first component is looked up here; the arguments
+            // of the others are.
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                Node* c = n.children[i].get();
+                if (!c) continue;
+                if (i == 0) {
+                    NodePtr first = std::move(n.children[0]);
+                    rewrite(first, own);
+                    ChildList rest;
+                    if (first->kind == NodeKind::QualifiedName) {
+                        for (auto& q : first->children) {
+                            rest.push_back(std::move(q));
+                        }
+                        i = rest.size() - 1;
+                    } else {
+                        rest.push_back(std::move(first));
+                    }
+                    for (std::size_t k = 1; k < n.children.size(); ++k) {
+                        rest.push_back(std::move(n.children[k]));
+                    }
+                    n.children = std::move(rest);
+                } else if (c->kind == NodeKind::TemplateId
+                           && c->children.size() >= 2) {
+                    rewrite_children(*c, 1, own);
+                }
+            }
+            return;
+        }
+        if (n.kind == NodeKind::TemplateId) {
+            // `Out<U>` names the template, not the instance; an instance's
+            // own copy of the pattern has it as written.
+            Node* head = n.children.empty() ? nullptr : n.children[0].get();
+            const Declaration* named = nullptr;
+            if (head && head->kind == NodeKind::NameRef) {
+                for (const EnclosingLevel& l : levels_) {
+                    if (!named && head->text == class_name_of(*l.pattern)) {
+                        named = template_of(l);
+                    }
+                }
+            }
+            if (named && !head->resolved_decl) {
+                head->resolved_decl = const_cast<Declaration*>(named);
+                changed_ = true;
+            }
+            rewrite_children(n, named ? 1 : 0, own);
+            return;
+        }
+        rewrite_children(n, 0, own);
+    }
+
+    void rewrite_children(Node& n, std::size_t from,
+                          const std::unordered_set<std::string_view>& own) {
+        for (std::size_t i = from; i < n.children.size(); ++i) {
+            if (!n.children[i]) continue;
+            NodePtr c = std::move(n.children[i]);
+            rewrite(c, own);
+            // erase + insert: `ChildList` caches each child's kind.
+            auto at = n.children.erase(n.children.begin()
+                                       + static_cast<std::ptrdiff_t>(i));
+            n.children.insert(at, std::move(c));
+        }
+    }
+
+    SymbolTable& st_;
+    std::vector<EnclosingLevel> levels_;
+    SubstitutionMap map_;
+    SubstitutionPackMap packs_;
+    std::vector<NodePtr> storage_;
+    int alias_depth_ = 0;
+    bool mapped_ = false;
+    bool changed_ = false;
+    bool failed_ = false;
+};
+
+// Does `pattern`, the argument list of a specialisation of `primary` or
+// one argument of it, name a parameter or a member of a class template
+// around `primary`, so that only an instance decides the match? `own`:
+// the specialisation's parameters.
+bool pattern_names_enclosing(const Declaration& primary, const Node& pattern,
+                             const std::unordered_set<std::string_view>& own) {
+    const Declaration* cls = class_of_scope(primary.owning_scope);
+    if (!cls) return false;
+    std::vector<const Scope*> scopes;
+    std::vector<std::string_view> classes;
+    bool in_template = false;
+    for (; cls; cls = class_of_scope(cls->owning_scope)) {
+        in_template = in_template || cls->is_template
+            || cls->template_decl_node || cls->specialization_of;
+        classes.push_back(class_name_of(*cls));
+        if (const Scope* s = class_scope_of(*cls)) {
+            scopes.push_back(s);
+            if (s->parent && s->parent->kind == ScopeKind::TemplateParams) {
+                scopes.push_back(s->parent);
+            }
+        }
+    }
+    if (!in_template) return false;
+    std::function<bool(const Node&)> names = [&](const Node& n) -> bool {
+        if (n.kind == NodeKind::NameRef) {
+            if (own.count(n.text)) return false;
+            if (std::find(classes.begin(), classes.end(), n.text)
+                != classes.end()) {
+                return true;
+            }
+            if (n.resolved_decl) {
+                return std::find(scopes.begin(), scopes.end(),
+                                 n.resolved_decl->owning_scope) != scopes.end();
+            }
+            for (const Scope* s : scopes) {
+                const auto* found = s->find_direct(n.text);
+                if (found && !found->empty()) return true;
+            }
+            return false;
+        }
+        if (n.kind == NodeKind::QualifiedName) {
+            return !n.children.empty() && n.children[0] && names(*n.children[0]);
+        }
+        for (const auto& c : n.children) {
+            if (c && names(*c)) return true;
+        }
+        return false;
+    };
+    return names(pattern);
+}
+
+// A member of a class template, not of an instance of it.
+bool is_member_of_template(const Declaration& d) {
+    for (const Declaration* c = class_of_scope(d.owning_scope); c;
+         c = class_of_scope(c->owning_scope)) {
+        if (c->template_decl_node) return true;
+        if (is_one_specialization(*c)) return false;
+    }
+    return false;
+}
+
+// The written types of the direct bases of `cls`.
+std::vector<const Node*> base_types_of(const Declaration& cls) {
+    std::vector<const Node*> out;
+    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return out;
+    auto add = [&](const Node& spec) {
+        if (!spec.children.empty() && spec.children[0]) {
+            out.push_back(spec.children[0].get());
+        }
+    };
+    for (const auto& c : cls.ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) add(*c);
+        if (c->kind != NodeKind::BaseSpecList) continue;
+        for (const auto& b : c->children) {
+            if (b && b->kind == NodeKind::BaseSpec) add(*b);
+        }
+    }
+    return out;
+}
+
+// The member class, enumeration or alias `In` that every instance of a class
+// template declares alike, for a path `Out<int>::In` whose class has no
+// instance (yet): the template's own declaration, or that of its base.
+const Declaration* member_type_in(const PathComponent& in,
+                                   std::string_view name, SymbolTable& st,
+                                   int depth) {
+    const Declaration* of = in.pin && in.pin->specialization_of
+        ? in.pin->specialization_of : in.pin;
+    if (depth > 8 || !of || of->kind != DeclKind::Type
+        || (of->template_decl_node && !st.specializations_of(of).empty())) {
+        return nullptr;
+    }
+    const Scope* body = class_scope_of(*of);
+    const auto* found = body ? body->find_direct(name) : nullptr;
+    if (found && !found->empty()) {
+        const Declaration* d = found->size() == 1 ? found->front() : nullptr;
+        return d && d->kind == DeclKind::Type && d->ast_node ? d : nullptr;
+    }
+    for (const Node* base : base_types_of(*of)) {
+        std::vector<PathComponent> path;
+        append_path_components(*base, path);
+        if (path.empty()) continue;
+        if (const Declaration* d =
+                member_type_in(path.back(), name, st, depth + 1)) {
+            return d;
+        }
+    }
+    return nullptr;
+}
+const Declaration* member_type_of_template(const Node& n, SymbolTable& st) {
+    std::vector<PathComponent> path;
+    append_path_components(n, path);
+    return path.size() >= 2
+        ? member_type_in(path[path.size() - 2], path.back().name->text, st, 0)
+        : nullptr;
+}
+
+// Does every name in the type `n` stand for itself: a builtin, a class, an
+// enumeration, an instance? An alias no reduction read, or a name nothing
+// is known about, may still be any type.
+bool names_are_settled(const Node& n, SymbolTable& st) {
+    auto children = [&](const Node& of) {
+        for (const auto& c : of.children) {
+            if (c && !names_are_settled(*c, st)) return false;
+        }
+        return true;
+    };
+    switch (n.kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::TemplateArgList:
+        case NodeKind::FunctionType:
+        case NodeKind::ParamList:
+            return children(n);
+        case NodeKind::ParamDecl:
+            return !n.children.empty() && n.children[0]
+                   && names_are_settled(*n.children[0], st);
+        case NodeKind::IntegerLit:
+        case NodeKind::BoolLit:
+        case NodeKind::CharLit:
+            return true;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+            break;
+        default:
+            return false;
+    }
+    const Node* leaf = &n;
+    while (leaf && leaf->kind != NodeKind::NameRef) {
+        if (leaf->kind == NodeKind::TemplateId && leaf->children.size() >= 2) {
+            if (leaf->children[1] && !names_are_settled(*leaf->children[1], st)) {
+                return false;
+            }
+            leaf = leaf->children[0].get();
+        } else if (leaf->kind == NodeKind::QualifiedName
+                   && !leaf->children.empty()) {
+            for (std::size_t i = 0; i + 1 < leaf->children.size(); ++i) {
+                const Node* q = leaf->children[i].get();
+                if (q && q->kind == NodeKind::TemplateId
+                    && !names_are_settled(*q, st)) {
+                    return false;
+                }
+            }
+            leaf = leaf->children.back().get();
+        } else {
+            return false;
+        }
+    }
+    if (!leaf) return false;
+    const Declaration* d = leaf->resolved_decl;
+    if (!d) {
+        d = class_declaration_of_type(n, st, nullptr, st.instance_registry());
+        if (d && class_name_of(*d) != leaf->text) return false;
+        if (!d || is_member_of_template(*d)) {
+            d = member_type_of_template(n, st);
+            if (d && (d->template_decl_node != nullptr)
+                         != (n.kind == NodeKind::TemplateId)) {
+                return false;
+            }
+        }
+    }
+    return d && d->kind == DeclKind::Type && d->ast_node
+           && (d->ast_node->kind == NodeKind::ClassDecl
+               || d->ast_node->kind == NodeKind::EnumDecl);
+}
+
+// `n` with its aliases read.
+NodePtr read_aliases(const Node& n, SymbolTable& st) {
+    NodePtr read = deep_copy(n);
+    reduce_inferred_alias_ids(read, st);
+    if (!read) return nullptr;
+    if (NodePtr reduced = alias_reduce_hook(st)(*read)) read = std::move(reduced);
+    return read;
+}
+
+EnclosingInstance enclosing_instance_of_type(const Node& type,
+                                             const Declaration& primary,
+                                             SymbolTable& st, int depth);
+
+// Spell every member class `Out<int>::In` in `n` one way. With an instance
+// of `Out<int>` the pin on the member is what the key takes the namespace
+// from; without one the path is written out from the global namespace, by
+// the class that declares the member. False when some member stays as it is.
+bool settle_member_paths(NodePtr& slot, SymbolTable& st, int depth = 0) {
+    Node& n = *slot;
+    bool all = true;
+    for (auto& c : n.children) {
+        if (c) all = settle_member_paths(c, st, depth) && all;
+    }
+    if (n.kind != NodeKind::QualifiedName || n.children.size() < 2) return all;
+    Node* leaf = n.children.back().get();
+    if (!leaf || leaf->kind != NodeKind::NameRef) return all;
+    const Declaration* d =
+        class_declaration_of_type(n, st, nullptr, st.instance_registry());
+    // An alias no reduction read (`using Self = Out;`) names the class of its
+    // target, which says nothing about the arguments.
+    const Declaration* alias =
+        d && class_name_of(*d) != leaf->text ? member_type_of_template(n, st)
+                                             : nullptr;
+    if (alias && !alias->template_decl_node
+        && ast_helpers::alias_target_of(*alias->ast_node)) {
+        d = alias;
+    } else if (d && !is_member_of_template(*d)) {
+        // A pin on the template's own member is as good as none.
+        for (const Declaration* pin : {leaf->resolved_decl, n.resolved_decl}) {
+            if (pin && !is_member_of_template(*pin)) return true;
+        }
+        n.resolved_decl = nullptr;
+        if (class_name_of(*d) == leaf->text) {
+            leaf->resolved_decl = const_cast<Declaration*>(d);
+        }
+        return all;
+    }
+    if (!d) d = member_type_of_template(n, st);
+    if (!d || class_name_of(*d) != leaf->text) return false;
+    const Node* target =
+        d->template_decl_node ? nullptr : ast_helpers::alias_target_of(*d->ast_node);
+    // The class that declares it: `C<int>` of `D::K` for `D : C<int>`.
+    NodePtr qualifier = deep_copy(n);
+    qualifier->children.pop_back();
+    if (qualifier->children.size() == 1) {
+        qualifier = std::move(qualifier->children[0]);
+    }
+    const EnclosingInstance in =
+        enclosing_instance_of_type(*qualifier, *d, st, 0);
+    if (target) {
+        // `V<int>::iterator` for `using iterator = iter;` of `V<T>`.
+        if (!in || depth > 16) return false;
+        EnclosingPatternBinder binder(st, *d, in);
+        NodePtr read = binder.applies() ? binder.bind(*target, {}) : nullptr;
+        if (!read) {
+            if (tree_has_dependent_name_ref(*target)) return false;
+            read = deep_copy(*target);
+        }
+        slot = read_aliases(*read, st);
+        return slot && settle_member_paths(slot, st, depth + 1);
+    }
+    if (in.instance && !d->template_decl_node) {
+        const Scope* body = class_scope_of(*in.instance);
+        const auto* found = body ? body->find_direct(leaf->text) : nullptr;
+        if (!found || found->size() != 1) return false;
+        n.resolved_decl = nullptr;
+        leaf->resolved_decl = found->front();
+        return all;
+    }
+    const NodePtr in_type = in.instance
+        ? instance_type_node(*in.instance, n, st.instance_registry()) : nullptr;
+    const Node* declaring = in.instance ? in_type.get() : in.written.get();
+    if (!declaring) return false;
+    std::vector<PathComponent> path;
+    append_path_components(*declaring, path);
+    std::size_t first = 0;
+    while (first < path.size() && !path[first].args) ++first;
+    if (first == path.size() || !path[first].pin) return false;
+    const Declaration* outer = path[first].pin;
+    if (outer->specialization_of) outer = outer->specialization_of;
+    if (!outer->template_decl_node || class_of_scope(outer->owning_scope)) {
+        return false;
+    }
+    std::vector<NodePtr> names;
+    for (const Scope* s = outer->owning_scope; s; s = s->parent) {
+        if (s->kind != ScopeKind::Namespace || !s->owning_decl) continue;
+        names.push_back(node_at(NodeKind::NameRef, n));
+        names.back()->text = s->owning_decl->name;
+    }
+    std::reverse(names.begin(), names.end());
+    for (std::size_t i = first; i < path.size(); ++i) {
+        NodePtr name = deep_copy(*path[i].name);
+        name->resolved_decl =
+            i == first ? const_cast<Declaration*>(outer) : nullptr;
+        if (path[i].args) {
+            NodePtr tid = node_at(NodeKind::TemplateId, n);
+            tid->children.push_back(std::move(name));
+            tid->children.push_back(deep_copy(*path[i].args));
+            name = std::move(tid);
+        }
+        names.push_back(std::move(name));
+    }
+    names.push_back(deep_copy(*leaf));
+    names.back()->resolved_decl = nullptr;
+    NodePtr flat = node_at(NodeKind::QualifiedName, n);
+    for (NodePtr& name : names) flat->children.push_back(std::move(name));
+    slot = std::move(flat);
+    return all;
+}
+
+// A type / value `n` as the registry keys it, its member aliases read:
+// `key` is empty when it has none or still names a template parameter.
+// `settled`: no name in it may turn out to be another type yet.
+// Is a class template named without arguments in `n`? The target of
+// `using Self = Out;` read out of an instance of `Out<T>` is that: its
+// arguments are lost.
+bool names_bare_class_template(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* d = n.resolved_decl;
+        return d && d->kind == DeclKind::Type && d->template_decl_node
+            && !d->specialization_of && !d->specialization_args;
+    }
+    // A name with arguments after it, or a class in front of a member.
+    const std::size_t heads = n.kind == NodeKind::TemplateId ? 1
+        : n.kind == NodeKind::QualifiedName && !n.children.empty()
+            ? n.children.size() - 1 : 0;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* c = n.children[i].get();
+        if (!c || (i < heads && c->kind == NodeKind::NameRef)) continue;
+        if (i < heads && c->kind == NodeKind::QualifiedName) {
+            for (const auto& q : c->children) {
+                if (q && q->kind != NodeKind::NameRef
+                    && names_bare_class_template(*q)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (names_bare_class_template(*c)) return true;
+    }
+    return false;
+}
+
+struct BoundArgument {
+    std::string key;
+    bool settled = false;
+    NodePtr type;   // as spelled in `key`
+};
+BoundArgument bound_argument(const Node& n, SymbolTable& st) {
+    BoundArgument out;
+    if (tree_has_dependent_name_ref(n)) return out;
+    const long undecided = undecided_alias_pick_count();
+    NodePtr read = read_aliases(n, st);
+    if (!read) return out;
+    if (names_bare_class_template(*read)) read = deep_copy(n);
+    const bool spelled_out = settle_member_paths(read, st);
+    if (!read) return out;
+    if (!canonical::spell(*read, canonical::registry_key(st.target_info()),
+                          out.key, canonical::Pos::Arg)
+        || out.key.find("<expr>") != std::string::npos) {
+        out.key.clear();
+        return out;
+    }
+    out.settled = spelled_out && undecided_alias_pick_count() == undecided
+        && names_are_settled(*read, st);
+    out.type = std::move(read);
+    return out;
+}
+
+// What kind of type `n` is whatever its template parameters are. `cls`: the
+// class or enumeration, a member of a class template by the template's own
+// declaration.
+enum class TypeShape {
+    Unknown, Builtin, Pointer, LvalueReference, RvalueReference, Array,
+    Function, MemberPointer, Class,
+};
+TypeShape shape_of(const Node& n, SymbolTable& st, const Declaration*& cls) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType: return TypeShape::Builtin;
+        case NodeKind::PointerType: return TypeShape::Pointer;
+        case NodeKind::ReferenceType:
+            return n.punct_id == PunctuatorId::Amp ? TypeShape::LvalueReference
+                : n.punct_id == PunctuatorId::LogicalAnd
+                    ? TypeShape::RvalueReference : TypeShape::Unknown;
+        case NodeKind::ArrayType: return TypeShape::Array;
+        case NodeKind::FunctionType: return TypeShape::Function;
+        case NodeKind::MemberPointerType: return TypeShape::MemberPointer;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId: break;
+        default: return TypeShape::Unknown;
+    }
+    std::vector<PathComponent> path;
+    append_path_components(n, path);
+    if (path.empty()) return TypeShape::Unknown;
+    const Declaration* d = path.back().pin;
+    if (path.size() >= 2 && (!d || is_member_of_template(*d))) {
+        d = member_type_of_template(n, st);
+    }
+    if (!d) return TypeShape::Unknown;
+    if (d->specialization_of) d = d->specialization_of;
+    if (d->kind != DeclKind::Type || !d->ast_node
+        || (d->ast_node->kind != NodeKind::ClassDecl
+            && d->ast_node->kind != NodeKind::EnumDecl)
+        || (d->template_decl_node != nullptr) != (path.back().args != nullptr)) {
+        return TypeShape::Unknown;
+    }
+    cls = d;
+    return TypeShape::Class;
+}
+
+// Are `a` and `b` different types for every value of the template
+// parameters in them?
+bool never_the_same_type(const Node& a, const Node& b, SymbolTable& st) {
+    const Node* x = &a;
+    const Node* y = &b;
+    while (x->kind == NodeKind::QualifiedType && !x->children.empty()
+           && x->children[0]) {
+        x = x->children[0].get();
+    }
+    while (y->kind == NodeKind::QualifiedType && !y->children.empty()
+           && y->children[0]) {
+        y = y->children[0].get();
+    }
+    // `B<char>` as the instance `A<int>` has it: `A<int>::B<char>`.
+    NodePtr written_x;
+    NodePtr written_y;
+    auto write_out = [&](const Node*& n, NodePtr& home) {
+        const Node* name = n->kind == NodeKind::TemplateId && !n->children.empty()
+            ? n->children[0].get() : nullptr;
+        if (!name || name->kind != NodeKind::NameRef || !name->resolved_decl) {
+            return;
+        }
+        const Declaration* outer =
+            class_of_scope(name->resolved_decl->owning_scope);
+        if (!outer || !outer->specialization_of) return;
+        NodePtr qualifier =
+            instance_type_node(*outer, *n, st.instance_registry());
+        if (!qualifier) return;
+        home = deep_copy(*n);
+        home->children[0] =
+            path_to_member(std::move(qualifier), deep_copy(*name), *n);
+        n = home.get();
+    };
+    write_out(x, written_x);
+    write_out(y, written_y);
+    const Declaration* cx = nullptr;
+    const Declaration* cy = nullptr;
+    const TypeShape sx = shape_of(*x, st, cx);
+    const TypeShape sy = shape_of(*y, st, cy);
+    if (sx == TypeShape::Unknown || sy == TypeShape::Unknown) return false;
+    if (sx != sy) return true;
+    if (sx == TypeShape::Class) {
+        // The member of an instance and of its template are two
+        // declarations of one name.
+        if (cx->name != cy->name
+            || (class_of_scope(cx->owning_scope) == nullptr)
+                   != (class_of_scope(cy->owning_scope) == nullptr)) {
+            return true;
+        }
+        // Two specialisations of one template, or members of such.
+        std::vector<PathComponent> px;
+        std::vector<PathComponent> py;
+        append_path_components(*x, px);
+        append_path_components(*y, py);
+        while (!px.empty() && !py.empty()
+               && px.back().name->text == py.back().name->text) {
+            const Node* ax = px.back().args;
+            const Node* ay = py.back().args;
+            if (!ax != !ay) return false;
+            px.pop_back();
+            py.pop_back();
+            if (!ax) continue;
+            for (std::size_t i = 0;
+                 i < std::min(ax->children.size(), ay->children.size()); ++i) {
+                const Node* tx = ax->children[i].get();
+                const Node* ty = ay->children[i].get();
+                if (!tx || !ty || tx->kind == NodeKind::PackExpansion
+                    || ty->kind == NodeKind::PackExpansion) {
+                    break;
+                }
+                if (never_the_same_type(*tx, *ty, st)) return true;
+            }
+        }
+        return false;
+    }
+    if (sx == TypeShape::Builtin) {
+        const BoundArgument kx = bound_argument(*x, st);
+        const BoundArgument ky = bound_argument(*y, st);
+        return !kx.key.empty() && !ky.key.empty() && kx.key != ky.key;
+    }
+    return (sx == TypeShape::Pointer || sx == TypeShape::LvalueReference
+            || sx == TypeShape::RvalueReference)
+        && !x->children.empty() && x->children[0] && !y->children.empty()
+        && y->children[0]
+        && never_the_same_type(*x->children[0], *y->children[0], st);
+}
+
+enum class BoundMatch {
+    NotBound,   // the pattern as written decides, as for any other class
+    Match,
+    Mismatch,   // two known types that differ
+    Waits,      // depends on the template arguments of the enclosing class
+};
+
+// Match `spec`, a specialisation of the member template `primary`,
+// against `requested` with its pattern bound to the enclosing instance.
+// Only a proven answer replaces the one the written pattern gives: every
+// bound argument is compared with the requested one by the key both have.
+BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
+                            const Declaration& spec,
+                            const std::vector<const Node*>& requested,
+                            const EnclosingInstance& enclosing,
+                            SpecMatch& out) {
+    std::vector<const Node*> args =
+        completed_spec_args(primary, spec, requested.size());
+    std::size_t pack_at = args.size();
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i]) return BoundMatch::NotBound;
+        if (args[i]->kind == NodeKind::PackExpansion && pack_at == args.size()) {
+            pack_at = i;
+        }
+    }
+    if (pack_at == args.size() ? args.size() != requested.size()
+                               : requested.size() + 1 < args.size()) {
+        return BoundMatch::NotBound;
+    }
+    const Node* params = nullptr;
+    if (primary.template_decl_node && !primary.template_decl_node->children.empty()
+        && primary.template_decl_node->children[0]
+        && primary.template_decl_node->children[0]->kind
+               == NodeKind::TemplateParamList) {
+        params = primary.template_decl_node->children[0].get();
+    }
+    const auto own = spec_type_params(spec);
+    const target::TargetInfo& ti = st.target_info();
+    EnclosingPatternBinder binder(st, primary, enclosing);
+    if (g_dbg_spec) {
+        std::fprintf(stderr, "spec-match: %s within %s%s\n",
+                     std::string(primary.name).c_str(),
+                     enclosing.instance
+                         ? std::string(enclosing.instance->name).c_str()
+                         : enclosing.dependent ? "a dependent class"
+                                               : "a class with no instance",
+                     binder.applies() ? "" : ": not its instance");
+    }
+    if (!binder.applies()) return BoundMatch::NotBound;
+    std::vector<const Node*> asked = requested;
+    SpecMatch m;
+    auto keep = [&](NodePtr n) -> const Node* {
+        m.mapping_storage.push_back(std::move(n));
+        return m.mapping_storage.back().get();
+    };
+    struct Deduced {
+        const Node* pattern;
+        const Node* arg;
+    };
+    std::vector<Deduced> deduced;
+    bool any = false;
+    bool mismatch = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        NodePtr bound = binder.bind(*args[i], own);
+        if (!bound) {
+            // The instance's own copy has its arguments written out
+            // already (`typename Out<int>::In*`, `Box<int>::node`).
+            if (!enclosing.instance
+                || class_of_scope(primary.owning_scope) != enclosing.instance
+                || mentions_any_name(*args[i], own)) {
+                continue;
+            }
+            bound = deep_copy(*args[i]);
+        }
+        any = true;
+        if (NodePtr filled = fill_defaulted_args(*bound, ti, &own)) {
+            bound = std::move(filled);
+        }
+        if (args[i]->kind == NodeKind::PackExpansion) {
+            args[i] = keep(std::move(bound));
+            continue;
+        }
+        const std::size_t at =
+            i < pack_at ? i : requested.size() - (args.size() - i);
+        if (NodePtr filled = fill_defaulted_args(*requested[at], ti)) {
+            asked[at] = keep(std::move(filled));
+        }
+        const Node* pattern = keep(std::move(bound));
+        args[i] = pattern;
+        // The matcher compares values itself, by type and value.
+        if (binds_non_type_parameter(primary.template_decl_node, at)) continue;
+        if (enclosing.dependent) {
+            const NodePtr is = read_aliases(*asked[at], st);
+            const NodePtr pat = read_aliases(*pattern, st);
+            mismatch = mismatch
+                || (is && pat && never_the_same_type(*pat, *is, st));
+            continue;
+        }
+        if (mentions_any_name(*pattern, own)) {
+            deduced.push_back({pattern, asked[at]});
+            continue;
+        }
+        const BoundArgument has = bound_argument(*pattern, st);
+        const BoundArgument wants = bound_argument(*asked[at], st);
+        if (g_dbg_spec) {
+            std::fprintf(stderr, "spec-match: bound argument `%s`%s, requested `%s`%s\n",
+                         has.key.c_str(), has.settled ? "" : " (unsettled)",
+                         wants.key.c_str(), wants.settled ? "" : " (unsettled)");
+        }
+        if (has.key.empty() || wants.key.empty()) return BoundMatch::NotBound;
+        if (has.key != wants.key) {
+            if (!(has.settled && wants.settled)
+                && !never_the_same_type(*has.type, *wants.type, st)) {
+                return BoundMatch::NotBound;
+            }
+            mismatch = true;
+        } else {
+            args[i] = asked[at];
+        }
+    }
+    if (!any) return BoundMatch::NotBound;
+    if (mismatch) return BoundMatch::Mismatch;
+    if (enclosing.dependent) return BoundMatch::Waits;
+    if (!try_match_spec_list(st, spec, args, asked, m, params)) {
+        return BoundMatch::NotBound;
+    }
+    for (const Deduced& d : deduced) {
+        const SubstitutionResult sub =
+            substitute(*d.pattern, m.spec_mapping, m.spec_pack_mapping, ti);
+        if (!sub.ok || !sub.tree) return BoundMatch::NotBound;
+        NodePtr filled = fill_defaulted_args(*sub.tree, ti);
+        const BoundArgument has =
+            bound_argument(filled ? *filled : *sub.tree, st);
+        const BoundArgument wants = bound_argument(*d.arg, st);
+        if (has.key.empty() || wants.key.empty()) return BoundMatch::NotBound;
+        if (has.key != wants.key) {
+            return (has.settled && wants.settled)
+                    || never_the_same_type(*has.type, *wants.type, st)
+                ? BoundMatch::Mismatch : BoundMatch::NotBound;
+        }
+    }
+    out = std::move(m);
+    return BoundMatch::Match;
+}
+
+}  // namespace
+
 bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
     if (!template_decl || template_decl->kind != NodeKind::TemplateDecl
         || template_decl->children.empty() || !template_decl->children[0]
@@ -2816,7 +3916,8 @@ bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
 
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
-                                 const std::vector<const Node*>& requested_args) {
+                                 const std::vector<const Node*>& requested_args,
+                                 const EnclosingInstance& through) {
     SpecMatch none;
     const auto& specs = st.specializations_of(&primary);
     if (g_dbg_spec) {
@@ -2824,6 +3925,12 @@ SpecMatch select_specialization(SymbolTable& st,
                      std::string(primary.name).c_str(), specs.size(), requested_args.size());
     }
     if (specs.empty()) return none;
+    const Declaration* owner = class_of_scope(primary.owning_scope);
+    const bool in_class = owner != nullptr;
+    EnclosingInstance enclosing = through;
+    if (!enclosing && owner && is_one_specialization(*owner)) {
+        enclosing.instance = owner;
+    }
 
     struct Candidate {
         Declaration* spec;
@@ -2843,11 +3950,26 @@ SpecMatch select_specialization(SymbolTable& st,
     const long cuts_before = g_member_alias_proof_cuts;
     bool kept_wildcard = false;
     for (Declaration* spec : specs) {
+        const bool of_enclosing = in_class && enclosing
+            && spec->specialization_args
+            && (owner == enclosing.instance
+                || pattern_names_enclosing(primary, *spec->specialization_args,
+                                           spec_type_params(*spec)));
         Candidate cand;
         cand.spec = spec;
         bool undecided = false;
         const long wildcards_before = strict_wildcard_accept_count();
-        if (try_match_spec(st, primary, *spec, requested_args, cand.match)
+        const BoundMatch bound = of_enclosing
+            ? match_bound_spec(st, primary, *spec, requested_args, enclosing,
+                               cand.match)
+            : BoundMatch::NotBound;
+        if (bound == BoundMatch::Mismatch) continue;
+        if (bound == BoundMatch::Waits) {
+            none.needs_enclosing = true;
+            return none;
+        }
+        if ((bound == BoundMatch::Match
+             || try_match_spec(st, primary, *spec, requested_args, cand.match))
             && matched_spec_is_viable(st, *spec, requested_args, cand.match, &undecided)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
@@ -2860,7 +3982,7 @@ SpecMatch select_specialization(SymbolTable& st,
             ArmOff() { g_member_alias_proofs_on = false; }
             ~ArmOff() { g_member_alias_proofs_on = true; }
         } off;
-        return select_specialization(st, primary, requested_args);
+        return select_specialization(st, primary, requested_args, enclosing);
     }
     if (matches.empty()) {
         // #2171 — evaluate first (specialize.h): the pick on the
@@ -2869,7 +3991,8 @@ SpecMatch select_specialization(SymbolTable& st,
         SpecMatch again;
         bool undecided = false;
         if (semantics::pick_specialization_evaluating_args(
-                st, primary, requested_args, again, &undecided)) {
+                st, primary, requested_args, again, &undecided,
+                &enclosing)) {
             if (g_dbg_spec) {
                 std::fprintf(stderr, "spec-match: evaluated a non-type "
                              "argument of %s, picking again\n",
@@ -2997,6 +4120,522 @@ SpecMatch select_specialization(SymbolTable& st,
     out.constraint_undecided = kept_undecided;
     stamp_spec_nttp_arguments(out, st.target_info());
     return out;
+}
+
+bool specializations_name_enclosing(const Declaration& primary,
+                                    SymbolTable& st) {
+    if (!class_of_scope(primary.owning_scope)) return false;
+    for (const Declaration* spec : st.specializations_of(&primary)) {
+        if (spec && spec->specialization_args
+            && pattern_names_enclosing(primary, *spec->specialization_args,
+                                       spec_type_params(*spec))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
+// `type` with the plain aliases it is named by read, one after another: a
+// block-scope `using O = Out<T>;` keeps its `T`.
+NodePtr peel_named_aliases(NodePtr type) {
+    for (int hop = 0; hop < 16 && type; ++hop) {
+        const Declaration* d = nullptr;
+        if (type->kind == NodeKind::NameRef) {
+            d = type->resolved_decl;
+        } else if (type->kind == NodeKind::QualifiedName
+                   && !type->children.empty() && type->children.back()
+                   && type->children.back()->kind == NodeKind::NameRef) {
+            d = type->resolved_decl ? type->resolved_decl
+                                    : type->children.back()->resolved_decl;
+        }
+        const Node* target = d && d->kind == DeclKind::Type && d->ast_node
+                && !d->template_decl_node
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!target) break;
+        type = deep_copy(*target);
+    }
+    return type;
+}
+
+// `Out<T>` as the body of the class template `Out` means itself.
+NodePtr own_class_type(const Declaration& cls, const Node& at) {
+    const Declaration& named =
+        cls.specialization_of ? *cls.specialization_of : cls;
+    NodePtr type = node_at(NodeKind::NameRef, at);
+    type->text = named.name;
+    type->resolved_decl = const_cast<Declaration*>(&named);
+    NodePtr args;
+    if (cls.specialization_args) {
+        args = deep_copy(*cls.specialization_args);
+    } else if (const Node* td = cls.template_decl_node) {
+        if (td->children.empty() || !td->children[0]) return nullptr;
+        args = node_at(NodeKind::TemplateArgList, at);
+        for (const auto& p : td->children[0]->children) {
+            NodePtr arg = node_at(NodeKind::NameRef, at);
+            arg->text = p ? ast_helpers::template_param_name(*p)
+                          : std::string_view{};
+            arg->is_dependent = true;
+            if (arg->text.empty()) return nullptr;
+            if (p->is_pack) {
+                NodePtr pack = node_at(NodeKind::PackExpansion, at);
+                pack->children.push_back(std::move(arg));
+                arg = std::move(pack);
+            }
+            args->children.push_back(std::move(arg));
+        }
+    }
+    if (args) {
+        NodePtr id = node_at(NodeKind::TemplateId, at);
+        id->children.push_back(std::move(type));
+        id->children.push_back(std::move(args));
+        type = std::move(id);
+    }
+    if (const Declaration* outer = class_of_scope(cls.owning_scope)) {
+        NodePtr qualifier = own_class_type(*outer, at);
+        if (!qualifier) return nullptr;
+        type = path_to_member(std::move(qualifier), std::move(type), at);
+    }
+    return type;
+}
+
+// The class around `primary` that `type` is, or has as a base.
+EnclosingInstance enclosing_instance_of_type(const Node& type,
+                                             const Declaration& primary,
+                                             SymbolTable& st, int depth) {
+    EnclosingInstance out;
+    if (depth > 8) return out;
+    const InstanceRegistry* reg = st.instance_registry();
+    const Declaration* cls = class_declaration_of_type(type, st, nullptr, reg);
+    if (cls && !cls->is_template && !is_member_of_template(*cls)) {
+        if (!enclosing_levels(primary, cls).empty()) {
+            out.instance = cls;
+            return out;
+        }
+        for (const Declaration* base : concrete_member_bases(cls, st, reg)) {
+            if (base && !base->is_template
+                && !enclosing_levels(primary, base).empty()) {
+                out.instance = base;
+                return out;
+            }
+        }
+        for (const Node* base : base_types_of(*cls)) {
+            out = enclosing_instance_of_type(*base, primary, st, depth + 1);
+            if (out) return out;
+        }
+        return out;
+    }
+    NodePtr read = peel_named_aliases(deep_copy(type));
+    if (read && !tree_has_dependent_name_ref(*read)) {
+        read = read_aliases(*read, st);
+    }
+    if (!read) return out;
+    if (!enclosing_levels(primary, *read).empty()) {
+        out.dependent = tree_has_dependent_name_ref(*read);
+        out.written = std::move(read);
+        return out;
+    }
+    // A class template derived from it: the base for these arguments.
+    std::vector<PathComponent> path;
+    append_path_components(*read, path);
+    if (path.empty() || !path.back().args || !path.back().pin) return out;
+    const Declaration* of = path.back().pin->specialization_of
+        ? path.back().pin->specialization_of : path.back().pin;
+    if (of->kind != DeclKind::Type || !of->template_decl_node
+        || class_of_scope(of->owning_scope)
+        || !st.specializations_of(of).empty()) {
+        return out;
+    }
+    if (NodePtr filled = fill_defaulted_args(*read, st.target_info())) {
+        read = std::move(filled);
+        path.clear();
+        append_path_components(*read, path);
+    }
+    std::vector<const Node*> args;
+    for (const auto& a : path.back().args->children) args.push_back(a.get());
+    SubstitutionMap map;
+    SubstitutionPackMap packs;
+    if (!bind_class_parameters(*of, args, map, packs)) return out;
+    for (const Node* base : base_types_of(*of)) {
+        const SubstitutionResult sub =
+            substitute(*base, map, packs, st.target_info());
+        if (!sub.ok || !sub.tree) continue;
+        out = enclosing_instance_of_type(*sub.tree, primary, st, depth + 1);
+        if (out) return out;
+    }
+    return out;
+}
+
+// The class the member template `primary` is named through in `head`.
+EnclosingInstance class_of_head(const Node& head, const Declaration& primary,
+                                SymbolTable& st) {
+    const Node* name = &head;
+    if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
+        name = name->children[0].get();
+    }
+    if (!name || !class_of_scope(primary.owning_scope)) return {};
+    if (name->kind == NodeKind::NameRef) {
+        // Named inside the class template: the class for its own parameters.
+        EnclosingInstance self;
+        const Declaration* owner = class_of_scope(primary.owning_scope);
+        for (const Declaration* c = owner; c;
+             c = class_of_scope(c->owning_scope)) {
+            if (is_one_specialization(*c)) return {};
+        }
+        self.written = own_class_type(*owner, *name);
+        self.dependent = self.written != nullptr;
+        return self;
+    }
+    if (name->kind != NodeKind::QualifiedName || name->children.size() < 2) {
+        return {};
+    }
+    if (name->children.size() == 2) {
+        return name->children[0]
+            ? enclosing_instance_of_type(*name->children[0], primary, st, 0)
+            : EnclosingInstance{};
+    }
+    NodePtr qualifier = node_at(NodeKind::QualifiedName, *name);
+    for (std::size_t i = 0; i + 1 < name->children.size(); ++i) {
+        if (!name->children[i]) return {};
+        qualifier->children.push_back(deep_copy(*name->children[i]));
+    }
+    return enclosing_instance_of_type(*qualifier, primary, st, 0);
+}
+
+}  // namespace
+
+NodePtr tree_in_enclosing_class(const Node& tree, const Node& head,
+                                const Declaration& member,
+                                const Node& template_decl, SymbolTable& st) {
+    if (!class_of_scope(member.owning_scope)) return nullptr;
+    std::unordered_set<std::string_view> own;
+    if (!template_decl.children.empty() && template_decl.children[0]) {
+        for (const auto& p : template_decl.children[0]->children) {
+            if (p) own.insert(ast_helpers::template_param_name(*p));
+        }
+    }
+    if (!pattern_names_enclosing(member, tree, own)) return nullptr;
+    const EnclosingInstance enclosing = class_of_head(head, member, st);
+    if (!enclosing) return nullptr;
+    EnclosingPatternBinder binder(st, member, enclosing);
+    return binder.applies() ? binder.bind(tree, own) : nullptr;
+}
+
+NodePtr head_with_class_defaults(const Node& head, const Declaration& member,
+                                 const Node& template_decl, SymbolTable& st,
+                                 bool any_default) {
+    if (!class_of_scope(member.owning_scope)
+        || head.kind != NodeKind::TemplateId || head.children.size() < 2
+        || !head.children[0] || !head.children[1]
+        || head.children[1]->kind != NodeKind::TemplateArgList
+        || template_decl.children.empty() || !template_decl.children[0]
+        || template_decl.children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    const auto& params = template_decl.children[0]->children;
+    const auto& written = head.children[1]->children;
+    const std::size_t complete = completable_param_count(params);
+    if (complete == std::string::npos || written.size() >= complete) {
+        return nullptr;
+    }
+    SubstitutionMap bindings;
+    std::vector<NodePtr> tail;
+    bool names_class = any_default;
+    for (std::size_t i = 0; i < complete; ++i) {
+        const Node* arg = nullptr;
+        if (i < written.size()) {
+            arg = written[i].get();
+            if (!arg || arg->kind == NodeKind::PackExpansion) return nullptr;
+        } else {
+            const Node* def = ast_helpers::template_param_default(*params[i]);
+            if (!def) return nullptr;
+            NodePtr in_class = tree_in_enclosing_class(
+                *def, *head.children[0], member, template_decl, st);
+            if (in_class) names_class = true;
+            NodePtr filled = fill_default_arg(in_class ? *in_class : *def,
+                                              bindings, nullptr, head,
+                                              st.target_info());
+            if (!filled) return nullptr;
+            filled->is_default_filled_arg = true;
+            arg = filled.get();
+            tail.push_back(std::move(filled));
+        }
+        const Node* name = ast_helpers::template_param_name_node(*params[i]);
+        if (name) bindings[name->text] = arg;
+    }
+    if (!names_class) return nullptr;
+    NodePtr full = deep_copy(head);
+    for (auto& t : tail) full->children[1]->children.push_back(std::move(t));
+    return full;
+}
+
+bool names_member_of_parameter(const Node& head) {
+    const Node* name = &head;
+    if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
+        name = name->children[0].get();
+    }
+    if (!name || name->kind != NodeKind::QualifiedName
+        || name->children.size() < 2) {
+        return false;
+    }
+    const Node* first = name->children[0].get();
+    if (first && first->kind == NodeKind::TemplateId
+        && !first->children.empty()) {
+        first = first->children[0].get();   // `template <class> class O`
+    }
+    return first && first->kind == NodeKind::NameRef && first->is_dependent;
+}
+
+EnclosingInstance enclosing_instance_of_head(const Node& head,
+                                             const Declaration& primary,
+                                             SymbolTable& st) {
+    return specializations_name_enclosing(primary, st)
+        ? class_of_head(head, primary, st) : EnclosingInstance{};
+}
+
+namespace {
+
+class EnclosingAliasReader {
+public:
+    explicit EnclosingAliasReader(SymbolTable& st) : st_(st), scope_(&st.root()) {}
+
+    void read(Node& n) {
+        const Scope* outside = scope_;
+        if (const Scope* own = st_.scope_for(&n)) {
+            scope_ = own;
+        } else if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::Block
+                   || n.kind == NodeKind::ClassDecl
+                   || n.kind == NodeKind::TemplateDecl) {
+            scope_ = nullptr;   // its names are declared nowhere
+        }
+        if (n.kind == NodeKind::ClassDecl && !n.children.empty()
+            && n.children.back()
+            && n.children.back()->kind == NodeKind::ClassBody && scope_) {
+            for (auto& c : n.children.back()->children) {
+                if (c) name_class_in_member(*c, *scope_);
+            }
+        }
+        if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+            && n.children[0]
+            && n.children[0]->kind == NodeKind::QualifiedName) {
+            Node& path = *n.children[0];
+            if (name_class(path, path.children.size() - 1)) {
+                name_arguments(*n.children[1]);
+            }
+        } else if (n.kind == NodeKind::QualifiedName) {
+            for (std::size_t i = 1; i < n.children.size(); ++i) {
+                if (n.children[i]
+                    && n.children[i]->kind == NodeKind::TemplateId) {
+                    Node& id = *n.children[i];
+                    if (name_class(n, i) && id.children.size() >= 2
+                        && id.children[1]) {
+                        name_arguments(*id.children[1]);
+                    }
+                    break;
+                }
+            }
+        }
+        for (auto& c : n.children) {
+            if (c) read(*c);
+        }
+        scope_ = outside;
+    }
+
+private:
+    // The initialiser of a data member and the target of an alias are read
+    // where the member is named, outside the class: `M<U, V>` in them is
+    // `Out<T>::template M<U, V>`.
+    void name_class_in_member(Node& member, const Scope& body) {
+        switch (member.kind) {
+            case NodeKind::DeclModifierList:
+            case NodeKind::TemplateDecl:
+                if (!member.children.empty() && member.children.back()) {
+                    name_class_in_member(*member.children.back(), body);
+                }
+                return;
+            case NodeKind::VarDecl:
+                for (std::size_t i = 2; i < member.children.size(); ++i) {
+                    if (member.children[i]) {
+                        name_own_class(*member.children[i], body);
+                    }
+                }
+                return;
+            case NodeKind::UsingAliasDecl:
+                if (member.children.size() >= 2 && member.children[1]) {
+                    name_own_class(*member.children[1], body);
+                }
+                return;
+            case NodeKind::TypedefDecl:
+                if (!member.children.empty() && member.children[0]) {
+                    name_own_class(*member.children[0], body);
+                }
+                return;
+            default:
+                return;
+        }
+    }
+    void name_own_class(Node& n, const Scope& body) {
+        for (auto& c : n.children) {
+            if (c) name_own_class(*c, body);
+        }
+        if (n.kind != NodeKind::TemplateId || n.children.size() < 2
+            || !n.children[0] || n.children[0]->kind != NodeKind::NameRef) {
+            return;
+        }
+        Node& name = *n.children[0];
+        for (const Scope* s = &body; s; s = s->parent) {
+            const auto* found = s->find_direct(name.text);
+            if (!found || found->empty()) continue;
+            const Declaration* member = found->front();
+            const Declaration* owner = class_of_scope(member->owning_scope);
+            if (s->kind != ScopeKind::Class || !owner || !member->is_template
+                || (name.resolved_decl && name.resolved_decl != member)
+                || !specializations_name_enclosing(*member, st_)) {
+                return;
+            }
+            for (const Declaration* c = owner; c;
+                 c = class_of_scope(c->owning_scope)) {
+                if (is_one_specialization(*c)) return;
+            }
+            NodePtr type = own_class_type(*owner, name);
+            if (!type) return;
+            n.children[0] = path_to_member(std::move(type),
+                                           std::move(n.children[0]), n);
+            return;
+        }
+    }
+
+    // The type alias the name `n` in `scope` is; null when it is another
+    // thing, a template parameter or a variable of that name among them.
+    const Declaration* alias_named(const Node& n, const Scope* scope) const {
+        if (n.kind != NodeKind::NameRef) return nullptr;
+        const Declaration* d = n.resolved_decl;
+        if (!d && scope) {
+            LookupRequest req;
+            req.path.push_back(n.text);
+            req.from_scope = const_cast<Scope*>(scope);
+            req.definition_context = true;
+            req.tu = n.tu_index;
+            const LookupResult hit = lookup_visible_at(st_, req, n.tu_order);
+            if (!hit.is_ambiguous && hit.candidates.size() == 1) {
+                d = hit.candidates[0];
+            }
+        }
+        return d && d->kind == DeclKind::Type && d->ast_node
+                && !d->template_decl_node
+                && ast_helpers::alias_target_of(*d->ast_node) ? d : nullptr;
+    }
+    // What the alias `n` of `scope` stands for; or null. `scope` becomes the
+    // one that is written in.
+    const Node* named_by(const Node* n, const Scope*& scope) const {
+        const Node* target = nullptr;
+        for (int hop = 0; hop < 16 && n; ++hop) {
+            const Declaration* alias = alias_named(*n, scope);
+            if (!alias) break;
+            n = target = ast_helpers::alias_target_of(*alias->ast_node);
+            scope = alias->owning_scope;
+        }
+        return target;
+    }
+    const Node* named_by(const Node* n) const {
+        const Scope* scope = scope_;
+        return named_by(n, scope);
+    }
+    // The components of `target` followed by those of `path` from the second.
+    static void replace_first(Node& path, const Node& target) {
+        NodePtr named = deep_copy(target);
+        ChildList children;
+        if (named->kind == NodeKind::QualifiedName) {
+            for (auto& c : named->children) children.push_back(std::move(c));
+        } else {
+            children.push_back(std::move(named));
+        }
+        for (std::size_t i = 1; i < path.children.size(); ++i) {
+            children.push_back(std::move(path.children[i]));
+        }
+        path.children = std::move(children);
+    }
+
+    // Is `path[at]` a member template whose pick reads the enclosing class?
+    // Then the class is named where `path[0]` is an alias of it.
+    bool name_class(Node& path, std::size_t at) {
+        if (at == 0 || !path.children[0]) return false;
+        const Node* target = named_by(path.children[0].get());
+        std::vector<PathComponent> to;
+        append_path_components(target ? *target : *path.children[0], to);
+        if (to.empty() || !to.back().args || !to.back().pin) return false;
+        const Declaration* cls = to.back().pin;
+        if (cls->specialization_of) cls = cls->specialization_of;
+        if (cls->kind != DeclKind::Type || !cls->ast_node
+            || cls->ast_node->kind != NodeKind::ClassDecl) {
+            return false;
+        }
+        for (std::size_t i = 1; cls && i <= at; ++i) {
+            const Node* name = path.children[i].get();
+            if (name && name->kind == NodeKind::TemplateId
+                && !name->children.empty()) {
+                name = name->children[0].get();
+            }
+            const Scope* body = name && name->kind == NodeKind::NameRef
+                ? class_scope_of(*cls) : nullptr;
+            const auto* found = body ? body->find_direct(name->text) : nullptr;
+            cls = found && !found->empty() ? found->front() : nullptr;
+        }
+        if (!cls || !specializations_name_enclosing(*cls, st_)) return false;
+        if (target) replace_first(path, *target);
+        return true;
+    }
+
+    // The aliases in the arguments of such a member template: a pattern is
+    // compared with the type, and a block-scope alias is read nowhere else.
+    void name_arguments(Node& args) {
+        for (std::size_t i = 0; i < args.children.size(); ++i) {
+            if (!args.children[i]) continue;
+            Node& a = *args.children[i];
+            if (a.kind == NodeKind::QualifiedName && !a.children.empty()
+                && a.children[0]) {
+                if (const Node* target = named_by(a.children[0].get())) {
+                    replace_first(a, *target);
+                }
+            } else if (a.kind == NodeKind::NameRef) {
+                // A template before its arguments, a member after its class.
+                if (args.kind == NodeKind::TemplateId
+                    || args.kind == NodeKind::QualifiedName) {
+                    continue;
+                }
+                const Scope* scope = scope_;
+                if (const Node* target = named_by(&a, scope)) {
+                    NodePtr named = deep_copy(*target);
+                    // `using In = typename O::In;` over an alias `O`.
+                    if (named->kind == NodeKind::QualifiedName
+                        && !named->children.empty() && named->children[0]) {
+                        if (const Node* cls =
+                                named_by(named->children[0].get(), scope)) {
+                            replace_first(*named, *cls);
+                        }
+                    }
+                    named->start_loc = a.start_loc;
+                    named->end_loc = a.end_loc;
+                    // erase + insert: `ChildList` caches each child's kind.
+                    auto at = args.children.erase(
+                        args.children.begin() + static_cast<std::ptrdiff_t>(i));
+                    args.children.insert(at, std::move(named));
+                }
+                continue;
+            }
+            name_arguments(a);
+        }
+    }
+
+    SymbolTable& st_;
+    const Scope* scope_;   // around the node being read
+};
+
+}  // namespace
+
+void name_enclosing_classes(Node& root, SymbolTable& st) {
+    EnclosingAliasReader(st).read(root);
 }
 
 // w31 / w110 — see specialize.h.

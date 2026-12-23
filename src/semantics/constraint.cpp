@@ -19,6 +19,7 @@
 #include "semantics/validate_member_access.h"
 
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/overload.h"
 
 #include <algorithm>
@@ -223,6 +224,46 @@ const Declaration* lookup_concept(const Node& name, const Scope* scope) {
     return nullptr;
 }
 
+// The member template `Out<T>::template M`, the head of a template-id,
+// names through a class template (#3262); null for any other name.
+const Declaration* member_template_of_path(const Node& head) {
+    if (head.kind != NodeKind::QualifiedName || head.children.size() != 2
+        || !head.children[0] || !head.children[1]
+        || head.children[0]->kind != NodeKind::TemplateId
+        || head.children[1]->kind != NodeKind::NameRef
+        || head.children[0]->children.empty() || !head.children[0]->children[0]) {
+        return nullptr;
+    }
+    const Node& q = *head.children[0]->children[0];
+    const Declaration* cls = q.resolved_decl;
+    if (!cls && q.kind == NodeKind::QualifiedName && !q.children.empty()
+        && q.children.back()) {
+        cls = q.children.back()->resolved_decl;
+    }
+    const Scope* body =
+        cls && cls->template_decl_node ? class_scope_of(*cls) : nullptr;
+    const auto* hit =
+        body ? body->find_direct(head.children[1]->text) : nullptr;
+    return hit && hit->size() == 1 && hit->front()->is_template
+        ? hit->front() : nullptr;
+}
+
+// The member templates in `n` whose specialisations wait for the enclosing
+// class: the pattern's fold left them to the substituted atom.
+void collect_waiting_member_templates(const Node& n, SymbolTable& st,
+                                      std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Declaration* member = member_template_of_path(*n.children[0]);
+        if (member && member->template_decl_node
+            && specializations_name_enclosing(*member, st)) {
+            out.push_back(member->template_decl_node);
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_waiting_member_templates(*c, st, out);
+    }
+}
+
 // The live `TemplateDecl` node a constraint atom's TemplateId head
 // names — the declaration `fold_variable_templates_in` folds
 // through. The resolver pins the head (`NameRef`, or the
@@ -244,6 +285,9 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
             leaf = leaf->children.back().get();
         }
         if (leaf->kind != NodeKind::NameRef) return nullptr;
+        if (const Declaration* member = member_template_of_path(head)) {
+            return member->template_decl_node;
+        }
         for (const Scope* s = scope; s && !d; s = s->parent) {
             const auto* hit = s->find_direct(leaf->text);
             if (!hit) continue;
@@ -4413,6 +4457,19 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {
                 folded = semantics::try_fold_constant(*sub.tree, st, scope);
+            }
+            if (!folded) {
+                std::vector<const Node*> members;
+                collect_waiting_member_templates(*sub.tree, st, members);
+                if (!members.empty()) {
+                    Node wrapper;
+                    wrapper.kind = NodeKind::ExprStmt;
+                    wrapper.children.push_back(std::move(sub.tree));
+                    semantics::fold_variable_templates_in(wrapper, members, &st);
+                    sub.tree = std::move(wrapper.children[0]);
+                    folded = semantics::try_fold_constant(*sub.tree,
+                                                          st.target_info());
+                }
             }
             if (!folded && (sub.tree->kind == NodeKind::BoolLit
                             || sub.tree->kind == NodeKind::IntegerLit)) {

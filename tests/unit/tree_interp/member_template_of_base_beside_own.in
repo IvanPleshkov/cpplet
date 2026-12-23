@@ -1,0 +1,20 @@
+// `Bas<T>::template M<..>` in a class with an `M` of its own is the base's member.
+template <class T> struct Bas {
+  template <class U, class V> struct M { static constexpr int v = 1; static int id() { return 1; } int a = 1; };
+  template <class U> struct M<U, T> { static constexpr int v = 2; static int id() { return 2; } int a = 2; };
+};
+template <class T> struct Hid : Bas<T> {
+  template <class U, class V> struct M { static constexpr int v = 3; static int id() { return 3; } int a = 3; };
+  int g() { return Bas<T>::template M<char, T>::v; }
+  int h() { return Bas<T>::template M<long, T>::id() * 10 + Hid<T>::template M<long, T>::id(); }
+  int k() { typename Bas<T>::template M<short, T*> m; return m.a; }
+  typename Bas<T>::template M<T, T> mem;
+};
+int main() {
+  if (Hid<int>().g() != 2) return 50;
+  if (Hid<int>().h() != 23) return 51;
+  if (Hid<int>().k() != 1) return 52;
+  if (Hid<int>().mem.a != 2) return 53;
+  if (Hid<char>().g() != 2) return 54;
+  return 42;
+}

@@ -1,0 +1,82 @@
+// #3262 -- an alias in the arguments of a member template whose patterns
+// name the enclosing class: a block-scope `using O = Out<int>;`, its members
+// and an alias of it are the types they stand for.
+template<class T> struct Out {
+    struct In { int x; };
+    typedef In* InP;
+    using Me = Out;
+    template<class U, class V> struct M {
+        static int id() { return 1; }
+        static constexpr int v = 1;
+        using t = char;
+    };
+    template<class U> struct M<U, Out> {
+        static int id() { return 7; }
+        static constexpr int v = 7;
+        using t = int;
+    };
+    template<class U> struct M<U, In*> {
+        static int id() { return 2; }
+        static constexpr int v = 2;
+        using t = short;
+    };
+};
+template<class T> int gt() {
+    using O = Out<T>;
+    using Q = O;
+    return O::template M<char, O>::v * 100 + O::template M<char, typename O::InP>::v * 10 + Out<T>::template M<char, Q>::v;
+}
+namespace n {
+    using O = Out<int>;
+    int f() { return O::M<char, O>::v * 10 + O::M<char, O::InP>::v; }
+}
+struct H {
+    using O = Out<int>;
+    static int f() { return O::M<char, O>::v * 10 + O::M<char, O::InP>::v; }
+};
+template<class T> struct Box { using type = T; };
+template<class T> struct Via {
+    struct In {};
+    typedef In* InP;
+    template<class U, class V> struct M { static int id() { return 1; } };
+    template<class U> struct M<U, typename Box<Via>::type> {
+        static int id() { return 7; }
+    };
+};
+int main() {
+    using O = Out<int>;
+    typedef O::InP P;
+    using Q = O;
+    if (O::M<char, O>::id() != 7) return 50;
+    if (O::M<char, O::InP>::id() != 2) return 51;
+    if (Out<int>::M<char, O>::id() != 7) return 52;
+    if (Out<int>::M<char, O::InP>::id() != 2) return 53;
+    if (Out<int>::M<char, P>::id() != 2) return 54;
+    if (O::M<char, P>::id() != 2) return 55;
+    if (O::M<char, Q>::id() != 7) return 56;
+    if (Q::M<char, O>::id() != 7) return 57;
+    if (O::M<char, O>::v != 7) return 58;
+    if (O::M<char, O::InP>::v != 2) return 59;
+    if (Out<int>::M<char, O>::v != 7) return 60;
+    if (Out<int>::M<char, P>::v != 2) return 61;
+    if (sizeof(O::M<char, O>::t) != 4) return 62;
+    if (sizeof(Out<int>::M<char, Q>::t) != 4) return 63;
+    if (sizeof(Out<int>::M<char, P>::t) != 2) return 64;
+    if (gt<char>() != 727) return 65;
+    if (n::f() != 72) return 66;
+    if (H::f() != 72) return 67;
+    int a[O::M<char, O>::v];
+    if (sizeof a != 28) return 68;
+    int b[Out<int>::M<char, P>::v];
+    if (sizeof b != 8) return 69;
+    if (O::M<char, O::Me>::v != 7) return 70;
+    if (Out<int>::M<char, O::Me>::id() != 7) return 71;
+    if (O::M<char, Out<char>>::v != 1) return 72;
+    if (O::M<char, Out<char>::InP>::id() != 1) return 73;
+    {
+        using B = Via<int>;
+        if (B::M<char, B>::id() != 7 || Via<int>::M<char, B>::id() != 7
+            || B::M<char, B::InP>::id() != 1) return 74;
+    }
+    return 42;
+}

@@ -1,0 +1,77 @@
+// #3262 -- a member template named without its class in the body of the
+// class template (`M<char, char>`): the pick is made for each instance, also
+// in a static member, a member alias template and a member variable template
+// read from outside. Such a variable template reads the class parameters.
+struct Z {};
+template<class T> struct Out {
+    struct In {};
+    template<class U, class V> struct M {
+        static constexpr int v = 1;
+        static int id() { return 1; }
+        using t = char;
+    };
+    template<class U> struct M<U, T> {
+        static constexpr int v = 2;
+        static int id() { return 2; }
+        using t = short;
+    };
+    template<class U> struct M<U, In> {
+        static constexpr int v = 3;
+        static int id() { return 3; }
+        using t = int;
+    };
+    static int a() { return M<char, char>::v; }
+    static int b() { return M<char, char>::id() * 10 + M<char, In>::v; }
+    static constexpr int c = M<char, char>::v;
+    static constexpr int d = M<char, long*>::v;
+    int e[M<char, char>::v];
+    typename M<char, char>::t f;
+    template<class X> static int g() { return M<X, char>::v * 10 + M<char, X>::v; }
+    template<class X> using q = typename M<X, char>::t;
+    template<class X> static constexpr int h = M<X, char>::v;
+};
+template<class T, class... R> struct P {
+    template<class U, class V> struct M { static constexpr int v = 1; };
+    template<class U> struct M<U, void(*)(R...)> { static constexpr int v = 2; };
+    template<class U> struct M<U*, T> { static constexpr int v = 3; };
+    static int a() { return M<char, void(*)(int, char)>::v; }
+    static int b() { return M<char*, char>::v; }
+};
+template<class T, int N> struct K {
+    template<class U, int J> struct M { static constexpr int v = 1; };
+    template<class U> struct M<U, N> { static constexpr int v = 2; };
+    static int a() { return M<char, 3>::v; }
+};
+template<class T> struct A {
+    template<class U> struct B {
+        template<class V, class W> struct M { static constexpr int v = 1; };
+        template<class V> struct M<V, U*> { static constexpr int v = 2; };
+        template<class V> struct M<V, T&> { static constexpr int v = 3; };
+        static int a() { return M<int, char*>::v * 10 + M<int, char&>::v; }
+    };
+};
+template<class T> struct Own {
+    template<class U> struct S { static constexpr int v = sizeof(U); };
+    template<class X> static constexpr int h = sizeof(T) + sizeof(X);
+    template<class X> static constexpr int k = S<T>::v;
+};
+int main() {
+    if (Out<int>::a() != 1 || Out<char>::a() != 2) return 50;
+    if (Out<int>::b() != 13 || Out<char>::b() != 23) return 51;
+    if (Out<int>::c != 1 || Out<char>::c != 2) return 52;
+    if (Out<int>::d != 1 || Out<long*>::d != 2) return 53;
+    if (sizeof(Out<int>::e) != 4 || sizeof(Out<char>::e) != 8) return 54;
+    if (sizeof(Out<int>::f) != 1 || sizeof(Out<char>::f) != 2) return 55;
+    if (Out<int>::g<long>() != 11 || Out<char>::g<long>() != 21
+        || Out<char>::g<char>() != 22) return 56;
+    if (sizeof(Out<int>::q<long>) != 1 || sizeof(Out<char>::q<long>) != 2) return 57;
+    if (Out<int>::h<long> != 1 || Out<char>::h<long> != 2) return 58;
+    if (P<int, int, char>::a() != 2 || P<int, int>::a() != 1) return 59;
+    if (P<int, int>::b() != 1 || P<char, int>::b() != 3) return 60;
+    if (K<int, 3>::a() != 2 || K<int, 4>::a() != 1) return 61;
+    if (A<char>::B<char>::a() != 23 || A<int>::B<int>::a() != 11
+        || A<int>::B<char>::a() != 21) return 62;
+    if (Own<int>::h<long long> != 12 || Own<char>::h<long long> != 9) return 63;
+    if (Own<short>::k<char> != 2) return 64;
+    return 42;
+}

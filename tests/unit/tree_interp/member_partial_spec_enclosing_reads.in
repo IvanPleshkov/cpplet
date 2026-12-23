@@ -1,0 +1,46 @@
+// #3262 -- the pick is the same for a static member, a member type, a member
+// variable template, through a derived class, in an array bound and in another
+// template; the more specialised of two bound patterns wins.
+template<class T> struct C {
+    struct K {};
+    template<class A, class B> struct s {
+        static constexpr int v = 1;
+        using t = char;
+    };
+    template<class A> struct s<A, K> {
+        static constexpr int v = 2;
+        using t = short;
+    };
+    template<class A, class B> struct s<A*, B> {
+        static constexpr int v = 3;
+        using t = int;
+    };
+    template<class A> struct s<A*, K> {
+        static constexpr int v = 4;
+        using t = double;
+    };
+    template<class A, class B> static constexpr int vt = 1;
+    template<class A> static constexpr int vt<A, K> = 2;
+    template<class A> static constexpr int vt<A, T> = 3;
+    template<class B> using q = typename s<int, B>::t;
+};
+struct D : C<int> {};
+using CI = C<int>;
+using CL = C<long>;
+template<class X, class Y> int rd() { return C<X>::template s<int, Y>::v; }
+template<class X> int rk() { return C<X>::template s<int*, typename C<X>::K>::v; }
+int arr[C<int>::s<int, C<int>::K>::v];
+int main() {
+    if (C<int>::s<int, C<int>::K>::v != 2 || C<int>::s<int*, C<int>::K>::v != 4
+        || C<int>::s<int*, int>::v != 3 || C<int>::s<int, int>::v != 1) return 50;
+    if (sizeof(C<int>::s<int, C<int>::K>::t) != 2
+        || sizeof(C<int>::s<int*, C<int>::K>::t) != 8 || sizeof(C<int>::s<int, C<long>::K>::t) != 1) return 51;
+    if (sizeof arr != 8) return 52;
+    if (D::s<int, D::K>::v != 2 || D::s<int, C<long>::K>::v != 1) return 53;
+    if (rd<int, C<int>::K>() != 2 || rd<int, C<long>::K>() != 1 || rk<int>() != 4
+        || rk<char>() != 4) return 54;
+    if (sizeof(C<int>::q<int>) != 1) return 55;
+    if (C<int>::vt<char, C<int>::K> != 2 || C<int>::vt<char, int> != 3
+        || C<int>::vt<char, long> != 1 || C<long>::vt<char, long> != 3) return 56;
+    return 42;
+}

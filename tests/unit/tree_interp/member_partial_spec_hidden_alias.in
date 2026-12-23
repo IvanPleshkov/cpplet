@@ -1,0 +1,74 @@
+// #3262 -- an alias is read as the class of a member template or as its
+// argument only where its name means the alias: a template parameter, a
+// value parameter, a parameter of a function or a variable hides it.
+template <class T> struct Out {
+    struct In {};
+    template <class U, class V = int> struct M {
+        static constexpr int v = 1;
+        static int id() { return 1; }
+    };
+    template <class U> struct M<U, In> {
+        static constexpr int v = 2;
+        static int id() { return 2; }
+    };
+    template <class U> struct M<U, T> {
+        static constexpr int v = 3;
+        static int id() { return 3; }
+    };
+    template <class U> struct M<U, T (*)(In, U)> { static constexpr int v = 4; };
+};
+template <class T> struct Other {
+    template <class U, class V = int> struct M { static constexpr int v = 11; };
+    template <class U> struct M<U, T*> { static constexpr int v = 13; };
+};
+template <class T> struct Sized {
+    template <class U, int K> struct M { static constexpr int v = K; };
+    template <int K> struct M<T, K> { static constexpr int v = 100 + K; };
+};
+using Q = int;
+using O = Out<int>;
+using N = int;
+using R = Out<int>::In;
+
+template <class Q> int argument() { return Out<int>::M<char, Q>::v; }
+template <class Q> int argument_call() { return Out<int>::M<char, Q>::id(); }
+template <class O> struct Holder {
+    static constexpr int k = O::template M<char, int>::v;
+    int array[O::template M<char, int>::v];
+    int call() { return O::template M<char, int>::v; }
+};
+template <class O> int in_function() { return O::template M<char, int>::v; }
+template <int N> int value() { return Sized<char>::M<char, N>::v * 2 + Sized<char>::M<int, N>::v; }
+template <class R> int member() { return Out<int>::M<char, R>::v; }
+template <template <class> class O> int of_template() { return O<long>::template M<char, int>::v; }
+int parameter(int N) { return Out<int>::M<char, int>::v * 10 + N; }
+int variable() {
+    int Q = 4;
+    return Sized<char>::M<int, sizeof(Q)>::v;
+}
+// The alias itself, where nothing hides it.
+int alias() { return O::M<char, Q>::v * 100 + O::M<char, R>::v * 10 + O::M<char, long>::v; }
+// An alias over an alias, inside a function type.
+template <class T> int nested() {
+    using O = Out<T>;
+    using In = typename O::In;
+    return O::template M<char, T (*)(In, char)>::v * 10 + O::template M<char, T (*)(In, int)>::v;
+}
+
+int main() {
+    if (argument<long>() != 1 || argument<int>() != 3) return 50;
+    if (argument_call<long>() != 1 || argument_call<int>() != 3) return 51;
+    if (Holder<Out<long>>::k != 1 || Holder<Out<int>>::k != 3) return 52;
+    if (sizeof(Holder<Other<int>>().array) != 11 * sizeof(int)) return 53;
+    if (Holder<Other<long>>().call() != 11) return 54;
+    if (in_function<Out<long>>() != 1 || in_function<Out<int>>() != 3) return 55;
+    if (in_function<Other<int>>() != 11) return 56;
+    if (value<5>() != 215) return 57;
+    if (member<int>() != 3 || member<long>() != 1 || member<Out<int>::In>() != 2) return 58;
+    if (of_template<Out>() != 1 || of_template<Other>() != 11) return 59;
+    if (parameter(4) != 34) return 60;
+    if (variable() != 4) return 61;
+    if (alias() != 321) return 62;
+    if (nested<int>() != 41) return 63;
+    return 42;
+}

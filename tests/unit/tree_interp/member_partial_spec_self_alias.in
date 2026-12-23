@@ -1,0 +1,45 @@
+// #3262 -- `using Self = Out;` in `Out<T>` is `Out<int>` when read out of
+// `Out<int>`, with its arguments, as an argument of a member template.
+template<class T> struct Out {
+    struct In {};
+    using Me = Out;
+    using Self = Out<T>;
+    using Oth = Out<char>;
+    using Ptr = Out*;
+    using K = Me;
+    using TT = T;
+    template<class U, class V> struct M {
+        static int id() { return 1; }
+        static constexpr int v = 1;
+    };
+    template<class U> struct M<U, Out> {
+        static int id() { return 7; }
+        static constexpr int v = 7;
+    };
+    template<class U> struct M<U*, T> {
+        static int id() { return 8; }
+        static constexpr int v = 8;
+    };
+};
+struct D : Out<int> {};
+int main() {
+    if (Out<int>::M<char, Out<int>::Me>::v != 7) return 50;
+    if (Out<int>::M<char, Out<int>::Self>::v != 7) return 51;
+    if (Out<int>::M<char, Out<int>::Oth>::v != 1) return 52;
+    if (Out<char>::M<char, Out<int>::Oth>::v != 7) return 53;
+    if (Out<int*>::M<char*, Out<int>::Ptr>::v != 1) return 54;
+    if (Out<Out<int>*>::M<char*, Out<int>::Ptr>::v != 8) return 55;
+    if (Out<int>::M<char, Out<int>::K>::v != 7) return 56;
+    if (Out<int>::M<char*, Out<int>::TT>::v != 8) return 57;
+    if (Out<int>::M<char, D::Me>::v != 7) return 58;
+    if (Out<int>::M<char, Out<int>::Me>::id() != 7) return 60;
+    if (Out<int>::M<char, Out<int>::Self>::id() != 7) return 61;
+    if (Out<int>::M<char, Out<int>::Oth>::id() != 1) return 62;
+    if (Out<char>::M<char, Out<int>::Oth>::id() != 7) return 63;
+    if (Out<int*>::M<char*, Out<int>::Ptr>::id() != 1) return 64;
+    if (Out<Out<int>*>::M<char*, Out<int>::Ptr>::id() != 8) return 65;
+    if (Out<int>::M<char, Out<int>::K>::id() != 7) return 66;
+    if (Out<int>::M<char*, Out<int>::TT>::id() != 8) return 67;
+    if (Out<int>::M<char, D::Me>::id() != 7) return 68;
+    return 42;
+}

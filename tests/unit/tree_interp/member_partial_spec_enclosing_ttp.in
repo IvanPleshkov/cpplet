@@ -1,0 +1,36 @@
+// #1745 -- the pattern `In<Tm<U, R...>>` names the enclosing template's
+// template template parameter: in `Outer<V2>` it matches `V2<int>`, with the
+// default argument of `V2` in the pack, and no other template.
+template<class T, class A = int> struct V2 { T x; };
+template<class T, class A = long> struct V3 { T y; };
+template<class... T> struct VV {};
+template<template<class, class...> class Tm> struct Outer {
+    template<class X> struct In {
+        static constexpr int v = 0;
+        static int f() { return 0; }
+    };
+    template<class U, class... R> struct In<Tm<U, R...>> {
+        static constexpr int v = 1 + sizeof...(R);
+        static int f() { return 1 + sizeof...(R); }
+        using first = U;
+    };
+    template<class U> struct In<Tm<U>*> {
+        static constexpr int v = 9;
+        static int f() { return 9; }
+    };
+};
+static_assert(Outer<V2>::In<V2<int>>::v == 2);
+static_assert(Outer<VV>::In<VV<int, long, char>>::v == 3);
+template<class T> int t() { return Outer<V3>::In<T>::f(); }
+int main() {
+    if (Outer<V2>::In<V2<int>>::v != 2 || Outer<V2>::In<V2<int>>::f() != 2) return 50;
+    if (Outer<V2>::In<V3<int>>::v != 0 || Outer<V2>::In<V3<int>>::f() != 0) return 51;
+    if (Outer<V3>::In<V3<int>>::v != 2 || Outer<V3>::In<V2<int>>::v != 0) return 52;
+    if (Outer<V2>::In<V2<int>*>::f() != 9
+        || Outer<V2>::In<V2<int, long>*>::f() != 0) return 53;
+    if (Outer<VV>::In<VV<int>>::f() != 1 || Outer<VV>::In<int>::f() != 0
+        || Outer<VV>::In<VV<>>::f() != 0) return 54;
+    if (t<V3<char>>() != 2 || t<V2<char>>() != 0) return 55;
+    if (sizeof(Outer<V2>::In<V2<long>>::first) != sizeof(long)) return 56;
+    return 42;
+}

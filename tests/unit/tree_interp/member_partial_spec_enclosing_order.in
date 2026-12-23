@@ -1,0 +1,19 @@
+// #3262 -- the program of the issue: the pick is the same whichever use
+// comes first, through an alias of the instance and from its own body.
+template<class Q> struct Out {
+  struct In {};
+  using Self = Out;
+  template<class U, class V> struct M { static int id() { return 1; } };
+  template<class U> struct M<U, In> { static int id() { return 7; } };
+  template<class U> struct M<U, typename Out::In*> { static int id() { return 8; } };
+  static int probe() { return M<char, In>::id() * 10 + M<char, Self>::id(); }
+};
+using OI = Out<int>;
+int main() {
+  int r = 0;
+  if (Out<int>::M<char, Out<int>::In>::id() != 7) r |= 1;   // misses M<U, In>
+  if (Out<int>::M<char, OI::In*>::id() != 8) r |= 2;        // misses M<U, typename Out::In*>
+  if (OI::M<char, OI::In>::id() != 7) r |= 4;               // right alone, wrong after the first line
+  if (Out<int>::probe() != 71) r |= 8;                      // likewise
+  return 42 + r;
+}

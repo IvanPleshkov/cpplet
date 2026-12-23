@@ -1,0 +1,100 @@
+// #3262 -- a default argument of a member template that names the enclosing
+// class (`class V = T`) is that of the class the member is named through.
+template <class T> struct Out {
+    struct tag {};
+    template <class U, class V = T> struct M { static constexpr int v = 1; static constexpr int size = sizeof(V); };
+    template <class U> struct M<U*, T> { static constexpr int v = 2; static constexpr int size = sizeof(T); };
+    template <class U, class V = tag> struct Tagged { static constexpr int v = 1; };
+    template <class U> struct Tagged<U*, tag> { static constexpr int v = 2; };
+    template <class U, bool B = (sizeof(T) > 1)> struct Flag { static constexpr int v = 1; };
+    template <class U> struct Flag<U, false> { static constexpr int v = 2; };
+};
+// The type of a member of such a template as an argument.
+template <class T> struct Types {
+    template <class U, class V = T> struct Y { using type = V; };
+    template <class U> struct Y<U*, T> { using type = U; };
+    template <class U, class V = int> struct Plain { using type = V; };
+    template <class U> struct Plain<U*, T> { using type = U; };
+};
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T, class A = T*, int N = sizeof(T)> struct Def {
+    template <class U, class V = A> struct D { static constexpr int v = 1; };
+    template <class U> struct D<U, A> { static constexpr int v = 2; };
+    template <class U> struct D<U, T[N]> { static constexpr int v = 3; };
+};
+// A specialisation of the class has member templates of its own.
+template <class T> struct Two {
+    template <class U, class V> struct W { static constexpr int v = 1; };
+    template <class U> struct W<U, T> { static constexpr int v = 2; };
+};
+template <class T> struct Two<T*> {
+    template <class U, class V> struct W { static constexpr int v = 3; };
+    template <class U> struct W<U, T> { static constexpr int v = 4; };
+    template <class U> struct W<U, T*> { static constexpr int v = 5; };
+};
+template <> struct Two<long> {
+    template <class U, class V> struct W { static constexpr int v = 6; };
+    template <class U> struct W<U, char> { static constexpr int v = 7; };
+};
+
+template <class T> int plain() { return Out<T>::template M<char*>::v * 10 + Out<T>::template M<char>::v; }
+template <class T> int size() { return Out<T>::template M<char>::size; }
+template <class T> int object() {
+    typename Out<T>::template M<char> m;
+    return m.size;
+}
+template <class T> int flag() { return Out<T>::template Flag<char>::v; }
+template <class T> int tagged() { return Out<T>::template Tagged<char*>::v * 10 + Out<T>::template Tagged<char>::v; }
+
+template <bool B, class T = void> struct enable {};
+template <class T> struct enable<true, T> { using type = T; };
+template <class T> typename enable<Out<T>::template M<char*>::v == 2, int>::type sfinae(T) { return 1; }
+template <class T> int sfinae(...) { return 2; }
+template <class T> concept Second = Out<T>::template M<char*>::v == 2;
+template <Second T> int constrained(T) { return 3; }
+template <class T> struct Array {
+    int a[Out<T>::template M<char*>::v];
+    static_assert(Out<T>::template M<char>::v == 1);
+    static_assert(Out<T>::template Tagged<char>::v == 1);
+};
+
+template <class T> int types() {
+    return Same<typename Types<T>::template Y<char>::type, T>::v + Same<typename Types<T>::template Y<char*>::type, char>::v * 2
+        + Same<typename Types<T>::template Y<char*, long*>::type, long*>::v * 4;
+}
+
+template <class T> int through_default() {
+    return Def<T>::template D<char>::v * 100 + Def<T>::template D<char, T*>::v * 10 + Def<T>::template D<char, T[4]>::v;
+}
+template <class T> int through_alias() {
+    using O = Def<T, long>;
+    return O::template D<char>::v * 10 + O::template D<char, T*>::v;
+}
+template <class T> int specialised() {
+    using O = Two<T>;
+    return O::template W<int, T>::v * 10 + O::template W<int, char>::v;
+}
+
+int main() {
+    if (plain<int>() != 21) return 50;
+    if (size<int>() != sizeof(int) || size<short>() != sizeof(short)) return 51;
+    if (object<int>() != sizeof(int) || object<char>() != 1) return 52;
+    if (Out<short>::M<char>::size != sizeof(short)) return 53;
+    if (tagged<int>() != 21) return 54;
+    if (sfinae<int>(1) != 1) return 55;
+    if (constrained(1) != 3) return 56;
+    if (sizeof(Array<int>) != 2 * sizeof(int)) return 57;
+    if (Out<int>::Flag<char>::v != 1 || Out<char>::Flag<char>::v != 2) return 58;
+    if (through_default<int>() != 223 || through_default<char>() != 221) return 59;
+    if (through_alias<int>() != 21) return 60;
+    if (Def<int>::D<char>::v != 2) return 61;
+    if (specialised<int>() != 21 || specialised<long>() != 67) return 62;
+    if (specialised<int*>() != 53 || specialised<char*>() != 54) return 63;
+    if (Two<long>::W<int, long>::v != 6) return 64;
+    if (flag<int>() != 1 || flag<char>() != 2) return 65;
+    if (types<short>() != 7 || types<int>() != 7) return 66;
+    if (!Same<Types<short>::Y<char>::type, short>::v) return 67;
+    if (!Same<Types<short>::Plain<char*>::type, int>::v || !Same<Types<int>::Plain<char*>::type, char>::v) return 68;
+    return 42;
+}

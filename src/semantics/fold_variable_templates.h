@@ -8,6 +8,8 @@ class SymbolTable;
 struct Declaration;
 struct SpecMatch;
 
+struct EnclosingInstance;   // specialize.h
+
 namespace semantics {
 
 // Inline-expand every reference to a variable template into the
@@ -80,10 +82,11 @@ void fold_variable_templates_in(Node& subtree,
 // pick inside was cut, or the pick is off / has no TU root yet). False
 // with `undecided` clear = the evaluated values matched no
 // specialisation (the primary, proven) or nothing wanted evaluation.
+// `enclosing`: as `select_specialization`'s.
 bool pick_specialization_evaluating_args(
     SymbolTable& st, const Declaration& primary,
     const std::vector<const Node*>& requested, SpecMatch& out,
-    bool* undecided = nullptr);
+    bool* undecided = nullptr, const EnclosingInstance* enclosing = nullptr);
 // #2171 (N1) — the same evaluation BEFORE a key is spelled: every
 // class template-id in `n` (an alias template's substituted body at
 // key / request time, `K<narrow<long, int>::value>`) whose argument in

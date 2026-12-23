@@ -3394,10 +3394,64 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             if (!td || td->kind != NodeKind::TemplateDecl
                 || td->children.empty() || !td->children[0]
                 || td->children[0]->kind != NodeKind::TemplateParamList
-                || !st.specializations_of(nested).empty()
                 || !args_are_concrete(*step_tid)) {
                 return nullptr;
             }
+            // #3262 — the arguments left to defaults, and which partial
+            // specialisation all of them take, as the class in front has it.
+            NodePtr through = std::make_unique<Node>();
+            through->kind = NodeKind::TemplateId;
+            through->children.push_back(std::make_unique<Node>());
+            through->children[0]->kind = NodeKind::QualifiedName;
+            for (const auto& c : qname.children) {
+                if (c.get() == step_tid) break;
+                through->children[0]->children.push_back(deep_copy(*c));
+            }
+            through->children[0]->children.push_back(
+                deep_copy(*step_tid->children[0]));
+            through->children.push_back(deep_copy(*step_tid->children[1]));
+            if (NodePtr full = head_with_class_defaults(
+                    *through, *nested, *td, st, /*any_default=*/true)) {
+                through = std::move(full);
+            }
+            if (!st.specializations_of(nested).empty()) {
+                const auto& own = td->children[0]->children;
+                if (own.size() != through->children[1]->children.size()
+                    || (!own.empty() && own.back() && own.back()->is_pack)) {
+                    return nullptr;
+                }
+                std::vector<const Node*> asked;
+                for (const auto& a : through->children[1]->children) {
+                    asked.push_back(a.get());
+                }
+                SpecMatch sm = select_specialization(
+                    st, *nested, asked,
+                    enclosing_instance_of_head(*through, *nested, st));
+                if (sm.undecided || sm.constraint_undecided || sm.ambiguous
+                    || sm.needs_enclosing) {
+                    return nullptr;
+                }
+                if (sm.spec) {
+                    if (!sm.spec->ast_node
+                        || sm.spec->ast_node->kind != NodeKind::ClassDecl) {
+                        return nullptr;
+                    }
+                    body_decl = sm.spec;
+                    for (const auto& [name, arg] : sm.spec_mapping) {
+                        mapping[name] = arg;
+                    }
+                    for (auto& [name, args] : sm.spec_pack_mapping) {
+                        pack_mapping[name] = std::move(args);
+                    }
+                    for (NodePtr& n : sm.mapping_storage) {
+                        mapping_storage.push_back(std::move(n));
+                    }
+                    mapping_storage.push_back(std::move(through));
+                    continue;
+                }
+            }
+            step_tid = through.get();
+            mapping_storage.push_back(std::move(through));
             const Node& params = *td->children[0];
             const Node& args = *step_tid->children[1];
             if (params.children.size() != args.children.size()) {
@@ -3548,9 +3602,33 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // the fold path (fold_variable_templates.cpp) it is the
             // caller's `owned_defaults`. A failed substitution is a
             // failed mapping on this path.
+            // #3262 — `class V = T` of a member template of `Out<T>` is the
+            // argument of the class the template-id names it through: the
+            // appended `T` would mean nothing at the use.
+            NodePtr in_class;
+            const Declaration* member =
+                st.primary_for_template_decl(&template_decl);
+            const bool in_a_class = member && member->owning_scope
+                && member->owning_scope->kind == ScopeKind::Class;
+            if (in_a_class) {
+                in_class = tree_in_enclosing_class(
+                    *defv, *template_id.children[0], *member, template_decl, st);
+                // `Out<T>::M<char>` in a template: each instance fills it.
+                if (in_class && has_dependent(*in_class)) return false;
+            }
             NodePtr filled =
-                fill_default_arg(*defv, out, &out_packs, template_id, st.target_info());
+                fill_default_arg(in_class ? *in_class : *defv, out, &out_packs,
+                                 template_id, st.target_info());
             if (!filled) return false;
+            // `bool = (sizeof(T) > 1)` as the `true` a written one is by now:
+            // the path `Out<int>::M<char, …>` is looked up with values.
+            if (in_a_class
+                && params.children[i]->kind == NodeKind::TemplateNonTypeParam) {
+                if (NodePtr value = semantics::fold_template_arg(
+                        *filled, st.target_info())) {
+                    filled = std::move(value);
+                }
+            }
             // Reduce any `typename TID::member` shapes the default
             // spelling carried in. Sibling-referencing defaults like
             // `Compare = less<typename Container::value_type>` only
@@ -3912,6 +3990,35 @@ const Node* pinned_class_template(const Node& tid, std::string_view nm) {
     if (!w || w->kind != NodeKind::ClassDecl) return nullptr;
     if (template_decl_name(*w) != nm) return nullptr;
     return d->template_decl_node;
+}
+
+// The member template `nm` of the class template before it in `B<int>::nm<..>`,
+// when that is not `own`, the one the class around the use declares.
+const Node* template_of_other_class(const Node& tid, std::string_view nm,
+                                    const Node& own) {
+    const Node& head = *tid.children[0];
+    if (head.kind != NodeKind::QualifiedName || head.children.size() != 2
+        || !head.children[0] || head.children[0]->kind != NodeKind::TemplateId
+        || head.children[0]->children.empty() || !head.children[0]->children[0]) {
+        return nullptr;
+    }
+    const Declaration* cls = head.children[0]->children[0]->resolved_decl;
+    if (!cls || cls->kind != DeclKind::Type || !cls->is_template) return nullptr;
+    const Scope* body = class_scope_of(*cls);
+    const auto* found = body ? body->find_direct(nm) : nullptr;
+    const Declaration* member =
+        found && found->size() == 1 ? found->front() : nullptr;
+    if (!member || member->is_specialization || !member->template_decl_node) {
+        return nullptr;
+    }
+    const Node& decl = *member->template_decl_node;
+    const Node* w = template_wrapped_decl(decl);
+    if (!w || w->kind != NodeKind::ClassDecl
+        || (decl.start_loc.line == own.start_loc.line
+            && decl.start_loc.column == own.start_loc.column)) {
+        return nullptr;
+    }
+    return &decl;
 }
 
 // #1347 — the TU-LOCAL class template a TemplateId head is pinned to.
@@ -4527,10 +4634,34 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
                                   const Node* own_args,
                                   std::unordered_set<const Node*>& out) {
     if (tree.kind != NodeKind::ClassDecl || self.empty() || !own_args) return;
+    const auto collect_growing = [&](const auto& again, const Node& n) -> void {
+        if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+            && template_name_of(n) == self
+            && template_args_grow(n.children[1].get(), own_args)) {
+            out.insert(&n);
+            return;
+        }
+        for (const auto& c : n.children) {
+            if (c) again(again, *c);
+        }
+    };
     for (const auto& body : tree.children) {
         if (!body || body->kind != NodeKind::ClassBody) continue;
         for (const auto& m : body->children) {
-            if (!m || m->kind != NodeKind::VarDecl || m->children.empty()
+            if (!m) continue;
+            if (m->kind == NodeKind::TemplateDecl && m->children.size() >= 2
+                && m->children[1]
+                && m->children[1]->kind == NodeKind::ClassDecl
+                && !m->children[1]->children.empty()
+                && m->children[1]->children[0]
+                && m->children[1]->children[0]->kind == NodeKind::TemplateId) {
+                // #3262 — `template<class U> struct M<U, Out<Q*>>` only
+                // compares the argument with a type.
+                collect_growing(collect_growing,
+                                *m->children[1]->children[0]);
+                continue;
+            }
+            if (m->kind != NodeKind::VarDecl || m->children.empty()
                 || !m->children[0]) {
                 continue;
             }
@@ -4618,6 +4749,21 @@ void scan_for_requests(const Node& n,
         auto it = templates.end();
         if (local_templates) {
             auto lit = local_templates->find(nm);
+            // `B<int>::template M<..>` in a class with an `M` of its own.
+            const Node* const other = lit != local_templates->end()
+                ? template_of_other_class(n, nm, *lit->second) : nullptr;
+            if (other) {
+                if (args_are_concrete(*n.children[1])) {
+                    queue.push_back(Request{other, &n, nullptr, depth,
+                                            n.children[0]->children[0].get()});
+                }
+                for (const auto& c : n.children) {
+                    scan_for_requests(*c, templates, depth, queue, st,
+                                       alias_templates, expanded_storage,
+                                       alias_depth, local_templates);
+                }
+                return;
+            }
             if (lit != local_templates->end()) {
                 it = templates.find(nm);   // keep `it != end` semantics
                 if (it == templates.end()) {
@@ -5843,12 +5989,15 @@ void fold_per_instance_member_args(Node& n, SymbolTable& st,
 // slots, and only those the #2171 slot test wants evaluated, are
 // touched; the replacement keeps the default-filled marks (CB-120 /
 // CB-167 / CB-201). Returns true when any slot changed — the caller's
-// mapping then points at freed nodes and must be rebuilt.
+// mapping must then be rebuilt. The replaced expression goes to
+// `replaced`: a request scanned out of it (`Out<int>::M<char, char>` in
+// `bool = Out<int>::M<char, char>::v`) may still wait in the queue.
 bool arg_has_no_identity(const Node& v, const target::TargetInfo& ti);
 
 bool fold_default_filled_nttp_args(const Node& template_decl,
                                    const Node& tid, SymbolTable& st,
-                                   const Node* tu_root) {
+                                   const Node* tu_root,
+                                   std::vector<NodePtr>& replaced) {
     if (!tu_root || template_decl.children.empty()
         || !template_decl.children[0]
         || template_decl.children[0]->kind != NodeKind::TemplateParamList
@@ -5883,7 +6032,11 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
         }
         const NodeKey old_key{a.get()};
         const bool in_set = is_default_filled(*a);
-        if (!fold_nttp_slot_to_value(a, st, tu_root)) continue;
+        NodePtr value = deep_copy(*a);
+        if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        a->live_ticket_.edited();
+        replaced.push_back(std::move(a));
+        a = std::move(value);
         a->is_default_filled_arg = true;
         if (in_set) {
             default_filled_tids().erase(old_key);
@@ -11582,12 +11735,16 @@ Instance* materialize_one(const Node& template_decl,
                 requested_args.push_back(c.get());
             }
         }
-        spec_match = select_specialization(st, *primary, requested_args);
+        EnclosingInstance enclosing;
+        enclosing.instance = outer_class_inst;
+        spec_match = select_specialization(st, *primary, requested_args,
+                                           enclosing);
         if (!spec_match.spec && primary->kind == DeclKind::Function) {
             if (const Declaration* declared =
                     specialized_declaration_of(st, *primary)) {
                 spec_match =
-                    select_specialization(st, *declared, requested_args);
+                    select_specialization(st, *declared, requested_args,
+                                          enclosing);
             }
         }
         if (spec_match.constraint_undecided && spec_pick_wait) {
@@ -13113,7 +13270,8 @@ int instantiate_all(SymbolTable& st,
         }
         // G1 — a non-type default just appended is a VALUE in the key.
         if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
-                                          st, registry.root_ast())) {
+                                          st, registry.root_ast(),
+                                          alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
@@ -13451,7 +13609,8 @@ void drain_pending_instances(SymbolTable& st,
                             mapping, pack_mapping, st)) continue;
         // G1 — see the main queue loop above.
         if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
-                                          st, registry.root_ast())) {
+                                          st, registry.root_ast(),
+                                          alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
@@ -13535,7 +13694,9 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
-    if (fold_default_filled_nttp_args(*decl, *copy, st, g_layout_registry->root_ast())) {
+    std::vector<NodePtr> replaced;
+    if (fold_default_filled_nttp_args(*decl, *copy, st, g_layout_registry->root_ast(),
+                                      replaced)) {
         mapping.clear();
         packs.clear();
         if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
@@ -13670,6 +13831,22 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
     return true;
 }
 
+const Node* instance_argument_list(const Declaration& inst,
+                                   const InstanceRegistry* registry) {
+    // Auto-generated instances (`vector<P>` from `vector<P> v;`)
+    // don't have `specialization_args` set — only user-declared
+    // explicit / partial specs do. Fall back to the Instance's
+    // stashed `synth_args_tree` from the original materialisation.
+    if (inst.specialization_args || !registry) return inst.specialization_args;
+    for (const auto& other : registry->entries()) {
+        if (other && !other->pruned && other->decl == &inst
+            && other->synth_args_tree) {
+            return other->synth_args_tree.get();
+        }
+    }
+    return nullptr;
+}
+
 void augment_class_template_bindings(const Declaration* outer_class_inst,
         SubstitutionMap& effective_mapping, SubstitutionPackMap& effective_pack_mapping,
         std::vector<NodePtr>& outer_binding_storage, SymbolTable& st,
@@ -13677,21 +13854,8 @@ void augment_class_template_bindings(const Declaration* outer_class_inst,
     if (outer_class_inst && outer_class_inst->specialization_of) {
         const Declaration* outer_primary = outer_class_inst->specialization_of;
         const Node* outer_tdecl = outer_primary->template_decl_node;
-        const Node* outer_args = outer_class_inst->specialization_args;
-        // Auto-generated instances (`vector<P>` from `vector<P> v;`)
-        // don't have `specialization_args` set — only user-declared
-        // explicit / partial specs do. Fall back to the Instance's
-        // stashed `synth_args_tree` from the original materialisation.
-        if (!outer_args && registry) {
-            for (const auto& other : registry->entries()) {
-                if (!other || other->pruned) continue;
-                if (other->decl == outer_class_inst
-                    && other->synth_args_tree) {
-                    outer_args = other->synth_args_tree.get();
-                    break;
-                }
-            }
-        }
+        const Node* outer_args =
+            instance_argument_list(*outer_class_inst, registry);
         if (outer_tdecl
             && outer_tdecl->kind == NodeKind::TemplateDecl
             && !outer_tdecl->children.empty()

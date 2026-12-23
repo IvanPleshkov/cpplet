@@ -1,0 +1,44 @@
+// #3262 -- `Out<int>::M<char, ns::Z>` and `Out<char>::M<char, ns::Z>` are two
+// classes: the `::` of an argument is no owner of the class (both were
+// `M<char, ns::Z>`, and every call ran the first one's body). So are
+// `Out<S>::H::G<int>` and `Out<char>::H::G<int>`, of a plain member class.
+namespace ns { struct Z {}; }
+struct S { int a[3]; };
+template<class Q> struct Out {
+  struct In {};
+  template<class U, class W> struct M { static int id() { return sizeof(Q); } };
+  template<class U> struct D {
+    int v = sizeof(Q);
+    static int s;
+    int g() { return s + v; }
+  };
+  struct H {
+    template<class U> struct G { static int id() { return sizeof(Q); } };
+  };
+  template<class U> struct L {
+    template<class W> struct X {
+      static int id() { return sizeof(Q) * 10 + sizeof(U); }
+    };
+  };
+};
+template<class Q> template<class U> int Out<Q>::D<U>::s = sizeof(Q) * 2;
+template<class X> int f(X x) { return x.g(); }
+int main() {
+  if (Out<int>::M<char, ns::Z>::id() != 4) return 50;
+  if (Out<char>::M<char, ns::Z>::id() != 1) return 51;
+  if (Out<int>::M<char, Out<char>::In>::id() != 4) return 52;
+  if (Out<char>::M<char, Out<char>::In>::id() != 1) return 53;
+  Out<int>::D<ns::Z> a;
+  Out<char>::D<ns::Z> b;
+  Out<char>::D<ns::Z>* p = &b;
+  if (f(a) != 12) return 54;
+  if (f(b) != 3 || p->g() != 3) return 55;
+  if (Out<S>::H::G<int>::id() != 12) return 56;
+  if (Out<char>::H::G<int>::id() != 1) return 57;
+  if (Out<char>::H::G<int S::*>::id() != 1) return 58;
+  if (Out<S>::H::G<int S::*>::id() != 12) return 59;
+  if (Out<char>::L<int>::X<ns::Z>::id() != 14) return 60;
+  if (Out<int>::L<char>::X<ns::Z>::id() != 41) return 61;
+  if (Out<int>::L<char>::X<Out<int>::L<char>>::id() != 41) return 62;
+  return 42;
+}

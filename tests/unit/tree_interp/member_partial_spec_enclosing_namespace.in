@@ -1,0 +1,61 @@
+// #3262 -- the enclosing class template is in a namespace: `typename Out::In*`
+// and `Out<Q>::In&` in the pattern are the instance's member classes, however
+// the name is written there and at the use.
+namespace ns {
+    template<class T> struct Box {};
+    struct Z {};
+    enum F { f };
+    template<class Q> struct Out {
+        struct In {};
+        template<class T> struct Tm {};
+        template<class U, class W> struct M { static constexpr int k = 1; };
+        template<class U> struct M<U, typename Out::In*> {
+            static constexpr int k = 2;
+        };
+        template<class U> struct M<U, typename Out<Q>::In&> {
+            static constexpr int k = 3;
+        };
+        template<class U> struct M<U, Box<Q>> { static constexpr int k = 4; };
+        template<class U> struct M<U, Box<In>> { static constexpr int k = 5; };
+        template<class U> struct M<U, Box<Out>*> { static constexpr int k = 6; };
+        template<class U> struct M<U, Out<Z>> { static constexpr int k = 7; };
+        template<class U> struct M<U, Tm<F>> { static constexpr int k = 9; };
+        template<class U> struct M<Tm<U>, Tm<Z>> { static constexpr int k = 10; };
+        template<class U> struct M<U, Out<U>*> { static constexpr int k = 12; };
+        template<class U> struct M<U, ns::Out<Q>**> { static constexpr int k = 13; };
+    };
+}
+using ns::Box;
+using ns::Z;
+using ns::F;
+using O = ns::Out<int>;
+static_assert(ns::Out<int>::M<long, ns::Out<int>::In*>::k == 2);
+static_assert(ns::Out<int>::M<long, ns::Out<int>::In&>::k == 3);
+static_assert(ns::Out<int>::M<long, Box<int>>::k == 4);
+static_assert(ns::Out<int>::M<long, Box<ns::Out<int>::In>>::k == 5);
+static_assert(ns::Out<int>::M<long, Box<ns::Out<int>>*>::k == 6);
+static_assert(ns::Out<int>::M<long, ns::Out<Z>>::k == 7);
+static_assert(ns::Out<int>::M<long, ns::Out<int>::Tm<F>>::k == 9);
+static_assert(ns::Out<int>::M<ns::Out<int>::Tm<char>, ns::Out<int>::Tm<Z>>::k == 10);
+static_assert(ns::Out<int>::M<long, ns::Out<long>*>::k == 12);
+static_assert(ns::Out<int>::M<long, ns::Out<int>**>::k == 13);
+static_assert(ns::Out<int>::M<long, Box<char>>::k == 1);
+static_assert(ns::Out<int>::M<long, ns::Out<char>::In*>::k == 1);
+static_assert(ns::Out<int>::M<long, ns::Out<char>*>::k == 1);
+int main() {
+    if (ns::Out<int>::M<long, ns::Out<int>::In*>::k != 2) return 50;
+    if (ns::Out<int>::M<long, ns::Out<int>::In&>::k != 3) return 51;
+    if (ns::Out<int>::M<long, Box<int>>::k != 4) return 52;
+    if (ns::Out<int>::M<long, Box<ns::Out<int>::In>>::k != 5) return 53;
+    if (ns::Out<int>::M<long, Box<ns::Out<int>>*>::k != 6) return 54;
+    if (ns::Out<int>::M<long, ns::Out<Z>>::k != 7) return 55;
+    if (ns::Out<int>::M<long, ns::Out<int>::Tm<F>>::k != 9) return 57;
+    if (ns::Out<int>::M<ns::Out<int>::Tm<char>, ns::Out<int>::Tm<Z>>::k != 10) return 58;
+    if (ns::Out<int>::M<long, ns::Out<long>*>::k != 12) return 60;
+    if (ns::Out<int>::M<long, ns::Out<int>**>::k != 13) return 61;
+    if (ns::Out<int>::M<long, Box<char>>::k != 1) return 62;
+    if (ns::Out<int>::M<long, ns::Out<char>::In*>::k != 1) return 63;
+    if (ns::Out<int>::M<long, ns::Out<char>*>::k != 1) return 64;
+    if (O::M<long, O::In*>::k != 2) return 65;
+    return 42;
+}

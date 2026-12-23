@@ -250,6 +250,46 @@ void Lowerer::collect_classes(const Node& n) {
     }
 }
 
+// Does the class name `name` carry an owner (`Outer<int>::Box<int*>`)?
+// A `::` inside the arguments is the argument's.
+static bool is_owner_qualified(std::string_view name) {
+    int depth = 0;
+    for (std::size_t i = 0; i + 1 < name.size(); ++i) {
+        const char c = name[i];
+        if (c == '<' || c == '(' || c == '[' || c == '{') {
+            ++depth;
+        } else if (c == '>' || c == ')' || c == ']' || c == '}') {
+            --depth;
+        } else if (depth == 0 && c == ':' && name[i + 1] == ':') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `O<S>::H::G<int>` is filed in the scope of the instance `O<S>`, not of
+// its member `H`: the names between them, `H::`.
+static std::string plain_owners_within_instance(const Declaration& d) {
+    const Scope* instance = d.owning_scope;
+    if (!d.specialization_of || !instance || !instance->owning_decl) return {};
+    const Declaration* outer = instance->owning_decl->specialization_of;
+    std::string out;
+    for (const Scope* s = d.specialization_of->owning_scope; outer && s;
+         s = s->parent) {
+        const Declaration* owner =
+            s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+        if (!owner) {
+            if (s->kind == ScopeKind::TemplateParams) continue;
+            break;
+        }
+        if (owner == outer || owner == instance->owning_decl) return out;
+        if (owner->name.empty() || owner->template_decl_node) break;
+        out.insert(0, "::");
+        out.insert(0, std::string(owner->name));
+    }
+    return {};
+}
+
 // #1037 (A6 of #1049) — see the comment on the declaration in
 // lower_internal.h. One walk over `st_.all_decls()` builds the
 // ClassDecl-node -> Declaration side of the same key
@@ -315,7 +355,9 @@ void Lowerer::qualify_class_names(std::size_t from) {
         // routing this through it moves 66 of 1520 captures worse,
         // measured in A9d), while a key-head owner must be spelled by
         // its own name. Same walk, same spelling as the key site.
-        if (cls->name.find("::") == std::string_view::npos
+        // An argument's own `::` (`M<char, ns::Z>`) is no owner: the two
+        // `M<char, ns::Z>` of `Outer<int>` and `Outer<char>` were one class.
+        if (!is_owner_qualified(cls->name)
             && cls->name.find('<') != std::string_view::npos) {
             std::string inst_prefix;
             for (const Scope* sc = d->owning_scope;
@@ -331,6 +373,7 @@ void Lowerer::qualify_class_names(std::size_t from) {
                 sc = owner->owning_scope;
             }
             if (!inst_prefix.empty()) {
+                inst_prefix += plain_owners_within_instance(*d);
                 inst_prefix.append(cls->name.data(), cls->name.size());
                 cls->name = st_.intern(inst_prefix);
                 continue;

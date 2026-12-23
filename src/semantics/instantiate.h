@@ -819,6 +819,12 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
     const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
     SymbolTable& st, const Scope* scope, bool* undecided = nullptr);
 
+// The argument list of a class-template instance (its explicit
+// specialisation's, or the list it was materialised for); null when the
+// registry does not know it.
+const Node* instance_argument_list(const Declaration& inst,
+                                   const InstanceRegistry* registry);
+
 // Add the enclosing specialization's type/value packs before evaluating a
 // member template's constraints or explicit condition. Inner bindings win.
 void augment_class_template_bindings(const Declaration* outer_class_inst,

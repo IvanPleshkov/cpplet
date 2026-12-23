@@ -1,0 +1,79 @@
+// #3262 -- a partial specialisation of a member template belongs to each
+// instance of the enclosing class template and is matched with that
+// instance's own members in its pattern ([temp.spec.partial.member]): for
+// `ns::Out<int>`, `M<U, In>` is the one for `<U, ns::Out<int>::In>`.
+// Members, the class itself, its parameter and aliases of them, for two
+// instances, by call, by value and in a static_assert.
+namespace ns {
+    template<class Q> struct Out {
+        struct In {};
+        enum E { e };
+        using Self = Out;
+        using V = Q;
+        typedef Q* P;
+        template<class U, class W> struct M {
+            static int id() { return 1; }
+            static constexpr int k = 1;
+        };
+        template<class U> struct M<U, In> {
+            static int id() { return 2; }
+            static constexpr int k = 2;
+        };
+        template<class U> struct M<U, typename Out::In*> {
+            static int id() { return 3; }
+            static constexpr int k = 3;
+        };
+        template<class U> struct M<U, E> {
+            static int id() { return 4; }
+            static constexpr int k = 4;
+        };
+        template<class U> struct M<U, Q> {
+            static int id() { return 5; }
+            static constexpr int k = 5;
+        };
+        template<class U> struct M<U, Out> {
+            static int id() { return 6; }
+            static constexpr int k = 6;
+        };
+        template<class U> struct M<U, P> {
+            static int id() { return 7; }
+            static constexpr int k = 7;
+        };
+        template<class U> struct M<U, const V&> {
+            static int id() { return 8; }
+            static constexpr int k = 8;
+        };
+        static int in() {
+            return M<char, In>::id() * 100 + M<char, Self>::id() * 10 + M<char, V>::id();
+        }
+    };
+}
+struct In {};
+struct Z {};
+using OI = ns::Out<int>;
+using OZ = ns::Out<Z>;
+template<class T> using A = ns::Out<T>;
+static_assert(ns::Out<int>::M<char, ns::Out<int>::In>::k == 2 && ns::Out<int>::M<long, ns::Out<int>::In*>::k == 3);
+static_assert(ns::Out<int>::M<char, int>::k == 5 && ns::Out<int>::M<char, Z>::k == 1 && ns::Out<Z>::M<char, Z>::k == 5 && ns::Out<Z>::M<char, int>::k == 1);
+int main() {
+    if (ns::Out<int>::M<char, ns::Out<int>::In>::id() != 2
+        || ns::Out<Z>::M<char, ns::Out<Z>::In>::id() != 2) return 50;
+    if (ns::Out<int>::M<char, ns::Out<Z>::In>::id() != 1
+        || ns::Out<int>::M<char, In>::id() != 1) return 51;
+    if (ns::Out<int>::M<char, ns::Out<int>::In*>::id() != 3
+        || ns::Out<int>::M<char, ns::Out<int>::In*>::id() != 3 || ns::Out<int>::M<char, ns::Out<Z>::In*>::id() != 1) return 52;
+    if (ns::Out<int>::M<char, ns::Out<int>::E>::id() != 4
+        || ns::Out<int>::M<char, ns::Out<Z>::E>::id() != 1) return 53;
+    if (ns::Out<int>::M<char, int>::id() != 5 || ns::Out<Z>::M<char, Z>::id() != 5
+        || ns::Out<Z>::M<char, int>::id() != 1) return 54;
+    if (ns::Out<int>::M<char, OI>::id() != 6
+        || ns::Out<int>::M<char, OZ>::id() != 1 || ns::Out<int>::M<char, A<int>>::id() != 6) return 55;
+    if (ns::Out<int>::M<char, int*>::id() != 7
+        || ns::Out<Z>::M<char, Z*>::id() != 7 || ns::Out<int>::M<char, Z*>::id() != 1) return 56;
+    if (ns::Out<int>::M<char, const int&>::id() != 8
+        || ns::Out<int>::M<char, const ns::Out<int>::V&>::id() != 8 || ns::Out<int>::M<char, int&>::id() != 1) return 57;
+    if (ns::Out<int>::in() != 265 || ns::Out<Z>::in() != 265) return 58;
+    if (ns::Out<int>::M<char, ns::Out<int>::In>::k != 2
+        || ns::Out<int>::M<char, ns::Out<int>::P>::k != 7 || ns::Out<int>::M<char, ns::Out<Z>::In>::k != 1) return 59;
+    return 42;
+}

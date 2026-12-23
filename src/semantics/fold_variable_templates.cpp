@@ -12,6 +12,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/intrinsics.h"
+#include "semantics/object_class.h"
 #include "semantics/overload.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -1288,10 +1289,46 @@ bool unpinned_head_is_a_guess(std::string_view nm, const TargetMaps& maps) {
     ++maps.untrusted_reads;
     return true;
 }
+bool class_body_declares(const Node& cd, std::string_view name);  // below
+bool is_primary_specialization(const Node& tdecl, const Node& args,
+                               const TargetMaps& maps);           // below
+// `Out<int*>::template M<…>` where a specialisation of `Out` declares an `M`
+// too: `pinned`, the `M` found so far (or null), may be the primary's while
+// the class is another. True unless the class is proven to be the primary's.
+bool member_of_specialized_class(const Node& tid, const Declaration* pinned,
+                                 const TargetMaps& maps) {
+    if (!maps.st || tid.children.empty() || !tid.children[0]
+        || tid.children[0]->kind != NodeKind::QualifiedName
+        || tid.children[0]->children.size() < 2) {
+        return false;
+    }
+    const auto& path = tid.children[0]->children;
+    const Node* cls = path[path.size() - 2].get();
+    if (!cls || cls->kind != NodeKind::TemplateId) return false;
+    const Declaration* d = pinned_class_template(*cls, maps.st);
+    if (!d || !d->template_decl_node
+        || (pinned && (!pinned->owning_scope
+                       || pinned->owning_scope->owning_decl != d))) {
+        return false;
+    }
+    for (const Declaration* spec : maps.st->specializations_of(d)) {
+        const Node* body = spec && spec->ast_node
+            ? class_decl_from_spec_or_template(*spec->ast_node) : nullptr;
+        if (body && class_body_declares(*body, template_id_name(tid))) {
+            return !is_primary_specialization(*d->template_decl_node,
+                                              *cls->children[1], maps);
+        }
+    }
+    return false;
+}
 const Node* class_template_for_use(
         const Node& tid, const Node* mapped, const TargetMaps& maps,
         const std::unordered_set<const Node*>* kind) {
     const Declaration* pinned = pinned_class_template(tid, maps.st);
+    if ((!pinned && names_member_of_parameter(tid))
+        || member_of_specialized_class(tid, pinned, maps)) {
+        return nullptr;
+    }
     if (!pinned && unpinned_head_is_a_guess(template_id_name(tid), maps)) {
         return nullptr;   // #2058 (round 4, G1) — a guess decides no pick
     }
@@ -1852,6 +1889,97 @@ bool expose_values_behind_aliases(NodePtr& slot, const target::TargetInfo& ti, i
     return changed;
 }
 
+// The instance `head`, a template-id of `primary_tdecl`, is named through;
+// asked only when there are specialisations to choose from.
+EnclosingInstance enclosing_of_head(const Node& primary_tdecl,
+                                    const Node& head, const TargetMaps& maps) {
+    const Declaration* primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    return primary && !maps.st->specializations_of(primary).empty()
+               ? enclosing_instance_of_head(head, *primary, *maps.st)
+               : EnclosingInstance{};
+}
+
+// `Out<int*>::M<int>::v` as parsed, one path of three steps, with the member
+// template named through the class in front of it: `{Out<int*>::M}<int>::v`.
+// Null for any other name.
+NodePtr named_through_class(const Node& qname) {
+    const std::size_t n = qname.children.size();
+    if (n < 3 || !qname.children[n - 2] || !qname.children[n - 1]) return nullptr;
+    const Node& id = *qname.children[n - 2];
+    if (id.kind != NodeKind::TemplateId || id.children.size() < 2
+        || !id.children[0] || id.children[0]->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    bool in_template = false;
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = qname.start_loc;
+    path->end_loc = id.end_loc;
+    for (std::size_t i = 0; i + 2 < n; ++i) {
+        if (!qname.children[i]) return nullptr;
+        in_template = in_template || qname.children[i]->kind == NodeKind::TemplateId;
+        path->children.push_back(deep_copy(*qname.children[i]));
+    }
+    if (!in_template) return nullptr;
+    path->children.push_back(deep_copy(*id.children[0]));
+    auto named = std::make_unique<Node>();
+    named->kind = NodeKind::TemplateId;
+    named->start_loc = qname.start_loc;
+    named->end_loc = id.end_loc;
+    named->children.push_back(std::move(path));
+    named->children.push_back(deep_copy(*id.children[1]));
+    auto read = std::make_unique<Node>();
+    read->kind = NodeKind::QualifiedName;
+    read->start_loc = qname.start_loc;
+    read->end_loc = qname.end_loc;
+    read->children.push_back(std::move(named));
+    read->children.push_back(deep_copy(*qname.children[n - 1]));
+    return read;
+}
+
+// `head_with_class_defaults` for a use of `primary_tdecl` (#3262).
+NodePtr with_class_defaults(const Node& head, const Node& primary_tdecl,
+                            const TargetMaps& maps) {
+    const Declaration* primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    return primary ? head_with_class_defaults(head, *primary, primary_tdecl,
+                                              *maps.st)
+                   : nullptr;
+}
+
+// `tree`, a part of `body_tdecl` (`primary_tdecl` or a specialisation of it):
+// a member template reads the parameters of the class `head` names it through.
+NodePtr in_class_of_head(const Node& tree, const Node& head,
+                         const Node& primary_tdecl, const Node& body_tdecl,
+                         const TargetMaps& maps) {
+    const Declaration* primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    return primary ? tree_in_enclosing_class(tree, *head.children[0], *primary,
+                                             body_tdecl, *maps.st)
+                   : nullptr;
+}
+
+// The part of a pick's memo key that names the enclosing class.
+std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
+    if (!e) return {};
+    std::string out = "|";
+    if (e.instance) {
+        out += std::to_string(reinterpret_cast<std::uintptr_t>(e.instance));
+    } else if (!canonical::spell(*e.written,
+                                 canonical::registry_key(st.target_info()),
+                                 out, canonical::Pos::Arg)) {
+        // No spelling, no shared answer.
+        static long unnamed = 0;
+        out += '?' + std::to_string(++unnamed);
+    }
+    return out;
+}
+
+// `enclosing` (optional): the class a member template is named through, in
+// which its patterns are read (#3262). A pick that waits for the arguments
+// of that class is undecided.
+//
 // `decided` (optional, #2172): set when a Primary answer is PROVEN —
 // no specialisation, or every argument in a non-type slot is a value
 // (as written, or after this very evaluation, with nothing cut or
@@ -1861,7 +1989,8 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& args,
                                           SpecMatch& spec_match,
                                           std::vector<NodePtr>& pad_storage,
-                                          bool* decided = nullptr) {
+                                          bool* decided = nullptr,
+                                          EnclosingInstance enclosing = {}) {
     if (!maps.st || args.kind != NodeKind::TemplateArgList) {
         return FoldSpecPick::Primary;
     }
@@ -1936,7 +2065,13 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         }
     }
     const long undecided_type_picks = undecided_alias_pick_count();
-    spec_match = select_specialization(*maps.st, *primary, requested);
+    spec_match =
+        select_specialization(*maps.st, *primary, requested, enclosing);
+    if (spec_match.needs_enclosing) {
+        spec_match = SpecMatch{};
+        if (decided) *decided = false;
+        return FoldSpecPick::Undecided;
+    }
     // #3002 #2918 — a pick kept on an UNDECIDED constraint is no
     // verdict either: mostly the atom is only early (a `sizeof` / trait
     // over a class the instantiator has not made yet), so the slot is
@@ -1960,7 +2095,8 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         maps.ignore_type_guess = true;
         spec_match = SpecMatch{};
         const FoldSpecPick r = pick_specialization_for_fold(
-            maps, primary_tdecl, args, spec_match, pad_storage, decided);
+            maps, primary_tdecl, args, spec_match, pad_storage, decided,
+            enclosing);
         maps.ignore_type_guess = saved;
         if (decided) *decided = false;
         return r;
@@ -2014,6 +2150,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // every nested evaluation together, not one per level).
     const int depth = maps.cur_inline_depth;
     std::string fingerprint = pick_fingerprint(primary_tdecl, requested);
+    fingerprint += enclosing_fingerprint(enclosing, *maps.st);
     if (auto sit = maps.settled_picks.find(fingerprint);
         sit != maps.settled_picks.end()) {
         // Asked before in this pass: the same answer, no re-evaluation.
@@ -2094,7 +2231,8 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         pad_storage.push_back(std::move(c));
     }
     const long undecided_again = undecided_alias_pick_count();
-    SpecMatch again = select_specialization(*maps.st, *primary, evaluated);
+    SpecMatch again =
+        select_specialization(*maps.st, *primary, evaluated, enclosing);
     guessed = undecided_alias_pick_count() != undecided_again;
     values_exposed = false;
     if (again.spec && again.spec->ast_node && !guessed) {
@@ -2156,6 +2294,26 @@ bool is_member_of_instance(const Declaration& d) {
         && s->owning_decl->specialization_of;
 }
 
+// The declaration of the variable template `name` in the class template
+// whose template-id stands right before the name in `tid`'s head; null when
+// that is another shape or the class declares no such template itself.
+const Node* declared_in_class_of_head(const Node& tid, std::string_view name) {
+    const Node* head = tid.children.empty() ? nullptr : tid.children[0].get();
+    if (!head || head->kind != NodeKind::QualifiedName
+        || head->children.size() < 2) {
+        return nullptr;
+    }
+    const Node* cls_id = head->children[head->children.size() - 2].get();
+    const Declaration* cls =
+        cls_id && cls_id->kind == NodeKind::TemplateId
+            ? pinned_template_decl(*cls_id) : nullptr;
+    if (!cls || cls->kind != DeclKind::Type) return nullptr;
+    const Scope* body = class_scope_of(*cls);
+    const auto* found = body ? body->find_direct(name) : nullptr;
+    return found && !found->empty() && found->front()
+               ? found->front()->template_decl_node : nullptr;
+}
+
 // Pick the variable template a use site actually names. A qualified
 // spelling (`b::V`) beats the first-wins bare-name map when it names
 // a collected declaration: the use site's own namespace path is tried
@@ -2197,6 +2355,16 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
             for (const Node* td : ait->second) {
                 if (maps.st->primary_for_template_decl(td) == want) return td;
             }
+        }
+    }
+    // `B<int>::vt<3>`, the template-id of a class template in front: the
+    // class declares the member, however many others declare a `vt`.
+    if (const Node* member = declared_in_class_of_head(tid, nm)) {
+        if (auto ait = maps.collected->var_templates_all.find(nm);
+            ait != maps.collected->var_templates_all.end()
+            && std::find(ait->second.begin(), ait->second.end(), member)
+                   != ait->second.end()) {
+            return member;
         }
     }
     const std::string spelled = qualified_head_spelling(tid);
@@ -2353,6 +2521,21 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
     // declared ([temp.arg.nontype]/2); only a caller that owns storage.
     if (out_owned) stamp_nttp_arguments({&params}, out, *out_owned, ti, out_packs);
     return true;
+}
+
+// Is `tdecl<args>` proven to be a specialisation of the primary template?
+bool is_primary_specialization(const Node& tdecl, const Node& args,
+                               const TargetMaps& maps) {
+    if (any_dependent_name_ref(args)
+        || has_unresolved_decltype_argument(args, maps.st)) {
+        return false;
+    }
+    SpecMatch match;
+    std::vector<NodePtr> storage;
+    bool decided = false;
+    return pick_specialization_for_fold(maps, tdecl, args, match, storage,
+                                        &decided) == FoldSpecPick::Primary
+           && decided;
 }
 
 // #1624 — what a NameRef HEAD of `head::member` denotes, as the target
@@ -3397,6 +3580,9 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         qualified->children.push_back(std::move(value));
         return qualified;
     }
+    if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
+        return inline_value_alias_expr(*full, loc_from, maps);
+    }
     // An UNEXPANDED dependent pack in the request defers the fold
     // unconditionally — a stronger bail than the spec check below,
     // and independent of it. `build_mapping` binds the pack parameter
@@ -3440,7 +3626,10 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     if (head.children.size() >= 2 && head.children[1]) {
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *head.children[1],
-                                             spec_match, pad_storage)) {
+                                             spec_match, pad_storage,
+                                             nullptr,
+                                             enclosing_of_head(
+                                                 *primary_tdecl, head, maps))) {
         case FoldSpecPick::Spec:
             body_tdecl = spec_match.spec->ast_node;
             used_spec = true;
@@ -3556,7 +3745,10 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             return nullptr;
         }
     }
-    SubstitutionResult sub = substitute(*expr, mapping, pack_map, *maps.ti);
+    const NodePtr in_class = in_class_of_head(*expr, head, *primary_tdecl,
+                                              *body_tdecl, maps);
+    SubstitutionResult sub =
+        substitute(in_class ? *in_class : *expr, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     if (is_member_initializer_of(*cd, expr)) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
@@ -3587,6 +3779,9 @@ NodePtr try_inline_value_alias(
     const Node& leaf = *qname.children.back();
     if (leaf.kind != NodeKind::NameRef || leaf.text != "value") {
         return nullptr;
+    }
+    if (const NodePtr read = named_through_class(qname)) {
+        return try_inline_value_alias(*read, maps);
     }
     const Node* head =
         resolve_value_alias_head(
@@ -4317,6 +4512,11 @@ NodePtr try_inline_class_member(
     }
     if (!head_raw || head_raw->kind != NodeKind::TemplateId) return nullptr;
     if (head_raw->children.size() < 2) return nullptr;
+    if (head_raw == qname.children[qname.children.size() - 2].get()) {
+        if (const NodePtr read = named_through_class(qname)) {
+            return try_inline_class_member(*read, maps, member_type_out);
+        }
+    }
     const Node& head = *head_raw;
     // Bail when the head's args still reference a dependent template
     // parameter (a NameRef with `is_dependent` set). Otherwise
@@ -4344,13 +4544,25 @@ NodePtr try_inline_class_member(
     const Node* primary_tdecl =
         class_template_for_use(head, it->second, maps, nullptr);
     if (!primary_tdecl) return nullptr;
+    if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
+        Node read;
+        read.kind = NodeKind::QualifiedName;
+        read.start_loc = qname.start_loc;
+        read.end_loc = qname.end_loc;
+        read.children.push_back(std::move(full));
+        read.children.push_back(deep_copy(leaf));
+        return try_inline_class_member(read, maps, member_type_out);
+    }
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     if (head.children.size() >= 2 && head.children[1]) {
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *head.children[1],
-                                             spec_match, pad_storage)) {
+                                             spec_match, pad_storage,
+                                             nullptr,
+                                             enclosing_of_head(
+                                                 *primary_tdecl, head, maps))) {
         case FoldSpecPick::Spec:
             body_tdecl = spec_match.spec->ast_node;
             break;
@@ -4894,6 +5106,9 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // #2058 (round 3, G1): the template the head's pin names.
     const Node* primary_tdecl = type_alias_template_for_use(head, maps);
     if (!primary_tdecl) return nullptr;
+    if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
+        return inline_type_alias_target(*full, loc_from, maps, member);
+    }
     // #2760 — with specialisations to choose from, an argument that
     // is `decltype` of a variable whose slot still holds a placeholder
     // for a deduced class type cannot pick one. The matcher reads a
@@ -4921,7 +5136,10 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     if (head.children.size() >= 2 && head.children[1]) {
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *head.children[1],
-                                             spec_match, pad_storage)) {
+                                             spec_match, pad_storage,
+                                             nullptr,
+                                             enclosing_of_head(
+                                                 *primary_tdecl, head, maps))) {
         case FoldSpecPick::Spec:
             body_tdecl = spec_match.spec->ast_node;
             used_spec = true;
@@ -4971,7 +5189,10 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             return nullptr;
         }
     }
-    SubstitutionResult sub = substitute(*target, mapping, pack_mapping, *maps.ti);
+    const NodePtr in_class = in_class_of_head(*target, head, *primary_tdecl,
+                                              *body_tdecl, maps);
+    SubstitutionResult sub = substitute(in_class ? *in_class : *target, mapping,
+                                        pack_mapping, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     // #2876 — a member alias other than `type` (only ever reached for a
     // `sizeof` / `alignof` operand) may name its class's own members
@@ -5251,6 +5472,9 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
     if (leaf.kind != NodeKind::NameRef
         || (leaf.text != "type" && (!any_member || leaf.text.empty()))) {
         return nullptr;
+    }
+    if (const NodePtr read = named_through_class(qname)) {
+        return try_inline_type_alias(*read, maps, any_member);
     }
     const Node* head =
         resolve_type_alias_head(
@@ -5601,6 +5825,9 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     std::string_view nm = template_id_name(tid);
     const Node* primary_tdecl = pick_var_template(tid, nm, maps, use_ns);
     if (!primary_tdecl) return nullptr;
+    if (NodePtr full = with_class_defaults(tid, *primary_tdecl, maps)) {
+        return try_inline_var_template(*full, maps, use_ns);
+    }
     if (tid.children.size() < 2 || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
         return nullptr;
@@ -5696,7 +5923,11 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     } else if (has_specs) {
         switch (pick_specialization_for_fold(maps, *primary_tdecl,
                                              *use_tid->children[1],
-                                             spec_match, pad_storage)) {
+                                             spec_match, pad_storage,
+                                             nullptr,
+                                             enclosing_of_head(
+                                                 *primary_tdecl, *use_tid,
+                                                 maps))) {
         case FoldSpecPick::Spec:
             body_vd = var_decl_from_spec_node(*spec_match.spec->ast_node);
             used_spec = body_vd != nullptr;
@@ -5710,6 +5941,13 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!body_vd) body_vd = var_decl_from_template(*primary_tdecl);
     if (!body_vd) return nullptr;
     const Node* init = var_decl_init(*body_vd);
+    // A member variable template reads the parameters of its class.
+    NodePtr init_in_class;
+    if (init && primary && !object_primary && !used_spec) {
+        init_in_class = tree_in_enclosing_class(*init, *use_tid, *primary,
+                                                *primary_tdecl, *maps.st);
+        if (init_in_class) init = init_in_class.get();
+    }
     // #2791 — an object-naming template may have no initialiser
     // (`template<class T> M mt;`): its object is default-initialised.
     if (!init && !object_primary) return nullptr;
@@ -6285,10 +6523,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 written = deep_copy(*child);
             }
             // A member template named through a class is read as the
-            // member of that class, never as a namesake.
-            if (maps.st && names_member_template_head(*child, true)
-                && pin_member_template_heads(*child, maps, &pinned, true)
-                       != HeadPin::Done) {
+            // member of that class, never as a namesake. With one meaning it
+            // is read before the class has an instance (#3262).
+            const HeadPin pin = maps.st && names_member_template_head(*child, true)
+                ? pin_member_template_heads(*child, maps, &pinned, true) : HeadPin::Done;
+            if (pin != HeadPin::Done) {
                 // No class yet, but the alias template it declares is known.
                 if (NodePtr named = expand_member_alias_template(*child, *maps.st)) {
                     n.children[i] = std::move(named);
@@ -6296,7 +6535,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     slot_inlined = true;
                     continue;
                 }
-                break;
+                if (pin == HeadPin::Guess) break;
             }
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
@@ -6607,6 +6846,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2171 — this pass evaluates its own picks (#2058):
     // `pick_specialization_evaluating_args` stays off inside it.
     NttpArgEvaluationGuard own_evaluation;
+    if (st) name_enclosing_classes(root, *st);
     const std::shared_ptr<const CollectedMaps> collected =
         collect_maps_from({&root}, st);
     if (!collected->names_a_target()) return;
@@ -6703,7 +6943,7 @@ bool nested_nttp_arg_wants_evaluation(const Node& arg,
 bool pick_specialization_evaluating_args(
         SymbolTable& st, const Declaration& primary,
         const std::vector<const Node*>& requested, SpecMatch& out,
-        bool* undecided) {
+        bool* undecided, const EnclosingInstance* enclosing) {
     if (undecided) *undecided = false;
     const Node* tdecl = primary.template_decl_node;
     if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
@@ -6741,6 +6981,7 @@ bool pick_specialization_evaluating_args(
         std::to_string(reinterpret_cast<std::uintptr_t>(tu_root));
     key += '|';
     key += pick_fingerprint(*tdecl, requested);
+    if (enclosing) key += enclosing_fingerprint(*enclosing, st);
     auto& memo = evaluate_first_memo();
     auto it = memo.find(key);
     if (it != memo.end() && !it->second.spec && !it->second.decided_primary
@@ -6764,7 +7005,8 @@ bool pick_specialization_evaluating_args(
             std::vector<NodePtr> pad;
             bool decided = false;
             const FoldSpecPick pick = pick_specialization_for_fold(
-                maps, *tdecl, holder, m, pad, &decided);
+                maps, *tdecl, holder, m, pad, &decided,
+                enclosing ? *enclosing : EnclosingInstance{});
             if (pick == FoldSpecPick::Primary && decided
                 && maps.untrusted_reads == 0 && maps.cut_picks == 0) {
                 ep.decided_primary = true;

@@ -1,0 +1,50 @@
+// #3262 -- `typename Tree::node`, `link` and `Box<T>::node` in a pattern are
+// types of one instance: the same member of another instance does not match.
+template<class T> struct Box {
+    using type = T;
+    struct node {};
+};
+template<class T> struct Tree {
+    struct node { T v; };
+    using value = T;
+    using link = node*;
+    using boxed = Box<T>;
+    template<class A, class B> struct tr { static int id() { return 1; } };
+    template<class A> struct tr<A, typename Tree::node> {
+        static int id() { return 2; }
+    };
+    template<class A> struct tr<A, typename Tree::link> {
+        static int id() { return 3; }
+    };
+    template<class A> struct tr<A, typename Box<T>::node> {
+        static int id() { return 4; }
+    };
+    template<class A> struct tr<Box<A>, boxed> { static int id() { return 5; } };
+    template<class A> struct tr<A, void (*)(node, value)> {
+        static int id() { return 6; }
+    };
+    template<class B> static int ask() { return tr<char, B>::id(); }
+    int here(node n) {
+        return tr<char, node>::id() * 10 + tr<char, link>::id() + tr<char, decltype(n)>::id() * 100;
+    }
+};
+int main() {
+    using TI = Tree<int>;
+    using TD = Tree<double>;
+    if (Tree<int>::tr<int, double>::id() != 1
+        || Tree<int>::tr<int, Tree<double>::node>::id() != 1 || Tree<int>::tr<int, int>::id() != 1) return 50;
+    if (Tree<int>::tr<int, Tree<int>::node>::id() != 2
+        || Tree<double>::tr<int, Tree<double>::node>::id() != 2) return 51;
+    if (Tree<int>::tr<int, Tree<int>::link>::id() != 3
+        || Tree<int>::tr<int, Tree<int>::node*>::id() != 3 || Tree<int>::tr<int, Tree<double>::link>::id() != 1) return 52;
+    if (Tree<int>::tr<int, Box<int>::node>::id() != 4
+        || Tree<int>::tr<int, Box<char>::node>::id() != 1) return 53;
+    if (Tree<int>::tr<Box<char>, Box<int>>::id() != 5
+        || Tree<int>::tr<char, Box<int>>::id() != 1 || Tree<int>::tr<Box<char>, Box<char>>::id() != 1) return 54;
+    if (Tree<int>::tr<int, void (*)(Tree<int>::node, int)>::id() != 6
+        || Tree<int>::tr<int, void (*)(Tree<int>::node, char)>::id() != 1) return 55;
+    if (Tree<int>::ask<Tree<int>::node>() != 2
+        || Tree<int>::ask<Tree<double>::node>() != 1 || Tree<int>::ask<Tree<int>::node*>() != 3) return 58;
+    if (TI().here({}) != 223) return 59;
+    return 42;
+}
