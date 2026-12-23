@@ -981,8 +981,9 @@ enum class IrKind {
     Construct,       // children: [args...], payload: class_ref
     New,             // `type` = Pointer(T); int_value selects the mode:
                      // 0: scalar, or array with child[0] = count
-                     //    (a scalar with new_array_init_count != 0:
-                     //    storage alone, stores that follow build it);
+                     //    (mode 0 of one object and mode 4 without a
+                     //    callee, new_array_init_count != 0: storage
+                     //    alone, stores that follow build the object);
                      // 2: scalar init (child[0]); 3: ctor (args);
                      // 4: placement (address, ctor args);
                      // 5: implicit class copy (child[0]);

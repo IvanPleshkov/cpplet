@@ -1,0 +1,49 @@
+// `new T{…}` of an aggregate with an `operator new` of its own: a member is
+// built once, not first by its default member initializer.
+#include <cstddef>
+#include <new>
+
+int made, copied, dead, tag;
+
+struct S {
+    int id;
+    S* me;
+    S(int i) : id(i), me(this) { ++made; }
+    S(const S& o) : id(o.id), me(this) { ++copied; }
+    ~S() { ++dead; }
+};
+struct Agg {
+    S s;
+    int k;
+    S t = S(5);
+    static void* operator new(std::size_t n) { return ::operator new(n); }
+    static void* operator new(std::size_t n, int k) { tag = k; return ::operator new(n); }
+    static void operator delete(void* p) { ::operator delete(p); }
+};
+
+bool good(const Agg& a, int s, int k, int t) {
+    return a.s.id == s && a.s.me == &a.s && a.k == k && a.t.id == t && a.t.me == &a.t;
+}
+
+int main() {
+    Agg* p = new Agg{S(1), 2};
+    if (made != 2) return 50;
+    if (copied || dead) return 51;
+    if (!good(*p, 1, 2, 5)) return 52;
+    delete p;
+    if (dead != 2) return 53;
+
+    made = dead = 0;
+    p = new Agg{1, 2, 3};
+    if (made != 2 || copied || dead) return 54;
+    if (!good(*p, 1, 2, 3)) return 55;
+    delete p;
+
+    made = dead = 0;
+    p = new (4) Agg{S(6), 7};
+    if (tag != 4 || made != 2 || copied || dead) return 56;
+    if (!good(*p, 6, 7, 5)) return 57;
+    delete p;
+    if (dead != 2) return 58;
+    return 42;
+}

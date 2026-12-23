@@ -726,7 +726,7 @@ Val FunctionBuilder::new_object(const IrNode& n) {
         p.addr = scalar(*only_child(n)).reg;
         trap_if(compare(Op::Eq, p.addr, constant(Ty::Ptr, 0)), "placement-new: null place pointer");
         if (t->kind != TypeKind::Struct) return {p.addr};
-        set_storage(p, storage, n.bool_value, &n);
+        set_storage(p, n.callee || n.new_array_init_count == 0 ? storage : NsdmiMode::None, n.bool_value, &n);
         if (n.callee && (constructs || !n.callee->undefined_ctor_reason.empty()))
             call_constructor(*n.callee, p.addr, n, 1);
         return {p.addr};

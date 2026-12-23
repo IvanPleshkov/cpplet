@@ -509,15 +509,16 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
         return finish(std::move(out));
     }
     // Mode 5 is "allocate a slot and copy this value into it". Split
-    // it: a childless mode-4 New morphs the raw storage into a default
-    // object of the class and yields the pointer, then the copy is a
-    // plain assign through it.
+    // it: a childless mode-4 New makes the raw storage an object of the
+    // class and yields the pointer, then the copy is a plain assign
+    // through it.
     IrNodePtr value = std::move(out->children[0]);
     auto morph = make_node(IrKind::New, n);
     morph->type = ptr_t;
     morph->class_ref = pointee->class_def;
     morph->callee = nullptr;
     morph->int_value = 4;
+    morph->new_array_init_count = 1;   // the store below builds the object
     morph->children.push_back(std::move(place));
     IrNodePtr mat = make_materialize(std::move(morph), ptr_t, n);
     Variable* tmp = (mat && mat->kind == IrKind::Materialize)

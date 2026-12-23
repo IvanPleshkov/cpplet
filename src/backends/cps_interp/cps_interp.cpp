@@ -8040,6 +8040,8 @@ private:
                                 default_init_bytes(g, pe,
                                                    nn.callee && nn.callee->body
                                                        ? NsdmiMode::CtorOwned
+                                                   : !nn.callee && nn.new_array_init_count != 0
+                                                       ? NsdmiMode::None
                                                        : NsdmiMode::Eager,
                                                    nn.bool_value);
                                 start_new_ctor(nn, 1, g);
