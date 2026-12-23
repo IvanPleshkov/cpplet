@@ -269,6 +269,7 @@ void SymbolTable::forget_freed_nodes(
         drop(d->annotations);
         drop(d->contract_clauses);
         drop(d->deduction_guides);
+        drop(d->member_specializations);
     }
     // #3152 — a freed lambda-body static, or a freed copy of one.
     for (auto it = lambda_static_copy.begin(); it != lambda_static_copy.end();) {

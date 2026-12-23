@@ -5016,25 +5016,33 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // empty argument list, so the qualified path below files it as
         // the spelled-out form. Only when the namespace declares a
         // function template of that name — a primary, with parameters.
+        // Named in the scope of its template (`template<> int f(int)`) the
+        // same, where the declared type fits one of the templates: filed as
+        // an ordinary function it answered the calls that deduce, and
+        // `f<int>(1)` or `&f<int>` took the primary's body.
         if (!td.children.empty() && td.children[0]
             && td.children[0]->kind == NodeKind::TemplateParamList
             && td.children[0]->children.empty()
             && (inner_decl.kind == NodeKind::FuncDef
                 || inner_decl.kind == NodeKind::FuncDecl)
             && inner_decl.children.size() >= 2 && inner_decl.children[1]
-            && inner_decl.children[1]->kind == NodeKind::QualifiedName
-            && !inner_decl.children[1]->children.empty()
-            && inner_decl.children[1]->children.back()
-            && inner_decl.children[1]->children.back()->kind
-                   == NodeKind::NameRef) {
+            && (inner_decl.children[1]->kind == NodeKind::NameRef
+                || (inner_decl.children[1]->kind == NodeKind::QualifiedName
+                    && !inner_decl.children[1]->children.empty()
+                    && inner_decl.children[1]->children.back()
+                    && inner_decl.children[1]->children.back()->kind
+                           == NodeKind::NameRef))) {
             const Node& qn = *inner_decl.children[1];
-            Scope* owner = out_of_line_owner_scope(st, qn, parent);
+            const bool qualified = qn.kind == NodeKind::QualifiedName;
+            Scope* owner =
+                qualified ? out_of_line_owner_scope(st, qn, parent) : parent;
+            const std::string_view leaf =
+                qualified ? qn.children.back()->text : qn.text;
             bool names_template = false;
             if (owner
-                && (owner->kind == ScopeKind::Namespace
+                && (!qualified || owner->kind == ScopeKind::Namespace
                     || owner->kind == ScopeKind::Global)) {
-                if (const auto* hit =
-                        owner->find_direct(qn.children.back()->text)) {
+                if (const auto* hit = owner->find_direct(leaf)) {
                     for (const Declaration* cand : *hit) {
                         const Node* ctd = cand ? cand->template_decl_node
                                                : nullptr;
@@ -5044,7 +5052,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                             && ctd->children[0]->kind
                                    == NodeKind::TemplateParamList
                             && !ctd->children[0]->children.empty()) {
-                            names_template = true;
+                            NodePtr completed;
+                            names_template = names_template || qualified
+                                || function_specialization_matches(
+                                       *ctd, inner_decl, nullptr, completed,
+                                       st, cand->introduced_scope, parent);
                         }
                     }
                 }

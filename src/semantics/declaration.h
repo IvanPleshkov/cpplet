@@ -157,6 +157,11 @@ struct Declaration {
     bool has_c_language_linkage = false;
     bool has_internal_linkage = false;
     bool is_specialization = false;
+    // A static data member of a class template: the declarations that
+    // explicitly specialise it for one instance, `template <> const int
+    // R<int>::P::n = 9;` (VarDecl nodes). That instance's value is theirs,
+    // not the initialiser here.
+    std::vector<const Node*> member_specializations;
     // C++ `explicit` specifier on conversion operators / single-arg
     // ctors. When true, this Declaration is excluded from the
     // implicit-conversion overload path (`user_defined_conversion`
@@ -423,7 +428,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     // own src/ lays the struct out over its own std/, so the number
     // means nothing there and the check is compiled out.
 #if defined(__clang__) || defined(__GNUC__)
-    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 416,
                   "Declaration changed: map its new link fields in "
                   "remap_declaration_links, then update this size");
 #endif
@@ -447,6 +452,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
         if (Declaration* t = decl(p)) p = t;
     }
     for (auto& p : d.deduction_guides) p = node(p);
+    for (auto& p : d.member_specializations) p = node(p);
 }
 
 const char* decl_kind_name(DeclKind kind);

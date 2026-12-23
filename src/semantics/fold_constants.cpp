@@ -12,6 +12,7 @@
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -2339,6 +2340,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             const Node* type = integral_object_type(expr);
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
+            if (const Declaration* d = constant_name_decl(expr);
+                d && !d->member_specializations.empty()
+                && expr.kind == NodeKind::QualifiedName) {
+                const MemberConstant own = member_constant_of_instance(expr, *d, ti);
+                if (own.unknown) return {};
+                if (own.specialization) init = own.specialization->children[2].get();
+            }
             if (!init) return {};
             return read_integral_constant(*type, *init, depth, ctx);
         }

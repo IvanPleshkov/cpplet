@@ -1,0 +1,11 @@
+// #1464 -- the member of an instance named with defaults that depend on the
+// first argument (`S<short>` is `S<short, short, 2>`) is specialised.
+template <class T, class U = T, int N = sizeof(U)> struct S { static const int n; static const int value; };
+template <class T, class U, int N> const int S<T, U, N>::n = N * 10;
+template <class T, class U, int N> const int S<T, U, N>::value = N + 4;
+template <> const int S<short>::value = 3;
+int main() {
+    if (S<short>::value != 3) return 50;
+    if (S<int>::value != 8) return 51;
+    return 42;
+}

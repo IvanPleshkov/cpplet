@@ -1,0 +1,70 @@
+// #3337 -- a static member of a nested class specialised for `R<int>`, read
+// through an alias, a derived class or a derived class template, also as a
+// template argument; a member template of the derived class hides the base one.
+template<class T> struct R {
+    struct P {
+        static const int n;
+        struct Q { static const int m; };
+    };
+    template<class U> struct In { static const int n; };
+    template<class U> static constexpr int vt = 1;
+    static const int s;
+};
+template<class T> const int R<T>::P::n = 2;
+template<class T> const int R<T>::P::Q::m = 3;
+template<class T> const int R<T>::s = 4;
+template<class T> template<class U> const int R<T>::In<U>::n = 1;
+template<> const int R<int>::P::n = 9;
+template<> const int R<int>::P::Q::m = 10;
+template<> const int R<int>::s = 11;
+template<> template<> const int R<int>::In<char>::n = 8;
+template<> template<> constexpr int R<int>::vt<long> = 12;
+template<int N> struct I { static constexpr int k = N; };
+using RI = R<int>;
+typedef R<char> RC;
+struct D : R<int> {};
+struct DC : R<char> {};
+template<class T> struct DT : R<T> {};
+template<class T> struct D2 : DT<T*> {};
+template<class T> struct D3 : DT<int> { using X = T; };
+using DTI = DT<int>;
+template<> const int R<int*>::P::n = 19;
+template<> template<> const int R<int*>::In<char>::n = 18;
+template<class T> struct H : R<T> {
+    template<class U> struct In { static constexpr int n = 77; };
+};
+int main() {
+    if (R<int>::P::n != 9) return 50;
+    if (RI::P::n != 9) return 51;
+    if (D::P::n != 9) return 52;
+    if (DT<int>::P::n != 9) return 53;
+    if (DTI::P::n != 9) return 54;
+    if (I<R<int>::P::n>::k != 9) return 55;
+    if (I<RI::P::n>::k != 9) return 56;
+    if (I<D::P::n>::k != 9) return 57;
+    if (I<DT<int>::P::n>::k != 9) return 58;
+    if (I<DTI::P::n>::k != 9) return 59;
+    if (I<RC::P::n>::k != 2) return 60;
+    if (I<DC::P::n>::k != 2) return 61;
+    if (I<DT<char>::P::n>::k != 2) return 62;
+    if (DT<int>::In<char>::n != 8) return 63;
+    if (I<DT<int>::In<char>::n>::k != 8) return 64;
+    if (I<DTI::In<char>::n>::k != 8) return 65;
+    if (I<DT<char>::In<char>::n>::k != 1) return 66;
+    if (I<D2<int>::In<char>::n>::k != 18) return 67;
+    if (I<D2<int>::P::n>::k != 19) return 68;
+    if (I<D3<long>::P::n>::k != 9) return 69;
+    if (I<D3<long>::In<char>::n>::k != 8) return 70;
+    if (I<H<int>::In<char>::n>::k != 77) return 71;
+    if (I<DT<int>::vt<long>>::k != 12) return 72;
+    if (I<DT<char>::vt<long>>::k != 1) return 73;
+    if (I<DT<int>::s>::k != 11) return 74;
+    if (I<DT<char>::s>::k != 4) return 75;
+    if (I<RI::P::Q::m>::k != 10) return 76;
+    if (I<DT<int>::P::Q::m>::k != 10) return 77;
+    if (DT<int>::vt<long> != 12) return 78;
+    if (D3<char>::In<char>::n != 8) return 79;
+    if (RI::P::Q::m != 10 || RC::P::Q::m != 3) return 80;
+    if (DTI::In<char>::n != 8) return 81;
+    return 42;
+}

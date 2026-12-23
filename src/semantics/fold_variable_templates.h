@@ -121,6 +121,19 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
                                          bool member_specializations = false);
 void drain_var_template_objects(Node& root, SymbolTable& st);
 
+// `A::P::n` for `using A = R<int>;`, pinned to the member of the class
+// template: `R<int>` may have one of its own, `template <> const int
+// R<int>::P::n = 9;` ([temp.expl.spec]/1).
+struct MemberConstant {
+    // The VarDecl of that specialisation; null: the template's member.
+    const Node* specialization = nullptr;
+    // Which one is not known, or its initialiser is elsewhere.
+    bool unknown = false;
+};
+MemberConstant member_constant_of_instance(const Node& expr,
+                                           const Declaration& member,
+                                           const target::TargetInfo& ti);
+
 // #3296 — the folds above take their declarations from the TU root, and
 // collecting them walks the whole program. While a window is open the
 // collection of the root (`InstanceRegistry::root_ast`) is kept and

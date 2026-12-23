@@ -1,0 +1,62 @@
+// `A::P::n` (`using A = V<int>;`) is the template's constant, whatever other
+// class has a specialised member `n`, and that of `V<int>` when it has one.
+template <class T> struct V {
+    struct P { static constexpr int n = 6; };
+    static constexpr int m = 5;
+};
+template <class T> struct W {
+    static const int n, m;
+    struct P { static const int n; };
+};
+template <class T> const int W<T>::n = 1;
+template <class T> const int W<T>::m = 1;
+template <class T> const int W<T>::P::n = 4;
+template <> const int W<int>::n = 2;
+template <> const int W<int>::m = 3;
+template <> const int W<char>::P::n = 9;
+
+using A = V<int>;
+using AP = A::P;
+enum E { q = A::P::n, r = A::m, q1 };
+struct H {
+    enum F { q = A::P::n };
+    int b : A::P::n;
+    static constexpr int z = A::P::n;
+};
+template <class T> struct G { enum { q = A::P::n + sizeof(T) }; int a[A::P::n]; };
+int f(int x) {
+    enum { q = A::P::n };
+    switch (x) { case A::P::n: return q; }
+    return 0;
+}
+alignas(A::P::n + 2) char ch;
+static_assert(A::P::n == 6);
+template <int N> struct S { static constexpr int k = 1; };
+template <> struct S<A::P::n> { static constexpr int k = 2; };
+template <class T, int N> struct Q { static constexpr int k = 1; };
+template <class T> struct Q<T, AP::n> { static constexpr int k = 2; };
+
+using C = W<char>;
+using CP = C::P;
+using I = W<int>;
+using L = W<long>;
+namespace ns { using C = W<char>; }
+enum E2 { c = C::P::n, c1, i = I::P::n, cn = C::n, in = I::n, l = L::P::n,
+          cp = CP::n, nc = ns::C::P::n };
+template <> struct S<C::P::n> { static constexpr int k = 3; };
+template <> struct S<L::P::n> { static constexpr int k = 4; };
+template <class T> struct Q<T, CP::n> { static constexpr int k = 3; };
+
+int main() {
+    if (q != 6 || r != 5 || q1 != 6) return 50;
+    if (H::q != 6 || H::z != 6) return 51;
+    if (G<char>::q != 7 || sizeof(G<int>) != 24) return 52;
+    if (f(6) != 6) return 53;
+    if (S<6>::k != 2 || Q<int, 6>::k != 2) return 54;
+    if (c != 9 || i != 4 || cn != 1 || in != 2 || l != 4) return 55;
+    if (c1 != 10) return 56;
+    if (cp != 9 || nc != 9) return 57;
+    if (S<9>::k != 3 || S<4>::k != 4 || S<1>::k != 1) return 58;
+    if (Q<int, 9>::k != 3 || Q<int, 4>::k != 1) return 59;
+    return 42;
+}

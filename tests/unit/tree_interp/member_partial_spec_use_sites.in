@@ -1,0 +1,52 @@
+// #3262 -- the pick of a member template whose partial specialisation names
+// the enclosing class template (`struct M<U, In>`), at uses that need the
+// answer before that class has an instance: a local alias, `enable_if`, a
+// concept, a default template argument, a partial specialisation chosen by
+// it, a member array bound. A class named only by the pattern (`Bad<T>`) is
+// not instantiated: its static_assert would fail.
+template<bool B, class T> struct enable_if {};
+template<class T> struct enable_if<true, T> { using type = T; };
+template<class T> struct Out {
+    struct In {};
+    template<class U, class V> struct M { static constexpr int v = 1; };
+    template<class U> struct M<U, In> { static constexpr int v = 2; };
+};
+template<class T> int local() { using O = Out<T>; return O::template M<char, char>::v; }
+template<class T> typename enable_if<Out<T>::template M<char, char>::v == 1, int>::type sfinae(T) {
+    return 1;
+}
+template<class T> typename enable_if<Out<T>::template M<char, char>::v != 1, int>::type sfinae(T) {
+    return 2;
+}
+template<class T> concept C = Out<T>::template M<char, char>::v == 1;
+template<C T> int constrained(T) { return 1; }
+int constrained(...) { return 2; }
+static_assert(C<char>);
+template<class T> struct Dflt {
+    struct tag {};
+    template<class U, class Tag = tag> struct M { static constexpr int v = 1; };
+    template<class U> struct M<U, T> { static constexpr int v = 2; };
+};
+static_assert(Dflt<int>::M<char>::v == 1);
+template<class T, bool = Out<T>::template M<char, char>::v == 1> struct A { static constexpr int k = 0; };
+template<class T> struct A<T, true> { static constexpr int k = 1; };
+static_assert(A<int>::k == 1);
+template<class T> struct W {
+    using O = Out<T>;
+    int a[O::template M<char, char>::v];
+};
+template<class T> struct Bad { static_assert(sizeof(T) == 0, "never"); };
+template<class T> struct Un {
+    template<class U, class V> struct M { static constexpr int v = 1; };
+    template<class U> struct M<U, Bad<T>> { static constexpr int v = 2; };
+    template<class U> struct M<U, Bad<T>*> { static constexpr int v = 3; };
+};
+int main() {
+    if (local<int>() != 1) return 50;
+    if (sfinae(1) != 1) return 51;
+    if (constrained(1) != 1) return 52;
+    if (A<char>::k != 1) return 53;
+    if (sizeof(W<int>) != 4) return 54;
+    if (Un<int>::M<char, int>::v != 1) return 55;
+    return 42;
+}

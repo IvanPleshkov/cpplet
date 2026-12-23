@@ -1,0 +1,56 @@
+// [temp.expl.spec]/11 -- `template <> int pf(int)` with its arguments
+// deduced is the specialisation `pf<int>`: `pf<int>(1)` and `&pf<int>` take
+// it, not only the calls that deduce.
+template<class T> int pf(T) { return 60; }
+template<> int pf(int) { return 61; }
+template<class T> int pg(T) { return 60; }
+template<> int pg<int>(int) { return 61; }
+template<class T> int ph(T*) { return 60; }
+template<> int ph(int*) { return 61; }
+template<class T> T pr() { return 60; }
+template<> int pr() { return 61; }
+template<class T> int fw(T);
+template<> int fw(int) { return 61; }
+template<class T> int fw(T) { return 60; }
+namespace n {
+    struct S { template<class T> static int m(T) { return 60; } };
+    template<class T, class U> int two(T, U) { return 60; }
+    template<> int two(int, char) { return 61; }
+}
+template<class T> int ov(T) { return 60; }
+template<class T> int ov(T*) { return 62; }
+template<> int ov(int*) { return 61; }
+int ov(int) { return 63; }
+int ap(int (*f)(int)) { return f(1); }
+int main() {
+    if (pf(1) != 61) return 50;
+    if (pf<int>(1) != 61) return 51;
+    if (pf<>(1) != 61) return 52;
+    int (*f)(int) = &pf<int>;
+    if (f(1) != 61) return 53;
+    int (*g)(int) = pf<int>;
+    if (g(1) != 61) return 54;
+    int (*h)(int) = pf;
+    if (h(1) != 61) return 55;
+    if (ap(pf<int>) != 61) return 58;
+    if (ap(pf) != 61) return 59;
+    int (*g2)(int) = pg<int>;
+    if (g2(1) != 61) return 60;
+    int (*p2)(int*) = ph<int>;
+    if (p2(0) != 61) return 62;
+    if (pr<int>() != 61) return 63;
+    int (*p3)() = pr<int>;
+    if (p3() != 61) return 64;
+    int (*p4)() = pr;
+    if (p4() != 61) return 65;
+    if ((&pf<int>)(1) != 61) return 66;
+    if ((*pf<int>)(1) != 61) return 67;
+    if (fw<int>(1) != 61 || (&fw<int>)(1) != 61 || fw(1) != 61
+        || fw(1L) != 60) return 68;
+    if (n::two<int, char>(1, 2) != 61 || n::two<int>(1, (char)2) != 61
+        || n::two(1, (char)2) != 61 || n::two(1, 2) != 60) return 69;
+    int i = 0;
+    if (ov(1) != 63 || ov<int>(1) != 60 || ov(&i) != 61 || ov<int>(&i) != 61
+        || ov(1L) != 60) return 70;
+    return 42;
+}
