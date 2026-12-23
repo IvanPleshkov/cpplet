@@ -1745,7 +1745,31 @@ HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
         const HeadPin unknown = several ? HeadPin::Guess
             : maps.collected->class_templates_all.count(name->text) ? HeadPin::Waits
             : HeadPin::Done;
+        const auto replace_by = [&](NodePtr target) {
+            if (k) {
+                n.children.erase(n.children.begin(),
+                                 n.children.begin() + static_cast<std::ptrdiff_t>(k));
+                n.children[0] = std::move(target);
+            } else {
+                n = std::move(*target);
+            }
+            return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
+        };
         const Declaration* const owner = class_of_path(*cls, st);
+        if (!owner && several && !pinned && cls->kind == NodeKind::TemplateId) {
+            // No class yet: the alias template it declares, in a copy.
+            Node id;
+            id.kind = NodeKind::TemplateId;
+            id.start_loc = n.start_loc;
+            id.end_loc = n.end_loc;
+            id.children.push_back(std::make_unique<Node>());
+            id.children[0]->kind = NodeKind::QualifiedName;
+            id.children[0]->children.push_back(std::move(cls));
+            id.children[0]->children.push_back(deep_copy(*name));
+            id.children.push_back(deep_copy(*(k ? *n.children[k] : n).children[1]));
+            if (NodePtr target = expand_member_alias_template(id, st)) return replace_by(std::move(target));
+            cls = std::move(id.children[0]->children[0]);
+        }
         if (!owner) {
             // A namespace before the name is no class to wait for.
             if (names_template_id(*cls)) verdict = std::max(verdict, unknown);
@@ -1761,17 +1785,8 @@ HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
         // An alias template of the class: in a copy, what it stands for.
         NodePtr target = member && !pinned
             ? expand_alias_template_pattern(k ? *n.children[k] : n, *member) : nullptr;
-        if (!target) {
-            verdict = HeadPin::Guess;
-        } else if (k) {
-            n.children.erase(n.children.begin(),
-                             n.children.begin() + static_cast<std::ptrdiff_t>(k));
-            n.children[0] = std::move(target);
-            return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
-        } else {
-            n = std::move(*target);
-            return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
-        }
+        if (target) return replace_by(std::move(target));
+        verdict = HeadPin::Guess;
     }
     return verdict;
 }
@@ -4748,6 +4763,10 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             }
         }
     }
+    // `G<T>::template ptr<int>`: the member that `G` declares, never the
+    // `ptr` of another class.
+    if (maps.st && member_alias_template_of_class_template(tid, *maps.st))
+        return expand_member_alias_template(tid, *maps.st);
     std::string_view nm = template_id_name(tid);
     auto it = maps.collected->alias_templates.find(nm);
     if (it == maps.collected->alias_templates.end()) {
@@ -5998,7 +6017,16 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // member of that class, never as a namesake.
             if (maps.st && names_member_template_head(*child, true)
                 && pin_member_template_heads(*child, maps, &pinned, true)
-                       != HeadPin::Done) break;
+                       != HeadPin::Done) {
+                // No class yet, but the alias template it declares is known.
+                if (NodePtr named = expand_member_alias_template(*child, *maps.st)) {
+                    n.children[i] = std::move(named);
+                    changed = true;
+                    slot_inlined = true;
+                    continue;
+                }
+                break;
+            }
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId

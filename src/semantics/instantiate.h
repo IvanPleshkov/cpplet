@@ -321,6 +321,15 @@ long undecided_alias_pick_count();
 // template-candidate ranker asks it before reducing a parameter type).
 bool template_id_names_alias_template(const Node& tid);
 
+// The member alias template `ptr` that the class template `H` declares, for
+// `H<args>::ptr<args>` with a head that is not pinned (it is once `H<args>`
+// is an instance); null for any other shape. Read from the primary.
+const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st);
+
+// The type such a template-id names, read from the specialisation of `H` its
+// arguments select. Null while they do not decide one.
+NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
+
 // #1618 — the declared-type sweep of the resolve fixpoint: every
 // non-dependent `decltype` and alias-template id in the program (the
 // root once, then each registry instance once) is typed the way the

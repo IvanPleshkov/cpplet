@@ -1,0 +1,41 @@
+// A member alias template named like a namespace-scope class template:
+// `H::ptr<int>` is the member (`Box<int*>`), never `::ptr<int>`.
+template<class T> struct Box { static int f() { return 1; } T v; };
+template<class A, class B> struct Two { static int f() { return 2; } A a; B b; };
+template<class T> struct ptr { static int f() { return 90; } };
+
+struct H { template<class U> using ptr = Box<U*>; };
+template<class Q> struct G { template<class U> using ptr = Two<Q, U>; };
+template<> struct G<char> { template<class U> using ptr = Box<U>; };
+// A partial specialisation, no namesake at namespace scope.
+template<class Q> struct P { template<class U> using at = Two<Q, U>; };
+template<class Q> struct P<Q*> { template<class U> using at = Box<Two<U, Q>>; };
+template<class T> struct UserP { using type = typename P<T>::template at<int>; };
+template<class Q> struct M { template<class U> struct ptr { static int f() { return 3; } }; };
+
+template<class A, class B> struct Same { static constexpr bool value = false; };
+template<class A> struct Same<A, A> { static constexpr bool value = true; };
+
+template<class T> int in_template() { return G<T>::template ptr<int>::f(); }
+template<class T> int in_member_template() { return M<T>::template ptr<int>::f(); }
+template<class T> struct User { using type = typename G<T>::template ptr<int>; };
+
+int main() {
+    if (ptr<int>::f() != 90) return 50;
+    if (H::ptr<int>::f() != 1) return 51;
+    if (G<long>::ptr<int>::f() != 2) return 52;
+    if (G<char>::ptr<int>::f() != 1) return 53;
+    if (M<int>::ptr<int>::f() != 3) return 54;
+    if (in_template<short>() != 2) return 55;
+    if (in_template<char>() != 1) return 56;
+    if (in_member_template<int>() != 3) return 57;
+    if (!Same<User<long>::type, Two<long, int>>::value) return 58;
+    if (!Same<User<char>::type, Box<int>>::value) return 59;
+    if (!Same<H::ptr<int>, Box<int*>>::value) return 60;
+    if (sizeof(G<long>::ptr<int>) != sizeof(Two<long, int>)) return 61;
+    H::ptr<int> b{nullptr};
+    if (b.v != nullptr || b.f() != 1) return 62;
+    if (!Same<UserP<long>::type, Two<long, int>>::value) return 63;
+    if (!Same<UserP<long*>::type, Box<Two<int, long>>>::value) return 64;
+    return 42;
+}

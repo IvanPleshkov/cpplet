@@ -2449,6 +2449,27 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             if (!spell_ok && !is_alias_template_head()) {
                 return nullptr;
             }
+            // An alias template names no class of its own: with a class
+            // template `ptr` beside `struct H { template<class U> using ptr =
+            // Box<U*>; }` the by-name probes below would answer `ptr<int>`
+            // for `H::ptr<int>`.
+            const auto class_has_the_name = [&] {
+                const Node* leaf = t.children[0].get();
+                if (leaf->kind == NodeKind::QualifiedName) leaf = leaf->children.back().get();
+                const std::string head = std::string(leaf->text) + "<";
+                return std::any_of(module_->classes.begin(), module_->classes.end(), [&](const auto& cls) {
+                    if (!cls) return false;
+                    const std::string_view name = cls->name;
+                    return name.substr(0, head.size()) == head
+                        || name.find("::" + head) != std::string_view::npos;
+                });
+            };
+            if (is_alias_template_head() && class_has_the_name()) {
+                if (NodePtr named = try_reduce_alias_template_id(t, st_);
+                    named && !tree_has_dependent_name_ref(*named)) {
+                    if (TypePtr lowered = lower_type(*named)) return lowered;
+                }
+            }
             auto qualified_retry = [&]() -> TypePtr {
                 if (spell_ok && !t.children.empty() && t.children[0]
                     && t.children[0]->kind == NodeKind::QualifiedName
