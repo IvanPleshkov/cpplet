@@ -556,6 +556,14 @@ private:
 // stays with the full pass above -- so the walk never sees the arm.
 void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable& st);
 
+// #1478 — which arm of an `if constexpr` still in the tree its condition
+// selects, when the folder and the layout authority can tell. An ordinary
+// function keeps such a statement for the check of its discarded arm; the
+// deduction of its return type reads the selected arm alone
+// ([dcl.spec.auto.general]/9).
+std::optional<bool> if_constexpr_condition(const Node& if_stmt, SymbolTable& st,
+                                           const Scope* scope);
+
 // Same, plus every instance body in `registry`. Instance trees live
 // in the registry, NOT under the root AST, so the root-only walk
 // above leaves their `if constexpr` intact — both branches then

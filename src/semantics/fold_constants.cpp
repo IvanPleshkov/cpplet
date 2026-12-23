@@ -5687,31 +5687,50 @@ namespace {
 // with it (CB-215).
 thread_local bool g_if_constexpr_literals_only = false;
 
+std::optional<bool> literal_verdict(const NodePtr& folded) {
+    if (!folded) return std::nullopt;
+    if (folded->kind == NodeKind::BoolLit) return folded->keyword_id == KeywordId::True;
+    return folded->kind == NodeKind::IntegerLit && folded->int_value != 0;
+}
+
+// #1478 — the condition with the size of a CLASS (`sizeof(U) > 100`)
+// read from the layout authority; a dependent or incomplete operand
+// stays unknown.
+std::optional<bool> sized_condition(const Node& if_stmt, SymbolTable& st, const Scope* scope) {
+    const Scope* own = st.scope_for(&if_stmt);
+    const SizeofQuery size_of = [&](const Node& query) {
+        return ast_sizeof_query(query, st, own ? own : scope);
+    };
+    EvalCtx ctx(st.target_info());
+    ctx.sizeof_query = &size_of;
+    const FoldedValue v = eval(*if_stmt.children[0], 0, ctx);
+    if (v.kind == FoldedValue::Bool) return v.bool_val;
+    if (v.kind == FoldedValue::Int) return v.int_val != 0;
+    return std::nullopt;
+}
+
 bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
                                  const Scope* scope, const target::TargetInfo& ti) {
     Node& c = *slot;
     if (c.kind != NodeKind::IfStmt
         || c.keyword_id != KeywordId::Constexpr) return false;
     if (c.children.size() < 2) return false;
-    bool taken = false;
-    if (NodePtr folded = try_fold_constant(*c.children[0], ti)) {
-        if (folded->kind == NodeKind::BoolLit) {
-            taken = (folded->keyword_id == KeywordId::True);
-        } else if (folded->kind == NodeKind::IntegerLit) {
-            taken = (folded->int_value != 0);
-        }
-    } else if (!st || g_if_constexpr_literals_only) {
-        return false;
-    } else {
+    std::optional<bool> known = literal_verdict(try_fold_constant(*c.children[0], ti));
+    if (!known && (!st || g_if_constexpr_literals_only)) return false;
+    // Only in an instance: in an ordinary function the discarded arm is
+    // still checked ([stmt.if]/2), by lowering it.
+    if (!known && g_if_constexpr_in_instance) known = sized_condition(c, *st, scope);
+    if (!known) {
         // The condition scope is the IfStmt's own when it opened one
         // (`if constexpr (init; cond)` — scope_builder binds it).
         const Scope* cond_scope = scope;
         if (Scope* s = st->scope_for(&c)) cond_scope = s;
-        if (!constraint_condition_verdict(*c.children[0], *st, cond_scope,
-                                           taken)) {
+        bool verdict = false;
+        if (!constraint_condition_verdict(*c.children[0], *st, cond_scope, verdict))
             return false;
-        }
+        known = verdict;
     }
+    const bool taken = *known;
     NodePtr kept;
     if (taken) {
         kept = std::move(c.children[1]);
@@ -5762,6 +5781,12 @@ void evaluate_if_constexpr(Node& n, SymbolTable& st_ref) {
     if (st) start = &st->root();
     DiscardedStatements discarded(st_ref);
     evaluate_if_constexpr_rec(n, st, start, ti);
+}
+
+std::optional<bool> if_constexpr_condition(const Node& if_stmt, SymbolTable& st,
+                                           const Scope* scope) {
+    if (if_stmt.children.size() < 2 || !if_stmt.children[0]) return std::nullopt;
+    return sized_condition(if_stmt, st, scope);
 }
 
 void evaluate_if_constexpr_literal_conditions(Node& tree,

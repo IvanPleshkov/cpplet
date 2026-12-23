@@ -1,0 +1,34 @@
+struct Del { int v; int h() = delete; };
+struct D { int v; D(int x) : v(x) {} D(const D&) = delete; D(D&&) = default; };
+struct D2 { int v; int pad; D2(int x) : v(x), pad(0) {} D2(const D2&) = delete; };
+struct M { int v = 5; M() = default; M& operator=(M&&) { return *this; } };
+template <class T> struct W { T a; T b; };
+template <class U> int helper(U& u) { U w; w = u; return w.v; }
+template <class U> int direct(U& u) { if constexpr (sizeof(U) > 100) return u.h(); else return 42; }
+template <class U> int lambda(U& u) { if constexpr (sizeof(U) > 100) { auto l = [&] { return u.h(); }; return l(); } else return 43; }
+template <class U> int called(U& u) { if constexpr (sizeof(U) > 100) return helper(u); return u.v; }
+template <class U> int inst(U&) { if constexpr (sizeof(W<U>) == 2 * sizeof(U) && alignof(W<U>) == alignof(U)) return 1; else return U::none; }
+template <class U> int neg(U& u) { if constexpr (sizeof(U) > -1) return u.h(); else return 3; }
+template <class X> int whole(X& m) { if constexpr (sizeof(X) == 1) { D a = m[0]; return a.v; } return 7; }
+template <class E> int pick(E (&m)[2]) { if constexpr (sizeof(E) <= sizeof(int)) { D a = m[0]; return a.v; } else return m[1].v; }
+template <class U> struct Holder {
+    U u;
+    int get() { if constexpr (sizeof(u) > 100) return u.h(); else if constexpr (sizeof(U) == sizeof(D2)) return u.pad; else return u.v; }
+};
+auto deduced() { if constexpr (sizeof(D2) == sizeof(int)) { return 1.5; } else { return 18; } }
+template <class A> struct Same { static constexpr bool is_int = false; };
+template <> struct Same<int> { static constexpr bool is_int = true; };
+int main() {
+    Del d{9}; M m; D2 k[2] = {3, 4}; D e[2] = {1, 2};
+    if (direct(d) != 42) return 50;
+    if (lambda(d) != 43) return 51;
+    if (called(m) != 5) return 52;
+    if (inst(d) != 1) return 53;
+    if (neg(d) != 3) return 54;
+    if (whole(e) != 7) return 55;
+    if (pick(k) != 4) return 56;
+    Holder<Del> h{{8}}; Holder<D2> h2{{1}};
+    if (h.get() != 8 || h2.get() != 0) return 57;
+    if (!Same<decltype(deduced())>::is_int || deduced() != 18) return 58;
+    return 42;
+}

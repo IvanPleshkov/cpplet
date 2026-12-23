@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstdlib>
+#include "semantics/fold_constants.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/resolve_auto.h"
 
@@ -1251,6 +1252,22 @@ BodyScan scan_body_for_returns(const Node& n, SymbolTable& st,
         if (opens_own_return_context(c->kind)) continue;
         const Scope* inner = cur;
         if (const Scope* s = st.scope_for(c.get())) inner = s;
+        const std::optional<bool> taken = is_unfolded_if_constexpr(*c)
+            ? semantics::if_constexpr_condition(*c, st, inner) : std::nullopt;
+        if (taken) {
+            const std::size_t arm = *taken ? 1 : 2;
+            if (c->children.size() <= arm || !c->children[arm]) continue;
+            const Node& kept = *c->children[arm];
+            const Scope* arm_scope = st.scope_for(&kept);
+            BodyScan sub = scan_body_for_returns(kept, st, arm_scope ? arm_scope : inner, out);
+            if (sub.coroutine) {
+                result.coroutine = true;
+                return result;
+            }
+            result.undecidable |= sub.undecidable;
+            result.has_value_return |= sub.has_value_return;
+            continue;
+        }
         if (is_unfolded_if_constexpr(*c)) {
             // Probe it WITHOUT collecting: a value return under an
             // undecided branch is not known to be one of this
