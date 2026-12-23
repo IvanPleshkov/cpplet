@@ -5451,24 +5451,51 @@ void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
 // closures are lowered for their diagnostics (#1735 c8 r4).
 thread_local bool g_if_constexpr_in_instance = false;
 
-void unbind_scopes_rec(Node& n, SymbolTable& st) {
-    // #2244 — a DECLARATION made in the discarded arm (a local class, a
-    // closure) keeps its `ast_node` pointer into the freed tree too:
-    // null it beside the scope binding, so a later walk over
-    // `all_decls()` reads a null, never a freed node.
-    std::unordered_set<const Node*> freed;
-    collect_subtree(n, freed);
-    // #3152 — in an instance, the closures of the lambdas that die here
-    // are built by nothing in this arm any more.
-    if (g_if_constexpr_in_instance) {
-        for (const Node* f : freed) {
-            if (f->kind == NodeKind::LambdaExpr && !f->text.empty()) {
-                st.discarded_lambda_tags.insert(std::string(f->text));
-            }
+// The statements one fold discarded, kept until it ends. A DECLARATION made
+// in one (a local class, a closure) and a Scope bound to one point into it
+// (#2244), so they are cleared before the trees die: a later walk over
+// `all_decls()` reads a null, never a freed node, and no freed address is
+// recycled under a binding (CB-215). `forget_freed_nodes` reads every
+// declaration of the program, so it runs once a fold, not once a statement.
+class DiscardedStatements {
+public:
+    explicit DiscardedStatements(SymbolTable& st) : st_(st), outer_(current_) {
+        if (!outer_) current_ = this;
+    }
+    DiscardedStatements(const DiscardedStatements&) = delete;
+    DiscardedStatements& operator=(const DiscardedStatements&) = delete;
+    ~DiscardedStatements() {
+        if (outer_) return;
+        current_ = nullptr;
+        if (trees_.empty()) return;
+        std::unordered_set<const Node*> freed;
+        for (const NodePtr& t : trees_) collect_subtree(*t, freed);
+        st_.forget_freed_nodes(freed);
+    }
+
+    static void add(NodePtr tree) {
+        // #3152 — in an instance, the closures of the lambdas that die here
+        // are built by nothing in this arm any more.
+        if (g_if_constexpr_in_instance) note_lambdas(*tree, current_->st_);
+        current_->trees_.push_back(std::move(tree));
+    }
+
+private:
+    static void note_lambdas(const Node& n, SymbolTable& st) {
+        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
+            st.discarded_lambda_tags.insert(std::string(n.text));
+        }
+        for (const auto& c : n.children) {
+            if (c) note_lambdas(*c, st);
         }
     }
-    st.forget_freed_nodes(freed);
-}
+
+    static thread_local DiscardedStatements* current_;
+    SymbolTable& st_;
+    DiscardedStatements* outer_;   // a fold inside a fold hands its trees over
+    std::vector<NodePtr> trees_;
+};
+thread_local DiscardedStatements* DiscardedStatements::current_ = nullptr;
 
 // If `slot` is an `if constexpr` whose cond folds to a literal,
 // replace it with the chosen branch (or an empty Block when the
@@ -5523,13 +5550,8 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
         kept = make_empty_block(c);
     }
     // Everything still hanging off the IfStmt (the condition, the
-    // discarded arm, and the IfStmt itself) dies with the assignment
-    // below. Drop their `scope_for` bindings first — CB-215: a freed
-    // Node's address gets recycled, and a stale binding would then
-    // hand a later `scope_for` the wrong Scope. This pass reads
-    // `scope_for` to place its own constraint evaluations, so a stale
-    // entry could flip an `if constexpr` verdict.
-    if (st) unbind_scopes_rec(c, *st);
+    // discarded arm, and the IfStmt itself) dies at the end of this fold.
+    if (st) DiscardedStatements::add(std::move(slot));
     slot = std::move(kept);
     return true;
 }
@@ -5567,6 +5589,7 @@ void evaluate_if_constexpr(Node& n, SymbolTable& st_ref) {
     // every node that carries a binding.
     const Scope* start = nullptr;
     if (st) start = &st->root();
+    DiscardedStatements discarded(st_ref);
     evaluate_if_constexpr_rec(n, st, start, ti);
 }
 
@@ -5579,6 +5602,7 @@ void evaluate_if_constexpr_literal_conditions(Node& tree,
         LiteralsOnly() { g_if_constexpr_literals_only = true; }
         ~LiteralsOnly() { g_if_constexpr_literals_only = prev; }
     } literals_only;
+    DiscardedStatements discarded(st_ref);
     evaluate_if_constexpr_rec(tree, st, nullptr, ti);
 }
 
@@ -5586,6 +5610,7 @@ void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable& st) {
     fold_noexcept_operator_in_instances(registry, st, registry.entries().size(), &root);
+    DiscardedStatements discarded(st);
     evaluate_if_constexpr(root, st);
     evaluate_if_constexpr_in_registry_tail(registry, st, 0);
 }
@@ -5598,6 +5623,7 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
     // every site that completes an instance tree (the pipeline's
     // instance passes, the late instantiation in lowering) runs this.
     fold_noexcept_operator_in_instances(registry, st_ref, from, nullptr);
+    DiscardedStatements discarded(st_ref);
     SymbolTable* st = &st_ref;
     const target::TargetInfo& ti = st_ref.target_info();
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
