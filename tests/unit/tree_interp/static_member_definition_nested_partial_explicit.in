@@ -1,0 +1,23 @@
+// #1464 -- the out-of-line definition of a static data member initialises the
+// member it names: of a nested class of a class template, of a partial
+// specialisation and of an explicit specialisation.
+template<class T> struct A {
+  struct In { static int v; };
+};
+template<class T> int A<T>::In::v = 9;
+template<class T> struct B { static int v; };
+template<class T> int B<T>::v = 0;
+template<class T> struct B<T*> { static int v; };
+template<class T> int B<T*>::v = 1;
+template<class T> struct C { static int v; };
+template<class T> int C<T>::v = 5;
+template<> int C<int>::v = 2;
+int main() {
+  if (A<int>::In::v != 9) return 50;
+  if (B<int*>::v != 1 || B<int>::v != 0) return 51;
+  if (C<int>::v != 2 || C<char>::v != 5) return 52;
+  C<int>::v = 7;
+  A<char>::In::v = 3;
+  if (C<int>::v + A<char>::In::v + A<int>::In::v != 19) return 53;
+  return 42;
+}
