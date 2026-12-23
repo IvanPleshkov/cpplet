@@ -48,10 +48,11 @@ enum class Intrinsic : std::uint8_t {
     MutexUnlock,
 
     // Coroutines.
-    SetCurrentFrame,
-    CurrentFrame,
+    CoroInit,
+    CoroTransfer,
     CoroDone,
     CoroPromise,
+    CoroFromPromise,
     CoroDestroy,
     CoroResume,
 

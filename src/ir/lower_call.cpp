@@ -2398,6 +2398,7 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     // it to walk the per-element dtors and to consult the heap
     // pool's element-count side table.
     out->int_value = n.is_pack ? 1 : 0;
+    out->bool_value = n.ends_spilled_local;
     // #689 — a class-scope `operator delete` owns the deallocation:
     // stash it as the callee so the interpreter runs the destructors
     // and then hands the storage to it instead of to the built-in

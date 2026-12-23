@@ -101,7 +101,8 @@ struct Cleanup {
                                        // the scope finds it not built
 };
 struct Scope {
-    const IrNode* block = nullptr;            // null: a full-expression
+    const IrNode* block = nullptr;            // the statement it spans; null:
+                                              // a full-expression
     std::vector<Cleanup> items;               // in the order of destruction
     unsigned depth = 0;                       // `conditional_` at its start
     bool unwind_only = false;                 // only an exception runs them
@@ -245,6 +246,12 @@ public:
     // `type_info`: the class `std::type_info` (null: looked up by name).
     std::uint32_t rtti(const std::string& name, const ir::Class* type_info, const IrNode* at);
 
+    // ---- build_coroutine.cpp ----
+    // The operations of a coroutine whose frame is a `c`: its data.
+    std::uint32_t coroutine_operations(const ir::Class* c, const IrNode* at);
+    // The function that resumes, or destroys, the coroutine of a handle.
+    std::uint32_t coroutine_function(bool destroys);
+
     // ---- build_exception.cpp ----
     // What the runtime knows of an exception object of type `t`.
     std::uint32_t thrown_type(TypePtr t);
@@ -324,6 +331,8 @@ private:
     std::vector<std::pair<TypePtr, std::uint32_t>> thrown_;
     std::map<const IrNode*, std::uint32_t> handlers_;
     std::unordered_map<const ir::Class*, std::uint32_t> destroyers_;
+    std::unordered_map<const ir::Class*, std::uint32_t> coroutines_;
+    std::uint32_t coroutine_functions_[2] = {kNoReg, kNoReg};
 };
 
 // unwind.cpp: calls that let no exception out lose their edge, what only
@@ -353,6 +362,8 @@ public:
     Function initialise_all(const std::vector<InitStep>& steps);
     // Destroys the `t` its parameter points to.
     Function destroyer(TypePtr t);
+    Function coroutine_operation(const ir::Class* c, bool destroys);
+    Function coroutine_handle_function(bool destroys);
     std::unordered_set<Reg> bookkeeping() { return std::move(bookkeeping_); }
 
 private:
@@ -411,6 +422,16 @@ private:
     void full_expression(const IrNode* cleanup, const std::function<void()>& body);
     void at_exit(const void* key, bool per_thread);
     void guard_set(const ir::Variable& guard);
+
+    // ---- build_runtime.cpp ----
+    Val intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n);
+    Val runtime_call(const char* name, std::string_view types, std::vector<Reg> args, const ir::Function& f,
+                     bool throws, const IrNode& n);
+    Val float_call(std::string name, std::string types, std::vector<Reg> args, std::size_t at,
+                   const ir::Function& f, const IrNode& n);
+
+    // ---- build_coroutine.cpp ----
+    Val coroutine_intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n);
 
     // ---- build_exception.cpp ----
     [[noreturn]] void throw_(const IrNode& n);
@@ -527,7 +548,6 @@ private:
     Val fit(const Place& p, Val v);     // the value a bit-field then holds
     Val load_bits(const Place& p);
     void store_bits(const Place& p, Reg v);
-    Val intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n);
     Val ternary(const IrNode& n);
     [[noreturn]] void never_reached(const IrNode& n);
     Reg argument(const IrNode& n, TypePtr param);

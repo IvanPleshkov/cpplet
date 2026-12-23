@@ -1497,6 +1497,8 @@ struct NodePayload {
     // coroutine state dies) each ends in turn, one scope's cleanup (#3212).
     // On a `Block` that is a `TryStmt`'s second child: the ends of the
     // frame locals alive in the `try` body, run when an exception leaves it.
+    // On a `DeleteExpr`: the storage of a coroutine frame goes, every object
+    // in it having ended.
     bool ends_spilled_local = false;
     // Set on a static data member's `VarDecl` that
     // merge_out_of_line_template_members.cpp moved INTO its class from an

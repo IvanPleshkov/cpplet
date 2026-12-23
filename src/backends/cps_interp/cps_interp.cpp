@@ -473,7 +473,7 @@ struct Shared {
     std::optional<ReplacedAllocFns> replaced_alloc;
     // #2300 T7c-2c review r1 F2 — a coroutine frame in bytes, by address:
     // its frame class (a `coroutine_handle` holds it as a `void*`). Filed
-    // by the ramp's `__cpplet_set_current_frame(__frame)`.
+    // by the ramp's `__cpplet_coro_init(__frame)`.
     std::unordered_map<std::uint64_t, Class*> coro_frames;
     // #2300 T7b — the namespace-scope variables of byte-representable
     // type live in ONE static block (`global_block`), laid out in
@@ -1107,9 +1107,9 @@ private:
     bool tls_exit_env_ = false;
     GuestAddr wait_mutex_word_;              // the mutex word to acquire (or 0)
     TypePtr wait_mutex_t_ = nullptr;
-    // The frame pointer `__cpplet_current_frame()` answers (its
-    // `GuestAddr`, #2300 T7c-2c).
-    std::vector<Value> coro_current_frame_;
+    // The handle a coroutine that suspended transferred to (`CoroTransfer`):
+    // whoever resumed it resumes this one next. The thread's (`tls_host()`).
+    Value coro_next_;
     // #2300 T7c-2c review r1 F2 — a coroutine frame, whichever form it has:
     // a host cell (a frame class that is not byte-representable: a local
     // of a polymorphic class) or bytes (`Shared::coro_frames`).
@@ -1126,12 +1126,6 @@ private:
             f.cls = it->second;
             return true;
         }
-        return false;
-    }
-    static bool same_coro_frame(const Value& a, const Value& b) {
-        if (const GuestAddr* g = ir::get_if<GuestAddr>(&a.payload))
-            return ir::holds_alternative<GuestAddr>(b.payload)
-                   && ir::get<GuestAddr>(b.payload).addr == g->addr;
         return false;
     }
     // #2300 T7d-1 — a frame member by its POSITION (the lowering's
@@ -1183,18 +1177,15 @@ private:
     // unwind entry (lower_coroutines.cpp `build_resume_body`), entered
     // through `state == kStateUnwind`. #2688 — through `kStateDestroy`
     // the same entry then destroys the promise and the parameter copies
-    // too. The caller sets the state after (done, in both callers).
+    // too, and releases the frame: the state is not there to be set then.
+    // Otherwise the caller sets it.
     void coro_unwind(const CoroFrame& fr,
                      long long state = coroutine_frame::kStateUnwind) {
-        Value fp;
-        fp.payload = fr.at;
         auto enter = [&](Machine& sub, long long entry) {
             std::vector<Value> rargs;
             const Function* rf = coro_resume_fn(fr, rargs);
             if (!rf) return false;
             set_coro_state(fr, entry);
-            sub.coro_current_frame_ = coro_current_frame_;
-            sub.coro_current_frame_.push_back(fp);
             Value ignored;
             return sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
         };
@@ -1222,30 +1213,96 @@ private:
             if (Machine rest(*this, Nested{});
                 enter(rest, coroutine_frame::kStateUnwind))
                 terminate_after_throw(rest.uw_.thrown_type);
-            ExcObject* o = sub.uw_.exc ? sub.uw_.exc
-                : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
-            sub.uw_ = Unwind{};
-            sub.unwinding_ = false;
-            Machine s2(*this, Nested{});
-            const bool handler_threw = coro_unhandled_exception(fr, o, s2);
             // [dcl.fct.def.coroutine]/5 — as after a resumption: the final
-            // await follows a handler that returned (the `kStateFinal`
-            // entry); one that exits by an exception leaves the coroutine
-            // at its final suspend point (/15). Either way g++ and clang++
-            // end the `destroy()` there: the promise and the parameter
-            // copies are not destroyed — unless a final awaiter that does
-            // not suspend lets control flow off the end (/11).
-            if (Machine fin(*this, Nested{});
-                !handler_threw && enter(fin, coroutine_frame::kStateFinal)) {
-                set_coro_done(fr);
-                propagate_nested_throw(fin);
-            }
-            set_coro_done(fr);
-            propagate_nested_throw(s2);
+            // await follows a handler that returned; one that exits by an
+            // exception leaves the coroutine at its final suspend point
+            // (/15). Either way g++ and clang++ end the `destroy()` there:
+            // the promise and the parameter copies are not destroyed —
+            // unless a final awaiter that does not suspend lets control flow
+            // off the end (/11).
+            coro_handle(fr, take_exception(sub));
             return;
         }
-        set_coro_done(fr);
         propagate_nested_throw(sub);
+    }
+    // `std::coroutine_handle::resume()` of the frame at `handle`; a handle to
+    // anything else (`std::noop_coroutine()`) is left alone.
+    void resume_coroutine(const Value& handle) {
+        CoroFrame fr;
+        if (!coro_frame_of(handle, fr) || coro_state(fr) == -1) return;
+        std::vector<Value> rargs;
+        const Function* rf = coro_resume_fn(fr, rargs);
+        if (!rf) return;
+        Machine sub(*this, Nested{});
+        Value ignored;
+        if (!sub.run_entry_uncaught(*rf, std::move(rargs), ignored)) return;
+        // Out of the promise or a parameter copy, control having flowed off
+        // the end of the coroutine (/11): no longer the body's.
+        if (coro_state(fr) == coroutine_frame::kStateDestroyed) {
+            propagate_nested_throw(sub);
+            return;
+        }
+        // Standard's implicit `catch (...) { promise.unhandled_exception(); }`
+        // around the coroutine body ([dcl.fct.def.coroutine]/5). #2493 — the
+        // handler is ACTIVATED exactly as a matching `catch (...)` is in
+        // `unwind_one`: the escaped exception gets its object, is no longer
+        // uncaught, and is the currently handled one while
+        // `unhandled_exception` runs — its `std::current_exception()` names
+        // it and its `throw;` re-raises it. The handler then exits as any
+        // handler does (`pop_handler_exception`), normally or by the
+        // exception `unhandled_exception` let out, which the coroutine is
+        // suspended at its final suspend point for and which propagates to
+        // the resumer (`propagate_nested_throw`).
+        ExcObject* o = take_exception(sub);
+        // #2613 — the exception leaves the body's scopes first: their
+        // spilled locals are destroyed (the unwind entry) before the handler
+        // runs, while it is still uncaught.
+        coro_unwind(fr);
+        coro_handle(fr, o);
+    }
+    // The object of the exception that escaped `sub`, which is done with it.
+    ExcObject* take_exception(Machine& sub) {
+        ExcObject* o = sub.uw_.exc ? sub.uw_.exc
+            : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
+        sub.uw_ = Unwind{};
+        sub.unwinding_ = false;
+        return o;
+    }
+    // [dcl.fct.def.coroutine]/5 — `promise.unhandled_exception()` with `o`,
+    // then the final await: the resume function's `kStateFinal` entry jumps
+    // to its final suspend point. (A handler that exits by an exception
+    // leaves the coroutine suspended at that point instead, /15.)
+    void coro_handle(const CoroFrame& fr, ExcObject* o) {
+        Machine s2(*this, Nested{});
+        coro_unhandled_exception(fr, o, s2);
+        set_coro_done(fr);
+        propagate_nested_throw(s2);
+        std::vector<Value> args;
+        const Function* rf = coro_resume_fn(fr, args);
+        set_coro_state(fr, coroutine_frame::kStateFinal);
+        Machine s3(*this, Nested{});
+        Value ignored;
+        (void)s3.run_entry_uncaught(*rf, std::move(args), ignored);
+        propagate_nested_throw(s3);
+    }
+    // The coroutines control was transferred to (`CoroTransfer`), one after
+    // the other: each has suspended, or ended, before the next is resumed.
+    void resume_transferred() {
+        for (;;) {
+            const Value next = std::exchange(tls_host().coro_next_, Value{});
+            if (!ir::holds_alternative<GuestAddr>(next.payload)) return;
+            resume_coroutine(next);
+        }
+    }
+    // The promise of the frame at args[0] (`sign` 1), or the frame of the
+    // promise there (-1); args[1] is the promise type's alignment.
+    Value coro_offset(const std::vector<Value>& args, int sign) {
+        const GuestAddr* g = args.size() == 2 ? ir::get_if<GuestAddr>(&args[0].payload) : nullptr;
+        if (!g) boom("internal: a coroutine handle's conversion takes (address, alignment)");
+        const std::uint64_t off = coroutine_frame::promise_offset(tinfo(), static_cast<std::uint64_t>(to_int(args[1])));
+        GuestAddr at = *g;
+        at.addr = wrap_addr(sign > 0 ? at.addr + off : at.addr - off);
+        return gptr_val(nullptr, at);
     }
     // [dcl.fct.def.coroutine]/5's `catch (...) { promise.unhandled_exception(); }`
     // around the body, entered with the exception `o` that escaped it. The
@@ -1255,13 +1312,12 @@ private:
     // `std::current_exception()` names it and its `throw;` re-raises it.
     // The handler then exits as any handler does (`pop_handler_exception`),
     // normally or by the exception `unhandled_exception` let out, which is
-    // left in `s2` (`propagate_nested_throw`); returns whether it did.
-    bool coro_unhandled_exception(const CoroFrame& fr, ExcObject* o, Machine& s2) {
+    // left in `s2` (`propagate_nested_throw`).
+    void coro_unhandled_exception(const CoroFrame& fr, ExcObject* o, Machine& s2) {
         exc().active.push_back(o);
         if (exc().uncaught > 0) --exc().uncaught;
         const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
         const Function* ueh = fr.cls->coro_unhandled_exception;
-        bool threw = false;
         if (ueh && ueh->body) {
             const Class* promise = fr.cls->fields[pf].type->class_def;
             Value ta = coro_field_ptr(fr, pf);
@@ -1272,10 +1328,9 @@ private:
             if (!ueh->params.empty())
                 ta.type = ueh->params.front()->type;
             Value ignored;
-            threw = s2.run_entry_uncaught(*ueh, {std::move(ta)}, ignored);
+            (void)s2.run_entry_uncaught(*ueh, {std::move(ta)}, ignored);
         }
         pop_handler_exception();
-        return threw;
     }
     // A pointer to the frame's field `i` (`this` of its promise).
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
@@ -3488,26 +3543,21 @@ private:
             }
             return true;   // a null pointer: no mutex word
         }
-        case Intrinsic::SetCurrentFrame: {
-            Value fv;
-            if (!args.empty()) {
-                if (const GuestAddr* g = ir::get_if<GuestAddr>(&args[0].payload)) {
-                    // #2300 T7c-2c — a frame in bytes: filed by address
-                    // with its class (the ramp's `__frame` is typed).
-                    TypePtr ft = pointee_of(args[0].type);
-                    if (ft && ft->kind == TypeKind::Struct && ft->class_def)
-                        shared_->coro_frames[g->addr] = ft->class_def;
-                    fv.payload = *g;
-                }
-            }
-            coro_current_frame_.push_back(std::move(fv)); out = Value{}; return true;
-        }
-        case Intrinsic::CurrentFrame: {
+        case Intrinsic::CoroInit: {
+            // The ramp's `__frame` is typed: the frame is filed by its
+            // address with its class (#2300 T7c-2c).
+            const GuestAddr* g = args.empty() ? nullptr : ir::get_if<GuestAddr>(&args[0].payload);
+            const TypePtr ft = args.empty() ? nullptr : pointee_of(args[0].type);
+            if (!g || !ft || ft->kind != TypeKind::Struct || !ft->class_def)
+                boom("internal: __cpplet_coro_init takes a coroutine frame");
+            shared_->coro_frames[g->addr] = ft->class_def;
             out = Value{};
-            if (coro_current_frame_.empty()) out.payload = GuestAddr{};
-            else out.payload = coro_current_frame_.back().payload;
             return true;
         }
+        case Intrinsic::CoroTransfer:
+            tls_host().coro_next_ = args.empty() ? Value{} : args[0];
+            out = Value{};
+            return true;
         case Intrinsic::CoroDone: {
             bool done = false;
             CoroFrame f;
@@ -3516,19 +3566,14 @@ private:
             out = Value{}; out.payload = done; return true;
         }
         case Intrinsic::CoroPromise: {
-            // #276 — `coroutine_handle<Promise>::promise()`. The frame
-            // stores the promise object in its `promise` field (see
-            // lower_coroutines' frame layout), so hand back a pointer
-            // TO that slot: the std header derefs it and returns the
-            // result by reference, which is what makes
-            // `h.promise().x = 1` write through to the live frame.
-            out = Value{};
-            CoroFrame f;
-            if (args.empty() || !coro_frame_of(args[0], f)) return true;
-            const std::size_t pf = coro_field(f, coroutine_frame::kPromise);
-            if (pf != static_cast<std::size_t>(-1)) out = coro_field_ptr(f, pf);
+            // #276 — `coroutine_handle<Promise>::promise()`: a pointer
+            // INTO the frame, so `h.promise().x = 1` writes through to it.
+            out = coro_offset(args, 1);
             return true;
         }
+        case Intrinsic::CoroFromPromise:
+            out = coro_offset(args, -1);
+            return true;
         case Intrinsic::CoroDestroy: {
             CoroFrame f;
             if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty()) {
@@ -3551,90 +3596,15 @@ private:
                 const long long s = coro_state(f);
                 coro_unwind(f, s > 0 ? coroutine_frame::kStateDestroyAt - s
                                      : coroutine_frame::kStateDestroy);
-                set_coro_done(f);
+                resume_transferred();
             }
             out = Value{}; return true;
         }
-        case Intrinsic::CoroResume: {
+        case Intrinsic::CoroResume:
             out = Value{};
-            CoroFrame fr;
-            if (args.empty() || !coro_frame_of(args[0], fr) || fr.cls->fields.empty())
-                return true;
-            if (coro_state(fr) == -1) return true;
-            std::vector<Value> rargs;
-            const Function* rf = coro_resume_fn(fr, rargs);
-            if (!rf) return true;
-            Value fp;   // this frame, as `__cpplet_current_frame` answers it
-            fp.payload = fr.at;
-            Machine sub(*this, Nested{});
-            sub.coro_current_frame_ = coro_current_frame_;
-            // #396 — the body we are about to run belongs to `fp`, so
-            // `__cpplet_current_frame()` (and therefore
-            // `coroutine_handle::from_promise`) must answer `fp` while
-            // it runs, not whichever coroutine was created last. Push
-            // it for the nested Machine only; the parent's stack is
-            // untouched by anything the resumed body does.
-            sub.coro_current_frame_.push_back(fp);
-            // The emitted ramp does `__cpplet_set_current_frame(__frame)`
-            // (so `get_return_object` can see the frame) and never pops
-            // it — the ramp's very next act is this resume. Treat a
-            // resume of the frame currently on top as that missing pop:
-            // the ramp's window ends here, and without it a coroutine
-            // created *inside* another coroutine's body would leave its
-            // frame shadowing the enclosing one for the rest of that
-            // body.
-            if (!coro_current_frame_.empty()
-                && same_coro_frame(coro_current_frame_.back(), fp))
-                coro_current_frame_.pop_back();
-            Value sout;
-            bool uncaught = sub.run_entry_uncaught(*rf, std::move(rargs), sout);
-            if (uncaught) {
-                // Standard's implicit `catch (...) { promise.
-                // unhandled_exception(); }` around the coroutine body
-                // ([dcl.fct.def.coroutine]/5). #2493 — the handler is
-                // ACTIVATED exactly as a matching `catch (...)` is in
-                // `unwind_one`: the escaped exception gets its object,
-                // is no longer uncaught, and is the currently handled
-                // one while `unhandled_exception` runs — its
-                // `std::current_exception()` names it and its `throw;`
-                // re-raises it. The handler then exits as any handler
-                // does (`pop_handler_exception`), normally or by the
-                // exception `unhandled_exception` let out, which the
-                // coroutine is suspended at its final suspend point
-                // for and which propagates to the resumer
-                // ([dcl.fct.def.coroutine], `propagate_nested_throw`).
-                ExcObject* o = sub.uw_.exc ? sub.uw_.exc
-                    : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
-                sub.uw_ = Unwind{};
-                sub.unwinding_ = false;
-                // #2613 — the exception leaves the body's scopes first:
-                // their spilled locals are destroyed (the unwind entry)
-                // before the handler runs, while it is still uncaught.
-                coro_unwind(fr);
-                Machine s2(*this, Nested{});
-                const bool handler_threw = coro_unhandled_exception(fr, o, s2);
-                set_coro_done(fr);
-                propagate_nested_throw(s2);
-                // [dcl.fct.def.coroutine]/5 — the handler completed, and
-                // the final await follows it: the resume function's
-                // `kStateFinal` entry jumps to its final suspend point.
-                // (One that exits by an exception leaves the coroutine
-                // suspended at that point instead, /15.)
-                std::vector<Value> fargs;
-                const Function* ff = handler_threw ? nullptr : coro_resume_fn(fr, fargs);
-                if (ff) {
-                    set_coro_state(fr, coroutine_frame::kStateFinal);
-                    Machine s3(*this, Nested{});
-                    s3.coro_current_frame_ = coro_current_frame_;
-                    s3.coro_current_frame_.push_back(fp);
-                    Value ignored;
-                    (void)s3.run_entry_uncaught(*ff, std::move(fargs), ignored);
-                    propagate_nested_throw(s3);
-                }
-            }
-            out = sout;
+            if (!args.empty()) resume_coroutine(args[0]);
+            resume_transferred();
             return true;
-        }
         // #2300 T7a — memcpy / memmove / memset over guest memory: bytes,
         // init bits and provenance (std/cstring). #2513 — memcpy is an
         // intrinsic of its own, because only memmove may be handed
@@ -7760,6 +7730,8 @@ private:
                     // deallocated, then the exception leaves the
                     // delete-expression (`raise_dtor_throw`).
                     DtorThrow dtor_threw;
+                    // The object has ended already (a coroutine frame).
+                    const bool storage_only = c.node && c.node->bool_value;
                     if (is_gptr(reg_)) {
                         // #2300 T7a — deleting a block of bytes: the
                         // pointer must be the block's base and the form
@@ -7870,7 +7842,7 @@ private:
                                     boom("delete[] through a class-scope operator delete[] "
                                          "that is no usual deallocation function "
                                          "([basic.stc.dynamic.deallocation]/3)");
-                                destroy_bytes(g, pe, &dtor_threw);
+                                if (!storage_only) destroy_bytes(g, pe, &dtor_threw);
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(pt, g));
                                 if (od.sized) {
@@ -8000,8 +7972,8 @@ private:
                         // array cookie says, checked against the allocation
                         // (bytes overwritten there trap, never a wrong count
                         // of destructors).
-                        if (pe && (pe->kind == TypeKind::Struct
-                                   || pe->kind == TypeKind::Array)) {
+                        if (!storage_only && pe && (pe->kind == TypeKind::Struct
+                                                    || pe->kind == TypeKind::Array)) {
                             const std::uint64_t es = static_cast<std::uint64_t>(
                                 type_byte_size(module_->target, pe));
                             std::uint64_t cnt = arr ? (es ? b->size / es : 0) : 1;

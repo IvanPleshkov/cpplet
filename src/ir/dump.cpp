@@ -318,6 +318,9 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             else          out << " ?";
             out << " @slot=" << n.field_index;
             break;
+        case IrKind::Delete:
+            if (n.bool_value) out << " storage";
+            break;
         case IrKind::ZeroFill:
             // #2300 T7d-3 — a base subobject's zero step (its non-virtual
             // part), or a delegating constructor's `*this`.
@@ -674,8 +677,7 @@ void dump_module(std::ostream& out, const Module& m) {
     }
     for (const auto& f : m.functions) {
         if (!f) continue;
-        // Hide synth coroutine intrinsic stubs (`__cpplet_coro_*`,
-        // `__cpplet_current_frame`, `__cpplet_set_current_frame`)
+        // Hide synth coroutine intrinsic stubs (`__cpplet_coro_*`)
         // — they're scaffolding the interp executes itself, not
         // user-observable IR. `is_intrinsic_stub` covers every stub
         // `register_cpplet_intrinsic_stubs` made (the `__builtin_*`

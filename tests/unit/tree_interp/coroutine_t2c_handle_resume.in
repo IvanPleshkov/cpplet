@@ -15,7 +15,7 @@ struct suspend_always {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 
 struct Task {
@@ -26,7 +26,7 @@ struct Task {
         Task get_return_object() {
             Task t;
             t.counter_ptr = &counter;
-            t.frame = __cpplet_current_frame();
+            t.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             return t;
         }
         suspend_never initial_suspend() { return {}; }

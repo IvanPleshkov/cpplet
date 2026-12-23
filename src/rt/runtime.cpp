@@ -3,10 +3,12 @@
 // interpreter uses, so both backends compute and print the same digits.
 #include "ir/nan_result.h"
 #include "ir/softfloat.h"
+#include "ir/softmath.h"
 #include "runtime/default_runtime_host.h"
 #include "target/target.h"
 #include "text_format.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +16,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if defined(__has_include)
@@ -223,6 +226,49 @@ ir::SoftParams host_params(target::FloatFormat f) {
     return f == target::FloatFormat::IEEESingle ? ir::soft_binary32_params() : ir::soft_binary64_params();
 }
 
+// Characters and buffers cross as (address, count).
+std::string_view view(const char* p, std::int64_t n) {
+    return p && n > 0 ? std::string_view(p, static_cast<std::size_t>(n)) : std::string_view();
+}
+std::int64_t room(const char* buf, std::int64_t cap) { return buf && cap > 0 ? cap : 0; }
+void* some(void* handle, const char* what) {
+    if (!handle) end_program(std::string("a null ") + what + " handle");
+    return handle;
+}
+
+ir::SoftFloat soft(float v) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    return ir::soft_from_ieee(target::FloatFormat::IEEESingle, bits, host_params(target::FloatFormat::IEEESingle),
+                              target::FloatFormat::IEEESingle);
+}
+ir::SoftFloat soft(double v) {
+    std::uint64_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    return ir::soft_from_ieee(target::FloatFormat::IEEEDouble, bits, host_params(target::FloatFormat::IEEEDouble),
+                              target::FloatFormat::IEEEDouble);
+}
+template <class F, class Bits>
+F machine(const ir::SoftFloat& x) {
+    const Bits bits = static_cast<Bits>(ir::soft_ieee_wide(x, ir::soft_params(x.fmt)).lo);
+    F v;
+    std::memcpy(&v, &bits, sizeof v);
+    return v;
+}
+
+ir::SoftMathResult math(int op, const ir::SoftFloat& a, const ir::SoftFloat& b, const ir::SoftFloat& c, std::int64_t n) {
+    ir::SoftMathResult r;
+    if (!ir::soft_math(op, a, b, c, n, g_target->nan_rules(a.fmt), r)) end_program("an unknown <cmath> operation");
+    return r;
+}
+
+std::int64_t format_float(const ir::SoftFloat& v, int conv, int prec, int flags, char* out, std::int64_t cap) {
+    const std::string s = ir::soft_format(v, static_cast<char>(conv), prec, static_cast<unsigned>(flags));
+    const auto n = static_cast<std::int64_t>(s.size());
+    if (const std::int64_t k = std::min(n, room(out, cap)); k > 0) std::memcpy(out, s.data(), static_cast<std::size_t>(k));
+    return n;
+}
+
 }  // namespace
 
 extern "C" {
@@ -230,6 +276,7 @@ extern "C" {
 // The exception a call left pending. Generated code tests it after calls and
 // takes it before it calls anything else.
 thread_local void* cpl_exc = nullptr;
+static thread_local void* coro_next = nullptr;
 
 void* cpl_allocate(std::size_t size, std::size_t align);
 
@@ -315,6 +362,14 @@ void cpl_catch_end() {
     let_go(e);
 }
 
+// The coroutine this thread resumes next.
+void cpl_coro_transfer(void* handle) { coro_next = handle; }
+void* cpl_coro_next() {
+    void* const h = coro_next;
+    coro_next = nullptr;
+    return h;
+}
+
 // `throw;`
 void* cpl_exc_rethrow() {
     if (exceptions().active.empty()) end_program("`throw;` outside an active exception handler");
@@ -385,11 +440,110 @@ const void* cpl_dynamic_cast(const char* object, const char* vptr, const Rtti* s
 void cpl_memcpy(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }
 void cpl_memmove(void* to, const void* from, std::size_t n) { std::memmove(to, from, n); }
 void cpl_memset(void* to, std::uint32_t c, std::size_t n) { std::memset(to, static_cast<int>(c & 0xff), n); }
-void cpl_write_stdout(const char* p, long n) { host().write_stdout(p, n); }
-void cpl_write_stderr(const char* p, long n) { host().write_stderr(p, n); }
+void cpl_write_stdout(const char* p, std::int64_t n) { host().write_stdout(p, n); }
+void cpl_write_stderr(const char* p, std::int64_t n) { host().write_stderr(p, n); }
 std::uint32_t cpl_read_stdin_byte() { return static_cast<std::uint32_t>(host().read_stdin_byte()); }
 
-// ---- floating point ----
+// ---- the host ----
+
+std::int64_t cpl_time_now() { return host().time_now(); }
+std::int64_t cpl_env_get(const char* name, std::int64_t n, char* buf, std::int64_t cap) {
+    return host().env_get(view(name, n), buf, room(buf, cap));
+}
+int cpl_fs_exists(const char* p, std::int64_t n) { return host().fs_exists(view(p, n)); }
+int cpl_fs_file_type(const char* p, std::int64_t n) { return host().fs_file_type(view(p, n)); }
+std::int64_t cpl_fs_file_size(const char* p, std::int64_t n) { return host().fs_file_size(view(p, n)); }
+std::int64_t cpl_fs_last_write_time(const char* p, std::int64_t n) { return host().fs_last_write_time(view(p, n)); }
+int cpl_fs_create_directory(const char* p, std::int64_t n) { return host().fs_create_directory(view(p, n)); }
+int cpl_fs_create_directories(const char* p, std::int64_t n) { return host().fs_create_directories(view(p, n)); }
+std::int64_t cpl_fs_remove(const char* p, std::int64_t n) { return host().fs_remove(view(p, n)); }
+std::int64_t cpl_fs_remove_all(const char* p, std::int64_t n) { return host().fs_remove_all(view(p, n)); }
+int cpl_fs_rename(const char* from, std::int64_t n, const char* to, std::int64_t m) {
+    return host().fs_rename(view(from, n), view(to, m));
+}
+int cpl_fs_copy_file(const char* from, std::int64_t n, const char* to, std::int64_t m, int options) {
+    return host().fs_copy_file(view(from, n), view(to, m), options);
+}
+std::int64_t cpl_fs_current_path_get(char* buf, std::int64_t cap) { return host().fs_current_path_get(buf, room(buf, cap)); }
+int cpl_fs_current_path_set(const char* p, std::int64_t n) { return host().fs_current_path_set(view(p, n)); }
+std::int64_t cpl_fs_canonical(const char* p, std::int64_t n, char* buf, std::int64_t cap) {
+    return host().fs_canonical(view(p, n), buf, room(buf, cap));
+}
+std::int64_t cpl_fs_absolute(const char* p, std::int64_t n, char* buf, std::int64_t cap) {
+    return host().fs_absolute(view(p, n), buf, room(buf, cap));
+}
+void* cpl_fs_dir_open(const char* p, std::int64_t n) { return host().fs_dir_open(view(p, n)); }
+std::int64_t cpl_fs_dir_next(void* dir, char* buf, std::int64_t cap) {
+    const std::int64_t n = host().fs_dir_next(some(dir, "directory"), buf, room(buf, cap));
+    return n < 0 ? 0 : n;
+}
+void cpl_fs_dir_close(void* dir) { host().fs_dir_close(some(dir, "directory")); }
+void* cpl_file_open(const char* p, std::int64_t n, int mode) { return host().file_open(view(p, n), mode); }
+void cpl_file_close(void* f) { host().file_close(some(f, "file")); }
+std::int64_t cpl_file_read(void* f, char* buf, std::int64_t cap) { return host().file_read(some(f, "file"), buf, room(buf, cap)); }
+std::int64_t cpl_file_write(void* f, const char* p, std::int64_t n) {
+    return host().file_write(some(f, "file"), p, n < 0 ? 0 : n);
+}
+std::int64_t cpl_file_seek(void* f, std::int64_t offset, int whence) { return host().file_seek(some(f, "file"), offset, whence); }
+std::int64_t cpl_file_tell(void* f) { return host().file_tell(some(f, "file")); }
+int cpl_file_eof(void* f) { return host().file_eof(some(f, "file")); }
+void cpl_file_flush(void* f) { host().file_flush(some(f, "file")); }
+
+// ---- floating point: text and <cmath> ----
+
+double cpl_parse_double(const char* p, std::int64_t n, int kind, std::int64_t* result) {
+    std::int64_t consumed = 0;
+    int range_error = 0;
+    const double v = host().parse_double(p, n < 0 ? 0 : n, kind, &consumed, &range_error);
+    result[0] = consumed;
+    result[1] = range_error;
+    return v;
+}
+// What the C library takes for a number, rounded once to `format`.
+Soft cpl_parse_soft(const char* p, std::int64_t n, std::int64_t* result, int format) {
+    const target::FloatFormat f = format_of(format);
+    std::int64_t consumed = 0;
+    int range_error = 0;
+    host().parse_double(p, n < 0 ? 0 : n, 1, &consumed, &range_error);
+    ir::SoftFloat x = ir::soft_from_wide(f, ir::Wide::from_u64(0), false);
+    ir::SoftFlags flags;
+    if (consumed > 0) {
+        if (!ir::soft_parse(view(p, consumed), f, x, &flags)) end_program("a number the C library alone can read");
+        range_error = flags.overflow || (flags.tiny && flags.inexact);
+    }
+    result[0] = consumed;
+    result[1] = range_error;
+    return encode(x);
+}
+
+std::int64_t cpl_format_f32(float v, int conv, int prec, int flags, char* out, std::int64_t cap) {
+    return format_float(soft(v), conv, prec, flags, out, cap);
+}
+std::int64_t cpl_format_f64(double v, int conv, int prec, int flags, char* out, std::int64_t cap) {
+    return format_float(soft(v), conv, prec, flags, out, cap);
+}
+std::int64_t cpl_format_soft(Soft v, int conv, int prec, int flags, char* out, std::int64_t cap, int format) {
+    return format_float(decode(format_of(format), v), conv, prec, flags, out, cap);
+}
+
+float cpl_math_f32(int op, float a, float b, float c, std::int64_t n) {
+    return machine<float, std::uint32_t>(math(op, soft(a), soft(b), soft(c), n).f);
+}
+double cpl_math_f64(int op, double a, double b, double c, std::int64_t n) {
+    return machine<double, std::uint64_t>(math(op, soft(a), soft(b), soft(c), n).f);
+}
+Soft cpl_math_soft(int op, Soft a, Soft b, Soft c, std::int64_t n, int format) {
+    const target::FloatFormat f = format_of(format);
+    return encode(math(op, decode(f, a), decode(f, b), decode(f, c), n).f);
+}
+std::int64_t cpl_math_i_f32(int op, float a, float b, std::int64_t n) { return math(op, soft(a), soft(b), soft(a), n).i; }
+std::int64_t cpl_math_i_f64(int op, double a, double b, std::int64_t n) { return math(op, soft(a), soft(b), soft(a), n).i; }
+std::int64_t cpl_math_i_soft(int op, Soft a, Soft b, std::int64_t n, int format) {
+    const target::FloatFormat f = format_of(format);
+    return math(op, decode(f, a), decode(f, b), decode(f, a), n).i;
+}
+
+// ---- floating point: arithmetic ----
 
 std::uint32_t cpl_nan_f32(std::uint32_t a, std::uint32_t b, std::uint32_t r) {
     return ir::target_nan_bits<std::uint32_t, 23>(g_target->nan_rules(target::FloatFormat::IEEESingle), a, b, r);

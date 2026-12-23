@@ -417,10 +417,28 @@ afterwards the edges nothing can take go, with the blocks behind them.
 
 `lower_coroutines` already turns a coroutine into a frame class and a resume
 function with a state switch, so a suspended coroutine needs no stack of its
-own. What the interpreter adds (finding the resume function, the destroy and
-unwind entries, calling `unhandled_exception`) moves to one generated `resume`
-and one `destroy` function per coroutine. The frame class gets a pointer to its
-resume function on the Tree IR in place of the lookup by name.
+own. What is left is what surrounds the body: finding the resume function, the
+destroy and unwind entries, calling `unhandled_exception`.
+
+- **Operations.** The first word of a frame is the address of two functions of
+  its class, `enter_…` (resume) and `destroy_…`, set by the ramp through
+  `__cpplet_coro_init(frame)`. They call the resume function; an exception out of
+  it destroys the body's objects, goes to `unhandled_exception`, and the final
+  await follows. The interpreter does the same and knows a frame by its address
+  instead.
+- **A handle is the frame's address.** The promise is at a fixed place behind the
+  first two members, which depends on its alignment alone
+  (`coroutine_frame::promise_offset`), so `from_promise` and `promise()` are
+  arithmetic in both backends. The interpreter used to answer "the current
+  frame".
+- **Symmetric transfer nests no calls.** `await_suspend` returning a handle
+  leaves it with `__cpplet_coro_transfer` and the coroutine returns; whoever
+  resumed it resumes that one next.
+- **The frame is freed** by the resume function itself, after the promise and the
+  parameter copies ended: a coroutine may be destroyed inside its own
+  `await_suspend`, so no caller touches the frame afterwards. In the interpreter
+  a handle used later is now a use after free, as it is in C++.
+- **`std::noop_coroutine()`** is a static frame without operations.
 
 ### 6.3 Threads
 
@@ -523,7 +541,7 @@ again.
 | 2 | **Landed.** Classes: layout, constructors, result objects, NSDMI, aggregates, cleanups, `new` / `delete`, statics | tests without virtual functions or exceptions pass | XL |
 | 3 | **Landed.** Virtual functions and bases, RTTI, `dynamic_cast`, member pointers | same, with them | L |
 | 4 | **Landed.** Exceptions | the tests that use `throw` pass | L |
-| 5 | Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
+| 5 | **Landed.** Coroutines, floating point, files, text | the std suite passes, threaded tests aside | L |
 | 5t | Threads: the intrinsics and std/ changes of §6.3 (land first, on the interpreter), then OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
 | 6 | cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
 | 7 | i386 and aarch64 (under qemu); WASM through clang | both corpora pass for the first two | M |
@@ -633,6 +651,32 @@ depends on. It should not move while we lean on it.
   initialisation of an aggregate, or the full-expression that initialises a
   variable, a temporary made after an earlier member, or before the variable, is
   not destroyed in its exact turn. Everything is destroyed once.
+
+### 9.5 What step 5 showed
+
+- **Unit suite through C: 4,844 tests pass** (4,692 after step 4), 118 differ
+  for a listed reason, 37 wait. **std suite: 1,203** (1,115), none
+  differs, 3 wait.
+- **What waits**: threads (step 5t), and about 15 unit tests that name something
+  else, as after step 4.
+- **LIR needed nothing new.** A coroutine is two generated functions around the
+  resume function; files, text and `<cmath>` are calls of the runtime, listed in
+  one table (`kCalls`, src/lir/build_runtime.cpp). `<cmath>` and number text use
+  the compiler's soft-float code, so both backends print and compute the same
+  digits.
+- **Three shortcuts of the interpreter went**, because compiled code cannot take
+  them: "the current frame" behind `from_promise`, a nested call for every
+  symmetric transfer, and frames that were never released. Seven tests had used
+  a frame after its end and were corrected.
+- **Random coroutines against clang++** found no difference that belongs to the
+  C backend. They found three in the ramp, in both backends and older than this
+  step: the promise is constructed before the parameter copies
+  ([dcl.fct.def.coroutine]/13); an exception in the ramp neither destroys what it
+  built nor frees the frame; an aggregate promise that takes the coroutine's
+  parameters constructs a class member twice. A promise's own `operator new` is
+  ignored as well.
+- **One bug of step 4**: a `goto` to a label inside the same handler ended the
+  handler, so it was ended twice.
 
 ## 10. Alternatives
 

@@ -73,15 +73,11 @@ disturb the existing tiers.
    in `build_suspend_protocol` to inspect the picked
    `await_suspend`'s return type and emit the right post-call IR.
 
-5. **`from_promise(p)` standard offsetof path** — `promise()` itself
-   now works (#276): the std header calls `__cpplet_coro_promise(ptr_)`,
-   which the interpreter answers with a pointer to the frame's
-   `promise` slot, and derefs it into the returned `Promise&`. Only
-   the reverse direction is still a shortcut — `from_promise` ignores
-   its argument and reads `__cpplet_current_frame()` instead of doing
-   `&p - offsetof(Frame, promise)`, so it is correct only when called
-   from inside the coroutine (which is where `get_return_object`
-   calls it).
+5. **`from_promise(p)` and `promise()`** — both are address arithmetic since
+   #303 step 5: the promise is at a fixed place in its frame, which
+   depends on its alignment alone (`coroutine_frame::promise_offset`,
+   src/ir/coroutine_frame_layout.h), so either works anywhere, as in
+   compiled C++.
 
 6. **Member-function coroutines** (`struct S { Task f(); }`) — the
    synth pass plants the frame class at namespace scope, which
@@ -504,9 +500,9 @@ declaration next to it so scope-builder registers both uniformly.
    `__frame` — can still read them).
 4. Replaces the resume function's empty body with the rewritten
    prologue + body + epilogue.
-5. Replaces the ramp's body with: allocate frame, set `state=0`,
-   copy each parameter into `__frame->arg_<name>`, call
-   `__cpplet_set_current_frame(__frame)`, evaluate
+5. Replaces the ramp's body with: allocate frame, call
+   `__cpplet_coro_init(__frame)`, set `state=0`,
+   copy each parameter into `__frame->arg_<name>`, evaluate
    `__frame->promise.get_return_object()` into `__ret`, call
    `__<fn>_resume(__frame)`, `return __ret`.
 
@@ -520,29 +516,20 @@ can't leak in via `scope_for`.
 Wired via cpplet-specific intrinsics rather than IR-level indirect
 calls, to keep the IR + interp surface small:
 
-| Intrinsic | Caller | Interp behaviour |
-|-----------|--------|------------------|
-| `__cpplet_set_current_frame(p)` | ramp before `get_return_object` | pushes `p` on a side-channel stack |
-| `__cpplet_current_frame()` | `from_promise` body | returns the top of that stack |
-| `__cpplet_coro_resume(p)` | `handle::resume()` | derives `__<fn>_resume` name from `p`'s frame class, calls it |
-| `__cpplet_coro_done(p)` | `handle::done()` | reads `((Frame*)p)->state == -1` |
+| Intrinsic | Caller | Behaviour |
+|-----------|--------|-----------|
+| `__cpplet_coro_init(p)` | the ramp | the frame at `p` is one of its static class: the interpreter files the address, generated code stores the class's operations in it |
+| `__cpplet_coro_resume(p)` | `handle::resume()`, the ramp | runs the resume function, `unhandled_exception` around it, then every coroutine transferred to |
+| `__cpplet_coro_transfer(p)` | after an `await_suspend` that returns a handle | `p` is resumed next, by whoever resumed this coroutine |
+| `__cpplet_coro_destroy(p)` | `handle::destroy()` | ends the coroutine's objects and frees the frame |
+| `__cpplet_coro_done(p)` | `handle::done()` | `state == -1` |
+| `__cpplet_coro_promise(p, align)`, `__cpplet_coro_from_promise(q, align)` | `promise()`, `from_promise()` | from the frame to its promise and back |
 
-Each is injected by `inject_compiler_builtins` (synth FuncDecl at
-root scope). `lower.cpp::register_cpplet_intrinsic_stubs` synth's
-a matching `ir::Function*` for each so call resolution succeeds.
-The interp's `Interpreter::call` checks `fn.name` against the four
-intrinsic names BEFORE the no-body error, dispatching the
-side-channel behaviour. `lower_call_expr` got a lookup-by-name
-fallback so synth call sites without `resolved_decl` resolve too.
-
-`std/coroutine` was updated: `resume()` / `done()` /
-`from_promise()` for both `coroutine_handle<void>` and
-`coroutine_handle<Promise>` call these intrinsics. `from_promise`
-uses `__cpplet_current_frame()` instead of `__builtin_coro_promise`
-— exact `&promise → frame` offset arithmetic is out of scope for
-this tier (Place-model doesn't track field-to-frame back-pointers
-yet); the pragma is "call `from_promise` from inside
-`get_return_object` and you get a valid handle."
+`inject_compiler_builtins` declares them at root scope, and
+`register_cpplet_intrinsic_stubs` makes an `ir::Function` for each. Which
+function is which operation is `Function::intrinsic`; the interpreter
+(cps_interp.cpp) and the C backend (src/lir/build_coroutine.cpp,
+docs/design/codegen.md §6.2) both implement them.
 
 ### Tier 2d — State machine (✅ shipped)
 

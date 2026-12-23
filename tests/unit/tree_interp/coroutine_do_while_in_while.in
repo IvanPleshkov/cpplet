@@ -16,7 +16,7 @@ struct suspend_always {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 
 struct Gen {
@@ -26,7 +26,7 @@ struct Gen {
         int current;
         Gen get_return_object() {
             Gen g;
-            g.frame = __cpplet_current_frame();
+            g.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             g.current_ptr = &current;
             return g;
         }

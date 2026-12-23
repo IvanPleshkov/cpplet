@@ -313,14 +313,18 @@ void append_await_suspend(NodePtr call, SuspendResult kind, Node& if_body,
             return;
         }
         case SuspendResult::Handle:
-            // `aw.await_suspend(h).resume(); return;` — the returned
-            // coroutine is resumed with this one already suspended (its
-            // state stored above), so resuming THIS coroutine through the
-            // handle re-enters the resume function at the label.
-            if_body.children.push_back(
-                make_method_call_stmt(std::move(call), "resume", {}, src));
+        {
+            // `__cpplet_coro_transfer(aw.await_suspend(h).address());
+            // return;` — whoever resumed this coroutine resumes the
+            // returned one next, so a chain of transfers takes no stack
+            // ([expr.await]/5.1.1, its note).
+            std::vector<NodePtr> to;
+            to.push_back(make_call(make_member_access(std::move(call), "address", src), {}, src));
+            if_body.children.push_back(make_expr_stmt(
+                make_call(make_name_ref("__cpplet_coro_transfer", src), std::move(to), src), src));
             if_body.children.push_back(make_return_stmt(nullptr, src));
             return;
+        }
     }
 }
 
@@ -6064,15 +6068,25 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         return apply_operator_co_await(st, std::move(call), t, src, operator_scope);
     };
 
-    // `{ <promise ends>; <parameter copies end, in reverse order>; }` —
+    // `{ __frame->state = kStateDestroyed; <promise ends>; <parameter copies
+    // end, in reverse order>; <the storage goes>; }` —
     // the objects of the coroutine state itself ([dcl.fct.def.coroutine]
     // /13: the copies' lifetime ends right after the promise's), which
     // end when the state is destroyed: by `destroy()` (#2688) and when
     // control flows off the end of the coroutine (#2992, /11).
     // One statement: an exception out of one destructor leaves the others
-    // to run under it (#3212).
+    // to run under it (#3212); the state tells the caller that these were
+    // reached. The storage goes here and not in the caller: a coroutine may
+    // be destroyed while its own `await_suspend` runs.
     auto state_objects_end = [&]() {
         auto blk = make_block(src);
+        auto destroyed = make_node(NodeKind::BinaryOp, src);
+        destroyed->punct_id = PunctuatorId::Assign;
+        destroyed->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        destroyed->children.push_back(make_state_value(
+            static_cast<int>(coroutine_frame::kStateDestroyed), src));
+        blk->children.push_back(make_expr_stmt(std::move(destroyed), src));
         auto end = make_node(NodeKind::ExprStmt, src);
         end->ends_spilled_local = true;
         auto end_member = [&](std::string_view member) {
@@ -6083,6 +6097,10 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
             end_member(*it);
         blk->children.push_back(std::move(end));
+        auto release = make_node(NodeKind::DeleteExpr, src);
+        release->ends_spilled_local = true;
+        release->children.push_back(frame_ref(frame_param, src));
+        blk->children.push_back(make_expr_stmt(std::move(release), src));
         return blk;
     };
 
@@ -6182,19 +6200,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         {
             auto if_destroy = make_node(NodeKind::IfStmt, src);
             if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
-            // `__frame->state = kStateDestroyed;` first: the entry is not
-            // entered again once the state's own objects are being
-            // destroyed (#3212).
-            auto done = make_node(NodeKind::BinaryOp, src);
-            done->punct_id = PunctuatorId::Assign;
-            done->children.push_back(
-                make_arrow_access(frame_ref(frame_param, src), "state", src));
-            done->children.push_back(make_state_value(
-                static_cast<int>(coroutine_frame::kStateDestroyed), src));
-            auto objects = state_objects_end();
-            objects->children.insert(objects->children.begin(),
-                                     make_expr_stmt(std::move(done), src));
-            if_destroy->children.push_back(std::move(objects));
+            if_destroy->children.push_back(state_objects_end());
             body->children.push_back(std::move(if_destroy));
         }
         body->children.push_back(make_return_stmt(nullptr, src));
@@ -6493,7 +6499,6 @@ bool destruction_does_nothing(SymbolTable& st, const Node* t, const Scope* at) {
 //   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
 //   __frame->state = 0;
 //   [#2626: __frame->promise = <promise_type __promise(*this?, copies…)>;]
-//   __cpplet_set_current_frame(__frame);
 //   R __ret = __frame->promise.get_return_object();
 //   __<fn>_resume(__frame);
 //   return __ret;
@@ -6527,6 +6532,14 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     out->children.push_back(std::move(frame_var));
     Declaration* ramp_frame =
         register_local(st, func_scope, st.intern("__frame"), frame_var_ref);
+
+    // 1a. __cpplet_coro_init(__frame);  — the frame is one of this class
+    {
+        std::vector<NodePtr> args;
+        args.push_back(frame_ref(ramp_frame, src));
+        out->children.push_back(make_expr_stmt(
+            make_call(make_name_ref("__cpplet_coro_init", src), std::move(args), src), src));
+    }
 
     // 2. __frame->state = 0;
     {
@@ -6657,17 +6670,7 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         out->children.push_back(make_expr_stmt(std::move(assign), src));
     }
 
-    // 3. __cpplet_set_current_frame(__frame);
-    {
-        std::vector<NodePtr> args;
-        args.push_back(frame_ref(ramp_frame, src));
-        auto call = make_call(
-            make_name_ref(st.intern("__cpplet_set_current_frame"), src),
-            std::move(args), src);
-        out->children.push_back(make_expr_stmt(std::move(call), src));
-    }
-
-    // 4. R __ret = __frame->promise.get_return_object();
+    // 3. R __ret = __frame->promise.get_return_object();
     auto return_type_clone = deep_copy(*fd.children[0]);
     auto ret_init = make_call(
         make_member_access(promise_ref(ramp_frame, src),
@@ -6681,7 +6684,7 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     Declaration* ramp_ret =
         register_local(st, func_scope, st.intern("__ret"), ret_var_ref);
 
-    // 5. __cpplet_coro_resume(__frame);
+    // 4. __cpplet_coro_resume(__frame);
     //    Routes the initial resume through the same intrinsic
     //    `handle.resume()` uses, so the interp's implicit
     //    `try { body } catch (...) { promise.unhandled_exception(); }`
@@ -6696,7 +6699,7 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         out->children.push_back(make_expr_stmt(std::move(call), src));
     }
 
-    // 6. return __ret;
+    // 5. return __ret;
     auto ret_ref = make_name_ref(ramp_ret->name, src);
     ret_ref->resolved_decl = ramp_ret;
     out->children.push_back(make_return_stmt(std::move(ret_ref), src));
@@ -8041,6 +8044,7 @@ NodePtr make_promise_type_ref(const Node& return_type) {
 // Build the synthesised frame class:
 //
 //   struct __CoroFrame_<fn> {
+//       void* __ops;
 //       int state;
 //       R::promise_type promise;
 //       <Owner>* __this;        // member coroutines only
@@ -8081,12 +8085,16 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
         return vd;
     };
 
-    // The first members' order is the interpreter's contract
-    // (coroutine_frame_layout.h): state, promise, then `__this`.
-    // int state;
-    static_assert(coroutine_frame::kState == 0 && coroutine_frame::kPromise == 1
-                      && coroutine_frame::kThis == 2,
-                  "build_frame_class declares state, promise, __this in this order");
+    // The first members' order is the backends' contract
+    // (coroutine_frame_layout.h): __ops, state, promise, then `__this`.
+    static_assert(coroutine_frame::kOps == 0 && coroutine_frame::kState == 1
+                      && coroutine_frame::kPromise == 2 && coroutine_frame::kThis == 3,
+                  "build_frame_class declares __ops, state, promise, __this in this order");
+    auto void_t = make_node(NodeKind::BuiltinType, src);
+    void_t->keyword_id = KeywordId::Void;
+    auto ops_t = make_node(NodeKind::PointerType, src);
+    ops_t->children.push_back(std::move(void_t));
+    body->children.push_back(make_field(std::move(ops_t), "__ops"));
     auto int_t = std::make_unique<Node>();
     int_t->kind = NodeKind::BuiltinType;
     int_t->keyword_id = KeywordId::Int;

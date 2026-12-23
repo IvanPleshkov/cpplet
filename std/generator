@@ -29,10 +29,9 @@ public:
     class promise_type {
     public:
         yielded current;
-        void* frame_ptr;
         generator get_return_object() noexcept {
             generator g;
-            g.coro_ = __cpplet_current_frame();
+            g.coro_ = coroutine_handle<promise_type>::from_promise(*this).address();
             g.current_ptr_ = &current;
             return g;
         }

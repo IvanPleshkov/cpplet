@@ -927,7 +927,7 @@ void FunctionBuilder::delete_object(const IrNode& n) {
         ir::Deallocation d = mb_.alloc.object_delete(t, n.callee);
         if (d.fn && !d.fn->body) d = {};
         const auto free = [&] { call_deallocation(d, p, constant(pint, static_cast<std::int64_t>(size)), t, &n); };
-        guarded(free, [&] { destroy(o, &n); });
+        if (!n.bool_value) guarded(free, [&] { destroy(o, &n); });
         free();
     }
     jump(done);

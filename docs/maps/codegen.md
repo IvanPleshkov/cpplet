@@ -1,7 +1,7 @@
 # Code generation — module map (2026-12-23)
 
-Design and reasons: docs/design/codegen.md. State: step 4 (everything but
-coroutines, threads, files and floating-point functions and text). A construct without a translation is
+Design and reasons: docs/design/codegen.md. State: step 5 (everything but
+threads). A construct without a translation is
 refused by name, never approximated.
 
 ## Flow
@@ -26,14 +26,17 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   (a job list from `main`; numbers are discovery order), data bytes and
   relocations, constants (through `ir::ConstantEvaluator`, the only evaluator),
   `init`.
-- src/lir/build_expr.cpp values, places, calls, intrinsics · build_scalar.cpp
+- src/lir/build_expr.cpp values, places, calls · build_scalar.cpp
   arithmetic and conversions · build_stmt.cpp statements, declarations,
   contract checks · build_object.cpp class and array objects: where a result is
   built, copies, aggregates, default member initialisers, constructors, `new`
   and `delete` · build_poly.cpp vtables, thunks, construction tables, RTTI,
   virtual calls, conversions to bases · build_member_ptr.cpp pointers to
   members · build_scope.cpp cleanups: what each way out of a scope destroys ·
-  build_exception.cpp `throw`, handlers, landing pads.
+  build_exception.cpp `throw`, handlers, landing pads · build_coroutine.cpp
+  what surrounds a coroutine's body · build_runtime.cpp the operations std/
+  leaves to the implementation, as calls of the runtime (`kCalls`: one line per
+  operation, with the machine types the runtime function takes).
 - src/lir/unwind.cpp — `settle`, after the building: which calls can throw, and
   what goes when they cannot.
 - src/ir/object_init.h, allocation.h, result_lend.h, exception_rules.h — the decisions about
@@ -121,8 +124,22 @@ compiles it with `cc`, links `build/rt/<triple>/libcpplet_rt.a`, runs it.
   registers (`own_flag`) wherever a pad might ask. `settle` removes what is not
   needed; do not try to be clever earlier.
 
+## Coroutines
+
+- **`enter_…` and `destroy_…`** (`coroutine_operation`) are the two operations of
+  a frame class, in a data object whose address is the frame's first word. Both
+  end alike when the body throws; they read the frame's state after an exception
+  but never after a normal return, when the frame may be gone.
+- **`coro_resume` and `coro_destroy`** are one function each per program. They
+  loop over `cpl_coro_next()`, the coroutine control was transferred to.
+- The order of the first frame members and the state values are in
+  src/ir/coroutine_frame_layout.h, for the lowering and both backends.
+
 ## Landmines
 
+- A scope knows the statement it spans (`Scope::block`), which `go` searches for
+  the label of a `goto`. A new kind of scope without one looks like a
+  full-expression, and a jump inside it would end it.
 - Boundaries are checked by `tools/check-layers.sh` (CI): src/lir/ includes no
   parser/ or semantics/, src/backends/c/ no ir/.
 - The generated C must hold no undefined behaviour of C: memory goes through

@@ -1,0 +1,463 @@
+const $0:coroutine___g_resume size 16 align 8 = 0 [0: @4:enter___g_resume] [8: @5:destroy___g_resume]
+const $1:thrown_int size 16 align 8 = 0 [0: $2:text]
+const $2:text size 4 align 1 = 69 6e 74 0..
+func @0:main() -> i32
+  slot s0 size 8 align 8 ; t
+bb0:
+  %0 = slot_addr s0
+  %1 = const i32 1
+  call @1:g(%0, %1) unwind bb2
+  %4 = slot_addr s0
+  %5 = load ptr [%4]
+  call @2:coro_resume(%5) unwind bb2
+  %6 = slot_addr s0
+  %7 = load ptr [%6]
+  call @3:coro_destroy(%7) unwind bb2
+  %8 = const i32 42
+  ret %8
+bb1:
+  %2 = const ptr null
+  rt cpl_exc_terminate(%3, %2)
+  unreachable
+bb2:
+  %3 = exc_take
+  br bb1
+func @1:g(%0: ptr, %1: i32)
+  slot s0 size 4 align 4 ; n
+  slot s1 size 8 align 8 ; __ret
+bb0:
+  %3 = const ptr null
+  %2 = slot_addr s0
+  store i32 [%2], %1
+  %4 = const i64 24
+  %5 = const i64 16
+  %6 = rt cpl_allocate(%4, %5)
+  %3 = copy ptr %6
+  %7 = copy ptr %3
+  %8 = data_addr $0:coroutine___g_resume
+  store ptr [%7], %8
+  %9 = const i32 0
+  %10 = copy ptr %3
+  store i32 [%10 + 8], %9
+  %11 = slot_addr s0
+  %12 = load i32 [%11]
+  %13 = copy ptr %3
+  store i32 [%13 + 16], %12
+  %14 = slot_addr s1
+  %15 = copy ptr %3
+  %16 = const i64 12
+  %17 = ptr_add ptr %15, %16
+  call @6:get_return_object(%14, %17)
+  %18 = copy ptr %3
+  call @2:coro_resume(%18) unwind bb1
+  %19 = slot_addr s1
+  mem_move %0, %19, 8
+  ret
+bb1:
+  resume
+func @2:coro_resume(%0: ptr)
+bb0:
+  br bb1
+bb1:
+  %1 = load ptr [%0]
+  %2 = const ptr null
+  %3 = ne ptr %1, %2
+  cond_br %3, bb2, bb4
+bb2:
+  %4 = const i32 -1
+  %5 = load i32 [%0 + 8]
+  %6 = ne i32 %5, %4
+  cond_br %6, bb3, bb4
+bb3:
+  %7 = load ptr [%1]
+  call_ptr %7(%0) unwind bb6
+  br bb4
+bb4:
+  %8 = rt cpl_coro_next()
+  %9 = const ptr null
+  %10 = ne ptr %8, %9
+  cond_br %10, bb7, bb5
+bb5:
+  ret
+bb6:
+  resume
+bb7:
+  %0 = copy ptr %8
+  br bb1
+func @3:coro_destroy(%0: ptr)
+bb0:
+  br bb1
+bb1:
+  %1 = load ptr [%0]
+  %2 = const ptr null
+  %3 = ne ptr %1, %2
+  cond_br %3, bb2, bb4
+bb2:
+  br bb3
+bb3:
+  %4 = load ptr [%1 + 8]
+  call_ptr %4(%0) unwind bb6
+  br bb4
+bb4:
+  %5 = rt cpl_coro_next()
+  %6 = const ptr null
+  %7 = ne ptr %5, %6
+  cond_br %7, bb7, bb5
+bb5:
+  ret
+bb6:
+  resume
+bb7:
+  call @2:coro_resume(%5) unwind bb6
+  br bb5
+func @4:enter___g_resume(%0: ptr)
+bb0:
+  call @7:__g_resume(%0) unwind bb3
+  br bb2
+bb1:
+  %2 = const i32 -5
+  %3 = load i32 [%0 + 8]
+  %4 = eq i32 %3, %2
+  cond_br %4, bb5, bb4
+bb2:
+  ret
+bb3:
+  %1 = exc_take
+  br bb1
+bb4:
+  %5 = const i32 -2
+  %6 = const i64 8
+  %7 = ptr_add ptr %0, %6
+  store i32 [%7], %5
+  call @7:__g_resume(%0) unwind bb8
+  %10 = const i32 -1
+  %11 = const i64 8
+  %12 = ptr_add ptr %0, %11
+  store i32 [%12], %10
+  rt cpl_catch_begin(%1)
+  %13 = const i64 12
+  %14 = ptr_add ptr %0, %13
+  call @8:unhandled_exception(%14)
+  rt cpl_catch_end() unwind bb9
+  %15 = const i32 -4
+  %16 = const i64 8
+  %17 = ptr_add ptr %0, %16
+  store i32 [%17], %15
+  call @7:__g_resume(%0) unwind bb9
+  br bb2
+bb5:
+  br bb6
+bb6:
+  resume %1
+bb7:
+  %8 = const ptr null
+  rt cpl_exc_terminate(%9, %8)
+  unreachable
+bb8:
+  %9 = exc_take
+  br bb7
+bb9:
+  resume
+func @5:destroy___g_resume(%0: ptr)
+bb0:
+  %1 = load i32 [%0 + 8]
+  %2 = const i32 0
+  %3 = slt i32 %2, %1
+  cond_br %3, bb1, bb2
+bb1:
+  %4 = const i32 -1000
+  %5 = sub i32 %4, %1
+  %6 = const i64 8
+  %7 = ptr_add ptr %0, %6
+  store i32 [%7], %5
+  br bb3
+bb2:
+  %8 = const i32 -3
+  %9 = const i64 8
+  %10 = ptr_add ptr %0, %9
+  store i32 [%10], %8
+  br bb3
+bb3:
+  call @7:__g_resume(%0) unwind bb6
+  br bb5
+bb4:
+  %12 = const i32 -5
+  %13 = load i32 [%0 + 8]
+  %14 = eq i32 %13, %12
+  cond_br %14, bb8, bb7
+bb5:
+  ret
+bb6:
+  %11 = exc_take
+  br bb4
+bb7:
+  %15 = const i32 -2
+  %16 = const i64 8
+  %17 = ptr_add ptr %0, %16
+  store i32 [%17], %15
+  call @7:__g_resume(%0) unwind bb11
+  %20 = const i32 -1
+  %21 = const i64 8
+  %22 = ptr_add ptr %0, %21
+  store i32 [%22], %20
+  rt cpl_catch_begin(%11)
+  %23 = const i64 12
+  %24 = ptr_add ptr %0, %23
+  call @8:unhandled_exception(%24)
+  rt cpl_catch_end() unwind bb12
+  %25 = const i32 -4
+  %26 = const i64 8
+  %27 = ptr_add ptr %0, %26
+  store i32 [%27], %25
+  call @7:__g_resume(%0) unwind bb12
+  br bb5
+bb8:
+  br bb9
+bb9:
+  resume %11
+bb10:
+  %18 = const ptr null
+  rt cpl_exc_terminate(%19, %18)
+  unreachable
+bb11:
+  %19 = exc_take
+  br bb10
+bb12:
+  resume
+func @6:get_return_object(%0: ptr, %1: ptr)
+bb0:
+  %2 = copy ptr %1
+  %3 = const i64 1
+  %4 = const i64 -12
+  %5 = ptr_add ptr %2, %4
+  store ptr [%0], %5
+  ret
+func @7:__g_resume(%0: ptr)
+bb0:
+  %1 = copy ptr %0
+  %2 = load i32 [%1 + 8]
+  %3 = const i32 1
+  %4 = neg i32 %3
+  %5 = eq i32 %2, %4
+  cond_br %5, bb1, bb2
+bb1:
+  ret
+bb2:
+  %6 = copy ptr %0
+  %7 = load i32 [%6 + 8]
+  %8 = const i32 1000
+  %9 = neg i32 %8
+  %10 = sle i32 %7, %9
+  cond_br %10, bb3, bb4
+bb3:
+  %11 = const i32 3
+  %12 = neg i32 %11
+  %13 = copy ptr %0
+  store i32 [%13 + 8], %12
+  br bb4
+bb4:
+  %15 = copy ptr %0
+  %16 = load i32 [%15 + 8]
+  %17 = const i32 2
+  %18 = neg i32 %17
+  %19 = eq i32 %16, %18
+  %14 = copy i8 %19
+  cond_br %19, bb8, bb7
+bb5:
+  %25 = copy ptr %0
+  %26 = load i32 [%25 + 8]
+  %27 = const i32 3
+  %28 = neg i32 %27
+  %29 = eq i32 %26, %28
+  cond_br %29, bb9, bb10
+bb6:
+  %37 = copy ptr %0
+  %38 = load i32 [%37 + 8]
+  %39 = const i32 4
+  %40 = neg i32 %39
+  %41 = eq i32 %38, %40
+  cond_br %41, bb13, bb14
+bb7:
+  %20 = copy ptr %0
+  %21 = load i32 [%20 + 8]
+  %22 = const i32 3
+  %23 = neg i32 %22
+  %24 = eq i32 %21, %23
+  %14 = copy i8 %24
+  br bb8
+bb8:
+  cond_br %14, bb5, bb6
+bb9:
+  %30 = const i32 5
+  %31 = neg i32 %30
+  %32 = copy ptr %0
+  store i32 [%32 + 8], %31
+  %33 = copy ptr %0
+  %34 = const ptr null
+  %35 = ne ptr %33, %34
+  cond_br %35, bb11, bb12
+bb10:
+  ret
+bb11:
+  %36 = const i64 24
+  rt cpl_release(%33)
+  br bb12
+bb12:
+  br bb10
+bb13:
+  br bb15
+bb14:
+  %42 = copy ptr %0
+  %43 = load i32 [%42 + 8]
+  %44 = const i32 1
+  %45 = eq i32 %43, %44
+  cond_br %45, bb16, bb17
+bb15:
+  %84 = const i32 1
+  %85 = neg i32 %84
+  %86 = copy ptr %0
+  store i32 [%86 + 8], %85
+  %87 = copy ptr %0
+  %88 = const i64 21
+  %89 = ptr_add ptr %87, %88
+  %90 = copy ptr %0
+  %91 = const i64 12
+  %92 = ptr_add ptr %90, %91
+  call @14:final_suspend(%89, %92)
+  %93 = copy ptr %0
+  %94 = const i64 21
+  %95 = ptr_add ptr %93, %94
+  %96 = call @10:await_ready(%95)
+  %97 = const i8 0
+  %98 = ne i8 %96, %97
+  cond_br %98, bb28, bb29
+bb16:
+  br bb18
+bb17:
+  %46 = copy ptr %0
+  %47 = load i32 [%46 + 8]
+  %48 = const i32 2
+  %49 = eq i32 %47, %48
+  cond_br %49, bb19, bb20
+bb18:
+  %69 = copy ptr %0
+  %70 = const i64 20
+  %71 = ptr_add ptr %69, %70
+  call @12:await_resume(%71)
+  %72 = copy ptr %0
+  %73 = load i32 [%72 + 16]
+  %74 = const i32 1
+  %75 = eq i32 %73, %74
+  cond_br %75, bb26, bb27
+bb19:
+  br bb21
+bb20:
+  %50 = copy ptr %0
+  %51 = const i64 20
+  %52 = ptr_add ptr %50, %51
+  %53 = copy ptr %0
+  %54 = const i64 12
+  %55 = ptr_add ptr %53, %54
+  call @9:initial_suspend(%52, %55)
+  %57 = copy ptr %0
+  %58 = const i64 20
+  %59 = ptr_add ptr %57, %58
+  %60 = call @10:await_ready(%59)
+  %61 = const i8 0
+  %62 = ne i8 %60, %61
+  cond_br %62, bb23, bb24
+bb21:
+  %106 = copy ptr %0
+  %107 = const i64 21
+  %108 = ptr_add ptr %106, %107
+  call @12:await_resume(%108)
+  %109 = const i32 5
+  %110 = neg i32 %109
+  %111 = copy ptr %0
+  store i32 [%111 + 8], %110
+  %112 = copy ptr %0
+  %113 = const ptr null
+  %114 = ne ptr %112, %113
+  cond_br %114, bb31, bb32
+bb22:
+  resume %56
+bb23:
+  br bb25
+bb24:
+  %63 = const i32 1
+  %64 = copy ptr %0
+  store i32 [%64 + 8], %63
+  %65 = copy ptr %0
+  %66 = const i64 20
+  %67 = ptr_add ptr %65, %66
+  %68 = copy ptr %0
+  call @11:await_suspend(%67, %68)
+  ret
+bb25:
+  br bb18
+bb26:
+  %76 = const i64 4
+  %77 = const i64 4
+  %78 = data_addr $1:thrown_int
+  %79 = rt cpl_exc_allocate(%76, %77, %78)
+  %80 = const i32 1
+  store i32 [%79], %80
+  rt cpl_exc_throw(%79)
+  %56 = copy ptr %79
+  br bb22
+bb27:
+  %81 = copy ptr %0
+  %82 = const i64 12
+  %83 = ptr_add ptr %81, %82
+  call @13:return_void(%83)
+  br bb15
+bb28:
+  br bb30
+bb29:
+  %99 = const i32 1
+  %100 = neg i32 %99
+  %101 = copy ptr %0
+  store i32 [%101 + 8], %100
+  %102 = copy ptr %0
+  %103 = const i64 21
+  %104 = ptr_add ptr %102, %103
+  %105 = copy ptr %0
+  call @11:await_suspend(%104, %105)
+  ret
+bb30:
+  br bb21
+bb31:
+  %115 = const i64 24
+  rt cpl_release(%112)
+  br bb32
+bb32:
+  ret
+func @8:unhandled_exception(%0: ptr)
+bb0:
+  ret
+func @9:initial_suspend(%0: ptr, %1: ptr)
+bb0:
+  ret
+func @10:await_ready(%0: ptr) -> i8
+bb0:
+  %1 = const i8 0
+  %2 = const i8 0
+  %3 = ne i8 %1, %2
+  ret %3
+func @11:await_suspend(%0: ptr, %1: ptr)
+bb0:
+  ret
+func @12:await_resume(%0: ptr)
+bb0:
+  ret
+func @13:return_void(%0: ptr)
+bb0:
+  ret
+func @14:final_suspend(%0: ptr, %1: ptr)
+bb0:
+  ret
+func @15:init()
+bb0:
+  ret
+init @15:init
+entry @0:main

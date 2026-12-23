@@ -1,17 +1,30 @@
 #pragma once
 
+#include "target/target.h"
+
 #include <cstddef>
+#include <cstdint>
 
 // #2300 T7d-1 — the ORDER of the members of a coroutine frame class, a
 // contract between the coroutine lowering (lower_coroutines.cpp
 // `build_frame_class`, which declares them in this order, ahead of the
-// parameters and locals) and the interpreter's coroutine intrinsics, which
+// parameters and locals) and the backends' coroutine operations, which
 // read them by POSITION — never by member name (target-abi.md §6, V8).
 // The frame class has no base, so a position is its IR field index.
 namespace coroutine_frame {
-constexpr std::size_t kState = 0;     // int: the resume point, -1 when done
-constexpr std::size_t kPromise = 1;   // the promise object
-constexpr std::size_t kThis = 2;      // `Owner*`, member coroutines only
+constexpr std::size_t kOps = 0;       // void*: the coroutine's operations in
+                                      // generated code (the interpreter knows
+                                      // a frame by its address)
+constexpr std::size_t kState = 1;     // int: the resume point, -1 when done
+constexpr std::size_t kPromise = 2;   // the promise object
+constexpr std::size_t kThis = 3;      // `Owner*`, member coroutines only
+// Where the promise is in its frame: what `coroutine_handle<P>` needs to go
+// from one to the other knowing `P` alone (std/coroutine).
+inline std::uint64_t promise_offset(const ::target::TargetInfo& t, std::uint64_t promise_align) {
+    const std::uint64_t before = std::uint64_t{t.pointer_rep(::target::AddressSpace::Data).size}
+                                 + t.int_rep(::target::IntKind::Int).size;
+    return (before + promise_align - 1) / promise_align * promise_align;
+}
 // #2613 — the `state` VALUE that makes the resume function run its unwind
 // entry (lower_coroutines.cpp `build_resume_body`): destroy the frame's
 // alive locals and return. Set by the interpreter for an exception

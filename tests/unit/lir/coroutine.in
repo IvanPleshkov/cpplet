@@ -1,0 +1,31 @@
+// The operations of a coroutine: `enter_…` takes an exception out of the body
+// to `unhandled_exception`, `destroy_…` destroys the state; a handle reaches
+// them through the first word of its frame (docs/design/codegen.md §6.2).
+struct Suspend {
+    bool await_ready() noexcept { return false; }
+    void await_suspend(void*) noexcept {}
+    void await_resume() noexcept {}
+};
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
+void __cpplet_coro_resume(void* frame);
+void __cpplet_coro_destroy(void* frame);
+struct Task {
+    void* frame;
+    struct promise_type {
+        Task get_return_object() { return {__cpplet_coro_from_promise(this, alignof(promise_type))}; }
+        Suspend initial_suspend() noexcept { return {}; }
+        Suspend final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+Task g(int n) {
+    if (n == 1) throw 1;
+    co_return;
+}
+int main() {
+    Task t = g(1);
+    __cpplet_coro_resume(t.frame);
+    __cpplet_coro_destroy(t.frame);
+    return 42;
+}

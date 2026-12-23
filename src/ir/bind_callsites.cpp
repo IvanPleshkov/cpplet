@@ -1801,7 +1801,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     }
     // Fallback for synth call sites that don't pre-populate
     // `resolved_decl` (e.g. `lower_coroutines` emitting
-    // `__cpplet_set_current_frame(__frame)`): walk the scope
+    // `__cpplet_coro_init(__frame)`): walk the scope
     // chain by name. Filter the candidate set by arity when
     // we know the call's argument count — a class with two
     // overloads (e.g. `compare(X)` + `compare(int, X)`)

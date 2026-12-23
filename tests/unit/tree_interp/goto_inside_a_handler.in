@@ -1,0 +1,46 @@
+// A `goto` whose label is in the same handler does not leave the handler
+// ([except.handle]/7 — it is active until control leaves it): `throw;`
+// after the jump still finds the exception, and the exception object is
+// destroyed once.
+int alive = 0;
+struct E {
+    int v;
+    E(int x) : v(x) { ++alive; }
+    E(const E& o) : v(o.v) { ++alive; }
+    ~E() { --alive; }
+};
+int f(int m) {
+    int n = 0;
+    try { throw E(3); }
+    catch (const E& e) {
+        if (m) goto skip;
+        n += 100;
+    skip:
+        n += e.v;
+        if (alive != 1) return -1;
+    again:
+        if (n % 10 < 6) { ++n; goto again; }
+    }
+    return n;
+}
+int g(int m) {
+    try {
+        try { throw E(4); }
+        catch (E& e) {
+            if (m) goto out;
+            e.v = 9;
+        out:
+            throw;
+        }
+    } catch (E& e) { return e.v; }
+    return -1;
+}
+int main() {
+    if (f(0) != 106) return 50;
+    if (f(1) != 6) return 51;
+    if (alive != 0) return 52;
+    if (g(0) != 9) return 53;
+    if (g(1) != 4) return 54;
+    if (alive != 0) return 55;
+    return 42;
+}

@@ -14,6 +14,7 @@
               (Scope Block)))))))
   (Decl Type __CoroFrame_uses_co_return
     (Scope Class
+      (Decl Variable __ops)
       (Decl Variable promise)
       (Decl Variable state)))
   (Decl Function __uses_co_return_resume
@@ -25,6 +26,7 @@
       (Scope Block)))
   (Decl Type __CoroFrame_uses_co_yield
     (Scope Class
+      (Decl Variable __ops)
       (Decl Variable promise)
       (Decl Variable state)))
   (Decl Function __uses_co_yield_resume
@@ -44,6 +46,7 @@
     (Scope Class
       (Decl Type __CoroFrame___lambda_0_operator_28_29
         (Scope Class
+          (Decl Variable __ops)
           (Decl Variable __this)
           (Decl Variable promise)
           (Decl Variable state)))

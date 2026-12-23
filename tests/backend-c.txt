@@ -7,6 +7,7 @@
 # --- An unspecified value the interpreter pins to its own.
 tests/unit/tree_interp/t7b_global_address_determinism.in pins the interpreter's own addresses
 tests/unit/tree_interp/t7a_heap_first_fit_quarantine.in pins the order the interpreter's heap reuses addresses in
+tests/unit/tree_interp/target_t7b_host_handle_index.in pins the interpreter's own file handles
 tests/unit/tree_interp/exception_ptr_handle_slots_recycled.in pins the interpreter's numbering of exception objects
 
 # --- Undefined or erroneous behaviour: the interpreter reports it, generated
@@ -23,6 +24,9 @@ tests/unit/tree_interp/t7c2d_ub_array_new_storage_freed_ctor_diagnosed.in undefi
 tests/unit/tree_interp/t7c2d_ub_array_new_storage_freed_diagnosed.in undefined: frees the storage an object is being built in
 tests/unit/tree_interp/t7c_ub_catch_cref_temporary_after_handler_diagnosed.in undefined: reads an object after its lifetime
 tests/unit/tree_interp/t7d4r1_ub_catch_cref_temporary_outlives_handler_diagnosed.in undefined: reads an object after its lifetime
+tests/unit/tree_interp/t7b_ub_closed_file_handle_diagnosed.in undefined: reads a closed file
+tests/unit/tree_interp/t7b_ub_forged_file_handle_diagnosed.in undefined: reads a file through a pointer that names none
+tests/unit/tree_interp/t7b_ub_handle_arith_diagnosed.in undefined: steps from one file's handle to another's
 tests/unit/tree_interp/t7a_ub_forged_fn_ptr_diagnosed.in undefined: calls a pointer that names no function
 tests/unit/tree_interp/t7a_ub_read_code_as_data_diagnosed.in undefined: reads a function's code
 tests/unit/tree_interp/t7a_ub_write_string_literal_diagnosed.in undefined: writes to a string literal
@@ -124,5 +128,5 @@ tests/unit/tree_interp/t7d3_ub_vbase_member_wrong_type_diagnosed.in undefined: a
 tests/unit/tree_interp/t7d3_ub_vcall_after_explicit_destructor_diagnosed.in undefined: uses an object after its lifetime
 tests/unit/tree_interp/target_t6s5_member_function_pointer_arm_odd_code.in@aarch64-unknown-linux-gnu undefined there: calls through bytes that are no pointer to member function
 
-@passed tests/unit 4692
-@passed tests/std 1115
+@passed tests/unit 4844
+@passed tests/std 1203

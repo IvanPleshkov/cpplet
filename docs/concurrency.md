@@ -95,7 +95,7 @@ unchanged, only control reified.
 | frame stack (`frames_`) | heap (`heap_`, `heap_array_count_`) |
 | exception rethrow stack (`active_exceptions_`) | globals (`globals_`) |
 | caught-by-ref storage (`exception_storage_`) | function statics (`static_locals_`) |
-| coroutine frame cursor (`coro_current_frame_`) | string pool (`string_pool_*`) |
+| the coroutine transferred to (`coro_next_`) | string pool (`string_pool_*`) |
 
 A **Thread** = {frame stack, kont stack, value reg, exception stacks,
 coro cursor}. The **Process** owns shared memory. The scheduler runs one
@@ -121,7 +121,7 @@ tractable. Significant work, but mechanical.
 
 ### 4.2 Coroutine synergy
 Coroutines today are compile-time lowering (frame struct + state machine
-+ goto + `coro_current_frame_` side-channel). Once the interpreter has a
++ goto). Once the interpreter has a
 natively suspendable reified stack, **threads and coroutines can share
 one suspend mechanism** — the complex coroutine lowering could
 eventually be retired in favour of "save the CEK stack." v1: leave
@@ -253,7 +253,7 @@ function pointers (`FuncAddr` → `Function*`; indirect `Call` resolving the
 fn-ptr from `children[0]`, incl. the captureless-lambda null-`this`
 prepend), `VirtualCall` (vtable-slot dispatch + name-lookup fallback),
 reference-returning `Call`/`VirtualCall` as lvalues. Intrinsic dispatch
-(`try_intrinsic`): coroutine `set_current_frame`/`current_frame`/
+(`try_intrinsic`): coroutine `init`/`transfer`/
 `coro_done`/`coro_destroy`/`coro_resume` (incl. `promise.
 unhandled_exception()` on a throwing body), I/O `write_stdout`/`stderr`/
 `read_stdin_byte`, and `__cpplet_terminate`. `Goto`/`Label` (Block
@@ -452,7 +452,6 @@ struct Machine {                 // == one logical thread, fully heap-resident
     Mode               mode;     // Running | Unwinding{kind,payload,target} | Suspended
     // per-thread state lifted off Interpreter:
     std::vector<PendingException> active_exceptions;
-    std::vector<Value*>           coro_current_frame;
 };
 // trampoline: run until mode != Running (done / suspended / unwinding-settled)
 StepResult step(Machine&, Process& shared);   // one descend or one kont-feed

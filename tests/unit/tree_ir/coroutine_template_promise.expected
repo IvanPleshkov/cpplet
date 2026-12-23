@@ -28,11 +28,17 @@
     (Methods ~__compare_partial_order_fallback_fn))
   (Class std::noop_coroutine_promise
     (Methods ~noop_coroutine_promise))
+  (Class std::__noop_coroutine_frame
+    (Field __ops (Pointer (Void)))
+    (Field state (Int int))
+    (Field promise (Struct std::noop_coroutine_promise))
+    (Methods ~__noop_coroutine_frame))
   (Class std::suspend_never
     (Methods await_ready await_suspend await_resume ~suspend_never))
   (Class std::suspend_always
     (Methods await_ready await_suspend await_resume ~suspend_always))
   (Class __CoroFrame_foo
+    (Field __ops (Pointer (Void)))
     (Field state (Int int))
     (Field promise (Struct task<int>::promise_type))
     (Field __awaiter_init (Struct std::suspend_never))
@@ -1084,7 +1090,7 @@
           (IntConst 0)))))
   (Function noop_coroutine inline
     (Returns (Struct std::coroutine_handle<std::noop_coroutine_promise>))
-    (Local promise (Struct std::noop_coroutine_promise))
+    (Local frame (Struct std::__noop_coroutine_frame))
     (Local __static_guard_0 (Bool))
     (Local __tmp_1 (Struct std::coroutine_handle<std::noop_coroutine_promise>))
     (Body
@@ -1102,7 +1108,7 @@
                   (BoolConst true)))
               (Try
                 (Block
-                  (VarDecl promise)
+                  (VarDecl frame)
                   (ExprStmt
                     (Assign
                       (VarRef __static_guard_0)
@@ -1118,7 +1124,7 @@
           (Return
             (Construct std::coroutine_handle<std::noop_coroutine_promise>
               (UnaryOp AddrOf
-                (VarRef promise))))
+                (VarRef frame))))
           (Cleanup
             (ExprStmt
               (Call ~std::coroutine_handle<std::noop_coroutine_promise>
@@ -1237,7 +1243,11 @@
                       (FieldAccess __CoroFrame_foo.promise
                         (UnaryOp Deref
                           (LValueToRValue
-                            (VarRef __frame)))))))))
+                            (VarRef __frame)))))))
+                (ExprStmt
+                  (Delete storage
+                    (LValueToRValue
+                      (VarRef __frame))))))
             (Return)))
         (If
           (BinaryOp Eq
@@ -1409,12 +1419,24 @@
                     (VarRef __frame)))))))
         (Block
           (ExprStmt
+            (Assign
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame))))
+              (UnaryOp Neg
+                (IntConst 5))))
+          (ExprStmt
             (Call ~promise_type
               (UnaryOp AddrOf
                 (FieldAccess __CoroFrame_foo.promise
                   (UnaryOp Deref
                     (LValueToRValue
-                      (VarRef __frame)))))))))))
+                      (VarRef __frame)))))))
+          (ExprStmt
+            (Delete storage
+              (LValueToRValue
+                (VarRef __frame))))))))
   (Function foo
     (Returns (Struct task<int>))
     (Local __frame (Pointer (Struct __CoroFrame_foo)))
@@ -1424,16 +1446,16 @@
         (VarDecl __frame
           (New))
         (ExprStmt
+          (Call __cpplet_coro_init
+            (LValueToRValue
+              (VarRef __frame))))
+        (ExprStmt
           (Assign
             (FieldAccess __CoroFrame_foo.state
               (UnaryOp Deref
                 (LValueToRValue
                   (VarRef __frame))))
             (IntConst 0)))
-        (ExprStmt
-          (Call __cpplet_set_current_frame
-            (LValueToRValue
-              (VarRef __frame))))
         (VarDecl __ret
           (Call get_return_object
             (UnaryOp AddrOf
@@ -1644,12 +1666,13 @@
       (Block
         (Return
           (UnaryOp AddrOf
-            (UnaryOp Deref
-              (Convert
-                (LValueToRValue
-                  (FieldAccess std::coroutine_handle<std::noop_coroutine_promise>.ptr_
-                    (UnaryOp Deref
-                      (VarRef this)))))))))))
+            (FieldAccess std::__noop_coroutine_frame.promise
+              (UnaryOp Deref
+                (Convert
+                  (LValueToRValue
+                    (FieldAccess std::coroutine_handle<std::noop_coroutine_promise>.ptr_
+                      (UnaryOp Deref
+                        (VarRef this))))))))))))
   (Function std::coroutine_handle<std::noop_coroutine_promise>::address constexpr
     (Returns (Pointer (Void)))
     (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
@@ -1665,7 +1688,7 @@
   (Function std::coroutine_handle<std::noop_coroutine_promise>::std::coroutine_handle<std::noop_coroutine_promise>
     (Returns (Void))
     (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
-    (Param p (Pointer (Struct std::noop_coroutine_promise)))
+    (Param p (Pointer (Struct std::__noop_coroutine_frame)))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -1767,6 +1790,17 @@
     (Param this (Pointer (Struct std::noop_coroutine_promise)))
     (Body
       (Block)))
+  (Function std::__noop_coroutine_frame::~__noop_coroutine_frame
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__noop_coroutine_frame)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~noop_coroutine_promise
+            (UnaryOp AddrOf
+              (FieldAccess std::__noop_coroutine_frame.promise
+                (UnaryOp Deref
+                  (VarRef this)))))))))
   (Function std::suspend_never::~suspend_never
     (Returns (Void))
     (Param this (Pointer (Struct std::suspend_never)))

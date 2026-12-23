@@ -39,10 +39,10 @@ class SymbolTable;
 //
 //   R f(args…) {                                    // the original
 //       __CoroFrame_<key>* __frame = new __CoroFrame_<key>;
+//       __cpplet_coro_init(__frame);
 //       __frame->state = 0;
 //       __frame->__this = this;                     // members only
 //       __frame->arg_<p> = <p>;                     // one per param
-//       __cpplet_set_current_frame(__frame);
 //       R __ret = __frame->promise.get_return_object();
 //       __cpplet_coro_resume(__frame);
 //       return __ret;

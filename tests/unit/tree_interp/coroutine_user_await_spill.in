@@ -21,7 +21,7 @@ struct StatefulAwaiter {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 bool __cpplet_coro_done(void* p);
 
@@ -44,7 +44,7 @@ struct Task {
         int counter;
         Task get_return_object() {
             Task t;
-            t.frame = __cpplet_current_frame();
+            t.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             t.counter_ptr = &counter;
             return t;
         }

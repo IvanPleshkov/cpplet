@@ -6,6 +6,15 @@
 #include "type_traits"
 #include "compare"
 
+// The operations on a coroutine frame. The second argument of the last two
+// is the alignment of the promise type, which its place in the frame
+// depends on (src/ir/coroutine_frame_layout.h).
+extern "C" bool __cpplet_coro_done(void* frame);
+extern "C" void __cpplet_coro_resume(void* frame);
+extern "C" void __cpplet_coro_destroy(void* frame);
+extern "C" void* __cpplet_coro_promise(void* frame, decltype(sizeof 0) align);
+extern "C" void* __cpplet_coro_from_promise(void* promise, decltype(sizeof 0) align);
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/coroutine/coroutine_traits
@@ -52,13 +61,12 @@ struct coroutine_handle {
     constexpr coroutine_handle() noexcept = default;
     constexpr coroutine_handle(nullptr_t) noexcept {}
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/from_promise
-    // cpplet shortcut: the ramp's `__cpplet_set_current_frame` runs
-    // before `get_return_object`, so when from_promise is called
-    // from inside get_return_object, __cpplet_current_frame() returns
-    // the just-allocated frame. Strict-standard `&p` arithmetic
-    // (where p is the promise lvalue) is deferred — needs
-    // offsetof/Place-back-pointer support in the interp.
-    static coroutine_handle from_promise(Promise& p) { coroutine_handle h; h.ptr_ = __cpplet_current_frame(); return h; }
+    static coroutine_handle from_promise(Promise& p) {
+        coroutine_handle h;
+        h.ptr_ = __cpplet_coro_from_promise(const_cast<remove_cv_t<Promise>*>(__builtin_addressof(p)),
+                                            alignof(Promise));
+        return h;
+    }
     coroutine_handle& operator=(nullptr_t) noexcept { ptr_ = nullptr; return *this; }
     constexpr void* address() const noexcept { return ptr_; }
     constexpr static coroutine_handle from_address(void* a) noexcept { coroutine_handle h; h.ptr_ = a; return h; }
@@ -69,13 +77,7 @@ struct coroutine_handle {
     void resume() const { __cpplet_coro_resume(ptr_); }
     void destroy() const { __cpplet_coro_destroy(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/promise
-    // The intrinsic below hands back a pointer to the frame's
-    // `promise` slot, so the reference we return aliases the live
-    // frame — writes through it are visible to the coroutine body.
-    Promise& promise() const {
-        Promise* p = __cpplet_coro_promise(ptr_);
-        return *p;
-    }
+    Promise& promise() const { return *static_cast<Promise*>(__cpplet_coro_promise(ptr_, alignof(Promise))); }
 protected:
     void* ptr_ = nullptr;
 };
@@ -87,11 +89,15 @@ constexpr strong_ordering operator<=>(coroutine_handle<> x, coroutine_handle<> y
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine_promise
 struct noop_coroutine_promise {};
 // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle
-// The noop coroutine's address is that of its promise, an object no
-// coroutine frame lives at: the `__cpplet_coro_*` intrinsics leave a
-// handle to anything but a frame alone, so the `coroutine_handle<>` it
-// converts to resumes and destroys as a no-op and is never done, as
-// [coroutine.handle.noop.resumption] has it (#2993).
+// The noop coroutine's frame begins as every frame does
+// (src/ir/coroutine_frame_layout.h), without operations: the
+// `coroutine_handle<>` it converts to resumes and destroys as a no-op and is
+// never done, as [coroutine.handle.noop.resumption] has it (#2993).
+struct __noop_coroutine_frame {
+    void* __ops = nullptr;
+    int state = 0;
+    noop_coroutine_promise promise;
+};
 template<> struct coroutine_handle<noop_coroutine_promise> {
     constexpr operator coroutine_handle<>() const noexcept { return coroutine_handle<>::from_address(ptr_); }
     constexpr explicit operator bool() const noexcept { return true; }
@@ -99,19 +105,19 @@ template<> struct coroutine_handle<noop_coroutine_promise> {
     constexpr void operator()() const noexcept {}
     constexpr void resume() const noexcept {}
     constexpr void destroy() const noexcept {}
-    noop_coroutine_promise& promise() const noexcept { return *static_cast<noop_coroutine_promise*>(ptr_); }
+    noop_coroutine_promise& promise() const noexcept { return static_cast<__noop_coroutine_frame*>(ptr_)->promise; }
     constexpr void* address() const noexcept { return ptr_; }
 private:
     friend coroutine_handle noop_coroutine() noexcept;
-    explicit coroutine_handle(noop_coroutine_promise* p) noexcept : ptr_(p) {}
+    explicit coroutine_handle(__noop_coroutine_frame* p) noexcept : ptr_(p) {}
     void* ptr_;
 };
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine_handle
 using noop_coroutine_handle = coroutine_handle<noop_coroutine_promise>;
 // https://en.cppreference.com/w/cpp/coroutine/noop_coroutine
 inline noop_coroutine_handle noop_coroutine() noexcept {
-    static noop_coroutine_promise promise;
-    return noop_coroutine_handle(&promise);
+    static __noop_coroutine_frame frame;
+    return noop_coroutine_handle(&frame);
 }
 
 // https://en.cppreference.com/w/cpp/coroutine/suspend_never

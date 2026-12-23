@@ -1,5 +1,5 @@
 // #396 — with two coroutines alive at once, resuming the FIRST one
-// must make `__cpplet_current_frame()` (the primitive behind
+// must make `__cpplet_coro_from_promise()` (the primitive behind
 // `coroutine_handle::from_promise`) answer that coroutine's frame.
 // The ramp pushes its frame and never pops it, so before the fix the
 // stack top was whichever coroutine was created LAST and `yield_value`
@@ -16,7 +16,7 @@ struct suspend_always {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 
 struct Task {
@@ -26,14 +26,14 @@ struct Task {
         void* observed;
         Task get_return_object() {
             Task t;
-            t.frame = __cpplet_current_frame();
+            t.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             t.seen = &observed;
             return t;
         }
         suspend_never initial_suspend() { return {}; }
         suspend_never final_suspend() { return {}; }
         suspend_always yield_value(int) {
-            observed = __cpplet_current_frame();
+            observed = __cpplet_coro_from_promise(this, alignof(promise_type));
             return {};
         }
         void return_void() {}

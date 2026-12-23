@@ -820,8 +820,9 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
         if (mb_.scalar(result) != Ty::None || mb_.asks_constant_evaluated(n))
             unsupported(&n, "an immediate invocation whose value is no number");
     }
+    // (An operation the front end itself calls has no parameters declared.)
     for (std::size_t i = 0; i < n.children.size(); ++i)
-        extra(i < f.params.size() ? f.params[i]->type : nullptr, child(n, i));
+        extra(i < f.params.size() ? f.params[i]->type : f.is_intrinsic_stub ? strip_ref(child(n, i).type) : nullptr, child(n, i));
     // (`x++` calls `operator++(T&, int)` without its second argument)
     for (std::size_t i = n.children.size(); i < f.params.size(); ++i) {
         const Ty t = mb_.scalar(f.params[i]->type);
@@ -860,42 +861,6 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
     i.id = id;
     i.args = std::move(args);
     return returned(i, result);
-}
-
-Val FunctionBuilder::intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n) {
-    const char* rt = nullptr;
-    switch (f.intrinsic) {
-        case ir::Intrinsic::BuiltinUnreachable:
-        case ir::Intrinsic::BuiltinTrap:
-            trap(std::string(f.name) + "() reached" + mb_.where(n));
-            return {};
-        case ir::Intrinsic::Terminate: rt = "cpl_terminate"; break;
-        case ir::Intrinsic::Memmove: rt = "cpl_memmove"; break;
-        case ir::Intrinsic::Memcpy: rt = "cpl_memcpy"; break;
-        case ir::Intrinsic::Memset: rt = "cpl_memset"; break;
-        case ir::Intrinsic::WriteStdout: rt = "cpl_write_stdout"; break;
-        case ir::Intrinsic::WriteStderr: rt = "cpl_write_stderr"; break;
-        case ir::Intrinsic::ReadStdinByte: rt = "cpl_read_stdin_byte"; break;
-        case ir::Intrinsic::CurrentException: rt = "cpl_exc_current"; break;
-        case ir::Intrinsic::UncaughtExceptions: rt = "cpl_exc_uncaught"; break;
-        case ir::Intrinsic::ExceptionPtrAddref: rt = "cpl_exc_addref"; break;
-        case ir::Intrinsic::ExceptionPtrRelease: throwing_runtime("cpl_exc_release", Ty::None, args); return {};
-        case ir::Intrinsic::RethrowException: {
-            const Reg e = reg(Ty::Ptr);
-            Inst& i = emit(Op::CallRt, Ty::Ptr, e);
-            i.text = "cpl_exc_rethrow_handle";
-            i.args = args;
-            unwind(e);
-        }
-        default: unsupported(&n, "the runtime function `" + std::string(f.name) + "`");
-    }
-    const TypePtr t = f.return_type;
-    const Ty ty = t->kind == TypeKind::Void ? Ty::None : mb_.scalar(t);
-    const Reg dst = ty == Ty::None ? kNoReg : reg(ty);
-    Inst& i = emit(Op::CallRt, ty, dst);
-    i.text = rt;
-    i.args = args;
-    return {dst, dst != kNoReg && mb_.is_signed(t)};
 }
 
 }  // namespace lir

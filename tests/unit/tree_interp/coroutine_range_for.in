@@ -28,7 +28,7 @@ struct suspend_always {
     void await_suspend(void* h) {}
     void await_resume() {}
 };
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 bool __cpplet_coro_done(void* p);
 
@@ -54,11 +54,11 @@ struct Gen {
     struct promise_type {
         int current;
         Gen get_return_object() {
-            Gen g; g.frame = __cpplet_current_frame();
+            Gen g; g.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             g.current_ptr = &current; return g;
         }
         suspend_never initial_suspend() { return {}; }
-        suspend_never final_suspend() { return {}; }
+        suspend_always final_suspend() { return {}; }
         suspend_always yield_value(int v) { current = v; return {}; }
         void return_void() {}
         void unhandled_exception() {}

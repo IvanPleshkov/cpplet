@@ -21,7 +21,7 @@ struct suspend_always {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* p);
 bool __cpplet_coro_done(void* p);
 
@@ -32,7 +32,7 @@ struct Task {
         int err = 0;   // #2300 T7c-2c: the frame is bytes, an unset member is indeterminate
         Task get_return_object() {
             Task t;
-            t.frame = __cpplet_current_frame();
+            t.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             t.err_ptr = &err;
             return t;
         }

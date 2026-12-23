@@ -1,15 +1,20 @@
 // B3 Tier 2c — `coroutine_handle::done()` reads the frame's
 // `state` field. The resume function's epilogue sets `state = -1`
-// just before `final_suspend()`, so after the ramp completes
-// (synchronous awaiters), done() returns true.
+// just before `final_suspend()`, so once the coroutine is suspended
+// there, done() returns true.
 
 struct suspend_never {
     bool await_ready() { return true; }
     void await_suspend(void* h) {}
     void await_resume() {}
 };
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 bool __cpplet_coro_done(void* p);
 
 struct Task {
@@ -17,11 +22,11 @@ struct Task {
     struct promise_type {
         Task get_return_object() {
             Task t;
-            t.frame = __cpplet_current_frame();
+            t.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             return t;
         }
         suspend_never initial_suspend() { return {}; }
-        suspend_never final_suspend() { return {}; }
+        suspend_always final_suspend() { return {}; }
         void return_void() {}
         void unhandled_exception() {}
     };

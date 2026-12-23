@@ -1432,6 +1432,8 @@ struct IrNodePayload {
     // source expression is.
     bool from_cast = false;
     bool bool_value = false;  // BoolConst; on a New: value-initialise;
+                              // on a Delete: the storage goes, its object
+                              // has ended (a coroutine frame);
                               // on an aggregate Construct: `T()`,
                               // zero-initialised (padding too);
                               // on a VarDecl: members zeroed

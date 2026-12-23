@@ -1569,7 +1569,7 @@ and two should-fix ones, all fixed; the relocation fallback is DELETED.
   for it), the last holder destroys and releases it; (6) the coroutine
   frame is no longer excluded from bytes: the intrinsics read either form
   (`Machine::CoroFrame`: a cell, or bytes filed by address at the ramp's
-  `__cpplet_set_current_frame`). A scan of every unit and std test and
+  `__cpplet_coro_init`). A scan of every unit and std test and
   every probe of both rounds with a relocation counter read 0 after these
   six, so there is no legitimate trigger left: `rebase_relocated`,
   `relocate_members`, `rebase_cells`, `cell_at_offset` and the

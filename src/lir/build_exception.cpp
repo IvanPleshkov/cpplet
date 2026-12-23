@@ -267,7 +267,7 @@ void FunctionBuilder::try_(const IrNode& n) {
         // No handler: what an exception destroys on its way.
         std::vector<const IrNode*> cleanup;
         for (const auto& c : n.children[1]->children) if (c) statements(*c, cleanup);
-        open_scope(nullptr, cleanup, true);
+        open_scope(body, cleanup, true);
         if (body) stmt(*body);
         close_scope();
         return;
@@ -328,6 +328,7 @@ void FunctionBuilder::null_pointer(const Place& p, const IrNode* n) {
 // Handler `h` takes the exception; `found`: what its variable is.
 void FunctionBuilder::handler(const IrNode& h, Reg found, BlockId done) {
     Scope s;
+    s.block = &h;
     s.depth = conditional_;
     const Reg caught = exception();
     if (const ir::Variable* v = found == kNoReg ? nullptr : h.var_ref; v && v->type) {

@@ -18,7 +18,7 @@ struct suspend_always {
     void await_resume() {}
 };
 
-void* __cpplet_current_frame();
+void* __cpplet_coro_from_promise(void* promise, unsigned long align);
 void __cpplet_coro_resume(void* frame);
 bool __cpplet_coro_done(void* frame);
 void __cpplet_coro_destroy(void* frame);
@@ -32,7 +32,7 @@ struct Gen {
         int current;
         Gen get_return_object() {
             Gen g;
-            g.frame = __cpplet_current_frame();
+            g.frame = __cpplet_coro_from_promise(this, alignof(promise_type));
             g.current_ptr = &current;
             return g;
         }
@@ -66,6 +66,5 @@ int main() {
     if (!__cpplet_coro_done(g.frame)) return 8;  // still done
     if (side_effects != 1) return 9;             // body did NOT re-run
     __cpplet_coro_destroy(g.frame);
-    if (!__cpplet_coro_done(g.frame)) return 10;
     return 0;
 }

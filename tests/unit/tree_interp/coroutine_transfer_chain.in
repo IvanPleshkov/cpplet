@@ -1,0 +1,79 @@
+// Symmetric transfer ([expr.await]/5.1.1 and its note): `await_suspend`
+// returning a handle resumes that coroutine without nesting inside the
+// suspended one, so two coroutines may hand control to each other any
+// number of times. Each step runs with the other coroutine suspended.
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        std::coroutine_handle<> next;
+        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() noexcept { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Task() { if (h) h.destroy(); }
+    Task(std::coroutine_handle<promise_type> x) : h(x) {}
+    Task(Task&& o) noexcept : h(o.h) { o.h = nullptr; }
+};
+struct Pass {
+    std::coroutine_handle<> to;
+    bool await_ready() noexcept { return false; }
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<>) noexcept { return to; }
+    void await_resume() noexcept {}
+};
+std::coroutine_handle<> a_, b_;
+int steps = 0;
+Task ping(int n) {
+    for (int i = 0; i < n; ++i) { ++steps; co_await Pass{b_}; }
+}
+Task pong(int n) {
+    for (int i = 0; i < n; ++i) { steps += 2; co_await Pass{a_}; }
+    throw 7;
+}
+// A coroutine that destroys itself while it suspends, then hands over.
+struct EndSelf {
+    std::coroutine_handle<> to;
+    bool await_ready() noexcept { return false; }
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<> me) noexcept {
+        std::coroutine_handle<> t = to;
+        me.destroy();
+        return t;
+    }
+    void await_resume() noexcept {}
+};
+int gone = 0;
+struct L { ~L() { ++gone; } };
+Task ends() { L l; co_await EndSelf{a_}; ++steps; }
+
+int main() {
+    {
+        Task a = ping(3000), b = pong(3000);
+        a_ = a.h; b_ = b.h;
+        a.h.resume();
+        // `a` and `b` ran 3000 steps each, then `a` ended.
+        if (!a.h.done() || b.h.done() || steps != 3 * 3000) return 50;
+        // The exception of a coroutine transferred to reaches the resumer.
+        int caught = 0;
+        try { b.h.resume(); } catch (int e) { caught = e; }
+        if (caught != 7 || !b.h.done()) return 51;
+    }
+    {
+        steps = 0;
+        Task a = ping(1);
+        a_ = a.h; b_ = std::noop_coroutine();
+        Task e = ends();
+        std::coroutine_handle<> h = e.h;
+        e.h = nullptr;
+        h.resume();
+        if (gone != 1 || steps != 1 || a.h.done()) return 52;
+        a.h.resume();
+        if (!a.h.done() || steps != 1) return 53;
+    }
+    if (std::noop_coroutine().done() || !std::noop_coroutine()) return 54;
+    std::coroutine_handle<> n = std::noop_coroutine();
+    n.resume(); n.destroy(); n.resume();
+    if (n.done()) return 55;
+    return 42;
+}

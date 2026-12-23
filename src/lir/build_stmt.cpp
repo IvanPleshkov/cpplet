@@ -69,7 +69,7 @@ void FunctionBuilder::contract_violated(const IrNode& n, bool predicate_threw) {
     // `observe`: report and go on.
     const std::string line = "cpplet: " + text + "\n";
     const Reg p = data_address(mb_.text(line));
-    call_runtime("cpl_write_stderr", {p, constant(pointer_int(*mb_.out), static_cast<std::int64_t>(line.size()))});
+    call_runtime("cpl_write_stderr", {p, constant(Ty::I64, static_cast<std::int64_t>(line.size()))});
 }
 
 // [basic.contract.eval]: a predicate that throws is a violation too, and the

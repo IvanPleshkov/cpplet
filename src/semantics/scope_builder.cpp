@@ -7267,12 +7267,13 @@ void inject_compiler_builtins(SymbolTable& st) {
     // so user-side `<coroutine>` references resolve. Standard
     // `coroutine_handle::resume()` / `done()` / `from_promise()` /
     // `address()` route through these.
-    inject_fn("__cpplet_set_current_frame");  // ramp → interp side-table
-    inject_fn("__cpplet_current_frame");      // get_return_object → frame ptr
+    inject_fn("__cpplet_coro_init");          // ramp: a new frame of this class
+    inject_fn("__cpplet_coro_transfer");      // await_suspend → the next to resume
     inject_fn("__cpplet_coro_resume");        // handle.resume() dispatcher
     inject_fn("__cpplet_coro_done");          // handle.done() reader
     inject_fn("__cpplet_coro_destroy");       // handle.destroy(): force state=-1
-    inject_fn("__cpplet_coro_promise");       // handle.promise(): frame slot ptr
+    inject_fn("__cpplet_coro_promise");       // frame, alignof(P) → its promise
+    inject_fn("__cpplet_coro_from_promise");  // promise, alignof(P) → its frame
     // T4 — Standard I/O. Single byte-write hatch per stream; the
     // stream protocol lives in std/iostream, std/ostream and
     // std/streambuf as ordinary C++ classes. Args: `(const char* bytes,

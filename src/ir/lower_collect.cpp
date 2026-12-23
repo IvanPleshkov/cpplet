@@ -3404,6 +3404,10 @@ void Lowerer::register_cpplet_intrinsic_stubs() {
             auto fn = std::make_unique<Function>();
             fn->name = d->name;
             fn->return_type = module_->types.void_t();
+            if (d->name == "__cpplet_coro_done")
+                fn->return_type = module_->types.bool_t();
+            else if (d->name == "__cpplet_coro_promise" || d->name == "__cpplet_coro_from_promise")
+                fn->return_type = module_->types.pointer_to(module_->types.void_t());
             fn->ast_back = d->ast_node;
             fn->is_intrinsic_stub = true;
             fn_ast_to_ir_[NodeKey{d->ast_node}] = fn.get();
