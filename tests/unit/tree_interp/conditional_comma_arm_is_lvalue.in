@@ -1,0 +1,75 @@
+// [expr.comma]/1, [expr.cond]/4 — `c ? x : (n++, x)` over two class (or array)
+// lvalues is that lvalue: a reference binds to the object, no copy is made.
+int copies = 0, moves = 0, live = 0, n = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; }
+    S(const S& o) : id(o.id) { ++copies; ++live; }
+    S(S&& o) : id(o.id) { o.id = -1; ++moves; ++live; }
+    S& operator=(const S& o) { id = o.id; return *this; }
+    ~S() { --live; }
+    int next() { return ++id; }
+    S& self() { return *this; }
+};
+struct P { int id; int k; };
+struct D : S { int d; D(int i) : S(i), d(i) {} };
+struct N {};
+struct O { int v; explicit O(int x) : v(x) {} O(N) : v(77) {} };
+int which(S&) { return 1; }
+int which(S&&) { return 2; }
+int value(S s) { return s.id; }
+int bump(S& s) { return s.id += 10; }
+int look(const S& s) { return s.id; }
+int run(bool c) {
+    S x{8}, z{9};
+    S& same = c ? x : (n++, x);
+    same.id = 4;
+    if (x.id != 4 || &same != &x) return 50;
+    S& r = c ? (n++, z) : (n++, x);
+    if (&r != (c ? &z : &x)) return 51;
+    const S& k = c ? x : (n++, z);
+    if (&k != (c ? &x : &z) || copies || moves) return 52;
+    if (bump(c ? x : (n++, z)) != (c ? 14 : 19)) return 53;
+    if (look(c ? (n++, x) : z) != (c ? 14 : 19) || copies) return 54;
+    if (which(c ? x : (n++, z)) != 1) return 55;
+    if ((c ? x : (n++, z)).next() != (c ? 15 : 20) || copies) return 56;
+    (c ? x : (n++, z)).id = 70;
+    if ((c ? x.id : z.id) != 70) return 57;
+    (c ? x : (n++, z)) = S(33);
+    if ((c ? x.id : z.id) != 33) return 58;
+    S& t = c ? (n++, x.self()) : (n++, (n++, z));
+    if (&t != (c ? &x : &z) || copies || moves) return 59;
+    if (value(c ? x : (n++, z)) != 33 || copies != 1 || moves) return 60;
+    S m = c ? (n++, x) : S(5);             // a prvalue: one copy
+    if (m.id != (c ? 33 : 5) || copies != (c ? 2 : 1) || moves) return 61;
+    copies = 0;
+    if (value(c ? S(1) : (n++, z)) != (c ? 1 : 33) || copies != (c ? 0 : 1)) return 62;
+    if (which(c ? S(1) : (n++, z)) != 2) return 63;
+    if ((c ? x.id : z.id) != 33) return 64;
+    P p{1, 2}, q{3, 4};
+    P& u = c ? p : (n++, q);
+    u.id = 7;
+    if ((c ? p.id : q.id) != 7) return 65;
+    P w = c ? (n++, q) : P{5, 6};
+    if (w.id != (c ? 3 : 5)) return 66;
+    int a[3] = {1, 2, 3}, b[3] = {4, 5, 6};
+    int (&ar)[3] = c ? a : (n++, b);
+    ar[1] = 77;
+    if ((c ? a[1] : b[1]) != 77) return 67;
+    int* pa = c ? (n++, a) : b;
+    if (pa != (c ? a : b)) return 68;
+    const int* pn = c ? nullptr : (n++, (n++, b));
+    if (pn != (c ? nullptr : b)) return 69;
+    D d{6};
+    if (look(c ? (n++, d) : x) != (c ? 6 : x.id)) return 70;
+    N nn;                                  // a converted arm is a prvalue
+    O o = c ? (n++, nn) : O(12);
+    if (o.v != (c ? 77 : 12)) return 71;
+    copies = 0;
+    return 0;
+}
+int main() {
+    if (int e = run(true)) return e;
+    if (int e = run(false)) return e + 20;
+    return live == 0 && n == 25 ? 42 : 99;
+}

@@ -2753,8 +2753,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // this Ternary (`is_glvalue_ternary`, `bind_ref`,
             // `to_rvalue_wraps`) sees. An unproven `ExprBlock` stays the
             // prvalue it always read as, and an xvalue arm already
-            // carries its `T&&` type. Scalar and pointer arms only; a
-            // class arm is the ownership funnel's.
+            // carries its `T&&` type. A class or array arm is one only as
+            // a built-in comma (`c ? s : (n++, s)`, [expr.comma]/1): bound
+            // here, or the conditional is a copy of `s`.
             const auto settle_assignment_arm = [&](IrNodePtr& arm,
                                                    const Node& ast,
                                                    const IrNode* written) {
@@ -2765,8 +2766,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 const bool assign_shape = yields_operand_lvalue(*arm);
                 if (!assign_shape && arm->kind != IrKind::ExprBlock) return;
                 const TypePtr vt = arm->type;
-                if (vt->kind == TypeKind::Struct || vt->kind == TypeKind::Array
-                    || vt->kind == TypeKind::Void) {
+                if (vt->kind == TypeKind::Void) return;
+                if ((vt->kind == TypeKind::Struct || vt->kind == TypeKind::Array)
+                    && assign_shape) {
                     return;
                 }
                 const bool lvalue = value_category::is_lvalue_expr_shape(ast);
@@ -2791,6 +2793,15 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                ast, RefBind::SameObject,
                                /*dest_type_ast=*/nullptr);  // no declared
                                                             // reference
+                if (vt->kind != TypeKind::Struct && vt->kind != TypeKind::Array)
+                    return;
+                // The object itself, `*(n++, &s)`: what the readers of a class
+                // or array glvalue narrow, copy and decay.
+                auto object = make_node(IrKind::UnaryOp, ast);
+                object->un_op = UnOp::Deref;
+                object->type = vt;
+                object->children.push_back(std::move(arm));
+                arm = std::move(object);
             };
             if (!then_throws) settle_assignment_arm(then_lv, *n.children[1], then_written);
             if (!else_throws) settle_assignment_arm(else_lv, *n.children[2], else_written);
