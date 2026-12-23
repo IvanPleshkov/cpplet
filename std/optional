@@ -2,16 +2,9 @@
 
 // https://en.cppreference.com/w/cpp/header/optional
 //
-// cpplet stores `T storage_` directly instead of placement-new'ing into
-// an `aligned_storage` buffer — tree-interp doesn't yet support the
-// anonymous-union / placement-new shape. Consequences vs the standard:
-//   - `T` must be default-constructible (the standard only requires
-//     it on `make_optional<T>()` etc.)
-//   - When `has_value()` is false, `storage_` is still default-init'd,
-//     i.e. memory isn't reused for `dummy_`.
-// For non-trivial T (file handles, raii resources), the destructor
-// would run unconditionally — not what the standard says, but cpplet
-// doesn't have user-defined dtors with side effects yet anyway.
+// The value lives in an anonymous union, as in libstdc++ and libc++: a
+// disengaged optional holds no T ([optional.ctor]/2), and `reset()` ends the
+// value it holds ([optional.mod]/1).
 
 #include "type_traits"
 #include "utility"
@@ -39,219 +32,226 @@ namespace __optional_detail {
 // [optional.ctor]/23: "a specialization of optional".
 template<class U> struct is_optional : false_type {};
 template<class U> struct is_optional<optional<U>> : true_type {};
+// [optional.ctor]: `converts-from-any-cvref<T, W>` for W = optional<U>.
+template<class T, class W> inline constexpr bool converts_from_any =
+    is_constructible_v<T, W&> || is_convertible_v<W&, T>
+    || is_constructible_v<T, W> || is_convertible_v<W, T>
+    || is_constructible_v<T, const W&> || is_convertible_v<const W&, T>
+    || is_constructible_v<T, const W> || is_convertible_v<const W, T>;
+template<class T, class W> inline constexpr bool assigns_from_any =
+    is_assignable_v<T&, W&> || is_assignable_v<T&, W>
+    || is_assignable_v<T&, const W&> || is_assignable_v<T&, const W>;
+template<class T> inline constexpr bool trivial_copy_assign =
+    is_trivially_copy_constructible_v<T> && is_trivially_copy_assignable_v<T>
+    && is_trivially_destructible_v<T>;
+template<class T> inline constexpr bool trivial_move_assign =
+    is_trivially_move_constructible_v<T> && is_trivially_move_assignable_v<T>
+    && is_trivially_destructible_v<T>;
 }  // namespace __optional_detail
 
 // https://en.cppreference.com/w/cpp/utility/optional
 template<class T>
 class optional {
 public:
-    // `using value_type = T;` per [optional.optional.general]; cpplet
-    // would normally expose it but the `storage_*` family name confuses
-    // tree-interp's lookup against the `storage_` private field. Move
-    // the public alias inside a tag namespace if/when needed.
+    using value_type = T;
     using iterator = T*;
     using const_iterator = const T*;
 
-    constexpr optional() noexcept : has_value_(false), storage_() {}
-    constexpr optional(nullopt_t) noexcept : has_value_(false), storage_() {}
-    // [optional.ctor]/8 — the copy constructor is defined as deleted
-    // unless T is copy-constructible: the defined one is constrained on
-    // that, and its complement is the deleted definition (#2917).
-    constexpr optional(const optional& other) requires (is_copy_constructible_v<T>)
-        : has_value_(other.has_value_), storage_(other.storage_) {}
+    // https://en.cppreference.com/w/cpp/utility/optional/optional
+    constexpr optional() noexcept : empty_(), has_value_(false) {}
+    constexpr optional(nullopt_t) noexcept : empty_(), has_value_(false) {}
+    // [optional.ctor]/4-12: the copy constructor is deleted unless T is
+    // copy-constructible, the move constructor takes no part unless T is
+    // move-constructible; each is trivial when T's is.
+    constexpr optional(const optional&) requires (is_trivially_copy_constructible_v<T>) = default;
+    constexpr optional(const optional& other)
+        requires (is_copy_constructible_v<T> && !is_trivially_copy_constructible_v<T>)
+        : empty_(), has_value_(false) { if (other.has_value_) __construct(other.value_); }
     constexpr optional(const optional&) requires (!is_copy_constructible_v<T>) = delete;
-    // [optional.ctor] Remarks: noexcept when T's move constructor is.
-    constexpr optional(optional&& other) noexcept(is_nothrow_move_constructible_v<T>) : has_value_(other.has_value_), storage_(static_cast<T&&>(other.storage_)) {}
-    // [optional.ctor]/23-25: direct-non-list-initialises the contained
-    // value from std::forward<U>(v); explicit iff U does not convert to
-    // T. Without it copy-init from a non-T source (`optional<string> o =
-    // "xy";`) needs two user-defined conversions — not viable (#1978).
-    //
-    // WORKAROUND, blocked on #2712 and #2546: a T source still takes the
-    // concrete `optional(const T&)` / `optional(T&&)` pair below — for a T
-    // source the same members the template would instantiate. Routed
-    // through the template, cpplet (a) does not apply the implicit move of
-    // `return m;` when the converting constructor is a forwarding-reference
-    // template, so a move-only M hits its deleted copy constructor (#2712;
-    // tests/unit/tree_interp/optional_move_only_return), and (b) answers
-    // `__is_constructible(E, E)` false for every enumeration, so
-    // `optional<K>` from a K fails the constraint (#2546;
-    // tests/unit/tree_interp/template_condition_declaration,
-    // tests/unit/program/auto_optional_enum_merged). Drop the pair and the
-    // `!is_same_v<…, T>` clause when both close. The pair carries the
-    // template's own constraint, is_constructible_v<T, U> for U = const T&
-    // and U = T ([optional.ctor]/23): unconstrained, a move-only T made
-    // optional<T> constructible from a `const T&` (#2917). The `T&& v`
-    // clause is unparenthesised (#2901).
-    constexpr optional(const T& v) requires (is_constructible_v<T, const T&>)
-        : has_value_(true), storage_(v) {}
-    constexpr optional(T&& v) requires is_constructible_v<T, T>
-        : has_value_(true), storage_(static_cast<T&&>(v)) {}
-    template<class U = T>
+    constexpr optional(optional&&) requires (is_trivially_move_constructible_v<T>) = default;
+    constexpr optional(optional&& other) noexcept(is_nothrow_move_constructible_v<T>)
+        requires (is_move_constructible_v<T> && !is_trivially_move_constructible_v<T>)
+        : empty_(), has_value_(false) { if (other.has_value_) __construct(static_cast<T&&>(other.value_)); }
+    // [optional.ctor]/13-22: `(in_place_t, args...)`, `(in_place_t, il, args...)`.
+    template<class... Args>
+        requires is_constructible_v<T, Args...>
+    constexpr explicit optional(in_place_t, Args&&... args)
+        : value_(static_cast<Args&&>(args)...), has_value_(true) {}
+    template<class U, class... Args>
+        requires is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr explicit optional(in_place_t, initializer_list<U> il, Args&&... args)
+        : value_(il, static_cast<Args&&>(args)...), has_value_(true) {}
+    // [optional.ctor]/23-27.
+    template<class U = remove_cv_t<T>>
         requires (is_constructible_v<T, U>
-                  && !is_same_v<remove_cvref_t<U>, T>
                   && !is_same_v<remove_cvref_t<U>, in_place_t>
                   && !is_same_v<remove_cvref_t<U>, optional>
                   && !(is_same_v<remove_cv_t<T>, bool>
                        && __optional_detail::is_optional<remove_cvref_t<U>>::value))
     explicit(!is_convertible_v<U, T>)
-    constexpr optional(U&& v) : has_value_(true), storage_(static_cast<U&&>(v)) {}
-    // https://en.cppreference.com/w/cpp/utility/optional/optional
-    // [optional.ctor]/16-22: `(in_place_t, args...)` and
-    // `(in_place_t, il, args...)` direct-non-list-initialise the held T
-    // from the forwarded arguments (#1857 — a one-/two-argument pair
-    // stood in for the pack, so `optional<S> o(in_place, 1, 2)` had no
-    // constructor).
-    template<class... Args>
-        requires is_constructible_v<T, Args...>
-    constexpr explicit optional(in_place_t, Args&&... args)
-        : has_value_(true), storage_(static_cast<Args&&>(args)...) {}
-    template<class U, class... Args>
-        requires is_constructible_v<T, initializer_list<U>&, Args...>
-    constexpr explicit optional(in_place_t, initializer_list<U> il, Args&&... args)
-        : has_value_(true), storage_(il, static_cast<Args&&>(args)...) {}
+    constexpr optional(U&& v) : value_(static_cast<U&&>(v)), has_value_(true) {}
+    // [optional.ctor]/28-37: from another optional.
+    template<class U>
+        requires (!is_same_v<U, T> && is_constructible_v<T, const U&>
+                  && (is_same_v<remove_cv_t<T>, bool>
+                      || !__optional_detail::converts_from_any<T, optional<U>>))
+    explicit(!is_convertible_v<const U&, T>)
+    constexpr optional(const optional<U>& other) : empty_(), has_value_(false) {
+        if (other.has_value()) __construct(*other);
+    }
+    template<class U>
+        requires (!is_same_v<U, T> && is_constructible_v<T, U>
+                  && (is_same_v<remove_cv_t<T>, bool>
+                      || !__optional_detail::converts_from_any<T, optional<U>>))
+    explicit(!is_convertible_v<U, T>)
+    constexpr optional(optional<U>&& other) : empty_(), has_value_(false) {
+        if (other.has_value()) __construct(static_cast<U&&>(*other));
+    }
 
-    constexpr optional& operator=(nullopt_t) noexcept { has_value_ = false; return *this; }
-    // [optional.assign]/7 — the copy assignment is defined as deleted
-    // unless T is copy-constructible and copy-assignable: the defined one
-    // is constrained on that, and its complement is the deleted
-    // definition, so `o = p` with a non-copyable T selects a deleted
-    // function rather than no copy assignment at all.
-    // [optional.assign]/4 (table): a held value is assigned only when both
-    // hold one; into a disengaged *this it is CONSTRUCTED, by
-    // __reconstruct() below (which first ends the resident T); from a
-    // disengaged `other` *this disengages, the held value's destructor
-    // deferred as reset() defers it.
+    // https://en.cppreference.com/w/cpp/utility/optional/%7Eoptional
+    constexpr ~optional() requires (is_trivially_destructible_v<T>) = default;
+    constexpr ~optional() requires (!is_trivially_destructible_v<T>) { reset(); }
+
+    // https://en.cppreference.com/w/cpp/utility/optional/operator%3D
+    constexpr optional& operator=(nullopt_t) noexcept { reset(); return *this; }
+    // [optional.assign]/2-13. A value is assigned when both hold one, and
+    // constructed into a disengaged *this.
+    constexpr optional& operator=(const optional&)
+        requires (__optional_detail::trivial_copy_assign<T>) = default;
     constexpr optional& operator=(const optional& other)
-        requires (is_copy_constructible_v<T> && is_copy_assignable_v<T>)
+        requires (is_copy_constructible_v<T> && is_copy_assignable_v<T>
+                  && !__optional_detail::trivial_copy_assign<T>)
     {
-        if (other.has_value_) {
-            if (has_value_) storage_ = other.storage_;
-            else __reconstruct(other.storage_);
-        }
-        has_value_ = other.has_value_;
+        if (!other.has_value_) reset();
+        else if (has_value_) value_ = other.value_;
+        else __construct(other.value_);
         return *this;
     }
     constexpr optional& operator=(const optional&)
         requires (!(is_copy_constructible_v<T> && is_copy_assignable_v<T>)) = delete;
-    // [optional.assign]/13 — the move assignment takes part in overload
-    // resolution only when T is move-constructible and move-assignable.
-    // Its Remarks: noexcept when T is nothrow move-assignable and nothrow
-    // move-constructible.
+    constexpr optional& operator=(optional&&)
+        requires (__optional_detail::trivial_move_assign<T>) = default;
     constexpr optional& operator=(optional&& other)
         noexcept(is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>)
-        requires (is_move_constructible_v<T> && is_move_assignable_v<T>)
+        requires (is_move_constructible_v<T> && is_move_assignable_v<T>
+                  && !__optional_detail::trivial_move_assign<T>)
     {
-        if (other.has_value_) {
-            if (has_value_) storage_ = static_cast<T&&>(other.storage_);
-            else __reconstruct(static_cast<T&&>(other.storage_));
-        }
-        has_value_ = other.has_value_;
+        if (!other.has_value_) reset();
+        else if (has_value_) value_ = static_cast<T&&>(other.value_);
+        else __construct(static_cast<T&&>(other.value_));
         return *this;
     }
-    // [optional.assign]/18 — `operator=(U&&)` for U = const T& and U = T
-    // (the concrete pair the constructors above keep, same workaround):
-    // constrained on T being constructible and assignable from U. /19:
-    // an engaged *this assigns v to its value; a disengaged one
-    // direct-initialises it from v — `o = b` into an empty `optional<B>`
-    // runs `B(const B&)`, never `B::operator=` on the resident slot.
-    constexpr optional& operator=(const T& v)
-        requires (is_constructible_v<T, const T&> && is_assignable_v<T&, const T&>)
-    {
-        if (has_value_) storage_ = v;
-        else __reconstruct(v);
-        has_value_ = true;
+    // [optional.assign]/14-18. A scalar T's own value goes through the
+    // converting constructor, so that `o = {}` is the empty optional.
+    template<class U = remove_cv_t<T>>
+        requires (!is_same_v<remove_cvref_t<U>, optional>
+                  && !(is_scalar_v<T> && is_same_v<T, decay_t<U>>)
+                  && is_constructible_v<T, U> && is_assignable_v<T&, U>)
+    constexpr optional& operator=(U&& v) {
+        if (has_value_) value_ = static_cast<U&&>(v);
+        else __construct(static_cast<U&&>(v));
         return *this;
     }
-    // U = T moves v into the storage.
-    constexpr optional& operator=(T&& v)
-        requires (is_constructible_v<T, T> && is_assignable_v<T&, T>)
-    {
-        if (has_value_) storage_ = static_cast<T&&>(v);
-        else __reconstruct(static_cast<T&&>(v));
-        has_value_ = true;
+    // [optional.assign]/19-31: from another optional.
+    template<class U>
+        requires (!is_same_v<U, T> && is_constructible_v<T, const U&> && is_assignable_v<T&, const U&>
+                  && (is_same_v<remove_cv_t<T>, bool>
+                      || (!__optional_detail::converts_from_any<T, optional<U>>
+                          && !__optional_detail::assigns_from_any<T, optional<U>>)))
+    constexpr optional& operator=(const optional<U>& other) {
+        if (!other.has_value()) reset();
+        else if (has_value_) value_ = *other;
+        else __construct(*other);
+        return *this;
+    }
+    template<class U>
+        requires (!is_same_v<U, T> && is_constructible_v<T, U> && is_assignable_v<T&, U>
+                  && (is_same_v<remove_cv_t<T>, bool>
+                      || (!__optional_detail::converts_from_any<T, optional<U>>
+                          && !__optional_detail::assigns_from_any<T, optional<U>>)))
+    constexpr optional& operator=(optional<U>&& other) {
+        if (!other.has_value()) reset();
+        else if (has_value_) value_ = static_cast<U&&>(*other);
+        else __construct(static_cast<U&&>(*other));
         return *this;
     }
 
     // https://en.cppreference.com/w/cpp/utility/optional/emplace
-    //
-    // Spec: destroys the held value (if any) then constructs a new T
-    // in-place with the forwarded args; if that construction throws,
-    // *this holds no value. Post-CB-128/CB-136 we use placement-new
-    // directly so the user's chosen ctor runs against the slot
-    // (__reconstruct below). cpplet's `T storage_` member means the slot
-    // is always alive, so the resident T is ended whether or not *this
-    // is engaged: engaged, it is the value the standard destroys here
-    // (#358); disengaged, it is the default-constructed T, or the value
-    // reset() left with its destructor deferred, and skipping its
-    // destructor (as #358's first fix did) left one T never destroyed
-    // for every emplace into an empty optional. Every T this optional
-    // constructs is then destroyed exactly once.
-    // The slot's address is the real one (`__builtin_addressof`), never
-    // a user `T::operator&` (#2765); `operator->` below likewise.
-    template<class... Args> constexpr T& emplace(Args&&... args) {
-        __reconstruct(static_cast<Args&&>(args)...);
-        return storage_;
+    // The value is ended first; a construction that throws leaves *this
+    // disengaged.
+    template<class... Args>
+        requires is_constructible_v<T, Args...>
+    constexpr T& emplace(Args&&... args) {
+        reset();
+        __construct(static_cast<Args&&>(args)...);
+        return value_;
+    }
+    template<class U, class... Args>
+        requires is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr T& emplace(initializer_list<U> il, Args&&... args) {
+        reset();
+        __construct(il, static_cast<Args&&>(args)...);
+        return value_;
     }
 
     // https://en.cppreference.com/w/cpp/utility/optional/swap
-    constexpr void swap(optional& other) noexcept {
-        bool th = has_value_;
-        T tv = storage_;
-        has_value_ = other.has_value_;
-        storage_ = other.storage_;
-        other.has_value_ = th;
-        other.storage_ = tv;
+    constexpr void swap(optional& other)
+        noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_swappable_v<T>)
+    {
+        if (has_value_ && other.has_value_) {
+            using std::swap;
+            swap(value_, other.value_);
+        } else if (has_value_) {
+            other.__construct(static_cast<T&&>(value_));
+            reset();
+        } else if (other.has_value_) {
+            __construct(static_cast<T&&>(other.value_));
+            other.reset();
+        }
     }
     // https://en.cppreference.com/w/cpp/utility/optional/reset
-    //
-    // Spec: destroy the held T if any. cpplet's `T storage_` member is
-    // always present (no aligned_storage), so calling `~T()` here would
-    // leave the slot in an undefined state — subsequent assignments
-    // would write into a "destroyed" slot. We tag has_value_ = false
-    // and defer T's dtor to the optional's own dtor (member-destruction
-    // sequence). Departure: T's resources held until optional dies.
-    constexpr void reset() noexcept { has_value_ = false; }
+    constexpr void reset() noexcept {
+        if (!has_value_) return;
+        has_value_ = false;
+        value_.~T();
+    }
 
     // https://en.cppreference.com/w/cpp/utility/optional/operator*
-    constexpr const T* operator->() const noexcept { return __builtin_addressof(storage_); }
-    constexpr T* operator->() noexcept { return __builtin_addressof(storage_); }
-    constexpr const T& operator*() const& noexcept { return storage_; }
-    constexpr T& operator*() & noexcept { return storage_; }
+    constexpr const T* operator->() const noexcept { return __builtin_addressof(value_); }
+    constexpr T* operator->() noexcept { return __builtin_addressof(value_); }
+    constexpr const T& operator*() const& noexcept { return value_; }
+    constexpr T& operator*() & noexcept { return value_; }
     constexpr const T&& operator*() const&& noexcept {
-        return static_cast<const T&&>(storage_);
+        return static_cast<const T&&>(value_);
     }
-    constexpr T&& operator*() && noexcept { return static_cast<T&&>(storage_); }
+    constexpr T&& operator*() && noexcept { return static_cast<T&&>(value_); }
     // https://en.cppreference.com/w/cpp/utility/optional/operator_bool
     constexpr explicit operator bool() const noexcept { return has_value_; }
     constexpr bool has_value() const noexcept { return has_value_; }
     // https://en.cppreference.com/w/cpp/utility/optional/value
-    // Per the standard `value()` throws `bad_optional_access` when
-    // empty; cpplet's `throw 0;` substitutes generically until we
-    // wire up exception types end-to-end.
     constexpr T& value() & {
         if (!has_value_) throw bad_optional_access();
-        return storage_;
+        return value_;
     }
     constexpr const T& value() const& {
         if (!has_value_) throw bad_optional_access();
-        return storage_;
+        return value_;
     }
     constexpr T&& value() && {
         if (!has_value_) throw bad_optional_access();
-        return static_cast<T&&>(storage_);
+        return static_cast<T&&>(value_);
     }
     constexpr const T&& value() const&& {
         if (!has_value_) throw bad_optional_access();
-        return static_cast<const T&&>(storage_);
+        return static_cast<const T&&>(value_);
     }
     // https://en.cppreference.com/w/cpp/utility/optional/value_or.
     template<class U> constexpr T value_or(U&& v) const& {
-        if (has_value_) return storage_;
+        if (has_value_) return value_;
         return T(static_cast<U&&>(v));
     }
     template<class U> constexpr T value_or(U&& v) && {
-        if (has_value_) return static_cast<T&&>(storage_);
+        if (has_value_) return static_cast<T&&>(value_);
         return T(static_cast<U&&>(v));
     }
 
@@ -262,11 +262,11 @@ public:
     //   transform(F): F must return T (same T) — yields `optional<T>`.
     //   or_else(F): F must return `optional<T>` (same T).
     template<class F> constexpr optional and_then(F&& f) {
-        if (has_value_) return f(storage_);
+        if (has_value_) return f(value_);
         return optional();
     }
     template<class F> constexpr optional transform(F&& f) {
-        if (has_value_) return optional(f(storage_));
+        if (has_value_) return optional(f(value_));
         return optional();
     }
     template<class F> constexpr optional or_else(F&& f) {
@@ -275,58 +275,15 @@ public:
     }
 
 private:
-    // The slot is alive whether or not *this is engaged (header note): it
-    // holds the value, or else the default-constructed T, or the value
-    // reset() / `= nullopt` / a disengaging assignment left behind with
-    // its destructor deferred. Constructing a value into it (emplace, an
-    // assignment into a disengaged *this) therefore ENDS that resident T
-    // first, so every T this optional constructs is destroyed exactly
-    // once — a placement new over it alone loses that destructor
-    // (`std::optional<B> o; o = b;` left one B never destroyed, wave d11
-    // RV-I). *this is disengaged first, so a construction that throws
-    // leaves it disengaged. What the slot holds after that throw:
-    //   - T has a default constructor: the resident T is ended before the
-    //     construction, and a default T is put back if it throws, so the
-    //     member destruction that ends *this still meets a live object.
-    //   - no default constructor, but a move constructor: nothing can be
-    //     put back, so the value is built FIRST, in a local; a throw there
-    //     leaves the resident T untouched (its destructor deferred, as
-    //     reset() defers it). Only then is the resident T ended and the
-    //     value moved in — one move g++ does not make, for this kind of T
-    //     only. A move that throws terminates.
-    //   - neither: constructed in place, and a throw terminates rather
-    //     than let ~optional destroy a dead slot.
-    template<class... Args> constexpr void __reconstruct(Args&&... args) {
-        has_value_ = false;
-        if constexpr (is_default_constructible_v<T>) {
-            storage_.~T();
-            try {
-                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
-            } catch (...) {
-                ::new ((void*)__builtin_addressof(storage_)) T();
-                throw;
-            }
-        } else if constexpr (is_move_constructible_v<T>) {
-            T __built(static_cast<Args&&>(args)...);
-            storage_.~T();
-            try {
-                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<T&&>(__built));
-            } catch (...) {
-                terminate();
-            }
-        } else {
-            storage_.~T();
-            try {
-                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
-            } catch (...) {
-                terminate();
-            }
-        }
+    // Into a disengaged *this only. The slot's address is the real one,
+    // never a user `T::operator&` (#2765).
+    template<class... Args> constexpr void __construct(Args&&... args) {
+        ::new ((void*)__builtin_addressof(value_)) T(static_cast<Args&&>(args)...);
         has_value_ = true;
     }
 
+    union { char empty_; T value_; };
     bool has_value_;
-    T storage_;
 };
 
 template<class T> optional(T) -> optional<T>;

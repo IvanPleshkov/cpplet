@@ -9010,6 +9010,22 @@ void Lowerer::apply_member_nsdmi_without_ctor(IrNode& block, Class* owner,
     // A default constructor that runs applies them itself.
     if (Function* dc = default_ctor_or_template(k, at))
         if (callable_select::ctor_has_runtime_body(dc)) return;
+    // No storage build applies the initialisers of a union member's class
+    // (`member_default`: which member is active is not known there), so
+    // `: d()` applies all of them, by value.
+    if (fi < owner->field_union_rep.size() && owner->field_union_rep[fi] >= 0) {
+        auto value = make_node(IrKind::Construct, at);
+        value->class_ref = k;
+        value->type = ft;
+        auto asg = make_node(IrKind::Assign, at);
+        asg->type = ft;
+        asg->children.push_back(clone_lvalue_ir(member_lv, at));
+        asg->children.push_back(std::move(value));
+        auto st = make_node(IrKind::ExprStmt, at);
+        st->children.push_back(std::move(asg));
+        block.children.push_back(std::move(st));
+        return;
+    }
     // The member's storage took the skipping mode only if the owner's did
     // — which holds whenever a non-copy constructor of the owner runs —
     // and only by the class-level rule (a member the owner's own default

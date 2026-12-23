@@ -1,0 +1,22 @@
+// The parenthesised requires-clause of a destructor ([class.dtor]/4). Its
+// `()` was not taken for a declarator, so `(C<T>)` became a parameter list:
+// `~X() requires (C<T>) = default;` was dropped, and `requires (C<T>) {}`
+// read as a requires-expression.
+#include <type_traits>
+template<class T> constexpr bool small = sizeof(T) == 1;
+int ran = 0;
+template<class T> struct A { ~A() requires (small<T>) = default; ~A() requires (!small<T>) { ++ran; } T v; };
+template<class T> struct B { ~B() requires (small<T>) { ran += 10; } ~B() { ran += 100; } T v; };
+template<class T> struct C { ~C() noexcept requires (small<T>) { ran += 1000; } ~C() requires (!small<T>) { ran += 10000; } T v; };
+static_assert(std::is_trivially_destructible_v<A<char>>);
+static_assert(!std::is_trivially_destructible_v<A<int>>);
+template<class T> int runs() { ran = 0; { T x; } return ran; }
+int main() {
+  if (runs<A<char>>() != 0) return 50;
+  if (runs<A<int>>() != 1) return 51;
+  if (runs<B<char>>() != 10) return 52;
+  if (runs<B<int>>() != 100) return 53;
+  if (runs<C<char>>() != 1000) return 54;
+  if (runs<C<int>>() != 10000) return 55;
+  return 42;
+}

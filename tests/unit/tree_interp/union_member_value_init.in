@@ -1,0 +1,30 @@
+// `: d()` of a union member whose class has default member initialisers and
+// no constructor to run: value-initialisation applies them
+// ([class.base.init]/7, [dcl.init.general]/9). No storage build does it for
+// a union member, and `d.v` was 0.
+struct D { int v = 7; };
+struct Inner { int a[2] = {3, 4}; int b; };
+struct Deep : D { Inner i; int c = 5; };
+struct A { union { char e; D d; }; A() : d() {} };
+struct B { union { char e; D d; }; template<class... X> B(int, X&&... x) : d(static_cast<X&&>(x)...) {} };
+struct C { D d; template<class... X> C(int, X&&... x) : d(static_cast<X&&>(x)...) {} };
+struct E { union { char e; D d; }; E() : d{} {} };
+template<class T> struct F { union { char e; T d; }; template<class... X> constexpr F(int, X&&... x) : d(static_cast<X&&>(x)...) {} };
+struct U { union V { char e; D d; V() : d() {} } v; };
+struct G { union { D d; char e; }; G() : d() {} };
+struct H { union { char e; Deep d; }; H() : d() {} };
+constexpr int f() { F<D> x(1); return x.d.v; }
+static_assert(f() == 7);
+int main() {
+  if (A().d.v != 7) return 50;
+  if (B(1).d.v != 7) return 51;
+  if (C(1).d.v != 7) return 52;
+  if (E().d.v != 7) return 53;
+  if (F<D>(1).d.v != 7) return 54;
+  if (U().v.d.v != 7) return 55;
+  if (G().d.v != 7) return 56;
+  H h;
+  if (h.d.v != 7 || h.d.c != 5) return 57;
+  if (h.d.i.a[0] != 3 || h.d.i.a[1] != 4 || h.d.i.b != 0) return 58;
+  return 42;
+}

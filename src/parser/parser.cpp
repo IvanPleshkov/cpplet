@@ -489,6 +489,19 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     return found_class;
 }
 
+// `~ X` ends right before `sibs[at]`: the name a destructor's `()` follows.
+bool follows_destructor_name(const std::vector<NodePtr>& sibs, std::size_t at) {
+    bool name = false;
+    while (at-- > 0) {
+        const Node* t = sibs[at].get();
+        if (!t) continue;
+        if (name) return rules::is_punct(t, PunctuatorId::Tilde);
+        if (t->kind != NodeKind::TokenId && t->kind != NodeKind::NameRef) return false;
+        name = true;
+    }
+    return false;
+}
+
 // A QUALIFIED operator-function-id — `C::operator==`, `N::C::operator
 // delete[]`, `B<T>::operator()` — i.e. the `operator` keyword's live
 // left neighbour is a `::` that follows a name (or a template-id's
@@ -823,6 +836,13 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     if (!b) continue;
                     if (!skipped) { skipped = true; continue; }
                     if (b->kind == NodeKind::ParenGroup && b->is_pack) {
+                        decl_context = false;
+                        break;
+                    }
+                    // A destructor's `()` is not marked: `~X()` alone may be
+                    // a complement. Before `requires` it is a declarator.
+                    if (b->kind == NodeKind::ParenGroup && b->children.empty()
+                        && follows_destructor_name(sibs, k)) {
                         decl_context = false;
                         break;
                     }

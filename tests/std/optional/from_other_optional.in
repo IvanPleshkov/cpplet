@@ -1,0 +1,31 @@
+// optional<U> converts to optional<T> ([optional.ctor]/28-37,
+// [optional.assign]/19-31, #3340).
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+struct Src { int a = 1; };
+struct Dst { int b; Dst(const Src& s) : b(s.a + 1) {} };
+struct Ex { int v; explicit Ex(int x) : v(x) {} };
+std::optional<Dst> conv(std::optional<Src> s) { return s; }
+static_assert(!std::is_convertible_v<std::optional<int>, std::optional<Ex>>);
+static_assert(std::is_constructible_v<std::optional<Ex>, std::optional<int>>);
+static_assert(!std::is_constructible_v<std::optional<int*>, std::optional<int>>);
+int main() {
+  if (conv(Src{})->b != 2) return 50;
+  if (conv(std::nullopt)) return 51;
+  std::optional<int> i = 7, none;
+  std::optional<long> l = i;
+  if (!l || *l != 7) return 52;
+  std::optional<long> n = none;
+  if (n) return 53;
+  l = none;
+  if (l) return 54;
+  l = i; if (!l || *l != 7) return 55;
+  std::optional<Ex> x(i); if (x->v != 7) return 56;
+  std::optional<const char*> cs = "ab"; std::optional<std::string> s = cs; if (*s != "ab") return 57;
+  s = std::optional<const char*>("cd"); if (*s != "cd") return 58;
+  std::optional<std::optional<int>> oo = none; if (!oo || *oo) return 59;
+  oo = i; if (!oo || !*oo || **oo != 7) return 60;
+  return 42;
+}

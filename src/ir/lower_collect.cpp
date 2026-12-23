@@ -5761,6 +5761,53 @@ void Lowerer::synthesize_implicit_constructors() {
         return addr;
     };
 
+    // The memberwise copy / assignment of a union copies its object
+    // representation ([class.copy.ctor]/15, [class.copy.assign]/13): which
+    // member is active is not known, and reading an inactive one is wrong.
+    // Appends one store for the union `slot` belongs to, at the union's
+    // first slot; true when `slot` is such a member and is dealt with.
+    auto copy_union_slot = [&](IrNode& out, Variable* to, Variable* from, Class* cls,
+                               std::size_t slot, bool move) -> bool {
+        if (slot >= cls->field_union_rep.size() || cls->field_union_rep[slot] < 0) return false;
+        const int rep = cls->field_union_rep[slot];
+        std::int64_t begin = -1, end = 0;
+        std::size_t first = SIZE_MAX, at = SIZE_MAX;
+        for (std::size_t i = 0; i < cls->field_union_rep.size(); ++i) {
+            if (cls->field_union_rep[i] != rep) continue;
+            if (first == SIZE_MAX) first = i;
+            if (cls->fields[i].bit_width >= 0) return false;   // no address to copy from
+            const std::int64_t off = field_byte_offset(module_->target, cls, i);
+            if (begin < 0 || off < begin) { begin = off; at = i; }
+            end = std::max(end, off + type_byte_size(module_->target, cls->fields[i].type));
+        }
+        if (begin < 0 || end <= begin) return false;
+        if (slot != first) return true;
+        TypePtr bytes = module_->types.array_of(
+            module_->types.int_t(::target::IntKind::UChar), static_cast<std::uint32_t>(end - begin));
+        auto image = [&](Variable* obj) {
+            auto cv = make_node(IrKind::Convert, *cls->ast_back);
+            cv->type = module_->types.pointer_to(bytes);
+            cv->children.push_back(slot_addr(obj, cls, at, cls->fields[at].type, *cls->ast_back));
+            auto lv = make_node(IrKind::UnaryOp, *cls->ast_back);
+            lv->un_op = UnOp::Deref;
+            lv->type = bytes;
+            lv->children.push_back(std::move(cv));
+            return lv;
+        };
+        auto asg = make_node(IrKind::Assign, *cls->ast_back);
+        asg->type = bytes;
+        asg->trivial_bitwise = move ? 2 : 1;
+        asg->children.push_back(image(to));
+        auto rd = make_node(IrKind::LValueToRValue, *cls->ast_back);
+        rd->type = bytes;
+        rd->children.push_back(image(from));
+        asg->children.push_back(std::move(rd));
+        auto st = make_node(IrKind::ExprStmt, *cls->ast_back);
+        st->children.push_back(std::move(asg));
+        out.children.push_back(std::move(st));
+        return true;
+    };
+
     auto call_stmt = [&](Function* ctor, IrNodePtr this_addr,
                           IrNodePtr src_addr, bool subobject,
                           const Node& src) -> IrNodePtr {
@@ -6317,6 +6364,7 @@ void Lowerer::synthesize_implicit_constructors() {
             const bool memberwise = holds_vptr && kind != 0 && other_v;
             auto copy_slot = [&](std::size_t slot, TypePtr slot_t) {
                 if (!memberwise || !slot_t) return;
+                if (copy_union_slot(*body, this_v, other_v, c, slot, kind == 2)) return;
                 IrNodePtr rhs;
                 if (slot_t->kind == TypeKind::Reference) {
                     rhs = bind_ref(slot_lvalue(other_v, c, slot, slot_t, *anchor),
@@ -7525,6 +7573,7 @@ void Lowerer::synthesize_implicit_constructors() {
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 if (!ft) continue;
+                if (copy_union_slot(*body, this_v, other_v, c, i, is_move)) continue;
                 Function* op = nullptr;
                 if (ft->kind == TypeKind::Struct && ft->class_def) {
                     op = find_own_assign(ft->class_def, is_move);

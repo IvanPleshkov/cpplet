@@ -1,0 +1,30 @@
+// A defaulted copy / move assignment of a class with an anonymous union
+// copies the union's bytes ([class.copy.assign]/13), not member by member:
+// an inactive or never written member was read.
+#include <type_traits>
+struct S { int n = 0; int* log; S(int v, int* l) : n(v), log(l) {} S(const S&) = default; S& operator=(const S& o) { n = o.n; ++*log; return *this; } };
+template<class T> struct O {
+  O() : e(), h(false) {}
+  O(const O&) = default;
+  O& operator=(const O&) requires (sizeof(T) == 4) = default;
+  O& operator=(const O&) requires (sizeof(T) != 4) = delete;
+  union { char e; T v; }; bool h;
+};
+struct AB { int a, b; };
+struct M { S s; union { char c; double d; AB p; }; int after = 0; M(int v, int* l) : s(v, l), c(0) {} M& operator=(const M&) = default; M& operator=(M&&) = default; };
+struct V { union { char c; long long w; }; int k = 0; V() : c(1) {} V(const V&) = default; V& operator=(const V&) = default; virtual ~V() {} virtual int id() { return 1; } };
+struct W : V { S s; W(int* l) : s(1, l) {} int id() override { return 2; } };
+int main() {
+  O<int> a, b; a.v = 5; a.h = true; a = b; if (a.h || a.e != 0) return 50;
+  b.v = 9; b.h = true; a = b; if (!a.h || a.v != 9) return 51;
+  int log = 0;
+  M m(1, &log), k(2, &log); k.p = {3, 4}; k.after = 6; m = k;
+  if (m.s.n != 2 || m.p.a != 3 || m.p.b != 4 || m.after != 6 || log != 1) return 52;
+  k.d = 2.5; m = static_cast<M&&>(k); if (m.d != 2.5 || log != 2) return 53;
+  V x, y; y.w = 1LL << 40; y.k = 3; x = y; if (x.w != 1LL << 40 || x.k != 3) return 54;
+  V z(y); if (z.w != 1LL << 40 || z.id() != 1) return 55;
+  V fresh; V copy(fresh); x = fresh; if (copy.c != 1 || x.c != 1) return 56;
+  W p(&log), q(&log); q.w = 7; q.s.n = 8; p = q; if (p.w != 7 || p.s.n != 8 || log != 3 || p.id() != 2) return 57;
+  W r(p); if (r.w != 7 || r.id() != 2) return 58;
+  return 42;
+}

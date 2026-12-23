@@ -23311,10 +23311,30 @@ bool probe_construct(const Node& target_type,
             expressions.push_back(std::move(expression));
         }
         if (arguments.size() != arg_types.size()) return false;
+        // [over.best.ics]/4: for the copy / move constructor of the class
+        // itself a source of another class converts by its own conversion
+        // function only, never by a constructor of this class.
+        // `B(B&&)` beside a constrained-out template took any lvalue.
+        const Node* only = arg_types.size() == 1 ? unwrap_type_for_probe(arg_types[0]) : nullptr;
+        const Declaration* only_cls = only ? probe_resolve_class_decl(*only, st, scope) : nullptr;
+        const bool unrelated = only && only_cls != cls_decl
+            && !(only_cls && semantics::derived_to_base_convertible(only_cls, cls_decl));
+        const auto takes_own_class = [&](const Declaration& ctor) {
+            const Node* p0 = ctor_param_type_at(ctor, 0);
+            const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
+            return d0 && probe_ref_shape(*p0).is_ref
+                && (probe_leaf_name(*d0) == cls_decl->name
+                    || probe_resolve_class_decl(*d0, st, scope) == cls_decl);
+        };
         std::vector<const Declaration*> candidates;
         for (const Declaration* ctor : *ctors) {
             if (!ctor || ctor->is_compiler_builtin) continue;
             if (!ctor->is_template && copy_init && ctor->is_explicit) continue;
+            if (unrelated && !ctor->is_template && takes_own_class(*ctor)) {
+                const Declaration* conversion = nullptr;
+                NodePtr result;
+                if (!user_conversion_route(*t, &conversion, false, &result)) continue;
+            }
             if (ctor->is_template && ctor->template_decl_node) {
                 SubstitutionMap mapping;
                 SubstitutionPackMap packs;

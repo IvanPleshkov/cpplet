@@ -1,0 +1,43 @@
+// A disengaged optional holds no T, reset() ends the value (#2482), and the
+// special members are trivial when T's are (#2527).
+#include <optional>
+#include <type_traits>
+#include <utility>
+int c = 0, d = 0;
+struct S { int v = 1; S() { ++c; } explicit S(int x) : v(x) { if (x < 0) throw 1; ++c; } S(const S& o) : v(o.v) { ++c; } S& operator=(const S&) = default; ~S() { ++d; } };
+// Neither default-constructible nor movable, with a reference member.
+struct Guard { int& r; const int old; Guard(int& x, int n) : r(x), old(x) { r = n; } ~Guard() { r = old; } Guard(const Guard&) = delete; };
+enum class E : char { a, b };
+static_assert(std::is_trivially_copyable_v<std::optional<int>>);
+static_assert(std::is_trivially_copyable_v<std::optional<E>>);
+static_assert(std::is_trivially_destructible_v<std::optional<int*>>);
+static_assert(!std::is_trivially_copyable_v<std::optional<S>>);
+static_assert(!std::is_trivially_destructible_v<std::optional<S>>);
+static_assert(!std::is_copy_constructible_v<std::optional<Guard>>);
+static_assert(!std::is_move_constructible_v<std::optional<Guard>>);
+static_assert(std::is_same_v<std::optional<S>::value_type, S>);
+constexpr int f() { std::optional<int> o; if (o) return 0; o = 4; std::optional<int> p = o; o.reset(); o.emplace(3); return *o * 10 + *p; }
+static_assert(f() == 34);
+int main() {
+  { std::optional<S> o; if (c != 0) return 50; o.emplace(); o.reset(); if (c != 1 || d != 1) return 51; }
+  if (c != 1 || d != 1) return 52;
+  c = d = 0;
+  {
+    std::optional<S> o(std::in_place, 5), p;
+    p = o; if (c != 2 || p->v != 5) return 53;
+    o = std::nullopt; if (d != 1) return 54;
+    p.swap(o); if (p || !o || o->v != 5) return 55;
+    if (c - d != 1) return 56;
+    try { o.emplace(-1); return 57; } catch (int) {}
+    if (o || c != d) return 58;
+    o.emplace(6); p = std::move(o); if (!o || p->v != 6 || c - d != 2) return 59;
+    o = {}; if (o) return 60;
+  }
+  if (c != d) return 61;
+  int x = 1;
+  { std::optional<Guard> g; if (x != 1) return 62; g.emplace(x, 2); if (x != 2) return 63; g.reset(); if (x != 1) return 64; g.emplace(x, 3); }
+  if (x != 1) return 65;
+  std::optional<int> e; std::optional<int> e2 = e; e = 5; e = {}; if (e || e2) return 66;
+  const std::optional<const int> k(8); if (*k != 8) return 67;
+  return 42;
+}
