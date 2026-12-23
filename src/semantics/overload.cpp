@@ -18104,22 +18104,14 @@ OperatorCandidates operator_candidates(SymbolTable& st,
     return out;
 }
 
-// #2869 — see overload.h.
-// #3037 — overload.h.
-bool operator_order_provably_unviable(SymbolTable& st,
-                                      const std::vector<const Node*>& args,
-                                      const Scope* scope,
-                                      std::string_view name,
-                                      const InstanceRegistry* registry) {
-    const OperatorCandidates c =
-        operator_candidates(st, args, scope, name, registry);
+// See overload.h.
+bool operator_non_members_provably_unviable(SymbolTable& st, const OperatorCandidates& c,
+                                            const std::vector<const Node*>& args,
+                                            const Scope* scope,
+                                            const InstanceRegistry* registry) {
     if (!c.complete) return false;
-    if (!c.any_viable) return true;
+    if (!c.any_non_member_viable) return true;
     const bool args_read = operator_args_fully_read(st, args, scope);
-    for (const Declaration* d : c.members) {
-        if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope))
-            return false;
-    }
     for (const Declaration* d : c.non_members) {
         if (!d || !d->is_template) {
             if (operator_candidate_may_be_viable(st, d, false, args, args_read,
@@ -18135,6 +18127,24 @@ bool operator_order_provably_unviable(SymbolTable& st,
             return false;
     }
     return true;
+}
+
+// #3037 — overload.h.
+bool operator_order_provably_unviable(SymbolTable& st,
+                                      const std::vector<const Node*>& args,
+                                      const Scope* scope,
+                                      std::string_view name,
+                                      const InstanceRegistry* registry) {
+    const OperatorCandidates c =
+        operator_candidates(st, args, scope, name, registry);
+    if (!c.complete) return false;
+    if (!c.any_viable) return true;
+    const bool args_read = operator_args_fully_read(st, args, scope);
+    for (const Declaration* d : c.members) {
+        if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope))
+            return false;
+    }
+    return operator_non_members_provably_unviable(st, c, args, scope, registry);
 }
 
 // #3033 round 2 — see overload.h.

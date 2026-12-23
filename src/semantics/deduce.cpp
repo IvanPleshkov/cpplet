@@ -3440,6 +3440,10 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             };
             NodePtr ans = unevaluated_member_operator_type(
                 expr, st, scope, registry, /*comparison=*/true);
+            // A defaulted friend of a class template instance returns the
+            // `decltype` of its members' comparisons.
+            if (ans && ans->kind == NodeKind::DecltypeExpr)
+                ans = infer_decltype_type(*ans, st, scope, registry);
             if (ans && placeholder(*ans)) ans = nullptr;
             if (one_type) return ans;
             // #3037 — operands of two class types (`W<B>` and `W<D>`, two
@@ -3674,10 +3678,11 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     // ranking) is the member half alone.
     if (member_answer) {
         if (comparison) {
-            const OperatorCandidates cands = operator_candidates(
-                st, {expr.children[0].get(), expr.children[1].get()},
-                scope, name, registry);
-            if (cands.complete && !cands.any_non_member_viable)
+            const std::vector<const Node*> operands{expr.children[0].get(),
+                                                    expr.children[1].get()};
+            if (operator_non_members_provably_unviable(
+                    st, operator_candidates(st, operands, scope, name, registry),
+                    operands, scope, registry))
                 return member_answer;
         }
         return nullptr;
@@ -4457,18 +4462,10 @@ static void builtin_operand_class_conversion(
     };
     const Node* other_t =
         other ? builtin_scalar_target(other, st, scope, registry) : nullptr;
-    // TEMPORARY (#3037): the type side keeps reading an explicit
-    // conversion function when the other operand is not arithmetic, which
-    // the lowering funnel no longer does (#3032). A requirement `{ t <=>
-    // u } -> C` over an `operator<=>` template deduced as `T` != `U` is
-    // not typed through that operator (#3037), and this built-in typing
-    // is what decides it today. Use `allows_explicit` when #3037 closes.
-    const bool other_arith = other_t
-        && other_t->kind != NodeKind::PointerType;
     auto p = builtin_operand_conversion::pick<const Node*,
                                               const Declaration*>(
         cands, other_t,
-        /*allow_explicit=*/!other_arith,
+        builtin_operand_conversion::allows_explicit(/*contextual=*/false),
         target_of, [](const Declaration* d) { return d->is_explicit; },
         same);
     if (!p.target) return;

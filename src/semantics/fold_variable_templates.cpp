@@ -1828,7 +1828,7 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
 
 bool any_dependent_name_ref(const Node& n);  // defined below
 bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
-                                      bool nested = false);  // defined below
+                                      bool nested = false, const Scope* scope = nullptr);  // defined below
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
@@ -3882,12 +3882,15 @@ bool decltype_names_placeholder_variable(const Node& n) {
 // `nested` (#2678 r5): `n` lies inside the argument list of a
 // template-id below the one being folded — see
 // `decltype_names_placeholder_variable`.
+//
+// `scope`: where `n` is written, when an alias led to it; an operator in a
+// `decltype` needs it for the unqualified half of its candidates.
 bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
-                                      bool nested) {
+                                      bool nested, const Scope* scope) {
     if (n.kind == NodeKind::DecltypeExpr) {
         if (!st) return true;
         if (nested && decltype_names_placeholder_variable(n)) return true;
-        NodePtr answer = infer_decltype_type(n, *st, nullptr, st->instance_registry());
+        NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
         return !answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer);
     }
@@ -3901,7 +3904,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
             active.push_back(decl);
             NodePtr expanded = expand_alias_template_pattern(n, *decl);
             const bool unresolved = expanded
-                && has_unresolved_decltype_argument(*expanded, st, nested);
+                && has_unresolved_decltype_argument(*expanded, st, nested, decl->owning_scope);
             active.pop_back();
             if (unresolved) return true;
         }
@@ -3911,7 +3914,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
             if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
             active.push_back(decl);
             const bool unresolved =
-                has_unresolved_decltype_argument(*target, st, nested);
+                has_unresolved_decltype_argument(*target, st, nested, decl->owning_scope);
             active.pop_back();
             if (unresolved) return true;
         }
@@ -3925,14 +3928,17 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
             static thread_local int depth = 0;
             if (depth > 16) return true;
             ++depth;
-            const bool unresolved = has_unresolved_decltype_argument(*target, st, nested);
+            const Node* head = n.children[n.children.size() - 2]->children[0].get();
+            const Declaration* primary = head ? head->resolved_decl : nullptr;
+            const bool unresolved = has_unresolved_decltype_argument(
+                *target, st, nested, primary ? primary->owning_scope : nullptr);
             --depth;
             if (unresolved) return true;
         }
     }
     const bool below = nested || n.kind == NodeKind::TemplateId;
     for (const auto& child : n.children)
-        if (child && has_unresolved_decltype_argument(*child, st, below))
+        if (child && has_unresolved_decltype_argument(*child, st, below, scope))
             return true;
     return false;
 }
@@ -4087,7 +4093,19 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // Expanding a primary's pack can expose a concrete decltype call before
     // its callable/return type is ready. Keep the member alias until the
     // shared type authority can answer it, as for trait arguments above.
-    if (has_unresolved_decltype_argument(*sub.tree, maps.st)) return nullptr;
+    const Declaration* written_in = maps.st
+        ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
+    if (has_unresolved_decltype_argument(*sub.tree, maps.st, /*nested=*/false,
+                                         written_in ? written_in->owning_scope : nullptr))
+        return nullptr;
+    // Its place is lost with the alias: a `decltype` only the template's own
+    // scope can answer goes on as the answer.
+    if (written_in && sub.tree->kind == NodeKind::DecltypeExpr
+        && !infer_decltype_type(*sub.tree, *maps.st, nullptr, maps.st->instance_registry())) {
+        if (NodePtr answer = infer_decltype_type(*sub.tree, *maps.st, written_in->owning_scope,
+                                                 maps.st->instance_registry()))
+            sub.tree = std::move(answer);
+    }
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
     return std::move(sub.tree);

@@ -295,14 +295,18 @@ constexpr bool operator==(const optional<T>& lhs, const optional<U>& rhs) {
     if (!lhs.has_value()) return true;
     return *lhs == *rhs;
 }
+// [optional.relops]/[optional.comp.with.t]: `*x <=> *y` (`*x <=> v`), of
+// type compare_three_way_result_t<T, U>, when both hold a value — a NaN
+// `double` is `unordered` — else the comparison of `has_value()`. Spelled
+// through synth-three-way, which IS `*x <=> *y` (and its type) for every
+// three_way_comparable_with pair. For a `T` with `<` alone this header
+// still lets `<=>` answer (a `weak_ordering` read from `<`): its
+// relational operators `<`, `<=`, `>`, `>=` are not declared separately
+// yet and reach the elements through this `<=>`.
 template<class T, class U>
-constexpr auto operator<=>(const optional<T>& lhs, const optional<U>& rhs) {
-    if (!lhs.has_value() && !rhs.has_value()) return strong_ordering::equal;
-    if (!lhs.has_value()) return strong_ordering::less;
-    if (!rhs.has_value()) return strong_ordering::greater;
-    if (*lhs < *rhs) return strong_ordering::less;
-    if (*rhs < *lhs) return strong_ordering::greater;
-    return strong_ordering::equal;
+constexpr __synth_three_way_result<T, U> operator<=>(const optional<T>& lhs, const optional<U>& rhs) {
+    if (lhs.has_value() && rhs.has_value()) return __synth_three_way(*lhs, *rhs);
+    return lhs.has_value() <=> rhs.has_value();
 }
 template<class T>
 constexpr bool operator==(const optional<T>& opt, nullopt_t) noexcept {
@@ -317,12 +321,14 @@ constexpr bool operator==(const optional<T>& opt, const U& v) {
     if (!opt.has_value()) return false;
     return *opt == v;
 }
+// [optional.comp.with.t]: constrained on `U` not being an optional, so
+// that `optional<T> <=> optional<U>` never reaches this overload (whose
+// result type would compare a `T` with the whole optional).
 template<class T, class U>
-constexpr auto operator<=>(const optional<T>& opt, const U& v) {
+    requires (!__optional_detail::is_optional<U>::value)
+constexpr __synth_three_way_result<T, U> operator<=>(const optional<T>& opt, const U& v) {
     if (!opt.has_value()) return strong_ordering::less;
-    if (*opt < v) return strong_ordering::less;
-    if (v < *opt) return strong_ordering::greater;
-    return strong_ordering::equal;
+    return __synth_three_way(*opt, v);
 }
 
 template<class T>

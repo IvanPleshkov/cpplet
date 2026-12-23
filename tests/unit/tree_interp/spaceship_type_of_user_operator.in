@@ -1,0 +1,30 @@
+#include <compare>
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+struct R { int k; };
+template<class T> struct O { T v; explicit operator bool() const { return true; } };
+template<class T, class U> R operator<(const O<T>& a, const O<U>& b) { return R{1}; }
+template<class T, class U> std::partial_ordering operator<=>(const O<T>& a, const O<U>& b) { return std::partial_ordering::unordered; }
+struct N { int v; explicit operator bool() const { return true; } };
+std::partial_ordering operator<=>(const N&, const N&) { return std::partial_ordering::unordered; }
+struct T2 { int v; std::strong_ordering operator<=>(const T2&) const = default; };
+struct T3 { double v; auto operator<=>(const T3&) const = default; };
+struct W { int v; std::weak_ordering operator<=>(const W&) const = default; };
+template<class T> struct Holder { T v; friend auto operator<=>(const Holder&, const Holder&) = default; };
+template<class T, class C> constexpr bool result = same<std::compare_three_way_result_t<T>, C>::value;
+int main() {
+    O<double> x{1.0}, y{2.0}; N n{1}, m{2};
+    if (!same<decltype(x < y), R>::value) return 50;
+    if (!same<decltype(x <=> y), std::partial_ordering>::value) return 51;
+    if (!same<decltype(n <=> m), std::partial_ordering>::value) return 52;
+    auto r = x <=> y;                         // never `bool <=> bool`
+    if (r != std::partial_ordering::unordered) return 53;
+    if (!result<O<int>, std::partial_ordering> || !result<N, std::partial_ordering>) return 54;
+    // A defaulted one beside a visible `operator<=>` template of another class.
+    if (!same<std::compare_three_way_result_t<T2>, std::strong_ordering>::value) return 55;
+    if (!same<std::compare_three_way_result_t<T3>, std::partial_ordering>::value) return 56;
+    if (!result<W, std::weak_ordering>) return 57;
+    if (!result<Holder<int>, std::strong_ordering> || !result<Holder<double>, std::partial_ordering>) return 58;
+    if (!result<int, std::strong_ordering> || !result<float, std::partial_ordering>) return 59;
+    return 42;
+}

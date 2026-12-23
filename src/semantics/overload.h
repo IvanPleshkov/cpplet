@@ -896,6 +896,13 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                                        std::string_view name,
                                        const InstanceRegistry* registry,
                                        const Node* definition_point = nullptr);
+// No non-member of `c` (`operator_candidates` over the same `args`) can be
+// called with them: a template's deduction and constraints are asked too.
+// One-sided: false is "not proven".
+bool operator_non_members_provably_unviable(SymbolTable& st, const OperatorCandidates& c,
+                                            const std::vector<const Node*>& args,
+                                            const Scope* scope,
+                                            const InstanceRegistry* registry);
 // #3037 — does the candidate set of `args[0] @ args[1]` as WRITTEN in
 // this operand order (`operator_candidates`: the members of the first
 // operand's class and its bases, the non-member lookup and ADL) PROVABLY
