@@ -5451,51 +5451,40 @@ void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
 // closures are lowered for their diagnostics (#1735 c8 r4).
 thread_local bool g_if_constexpr_in_instance = false;
 
-// The statements one fold discarded, kept until it ends. A DECLARATION made
-// in one (a local class, a closure) and a Scope bound to one point into it
-// (#2244), so they are cleared before the trees die: a later walk over
-// `all_decls()` reads a null, never a freed node, and no freed address is
-// recycled under a binding (CB-215). `forget_freed_nodes` reads every
-// declaration of the program, so it runs once a fold, not once a statement.
-class DiscardedStatements {
-public:
-    explicit DiscardedStatements(SymbolTable& st) : st_(st), outer_(current_) {
-        if (!outer_) current_ = this;
+void note_lambda_tags(const Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
+        st.discarded_lambda_tags.insert(std::string(n.text));
     }
-    DiscardedStatements(const DiscardedStatements&) = delete;
-    DiscardedStatements& operator=(const DiscardedStatements&) = delete;
-    ~DiscardedStatements() {
-        if (outer_) return;
-        current_ = nullptr;
-        if (trees_.empty()) return;
-        std::unordered_set<const Node*> freed;
-        for (const NodePtr& t : trees_) collect_subtree(*t, freed);
-        st_.forget_freed_nodes(freed);
+    for (const auto& c : n.children) {
+        if (c) note_lambda_tags(*c, st);
     }
+}
 
-    static void add(NodePtr tree) {
-        // #3152 — in an instance, the closures of the lambdas that die here
-        // are built by nothing in this arm any more.
-        if (g_if_constexpr_in_instance) note_lambdas(*tree, current_->st_);
-        current_->trees_.push_back(std::move(tree));
-    }
+}  // namespace
 
-private:
-    static void note_lambdas(const Node& n, SymbolTable& st) {
-        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
-            st.discarded_lambda_tags.insert(std::string(n.text));
-        }
-        for (const auto& c : n.children) {
-            if (c) note_lambdas(*c, st);
-        }
-    }
-
-    static thread_local DiscardedStatements* current_;
-    SymbolTable& st_;
-    DiscardedStatements* outer_;   // a fold inside a fold hands its trees over
-    std::vector<NodePtr> trees_;
-};
 thread_local DiscardedStatements* DiscardedStatements::current_ = nullptr;
+
+DiscardedStatements::DiscardedStatements(SymbolTable& st) : st_(st), outer_(current_) {
+    if (!outer_) current_ = this;
+}
+
+DiscardedStatements::~DiscardedStatements() {
+    if (outer_) return;
+    current_ = nullptr;
+    if (trees_.empty()) return;
+    std::unordered_set<const Node*> freed;
+    for (const NodePtr& t : trees_) collect_subtree(*t, freed);
+    st_.forget_freed_nodes(freed);
+}
+
+void DiscardedStatements::add(NodePtr tree) {
+    // #3152 — in an instance, the closures of the lambdas that die here
+    // are built by nothing in this arm any more.
+    if (g_if_constexpr_in_instance) note_lambda_tags(*tree, current_->st_);
+    current_->trees_.push_back(std::move(tree));
+}
+
+namespace {
 
 // If `slot` is an `if constexpr` whose cond folds to a literal,
 // replace it with the chosen branch (or an empty Block when the

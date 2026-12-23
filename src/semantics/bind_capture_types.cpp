@@ -103,20 +103,58 @@ const Node* adjust_captured_param_type(const Declaration* d,
 // closure and resolved against namespace scope). Only the namespace
 // spine is descended — closures are never parked anywhere else — so
 // this stays proportional to the namespace structure, not the TU.
-Node* find_closure_class(Node& root, std::string_view name) {
+template <class F>
+Node* for_each_parked_class(Node& root, const F& f) {
     for (auto& c : root.children) {
         if (!c) continue;
         if (c->kind == NodeKind::NamespaceDecl
             || c->kind == NodeKind::NamespaceBody) {
-            if (Node* hit = find_closure_class(*c, name)) return hit;
+            if (Node* hit = for_each_parked_class(*c, f)) return hit;
             continue;
         }
         if (c->kind != NodeKind::ClassDecl) continue;
         if (c->children.empty() || !c->children[0]) continue;
         if (c->children[0]->kind != NodeKind::NameRef) continue;
-        if (c->children[0]->text == name) return c.get();
+        if (f(*c)) return c.get();
     }
     return nullptr;
+}
+
+// The same search by name, for one walk over the whole of `root`: a program
+// of many units has one namespace with everything in it, and a scan of it
+// per lambda is quadratic. No pass of this file adds or moves a class.
+class ClosureClassIndex {
+public:
+    explicit ClosureClassIndex(Node& root) : root_(root), outer_(current_) {
+        for_each_parked_class(root, [&](Node& c) {
+            by_name_.emplace(c.children[0]->text, &c);   // the first wins
+            return false;
+        });
+        current_ = this;
+    }
+    ClosureClassIndex(const ClosureClassIndex&) = delete;
+    ClosureClassIndex& operator=(const ClosureClassIndex&) = delete;
+    ~ClosureClassIndex() { current_ = outer_; }
+
+    static Node* find(Node& root, std::string_view name) {
+        if (current_ && &current_->root_ == &root) {
+            auto it = current_->by_name_.find(name);
+            return it == current_->by_name_.end() ? nullptr : it->second;
+        }
+        return for_each_parked_class(
+            root, [&](Node& c) { return c.children[0]->text == name; });
+    }
+
+private:
+    static thread_local ClosureClassIndex* current_;
+    Node& root_;
+    ClosureClassIndex* outer_;
+    std::unordered_map<std::string_view, Node*> by_name_;
+};
+thread_local ClosureClassIndex* ClosureClassIndex::current_ = nullptr;
+
+Node* find_closure_class(Node& root, std::string_view name) {
+    return ClosureClassIndex::find(root, name);
 }
 
 // Replace the `auto` anchor inside a field's type slot with a deep
@@ -2258,6 +2296,7 @@ void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 }  // namespace
 
 void bind_capture_types(SymbolTable& st, Node& root) {
+    const ClosureClassIndex index(root);
     // Pass 1 — default-capture expansion. `lower_lambdas` hoists each
     // closure class to the FRONT of its innermost enclosing namespace
     // body (Root when there is none), ahead of the user code the lambda
@@ -2544,6 +2583,7 @@ void sync_walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 }  // namespace
 
 void sync_closure_init_resolutions(SymbolTable& st, Node& root) {
+    const ClosureClassIndex index(root);
     sync_walk(root, root, &st.root(), st);
 }
 
@@ -2710,5 +2750,6 @@ int resolve_captures_walk(Node& n, Node& root, Scope* current,
 }  // namespace
 
 int resolve_capture_auto_types(SymbolTable& st, Node& root) {
+    const ClosureClassIndex index(root);
     return resolve_captures_walk(root, root, &st.root(), st);
 }

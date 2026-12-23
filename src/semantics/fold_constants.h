@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <vector>
 
 class Diagnostics;
 class SymbolTable;
@@ -518,6 +519,30 @@ private:
 // definitively computable here are left intact. Passing `st ==
 // nullptr` keeps the literals-only behaviour.
 void evaluate_if_constexpr(Node& root, SymbolTable& st);
+
+// The statements the `if constexpr` folds discard while one of these is
+// alive, kept until the outermost ends. A DECLARATION made in one (a local
+// class, a closure) and a Scope bound to one point into it (#2244), so they
+// are cleared before the trees die: a later walk over `all_decls()` reads a
+// null, never a freed node, and no freed address is recycled under a binding
+// (CB-215). `forget_freed_nodes` reads every declaration of the program, so
+// a pass that folds many trees (`resolve_overloads`) holds one for them all.
+class DiscardedStatements {
+public:
+    explicit DiscardedStatements(SymbolTable& st);
+    DiscardedStatements(const DiscardedStatements&) = delete;
+    DiscardedStatements& operator=(const DiscardedStatements&) = delete;
+    ~DiscardedStatements();
+
+    // Takes a tree a fold cut off; one of these is alive.
+    static void add(NodePtr tree);
+
+private:
+    static thread_local DiscardedStatements* current_;
+    SymbolTable& st_;
+    DiscardedStatements* outer_;
+    std::vector<NodePtr> trees_;
+};
 
 // #1701 — [stmt.if]/2: in an instantiated template the discarded
 // substatement is NOT instantiated. The registry walk of

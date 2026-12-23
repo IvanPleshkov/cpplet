@@ -27780,6 +27780,7 @@ bool resolve_overloads(SymbolTable& st,
     // newly-appended entries get visited too. Re-read `entries()` each
     // step and hold only the raw `Instance*` — an append can reallocate
     // the vector out from under a reference into it.
+    semantics::DiscardedStatements discarded(st);
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         resolve_one_instance_tree(st, registry, diagnostics,
                                    registry.entries()[i].get());
@@ -27846,6 +27847,7 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
     // purpose: the walk may append further instances and those need
     // visiting too (the nested-walker chain
     // `tget<U, Head, Tail...>` → `tget<U, Tail...>` is exactly this).
+    semantics::DiscardedStatements discarded(st);
     for (std::size_t i = first_entry; i < registry.entries().size(); ++i) {
         resolve_one_instance_tree(st, registry, diagnostics,
                                    registry.entries()[i].get());
