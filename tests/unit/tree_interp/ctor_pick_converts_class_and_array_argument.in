@@ -1,0 +1,56 @@
+// #1009: the constructor pick converts its argument in every route, `T t(a)`,
+// `T t{a}`, `T(a)`, `new T(a)`, placement new and std::make_unique: (1) a
+// class with a conversion function at a scalar parameter, (2) an array at a
+// parameter whose class is built from a pointer, (3) std::string at a
+// std::string_view parameter, and a class at a parameter whose class has a
+// converting constructor from it.
+#include <memory>
+#include <new>
+#include <string>
+#include <string_view>
+struct I { operator int() const { return 7; } };
+struct S { int v; S(int x) : v(x) {} };
+struct SV { const char* p; SV(const char* q) : p(q) {} };
+struct W { int a; SV s; W(int x, SV y) : a(x), s(y) {} };
+struct L { std::string_view p; int d; L(int& k, std::string_view s) : p(s), d(k) {} };
+struct Y { int a; };
+struct Z { int z; Z(const Y& y) : z(y.a) {} };
+struct X { int k; X(const Z& z) : k(z.z) {} };
+int main() {
+    I i;
+    S* p = new S(i);
+    if (p->v != 7) return 50;
+    S s(i);
+    if (s.v != 7) return 51;
+    S s2{i};
+    if (s2.v != 7) return 52;
+    if (S(i).v != 7) return 53;
+    alignas(S) unsigned char raw[sizeof(S)];
+    if ((new (raw) S(i))->v != 7) return 54;
+    if (std::make_unique<S>(i)->v != 7) return 55;
+    char buf[4] = "ab";
+    W* w = new W(1, buf);
+    if (w->s.p != buf || w->a != 1) return 56;
+    W w2(1, buf);
+    if (w2.s.p != buf) return 57;
+    W w3{1, buf};
+    if (w3.s.p != buf) return 58;
+    std::string str = "hello";
+    int d = 5;
+    auto u = std::make_unique<L>(d, str);
+    if (u->p != "hello" || u->d != 5) return 59;
+    L* l = new L(d, str);
+    if (l->p.data() != str.data() || l->p.size() != 5) return 60;
+    L l2(d, str);
+    if (l2.p.data() != str.data()) return 61;
+    Y y{7};
+    X x(y);
+    if (x.k != 7) return 62;
+    X x2{y};
+    if (x2.k != 7) return 63;
+    if (X(y).k != 7) return 64;
+    X* x3 = new X(y);
+    if (x3->k != 7) return 65;
+    delete p; delete w; delete l; delete x3;
+    return 42;
+}

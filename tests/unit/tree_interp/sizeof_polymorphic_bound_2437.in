@@ -2,9 +2,8 @@
 // folded before the function bodies: a class template member's
 // dependent bound `b[sizeof(T)]` (plain, `alignas`, a derived and a
 // virtual-base class), a non-template member bound, a namespace-scope
-// array, a template argument and a local array. (A member bound spelled
-// through a namespace-scope `constexpr unsigned long kA = sizeof(A);` is
-// still folded without the vptr: see #2437.)
+// array, a template argument and a local array. (A bound spelled through
+// a named constant: sizeof_polymorphic_named_bound.)
 struct P { virtual ~P() {} int v = 3; };
 struct Q { int v; long w; };
 template<class T> struct Raw { unsigned char b[sizeof(T)]; };

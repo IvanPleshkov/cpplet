@@ -1,0 +1,29 @@
+// #2672: `v = sizeof(T)` of an instance whose argument is spelled
+// `decltype(<variable>)` folds to the size of the variable's type: in a
+// function, as a constexpr initialiser, at namespace scope, in a
+// static_assert, as an array bound, and for a block-scope variable.
+template <class T> struct sz { static constexpr int v = sizeof(T); static int f() { return sizeof(T); } };
+int g = 1;
+char gc[7];
+int r = sz<decltype(g)>::v;
+constexpr int r2 = sz<decltype(gc)>::v;
+static_assert(sz<decltype(gc)>::v == 7);
+int main() {
+    if (sz<decltype(g)>::f() != sizeof(int)) return 50;
+    using G = decltype(g);
+    if (sz<G>::v != sizeof(int)) return 51;
+    if (sz<decltype(g)>::v != sizeof(int)) return 52;
+    if (r != sizeof(int)) return 53;
+    if (r2 != 7) return 54;
+    constexpr int k = sz<decltype(g)>::v;
+    if (k != sizeof(int)) return 55;
+    short x = 3;
+    if (sz<decltype(x)>::v != sizeof(short)) return 56;
+    constexpr int kx = sz<decltype(x)>::v;
+    if (kx != sizeof(short)) return 57;
+    if (sz<decltype(x)>{}.v != sizeof(short)) return 58;
+    if (sz<decltype((x))>::v != sizeof(short)) return 59;
+    char a[sz<decltype(gc)>::v];
+    if (sizeof(a) != 7) return 60;
+    return 42;
+}

@@ -1,0 +1,27 @@
+// #1876: a partial specialisation whose pattern is a NON-TYPE literal followed
+// by a non-type pack, `P<0, Ns...>`, is selected for `P<0, 1, 2>` and for the
+// empty pack `P<0>`; the primary keeps every other first argument.
+template <int N, int... Ns> struct P { enum { v = 50, n = -1 }; };
+template <int... Ns> struct P<0, Ns...> { enum { v = 42, n = sizeof...(Ns) }; };
+template <long N, long... Ns> struct L { enum { v = 50 }; };
+template <long... Ns> struct L<0, Ns...> { enum { v = 42 }; };
+template <class... Ts> struct T { enum { v = 50 }; };
+template <class... Ts> struct T<int, Ts...> { enum { v = 42 }; };
+template <bool B, bool... Bs> struct All { enum { v = B }; };
+template <bool B, bool... Bs> struct All<true, B, Bs...> : All<B, Bs...> {};
+int main() {
+    if (P<0, 1, 2>::v != 42) return 50;
+    if (P<0, 1, 2>::n != 2) return 51;
+    if (P<0>::v != 42) return 52;
+    if (P<0>::n != 0) return 53;
+    if (P<1, 0>::v != 50) return 54;
+    if (P<'\0', 1>::v != 42) return 55;
+    if (L<0, 1, 2>::v != 42) return 56;
+    if (L<0>::v != 42) return 57;
+    if (L<3>::v != 50) return 58;
+    if (T<int, char, long>::v != 42) return 59;
+    if (T<char, int>::v != 50) return 60;
+    if (!All<true, true, true>::v) return 61;
+    if (All<true, true, false>::v) return 62;
+    return 42;
+}

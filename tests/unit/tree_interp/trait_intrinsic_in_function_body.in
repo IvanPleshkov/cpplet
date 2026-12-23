@@ -1,0 +1,54 @@
+// #1534: type-trait intrinsics and `is_same_v` in a FUNCTION BODY, plain and
+// template: an `if` condition (with and without `!`), a `bool` and a
+// `constexpr bool` initialiser and a `return`, over operands that are
+// decltypes, template-ids with commas and alias templates.
+#include <type_traits>
+#include <vector>
+template <class T> using rref_t = T&&;
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T, class A = int> struct C {};
+struct S {};
+enum E { e1 };
+template <class T> int body(T x) {
+    constexpr bool c = __is_same(rref_t<T>, int);
+    if (c) return 1;
+    if (!__is_same(decltype((x)), T&)) return 2;
+    if (!__is_same(rref_t<T>, T&&)) return 3;
+    if (__is_class(decltype(x))) return 4;
+    bool b = __is_same(C<T>, C<T, int>);
+    if (!b) return 5;
+    if (__is_same(decltype(x), rref_t<T>&)) return 6;
+    return 0;
+}
+int by_return() { int i = 0; return __is_class(decltype(i)) ? 1 : 0; }
+int main() {
+    std::vector<int> v{1, 2};
+    auto it = v.begin();
+    if (!std::is_same_v<decltype(*it), int&>) return 50;
+    constexpr bool c1 = __is_same(int, int);
+    if (!c1) return 51;
+    constexpr bool c2 = std::is_same_v<decltype(*it), int&>;
+    if (!c2) return 52;
+    if (int r = body(1)) return 60 + r;
+    int x = 0; int t = 1;
+    if (!same<decltype(x), decltype(t)>::value) return 53;
+    bool b = !same<decltype(x), long>::value;
+    if (!b) return 54;
+    if (same<decltype(x), long>::value) return 55;
+    if (!__is_same(C<int>, C<int, int>)) return 56;
+    bool b2 = __is_same(C<int>, C<int, int>);
+    if (!b2) return 57;
+    if (!__is_same(C<int>, C<int>)) return 58;
+    bool b3 = __is_same(C<int>, C<int, long>);
+    if (b3) return 59;
+    S s; E e = e1;
+    if (!__is_class(decltype(s))) return 70;
+    if (__is_class(decltype(x))) return 71;
+    bool b4 = __is_class(decltype(x));
+    if (b4) return 72;
+    if (__is_enum(decltype(x)) || !__is_enum(decltype(e))) return 73;
+    if (by_return()) return 74;
+    (void)s; (void)e; (void)t;
+    return 42;
+}

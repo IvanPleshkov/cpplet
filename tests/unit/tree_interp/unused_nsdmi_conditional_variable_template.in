@@ -1,0 +1,34 @@
+// #3193: in a class template, a member whose default member initializer is a
+// conditional of a VARIABLE TEMPLATE and `nullptr` keeps its declared type:
+// with the initializer unused (even one that would be ill-formed if used, a
+// copy of a std::unique_ptr) and with it used.
+#include <memory>
+using null_t = decltype(nullptr);
+bool gc = true;
+template <class T> struct P {
+    T* q;
+    P(T* x) : q(x) {}
+    P(null_t) : q(nullptr) {}
+    T* get() const { return q; }
+};
+template <class T> T gv = T(7);
+template <class T> P<T> gp = P<T>(&gv<T>);
+template <class T> std::unique_ptr<T> gup;
+template <class T> struct T1 { P<T> p = gc ? gp<T> : nullptr; T1(int) : p(nullptr) {} };
+template <class T> struct T2 { P<T> p = gc ? P<T>(nullptr) : nullptr; T2(int) : p(&gv<T>) {} };
+template <class T> struct T3 { P<T> p = gc ? gp<T> : nullptr; };
+template <class T> struct T4 { std::unique_ptr<T> p = gc ? gup<T> : nullptr; T4(int) : p(nullptr) {} };
+int main() {
+    T1<int> a(1);
+    if (a.p.get() != nullptr) return 50;
+    T2<int> b(1);
+    if (b.p.get() != &gv<int>) return 51;
+    T3<int> c;
+    if (c.p.get() != &gv<int> || *c.p.get() != 7) return 52;
+    gc = false;
+    T3<int> d;
+    if (d.p.get() != nullptr) return 53;
+    T4<int> e(1);
+    if (e.p.get() != nullptr) return 54;
+    return 42;
+}

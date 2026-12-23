@@ -1,0 +1,30 @@
+// #2437: a member array bound spelled through a CONSTANT initialised with the
+// `sizeof` of a polymorphic class counts the vptr: a namespace-scope
+// constexpr, const and inline constexpr, one in terms of another, a static
+// data member, a variable template and a static member of a class template.
+struct A { virtual int f() { return 1; } long a = 0; };
+constexpr unsigned long kA = sizeof(A);
+const unsigned long kC = sizeof(A) + 1;
+constexpr unsigned long k3 = kA * 3;
+namespace n { inline constexpr int k2 = sizeof(A) * 2; }
+struct Z { static constexpr unsigned long k = sizeof(A); };
+template <class T> constexpr unsigned long size_v = sizeof(T);
+struct H { unsigned char raw[kA]; };
+struct H2 { char c[n::k2]; char d[kC]; };
+struct H3 { char c[Z::k]; };
+struct H4 { char c[size_v<A>]; };
+template <class T> struct H5 { static constexpr unsigned long k = sizeof(T); char c[k]; };
+struct H6 { alignas(A) char c[k3]; };
+template <int N> struct T { static constexpr int n = N; };
+int main() {
+    const unsigned long s = sizeof(A);
+    if (s <= sizeof(long)) return 49;
+    if (sizeof(H) != s) return 50;
+    if (sizeof(H2) != 3 * s + 1) return 51;
+    if (sizeof(H3) != s) return 52;
+    if (sizeof(H4) != s) return 53;
+    if (sizeof(H5<A>) != s) return 54;
+    if (sizeof(H6) != 3 * s) return 55;
+    if (T<kA>::n != (int)s) return 56;
+    return 42;
+}

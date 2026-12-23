@@ -1,0 +1,28 @@
+// #2488: a mem-initializer that value-initialises a UNION member, `in()` or
+// `in{}`, runs the default member initializers of the member's class
+// ([dcl.init]/9), also one that names `this`, in a union, in an anonymous
+// union member and in a new-expression.
+struct In { int x = 1; int y = 5; };
+union UU { In in; int z; UU() : in() {} UU(int) : in{} {} ~UU() {} };
+struct Self { int x = 1; const Self* self = this; };
+union US { Self in; int z; US() : in() {} US(int) : in{} {} ~US() {} };
+struct An { union { In in; int z; }; An() : in() {} };
+struct Plain { In in; Plain() : in() {} };
+int main() {
+    UU a;
+    if (a.in.x != 1 || a.in.y != 5) return 50;
+    UU b(1);
+    if (b.in.x != 1 || b.in.y != 5) return 51;
+    US c;
+    if (c.in.self != &c.in) return 52;
+    US d(1);
+    if (d.in.self != &d.in) return 53;
+    An e;
+    if (e.in.y != 5) return 54;
+    Plain f;
+    if (f.in.y != 5) return 55;
+    UU* p = new UU;
+    if (p->in.x != 1 || p->in.y != 5) return 56;
+    delete p;
+    return 42;
+}

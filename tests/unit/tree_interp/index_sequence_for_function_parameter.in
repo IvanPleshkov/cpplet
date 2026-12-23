@@ -1,0 +1,19 @@
+// #1877: a function parameter typed `std::make_index_sequence<sizeof...(Ts)>`
+// or `std::index_sequence_for<Ts...>` has the reduced class type in the
+// instance: `s.size()`, `sizeof(s)`, and an argument spelled as the sequence.
+#include <utility>
+template <class... Ts> unsigned long cnt(std::make_index_sequence<sizeof...(Ts)> s) { return s.size(); }
+template <class... Ts> unsigned long cnf(std::index_sequence_for<Ts...> s) { return s.size(); }
+template <class... Ts> unsigned long sz(std::index_sequence_for<Ts...> s) { return sizeof(s); }
+template <class... Ts> unsigned long sz2(std::make_index_sequence<sizeof...(Ts)> s) { return sizeof(s); }
+template <class... Ts> using three = std::index_sequence<0, 1, 2>;
+template <class... Ts> unsigned long hand(three<Ts...> s) { return s.size(); }
+int main() {
+    if (cnt<int, char, long>({}) != 3) return 50;
+    if (cnf<int, char, long>({}) != 3) return 51;
+    if (sz<int, char>({}) != 1) return 52;
+    if (sz2<int, char>({}) != 1) return 53;
+    if (hand<int>({}) != 3) return 54;
+    if (cnf<int, int>(std::index_sequence<0, 1>{}) != 2) return 55;
+    return 42;
+}

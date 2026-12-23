@@ -1,0 +1,34 @@
+// #1326: a GENERIC lambda's closure type behind a closure-typed field. The
+// call `f(x)` in a member of the class template goes through the closure's
+// member TEMPLATE `operator()`: one and two `auto` parameters, a call through
+// a const reference and an `auto` member, two element types of one closure,
+// and a generic lambda held by a std::function field.
+#include <functional>
+template <class F> struct Box {
+    F f;
+    int run(int x) { return f(x); }
+    int run2(int x, long y) const { return f(x, y); }
+    auto any(auto x) const { return f(x); }
+};
+using G = decltype([](auto x) { return x + 20; });
+using G2 = decltype([](auto x, auto y) { return (int)(x + y); });
+int through_const_ref(const Box<G2>& b) { return b.run2(20, 22L); }
+struct Holder { std::function<int(int)> f; int run(int x) { return f(x); } };
+int main() {
+    Box<G> b{};
+    if (b.run(22) != 42) return 50;
+    Box<G2> c{};
+    if (through_const_ref(c) != 42) return 51;
+    if (c.run2(1, 2) != 3) return 52;
+    const Box<G> d{};
+    if (d.any(22) != 42) return 53;
+    if (sizeof(d.any((char)1)) != sizeof(int)) return 54;
+    if (sizeof(d.any(1LL)) != sizeof(long long)) return 55;
+    if (d.f(1) != 21) return 56;
+    Holder h{[](auto x) { return x + 20; }};
+    if (h.run(22) != 42) return 57;
+    int calls = 0;
+    Holder k{[&](auto x) { ++calls; return (int)x + calls; }};
+    if (k.run(41) != 42 || calls != 1) return 58;
+    return 42;
+}

@@ -1,0 +1,36 @@
+// #1927: a template argument naming a class of namespace std is ONE type
+// however its path is written, `std::vec<int>` or `vec<int>`,
+// `ch::dur<long>` or `std::ch::dur<long>`: one instance (one static), and a
+// copy between the two spellings runs the COPY constructor, not the
+// converting constructor template.
+namespace std {
+template <class T> struct vec { int n = 0; };
+namespace ch {
+template <class R> struct dur { R r; };
+struct clk {};
+template <class C, class D = dur<long>> struct tp {
+    D d;
+    tp(D x) : d(x) {}
+    template <class D2> tp(const tp<C, D2>& o) : d(o.d) { throw 0; }
+    using self = tp<C, ch::dur<long>>;
+};
+}
+}
+using namespace std;
+template <class T> struct S { static int count() { static int n = 0; return ++n; } };
+template <class A, class B> int fn() { static int n = 0; return ++n; }
+int main() {
+    std::ch::tp<ch::clk, std::ch::dur<long>> a{ch::dur<long>{3}};
+    ch::tp<std::ch::clk, ch::dur<long>> b = a;
+    ch::tp<ch::clk>::self c = b;
+    std::ch::tp<std::ch::clk> d = c;
+    if (d.d.r != 3) return 50;
+    if (S<std::vec<int>>::count() != 1) return 51;
+    if (S<vec<int>>::count() != 2) return 52;
+    if (S<::std::vec<int>>::count() != 3) return 53;
+    if (S<std::vec<std::vec<int>>>::count() != 1) return 54;
+    if (S<vec<vec<int>>>::count() != 2) return 55;
+    if (fn<char, std::vec<char>>() != 1) return 56;
+    if (fn<char, vec<char>>() != 2) return 57;
+    return 42;
+}
