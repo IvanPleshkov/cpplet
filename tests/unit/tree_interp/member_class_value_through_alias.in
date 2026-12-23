@@ -1,0 +1,65 @@
+// The value of a member of a class nested in a class template, or of an enumerator, picks the
+// specialisation when an alias template names it and the use is in a template: `k<T>` with
+// `using k = typename K<Outer<T>::In::value>::t`. The primary was taken silently.
+template<int B> struct K { using t = char; };
+template<> struct K<8> { using t = long long; };
+template<> struct K<9> { using t = short; };
+template<bool B> struct Yes { using t = char; };
+template<> struct Yes<true> { using t = long long; };
+
+struct Base { static constexpr int value = 8; };
+template<int N> struct Constant { static constexpr int value = N; };
+template<class T> struct Outer {
+    static constexpr int o = sizeof(T);
+    struct In { static constexpr int value = sizeof(T); };
+    struct Sum { static constexpr int one = 1; static constexpr int value = o + one; };
+    struct Mid { struct In { static constexpr int value = sizeof(T); }; };
+    struct Listed { enum { value = sizeof(T) }; };
+    struct Derived : Constant<sizeof(T)> {};
+    struct Plain : Base {};
+};
+template<class T> struct Outer<T*> { struct In { static constexpr int value = 3; }; };
+template<class T> struct Defined { struct In { static const int value; }; };
+template<class T> const int Defined<T>::In::value = 8;
+template<class T> struct Special { struct In { static constexpr int value = 8; }; };
+template<> struct Special<char>::In { static constexpr int value = 9; };
+template<class T> struct Listed { enum { a = sizeof(T), b, value = a + 1 - 1 }; };
+template<class T> struct Fixed { enum : short { value = 8 }; };
+template<class T> struct Derived : Base {};
+
+template<class T> using in = typename K<Outer<T>::In::value>::t;
+template<class T> using sum = typename K<Outer<T>::Sum::value>::t;
+template<class T> using mid = typename K<Outer<T>::Mid::In::value>::t;
+template<class T> using listed_in = typename K<Outer<T>::Listed::value>::t;
+template<class T> using derived_in = typename K<Outer<T>::Derived::value>::t;
+template<class T> using plain_in = typename K<Outer<T>::Plain::value>::t;
+template<class T> using defined = typename K<Defined<T>::In::value>::t;
+template<class T> using special = typename K<Special<T>::In::value>::t;
+template<class T> using listed = typename K<Listed<T>::value>::t;
+template<class T> using listed_b = typename K<Listed<T>::b>::t;
+template<class T> using listed_is = typename Yes<Listed<T>::value == 8>::t;
+template<class T> using fixed = typename K<Fixed<T>::value>::t;
+template<class T> using derived = typename K<Derived<T>::value>::t;
+
+template<class T> int check() {
+    if (sizeof(in<T>) != 8 || sizeof(in<T*>) != 1) return 50;
+    if (sizeof(sum<T>) != sizeof(short)) return 51;
+    if (sizeof(mid<T>) != 8) return 52;
+    if (sizeof(listed_in<T>) != 8) return 53;
+    if (sizeof(derived_in<T>) != 8) return 54;
+    if (sizeof(plain_in<T>) != 8) return 55;
+    if (sizeof(defined<T>) != 8) return 56;
+    if (sizeof(special<T>) != 8 || sizeof(special<char>) != sizeof(short)) return 57;
+    if (sizeof(listed<T>) != 8 || sizeof(listed_b<T>) != sizeof(short)) return 58;
+    if (sizeof(listed_is<T>) != 8) return 59;
+    if (sizeof(fixed<T>) != 8) return 60;
+    if (sizeof(derived<T>) != 8) return 61;
+    return 42;
+}
+template<class T> struct Holds { in<T> m; };
+
+int main() {
+    if (sizeof(Holds<long long>) != 8 || sizeof(Holds<char>) != 1) return 62;
+    if (sizeof(typename K<Outer<long long>::In::value>::t) != 8) return 63;
+    return check<long long>();
+}

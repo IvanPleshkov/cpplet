@@ -2271,10 +2271,12 @@ void collect_member_class_specs(const Node& n,
 // specialisation of the class template `owner` (null for a class nested
 // deeper, which every such specialisation of that name matches). By
 // template and name only: an explicit specialisation that could apply
-// is never read past.
+// is never read past. `in_plain_class`: the class it is nested in is no
+// template, so a specialisation of a template's member is another one.
 bool nested_class_member_specialized(SymbolTable& st,
                                      const Declaration* owner,
-                                     std::string_view name) {
+                                     std::string_view name,
+                                     bool in_plain_class = false) {
     thread_local const SymbolTable* cached_st = nullptr;
     thread_local const Node* cached_root = nullptr;
     thread_local std::size_t cached_size = 0;
@@ -2291,6 +2293,7 @@ bool nested_class_member_specialized(SymbolTable& st,
     }
     for (const MemberClassSpec& spec : cached) {
         if (spec.name != name) continue;
+        if (in_plain_class && !spec.owner.empty()) continue;
         if (!owner || spec.owner.empty() || spec.owner == owner->name) {
             return true;
         }
@@ -4420,6 +4423,17 @@ bool qualifier_computes_a_value(const Node& body) {
     return false;
 }
 
+// The class template-ids whose member class is named in `n`: `O<long>` of
+// `O<long>::In::value`.
+void collect_member_class_owners(const Node& n, std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::QualifiedName && n.children.size() >= 3)
+        for (std::size_t i = 0; i + 2 < n.children.size(); ++i)
+            if (n.children[i] && n.children[i]->kind == NodeKind::TemplateId)
+                out.push_back(n.children[i].get());
+    for (const auto& c : n.children)
+        if (c) collect_member_class_owners(*c, out);
+}
+
 void collect_decltype_operands(const Node& n,
                                std::vector<const Node*>& out) {
     if (n.kind == NodeKind::DecltypeExpr) {
@@ -4994,9 +5008,13 @@ void scan_for_requests(const Node& n,
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
                                 std::vector<const Node*> roots;
-                                if (valued_qualifier
-                                    || (member_qualifier
-                                        && !nttp_args_are_values(*expanded))) {
+                                if (valued_qualifier) {
+                                    // `K<O<T>::In::value>::t`: the value is
+                                    // read from the instance of `O<T>`.
+                                    if (!nttp_args_are_values(*expanded))
+                                        collect_member_class_owners(*expanded, roots);
+                                } else if (member_qualifier
+                                           && !nttp_args_are_values(*expanded)) {
                                     // keyed by no value: no request
                                 } else if (whole_body || member_qualifier) {
                                     roots.push_back(expanded);
@@ -7965,6 +7983,18 @@ thread_local long g_class_requests_waited_for = 0;
 }  // namespace
 
 long class_requests_waited_for() { return g_class_requests_waited_for; }
+
+bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const Node& head,
+                              std::string_view name, const Node*& spec) {
+    spec = nullptr;
+    if (!nested_class_member_specialized(st, primary, name, /*in_plain_class=*/!primary))
+        return true;
+    if (!primary || head.kind != NodeKind::TemplateId || head.children.size() < 2
+        || !head.children[1]) return false;
+    std::vector<const Node*> args;
+    for (const auto& a : head.children[1]->children) args.push_back(a.get());
+    return explicit_member_class_spec_for(st, *primary, head, args, name, spec);
+}
 
 bool request_class_instance(const Node& tid, SymbolTable& st) {
     const InstanceRegistry* const registry = st.instance_registry();

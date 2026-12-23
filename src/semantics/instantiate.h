@@ -638,6 +638,12 @@ void request_decltype_operand_classes(const Node& tree, SymbolTable& st);
 // still PENDING (the atom cannot be decided before the next round).
 bool request_constraint_decltype_classes(const Node& atom, SymbolTable& st,
                                          const Scope* scope);
+// Which member class `name` has the specialisation `head` of `primary` (null: a class
+// nested deeper)? `spec` is the ClassDecl of `template<> struct O<long>::name {…}`, or null
+// when the class is the one the template's body defines. False: not decided.
+bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const Node& head,
+                              std::string_view name, const Node*& spec);
+
 // The class template-id `tid` names is needed complete: files the request for its
 // instance. True while the request waits for the next round; false when the instance
 // exists or cannot be made.

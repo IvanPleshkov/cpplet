@@ -4118,6 +4118,101 @@ MemberSpecPick pick_static_member_specialization(const Node& primary_tdecl,
     return pick_spread_member_specialization(path, maps, out_vd);
 }
 
+// The constant that `B::value` names when `B` is a class outside any template and
+// declares it itself.
+const Declaration* static_member_of_plain_class(const Node& qname) {
+    const Node* const owner = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    const Declaration* const cls = owner && owner->kind == NodeKind::NameRef
+        ? owner->resolved_decl : nullptr;
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->is_dependent
+        || !cls->introduced_scope || cls->introduced_scope->kind != ScopeKind::Class) return nullptr;
+    const auto* const found = cls->introduced_scope->find_direct(qname.children[1]->text);
+    if (!found || found->size() != 1 || !found->front()) return nullptr;
+    const Declaration* const member = found->front();
+    return member->kind == DeclKind::Enumerator
+            || (member->kind == DeclKind::Variable && member->is_static_member)
+        ? member : nullptr;
+}
+
+// The member class `name` that the body of `cd` defines, no template.
+const Node* member_class_defined_in(const Node& cd, std::string_view name) {
+    for (const auto& body : cd.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children) {
+            if (!m || m->kind != NodeKind::ClassDecl || m->children.empty()
+                || !m->children[0] || m->children[0]->text != name) continue;
+            for (const auto& c : m->children)
+                if (c && c->kind == NodeKind::ClassBody) return m.get();
+        }
+    }
+    return nullptr;
+}
+
+// The value of the enumerator `name` of an unscoped enumeration in the body of `cd`, as an
+// expression over the names of the class: its initializer, or `init + k` for the k-th
+// enumerator after the last one with an initializer ([dcl.enum]/2). `fixed` tells whether
+// the enumeration declares its underlying type.
+NodePtr enumerator_value(const Node& cd, std::string_view name, bool& fixed) {
+    for (const auto& body : cd.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children) {
+            if (!m || m->kind != NodeKind::EnumDecl || m->keyword_id == KeywordId::Class) continue;
+            const Node* last = nullptr;
+            std::int64_t offset = 0;
+            fixed = false;
+            for (const auto& e : m->children) {
+                if (!e || e->kind == NodeKind::NameRef) continue;
+                if (e->kind != NodeKind::Enumerator || e->children.empty() || !e->children[0]) {
+                    fixed = true;
+                    continue;
+                }
+                if (e->children.size() >= 2 && e->children[1]) {
+                    last = e->children[1].get();
+                    offset = 0;
+                }
+                if (e->children[0]->text == name) {
+                    if (last && offset == 0) return deep_copy(*last);
+                    auto count = std::make_unique<Node>();
+                    count->kind = NodeKind::IntegerLit;
+                    count->int_value = offset;
+                    if (!last) return count;
+                    auto paren = std::make_unique<Node>();
+                    paren->kind = NodeKind::ParenExpr;
+                    paren->children.push_back(deep_copy(*last));
+                    auto sum = std::make_unique<Node>();
+                    sum->kind = NodeKind::BinaryOp;
+                    sum->punct_id = PunctuatorId::Plus;
+                    sum->children.push_back(std::move(paren));
+                    sum->children.push_back(std::move(count));
+                    return sum;
+                }
+                ++offset;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Does `n` name something that neither a literal nor a qualified name is?
+bool any_unbound_name_ref(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName) return false;
+    if (n.kind == NodeKind::NameRef) return !n.resolved_decl;
+    for (const auto& c : n.children)
+        if (c && any_unbound_name_ref(*c)) return true;
+    return false;
+}
+
+// `(O<long>::In)::x`, a qualified name whose qualifier is one, as `O<long>::In::x`.
+void flatten_qualified_names(Node& n) {
+    for (auto& c : n.children)
+        if (c) flatten_qualified_names(*c);
+    if (n.kind != NodeKind::QualifiedName || n.children.empty() || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName) return;
+    auto parts = std::move(n.children[0]->children);
+    for (std::size_t i = 1; i < n.children.size(); ++i) parts.push_back(std::move(n.children[i]));
+    n.children = std::move(parts);
+}
+
 NodePtr try_inline_class_member(
     const Node& qname,
     const TargetMaps& maps,
@@ -4143,6 +4238,17 @@ NodePtr try_inline_class_member(
             inlined_owner = std::move(inlined);
             head_raw = inlined_owner.get();
         }
+    }
+    // `O<long>::In::value`: the member classes between the specialisation and
+    // the member, outermost first.
+    std::vector<const Node*> member_classes;
+    if (head_raw && head_raw->kind == NodeKind::NameRef) {
+        std::size_t k = qname.children.size() - 1;
+        while (k > 0 && qname.children[k - 1]
+               && qname.children[k - 1]->kind == NodeKind::NameRef) {
+            member_classes.insert(member_classes.begin(), qname.children[--k].get());
+        }
+        head_raw = k > 0 ? qname.children[k - 1].get() : nullptr;
     }
     if (!head_raw || head_raw->kind != NodeKind::TemplateId) return nullptr;
     if (head_raw->children.size() < 2) return nullptr;
@@ -4191,6 +4297,20 @@ NodePtr try_inline_class_member(
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
+    const Node* const outer_cd = cd;
+    bool member_class_replaced = false;   // `template<> struct O<char>::In {…}`
+    for (const Node* name : member_classes) {
+        const bool outermost = name == member_classes.front();
+        const Node* spec = nullptr;
+        if (!maps.st
+            || !explicit_member_class_of(
+                   *maps.st, outermost ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr,
+                   head, name->text, spec)
+            || (spec && body_tdecl != primary_tdecl)) return nullptr;
+        if (spec) member_class_replaced = true;
+        cd = spec ? spec : member_class_defined_in(*cd, name->text);
+        if (!cd) return nullptr;
+    }
     // Walk the class body for a matching `static constexpr T <leaf> = …`
     // member. The DeclModifierList wraps `static` / `constexpr`; the
     // wrapped VarDecl owns the init.
@@ -4220,6 +4340,16 @@ NodePtr try_inline_class_member(
         }
         if (init) break;
     }
+    // An enumerator, in a template argument: its type is not kept.
+    NodePtr enumerator;
+    if (!init && !declared_without_init && maps.template_arg_nesting > 0
+        && !(maps.template_arg_slot && maps.template_arg_param
+             && nttp_type_is_deduced(*maps.template_arg_param))) {
+        bool fixed = false;
+        enumerator = enumerator_value(*cd, leaf.text, fixed);
+        if (fixed && !(maps.template_arg_slot && maps.template_arg_param)) return nullptr;
+        init = enumerator.get();
+    }
     // An explicit specialisation of this member for these arguments
     // (`template <> const int C<char>::n = 4;`) IS the member of
     // `C<char>` ([temp.expl.spec]/1): its initialiser is the value, and,
@@ -4229,8 +4359,12 @@ NodePtr try_inline_class_member(
     bool from_member_spec = false;
     if (init || declared_without_init) {
         const Node* msvd = nullptr;
-        switch (pick_static_member_specialization(*primary_tdecl, head,
-                                                  leaf.text, maps, msvd)) {
+        std::vector<PathStep> path;
+        const MemberSpecPick picked = member_classes.empty()
+            ? pick_static_member_specialization(*primary_tdecl, head, leaf.text, maps, msvd)
+            : path_steps(qname, path) ? pick_spread_member_specialization(path, maps, msvd)
+                                      : MemberSpecPick::Undecided;
+        switch (picked) {
         case MemberSpecPick::Undecided:
             return nullptr;
         case MemberSpecPick::Spec:
@@ -4280,7 +4414,7 @@ NodePtr try_inline_class_member(
     // #1341 — home for a substituted DEPENDENT default arg; the
     // mapping below borrows from it, so it must outlive `substitute`.
     std::vector<NodePtr> owned_defaults;
-    if (from_member_spec) {
+    if (from_member_spec || member_class_replaced) {
         // An explicit specialisation's initialiser names no template
         // parameter: the empty mapping.
     } else if (body_tdecl != primary_tdecl
@@ -4340,12 +4474,22 @@ NodePtr try_inline_class_member(
                                                  mapping, pack_map,
                                                  *maps.st, *maps.ti);
         if (!via_base) return nullptr;
+        if (const Declaration* const member = static_member_of_plain_class(*via_base)) {
+            via_base->children.back()->resolved_decl = const_cast<Declaration*>(member);
+            return via_base;
+        }
         ++maps.inherited_read_depth;
         const Node* base_member_type = nullptr;
         NodePtr value = try_inline_class_member(*via_base, maps,
                                                 &base_member_type);
         --maps.inherited_read_depth;
         if (!value) return nullptr;
+        // The parameter's type is the one the value takes.
+        if (maps.template_arg_slot && maps.template_arg_param
+            && !nttp_type_is_deduced(*maps.template_arg_param)) {
+            if (member_type_out) *member_type_out = base_member_type;
+            return value;
+        }
         NodePtr as_bool = bool_member_value(base_member_type,
                                             std::move(value));
         if (as_bool && member_type_out) *member_type_out = base_member_type;
@@ -4388,8 +4532,23 @@ NodePtr try_inline_class_member(
     // static constexpr int num = type::num; };` and #2028–#2030's
     // sibling statics / member aliases: the ONE rewrite shared with
     // `inline_value_alias_expr`.
-    sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
-                                            head, mapping, pack_map, *maps.ti);
+    if (member_classes.empty() || from_member_spec) {
+        sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
+                                                head, mapping, pack_map, *maps.ti);
+    } else {
+        // The names of the member class hide those of the class around it.
+        // Those in between are not looked for.
+        if (member_classes.size() > 1 && any_unbound_name_ref(*sub.tree)) return nullptr;
+        Node inner;
+        inner.kind = NodeKind::QualifiedName;
+        inner.children.push_back(deep_copy(head));
+        for (const Node* name : member_classes) inner.children.push_back(deep_copy(*name));
+        sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
+                                                inner, mapping, pack_map, *maps.ti);
+        sub.tree = requalify_lifted_initializer(std::move(sub.tree), *outer_cd, nullptr,
+                                                head, mapping, pack_map, *maps.ti);
+        flatten_qualified_names(*sub.tree);
+    }
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name
