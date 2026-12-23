@@ -1,0 +1,14 @@
+// [over.match.oper]/3: the rewritten and reversed candidates of a comparison
+// are found by the lookup at the operator, which sees no later declaration.
+struct C { int v; };
+bool operator==(C, long) { return false; }
+bool not_equal() { C c{1}; return c != 1; }
+bool reversed() { C c{1}; return 1 == c; }
+bool operator==(C, int) { return true; }
+bool not_equal_after() { C c{1}; return c != 1; }
+int main() {
+    if (!not_equal()) return 50;
+    if (reversed()) return 51;
+    if (not_equal_after()) return 52;
+    return 42;
+}

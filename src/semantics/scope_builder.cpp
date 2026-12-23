@@ -5896,6 +5896,8 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                         if (q == e) { dup = true; break; }
                     }
                     if (!dup) dst.push_back(e);
+                    if (e->owning_scope != current)
+                        current->note_using_origin(e, nullptr, node.tu_index, node.tu_order);
                 }
             }
             return true;

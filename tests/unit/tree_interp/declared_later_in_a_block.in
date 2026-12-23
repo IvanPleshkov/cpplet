@@ -1,0 +1,38 @@
+// [basic.scope.pdecl]: in a block a name means what was declared before the
+// point of use, a using-declaration or a using-enum-declaration included.
+enum class E { A = 7 };
+constexpr int A = 3;
+int x = 1;
+int g() { return 1; }
+struct T { int q = 1; };
+namespace a {
+int x = 5;
+int g() { return 5; }
+struct T { int q = 4; char more[12]; };
+}
+
+int main() {
+    int before = A;
+    using enum E;
+    if (before != 3 || int(A) != 7) return 50;
+
+    int sum = x * 10 + g();
+    using a::x;
+    using a::g;
+    if (sum != 11 || x != 5 || g() != 5) return 51;
+
+    T outer;
+    {
+        T inner;
+        using a::T;
+        T own;
+        if (inner.q != 1 || own.q != 4) return 52;
+    }
+    T again;
+    if (outer.q != 1 || again.q != 1) return 53;
+
+    int size = sizeof(T);
+    struct T { char c; };
+    if (size != sizeof(int) || sizeof(T) != 1) return 54;
+    return 42;
+}

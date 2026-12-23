@@ -397,6 +397,11 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
 // Through `->` of a class too (`p->` with `p` a `shared_ptr<const C>`).
 bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st);
 
+// [dcl.fct.default]/4, /6 — the default arguments an out-of-line definition
+// adds (`int S::f(int x = 42) { … }`) belong to the member it defines: they
+// are copied to its declaration, which is what overload resolution reads.
+void carry_out_of_line_default_args(SymbolTable& st);
+
 // #2235 — a call by name whose explicit template-argument list is
 // longer than EVERY candidate's (pack-free) template-parameter list:
 // ill-formed by count alone ([temp.deduct]/2), so every SFINAE context

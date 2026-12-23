@@ -13969,6 +13969,9 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     if (adl_only) {
         res = LookupResult{};
     } else {
+        // The first name of a qualified one is looked up at the call too:
+        // a later `using a::T;` of the block does not change `T::v()`.
+        if (path.size() > 1) req.declared_before_order = callee.tu_order;
         res = (path.size() == 1 && !global_qualified)
             ? lookup_visible_at(st, req, callee.tu_order)
             : lookup(st, req);
@@ -19221,17 +19224,25 @@ void resolve_operator(SymbolTable& st,
         t_req.path = {target};
         t_req.from_scope = scope;
         t_req.kind = LookupKind::Ordinary;
-        LookupResult t_res = lookup(st, t_req);
-        auto t_fns = filter_functions(t_res);
+        // Positioned as the in-order candidates above are.
+        LookupResult t_res = lookup_visible_at(st, t_req, op_node.tu_order);
+        auto t_fns = function_decls_of(t_res);
+        std::unordered_set<const Node*> t_exempt;
         if (adl_allowed(t_res)) {
             auto assoc = associated_entities(cand_args, st, scope, &registry);
             auto adl = adl_lookup_functions(target, assoc.namespaces,
                                              assoc.classes);
             if (!adl.empty()) {
+                if (g_instance_body_depth > 0 || g_template_body_depth > 0
+                    || scope_inside_template(scope))
+                    for (const Declaration* d : adl)
+                        if (d && d->ast_node) t_exempt.insert(d->ast_node);
                 t_fns = dedupe_by_ast_node(t_fns, adl);
-                drop_forward_redeclarations(t_fns, &st.target_info());
             }
         }
+        drop_declarations_after(t_fns, op_node, NoneVisible::KeepAll,
+                                t_exempt.empty() ? nullptr : &t_exempt);
+        drop_forward_redeclarations(t_fns, &st.target_info());
         if (t_fns.empty()) return rc;
         rc.pick = pick_best(t_fns, cand_args, st, scope, nullptr, &registry);
         operand_type_memo_invalidate();
@@ -25237,6 +25248,38 @@ bool param_list_has_pack(const Declaration& d) {
 }
 
 }  // namespace
+
+void carry_out_of_line_default_args(SymbolTable& st) {
+    for (const auto& [leaf, functions] : st.out_of_line_functions()) {
+        for (const SymbolTable::OutOfLineFunction& ool : functions) {
+            const Node* fn = ool.fn;
+            if (!fn || !ool.owner || fn->children.size() < 3 || !fn->children[2]
+                || fn->children[2]->kind != NodeKind::ParamList) continue;
+            const auto& params = fn->children[2]->children;
+            if (std::none_of(params.begin(), params.end(), [](const NodePtr& p) {
+                    return p && p->kind == NodeKind::ParamDecl && p->children.size() >= 3;
+                })) continue;
+            const auto* named = ool.owner->find_direct(leaf);
+            if (!named) continue;
+            Declaration definition;
+            definition.name = leaf;
+            definition.kind = DeclKind::Function;
+            definition.ast_node = fn;
+            std::vector<const Declaration*> same_arity, same_list;
+            for (const Declaration* d : *named) {
+                if (!d || d->kind != DeclKind::Function || d->is_template || !d->ast_node
+                    || d->ast_node == fn
+                    || param_count(*d) != static_cast<int>(params.size())
+                    || (d->ast_node->keyword_id == KeywordId::Const) != (fn->keyword_id == KeywordId::Const)
+                    || d->ast_node->is_volatile_method != fn->is_volatile_method) continue;
+                same_arity.push_back(d);
+                if (function_param_lists_equal(&definition, d, &st.target_info())) same_list.push_back(d);
+            }
+            const auto& target = same_list.empty() ? same_arity : same_list;
+            if (target.size() == 1) carry_default_args_forward(&definition, target.front());
+        }
+    }
+}
 
 bool call_has_excess_explicit_template_args(SymbolTable& st,
                                             const Node& call,

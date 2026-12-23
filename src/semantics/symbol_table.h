@@ -298,6 +298,8 @@ public:
                                    const Scope* owner);
     const std::vector<OutOfLineFunction>& out_of_line_functions_named(
         std::string_view leaf) const;
+    const std::unordered_map<std::string, std::vector<OutOfLineFunction>>&
+    out_of_line_functions() const { return out_of_line_functions_; }
     // The specialisation's argument list (`TemplateArgList`; null when
     // unreadable) is kept per leaf name.
     void note_qualified_specialization(std::string_view leaf,

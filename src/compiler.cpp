@@ -1542,6 +1542,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("bind_capture_types", bind_capture_types(st, *root));
     STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));
     STEP("desugar_tuple_like_bindings", desugar_tuple_like_bindings(st, *root));
+    STEP("carry_out_of_line_default_args", carry_out_of_line_default_args(st));
     STEP("validate_target_float_kinds",
          semantics::validate_target_float_kinds(*root, diagnostics_, st.target_info()));
     STEP("validate_designated_inits", validate_designated_inits(st, diagnostics_, *root));
