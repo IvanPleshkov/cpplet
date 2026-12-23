@@ -1,0 +1,41 @@
+template<class T> T&& dv();
+template<class To, class... A> concept Brace = requires(A... a) { To{a...}; };
+template<class To, class A> concept Brace1 = requires(A a) { To{a}; };
+struct Agg { char c; int i; };
+struct Ctor { Ctor(char, int); };
+template<class T> struct Box { T v; };
+using C2 = char;
+static_assert(!Brace1<char, int> && Brace1<int, char> && Brace1<long, int> && !Brace1<float, double> && Brace1<double, float>);
+static_assert(!Brace1<C2, int> && Brace1<const int, short> && !Brace1<unsigned, int> && Brace1<bool, bool> && !Brace1<bool, int*>);
+static_assert(!Brace1<Agg, int> && Brace1<Agg, char> && !Brace1<Box<char>, int> && Brace1<Box<int>, char>);
+template<class T> concept Lit = requires { T{5}; };
+static_assert(Lit<char> && Lit<Box<char>> && Lit<double>);
+template<class T> concept Big = requires { T{500}; };
+static_assert(!Big<char> && Big<short> && !Big<Box<signed char>>);
+template<class T, class U> concept Assignable = requires(T& t, U u) { t = {u}; };
+static_assert(Assignable<int, char>);
+template<class U> auto a(U u) -> decltype(char{u}) { return 2; }
+char a(...) { return 1; }
+template<class U> auto b(U u) -> decltype(int{dv<U>()}, 0) { return 2; }
+int b(...) { return 1; }
+template<class U> concept C = requires(U u) { char{u}; };
+struct P { char c; };
+template<class U> auto d(U u) -> decltype(P{u}, 0) { return 2; }
+int d(...) { return 1; }
+template<class U> auto e(U u) -> decltype(char(u), 0) { return 2; }
+int e(...) { return 1; }
+struct F {
+    int k;
+    F(long) : k(1) {}
+    template<class U, class = decltype(char{dv<U>()})> F(U) : k(2) {}
+};
+int main() {
+    if (a(1) != 1 || a('c') != 2) return 50;
+    if (b(1.5) != 1 || b(1) != 2) return 51;
+    if (d(1) != 1 || d('c') != 2) return 52;
+    if (e(1) != 2) return 53;                // a cast does not narrow
+    int i = 1;
+    if (F(i + 1).k != 1 || F('c').k != 2) return 54;
+    if (!C<char> || C<int>) return 55;
+    return 42;
+}

@@ -28053,6 +28053,17 @@ const char* call_braced_initialization_error(SymbolTable& st,
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2
         || !call.children[0] || !call.children[1]) return nullptr;
     const Node& args = *call.children[1];
+    if (args.kind == NodeKind::InitList) {
+        // `T{…}` creates an object of the type itself.
+        const Node& type = *call.children[0];
+        const Declaration* named = type.resolved_decl;
+        if (type.kind != NodeKind::BuiltinType && type.kind != NodeKind::TemplateId
+            && !(named && named->kind == DeclKind::Type && !named->is_template)) return nullptr;
+        UnevaluatedOperandScope unevaluated(scope);
+        const ListConversion made = list_conversion(args, type, st, scope, scope,
+                                                    st.instance_registry());
+        return made.known ? made.error : nullptr;
+    }
     bool has_braces = false;
     for (const auto& arg : args.children)
         has_braces |= arg && arg->kind == NodeKind::InitList;

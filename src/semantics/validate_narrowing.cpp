@@ -245,7 +245,9 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
     if (var->is_constexpr || var->is_consteval || var->is_constinit) {
         return false;
     }
-    const Node* t = declared_type_of(*var);
+    // A parameter of a requires-expression has its type substituted.
+    const Node* t = alias_context && var->synthesized_type ? var->synthesized_type.get()
+                                                           : declared_type_of(*var);
     // The list-conversion reader supplies already reduced operand types,
     // but this nonconstant proof must inspect the DECLARATION as well.
     // Follow aliases in their owning scope without stripping cv/reference
