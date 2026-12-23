@@ -18,6 +18,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1294,6 +1295,12 @@ const Node* class_template_for_use(
     if (!pinned && unpinned_head_is_a_guess(template_id_name(tid), maps)) {
         return nullptr;   // #2058 (round 4, G1) — a guess decides no pick
     }
+    // A name the enclosing template's instances resolve: `tr<U>::value`
+    // inside `O`, `tr` a member of `O` and a template of a namespace.
+    if (!pinned && tid.children[0] && tid.children[0]->is_dependent
+        && names_several_templates(template_id_name(tid), maps)) {
+        return nullptr;
+    }
     if (!pinned || !maps.st) return mapped;
     auto owner = [&](const Node* tdecl) -> const Declaration* {
         return tdecl ? member_definition_owner(
@@ -1488,6 +1495,15 @@ std::string pick_fingerprint(const Node& primary_tdecl,
     out += '>';
     return out;
 }
+enum class HeadPin {
+    Done,
+    Waits,   // the class is not known yet; the name has one meaning
+    Guess,   // as `Waits`, and the bare name names several templates
+};
+HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
+                                  std::vector<Node*>* pinned = nullptr,
+                                  bool path_only = false);   // below
+bool names_member_template_head(const Node& n, bool path_only = false);
 // #2058 / #2171 — THE evaluation of a pick's argument copies (`holder`,
 // a TemplateArgList owned by the caller): intrinsics, this pass,
 // intrinsics again for what the member folds exposed, the constant
@@ -1514,6 +1530,7 @@ void evaluate_arg_copies(
     const long untrusted_before = maps.untrusted_reads;
     const long cut_picks_before = maps.cut_picks;
     std::string round_signature;
+    if (maps.st) (void)pin_member_template_heads(holder, maps);
     for (int round = 0;; ++round) {
         const long round_cuts = maps.bound_cuts;
         ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
@@ -1596,6 +1613,187 @@ bool mentions_alias_template(const Node& n) {
     return false;
 }
 
+bool names_template_id(const Node& n) {
+    if (n.kind == NodeKind::TemplateId) return true;
+    for (const auto& c : n.children)
+        if (c && names_template_id(*c)) return true;
+    return false;
+}
+
+// The class a path names; an instance is made for it where one can be. The
+// steps after the first may name plain classes: `O<int>::B`.
+const Declaration* class_of_path(const Node& path, SymbolTable& st) {
+    // Step by step through a template-id: the whole path may find the `B` of
+    // the template, whose parameters have no value.
+    const bool steps = path.kind == NodeKind::QualifiedName && path.children.size() >= 2
+        && path.children.back() && path.children.back()->kind == NodeKind::NameRef
+        && names_template_id(path);
+    if (!steps) {
+        if (const Declaration* d = class_instance_for_layout(path, st)) return d;
+        // A declaration with no scope is the bare name `O` of some instance,
+        // not of this one.
+        const Declaration* d = class_decl_for_type(path, st, nullptr, st.instance_registry());
+        return d && !d->is_template && d->introduced_scope ? d : nullptr;
+    }
+    NodePtr outer = deep_copy(path);
+    outer->children.pop_back();
+    if (outer->children.size() == 1) outer = std::move(outer->children[0]);
+    if (!outer) return nullptr;
+    const Declaration* const cls = class_of_path(*outer, st);
+    const Scope* members = cls ? cls->introduced_scope : nullptr;
+    if (cls && !members && cls->ast_node) members = st.scope_for(cls->ast_node);
+    const auto* found = members ? members->find_direct(path.children.back()->text) : nullptr;
+    if (!found) return nullptr;
+    for (const Declaration* m : *found)
+        if (m && m->kind == DeclKind::Type && !m->is_template && m->ast_node
+            && m->ast_node->kind == NodeKind::ClassDecl) return m;
+    return nullptr;
+}
+
+// The member class or alias template `name` of `cls` or of one of its bases.
+const Declaration* member_type_template(const Declaration& cls, std::string_view name,
+                                         SymbolTable& st, int depth = 0) {
+    if (depth > 16) return nullptr;
+    // An instance also has a declaration under its bare name, with no scope.
+    const Scope* members = cls.introduced_scope;
+    if (!members && cls.ast_node) members = st.scope_for(cls.ast_node);
+    if (members) {
+        if (const auto* found = members->find_direct(name)) {
+            for (const Declaration* d : *found)
+                if (d && d->kind == DeclKind::Type && d->template_decl_node) return d;
+            return nullptr;   // hidden by another member
+        }
+    }
+    // By the written name: `bases` holds the template itself for a base that
+    // was no instance yet.
+    if (cls.ast_node && cls.ast_node->kind == NodeKind::ClassDecl)
+        for (const auto& c : cls.ast_node->children) {
+            if (!c || c->kind != NodeKind::BaseSpec || c->children.empty() || !c->children[0]
+                || any_dependent_name_ref(*c->children[0])) continue;
+            const Declaration* const b = class_of_path(*c->children[0], st);
+            if (!b) continue;
+            if (const Declaration* d = member_type_template(*b, name, st, depth + 1)) return d;
+        }
+    return nullptr;
+}
+
+// The unpinned name `tr` of a member template named through a class, with the
+// class before it in `cls`; null when `n` is no such name. The parser writes
+// `O<int>::tr<int>` as a template-id whose head is the qualified name
+// `O<int>::tr`, and a longer path as components of one qualified name.
+Node* member_template_head(const Node& n, std::size_t k, NodePtr* cls) {
+    const Node* path = nullptr;
+    std::size_t before = 0;
+    Node* name = nullptr;
+    if (n.kind == NodeKind::TemplateId && k == 0 && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::QualifiedName
+        && !n.children[0]->resolved_decl && n.children[0]->children.size() >= 2) {
+        path = n.children[0].get();
+        before = path->children.size() - 1;
+        name = path->children.back().get();
+    } else if (n.kind == NodeKind::QualifiedName && k >= 1 && k < n.children.size()
+               && n.children[k] && n.children[k]->kind == NodeKind::TemplateId
+               && !n.children[k]->children.empty()) {
+        path = &n;
+        before = k;
+        name = n.children[k]->children[0].get();
+    }
+    if (!name || name->kind != NodeKind::NameRef || name->resolved_decl) return nullptr;
+    for (std::size_t i = 0; i < before; ++i)
+        if (!path->children[i]) return nullptr;
+    if (!cls) return name;
+    if (before == 1) {
+        *cls = deep_copy(*path->children[0]);
+    } else {
+        *cls = std::make_unique<Node>();
+        (*cls)->kind = NodeKind::QualifiedName;
+        for (std::size_t i = 0; i < before; ++i)
+            (*cls)->children.push_back(deep_copy(*path->children[i]));
+    }
+    return name;
+}
+
+// Is `child` a part of the name `n` itself, not of an argument in it?
+bool is_path_part(const Node& n, const Node& child) {
+    return n.kind == NodeKind::QualifiedName
+        || (n.kind == NodeKind::TemplateId && n.children[0].get() == &child);
+}
+
+// `O<int>::tr<int>::value`: the resolver leaves the head `tr` of a member
+// template named through a class unpinned, and its bare name may be another
+// template's as well. Pins it to the member of that class; an instance is
+// made for it where one can be (`class_instance_for_layout`). Not `Done`
+// when a head stays unpinned because its class is not known yet.
+HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
+                                  std::vector<Node*>* pinned, bool path_only) {
+    SymbolTable& st = *maps.st;
+    HeadPin verdict = HeadPin::Done;
+    for (const auto& c : n.children)
+        if (c && (!path_only || is_path_part(n, *c)))
+            verdict = std::max(verdict,
+                               pin_member_template_heads(*c, maps, pinned, path_only));
+    const std::size_t count = n.kind == NodeKind::QualifiedName ? n.children.size() : 1;
+    for (std::size_t k = 0; k < count; ++k) {
+        NodePtr cls;
+        Node* const name = member_template_head(n, k, &cls);
+        if (!name) continue;
+        const bool several = names_several_templates(name->text, maps);
+        if (any_dependent_name_ref(*cls)) {   // each instance of the pattern asks
+            if (several) verdict = HeadPin::Guess;
+            continue;
+        }
+        const HeadPin unknown = several ? HeadPin::Guess
+            : maps.collected->class_templates_all.count(name->text) ? HeadPin::Waits
+            : HeadPin::Done;
+        const Declaration* const owner = class_of_path(*cls, st);
+        if (!owner) {
+            // A namespace before the name is no class to wait for.
+            if (names_template_id(*cls)) verdict = std::max(verdict, unknown);
+            continue;
+        }
+        const Declaration* const member = member_type_template(*owner, name->text, st);
+        if (member && class_decl_from_template(*member->template_decl_node)) {
+            name->resolved_decl = const_cast<Declaration*>(member);
+            if (pinned) pinned->push_back(name);
+            continue;
+        }
+        if (!several) continue;
+        // An alias template of the class: in a copy, what it stands for.
+        NodePtr target = member && !pinned
+            ? expand_alias_template_pattern(k ? *n.children[k] : n, *member) : nullptr;
+        if (!target) {
+            verdict = HeadPin::Guess;
+        } else if (k) {
+            n.children.erase(n.children.begin(),
+                             n.children.begin() + static_cast<std::ptrdiff_t>(k));
+            n.children[0] = std::move(target);
+            return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
+        } else {
+            n = std::move(*target);
+            return std::max(verdict, pin_member_template_heads(n, maps, pinned, path_only));
+        }
+    }
+    return verdict;
+}
+
+// The pins of a name no fold replaced are taken back: the passes after this
+// one find the member by its written name.
+void unpin_heads(Node& n, const std::vector<Node*>& pinned) {
+    if (std::find(pinned.begin(), pinned.end(), &n) != pinned.end()) n.resolved_decl = nullptr;
+    for (const auto& c : n.children)
+        if (c) unpin_heads(*c, pinned);
+}
+
+bool names_member_template_head(const Node& n, bool path_only) {
+    const std::size_t count = n.kind == NodeKind::QualifiedName ? n.children.size() : 1;
+    for (std::size_t k = 0; k < count; ++k)
+        if (member_template_head(n, k, nullptr)) return true;
+    for (const auto& c : n.children)
+        if (c && (!path_only || is_path_part(n, *c)) && names_member_template_head(*c, path_only))
+            return true;
+    return false;
+}
+
 // Replaces in `slot`, a copy of a type argument, each alias template-id
 // that stands for a class template-id with a value still to compute
 // (`kt<long, int>` with `template<class A, class B> using kt =
@@ -1663,6 +1861,27 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             r = copy.get();
             pad_storage.push_back(std::move(copy));
             values_exposed = true;
+        }
+        const Node& written = *primary_tdecl.children[0];
+        for (std::size_t i = 0; i < requested.size(); ++i) {
+            const Node*& r = requested[i];
+            if (!r || !names_member_template_head(*r) || any_dependent_name_ref(*r)) continue;
+            NodePtr copy = deep_copy(*r);
+            const HeadPin pin = pin_member_template_heads(*copy, maps);
+            // A type argument has no value to wait for.
+            const bool is_type = i >= written.children.size() || !written.children[i]
+                || written.children[i]->kind != NodeKind::TemplateNonTypeParam;
+            if (is_type && !nested_nttp_arg_wants_evaluation(*r, *maps.ti, 0)
+                && pin != HeadPin::Guess) continue;
+            const bool waits = pin != HeadPin::Done;
+            const InstanceRegistry* reg = maps.st->instance_registry();
+            if (waits && reg && !reg->root_ast()) {
+                // No class is instantiated yet; the fold after that decides.
+                if (decided) *decided = false;
+                return FoldSpecPick::Undecided;
+            }
+            r = copy.get();
+            pad_storage.push_back(std::move(copy));
         }
         // `of<id(2)>` — a call is no fold of this pass, and overload
         // resolution may have yet to select its function: the value is
@@ -2270,6 +2489,7 @@ struct ClassScopeNames {
     struct Member { int ordinal; };
     std::unordered_map<std::string_view, Alias> aliases;
     std::unordered_map<std::string_view, Member> members;
+    std::unordered_map<std::string_view, Member> class_templates;
 };
 
 // Only the members declared BEFORE the member whose initializer is
@@ -2345,6 +2565,14 @@ ClassScopeNames class_scope_names(const Node& cd, const Node* stop_init) {
             case NodeKind::ClassDecl:
                 if (const Node* nm = name_at(0)) add_member(nm->text);
                 break;
+            case NodeKind::TemplateDecl: {
+                const Node* const cls = class_decl_from_template(*m);
+                if (cls && !cls->children.empty() && cls->children[0]
+                    && cls->children[0]->kind == NodeKind::NameRef)
+                    out.class_templates.emplace(cls->children[0]->text,
+                                                ClassScopeNames::Member{ordinal});
+                break;
+            }
             case NodeKind::EnumDecl: {
                 const bool scoped = m->keyword_id == KeywordId::Class;
                 for (const auto& e : m->children) {
@@ -2512,8 +2740,7 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
         }
         // Positions where a NameRef is not looked up in the enclosing
         // scope: a qualified name's later components, a member-access
-        // member, a template-id's head (a member template stays as
-        // written).
+        // member, a template-id's head (below).
         LiftedNameRole child_role = LiftedNameRole::Ordinary;
         if ((role == LiftedNameRole::OffsetofArguments && i == 1)
             || (role == LiftedNameRole::MemberDesignator && i == 0
@@ -2587,6 +2814,29 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                 }
             }
         }
+        // `tr<int>::value`, `tr` a member class template: `O<int>::tr<int>`.
+        // Not for a later component of a qualified name (`X::tr<int>`).
+        if (slot->kind == NodeKind::TemplateId && !slot->children.empty()
+            && slot->children[0] && slot->children[0]->kind == NodeKind::NameRef
+            && !(n.kind == NodeKind::QualifiedName && i > 0)
+            && !(n.kind == NodeKind::MemberAccess && i == 1)
+            && !shadowed(shadow, slot->children[0]->text)) {
+            NodePtr& name = slot->children[0];
+            const auto it = names.class_templates.find(name->text);
+            const Declaration* const rd = name->resolved_decl;
+            if (it != names.class_templates.end() && it->second.ordinal < limit
+                && (!rd || !rd->owning_scope || rd->owning_scope->kind == ScopeKind::Class)) {
+                auto qn = std::make_unique<Node>();
+                qn->kind = NodeKind::QualifiedName;
+                qn->start_loc = name->start_loc;
+                qn->end_loc = name->end_loc;
+                qn->children.push_back(deep_copy(head));
+                name->resolved_decl = nullptr;
+                name->is_dependent = false;
+                qn->children.push_back(std::move(name));
+                name = std::move(qn);
+            }
+        }
         // A scoped enumeration's enumerators stay inside it; its NAME
         // (and an unscoped one's enumerators) enter the current scope.
         const bool scoped_enumerator =
@@ -2610,7 +2860,8 @@ NodePtr requalify_lifted_initializer(NodePtr tree, const Node& cd,
                                      const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_map, const target::TargetInfo& ti) {
     const ClassScopeNames names = class_scope_names(cd, init);
-    if (names.aliases.empty() && names.members.empty()) return tree;
+    if (names.aliases.empty() && names.members.empty() && names.class_templates.empty())
+        return tree;
     auto holder = std::make_unique<Node>();
     holder->children.push_back(std::move(tree));
     ShadowSet shadow;
@@ -3687,7 +3938,19 @@ bool step_is_no_member_of(const PathStep& step, std::string_view owner) {
         return false;
     }
     std::vector<PathStep> name;
-    return path_steps(*cd->children[0], name) && name.back().name != owner;
+    if (!path_steps(*cd->children[0], name)) return false;
+    // An instance's own name is its key, `R<int>`.
+    const std::string_view cls = name.back().name;
+    return cls.substr(0, cls.find('<')) != owner;
+}
+
+// Is one of the two class templates the copy of the other that an instance
+// of the enclosing class holds? The class itself is compared by the caller.
+bool copies_of_one_template(const Declaration& a, const Declaration& b) {
+    return a.name == b.name && a.ast_node && b.ast_node
+        && a.ast_node->start_loc.offset == b.ast_node->start_loc.offset
+        && a.ast_node->start_loc.line == b.ast_node->start_loc.line
+        && a.ast_node->start_loc.column == b.ast_node->start_loc.column;
 }
 
 // #3337 — does an explicit specialisation filed in
@@ -3736,7 +3999,7 @@ MemberSpecPick pick_spread_member_specialization(
         if (!member) {
             const Declaration* a = pinned_class_template(*u.tid, maps.st);
             const Declaration* b = pinned_class_template(*s.tid, maps.st);
-            if (a && b && a != b) return SameArguments::No;
+            if (a && b && a != b && !copies_of_one_template(*a, *b)) return SameArguments::No;
             if ((!a || !b) && names_several_templates(u.name, maps)) {
                 return SameArguments::Undecided;
             }
@@ -5680,6 +5943,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         // spins this loop forever (#365).
         bool changed = true;
         bool slot_inlined = false;
+        std::vector<Node*> pinned;
         int retries = 0;
         // wave-d10 — a request this pass already folded in the same
         // context (`TargetMaps::slot_folds`): its constant, or, when its
@@ -5730,6 +5994,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 break;
             }
             maps.cur_inline_depth = inline_depth;   // #2058 F2
+            // A member template named through a class is read as the
+            // member of that class, never as a namesake.
+            if (maps.st && names_member_template_head(*child, true)
+                && pin_member_template_heads(*child, maps, &pinned, true)
+                       != HeadPin::Done) break;
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId
@@ -5821,6 +6090,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         // when the per-slot retry cap stopped it: a cut like the depth
         // bound's (`TargetMaps::Settled::Cut`).
         if (changed) ++maps.bound_cuts;
+        if (!slot_inlined && !pinned.empty() && n.children[i]) unpin_heads(*n.children[i], pinned);
         if (n.kind == NodeKind::TemplateId && i == 1 && n.children[i]
             && n.children[i]->kind == NodeKind::TemplateArgList) {
             maps.next_arg_list = n.children[i].get();
@@ -6061,6 +6331,8 @@ void fold_variable_templates_in(Node& subtree,
                  : collect_maps_from(decl_sources, st);
     if (!collected->names_a_target()) return;
     TargetMaps maps(st->target_info(), collected);
+    maps.st = st;
+    if (whole_tu) (void)pin_member_template_heads(subtree, maps);
     normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
@@ -6074,6 +6346,9 @@ namespace {
 struct EvaluatedPick {
     Declaration* spec = nullptr;
     bool decided_primary = false;   // #2172 — no spec, PROVEN
+    // The instances there were when it was asked: with none of the two answers,
+    // a later one can be the class whose size or member decides.
+    std::size_t instances = 0;
     SubstitutionMap spec_mapping;
     SubstitutionPackMap spec_pack_mapping;
     std::vector<NodePtr> storage;
@@ -6165,6 +6440,11 @@ bool pick_specialization_evaluating_args(
     key += pick_fingerprint(*tdecl, requested);
     auto& memo = evaluate_first_memo();
     auto it = memo.find(key);
+    if (it != memo.end() && !it->second.spec && !it->second.decided_primary
+        && it->second.instances != reg->entries().size()) {
+        memo.erase(it);
+        it = memo.end();
+    }
     if (it == memo.end()) {
         EvaluatedPick ep;
         const std::shared_ptr<const CollectedMaps> collected =
@@ -6199,6 +6479,7 @@ bool pick_specialization_evaluating_args(
                 }
             }
         }
+        ep.instances = reg->entries().size();
         it = memo.emplace(std::move(key), std::move(ep)).first;
     }
     if (!it->second.spec) {

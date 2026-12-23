@@ -1,0 +1,65 @@
+// A member template named through a class (`O<int>::tr<int>::value`) is the
+// member of that class: never a namesake at namespace scope, and never the
+// template's own copy, whose outer parameters have no value. A primary was
+// taken silently when such a name stood in a template argument.
+template<bool B> struct K { static constexpr int v = 1; };
+template<> struct K<true> { static constexpr int v = 2; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct no { static constexpr bool value = false; };
+template<class T> struct yes { static constexpr bool value = true; };
+namespace a {
+    template<class T> struct tr { static constexpr bool value = false; using type = char; };
+    template<class T> struct in { static constexpr bool value = false; };
+    template<class T> using al = no<T>;
+}
+struct Base {
+    template<class T> struct tr { static constexpr bool value = true; using type = short; };
+};
+template<class U> struct O {
+    template<class T> struct tr {
+        static constexpr bool value = sizeof(U) == 4;
+        using type = U;
+        template<class V> struct in { static constexpr bool value = sizeof(U) == sizeof(V); };
+    };
+    template<class T> struct tr<T*> { static constexpr bool value = sizeof(T) == 1; };
+    template<class T> using al = yes<T>;
+    static constexpr int inside = K<tr<U>::value>::v;
+};
+template<class U> struct D : Base {};
+template<class X> struct DX : X {};
+template<class U> struct one { template<class T> struct only { static constexpr bool value = sizeof(U) == 4; }; };
+template<class T, class U> using kt = K<O<T>::template tr<U>::value>;
+template<class Q> int f() { return O<Q>::template tr<int>::value; }
+template<class Q> int g() { return sizeof(typename O<Q>::template tr<int>::type); }
+template<class Q> int h() { return K<D<Q>::template tr<int>::value>::v; }
+template<class T, class U> int alias() { return kt<T, U>::v; }
+template<class U> struct R { template<class T> struct rebind { using other = R<T>; }; };
+template<class T> struct rebind { using other = T; };
+template<class U> struct N {
+    struct B {
+        template<class T> struct tr { static constexpr bool value = sizeof(U) == 4; };
+        template<class T> using al = yes<U>;
+    };
+};
+template<class T> int nested() { return K<N<T>::B::template al<int>::value>::v; }
+int main() {
+    if (K<O<int>::tr<int>::value>::v != 2 || K<O<char>::tr<int>::value>::v != 1) return 50;
+    if (K<Base::tr<int>::value>::v != 2) return 51;
+    if (!O<int>::tr<int>::value || O<char>::tr<int>::value) return 52;
+    if (f<int>() != 1 || f<char>() != 0) return 53;
+    if (sizeof(O<int>::tr<int>::type) != 4 || g<short>() != 2) return 54;
+    if (K<one<int>::only<char>::value>::v != 2 || K<one<char>::only<int>::value>::v != 1) return 55;
+    if (K<O<int>::tr<char*>::value>::v != 2 || K<O<int>::tr<int*>::value>::v != 1) return 56;
+    if (h<int>() != 2) return 57;
+    if (O<int>::inside != 2 || O<char>::inside != 1) return 58;
+    if (K<O<int>::tr<int>::in<int>::value>::v != 2
+        || K<O<int>::tr<int>::in<char>::value>::v != 1) return 59;
+    if (alias<int, int>() != 2 || alias<char, int>() != 1) return 60;
+    if (!same<R<int>::rebind<char>::other, R<char>>::v) return 61;
+    if (K<O<int>::al<int>::value>::v != 2 || !O<int>::al<int>::value) return 62;
+    if (K<N<int>::B::tr<char>::value>::v != 2 || K<N<char>::B::tr<int>::value>::v != 1) return 63;
+    if (nested<char>() != 2) return 64;
+    if (K<DX<Base>::tr<int>::value>::v != 2 || K<DX<O<char>>::tr<int>::value>::v != 1) return 65;
+    return 42;
+}
