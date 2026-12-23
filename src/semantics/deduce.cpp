@@ -3892,6 +3892,49 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
     return peel_alias_by_name(t, st, scope, registry);
 }
 
+// Writes `quals` (outermost first) on the innermost element of `element`.
+static void qualify_array_element(NodePtr& element, const std::vector<KeywordId>& quals) {
+    NodePtr* slot = &element;
+    while ((*slot)->kind == NodeKind::ArrayType && !(*slot)->children.empty()
+           && (*slot)->children[0]) {
+        slot = &(*slot)->children[0];
+    }
+    for (auto q = quals.rbegin(); q != quals.rend(); ++q) {
+        auto w = std::make_unique<Node>();
+        w->kind = NodeKind::QualifiedType;
+        w->keyword_id = *q;
+        w->start_loc = (*slot)->start_loc;
+        w->end_loc = (*slot)->end_loc;
+        w->children.push_back(std::move(*slot));
+        *slot = std::move(w);
+    }
+}
+
+// See deduce.h.
+NodePtr array_with_element_cv(const Node& type, SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry) {
+    if (type.kind != NodeKind::QualifiedType) return nullptr;
+    std::vector<KeywordId> quals;
+    const Node* t = &type;
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
+            && (t->keyword_id == KeywordId::Const || t->keyword_id == KeywordId::Volatile)) {
+            if (std::find(quals.begin(), quals.end(), t->keyword_id) == quals.end())
+                quals.push_back(t->keyword_id);
+            t = t->children[0].get();
+            continue;
+        }
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) break;
+        const Node* next = peel_type_alias_chain(t, st, scope, registry);
+        if (next == t) return nullptr;
+        t = next;
+    }
+    if (!t || t->kind != NodeKind::ArrayType) return nullptr;
+    NodePtr out = deep_copy(*t);
+    qualify_array_element(out, quals);
+    return out;
+}
+
 // [dcl.fct]/5 — see deduce.h. A parameter of type "array of T" is
 // adjusted to "pointer to T" and one of function type to "pointer to"
 // it. The declared type node keeps the written spelling, so the type of
@@ -3941,20 +3984,7 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
     } else if (t->kind == NodeKind::ArrayType && !t->children.empty()
                && t->children[0]) {
         target = deep_copy(*t->children[0]);
-        for (auto q = quals.rbegin(); q != quals.rend(); ++q) {
-            NodePtr* slot = &target;
-            while ((*slot)->kind == NodeKind::ArrayType
-                   && !(*slot)->children.empty() && (*slot)->children[0]) {
-                slot = &(*slot)->children[0];
-            }
-            auto w = std::make_unique<Node>();
-            w->kind = NodeKind::QualifiedType;
-            w->keyword_id = *q;
-            w->start_loc = (*slot)->start_loc;
-            w->end_loc = (*slot)->end_loc;
-            w->children.push_back(std::move(*slot));
-            *slot = std::move(w);
-        }
+        qualify_array_element(target, quals);
     } else {
         return false;
     }
@@ -5563,6 +5593,13 @@ NodePtr infer_type(const Node& expr,
                     const InstanceRegistry* registry) {
     NodePtr ty = infer_type_as_spelled(expr, st, scope, registry);
     drop_cv_over_reference_in(ty, st, scope, registry);
+    if (!ty) return ty;
+    NodePtr& object = ty->kind == NodeKind::ReferenceType && !ty->children.empty()
+        ? ty->children[0] : ty;
+    if (object) {
+        if (NodePtr array = array_with_element_cv(*object, st, scope, registry))
+            object = std::move(array);
+    }
     return ty;
 }
 

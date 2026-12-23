@@ -283,6 +283,12 @@ void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
                               SymbolTable& st, const Scope* scope,
                               const InstanceRegistry* registry);
 
+// The cv of an array type is its elements' ([dcl.array]/6): `const A` over
+// `using A = int[2];` is `const int[2]`, whose decay keeps the `const`. Null
+// unless `type` is a cv written over a type that names an array.
+NodePtr array_with_element_cv(const Node& type, SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry = nullptr);
+
 // [dcl.fct]/5: `ty`, the DECLARED type of `d`, becomes "pointer to T"
 // when `d` is a function parameter declared with the type "array of
 // T" (and "pointer to F" for a function type F), read through cv and

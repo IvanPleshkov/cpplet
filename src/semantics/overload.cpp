@@ -4214,6 +4214,21 @@ AliasedRefShape aliased_reference_shape(const Node& t, SymbolTable& st,
     return s;
 }
 
+NodePtr add_cv_wrappers(NodePtr out, unsigned q) {
+    for (unsigned bit : {kCvVolatile, kCvConst}) {
+        if ((q & bit) == 0) continue;
+        auto w = std::make_unique<Node>();
+        w->kind = NodeKind::QualifiedType;
+        w->keyword_id =
+            bit == kCvConst ? KeywordId::Const : KeywordId::Volatile;
+        w->start_loc = out->start_loc;
+        w->end_loc = out->end_loc;
+        w->children.push_back(std::move(out));
+        out = std::move(w);
+    }
+    return out;
+}
+
 // #3147 / #3146 — the ARGUMENT's cv as a reference binding must read it
 // ([dcl.init.ref]/5), when part of it lives inside an alias: `CI` with
 // `using CI = const int;`, `const VI` with `using VI = volatile int;`
@@ -4271,19 +4286,7 @@ NodePtr alias_cv_exposed_type(const Node& arg_type, SymbolTable& st,
     if (!cur || !saw_alias) return nullptr;
     if ((q & ~top_cv_quals(arg_type)) == 0) return nullptr;
     if (!is_concrete_referent(*cur)) return nullptr;
-    NodePtr out = deep_copy(*cur);
-    for (unsigned bit : {kCvVolatile, kCvConst}) {
-        if ((q & bit) == 0) continue;
-        auto w = std::make_unique<Node>();
-        w->kind = NodeKind::QualifiedType;
-        w->keyword_id =
-            bit == kCvConst ? KeywordId::Const : KeywordId::Volatile;
-        w->start_loc = out->start_loc;
-        w->end_loc = out->end_loc;
-        w->children.push_back(std::move(out));
-        out = std::move(w);
-    }
-    return out;
+    return add_cv_wrappers(deep_copy(*cur), q);
 }
 
 // [expr.type]/2 — "If a prvalue initially has the type cv T, where T is
@@ -4399,6 +4402,10 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         return conversion_rank(arg_type, *rp, st, scope, param_scope,
                                 allow_udc, arg_cat);
     }
+    if (const NodePtr arr = array_with_element_cv(arg_type, st, scope))
+        return conversion_rank(*arr, param_type, st, scope, param_scope, allow_udc, arg_cat);
+    if (const NodePtr arr = array_with_element_cv(param_type, st, param_scope ? param_scope : scope))
+        return conversion_rank(arg_type, *arr, st, scope, param_scope, allow_udc, arg_cat);
     // H6 (corpus c5rv-b) — a `decltype(e)` type-specifier denotes the
     // type the ONE decltype authority answers ([dcl.type.decltype]/1),
     // and is ranked as that type. No arm read it: `f(decltype(K0))`
@@ -16468,7 +16475,10 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
 int argument_standard_rank(const Node& arg_type, const Node& param_type,
                            refbind::Category category, SymbolTable& st,
                            const Scope* scope, const Scope* param_scope) {
-    const Node* rank_arg = &arg_type;
+    // A member array of a const object: the caller wrote the cv over the
+    // array, where the by-value view below would drop it.
+    const NodePtr array = array_with_element_cv(arg_type, st, scope);
+    const Node* rank_arg = array ? array.get() : &arg_type;
     const Node* rank_param = &param_type;
     by_value_param_views(rank_arg, rank_param);   // #1818
     return conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
@@ -23400,6 +23410,11 @@ bool probe_construct(const Node& target_type,
                 continue;
             }
             if (!arg_types[a]) return false;
+            // An array element takes no array ([dcl.init.general]/16.5).
+            const Node* element = peel_type_alias_chain(&ft, st, fields[i]->owning_scope,
+                                                        st.instance_registry());
+            if (element && ast_helpers::peel_cv(element)->kind == NodeKind::ArrayType)
+                return false;
             const ProbeRefShape shape = probe_ref_shape(*arg_types[a]);
             const refbind::Category category = shape.is_ref && !shape.is_rvalue_ref
                 ? refbind::Category::LValue : refbind::Category::XValue;

@@ -1218,8 +1218,12 @@ std::size_t Lowerer::elided_array_extent(const Node& list, TypePtr elem) {
     std::size_t pos = 0;
     bool needed = false;
     if (!plan_brace_elision(list, pos, module_->types.array_of(elem, 0),
-                            /*whole_list=*/true, plan, needed, 0)
-        || !needed)
+                            /*whole_list=*/true, plan, needed, 0))
+        return 0;
+    // Clauses are fewer than elements only where braces were elided, into an
+    // array element (`int a[][2] = {1, 2, 3}`) as into a class one.
+    if (!needed && std::none_of(plan.begin(), plan.end(),
+                                [](const ElisionGroup& g) { return g.synth; }))
         return 0;
     return plan.size();
 }

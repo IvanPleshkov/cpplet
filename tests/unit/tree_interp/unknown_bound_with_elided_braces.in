@@ -1,0 +1,39 @@
+// An array of unknown bound has as many elements as its clauses fill, also
+// where the braces of an array or class element are left out.
+struct P { int x, y; };
+struct Q { int x; int y[2]; };
+struct Name { const char* text; int value; };
+using Row = int[2];
+int global[][2][2] = {1, 2, 3, 4, 5};
+struct S { static constexpr int table[][2] = {1, 2, 3}; };
+template<class T, unsigned long N> int extent(T (&)[N]) { return N; }
+template<class T> int rows(T& a) { int n = 0; for (auto& r : a) { (void)r; ++n; } return n; }
+template<int K> int inside() { int a[][K] = {1, 2, 3, 4, 5}; int n = 0; for (auto& r : a) n += 1 + r[0] * 0; return n * 10 + sizeof(a) / sizeof(a[0]); }
+int main() {
+    int a[][2] = {1, 2, 3, 4};
+    int sum = 0;
+    for (auto& r : a) for (int x : r) sum = sum * 2 + x;
+    if (sum != 26 || sizeof(a) != 4 * sizeof(int) || a[1][1] != 4) return 50;
+    if (sizeof(global) != 8 * sizeof(int) || global[1][0][0] != 5 || global[1][1][1] != 0 || rows(global) != 2) return 51;
+    const Row mixed[] = {1, 2, {3}, 4, 5};
+    int n = 0;
+    for (auto& r : mixed) n += r[0];
+    if (n != 8 || extent(mixed) != 3) return 52;
+    P p{7, 8};
+    P ps[] = {1, 2, p, 3};
+    n = 0;
+    for (auto& r : ps) n = n * 10 + r.x;
+    if (n != 173 || extent(ps) != 3) return 53;
+    Q qs[] = {1, 2, 3, 4, 5, 6};
+    n = 0;
+    for (auto& r : qs) n += r.y[1];
+    if (n != 9) return 54;
+    Name names[] = {"abc", 1, "de", 2};
+    n = 0;
+    for (auto& r : names) n += r.value * (r.text[2] == 'c' ? 1 : 10);
+    if (n != 21) return 55;
+    if (extent(S::table) != 2 || rows(S::table) != 2 || inside<2>() != 33 || inside<3>() != 22) return 56;
+    char words[][4] = {"abc", "de"};
+    if (rows(words) != 2) return 57;
+    return 42;
+}

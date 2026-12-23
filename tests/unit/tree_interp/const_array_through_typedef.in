@@ -1,0 +1,29 @@
+// `const A` over an array type is an array of const elements: it decays to a
+// pointer to const wherever the array is named.
+using A = int[2];
+using M = int[2][3];
+int f(const int*) { return 1; }
+int f(int*) { return 2; }
+int m(const int (*)[3]) { return 1; }
+int m(int (*)[3]) { return 2; }
+template<class T, int N> int r(T (&)[N]) { return __is_same(T, const int) ? N : 0; }
+template<class T> struct S { const T a = {1, 2}; T b = {}; int g() { return f(a) * 10 + f(b); } int h() const { return f(b); } };
+int fn(int x) { return x; }
+int main() {
+    const A a = {1, 41};
+    A b = {};
+    auto& ra = a;
+    if (f(a) != 1 || f(b) != 2 || f(ra) != 1) return 50;
+    auto by_ref = [&a] { return f(a); };
+    auto init = [&p = a] { return f(p); };
+    if (by_ref() != 1 || init() != 1) return 51;
+    const M mm = {};
+    M nn = {};
+    if (m(mm) != 1 || m(nn) != 2 || r(a) != 2 || r(b) != 0) return 52;
+    if (S<A>{}.g() != 12 || S<int[2]>{}.h() != 1) return 53;
+    static_assert(__is_same(decltype(a), const int[2]) && __is_same(decltype(a + 1), const int*));
+    static_assert(__is_same(decltype(+a), const int*) && __is_same(decltype(+b), int*) && __is_same(decltype(+fn), int (*)(int)));
+    int sum = 0;
+    for (auto& x : a) { static_assert(__is_same(decltype(x), const int&)); sum += x; }
+    return sum;
+}

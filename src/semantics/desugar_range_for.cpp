@@ -1,8 +1,10 @@
 #include "semantics/desugar_range_for.h"
+#include "semantics/fold_constants.h"
 
 #include "parser/ast.h"
 #include "parser/literal_value.h"
 #include "semantics/aggregate.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -523,6 +525,87 @@ bool clauses_may_elide(const Node& init, const Node& elem, SymbolTable& st,
     return false;
 }
 
+// The bound `int a[][2] = {1, 2, 3}` / `P a[] = {1, 2, 3}` takes: an element
+// whose braces are elided takes as many clauses as it has elements, a braced
+// clause or one of the element's own class initialises it whole
+// ([dcl.init.aggr]/14-16). Null when an element or a clause is not read here.
+NodePtr elided_array_bound(const Node& init, const Node& elem, SymbolTable& st,
+                           const Scope* scope) {
+    struct Clause {
+        bool braced = false, string = false;
+        const Declaration* cls = nullptr;
+    };
+    std::vector<Clause> clauses;
+    for (const auto& c : init.children) {
+        if (!c || c->kind == NodeKind::PackExpansion || c->kind == NodeKind::DesignatedInit)
+            return nullptr;
+        Clause clause;
+        clause.braced = c->kind == NodeKind::InitList;
+        clause.string = c->kind == NodeKind::StringLit;
+        if (!clause.braced && !clause.string) {
+            const NodePtr t = infer_type(*c, st, scope);
+            if (!t || contains_dependent_node(*t)) return nullptr;
+            clause.cls = class_decl_for_type(*t, st, scope, nullptr);
+        }
+        clauses.push_back(clause);
+    }
+    std::size_t pos = 0;
+    // One element of type `t`, spelled in `from`; false when unknown.
+    const auto take = [&](auto& self, const Node* t, const Scope* from, int depth) -> bool {
+        const Clause& clause = clauses[pos];
+        if (clause.braced) { ++pos; return true; }
+        for (int hop = 0; t && hop < 32; ++hop) {
+            if (const Node* u = peel_type_alias_chain(t, st, from, nullptr)) t = u;
+            if (t->kind != NodeKind::QualifiedType || t->children.empty()) break;
+            t = t->children[0].get();
+        }
+        if (!t || depth > 32 || contains_dependent_node(*t)) return false;
+        if (t->kind == NodeKind::ArrayType) {
+            if (t->children.size() < 2 || !t->children[0] || !t->children[1]) return false;
+            const auto extent = semantics::nttp_value(*t->children[1], st.target_info());
+            if (!extent || *extent <= 0) return false;
+            if (clause.string) {
+                const Node* unit = ast_helpers::peel_cv(t->children[0].get());
+                if (unit && unit->kind == NodeKind::BuiltinType && semantics::int_kind_of(*unit)) {
+                    ++pos;
+                    return true;
+                }
+            }
+            for (std::int64_t j = 0; j < static_cast<std::int64_t>(*extent)
+                                     && pos < clauses.size(); ++j)
+                if (!self(self, t->children[0].get(), from, depth + 1)) return false;
+            return true;
+        }
+        const Declaration* cls = class_decl_for_type(*t, st, from, nullptr);
+        if (!cls || cls->ast_node->kind != NodeKind::ClassDecl
+            || !semantics::is_aggregate_class(cls)) {
+            ++pos;
+            return cls || t->kind == NodeKind::BuiltinType || t->kind == NodeKind::PointerType
+                || t->kind == NodeKind::MemberPointerType || t->resolved_decl;
+        }
+        if (clause.cls) {
+            if (clause.cls != cls) return false;
+            ++pos;
+            return true;
+        }
+        if (cls->is_template || !cls->bases.empty()) return false;
+        auto fields = semantics::own_data_members(cls, st);
+        if (cls->ast_node->keyword_id == KeywordId::Union && fields.size() > 1) fields.resize(1);
+        if (fields.empty()) return false;
+        for (const Declaration* field : fields) {
+            if (pos == clauses.size()) break;
+            if (!field->ast_node || field->ast_node->children.empty()
+                || !self(self, field->ast_node->children[0].get(), field->owning_scope, depth + 1))
+                return false;
+        }
+        return true;
+    };
+    std::int64_t count = 0;
+    for (; pos < clauses.size(); ++count)
+        if (!take(take, &elem, scope, 0)) return nullptr;
+    return make_int_lit(count, init);
+}
+
 // Element count of the array `range_expr` denotes as an expression, or
 // null when it can't be established here.
 //
@@ -544,7 +627,7 @@ bool clauses_may_elide(const Node& init, const Node& elem, SymbolTable& st,
 // sizeof(__range_K[0])`, [expr.sizeof]/2 — which every instance folds
 // from its own type (#2570).
 NodePtr array_extent(const Node& array_ty, const Node& range_expr,
-                     const Node& range_donor, const SymbolTable& st,
+                     const Node& range_donor, SymbolTable& st,
                      const Scope* scope) {
     if (array_ty.children.size() >= 2 && array_ty.children[1]
         && array_ty.children[1]->kind == NodeKind::IntegerLit) {
@@ -562,7 +645,20 @@ NodePtr array_extent(const Node& array_ty, const Node& range_expr,
     if (!init) return nullptr;
     NodePtr extent;
     if (init->kind == NodeKind::InitList) {
-        extent = init_list_extent_expr(*init, st, scope);
+        // With elided braces the clauses are not the elements.
+        const Node* declared = decl->children[0] ? as_array_type(*decl->children[0]) : nullptr;
+        const Node* elem = declared && !declared->children.empty()
+            ? declared->children[0].get() : nullptr;
+        const Node* shape = elem ? ast_helpers::peel_cv(elem) : nullptr;
+        const bool pack = std::any_of(init->children.begin(), init->children.end(),
+            [](const NodePtr& c) { return c && c->kind == NodeKind::PackExpansion; });
+        if (shape && !pack && (shape->kind == NodeKind::ArrayType || !contains_dependent_node(*shape))
+            && clauses_may_elide(*init, *elem, st, scope)) {
+            extent = elided_array_bound(*init, *elem, st, scope);
+            if (!extent) return make_sizeof_extent(range_donor, range_donor);
+        } else {
+            extent = init_list_extent_expr(*init, st, scope);
+        }
     } else if (init->kind == NodeKind::StringLit) {
         extent = string_lit_extent(*init, st);
     }
@@ -673,7 +769,7 @@ NodePtr initializer_bound(const Node& elem, const Node& init, SymbolTable& st,
     for (const auto& c : init.children) {
         if (!c || c->kind == NodeKind::PackExpansion) return nullptr;
     }
-    if (clauses_may_elide(init, elem, st, scope)) return nullptr;
+    if (clauses_may_elide(init, elem, st, scope)) return elided_array_bound(init, elem, st, scope);
     return make_int_lit(static_cast<std::int64_t>(init.children.size()), init);
 }
 
