@@ -9,8 +9,8 @@ struct Variadic { template<class... U> requires (sizeof...(U) == 2) Variadic(U..
 int main() {
     if (__is_constructible(Array, int(&)[2]) || !__is_constructible(Array, Array&)) return 50;
     if (!__is_constructible(NoCopy, Gives) || __is_constructible(NoCopy, GivesRef) || __is_constructible(NoCopy, NoCopy&)) return 51;
-    if (!__is_trivially_copyable(Chosen<int>) || __is_trivially_copyable(Chosen<long>)) return 52;
+    if (!__is_trivially_copyable(Chosen<int>) || __is_trivially_copyable(Chosen<long long>)) return 52;
     if (!__is_trivially_copyable(Assign<int>) || __is_trivially_copyable(Assign<char>)) return 53;
-    if (__is_constructible(Variadic) || !__is_constructible(Variadic, int, long)) return 54;
+    if (__is_constructible(Variadic) || !__is_constructible(Variadic, int, long long)) return 54;
     return 42;
 }
