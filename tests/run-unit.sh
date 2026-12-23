@@ -42,13 +42,16 @@
 # `<name>.<triple>.expected` / `.exit` overrides — the protocol is in
 # tests/lib/target.sh. Unset, nothing changes.
 #
+# Override with `CPPLET=/path/to/binary` to test another build of the compiler
+# (tools/self-native.sh: cpplet compiled by cpplet).
+#
 # UNIT_DIR may also name ONE kind directory (`tests/unit/parser`), as
 # `./cpplet-test --suite` accepts.
 #
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-CPPLET="${REPO_ROOT}/cpplet"
+CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 # Per-rule parser probe (#322) — the binary the `rule_probe` kind runs.
 PROBE="${REPO_ROOT}/rule-probe"
 # Run cpplet from the repo root so paths in diagnostics stay relative
