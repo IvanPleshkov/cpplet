@@ -18565,7 +18565,7 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
     const bool args_read = operator_args_fully_read(st, args, scope);
     // [over.built]: a comparison of two operands of ONE enumeration
     // `T` has the built-in candidate `operator@(T, T)`, an exact match on
-    // both — beaten only by a user function exact on both too (the
+    // both — beaten only by a user non-template exact on both too (the
     // built-in with its parameter list is then not a candidate,
     // [over.match.oper]/3.3.4). Every other built-in operator takes the
     // PROMOTED enumeration, which a candidate taking the enumeration
@@ -18607,6 +18607,8 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
         if (!d) { maybe = true; continue; }
         if (enum_only_operator_excludes(d, args, operand_enums, st, registry))
             continue;
+        // A specialisation is at most as good as the built-in, which is no template.
+        if (same_enum_comparison && d->is_template) continue;
         const Scope* rs = scope ? scope : d->owning_scope;
         if (!rs || !d->ast_node) { maybe = true; continue; }
         std::vector<int> ranks;
@@ -19446,8 +19448,14 @@ void resolve_operator(SymbolTable& st,
                 int best = kRankIncompat;
                 auto probe = [&](const std::vector<const Node*>& ts) {
                     for (const Node* p : ts) {
-                        const int r = conversion_rank(*t, *p, st, scope, scope,
-                                                      /*allow_udc=*/is_cls, cat);
+                        // `T` is the enumeration without its cv ([over.built]/16).
+                        const Declaration* const pe = with_via_class ? nullptr
+                            : enum_decl_of_type_node(p, true, st, scope);
+                        const Declaration* const te = pe
+                            ? enum_decl_of_type_node(t, true, st, scope) : nullptr;
+                        const int r = pe && te && pe->ast_node == te->ast_node ? kRankExact
+                            : conversion_rank(*t, *p, st, scope, scope,
+                                              /*allow_udc=*/is_cls, cat);
                         if (r == kRankIncompat) continue;
                         if (best == kRankIncompat || r < best) best = r;
                     }
@@ -19837,7 +19845,12 @@ void resolve_operator(SymbolTable& st,
         operand_type_memo_invalidate();
         if (rc.ranks.size() != 2) return false;
         if (rc.ranks[0] == kRankExact && rc.ranks[1] == kRankExact) {
-            return false;
+            // [over.match.best]/2.5: `operator@(T, T)` of an enumeration, no template,
+            // beats a specialisation that is as good.
+            if (!cmp || p.concrete) return false;
+            const std::vector<std::vector<int>> fams =
+                builtin_operand_ranks({&rc}, /*with_enum_family=*/true);
+            return std::find(fams.begin(), fams.end(), rc.ranks) != fams.end();
         }
         if (compound) {
             // [over.built]/22-25: the left parameter is the exact

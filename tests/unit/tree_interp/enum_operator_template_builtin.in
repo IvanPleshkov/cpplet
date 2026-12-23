@@ -1,0 +1,31 @@
+// The built-in comparison of two values of one enumeration is no template, so
+// it is better than an operator template that matches as well
+// ([over.match.best.general]/2.5).
+enum E { a, b };
+enum class F { a, b };
+enum G { c, d };
+namespace n { enum H { a, b }; template <class T> bool operator==(T, T) { return true; } }
+template <class T> bool operator==(const T&, const T&) { return true; }
+template <class T> bool operator<(T, T) { return false; }
+template <class T, class U> bool operator!=(T, U) { return false; }
+
+template <class T> bool eq(T x, T y) { return x == y; }
+
+// Arithmetic promotes the operands, so there the template is better.
+template <class T> int operator+(T, T) { return 42; }
+
+int main() {
+  if (a == b) return 50;
+  if (F::a == F::b) return 51;
+  if (n::a == n::b) return 52;
+  if (!(a < b)) return 53;
+  if (!(a != b)) return 54;
+  const E x = a;
+  E y = b;
+  E& r = y;
+  if (x == r) return 55;
+  if (eq(a, b)) return 56;
+  if (a + b != 42) return 57;
+  if (a != d) return 58;  // two enumerations: the template
+  return 42;
+}
