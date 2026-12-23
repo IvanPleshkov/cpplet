@@ -1,0 +1,21 @@
+// common_type<T, T> against two alias-written types that differ in a nested
+// template-id whose own argument list was completed from a default.
+template<long N, long M = 1> struct ratio {};
+template<class R, class P = ratio<1>> struct dur { R r; };
+template<class... X> struct ct { static constexpr int v = 1; };
+template<class T> struct ct<T, T> { static constexpr int v = 2; };
+template<class R1, class P1, class R2, class P2> struct ct<dur<R1, P1>, dur<R2, P2>> { static constexpr int v = 3; };
+using sec = dur<long>; using day = dur<long, ratio<86400>>;
+template<class T> struct box {};
+template<class D> int f(const box<D>&) { return ct<D, sec>::v; }
+template<class D> int g(const box<D>&) { return ct<day, sec>::v; }
+template<class D> auto h(const box<D>&) -> char(&)[ct<D, sec>::v];
+int main() {
+  int r = 0;
+  if (ct<day, sec>::v != 3) r |= 1;
+  if (f(box<day>{}) != 3) r |= 2;
+  if (g(box<day>{}) != 3) r |= 4;
+  if (sizeof(h(box<day>{})) != 3) r |= 8;
+  if (r) return 50 + r;
+  return 42;
+}

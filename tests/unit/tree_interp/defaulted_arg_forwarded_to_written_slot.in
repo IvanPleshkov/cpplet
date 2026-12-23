@@ -1,0 +1,36 @@
+// #1571 — an argument that came from a default, put where the parameter was
+// WRITTEN, is a written argument: it selects a specialisation and names the
+// same instance as the argument spelled out.
+template<class T> struct Del {};
+template<class T, class = void> struct X { static int id() { return 1; } static inline int n = 0; };
+template<class T> struct X<T, char> { static int id() { return 2; } static inline int n = 0; };
+template<class T, class U = char> struct G {
+    static int h() { return X<T, U>::id(); }
+    static void bump() { ++X<T, U>::n; }
+    X<T, U> m;
+    using type = X<T, U>;
+    template<class V = U> static int deep() { return X<T, V>::id(); }
+};
+template<class T, class U = char> int f(T) { return X<T, U>::id(); }
+template<class T, class D = Del<T>> struct Box {};
+template<class T> struct Tr { static constexpr int v = 1; };
+template<class T> struct Tr<Box<T>> { static constexpr int v = 2; };
+template<class T, class D = Del<T>> struct H { static constexpr int v = Tr<Box<T, D>>::v; };
+template<class T, int N = 3> struct S { static constexpr int v = 1; };
+template<class T> struct S<T, 3> { static constexpr int v = 2; };
+template<class T, int N = 3> struct K { static constexpr int v = S<T, N>::v; };
+template<class T, class... R> struct P { static constexpr int v = sizeof...(R); };
+template<class T> struct P<T, char> { static constexpr int v = 7; };
+template<class T, class U = char> struct Q { static constexpr int v = P<T, U>::v; };
+int main() {
+    if (G<int>::h() != 2 || G<int, int>::h() != 1) return 50;
+    G<int>::bump(); G<int, char>::bump();
+    if (X<int, char>::n != 2 || G<int>::type::n != 2) return 51;
+    G<int> g; if (g.m.id() != 2) return 52;
+    if (G<int>::deep() != 2 || G<int>::deep<void>() != 1) return 53;
+    if (f(1) != 2 || f<int, void>(1) != 1) return 54;
+    if (H<int>::v != 2 || H<int, Del<long>>::v != 1) return 55;
+    if (K<int>::v != 2 || K<int, 4>::v != 1) return 56;
+    if (Q<int>::v != 7 || Q<int, int>::v != 1) return 57;
+    return 42;
+}

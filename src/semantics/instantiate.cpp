@@ -7997,11 +7997,16 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
 }
 
 bool template_arg_is_default_filled(const Node& arg) {
-    // Check both the pointer-set (live AST nodes the instantiator
-    // appended directly) and the Node-level flag (CB-201 (a) —
-    // propagated through deep_copy so substituted-body copies of
-    // outer-use-site TIDs still recognise default-filled args).
-    return is_default_filled(arg) || arg.is_default_filled_arg;
+    // The per-argument flag alone (`fill` sets it on every argument it
+    // appends, and copies carry it), as `canonical::arg_is_default_filled`
+    // reads it since A9. The pointer set of `is_default_filled` answers a
+    // different question about a TemplateId: "its OWN list was completed".
+    // Read as this one, `ratio<86400>` completed to `ratio<86400, 1>` was
+    // taken for a defaulted argument of `duration<long, ratio<86400>>` and
+    // stripped with it: the matcher then saw `hours` and `seconds` as one
+    // type, `common_type<T, T>` tied with the specialisation for two
+    // durations, and the lowering silently read the first argument.
+    return arg.is_default_filled_arg;
 }
 
 InstanceRegistry::~InstanceRegistry() {

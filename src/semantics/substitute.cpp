@@ -260,6 +260,18 @@ bool is_function_body_slot(NodeKind parent_kind, NodeKind child_kind) {
     }
 }
 
+// The copy of a template argument that takes a parameter's place. The
+// parameter was WRITTEN there, so the argument is not one appended from
+// a default (`is_default_filled_arg` is a fact about a slot of the list
+// it came from, #1571): `X<T, U>` with `U` left to its default `char` is
+// `X<int, char>` as written. Marks inside the argument describe its own
+// template-ids and stay.
+NodePtr written_copy(const Node& argument) {
+    NodePtr copy = deep_copy(argument);
+    if (copy) copy->is_default_filled_arg = false;
+    return copy;
+}
+
 // Local deep-copy that replaces every NameRef whose text matches
 // `var_name` with a deep-copy of `replacement`. Used by the
 // template-for pack-unroll path to splice the per-iteration
@@ -379,7 +391,7 @@ NodePtr walk(const Node& subtree,
         auto it = mapping.find(subtree.text);
         if (it != mapping.end() && it->second) {
             if (subtree.is_dependent || pack_mapping.count(subtree.text)) {
-                return deep_copy(*it->second);
+                return written_copy(*it->second);
             }
             // CB-211: rerouted-friend bodies. A friend declared
             // inside a class template body is moved to the
@@ -398,7 +410,7 @@ NodePtr walk(const Node& subtree,
             // `c` ParamDecl name slots) sits in a Param-name
             // shape, not a type-shape, so the gate skips it.
             if (!subtree.resolved_decl && parent_is_type_shape) {
-                return deep_copy(*it->second);
+                return written_copy(*it->second);
             }
         }
         // Injected class name: when the NameRef's `resolved_decl`
@@ -919,7 +931,7 @@ NodePtr walk(const Node& subtree,
                 && static_cast<std::size_t>(n) < it->second.size()) {
                 const Node* elem = it->second[static_cast<std::size_t>(n)];
                 if (elem) {
-                    NodePtr picked = deep_copy(*elem);
+                    NodePtr picked = written_copy(*elem);
                     picked->start_loc = out->start_loc;
                     picked->end_loc = out->end_loc;
                     return picked;
