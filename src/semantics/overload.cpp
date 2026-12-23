@@ -2063,6 +2063,8 @@ RefBinding classify_reference_binding(const Node& arg_type,
                       : RefBinding::RelatedNotCompatible;
 }
 
+const Declaration* template_id_identity(const Node& tid,
+                                        const Declaration* found);
 const Declaration* resolve_class_decl(const Node& t,
                                        SymbolTable& st,
                                        const Scope* from);
@@ -2680,6 +2682,33 @@ const Declaration* resolve_class_decl(const Node& t,
         }
     }
     return nullptr;
+}
+
+// #1928 — #3162's rule (identity beats the name) for a TEMPLATE-ID:
+// `found` is what the head's spelling names where the caller looks;
+// the head itself was pinned where the type was WRITTEN. The two differ
+// when the same word means something else at the use: `const N::st<D>& t`
+// (`st` an alias template for `tp<char, D>`) inside a class with `using
+// tp = N::tp<V>;` looked `tp` up in that class and went on to the
+// alias's target, `N::tp<V>`: the receiver's own arguments were lost and
+// the member of ANOTHER specialization ran. The pinned primary wins when
+// it is a namespace-scope class template and `found` is declared in
+// another scope — a different entity by construction. A head that is not
+// pinned, and one whose name reaches the same scope, keep `found`.
+const Declaration* template_id_identity(const Node& tid,
+                                        const Declaration* found) {
+    if (!found || tid.kind != NodeKind::TemplateId || tid.children.empty()
+        || !tid.children[0]) {
+        return found;
+    }
+    const Declaration* primary = class_template_primary(*tid.children[0]);
+    if (!primary || !primary->introduced_scope || !primary->owning_scope
+        || (primary->owning_scope->kind != ScopeKind::Namespace
+            && primary->owning_scope->kind != ScopeKind::Global)
+        || found->owning_scope == primary->owning_scope) {
+        return found;
+    }
+    return primary;
 }
 
 // Resolve a NameRef / QualifiedName that names a `using` / `typedef`
@@ -5038,8 +5067,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 const Scope* nref_sc =
                     (&nref == &a) ? scope
                                    : (param_scope ? param_scope : scope);
-                const Declaration* d_tid =
-                    resolve_class_decl(tid_head, st, tid_sc);
+                const Declaration* d_tid = template_id_identity(
+                    tid, resolve_class_decl(tid_head, st, tid_sc));
                 const Declaration* d_nref =
                     resolve_class_decl(nref, st, nref_sc);
                 if (!d_nref && nref.resolved_decl
@@ -5101,7 +5130,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (head.kind != NodeKind::NameRef
                 && head.kind != NodeKind::QualifiedName) return nullptr;
             if (const Declaration* d = resolve_class_decl(head, st, sc)) {
-                return d;
+                return template_id_identity(tid, d);
             }
             // #794 — `resolve_class_decl` is a NAME lookup from `sc`,
             // so a head whose spelling isn't visible unqualified at
@@ -15675,6 +15704,7 @@ void resolve_member_call(SymbolTable& st,
             if (d && d->kind == DeclKind::Type) { class_d = d; break; }
         }
         if (!class_d) return;
+        class_d = template_id_identity(*base_p, class_d);
         if (class_d->introduced_scope) break;
         // Alias decl — retarget `base_p` and go around. Only NameRef
         // receivers stay NameRef-shaped here; a TemplateId target
@@ -17124,6 +17154,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                 class_d = concrete_receiver;
         }
         if (!class_d) return nullptr;
+        class_d = template_id_identity(*probe, class_d);
         if (class_d->introduced_scope) break;
         // An alias Declaration — retarget `probe` at what it names and
         // go around. A TemplateId target also feeds the instance

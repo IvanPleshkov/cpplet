@@ -1,0 +1,70 @@
+// A template-id receiver whose template's name means an alias at the use:
+// the class is the one the type was written with, for calls and operators.
+namespace N {
+struct dur { long r; };
+struct big { char c[40]; };
+template<class C, class D> struct tp {
+    D d; int a[3];
+    int since() const { return sizeof(D); }
+    int operator()() const { return sizeof(D); }
+    int operator[](int) const { return sizeof(D); }
+    int operator+(int) const { return sizeof(D); }
+    int operator*() const { return sizeof(D); }
+    int operator-() const { return sizeof(D); }
+    bool operator==(const tp&) const { return sizeof(D) == 40; }
+    const D* operator->() const { return &d; }
+    const int* begin() const { return a; }
+    const int* end() const { return a + (sizeof(D) == 40 ? 3 : 1); }
+    explicit operator bool() const { return sizeof(D) == 40; }
+    template<class X> int mt(X) const { return sizeof(D) + sizeof(X); }
+    static int st_() { return sizeof(D); }
+    template<class X> int gt() const { return sizeof(D) + sizeof(X); }
+    ~tp() {}
+};
+template<class D> using st = tp<char, D>;
+template<class C, class D> int fr(const tp<C, D>&) { return sizeof(D); }
+template<class D> struct hold { st<D> m; st<D> get() const { return m; } };
+}
+struct Base { using tp = N::tp<Base, N::dur>; };
+struct V : Base {
+    template<class T> static int all(const N::st<T>& t) {
+        if (t.since() != 40) return 50;
+        if (t() != 40) return 51;
+        if (t[0] != 40) return 52;
+        if (t + 1 != 40) return 53;
+        if (*t != 40) return 54;
+        if (-t != 40) return 55;
+        if (!(t == t)) return 56;
+        if (sizeof(t->c) != 40) return 57;
+        int n = 0; for (int x : t) n += 1 + x * 0;
+        if (n != 3) return 58;
+        if (!t) return 59;
+        if (t.mt('a') != 41) return 60;
+        if (t.st_() != 40) return 61;
+        if (t.template gt<int>() != 44) return 62;
+        if (fr(t) != 40) return 63;
+        auto u = t; if (u.since() != 40) return 64;
+        const auto* p = &t; if (p->since() != 40) return 65;
+        auto g = [](const auto& q) { return q.since(); }; if (g(t) != 40) return 67;
+        N::hold<T> h{}; if (h.m.since() != 40 || h.get().since() != 40) return 68;
+        auto k = h.get(); if (k.mt(1) != 44) return 69;
+        tp own{}; if (own.since() != sizeof(N::dur)) return 70;
+        if (sizeof(decltype(t.d)) != 40) return 71;
+        return 42;
+    }
+};
+namespace M { template<class X> struct tp { int since() const { return 1; } };
+  template<class T> int m(const N::st<T>& t) { return t.since(); }
+  int m2(const N::st<N::big>& t) { return t.since(); } }
+template<class A> struct W { using tp = N::tp<A, N::dur>; int f(const N::st<N::big>& t) { return t.since(); } static int g(const N::st<A>& t) { return t.since(); } };
+int main() {
+    N::st<N::big> t{};
+    if (int r = V::all(t); r != 42) return r;
+    if (M::m(t) != 40) return 80;
+    if (M::m2(t) != 40) return 81;
+    if (W<int>{}.f(t) != 40) return 82;
+    if (W<N::big>::g(t) != 40) return 83;
+    struct L { using tp = N::tp<int, N::dur>; int f(const N::st<N::big>& q) { return q.since(); } };
+    if (L{}.f(t) != 40) return 84;
+    return 42;
+}
