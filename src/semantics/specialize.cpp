@@ -1472,8 +1472,9 @@ bool try_match_spec_list(SymbolTable& st,
         const semantics::NttpIdentity ident =
             cur_param ? canonical::nttp_identity_bound(
                             semantics::nttp_identity_of_param(*cur_param),
-                            tj < requested_args.size() ? requested_args[tj]
-                                                       : nullptr,
+                            canonical::nttp_type_binding(
+                                *cur_param, tj < requested_args.size()
+                                    ? requested_args[tj] : nullptr),
                             st.target_info())
                       : semantics::NttpIdentity::Structural;
         if (ident == semantics::NttpIdentity::Value) {

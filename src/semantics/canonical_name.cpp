@@ -2259,6 +2259,7 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
                       std::string& out, const target::TargetInfo& ti,
                       const Node* type_binding = nullptr) {
     if (!param) return false;
+    type_binding = nttp_type_binding(*param, type_binding);
     const auto identity = nttp_identity_bound(
         semantics::nttp_identity_of_argument(*param, arg), type_binding, ti);
     if (identity == semantics::NttpIdentity::Structural)
@@ -2281,7 +2282,9 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
     if (identity == semantics::NttpIdentity::Value) {
         // Keep the established literal spelling for bool parameters;
         // defaults and named constants still converge on that spelling.
-        if (semantics::nttp_parameter_int_kind(*param) == target::IntKind::Bool)
+        auto kind = semantics::nttp_parameter_int_kind(*param);
+        if (!kind) kind = integral_type_of_binding(type_binding, ti);
+        if (kind == target::IntKind::Bool)
             out += *value ? "true" : "false";
         else out += std::to_string(*value);
         return true;
@@ -3672,6 +3675,14 @@ bool spell_nttp_argument(const Node& arg, const Node& param,
     return spell_integral_nttp(arg, &param, out, ti, type_binding);
 }
 
+const Node* nttp_type_binding(const Node& param, const Node* binding) {
+    if (binding || param.kind != NodeKind::TemplateNonTypeParam || param.children.empty())
+        return binding;
+    const Node* t = ast_helpers::peel_cv(param.children[0].get());
+    return t && (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
+                 || t->kind == NodeKind::DecltypeExpr) ? t : nullptr;
+}
+
 semantics::NttpIdentity nttp_identity_bound(semantics::NttpIdentity identity,
                                             const Node* type_binding,
                                             const target::TargetInfo& ti) {
@@ -3683,6 +3694,7 @@ semantics::NttpIdentity nttp_identity_bound(semantics::NttpIdentity identity,
         if (e && semantics::enumeration_value_keyable(*e)) {
             return semantics::NttpIdentity::Value;
         }
+        if (integral_type_of_binding(type_binding, ti)) return semantics::NttpIdentity::Value;
     }
     return identity;
 }
@@ -3740,6 +3752,19 @@ std::optional<std::int64_t> enumeration_nttp_value(const Node& arg,
     return std::nullopt;
 }
 
+namespace {
+// What the type `t` stands for, one alias on; null when nothing.
+const Node* reduced_binding_step(const Node& t, const target::TargetInfo& ti) {
+    // The engine's own alias peel (an alias whose target no pin
+    // chain reaches: `using D = decltype(E::a)`, `W<int>::type`).
+    if (const Node* p = peel_alias_target(t); p && p != &t) return p;
+    InstanceLookupState& env = instance_lookup();
+    if (!env.reduce_arg) return nullptr;
+    const Node* r = reduce_arg_memo(env, t, ti);
+    return r != &t ? r : nullptr;
+}
+}  // namespace
+
 const ::Declaration* enumeration_of_binding(const Node* type,
                                             const target::TargetInfo& ti) {
     // The pinned chain first (`enumeration_type_decl_named`: cv, a
@@ -3777,19 +3802,30 @@ const ::Declaration* enumeration_of_binding(const Node* type,
                 return lt->enumeration;
             }
         }
-        // The engine's own alias peel (an alias whose target no pin
-        // chain reaches: `using D = decltype(E::a)`, `W<int>::type`).
-        if (const Node* p = peel_alias_target(*t); p && p != t) {
-            t = p;
-            continue;
-        }
-        InstanceLookupState& env = instance_lookup();
-        if (!env.reduce_arg) return nullptr;
-        const Node* r = reduce_arg_memo(env, *t, ti);
-        if (!r || r == t) return nullptr;
-        t = r;
+        t = reduced_binding_step(*t, ti);
     }
     return nullptr;
+}
+
+std::optional<target::IntKind> integral_type_of_binding(const Node* type,
+                                                        const target::TargetInfo& ti) {
+    const Node* t = type;
+    for (int hop = 0; t && hop < 4; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t) return std::nullopt;
+        if (const auto k = semantics::integral_type_kind(*t)) return k;
+        if (t->kind == NodeKind::DecltypeExpr && t->children.size() == 1 && t->children[0]) {
+            // `decltype(sizeof 0)`; an unparenthesized name has its declared type.
+            const auto lt = semantics::nttp_literal_type(*t->children[0], ti);
+            if (lt && lt->category == 3 && t->children[0]->kind != NodeKind::ParenExpr)
+                return static_cast<target::IntKind>(lt->detail);
+        }
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+            && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr)
+            return std::nullopt;
+        t = reduced_binding_step(*t, ti);
+    }
+    return std::nullopt;
 }
 
 std::size_t nttp_param_type_index(const Node* param, const Node* params) {

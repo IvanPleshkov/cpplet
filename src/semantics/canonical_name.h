@@ -934,8 +934,9 @@ std::size_t nttp_param_type_index(const Node* param, const Node* params);
 // whose `T` is bound to an enumeration is a parameter of that
 // enumeration type, so its argument is converted to it
 // ([temp.arg.nontype]/2) and its VALUE identifies it ([temp.type]/1.3),
-// as for `template<E V>`. Any other identity, or binding, is returned
-// unchanged.
+// as for `template<E V>`; so is a `T V` whose `T` is an integral type
+// (`IC<int, true>` is `IC<int, 1>`). Any other identity, or binding, is
+// returned unchanged.
 //
 // r3 — "is an enumeration" is decided on the binding REDUCED the way the
 // key spells it (`enumeration_of_binding`): through cv, every pinned
@@ -949,6 +950,12 @@ semantics::NttpIdentity nttp_identity_bound(semantics::NttpIdentity identity,
 // reduced as above; null when it does not provably name one.
 const ::Declaration* enumeration_of_binding(const Node* type,
                                             const target::TargetInfo& ti);
+// The integral type it names, reduced the same way.
+std::optional<target::IntKind> integral_type_of_binding(const Node* type,
+                                                        const target::TargetInfo& ti);
+// The type to ask those two about: what the parameter's type is bound to, or
+// that type as written when it is no earlier parameter (`decltype(sizeof 0)`).
+const Node* nttp_type_binding(const Node& param, const Node* binding);
 // #3143 r3 — a non-type argument's value as the key reads it: the
 // folder's (`semantics::nttp_value`), or, for `P::c` whose prefix only
 // the reduction above shows to be an enumeration (`AT<int>::c`,

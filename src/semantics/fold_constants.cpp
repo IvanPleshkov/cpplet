@@ -2805,11 +2805,15 @@ std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo
     return std::nullopt;
 }
 
+std::optional<target::IntKind> integral_type_kind(const Node& type) {
+    const Node* const builtin = nttp_param_builtin(type);
+    return builtin ? int_kind_of(*builtin) : std::nullopt;
+}
+
 std::optional<target::IntKind> nttp_parameter_int_kind(const Node& param) {
     if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
         || !param.children[0]) return std::nullopt;
-    const Node* type = nttp_param_builtin(*param.children[0]);
-    return type ? int_kind_of(*type) : std::nullopt;
+    return integral_type_kind(*param.children[0]);
 }
 
 NttpIdentity nttp_identity_of_param(const Node& param) {
@@ -3231,8 +3235,9 @@ bool stamp_literal_as_type(Node& lit, const Node& type, const target::TargetInfo
 // literal: a CharLit / BoolLit, an enumerator (any enumerator — this is
 // a VALUE question, `EnumLeg::Any`), a constexpr name, `-1`, `'a' + 1`.
 // Only for a parameter of type int / long / long long (signed or
-// unsigned): the one family an IntegerLit carries EXACTLY. A narrower
-// parameter (char / wchar_t / charN_t / short / bool) keeps the
+// unsigned): the one family an IntegerLit carries EXACTLY, and for
+// `bool`, which a BoolLit carries. A narrower
+// parameter (char / wchar_t / charN_t / short) keeps the
 // argument as written — an IntegerLit would re-type `C` as `int` and
 // `pick(C)` would pick `pick(int)` (see `is_template_arg_literal`). An
 // argument the folder cannot fold is left as it is (null).
@@ -3249,13 +3254,22 @@ NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type,
         case IntKind::Int: case IntKind::UInt:
         case IntKind::Long: case IntKind::ULong:
         case IntKind::LongLong: case IntKind::ULongLong:
+        case IntKind::Bool:
             break;
         default:
             return nullptr;
     }
+    if (*k == IntKind::Bool && arg.kind == NodeKind::BoolLit) return nullptr;
     EvalCtx ctx(ti);
     ctx.leg = EnumLeg::Any;
     const FoldedValue v = eval(arg, 0, ctx);
+    if (*k == IntKind::Bool) {
+        // 0 and 1 convert, any other integer narrows ([dcl.init.list]/7).
+        if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, arg);
+        if (v.kind == FoldedValue::Int && (v.int_val == 0 || v.int_val == 1))
+            return make_bool_lit(v.int_val == 1, arg);
+        return nullptr;
+    }
     NodePtr lit;
     if (v.kind == FoldedValue::Int) {
         lit = make_int_lit(ti, v.int_val, arg, v.ity);
@@ -5220,10 +5234,10 @@ namespace {
 // key path (the use-site speller and the instantiator's mapping) reads
 // it: a BoolLit for a non-bool integral parameter becomes the
 // IntegerLit 0 / 1 of that type, an IntegerLit 0 / 1 for a `bool`
-// parameter the BoolLit. Only a CLASS template pinned at the head,
-// only a parameter whose declared type is a fixed builtin (cv /
-// typedef / alias peeled — `nttp_param_builtin`), only positions before
-// any pack; an `auto` parameter keeps `true` and `1` apart (they are
+// parameter the BoolLit. Only a class, alias or variable template pinned at
+// the head (a function template's arguments select among overloads), only a parameter whose declared type is a builtin (cv / typedef /
+// alias peeled — `nttp_param_builtin`), or an earlier type parameter
+// bound to one; an `auto` parameter keeps `true` and `1` apart (they are
 // different arguments there).
 void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
     if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
@@ -5237,7 +5251,9 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
         d = h->children.back()->resolved_decl;
     }
     if (!d || !d->template_decl_node || !d->ast_node
-        || d->ast_node->kind != NodeKind::ClassDecl) {
+        || (d->ast_node->kind != NodeKind::ClassDecl
+            && d->ast_node->kind != NodeKind::UsingAliasDecl
+            && d->ast_node->kind != NodeKind::VarDecl)) {
         return;
     }
     const Node& td = *d->template_decl_node;
@@ -5248,23 +5264,29 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
     }
     const Node& params = *td.children[0];
     Node& args = *tid.children[1];
-    const std::size_t n = std::min(params.children.size(),
-                                   args.children.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        const Node* p = params.children[i].get();
-        if (!p || p->is_pack) break;
+    if (params.children.empty()) return;
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        // A trailing pack takes the arguments from its position on.
+        const std::size_t at = std::min(i, params.children.size() - 1);
+        const Node* p = params.children[at].get();
+        if (!p || (i > at && !p->is_pack)) break;
+        if (p->is_pack && at + 1 != params.children.size()) break;
         if (p->kind != NodeKind::TemplateNonTypeParam || p->children.empty()
             || !p->children[0] || !args.children[i]) {
             continue;
         }
-        const Node* t = nttp_param_builtin(*p->children[0]);
+        // `template<class T, T V>`: the type is what `T` is bound to.
+        const std::size_t earlier = canonical::nttp_param_type_index(p, &params);
+        const Node* const type = earlier < args.children.size() ? args.children[earlier].get()
+                                                                : p->children[0].get();
+        const Node* t = type ? nttp_param_builtin(*type) : nullptr;
         if (!t) continue;
         Node& a = *args.children[i];
         // #2605 — a floating parameter's argument is converted to its type
         // ([temp.arg.nontype]/1): `S<1.0>` IS `S<1.0L>` for `template<long
         // double D>`, and `S<vf>` is `S<0.5f>`'s value as written.
-        if (is_floating_nttp_type(*p->children[0], ti)) {
-            if (NodePtr f = fold_floating_constant_as(a, *p->children[0], ti))
+        if (is_floating_nttp_type(*type, ti)) {
+            if (NodePtr f = fold_floating_constant_as(a, *type, ti))
                 args.children[i] = std::move(f);
             continue;
         }
@@ -5275,7 +5297,7 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
         // instantiation; never fold a reference / auto argument this way.
         // Literal arguments retain the existing conversion rules below.
         if (!is_template_arg_literal(a)) {
-            if (NodePtr folded = fold_nttp_argument_as_type(a, *p->children[0], ti)) {
+            if (NodePtr folded = fold_nttp_argument_as_type(a, *type, ti)) {
                 args.children[i] = std::move(folded);
                 continue;
             }
@@ -5305,7 +5327,7 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
         if (a.kind != NodeKind::BoolLit) continue;
         const bool on = a.keyword_id == KeywordId::True || a.int_value != 0;
         NodePtr lit = make_int_lit(ti, on ? 1 : 0, a);
-        stamp_literal_as_type(*lit, *p->children[0], ti);
+        stamp_literal_as_type(*lit, *type, ti);
         args.children[i] = std::move(lit);
     }
 }

@@ -100,6 +100,8 @@ NttpIdentity nttp_identity_of_param(const Node& param);
 // Fixed integral parameter type after cv/alias peeling; enums and
 // placeholders have no builtin kind.
 std::optional<target::IntKind> nttp_parameter_int_kind(const Node& param);
+// The same for a type.
+std::optional<target::IntKind> integral_type_kind(const Node& type);
 // decltype(auto) can deduce a reference from a glvalue argument; those
 // arguments retain entity identity instead of their object's value.
 NttpIdentity nttp_identity_of_argument(const Node& param, const Node& arg);

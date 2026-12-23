@@ -6073,6 +6073,27 @@ NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target:
     }
     if (arg.kind == NodeKind::IntegerLit) {
         NodePtr lit = deep_copy(arg);
+        // `IC<bool, 1>`, `IC<char, 65>`: the body reads `true` and `'A'`.
+        const auto kind = semantics::integral_type_kind(type);
+        if (kind == target::IntKind::Bool && (arg.int_value == 0 || arg.int_value == 1)) {
+            lit->kind = NodeKind::BoolLit;
+            lit->keyword_id = arg.int_value ? KeywordId::True : KeywordId::False;
+            lit->type_modifiers = 0;
+            return lit;
+        }
+        if (kind == target::IntKind::Char && arg.int_value >= -128 && arg.int_value <= 255) {
+            static const std::string bytes = [] {
+                std::string all;
+                for (int c = 0; c < 256; ++c) all += static_cast<char>(c);
+                return all;
+            }();
+            lit->kind = NodeKind::CharLit;
+            lit->keyword_id = KeywordId::Char;
+            lit->type_modifiers = 0;
+            lit->text = std::string_view(bytes).substr(
+                static_cast<unsigned char>(arg.int_value), 1);
+            return lit;
+        }
         if (!semantics::stamp_literal_as_type(*lit, type, ti)) return nullptr;
         return lit;
     }
