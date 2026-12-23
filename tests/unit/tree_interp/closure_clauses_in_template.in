@@ -1,0 +1,35 @@
+// A lambda with a requires-clause or a noexcept-specifier inside a function
+// template: neither is its return type, and `noexcept(l(x))` reads the
+// condition of the instance.
+template <class T> struct S { T v; };
+template <int N> struct I { constexpr operator int() const { return N; } };
+
+template <class T> int constrained(T t) {
+  auto l = [&]<class U>(U u) requires (sizeof(U) > 0) { return S<U>{u}; };
+  auto k = [t]<class U>(U u) noexcept(sizeof(U) == 4) -> S<U> requires (sizeof(U) > 0) {
+    return S<U>{u + (U)t};
+  };
+  auto m = [](auto... x) -> I<sizeof...(x)> { return {}; };
+  return l(2).v + k(3).v + m(1, 2, 3) + (noexcept(k(2)) ? 100 : 0) + (noexcept(k(2LL)) ? 1000 : 0);
+}
+
+template <class T> int condition(T t) {
+  auto l = [&](int u) noexcept(sizeof(T) == 4) { return u + (int)t; };
+  auto g = [&](auto u) noexcept(sizeof(T) == 4) { return u + (int)t; };
+  return l(2) + g(2) + (noexcept(l(2)) ? 10 : 0) + (noexcept(g(2)) ? 100 : 0);
+}
+
+template <class T> struct A {
+  int g() {
+    auto l = [](int u) noexcept(sizeof(T) == 4) { return u; };
+    return noexcept(l(2)) ? 1 : 0;
+  }
+};
+
+int main() {
+  if (constrained(1) != 109) return 50;
+  if (condition(1) != 116) return 51;
+  if (condition(1LL) != 6) return 52;
+  if (A<int>().g() != 1 || A<long long>().g() != 0) return 53;
+  return 42;
+}

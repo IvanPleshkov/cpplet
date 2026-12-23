@@ -4159,6 +4159,35 @@ const Node* called_function_type(const Node* t) {
     return t && t->kind == NodeKind::FunctionType ? t : nullptr;
 }
 
+// The call operator of the closure object `callee` names: of its variable, whose
+// type the lambda's class is, or of the name a resolved call was pinned to.
+const Declaration* call_operator_of(const Node& callee, SymbolTable& st, const Scope* scope) {
+    const auto usable = [](const Declaration* d) {
+        // An instance is called `__lambda_0_0::operator()<long int>`.
+        return d && d->kind == DeclKind::Function
+            && d->name.find("operator()") != std::string_view::npos && d->ast_node
+            && d->ast_node->kind == NodeKind::FuncDef;
+    };
+    const Declaration* const d = callee.kind == NodeKind::NameRef ? callee.resolved_decl : nullptr;
+    if (usable(d)) return d;
+    if (!d || d->kind != DeclKind::Variable) return nullptr;
+    const NodePtr type = infer_unevaluated_type(callee, st, scope);
+    const Node* t = type.get();
+    while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) t = t->children[0].get();
+    const Declaration* const cls = t && t->kind == NodeKind::NameRef ? t->resolved_decl : nullptr;
+    if (!cls || cls->name.substr(0, 9) != "__lambda_" || !cls->introduced_scope) return nullptr;
+    const auto* const ops = cls->introduced_scope->find_direct("operator()");
+    if (!ops) return nullptr;
+    const Declaration* found = nullptr;
+    for (const Declaration* o : *ops) {
+        if (!usable(o) || o->is_specialization) continue;
+        if (found) return nullptr;
+        found = o;
+    }
+    return found;
+}
+
 Throws merge(Throws a, Throws b) {
     if (a == Throws::Yes || b == Throws::Yes) return Throws::Yes;
     if (a == Throws::Undecided || b == Throws::Undecided) return Throws::Undecided;
@@ -4340,6 +4369,31 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             case SpecState::Throwing: return Throws::Yes;
             case SpecState::Undecided: return settle ? Throws::No : Throws::Undecided;
         }
+    }
+    // The closure `l` of `l(2)`: the condition of its call operator, with the
+    // arguments of a template substituted.
+    if (const Declaration* const op = st ? call_operator_of(callee, *st, scope) : nullptr) {
+        const Node& fn = *op->ast_node;
+        const Node* const spec = exception_spec_of(fn);
+        switch (spec_state(fn)) {
+            case SpecState::Nothrow: return Throws::No;
+            case SpecState::Throwing: return Throws::Yes;
+            case SpecState::Undecided: break;
+        }
+        std::optional<bool> value;
+        if (op->is_template) {
+            IndexedDecl d;
+            d.fn = &fn;
+            d.scope = st->scope_for(&fn);
+            d.template_decl = op->template_decl_node;
+            d.template_params = d.template_decl ? d.template_decl->children[0].get() : nullptr;
+            value = decide_for_call(d, call, scope, *st, index, settle);
+        } else if (spec && !spec->children.empty() && spec->children[0]) {
+            value = evaluate_instance_exception_condition(*spec->children[0], *st,
+                                                          st->scope_for(&fn));
+        }
+        if (value) return *value ? Throws::No : Throws::Yes;
+        if (!settle) return Throws::Undecided;
     }
     if (callee.kind == NodeKind::NameRef && index.names_variable(callee.text)) {
         if (!st) return Throws::Undecided;

@@ -9007,8 +9007,10 @@ Scope* instance_enclosing_scope(SymbolTable& st, const Node& root,
 // enclosing instance member, a namespace entity) is left alone.
 void repin_copied_body(SymbolTable& st, const Node& orig_body,
                        Node& op_fd) {
-    if (op_fd.children.size() < 4 || !op_fd.children.back()) return;
-    Node& copy_body = *op_fd.children.back();
+    // (return type, name, parameters, body), then the noexcept-specifier and
+    // the requires-clause.
+    if (op_fd.children.size() < 4 || !op_fd.children[3]) return;
+    Node& copy_body = *op_fd.children[3];
     std::unordered_map<const Node*, Node*> node_map;
     std::function<void(const Node&, Node&)> pair =
         [&](const Node& o, Node& c) {
@@ -9105,7 +9107,8 @@ void repin_copied_body(SymbolTable& st, const Node& orig_body,
             if (ch) repin(*ch, cur);
         }
     };
-    repin(copy_body, st.scope_for(&op_fd));
+    for (std::size_t i = 3; i < op_fd.children.size(); ++i)
+        if (op_fd.children[i]) repin(*op_fd.children[i], st.scope_for(&op_fd));
 }
 
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
@@ -10143,14 +10146,16 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // dropped for `auto`, so `[t]() -> long { return t; }` in a
     // template instance returned `int`.
     const Node* explicit_ret = nullptr;
+    const Node* requires_clause = nullptr;
+    const Node* noexcept_spec = nullptr;
+    bool after_params = false;
     for (std::size_t i = 1; i + 1 < le.children.size(); ++i) {
-        if (le.children[i]
-            && le.children[i]->kind == NodeKind::ParamList) {
-            if (i + 2 < le.children.size() && le.children[i + 1]) {
-                explicit_ret = le.children[i + 1].get();
-            }
-            break;
-        }
+        const Node* const c = le.children[i].get();
+        if (!c) continue;
+        if (!after_params) after_params = c->kind == NodeKind::ParamList;
+        else if (c->kind == NodeKind::RequiresClause) requires_clause = c;
+        else if (c->kind == NodeKind::NoexceptSpec) noexcept_spec = c;
+        else explicit_ret = c;
     }
     NodePtr ret_t;
     if (explicit_ret) {
@@ -10191,6 +10196,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     }
     op_fd->children.push_back(std::move(pl));
     op_fd->children.push_back(std::move(op_body));
+    if (noexcept_spec) op_fd->children.push_back(deep_copy(*noexcept_spec));
+    if (requires_clause) op_fd->children.push_back(deep_copy(*requires_clause));
     // [expr.prim.lambda.closure]/4 — a GENERIC lambda's call operator is
     // a member TEMPLATE: `[]<class U>(U u)` over its written list, and
     // every `auto` parameter adds an invented template parameter. The
@@ -10267,10 +10274,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                           class_scope, op_fd_for_decl);
         st.bind_node_scope(op_fd_for_decl, fn_scope);
         if (op_fd_for_decl->children.size() >= 4
-            && op_fd_for_decl->children.back()
-            && op_fd_for_decl->children.back()->kind
-                 == NodeKind::Block) {
-            Node* block = op_fd_for_decl->children.back().get();
+            && op_fd_for_decl->children[3]
+            && op_fd_for_decl->children[3]->kind == NodeKind::Block) {
+            Node* block = op_fd_for_decl->children[3].get();
             // The body's locals get Declarations over the COPY
             // (`clone_body_scopes`). Only where the copy is still
             // node-for-node the original: the pack-init route above
@@ -10333,11 +10339,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     if (c) repin(*c);
                 }
             };
-            if (op_fd_for_decl->children.back()
-                && op_fd_for_decl->children.back()->kind
-                     == NodeKind::Block) {
-                repin(*op_fd_for_decl->children.back());
-            }
+            for (std::size_t i = 3; i < op_fd_for_decl->children.size(); ++i)
+                if (op_fd_for_decl->children[i]) repin(*op_fd_for_decl->children[i]);
         }
     }
 
