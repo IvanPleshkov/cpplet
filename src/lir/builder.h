@@ -18,6 +18,7 @@ struct Problem {
     std::size_t line = 0;
     std::size_t column = 0;
     std::string what;
+    std::string function;   // where it is; empty outside a function
 };
 
 // The program as LIR: `main`, the initialisation of the globals, and every

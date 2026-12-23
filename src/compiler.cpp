@@ -2198,7 +2198,9 @@ int Compiler::run_pipeline(Stage stop) {
         std::vector<lir::Problem> problems;
         std::unique_ptr<lir::Module> program;
         timed("build_lir", [&] { program = lir::build(*module, evaluator, problems); });
-        for (const lir::Problem& p : problems) {
+        for (lir::Problem& p : problems) {
+            // A line alone does not name the place in a program of many files.
+            if (diagnostics_.paths_enabled() && !p.function.empty()) p.what += " (in '" + p.function + "')";
             if (p.line == 0) { diagnostics_.tool_error(p.what); continue; }
             DiagnosticLocation loc;
             loc.line = p.line;

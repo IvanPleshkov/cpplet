@@ -103,7 +103,7 @@ std::string ModuleBuilder::where(const IrNode& n) const {
 }
 
 // One report per construct: what is missing, at its first use.
-void ModuleBuilder::report(const Unsupported& u) {
+void ModuleBuilder::report(const Unsupported& u, const std::string& function) {
     if (!reported_.insert(u.what).second) return;
     Problem p;
     if (u.at) {
@@ -111,6 +111,7 @@ void ModuleBuilder::report(const Unsupported& u) {
         p.column = u.at->start_loc.column;
     }
     p.what = "the code generator does not support " + u.what + " yet";
+    p.function = function;
     problems_.push_back(std::move(p));
 }
 
@@ -494,8 +495,8 @@ bool ModuleBuilder::constant_data(const IrNode& n, TypePtr t, std::uint32_t id) 
 // ---- the program ------------------------------------------------------------
 
 std::unique_ptr<Module> ModuleBuilder::run() {
-    const auto attempt = [&](auto&& f) {
-        try { f(); } catch (const Unsupported& u) { report(u); }
+    const auto attempt = [&](auto&& f, const std::string& function = {}) {
+        try { f(); } catch (const Unsupported& u) { report(u, function); }
     };
     attempt([&] {
         out->entry = function(*ir.entry, nullptr);
@@ -515,7 +516,7 @@ std::unique_ptr<Module> ModuleBuilder::run() {
                 f.address_taken = out->functions[j.id].address_taken;   // set while it was built
                 out->functions[j.id] = std::move(f);
                 bookkeeping[j.id] = b.bookkeeping();
-            });
+            }, out->functions[j.id].name);
         }
     };
     work();

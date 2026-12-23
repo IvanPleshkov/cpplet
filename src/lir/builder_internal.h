@@ -267,7 +267,7 @@ public:
     std::array<std::int64_t, 2> virtual_member_words(const ir::Function& f, const IrNode* at) const;
 
     std::string where(const IrNode& n) const;
-    void report(const Unsupported& u);
+    void report(const Unsupported& u, const std::string& function);
 
 private:
     static std::string leaf(std::string_view name);
