@@ -1,0 +1,4 @@
+// [over.ics.scs]/3: every arithmetic conversion that is no promotion has one rank,
+// so `unsigned` to `double` is no worse than `unsigned` to `long`.
+struct T { int k; T(double, double, int) : k(1) {} T(long, long, long) : k(2) {} };
+int main() { unsigned x = 1; int i = 2; T t(x, x, i); if (t.k != 1) return 50; T u(x + 1u, x, i); if (u.k != 1) return 51; T w(x, x, i + 0); if (w.k != 1) return 52; T v{x+0u, x+0u, i+0}; return v.k==1?42:53; }

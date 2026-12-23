@@ -1,0 +1,36 @@
+// [dcl.ref]/6 for a parameter `OR&&` with `using OR = O&`, [conv.ptr]/2 for a
+// pointer to volatile, and a `::`-qualified name selected by a target type.
+struct O {};
+using OR = O&;
+int bound(OR&&) { return 1; }
+int bound(const O&) { return 2; }
+
+int to_void(volatile void*) { return 1; }
+int to_void(bool) { return 2; }
+int to_void(...) { return 3; }
+
+int h(int) { return 1; }
+int h(long) { return 2; }
+template <class T> int tmpl(T) { return sizeof(T); }
+using L = int (*)(long);
+using I = int (*)(int);
+L pick() { return ::h; }
+namespace N {
+int h(int) { return 5; }
+int tmpl(int) { return 6; }
+L outer() { return ::h; }
+I instance() { return ::tmpl<int>; }
+}
+
+int main() {
+    O o;
+    if (bound(o) != 1 || bound(O{}) != 2) return 50;
+    volatile int v = 0;
+    const volatile int cv = 0;
+    int i = 0;
+    if (to_void(&v) != 1 || to_void(&i) != 1) return 51;
+    if (to_void(&cv) != 2) return 52;
+    if (pick()(1) != 2 || N::outer()(1) != 2) return 53;
+    if (N::instance()(1) != 4) return 54;
+    return 42;
+}

@@ -1311,6 +1311,10 @@ struct IrNodePayload {
     Function*     callee = nullptr;       // Call
     Class*        class_ref = nullptr;    // Construct, FieldAccess.owner
     std::uint32_t field_index = 0;        // FieldAccess
+    // FuncAddr, Placeholder: the name of several functions, taken where no
+    // target type was known yet. 1 + the index of the set in the lowering's
+    // list; the edge that converts the value selects one ([over.over]).
+    std::uint32_t overload_set = 0;
     BinOp         bin_op = BinOp::Add;    // BinaryOp
     std::string_view placeholder_reason;  // Placeholder
     std::string_view label_name;          // Goto, Label

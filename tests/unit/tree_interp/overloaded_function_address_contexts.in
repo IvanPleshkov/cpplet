@@ -1,0 +1,62 @@
+// [over.over]/1: the address of an overloaded function names the one of the
+// type its context wants: a member or an element of an aggregate, a
+// constructor's argument, a member initialiser, `new`, an assignment. A pointer
+// to a member of a base converts to one of the derived class ([conv.mem]/2).
+int f(int) { return 1; }
+int f(double) { return 42; }
+struct M { int im() { return 1; } int im() const { return 42; } int f(int) { return 3; } int f(int) const { return 6; } };
+struct Pad { int p = 5; };
+struct D : Pad, M {};
+typedef int (*F)(double);
+typedef int (M::*G)() const;
+typedef int (D::*GD)() const;
+struct H { F p; G q; };
+struct HD { int a; F p = f; G q = &M::im; };
+struct A { F a[2]; G b[2]; };
+struct K { F p; G q; K() : p(f), q(&M::im) {} };
+struct K2 { F p; G q; K2() : p{&f}, q{&M::im} {} };
+template<class T> struct I { T t; };
+struct S { static F sf; static G sg; };
+F S::sf = f;
+G S::sg = &M::im;
+const M cm{};
+const D cd{};
+struct C { int r; C(F p) : r(p(1)) {} };
+struct CG { int r; CG(G p) : r((cm.*p)()) {} };
+F gf[2] = {f, &f};
+G gg[2] = {&M::im, &M::im};
+H gh = {f, &M::im};
+F rf() { return f; }
+GD rd() { return &M::im; }
+int call(F p) { return p(1); }
+int call_d(GD p) { return (cd.*p)(); }
+bool good(F p, G q) { return p(1) == 42 && (cm.*q)() == 42; }
+int main() {
+  { H h{f, &M::im}; if (!good(h.p, h.q)) return 50; }
+  { H h{.p = &f, .q = &M::im}; if (!good(h.p, h.q)) return 51; }
+  { H h = {{f}, {&M::im}}; if (!good(h.p, h.q)) return 52; }
+  { HD h; if (!good(h.p, h.q)) return 53; }
+  { HD h{1, f, &M::im}; if (!good(h.p, h.q)) return 54; }
+  { K h; if (!good(h.p, h.q)) return 55; }
+  { K2 h; if (!good(h.p, h.q)) return 56; }
+  { A h{{f, f}, {&M::im, &M::im}}; if (!good(h.a[1], h.b[1])) return 57; }
+  { A h{f, f, &M::im, &M::im}; if (!good(h.a[0], h.b[0])) return 58; }
+  if (C(f).r != 42 || CG(&M::im).r != 42) return 59;
+  { C c{f}; CG g{&M::im}; if (c.r != 42 || g.r != 42) return 60; }
+  { CG g(&M::im); if (g.r != 42) return 61; }
+  if (!good(gf[0], gg[0]) || !good(gf[1], gg[1]) || !good(gh.p, gh.q)) return 62;
+  { GD g = &M::im; if ((cd.*g)() != 42) return 63; }
+  { GD g; g = &M::im; if ((cd.*g)() != 42) return 64; }
+  { GD g[1] = {&M::im}; if ((cd.*g[0])() != 42) return 65; }
+  if (call_d(&M::im) != 42 || (cd.*rd())() != 42 || call(f) != 42 || rf()(1) != 42) return 66;
+  { F* p = new F(f); F* q = new F[2]{f, f}; if ((*p)(1) != 42 || q[1](1) != 42) return 67; delete p; delete[] q; }
+  { G* p = new G(&M::im); G* q = new G[1]{&M::im}; if ((cm.**p)() != 42 || (cm.*q[0])() != 42) return 68; delete p; delete[] q; }
+  { H* p = new H{f, &M::im}; if (!good(p->p, p->q)) return 69; delete p; }
+  { I<F> i{f}; I<G> j{&M::im}; if (!good(i.t, j.t)) return 70; }
+  { static H h = {f, &M::im}; if (!good(h.p, h.q)) return 71; }
+  if (!good(S::sf, S::sg)) return 72;
+  { H h; h = {f, &M::im}; if (!good(h.p, h.q)) return 73; }
+  { int (M::*e[2])(int) const = {&M::f, &M::f}; if ((cm.*e[1])(1) != 6) return 74; }
+  { int (M::*q)() = &M::im; M m; if ((m.*q)() != 1) return 75; }
+  return 42;
+}

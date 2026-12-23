@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -13,14 +14,19 @@ class Target;
 
 namespace ir {
 
+struct IrNode;
 struct Module;
+struct Type;
 
 // #2300 T7c (#2065) — every derived <-> base pointer / reference
 // conversion whose address changes (a non-zero base offset) becomes an
 // explicit `Convert` stamped with the offset (`int_value` 2: + `field_
 // index` bytes, 3: - them); base_adjust.cpp. Run once by `lower_to_ir`,
 // after the class layouts are computed.
-void make_base_adjustments_explicit(Module& m);
+// `select` is asked first at every edge whose value names several functions
+// (`IrNode::overload_set`): it puts the one of the edge's type in its place.
+void make_base_adjustments_explicit(
+    Module& m, const std::function<void(std::unique_ptr<IrNode>&, const Type*)>& select);
 
 // Stamp on the finished module what its consumers may not work out for
 // themselves (module_facts.cpp): which intrinsic a function is, whether it

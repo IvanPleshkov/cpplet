@@ -1137,7 +1137,8 @@ public:
         build_abi_vtables();
         // #2300 T7c (#2065) — derived <-> base conversions that move the
         // address become explicit `Convert`s (base_adjust.cpp).
-        make_base_adjustments_explicit(*module_);
+        make_base_adjustments_explicit(
+            *module_, [this](IrNodePtr& e, TypePtr want) { select_from_overload_set(e, want); });
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
@@ -3893,6 +3894,14 @@ private:
     // `FuncAddr`, or null when the target can't disambiguate.
     IrNodePtr select_overload_by_target(
         const Node& n, const std::vector<const Declaration*>& cands);
+
+    // `node`, the value of the name `n` of the functions `cands`, marked for
+    // `select_from_overload_set` when it names several (`IrNode::overload_set`).
+    IrNodePtr mark_overload_set(IrNodePtr node, const std::vector<const Declaration*>& cands);
+
+    // The value `e` of an overloaded name converted to `want`: the function
+    // of that type takes its place, when there is exactly one.
+    void select_from_overload_set(IrNodePtr& e, TypePtr want);
 
     // #1447 — the ONE route from "a name in expression position denotes
     // a set of function declarations" to a `FuncAddr`. Three steps, in
@@ -8360,6 +8369,7 @@ private:
     // return operand, and consulted ONLY on the path that would
     // otherwise emit the unresolved-name Placeholder.
     TypePtr   overload_target_ = nullptr;
+    std::vector<std::vector<const Declaration*>> overload_sets_;   // `IrNode::overload_set`
 
     // CB-215: composite NodeKey (ptr + serial) — defense against
     // Apple's libmalloc address reuse causing stale lookups across

@@ -153,7 +153,8 @@ namespace {
 
 class BaseAdjuster {
 public:
-    explicit BaseAdjuster(Module& m) : m_(m) {}
+    using Select = std::function<void(IrNodePtr&, TypePtr)>;
+    BaseAdjuster(Module& m, const Select& select) : m_(m), select_(select) {}
 
     void run() {
         for (auto& f : m_.functions) {
@@ -336,7 +337,9 @@ private:
     // computes) a value of type `want`, through an adjusting `Convert` when
     // the address changes.
     void adjust_to(IrNodePtr& e, TypePtr want) {
-        if (!e || !want || !e->type) return;
+        if (!e || !want) return;
+        if (e->overload_set != 0) select_(e, want);
+        if (!e->type) return;
         // #2300 T7c-2a — a reference to a pointer to member of one class
         // bound to a member-pointer lvalue of another (`int C::* const& r =
         // pb;`, an `int C::* const&` parameter): not reference-compatible,
@@ -828,13 +831,15 @@ private:
     }
 
     Module& m_;
+    const Select& select_;
     Function* fn_ = nullptr;
 };
 
 }  // namespace
 
-void make_base_adjustments_explicit(Module& m) {
-    BaseAdjuster(m).run();
+void make_base_adjustments_explicit(
+    Module& m, const std::function<void(IrNodePtr&, TypePtr)>& select) {
+    BaseAdjuster(m, select).run();
 }
 
 }  // namespace ir

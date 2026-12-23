@@ -2115,6 +2115,9 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         if (r == kScalarConvPromotion) {
             return param_is_rvalue_ref(pv) ? 64 : 63;
         }
+        // Every other one is a conversion, of one rank: `unsigned` to
+        // `double` is no worse than to `long` ([over.ics.scs]/3).
+        return param_is_rvalue_ref(pv) ? 61 : 60;
     }
     if (pt->kind == at->kind) {
         // Tie-break by exact integer/float-width match — for a

@@ -3429,6 +3429,9 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     IrNodePtr operand = get_operand();
     if (needs_lvalue && op != UnOp::AddrOf)
         check_constexpr_mutation(operand.get(), n);
+    // The address of an overloaded name is selected where it is converted.
+    if (op == UnOp::AddrOf && operand && operand->kind == IrKind::Placeholder
+        && operand->overload_set != 0) return operand;
     // `&f` where `f` is a free function: lower_name_ref already
     // emitted a FuncAddr (function-to-pointer decay). The
     // FuncAddr IS the pointer — no real address-of needed.

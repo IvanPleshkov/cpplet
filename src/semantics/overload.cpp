@@ -1922,13 +1922,28 @@ static void by_value_param_views(const Node*& arg, const Node*& param) {
         }
         return x;
     };
+    // `using A = const E;`: the cv is behind the alias.
+    auto peel_aliased_cv = [&](const Node* x) {
+        const Node* const own = peel_cv(x);
+        const Node* t = own;
+        for (int hop = 0; t && hop < 64; ++hop) {
+            const Declaration* d = t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
+                ? t->resolved_decl : nullptr;
+            const Node* next = d && !d->is_template && !d->is_dependent && d->ast_node
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (!next) break;
+            t = peel_cv(next);
+            if (t != next) return t;
+        }
+        return own;
+    };
     const Node* a = arg;
     if (a->kind == NodeKind::ReferenceType && !a->children.empty()
         && a->children[0]) {
         a = a->children[0].get();
     }
-    const Node* a2 = peel_cv(a);
-    const Node* p2 = peel_cv(param);
+    const Node* a2 = peel_aliased_cv(a);
+    const Node* p2 = peel_aliased_cv(param);
     if (!a2 || !p2 || a2->kind == NodeKind::ArrayType
         || p2->kind == NodeKind::ArrayType
         || a2->kind == NodeKind::FunctionType) {
@@ -4214,6 +4229,43 @@ AliasedRefShape aliased_reference_shape(const Node& t, SymbolTable& st,
     return s;
 }
 
+// `OR&&` with `using OR = O&` is `O&` ([dcl.ref]/6): the collapsed type of a
+// reference to an alias of a reference, or null when `t` is none.
+NodePtr collapsed_reference(const Node& t, SymbolTable& st, const Scope* scope) {
+    if (t.kind != NodeKind::ReferenceType || t.children.empty() || !t.children[0]) return nullptr;
+    const Node* cur = ast_helpers::peel_cv(t.children[0].get());
+    const auto names_alias = [](const Node& n) {
+        const Declaration* d = n.resolved_decl;
+        if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children.back())
+            d = n.children.back()->resolved_decl;
+        return (n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName)
+            && !(d && d->ast_node
+                 && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl));
+    };
+    if (!cur || !names_alias(*cur) || !aliased_reference_shape(*cur, st, scope).is_ref) return nullptr;
+    bool rvalue = t.punct_id == PunctuatorId::LogicalAnd;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        cur = ast_helpers::peel_cv(cur);
+        const Node* next = cur->kind == NodeKind::ReferenceType
+            ? (cur->children.empty() ? nullptr : cur->children[0].get())
+            : alias_target_type(*cur, st, scope);
+        if (cur->kind == NodeKind::ReferenceType) {
+            rvalue = rvalue && cur->punct_id == PunctuatorId::LogicalAnd;
+            if (!next || aliased_reference_shape(*next, st, scope).is_ref) { cur = next; continue; }
+            auto out = std::make_unique<Node>();
+            out->kind = NodeKind::ReferenceType;
+            out->punct_id = rvalue ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;
+            out->start_loc = t.start_loc;
+            out->end_loc = t.end_loc;
+            out->children.push_back(deep_copy(*next));
+            return out;
+        }
+        if (next == cur) return nullptr;
+        cur = next;
+    }
+    return nullptr;
+}
+
 NodePtr add_cv_wrappers(NodePtr out, unsigned q) {
     for (unsigned bit : {kCvVolatile, kCvConst}) {
         if ((q & bit) == 0) continue;
@@ -4344,6 +4396,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      const Scope* param_scope,
                      bool allow_udc,
                      refbind::Category arg_cat) {
+    if (const NodePtr ref = collapsed_reference(param_type, st, param_scope ? param_scope : scope))
+        return conversion_rank(arg_type, *ref, st, scope, param_scope, allow_udc, arg_cat);
     const bool arg_is_lvalue = arg_cat == refbind::Category::LValue;
     // #816 — the identity shortcut must not outrank the reference
     // BINDING rule. A named rvalue-reference parameter has DECLARED
@@ -4498,9 +4552,21 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         spell_tid_canonical(after, s2, st.target_info());
         return s1 != s2;
     };
+    // At the last level a chain of plain aliases is followed to its end.
+    const auto rest_of_chain = [&](const Node* t) {
+        for (int hop = 0; peel_depth == 5 && hop < 64; ++hop) {
+            const Declaration* d = t->resolved_decl;
+            const Node* next = d && !d->is_template && d->ast_node && t->kind == NodeKind::NameRef
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (!next) break;
+            t = next;
+        }
+        return t;
+    };
     if (peel_depth < 6) {
         if (const Node* peeled_a =
                 alias_target_type(arg_type, st, scope)) {
+            peeled_a = rest_of_chain(peeled_a);
             if (progressed(arg_type, *peeled_a)) {
                 ++peel_depth;
                 int r = conversion_rank(*peeled_a, param_type, st, scope,
@@ -4512,6 +4578,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (const Node* peeled_p =
                 alias_target_type(param_type, st,
                                     param_scope ? param_scope : scope)) {
+            peeled_p = rest_of_chain(peeled_p);
             if (progressed(param_type, *peeled_p)) {
                 ++peel_depth;
                 int r = conversion_rank(arg_type, *peeled_p, st, scope,
@@ -5424,7 +5491,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // pointee identity matters for this sub-rank decision).
         const Node& a_pointee = strip_const(*a.children[0]);
         const Node& p_pointee = strip_const(*p.children[0]);
-        if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+        if (is_void_builtin(*ast_helpers::peel_cv(&p_pointee))
+            && !is_void_builtin(*ast_helpers::peel_cv(&a_pointee))) {
             // #885 — [conv.ptr]/2 converts "pointer to cv T" to
             // "pointer to cv void" with the SAME cv: the stripping above
             // is for the identity test only, and a `const S*` reaching
@@ -5617,7 +5685,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && !a.children.empty() && !p.children.empty()) {
         const Node& a_pointee = strip_const(*a.children[0]);
         const Node& p_pointee = strip_const(*p.children[0]);
-        if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+        if (is_void_builtin(*ast_helpers::peel_cv(&p_pointee))
+            && !is_void_builtin(*ast_helpers::peel_cv(&a_pointee))) {
             // #885 — the element's cv must survive, as above.
             if ((top_cv_quals(*a.children[0]) & ~top_cv_quals(*p.children[0]))
                 != 0) {
@@ -21201,6 +21270,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
         const_cast<Scope*>(name_scope ? name_scope : &st.root());
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
+    apply_global_qualifier(st, *name, req);
     LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     std::vector<const Declaration*> cands;
     bool any_template = false;

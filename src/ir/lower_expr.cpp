@@ -4843,8 +4843,40 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         ? std::string("no decl")
         : (std::to_string(res.candidates.size()) + " candidate"
            + (res.candidates.size() == 1 ? "" : "s"));
-    return placeholder(n, "ambiguous or unresolved name: "
-        + std::string(n.text) + " (" + cand_desc + ")");
+    return mark_overload_set(placeholder(n, "ambiguous or unresolved name: "
+        + std::string(n.text) + " (" + cand_desc + ")"), res.candidates);
+}
+
+// See lower_internal.h.
+IrNodePtr Lowerer::mark_overload_set(IrNodePtr node, const std::vector<const Declaration*>& cands) {
+    if (!node || cands.size() < 2) return node;
+    for (const Declaration* c : cands)
+        if (!c || c->kind != DeclKind::Function) return node;
+    overload_sets_.push_back(cands);
+    node->overload_set = static_cast<std::uint32_t>(overload_sets_.size());
+    return node;
+}
+
+// See lower_internal.h.
+void Lowerer::select_from_overload_set(IrNodePtr& e, TypePtr want) {
+    if (!e || e->overload_set == 0 || e->overload_set > overload_sets_.size() || !e->ast_back) return;
+    TypePtr fn = want;
+    if (fn && fn->kind == TypeKind::Reference) fn = fn->pointee;
+    if (fn && fn->kind == TypeKind::Pointer) fn = fn->pointee;
+    if (!fn || fn->kind != TypeKind::Function) return;
+    if (e->type && e->type->kind == TypeKind::Pointer && function_pointer_type_compatible(e->type->pointee, fn))
+        return;
+    IrNodePtr picked;
+    {
+        TargetTypeScope target(*this, want);
+        picked = select_overload_by_target(*e->ast_back, overload_sets_[e->overload_set - 1]);
+    }
+    if (!picked) return;
+    picked->tu_index = e->tu_index;
+    const Function* f = picked->callee;
+    if (f->owning_class && !f->is_static)
+        picked->type = module_->types.member_function_pointer_to(picked->type->pointee, f->owning_class);
+    e = std::move(picked);
 }
 
 // #1447 — see the contract note on the declaration in lower_internal.h.
@@ -5064,7 +5096,24 @@ IrNodePtr Lowerer::select_overload_by_target(
         // #1983: a member's cv- / ref-qualifier is part of that type,
         // so `int (M::*)() const` picks `im() const`, not `im()`.
         TypePtr cand_t = function_type_of(module_->types, *cand);
-        if (!function_pointer_type_compatible(cand_t, want)) continue;
+        if (!function_pointer_type_compatible(cand_t, want)) {
+            // `int (D::*)() const` takes `&B::f` of a base B
+            // ([conv.mem]/2): the types differ in the object alone.
+            const Class* own = cand->owning_class;
+            const Class* object = !want->param_types.empty() && want->param_types[0]
+                                      && want->param_types[0]->kind == TypeKind::Pointer
+                                      && want->param_types[0]->pointee
+                                      && want->param_types[0]->pointee->kind == TypeKind::Struct
+                                  ? want->param_types[0]->pointee->class_def : nullptr;
+            std::int64_t offset = 0;
+            if (!own || cand->is_static || !object || cand_t->param_types.empty()
+                || !base_subobject_offset(module_->target, object, own, offset)) continue;
+            std::vector<TypePtr> ps = want->param_types;
+            ps[0] = cand_t->param_types[0];
+            if (!function_pointer_type_compatible(
+                    cand_t, module_->types.function_of(want->return_type, std::move(ps), want->fn_quals)))
+                continue;
+        }
         // Two DIFFERENT functions with the same signature means the
         // target doesn't disambiguate; leave the Placeholder in place
         // rather than picking arbitrarily.
@@ -5108,7 +5157,8 @@ IrNodePtr Lowerer::select_overload_by_target(
 
     auto out = make_node(IrKind::FuncAddr, n);
     out->callee = pick;
-    out->type = module_->types.pointer_to(want);
+    const TypePtr own_t = function_type_of(module_->types, *pick);
+    out->type = module_->types.pointer_to(function_pointer_type_compatible(own_t, want) ? want : own_t);
     return out;
 }
 
@@ -5402,7 +5452,8 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             return fa;
         }
     }
-    if (!d) return placeholder(n, "qualified-name: unresolved");
+    if (!d) return mark_overload_set(placeholder(n, "qualified-name: unresolved"),
+                                     qualified_function_candidates(n, nullptr));
     if (d->kind == DeclKind::Enumerator) {
         const std::optional<std::int64_t> v = semantics::enumerator_value(*d, module_->target.info);
         if (!v) return placeholder(n, "enumerator: value does not fold");
@@ -5557,7 +5608,8 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         // type cannot tell apart, say. The resolver's own pin is still
         // an answer, and it is the one this arm gave before #1447;
         // never lose it to the Placeholder below.
-        if (IrNodePtr fa = lower_function_name_ref(n, {d})) return fa;
+        if (IrNodePtr fa = lower_function_name_ref(n, {d}))
+            return mark_overload_set(std::move(fa), qualified_function_candidates(n, d));
     }
     // Future kinds (Type-via-conversion) plug in here. For now,
     // fall back to a placeholder so the failure is loud and
