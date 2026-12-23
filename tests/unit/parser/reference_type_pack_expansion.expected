@@ -1,0 +1,75 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef S)
+      (ClassBody struct
+        (VarDecl
+          (TemplateId
+            (NameRef list)
+            (TemplateArgList
+              (PackExpansion
+                (ReferenceType
+                  (NameRef T)))))
+          (NameRef a))
+        (VarDecl
+          (TemplateId
+            (NameRef list)
+            (TemplateArgList
+              (BuiltinType int)
+              (PackExpansion
+                (ReferenceType
+                  (QualifiedType const
+                    (NameRef T))))))
+          (NameRef b))
+        (UsingAliasDecl
+          (NameRef h)
+          (TemplateId
+            (NameRef list)
+            (TemplateArgList
+              (PackExpansion
+                (ReferenceType
+                  (NameRef T))))))
+        (FuncDef
+          (TemplateId
+            (NameRef list)
+            (TemplateArgList
+              (PackExpansion
+                (ReferenceType
+                  (NameRef T)))))
+          (NameRef m)
+          (ParamList
+            (ParamDecl
+              (TemplateId
+                (NameRef list)
+                (TemplateArgList
+                  (PackExpansion
+                    (ReferenceType
+                      (NameRef T)))))
+              (NameRef j)))
+          (Block
+            (VarDecl
+              (TemplateId
+                (NameRef list)
+                (TemplateArgList
+                  (PackExpansion
+                    (ReferenceType
+                      (NameRef T)))))
+              (NameRef k))
+            (ReturnStmt
+              (NameRef k))))
+        (VarDecl
+          (QualifiedName
+            (TemplateId
+              (NameRef box)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef list)
+                  (TemplateArgList
+                    (PackExpansion
+                      (ReferenceType
+                        (NameRef T)))))))
+            (NameRef x))
+          (NameRef l))))))

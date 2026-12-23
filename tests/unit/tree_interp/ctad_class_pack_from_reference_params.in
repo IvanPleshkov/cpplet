@@ -1,0 +1,21 @@
+// A class template's pack deduced through `T&...` ([temp.deduct.call]/1).
+struct M { int n = 0; void lock() { ++n; } };
+struct N : M {};
+template<class... T> struct all { static constexpr int size = sizeof...(T); explicit all(T&... m) { (m.lock(), ...); } all(const all&) = delete; };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+struct tag {}; inline constexpr tag now{};
+template<class... T> struct tagged { int which; tagged(T&...) : which(1) {} tagged(tag, T&...) : which(2) {} };
+int main() {
+    M x, y; N z;
+    all l(x, z, y);
+    if (x.n != 1 || y.n != 1 || z.n != 1) return 50;
+    if (!same<decltype(l), all<M, N, M>>::v) return 51;
+    auto f = [&] { all k(x, y); return k.size; };
+    if (f() != 2 || x.n != 2) return 52;
+    tagged a(x, y);
+    tagged b(now, x, z);
+    if (a.which != 1 || !same<decltype(a), tagged<M, M>>::v) return 53;
+    if (b.which != 2 || !same<decltype(b), tagged<M, N>>::v) return 54;
+    return 42;
+}

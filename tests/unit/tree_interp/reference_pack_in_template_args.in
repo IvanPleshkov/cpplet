@@ -1,0 +1,19 @@
+// `X<T&...>` and `X<T&&...>`.
+template<class... T> struct list { static constexpr int size = sizeof...(T); };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class... T> struct S {
+    list<T&...> a;
+    using rv = list<T&&...>;
+    using mixed = list<int, const T&...>;
+    list<T&...> get() { return a; }
+};
+int main() {
+    using X = S<int, char>;
+    if (!same<decltype(S<int, char>::a), list<int&, char&>>::v) return 50;
+    if (!same<X::rv, list<int&&, char&&>>::v) return 51;
+    if (!same<X::mixed, list<int, const int&, const char&>>::v) return 52;
+    if (!same<decltype(X().get()), list<int&, char&>>::v) return 53;
+    if (!same<S<int&>::rv, list<int&>>::v) return 56;
+    return 42;
+}

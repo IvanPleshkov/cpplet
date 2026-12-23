@@ -6031,6 +6031,11 @@ DiagnosticLocation loc_of_node(const Node& n) {
 // only on provably-pinned shapes.
 const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
     if (depth >= kMaxFoldDepth) return nullptr;
+    // Evaluates none of the calls inside it: an unevaluated operand
+    // (`decltype(x)`, a type argument), a lambda's body.
+    if (expr.kind == NodeKind::DecltypeExpr || expr.kind == NodeKind::SizeofExpr
+        || expr.kind == NodeKind::NoexceptExpr || expr.kind == NodeKind::LambdaExpr)
+        return nullptr;
     if (depth > 0 && expr.kind == NodeKind::CallExpr && !expr.children.empty()) {
         const Node& callee = *expr.children[0];
         if ((callee.kind == NodeKind::NameRef

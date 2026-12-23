@@ -1,0 +1,7 @@
+template<class... T> struct S {
+    list<T&...> a;
+    list<int, const T&&...> b;
+    using h = list<T&...>;
+    list<T&...> m(list<T&&...> j) { list<T&...> k; return k; }
+    typename box<list<T&...>>::x l;
+};

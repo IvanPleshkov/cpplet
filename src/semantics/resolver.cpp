@@ -1826,12 +1826,20 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         req.path.reserve(node.children.size());
         bool ok = true;
         bool any_template_id = false;
+        const Node* first = &node;   // whose `::` it starts with
         for (std::size_t k = 0; k < node.children.size(); ++k) {
             const auto& c = node.children[k];
             if (!c) { ok = false; break; }
             if (c->kind == NodeKind::NameRef) {
                 if (c->is_dependent) { ok = false; break; }
                 req.path.push_back(c->text);
+            } else if (c->kind == NodeKind::QualifiedName && k == 0
+                       && std::all_of(c->children.begin(), c->children.end(), [](const NodePtr& part) {
+                              return part && part->kind == NodeKind::NameRef && !part->is_dependent;
+                          })) {
+                // `T::f` where `T` is `ns::C`.
+                for (const NodePtr& part : c->children) req.path.push_back(part->text);
+                first = c.get();
             } else if (c->kind == NodeKind::TemplateId
                        && k + 1 < node.children.size()) {
                 // `…::Tmpl<args>::member` form (allowed at any
@@ -1897,7 +1905,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             req.from_scope = here;
             req.kind = LookupKind::Ordinary;
             req.tu = node.tu_index;   // #798, as above
-            apply_global_qualifier(st, node, req);   // #1242
+            apply_global_qualifier(st, *first, req);   // #1242
+            // A template argument was written, or deduced, elsewhere: its
+            // name means the class it is pinned to, which `here` need not
+            // see.
+            const Declaration* cls = node.children[0]->resolved_decl;
+            if (cls && cls->kind == DeclKind::Type && !cls->template_decl_node && cls->owning_scope
+                && (node.children[0]->kind == NodeKind::QualifiedName || node.children[0]->kind == NodeKind::NameRef)
+                && cls->name == (first == &node ? *first->children[0] : *first->children.back()).text) {
+                if (first != &node)
+                    req.path.erase(req.path.begin(), req.path.begin() + static_cast<std::ptrdiff_t>(first->children.size() - 1));
+                req.from_scope = cls->owning_scope;
+                req.global_qualified = false;
+            }
             LookupResult res = lookup(st, req);
             const Declaration* picked = nullptr;
             if (res.found_any() && !res.is_ambiguous) {

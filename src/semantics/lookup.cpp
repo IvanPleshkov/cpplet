@@ -2011,12 +2011,20 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // template argument breaks. A constructor is never found by
         // name ([class.ctor.general]/1); only the QUALIFIED `X::X`
         // names it ([class.qual]/2), and that goes through the
-        // component loop's `find_direct`, not here. Gated on the
-        // class's own name exactly as the injection is, so an instance
-        // scope (owner `W<int>`, ctors filed under `W`) is unchanged.
+        // component loop's `find_direct`, not here. An instance is
+        // named `n::W<int>` and files its constructors under `W`:
+        // there the walk goes on to the template.
+        const auto own_name = [&](std::string_view own) {
+            if (own == name) return true;
+            const std::size_t args = own.find('<');
+            if (args == std::string_view::npos) return false;
+            own = own.substr(0, args);
+            const std::size_t colon = own.rfind(':');
+            return (colon == std::string_view::npos ? own : own.substr(colon + 1)) == name;
+        };
         const bool names_own_class = s != from && scope_pred::is_class(s)
                                      && s->owning_decl
-                                     && s->owning_decl->name == name;
+                                     && own_name(s->owning_decl->name);
         const bool strip_own_ctors =
             (s == from && scope_pred::is_class(s)) || names_own_class;
         if (direct) {

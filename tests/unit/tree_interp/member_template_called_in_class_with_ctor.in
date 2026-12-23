@@ -1,0 +1,31 @@
+// Inside a class template that declares a constructor, a member template
+// called through an object named by the injected-class-name.
+template<class F> struct tc {
+    F f;
+    explicit tc(F g) : f(g) {}
+    template<class T> int run(T t) { return f(t); }
+    static int enter(void* p) { return static_cast<tc*>(p)->run(5); }
+    int other(tc& o) { return o.run(6); }
+    int local() { tc c(f); tc* q = &c; return q->run(7) + c.run(1); }
+    int spelled(void* p) { tc<F>* const c = static_cast<tc<F>*>(p); return c->run(2L); }
+};
+namespace n { namespace m {
+template<class F, class... A> struct inner {
+    F f;
+    template<class G> explicit inner(G&& g) : f(static_cast<G&&>(g)) {}
+    ~inner() {}
+    template<int... I> int run(int (*)[sizeof...(I)]) { return f(static_cast<int>(sizeof...(A))); }
+    static int enter(void* p) { return static_cast<inner*>(p)->template run<1, 2>(nullptr); }
+};
+} }
+int twice(int a) { return 2 * a; }
+int main() {
+    tc<int (*)(int)> s(twice);
+    if (s.enter(&s) != 10) return 50;
+    if (s.other(s) != 12) return 51;
+    if (s.local() != 16) return 52;
+    if (s.spelled(&s) != 4) return 53;
+    n::m::inner<int (*)(int), char, char, char> i(twice);
+    if (i.enter(&i) != 6) return 54;
+    return 42;
+}

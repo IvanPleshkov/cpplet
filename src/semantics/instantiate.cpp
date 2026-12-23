@@ -5488,10 +5488,46 @@ bool fold_placeholder_slot_to_value(Node& tid, std::size_t index,
     return true;
 }
 
+// Does the template-id name `__make_integer_seq<…>`, through alias templates
+// (`make_index_sequence<N>`)?
+bool names_integer_seq(const Node& tid) {
+    const Node* t = &tid;
+    for (int hops = 0; hops < 8 && t && t->kind == NodeKind::TemplateId && !t->children.empty() && t->children[0]; ++hops) {
+        const Node& head = *t->children[0];
+        const Node& leaf = head.kind == NodeKind::QualifiedName && !head.children.empty() ? *head.children.back() : head;
+        if (leaf.text == "__make_integer_seq") return true;
+        const Declaration* d = head.resolved_decl ? head.resolved_decl : leaf.resolved_decl;
+        if (!d || !d->ast_node || d->ast_node->kind != NodeKind::UsingAliasDecl
+            || d->ast_node->children.size() < 2) return false;
+        t = d->ast_node->children[1].get();
+    }
+    return false;
+}
+
+// `make_index_sequence<3>`, whose argument the substitution supplied, is the
+// `integer_sequence<size_t, 0, 1, 2>` it is where it was written so: the
+// pipeline's folds, which expand it there, never see an instance body.
+void expand_integer_seq(NodePtr& slot, SymbolTable& st, const Node* tu_root) {
+    if (slot->kind != NodeKind::TemplateId || !names_integer_seq(*slot) || !args_are_concrete(*slot)) return;
+    const std::vector<const Node*> sources{tu_root};
+    Node wrapper;
+    wrapper.kind = NodeKind::Block;
+    wrapper.start_loc = slot->start_loc;
+    wrapper.end_loc = slot->end_loc;
+    wrapper.children.push_back(deep_copy(*slot));
+    semantics::fold_variable_templates_in(wrapper, sources, &st);
+    semantics::fold_intrinsics(wrapper, st);
+    if (wrapper.children.size() == 1 && wrapper.children[0]
+        && wrapper.children[0]->kind == NodeKind::TemplateId && !names_integer_seq(*wrapper.children[0]))
+        slot = std::move(wrapper.children[0]);
+}
+
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
                                      const Node* tu_root) {
     for (auto& c : n.children) {
-        if (c) fold_nttp_args_in_instance_body(*c, st, tu_root);
+        if (!c) continue;
+        fold_nttp_args_in_instance_body(*c, st, tu_root);
+        expand_integer_seq(c, st, tu_root);
     }
     // #3167 — an array BOUND is a value too ([dcl.array]/1): `X<int[K<T>
     // ::n]>` substituted to `X<int[K<int>::n]>` is `X<int[2]>`. The

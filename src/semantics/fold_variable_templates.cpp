@@ -4340,6 +4340,16 @@ NodePtr try_inline_value_alias_default_ctor(
     const Node* head =
         resolve_value_alias_head(call_expr.children[0].get(), maps);
     if (!head) return nullptr;
+    // An alias template says nothing itself: what it names must be such a
+    // class (`make_index_sequence<3>()` is an object without a `value`).
+    const auto is_constant_class = [&](const Node& tid) {
+        return tid.kind == NodeKind::TemplateId && !tid.children.empty() && tid.children[0]
+            && (standard_constant_template(*tid.children[0]) || value_alias_template_for_use(tid, maps));
+    };
+    if (!is_constant_class(*head)) {
+        const NodePtr target = try_inline_alias_template(*head, maps);
+        return target && is_constant_class(*target) ? inline_value_alias_expr(*target, call_expr, maps) : nullptr;
+    }
     return inline_value_alias_expr(*head, call_expr, maps);
 }
 

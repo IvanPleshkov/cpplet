@@ -82,6 +82,21 @@ public:
                         std::move(rep)};
             }
         }
+        // `tuple<T&...>`: the pattern of a pack expansion in a template
+        // argument list, as in the pointer-type rule. (A fold `(x && ...)`
+        // ends with `)`.)
+        if (name && is_punct(name, PunctuatorId::Ellipsis)) {
+            const Node* after = peek(p, i, 3);
+            if (after && after->kind == NodeKind::TokenPunct
+                && (after->punct_id == PunctuatorId::Comma
+                    || after->punct_id == PunctuatorId::Greater
+                    || after->punct_id == PunctuatorId::RightShift)) {
+                auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+                rep->punct_id = amp->punct_id;
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
+        }
         // Name-less reference type: `[Type, &, terminator]` covers
         // `using A = int&;`, template-arg `vector<int&>`, and
         // similar bare-type contexts.

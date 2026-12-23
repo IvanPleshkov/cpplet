@@ -1,0 +1,38 @@
+// `make_index_sequence<N>` as a type of an expression or an object, N known
+// where it is written or only in the instance.
+#include <utility>
+#include <cstddef>
+template<std::size_t... I> int sum(std::index_sequence<I...>) { int n = 0; ((n += I + 1), ...); return n; }
+template<int N> int function() { return sum(std::make_index_sequence<N>()); }
+template<int N> int object() { std::make_index_sequence<N> q; return q.size() + sum(q); }
+struct Plain {
+    int n = 0;
+    void go() { add(std::make_index_sequence<3>()); }
+    template<std::size_t... I> void add(std::index_sequence<I...>) { ((n += I + 1), ...); }
+};
+template<class... T> struct S {
+    int& n;
+    explicit S(int& r) : n(r) {}
+    ~S() { add(std::make_index_sequence<sizeof...(T)>()); }
+    void go() { add(std::make_index_sequence<sizeof...(T)>{}); }
+    void by_this() { this->add(std::index_sequence_for<T...>()); }
+    void constant() { add(std::make_index_sequence<2>()); }
+    template<std::size_t... I> void add(std::index_sequence<I...>) { ((n += I + 1), ...); }
+};
+int main() {
+    if (sum(std::make_index_sequence<3>()) != 6) return 50;
+    if (sum(std::make_index_sequence<0>{}) != 0) return 51;
+    if (function<4>() != 10) return 52;
+    if (object<3>() != 9) return 53;
+    Plain p; p.go();
+    if (p.n != 6) return 54;
+    int n = 0;
+    {
+        S<int, char, long> s(n);
+        s.go(); if (n != 6) return 55;
+        s.by_this(); if (n != 12) return 56;
+        s.constant(); if (n != 15) return 57;
+    }
+    if (n != 21) return 58;
+    return 42;
+}

@@ -1,0 +1,29 @@
+// Two constructor templates that differ in how they bind the first
+// argument: the conversions decide before partial ordering does
+// ([over.match.best]/2).
+struct tok {};
+tok mk() { return tok(); }
+template<class F> struct cb {
+    F f; int which;
+    template<class C> cb(const tok&, C&& c) : f(static_cast<C&&>(c)), which(1) {}
+    template<class C> cb(tok&&, C&& c) : f(static_cast<C&&>(c)), which(2) { f(); }
+};
+template<class F> cb(tok, F) -> cb<F>;
+int main() {
+    int n = 0;
+    auto l = [&] { ++n; };
+    cb a(mk(), l);
+    if (a.which != 2 || n != 1) return 50;
+    tok t;
+    cb b(t, l);
+    if (b.which != 1 || n != 1) return 51;
+    cb<decltype(l)> c(static_cast<tok&&>(t), static_cast<decltype(l)&&>(l));
+    if (c.which != 2 || n != 2) return 52;
+    const tok k;
+    cb d(k, [&] { n = 100; });
+    if (d.which != 1 || n != 2) return 53;
+    auto* e = new cb(mk(), [&] { n = 42; });
+    if (e->which != 2) return 54;
+    delete e;
+    return n;
+}

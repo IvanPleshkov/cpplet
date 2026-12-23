@@ -12,6 +12,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -29,6 +30,16 @@ NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope)
 }
 
 // Find the first child of `n` with the given kind.
+// [temp.deduct.call]/2.3 — a parameter by value: the argument's top-level
+// cv is no part of the type it is deduced from.
+const Node& argument_for(const Node& param_type, const Node& arg_type) {
+    const Node* from = &arg_type;
+    if (param_type.kind != NodeKind::ReferenceType)
+        while (from->kind == NodeKind::QualifiedType && !from->children.empty() && from->children[0])
+            from = from->children[0].get();
+    return *from;
+}
+
 const Node* first_child_of_kind(const Node& n, NodeKind k) {
     for (const auto& c : n.children) {
         if (c && c->kind == k) return c.get();
@@ -602,7 +613,7 @@ NodePtr try_apply_guide(SymbolTable& st,
         if (!arg_type) arg_type = ctad_argument_type(*arg, st, scope);
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
-        if (!deduce_pattern_public(*gparam, *owned.back(),
+        if (!deduce_pattern_public(*gparam, argument_for(*gparam, *owned.back()),
                                      param_names, mapping, owned, st.target_info(),
                                      /*strict_partial_spec=*/false)) {
             return nullptr;
@@ -835,8 +846,27 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
     const int first_pass = is_brace ? 0 : 1;
     const int last_pass = init_list_phase_only ? 0 : 1;
     if (first_pass > last_pass) return nullptr;
+    // Of two constructors that both match, one without a pack, or with more
+    // parameters before its pack, is the more specialized guide
+    // ([temp.func.order], [temp.deduct.partial]/11): `L(tag, Ms&...)` before
+    // `L(Ms&...)`.
+    std::vector<const Declaration*> ctors(hits->begin(), hits->end());
+    const auto before_pack = [](const Declaration* d) -> std::size_t {
+        if (!d || !d->ast_node || d->ast_node->children.size() < 2 || !d->ast_node->children[1]) return 0;
+        const Node& pl = *d->ast_node->children[1];
+        for (std::size_t i = 0; i < pl.children.size(); ++i) {
+            const Node* pd = pl.children[i].get();
+            if (pd && (pd->is_pack || (!pd->children.empty() && pd->children[0]
+                                       && pd->children[0]->kind == NodeKind::PackExpansion)))
+                return i;
+        }
+        return static_cast<std::size_t>(-1);
+    };
+    std::stable_sort(ctors.begin(), ctors.end(), [&](const Declaration* a, const Declaration* b) {
+        return before_pack(a) > before_pack(b);
+    });
     for (int pass = first_pass; pass <= last_pass; ++pass)
-    for (const Declaration* ctor_decl : *hits) {
+    for (const Declaration* ctor_decl : ctors) {
         if (!ctor_decl || !ctor_decl->ast_node) continue;
         const Node& ctor_ast = *ctor_decl->ast_node;
         if (ctor_ast.kind != NodeKind::CtorDecl
@@ -1008,7 +1038,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 NodePtr arg_type = ctad_argument_type(*arg, st, scope);
                 if (!arg_type) { ok = false; break; }
                 owned.push_back(std::move(arg_type));
-                if (!deduce_pattern_public(param_type, *owned.back(),
+                if (!deduce_pattern_public(param_type, argument_for(param_type, *owned.back()),
                                               param_names, mapping, owned, st.target_info(),
                                               /*strict_partial_spec=*/false)) {
                     ok = false;
@@ -1032,8 +1062,19 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 // The bound name is `Ts` itself — match against the
                 // class- or ctor-pack name we collected earlier.
                 std::string_view pack_name;
-                if (pack_type_pattern->kind == NodeKind::NameRef) {
+                const bool bare = pack_type_pattern->kind == NodeKind::NameRef;
+                if (bare) {
                     pack_name = pack_type_pattern->text;
+                } else {
+                    // `Ts&...`, `const Ts&...`, `Box<Ts>...`: each argument
+                    // is matched with the pattern.
+                    const std::function<void(const Node&)> find = [&](const Node& n) {
+                        if (n.kind == NodeKind::NameRef
+                            && (n.text == class_pack_param || n.text == ctor_pack_param))
+                            pack_name = n.text;
+                        for (const auto& c : n.children) if (c) find(*c);
+                    };
+                    find(*pack_type_pattern);
                 }
                 // Validate the name matches a known pack template
                 // param. If not, this guide isn't a simple pack
@@ -1051,8 +1092,21 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                             NodePtr arg_type =
                                 ctad_argument_type(*c, st, scope);
                             if (!arg_type) { ok = false; break; }
-                            pack_elements.push_back(arg_type.get());
+                            const Node* element = arg_type.get();
                             owned.push_back(std::move(arg_type));
+                            if (!bare) {
+                                auto one = mapping;
+                                one.erase(pack_name);
+                                if (!deduce_pattern_public(*pack_type_pattern, *element, {pack_name},
+                                                           one, owned, st.target_info(),
+                                                           /*strict_partial_spec=*/false)
+                                    || !one.count(pack_name)) {
+                                    ok = false;
+                                    break;
+                                }
+                                element = one[pack_name];
+                            }
+                            pack_elements.push_back(element);
                         }
                         ++cur;
                     }

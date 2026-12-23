@@ -2555,6 +2555,12 @@ namespace {
 // is a type, and `bind_capture_types` copies whichever one it found
 // into the closure field (#1283 C2 gap 4g added the second).
 bool is_capture_placeholder(const Node& t) {
+    // The name of a class template without arguments, which class template
+    // argument deduction replaces (`apply_ctad`, after the copy was taken).
+    if ((t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName)
+        && t.resolved_decl && t.resolved_decl->kind == DeclKind::Type
+        && t.resolved_decl->template_decl_node)
+        return true;
     return is_auto_builtin(t) || ast_helpers::is_decltype_auto(t);
 }
 

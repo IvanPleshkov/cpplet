@@ -1,0 +1,24 @@
+// A local whose class template arguments are deduced, captured by a lambda.
+template<class F> struct box { F f; int n; box(int k, F g) : f(g), n(k) {} int go() { return f() + n; } };
+namespace q { template<class F> struct val { F f; val(int, F g) : f(g) {} F go() const { return f; } }; }
+template<class T> double in_template(T t) {
+    q::val b(4, t);
+    const q::val c(1, t);
+    auto h = [&] { auto k = [&] { return b.go() + c.f; }; return k(); };
+    auto m = [=] { return c.f + b.f; };
+    return h() + m();
+}
+int main() {
+    int d = 0;
+    auto end = [&] { return ++d; };
+    box b(4, end);
+    auto h = [&] { return b.go(); };
+    if (h() != 5 || d != 1) return 50;
+    auto copy = [b]() mutable { b.n = 10; return b.go(); };
+    if (copy() != 12 || b.n != 4) return 51;
+    auto init = [r = &b] { return r->go(); };
+    if (init() != 7) return 52;
+    if (in_template(10) != 40) return 53;
+    if (in_template(0.5) != 2.0) return 54;
+    return 42;
+}

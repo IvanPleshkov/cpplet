@@ -1,0 +1,27 @@
+// `decltype(wake)` is a type: that the closure's body calls a function that
+// is not constexpr says nothing about it. (It was refused as a template
+// argument naming a constant object with a non-constant initialiser.)
+template<class C> struct holder {
+    C c;
+    explicit holder(const C& x) : c(x) {}
+    void run() const { c(); }
+};
+template<int N> struct number { static constexpr int value = N; };
+
+struct S {
+    int n = 0;
+    void notify() { n += 21; }
+    template<class L> int f(L&) {
+        const auto wake = [this] { notify(); };
+        const holder<decltype(wake)> h(wake);
+        h.run();
+        const number<sizeof(wake) == sizeof(void*) ? 21 : 0> k;
+        return n + k.value;
+    }
+};
+
+int main() {
+    S s;
+    int i = 0;
+    return s.f(i) == 42 ? 42 : 50;
+}

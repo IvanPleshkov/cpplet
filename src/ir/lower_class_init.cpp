@@ -5254,10 +5254,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         }
         return nullptr;
     };
-    auto pick_pass1_by_ranking = [&]() -> Function* {
+    auto pick_by_ranking = [&](const std::vector<const Node*>& members) -> Function* {
         std::vector<const ::Declaration*> group;
-        for (const Pass1Candidate& cand : pass1) {
-            const ::Declaration* d = ctor_template_decl(cand.member);
+        for (const Node* member : members) {
+            const ::Declaration* d = ctor_template_decl(member);
             if (!d) return nullptr;
             group.push_back(d);
         }
@@ -5288,7 +5288,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // winner (or a winner this selector's own constraint gate
     // refuses) falls back to that order — the #1309 rvalue-binding
     // score, then body order — i.e. unchanged.
-    if (Function* f = pick_pass1_by_ranking()) return f;
+    std::vector<const Node*> pass1_members;
+    for (const Pass1Candidate& cand : pass1) pass1_members.push_back(cand.member);
+    if (Function* f = pick_by_ranking(pass1_members)) return f;
     for (const Pass1Candidate& cand : pass1) {
         if (Function* f = instantiate_member(*cand.member)) return f;
     }
@@ -5329,6 +5331,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         viable.push_back(member);
     }
     if (viable.empty()) return nullptr;
+    // The conversions decide before the order does ([over.match.best]/2):
+    // `S(const T&, C&&)` and `S(T&&, C&&)` are ranked by what binds the
+    // first argument, and neither is more specialised.
+    if (Function* f = pick_by_ranking(viable)) return f;
     const Node* chosen = nullptr;
     for (std::size_t i = 0; i < viable.size(); ++i) {
         bool dominates_all = true;

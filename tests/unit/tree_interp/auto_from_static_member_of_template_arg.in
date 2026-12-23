@@ -1,0 +1,33 @@
+// `auto x = T::f()` where T is a class of a namespace, or was deduced from
+// a type written in another scope.
+struct R { int v; };
+struct G { static R now() { return R{2}; } };
+namespace c {
+struct K { static R now() { return R{40}; } static int k() { return 7; } using type = R; static constexpr int z = 9; };
+template<class R> struct dur { R v; constexpr explicit dur(R r) : v(r) {} };
+template<class C, class D = typename C::duration> struct tp { D d; constexpr explicit tp(D x) : d(x) {} };
+struct L {
+    using duration = c::dur<long>;
+    using time_point = c::tp<L>;
+    static time_point now() noexcept { return time_point(duration(40)); }
+};
+}
+template<class T> int explicit_arg() { const auto n = T::now(); return n.v; }
+template<class T> int deduced(const T&) { auto n = T::now(); return n.v; }
+template<class T> int scalar() { auto n = T::k(); return n; }
+template<class T> int member_type() { typename T::type x{T::z}; auto y = x; return y.v; }
+template<class Clock, class D> long left(const c::tp<Clock, D>& abs) {
+    const auto now = Clock::now();
+    return now.d.v + abs.d.v;
+}
+int main() {
+    if (explicit_arg<c::K>() != 40) return 50;
+    if (explicit_arg<G>() != 2) return 51;
+    if (deduced(c::K()) != 40) return 52;
+    if (deduced(G()) != 2) return 53;
+    if (scalar<c::K>() != 7) return 54;
+    if (member_type<c::K>() != 9) return 55;
+    c::L::time_point t(c::L::duration(2));
+    if (left(t) != 42) return 56;
+    return 42;
+}
