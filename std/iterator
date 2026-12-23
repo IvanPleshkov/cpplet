@@ -45,52 +45,53 @@ struct iterator_traits<T*> {
 };
 
 // https://en.cppreference.com/w/cpp/iterator/ranges/iter_move
-// https://en.cppreference.com/w/cpp/iterator/ranges/iter_swap
 namespace ranges {
 namespace __iter_move_adl {
-    // Poison pill — prevents finding unqualified `iter_move` in std::
-    void iter_move();
+    // Poison pill — ordinary lookup finds this and nothing else.
+    void iter_move() = delete;
     template<class T>
-    concept __has_adl_iter_move = requires(T&& t) { iter_move(static_cast<T&&>(t)); };
+    concept __has_adl_iter_move = __swap_adl::__class_or_enum<T>
+        && requires(T&& t) { iter_move(static_cast<T&&>(t)); };
+    template<class T> using __result_t = decltype(iter_move(declval<T>()));
+    template<class T>
+    constexpr decltype(auto) __call(T&& t) noexcept(noexcept(iter_move(static_cast<T&&>(t)))) {
+        return iter_move(static_cast<T&&>(t));
+    }
 }
+template<class T> concept __derefs_to_lvalue = requires(T&& t) { requires is_lvalue_reference_v<decltype(*static_cast<T&&>(t))>; };
+template<class T> concept __derefs_to_other = requires(T&& t) { *static_cast<T&&>(t); requires !is_lvalue_reference_v<decltype(*static_cast<T&&>(t))>; };
+
+// [iterator.cust.move]/1: `iter_move(E)` found by ADL; else `*E`, as an
+// xvalue when it is an lvalue. `T` is the operand's type and value
+// category, as `declval` spells it.
+template<class T> struct __iter_move_result {};
+template<class T>
+    requires __iter_move_adl::__has_adl_iter_move<T>
+struct __iter_move_result<T> { using type = __iter_move_adl::__result_t<T>; };
+template<class T>
+    requires (!__iter_move_adl::__has_adl_iter_move<T>) && __derefs_to_lvalue<T>
+struct __iter_move_result<T> { using type = decltype(std::move(*declval<T>())); };
+template<class T>
+    requires (!__iter_move_adl::__has_adl_iter_move<T>) && __derefs_to_other<T>
+struct __iter_move_result<T> { using type = decltype(*declval<T>()); };
+template<class T> using __iter_move_t = typename __iter_move_result<T>::type;
 
 inline namespace __iter_cpos {
 struct __iter_move_fn {
-    // Dispatch order per cppreference:
-    //   1. If `iter_move(E)` ADL is well-formed, calls that.
-    //   2. Otherwise if `*E` returns lvalue ref, returns `std::move(*E)`.
-    //   3. Otherwise returns `*E`.
     template<class T>
         requires __iter_move_adl::__has_adl_iter_move<T>
-    constexpr decltype(auto) operator()(T&& t) const
-        noexcept(noexcept(iter_move(static_cast<T&&>(t)))) { throw 0; }
+    constexpr __iter_move_t<T&&> operator()(T&& t) const
+        noexcept(noexcept(__iter_move_adl::__call(static_cast<T&&>(t)))) {
+        return __iter_move_adl::__call(static_cast<T&&>(t));
+    }
     template<class T>
-        requires (!__iter_move_adl::__has_adl_iter_move<T>) && requires(T&& t) { *static_cast<T&&>(t); }
-    constexpr decltype(auto) operator()(T&& t) const
-        noexcept(noexcept(*static_cast<T&&>(t))) { throw 0; }
+        requires (!__iter_move_adl::__has_adl_iter_move<T>) && (__derefs_to_lvalue<T> || __derefs_to_other<T>)
+    constexpr __iter_move_t<T&&> operator()(T&& t) const
+        noexcept(noexcept(*static_cast<T&&>(t))) {
+        return static_cast<__iter_move_t<T&&>>(*static_cast<T&&>(t));
+    }
 };
-
-namespace __iter_swap_adl {
-    void iter_swap();  // poison pill
-    template<class X, class Y>
-    concept __has_adl_iter_swap = requires(X&& x, Y&& y) { iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)); };
-}
-
-struct __iter_swap_fn {
-    // Dispatch per cppreference:
-    //   1. ADL `iter_swap(E1, E2)` if well-formed.
-    //   2. Otherwise standard swap via *E1 / *E2.
-    template<class X, class Y>
-        requires __iter_swap_adl::__has_adl_iter_swap<X, Y>
-    constexpr void operator()(X&& x, Y&& y) const
-        noexcept(noexcept(iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)))) { throw 0; }
-    template<class X, class Y>
-        requires (!__iter_swap_adl::__has_adl_iter_swap<X, Y>)
-    constexpr void operator()(X&&, Y&&) const { throw 0; }
-};
-
 inline constexpr __iter_move_fn iter_move{};
-inline constexpr __iter_swap_fn iter_swap{};
 }
 }
 
@@ -99,7 +100,7 @@ template<class T> using iter_value_t = typename iterator_traits<remove_cvref_t<T
 template<class T> using iter_reference_t = decltype(*declval<T&>());
 template<class T> using iter_const_reference_t = const iter_value_t<T>&;
 template<class T> using iter_difference_t = typename iterator_traits<remove_cvref_t<T>>::difference_type;
-template<class T> using iter_rvalue_reference_t = decltype(ranges::iter_move(declval<T&>()));
+template<class T> using iter_rvalue_reference_t = ranges::__iter_move_t<T&>;
 template<class T> using iter_common_reference_t = common_reference_t<iter_reference_t<T>, iter_value_t<T>&>;
 
 // https://en.cppreference.com/w/cpp/iterator/incrementable_traits
@@ -194,6 +195,57 @@ template<class In, class Out> concept indirectly_movable_storable = indirectly_m
 // https://en.cppreference.com/w/cpp/iterator/indirectly_copyable
 template<class In, class Out> concept indirectly_copyable = indirectly_readable<In> && indirectly_writable<Out, iter_reference_t<In>>;
 template<class In, class Out> concept indirectly_copyable_storable = indirectly_copyable<In, Out>;
+// https://en.cppreference.com/w/cpp/iterator/ranges/iter_swap
+namespace ranges {
+namespace __iter_swap_adl {
+    template<class I1, class I2> void iter_swap(I1, I2) = delete;  // poison pill
+    template<class X, class Y>
+    concept __has_adl_iter_swap = (__swap_adl::__class_or_enum<X> || __swap_adl::__class_or_enum<Y>)
+        && requires(X&& x, Y&& y) { iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)); };
+    template<class X, class Y>
+    constexpr void __call(X&& x, Y&& y) noexcept(noexcept(iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)))) {
+        iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y));
+    }
+    template<class X, class Y>
+    concept __swappable_refs = indirectly_readable<X> && indirectly_readable<Y>
+        && swappable_with<iter_reference_t<X>, iter_reference_t<Y>>;
+    template<class X, class Y>
+    concept __exchangeable = indirectly_movable_storable<X, Y> && indirectly_movable_storable<Y, X>;
+}
+
+inline namespace __iter_cpos {
+struct __iter_swap_fn {
+    // [iterator.cust.swap]/4: `iter_swap(E1, E2)` found by ADL; else
+    // `ranges::swap(*E1, *E2)`; else an exchange through `iter_move`.
+    // BLOCKED: the deleted `iter_swap` above makes a call that also finds
+    // `std::iter_swap` ambiguous, i.e. "not found by ADL"; cpplet answers
+    // "found" then, and the call below is an error for an iterator class of
+    // `std` in a program that includes <algorithm>.
+    template<class X, class Y>
+        requires __iter_swap_adl::__has_adl_iter_swap<X, Y>
+    constexpr void operator()(X&& x, Y&& y) const
+        noexcept(noexcept(__iter_swap_adl::__call(static_cast<X&&>(x), static_cast<Y&&>(y)))) {
+        __iter_swap_adl::__call(static_cast<X&&>(x), static_cast<Y&&>(y));
+    }
+    template<class X, class Y>
+        requires (!__iter_swap_adl::__has_adl_iter_swap<X, Y>) && __iter_swap_adl::__swappable_refs<X, Y>
+    constexpr void operator()(X&& x, Y&& y) const
+        noexcept(noexcept(ranges::swap(*static_cast<X&&>(x), *static_cast<Y&&>(y)))) {
+        ranges::swap(*static_cast<X&&>(x), *static_cast<Y&&>(y));
+    }
+    template<class X, class Y>
+        requires (!__iter_swap_adl::__has_adl_iter_swap<X, Y>) && (!__iter_swap_adl::__swappable_refs<X, Y>)
+            && __iter_swap_adl::__exchangeable<X, Y>
+    constexpr void operator()(X&& x, Y&& y) const {
+        iter_value_t<X> old(ranges::iter_move(x));
+        *x = ranges::iter_move(y);
+        *static_cast<Y&&>(y) = static_cast<iter_value_t<X>&&>(old);
+    }
+};
+inline constexpr __iter_swap_fn iter_swap{};
+}
+}
+
 // https://en.cppreference.com/w/cpp/iterator/indirectly_swappable
 template<class I1, class I2 = I1> concept indirectly_swappable = indirectly_readable<I1> && indirectly_readable<I2>;
 // https://en.cppreference.com/w/cpp/iterator/indirectly_comparable
