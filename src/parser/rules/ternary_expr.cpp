@@ -79,10 +79,9 @@ public:
 //
 // Restricted to the unambiguous binary band. Assignment-tier operators
 // are excluded because they genuinely bind looser than `?:` — `x = c ?
-// a : b` is the correct tree and must not rotate. `<` / `>` / `<=` /
-// `>=` / `<<` / `>>` are excluded because they may be template-arg
-// delimiters rather than operators, the same carve-out binary-op makes
-// for its own prev-punct guard.
+// a : b` is the correct tree and must not rotate. A `<` or `>` that may
+// still be a delimiter is a token; here it is a BinaryOp already, so
+// `i < 8 ? a : b >> (i)`, whose `<` waited for the `>>`, rotates too.
 //
 // The prefix-UnaryOp arm (#896) is the same repair for a stacked
 // prefix chain: `**pp ? a : b`. binary-op can DEFER on that shape
@@ -121,6 +120,13 @@ public:
             case PunctuatorId::LogicalOr:
             case PunctuatorId::Equal:
             case PunctuatorId::NotEqual:
+            case PunctuatorId::Less:
+            case PunctuatorId::LessEqual:
+            case PunctuatorId::Greater:
+            case PunctuatorId::GreaterEqual:
+            case PunctuatorId::LeftShift:
+            case PunctuatorId::RightShift:
+            case PunctuatorId::Spaceship:
                 break;
             default:
                 return {};

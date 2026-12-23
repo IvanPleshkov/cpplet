@@ -130,6 +130,19 @@ public:
         outer_cmp->children.push_back(std::move(rhs_paren));
 
         NodePtr comparison = std::move(outer_cmp);
+        // `i < 8 ? a : b > (c)`: the comparisons are inside the conditional,
+        // the first in its condition, the second in its last operand.
+        if (args.size() == 1 && arg->kind == NodeKind::TernaryExpr && arg->children.size() == 3) {
+            NodePtr conditional = std::move(comparison->children[0]->children[1]);
+            comparison->children[0]->children[1] = std::move(conditional->children[0]);
+            conditional->children[0] = std::move(comparison->children[0]);
+            Node* inner = conditional.get();
+            while (inner->children[2]->kind == NodeKind::TernaryExpr && inner->children[2]->children.size() == 3)
+                inner = inner->children[2].get();
+            comparison->children[0] = std::move(inner->children[2]);
+            inner->children[2] = std::move(comparison);
+            comparison = std::move(conditional);
+        }
         if (args.size() > 1) {
             auto comma = fresh(NodeKind::CommaExpr, *nm, *tail);
             comma->children.push_back(std::move(inner_cmp));

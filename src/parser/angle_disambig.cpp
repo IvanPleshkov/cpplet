@@ -83,11 +83,19 @@ Match match_forward(const Node& p, std::size_t lt_idx,
     Match m;
     if (lt_idx == static_cast<std::size_t>(-1)) return m;
     int depth = 1;
+    // `?` still without their `:`. A `>` there is an operator of the middle
+    // operand: in `i < 8 ? a > (b) : c` nothing closes the `<`.
+    int conditionals = 0;
     for (std::size_t k = lt_idx + 1; k < p.children.size(); ++k) {
         const Node* x = peek(p, k);
         if (!x) continue;  // tombstone from a prior firing
+        if (depth == 1 && is_punct(x, PunctuatorId::Question)) ++conditionals;
+        else if (depth == 1 && conditionals > 0 && is_punct(x, PunctuatorId::Colon)) --conditionals;
         if (is_punct(x, PunctuatorId::Less)) {
             ++depth;
+        } else if (depth == 1 && conditionals > 0
+                   && (is_punct(x, PunctuatorId::Greater) || is_punct(x, PunctuatorId::RightShift))) {
+            return m;
         } else if (is_punct(x, PunctuatorId::Greater)) {
             if (--depth == 0) {
                 m.matched = true;

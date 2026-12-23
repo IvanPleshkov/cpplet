@@ -1,0 +1,45 @@
+// `i < 8 ? a : b >> (i)`: the `<` waited for the `>>`, a possible end of a
+// template argument list, while `8 ? a : b >> (i)` was folded, so the value
+// was that of `i < (8 ? … : …)`: 0 or 1, in both backends. And in
+// `i < 8 ? a > (b) : c` the `>` belongs to the middle operand, so it closes
+// nothing; the statement stayed unparsed.
+#include <cstdint>
+
+template <int N> struct B { static constexpr int v = N; };
+template <int N> constexpr int k = N;
+struct Wide { std::uint64_t lo, hi; };
+
+int byte(const Wide& w, int i) {
+    return static_cast<int>((i < 8 ? w.lo >> (8 * i) : w.hi >> (8 * (i - 8))) & 0xFF);
+}
+int shift(int i, int a, int b) { return i < 8 ? a : b >> (i); }
+int shift_paren(int i, int a, int b) { return (i < 8 ? a : b >> (i)); }
+int greater(int i, int a, int b) { return (i < 8 ? a > (i) : b); }
+int greater_else(int i, int a, int b) { return i < 8 ? a : b > (i); }
+int le(int i, int a, int b) { return (i <= 8 ? a : b >> (1)); }
+int gt(int i, int a, int b) { return (i > 8 ? a : b >> (1)); }
+int left(int i, int a, int b) { return (1 << i ? a : b >> (1)); }
+int chain(int i, int a, int b) { return i < 8 ? a : i < 16 ? b >> (1) : b >> (2); }
+int both(int i, int a, int b) { return i < 8 && a > (i) ? a : b >> (i - 8); }
+int two(int i, int a, int b) { return i < 8 ? a > (b) ? 1 : 2 : b >> (i); }
+
+int main() {
+    const Wide w{0x2a05, 0x0107};
+    if (byte(w, 0) != 5 || byte(w, 1) != 0x2a || byte(w, 8) != 7 || byte(w, 9) != 1) return 50;
+    if (shift(1, 30, 64) != 30 || shift(8, 30, 1024) != 4) return 51;
+    if (shift_paren(1, 30, 64) != 30 || shift_paren(8, 30, 1024) != 4) return 52;
+    if (greater(1, 30, 64) != 1 || greater(7, 3, 64) != 0 || greater(9, 30, 64) != 64) return 53;
+    if (greater_else(1, 30, 64) != 30 || greater_else(9, 30, 64) != 1) return 54;
+    if (le(8, 30, 64) != 30 || le(9, 30, 64) != 32) return 55;
+    if (gt(9, 30, 64) != 30 || gt(8, 30, 64) != 32) return 56;
+    if (left(0, 30, 64) != 30) return 57;
+    if (chain(1, 30, 64) != 30 || chain(9, 30, 64) != 32 || chain(20, 30, 64) != 16) return 58;
+    if (both(1, 30, 64) != 30 || both(9, 30, 64) != 32) return 59;
+    if (two(1, 30, 64) != 2 || two(1, 90, 64) != 1 || two(8, 0, 1024) != 4) return 60;
+    // A conditional is an argument too.
+    constexpr bool c = true;
+    if (k<c ? 7 : 8> != 7) return 61;
+    using T = B<c ? 1 : 2>;
+    if (T::v != 1 || B<(c ? 3 : 4)>::v != 3) return 62;
+    return 42;
+}
