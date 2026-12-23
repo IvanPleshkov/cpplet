@@ -1,0 +1,22 @@
+// A pointer to member converts to `bool` and to no other scalar.
+struct K { int m; int h() { return 1; } };
+struct D : K {};
+struct S { int id; S(int) : id(1) {} S(bool) : id(2) {} S(double) : id(3) {} };
+struct V { int id; V(void*) : id(1) {} V(bool) : id(2) {} };
+struct M { int id; M(int) : id(1) {} M(bool) : id(2) {} M(int K::*) : id(3) {} };
+struct Up { int id; Up(bool) : id(1) {} Up(int D::*) : id(2) {} };
+struct Holder { S s; Holder(int K::* p) : s(p) {} };
+int main() {
+    int K::* pm = &K::m;
+    S a(pm), b{pm}, c(&K::h);
+    if (a.id != 2 || b.id != 2 || c.id != 2) return 50;
+    if (S(pm).id != 2 || Holder(pm).s.id != 2) return 51;
+    S* p = new S(pm);
+    const int heap = p->id;
+    delete p;
+    if (heap != 2) return 52;
+    if (V(pm).id != 2) return 53;
+    if (M(pm).id != 3 || M(1).id != 1) return 54;
+    if (Up(pm).id != 2) return 55;
+    return 42;
+}

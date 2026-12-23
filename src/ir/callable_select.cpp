@@ -874,7 +874,7 @@ static bool scalar_type_kind(const TypePtr& t) {
 // `contextual_convert`'s `same_destination`, plus pointers.
 static bool same_scalar_destination(const TypePtr& a, const TypePtr& b) {
     if (a == b) return true;
-    if (!a || !b || a->kind != b->kind) return false;
+    if (!a || !b || a->kind != b->kind || a->member_of != b->member_of) return false;
     if (a->kind == TypeKind::Int) return same_int_kind_identity(a, b);
     if (a->kind == TypeKind::Float) return a->float_.kind == b->float_.kind;
     if (a->kind == TypeKind::Bool) return true;
@@ -889,6 +889,12 @@ int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to) {
     if (!scalar_type_kind(from) || !scalar_type_kind(to)) return 0;
     if (same_scalar_destination(from, to)) return kScalarConvExact;
+    // A pointer to member (an `Int` or a function pointer here) converts to
+    // `bool` and to no other scalar, and none converts to it ([conv.bool],
+    // [conv.mem]).
+    if ((from->member_of == nullptr) != (to->member_of == nullptr)) {
+        return from->member_of && to->kind == TypeKind::Bool ? kScalarConvPointerToBool : 0;
+    }
     const bool fa = from->kind != TypeKind::Pointer;
     const bool ta = to->kind != TypeKind::Pointer;
     if (fa && ta) {
@@ -2089,6 +2095,12 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     // constructor of its width, and nothing ranked `short -> int` above
     // `short -> unsigned`; without this tier every such argument scored
     // the conversion band against every integer constructor.
+    // A pointer to member converts to `bool` alone, with the rank and the
+    // one-sidedness of a pointer's (the end of this function).
+    if (at->member_of && !pt->member_of) {
+        return pt->kind == TypeKind::Bool && !class_declares_ctor_template(ctor.owning_class)
+                   ? 20 : -1;
+    }
     const bool arith_pair =
         (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
          || pt->kind == TypeKind::Bool)

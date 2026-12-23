@@ -1,0 +1,25 @@
+// `&N::I::x`: the class of the member is the whole qualifier, not a class
+// that the last name alone happens to name.
+struct I { int x; };
+namespace N {
+struct B { int z; };
+struct I : B { int y, x; };
+using A = I;
+}
+struct O { struct In { int y, x; }; };
+template<class T> struct G { struct In { T y, x; }; };
+template<class T> int inside() { auto p = &G<T>::In::x; typename G<T>::In v{1, 7}; return v.*p; }
+template<auto P> int by(N::I& v) { return v.*P; }
+int main() {
+    N::I v{{3}, 4, 5};
+    int N::I::*p = &N::I::x;
+    if (v.*p != 5 || v.*(&N::A::y) != 4 || v.*(&N::I::z) != 3 || by<&N::I::x>(v) != 5) return 50;
+    O::In o{1, 2};
+    int O::In::*q = &O::In::x;
+    if (o.*q != 2) return 51;
+    G<char>::In g{1, 6};
+    if (g.*(&G<char>::In::x) != 6 || inside<int>() != 7) return 52;
+    I i{8};
+    if (i.*(&::I::x) != 8) return 53;
+    return 42;
+}

@@ -3110,7 +3110,19 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         && n.children[0]->children.size() >= 2) {
         const Node& qn = *n.children[0];
         const Node& member = *qn.children.back();
-        Class* cls = class_for_qualifier(*qn.children[qn.children.size() - 2]);
+        Class* cls = nullptr;
+        if (qn.children.size() > 2) {
+            // `&N::I::x`: the class is the whole qualifier's.
+            auto qualifier = std::make_unique<Node>();
+            qualifier->kind = NodeKind::QualifiedName;
+            qualifier->start_loc = qn.start_loc;
+            qualifier->end_loc = qn.end_loc;
+            for (std::size_t i = 0; i + 1 < qn.children.size(); ++i)
+                qualifier->children.push_back(deep_copy(*qn.children[i]));
+            const TypePtr t = lower_type(*qualifier);
+            if (t && t->kind == TypeKind::Struct) cls = t->class_def;
+        }
+        if (!cls) cls = class_for_qualifier(*qn.children[qn.children.size() - 2]);
         std::vector<std::size_t> path;
         bool ambiguous = false;
         if (cls && find_field(cls, member.text, path, ambiguous)
