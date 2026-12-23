@@ -266,6 +266,9 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         emit(Op::Store, Ty::Ptr, kNoReg, slot, a);
     };
     if (persistent) {
+        // The initialiser may name the object it builds by a declaration of
+        // its own (a constructor template's call): that is the storage alone.
+        if (std::find(initialising_.begin(), initialising_.end(), &v) != initialising_.end()) return;
         // Such storage is zero; what has a constant initialiser starts with
         // it, anything else is initialised on the (thread's) first pass.
         const std::uint32_t id = mb_.static_local(v, &n);
@@ -299,11 +302,13 @@ void FunctionBuilder::var_decl(const IrNode& n) {
             const Conditional c(conditional_);
             // [stmt.dcl]/3: an exception leaves it uninitialised.
             guarded([&] { guard_becomes(0); }, [&] {
+                initialising_.push_back(&v);
                 try {
                     if (dynamic && ref) bind(*init);
                     else if (dynamic && init) initialise(variable(v, &n), *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
                     else if (dynamic) defaults(variable(v, &n), mode, false, &n);
                 } catch (const NeverReached&) {}
+                initialising_.pop_back();
             });
             if (ends && mb_.exit_guard(&v)) reached_statics_.push_back(&v);
             else if (ends) at_exit(&v, v.is_thread_local);

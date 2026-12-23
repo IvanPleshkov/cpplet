@@ -615,6 +615,7 @@ private:
     std::unordered_set<const ir::Variable*> zero_filled_;   // by a `ZeroFill`
     std::unordered_map<const ir::Variable*, int> guard_sets_;
     std::vector<const ir::Variable*> reached_statics_;
+    std::vector<const ir::Variable*> initialising_;   // the static objects being initialised, innermost last
     struct ArrayTail { const IrNode* allocation; Reg first; Reg count; };
     std::vector<ArrayTail> array_tails_;             // braced array news
 };

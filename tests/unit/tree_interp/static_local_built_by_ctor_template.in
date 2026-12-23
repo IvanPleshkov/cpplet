@@ -1,0 +1,29 @@
+// A function's static object built by a constructor template is destroyed
+// once, at exit, in the reverse order of completion ([basic.start.term]/3).
+#include <iostream>
+
+int alive = 0;
+struct F {
+    int id;
+    int* p;
+    template<class T> F(T, int n) : id(n), p(new int(n)) { ++alive; }
+    template<class T> F(T) : F(0, 7) {}
+    ~F() { std::cout << "~F " << id << " " << *p << "\n"; delete p; --alive; }
+};
+
+const F& first() { static const F f = [](int m) { return m; }; return f; }
+const F& second() { static F f('c', 2); return f; }
+const F& bound() { static const F& f = F(1.5, 3); return f; }
+const F& thrown(bool t) {
+    static const F f = [&] { if (t) throw 1; return 4; }();
+    return f;
+}
+
+int main() {
+    first(); first(); second(); bound(); bound();
+    if (alive != 3) return 50;
+    try { thrown(true); return 51; } catch (int) {}
+    if (alive != 3) return 52;
+    if (*thrown(false).p != 7 || alive != 4) return 53;
+    return 42;
+}
