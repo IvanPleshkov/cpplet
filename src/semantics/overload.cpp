@@ -6017,7 +6017,8 @@ std::vector<const Declaration*> class_constructor_candidates(
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
-                               const InstanceRegistry* registry);
+                               const InstanceRegistry* registry,
+                               bool direct = false);
 
 // Every candidate at one braced-argument position uses this scale:
 // standard conversions precede user-defined conversions, then ellipsis.
@@ -10197,7 +10198,7 @@ bool member_constructor_is_explicit(const Node& body, const Declaration& ctor,
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
-                               const InstanceRegistry* registry) {
+                               const InstanceRegistry* registry, bool direct) {
     if (!registry) registry = st.instance_registry();
     static thread_local unsigned depth = 0;
     ListConversion unknown;
@@ -10432,7 +10433,9 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
             NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
-            if (source && class_decl_for_type(*source, st, scope, registry) == cls)
+            const Declaration* from = source ? class_decl_for_type(*source, st, scope, registry) : nullptr;
+            // The class itself or one derived from it ([dcl.init.list]/3.2).
+            if (from && (from == cls || is_derived_from(from, cls)))
                 return element(*list.children[0], *t, target_scope);
         }
         const auto fields = semantics::own_data_members(cls, st);
@@ -10509,7 +10512,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         is_explicit = member_constructor_is_explicit(*body, *pick.concrete, st, &undecided);
     }
     if (undecided) return unknown;
-    if (is_explicit) result.error = "explicit constructor in a copy-list-initialized argument";
+    if (is_explicit && !direct) result.error = "explicit constructor in a copy-list-initialized argument";
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* pt = param_type_at(*ctor, static_cast<int>(i));
@@ -18172,6 +18175,12 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
                                              bool args_read, const Scope* scope) {
     if (!d || !d->ast_node || d->is_template) return true;
     if (!args_read) return true;
+    // More arguments than parameters, whatever their types: a postfix `x++`
+    // passes a second one.
+    if (!decl_has_c_ellipsis(*d) && !verdict_has_pack_param(*d)
+        && !ast_helpers::has_explicit_object_parameter(*d->ast_node)
+        && param_count(*d) >= 0
+        && args.size() - (member ? 1 : 0) > static_cast<std::size_t>(param_count(*d))) return false;
     for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
         if (!type_fully_read(param_type_at(*d, static_cast<int>(i)))) return true;
     std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0), args.end());
@@ -23658,6 +23667,9 @@ bool probe_construct(const Node& target_type,
     }
 
     ProbeCandidates cands;
+    // Refused below only because the rank asks no user-defined conversion,
+    // or because an argument falls to a `...`.
+    std::vector<const Declaration*> converting;
     for (const Declaration* ctor : *ctors) {
         if (!ctor || ctor->is_compiler_builtin) continue;
         if (ctor->associated_constraints()
@@ -23673,11 +23685,13 @@ bool probe_construct(const Node& target_type,
         // defaulted tail adds nothing to the score: only the arguments'
         // conversions rank ([over.match.best]/2.1).
         const int min_args = param_count_min(*ctor);
-        if (arg_types.size() > pc || min_args < 0
-            || arg_types.size() < static_cast<std::size_t>(min_args)) continue;
+        if (min_args < 0 || arg_types.size() < static_cast<std::size_t>(min_args)) continue;
+        const bool to_ellipsis = arg_types.size() > pc && decl_has_c_ellipsis(*ctor);
+        if (arg_types.size() > pc && !to_ellipsis) continue;
+        bool converts = false;
         bool all_ok = true;
         int score = 0;
-        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        for (std::size_t i = 0; i < std::min(arg_types.size(), pc); ++i) {
             const Node* pt = ctor_param_type_at(*ctor, i);
             if (!pt) { all_ok = false; break; }
             const Node* src = unwrap_type_for_probe(arg_types[i]);
@@ -23734,8 +23748,20 @@ bool probe_construct(const Node& target_type,
                                      ctor->owning_scope,
                                      /*allow_udc=*/false,
                                      refbind::Category::Unknown);
-            if (r == kRankIncompat) { all_ok = false; break; }
+            if (r == kRankIncompat) {
+                const Declaration* from = probe_resolve_class_decl(*src, st, scope);
+                if (from && from->ast_node && from->ast_node->kind == NodeKind::ClassDecl) {
+                    converts = true;
+                    continue;
+                }
+                all_ok = false;
+                break;
+            }
             score += r;
+        }
+        if (all_ok && (converts || to_ellipsis)) {
+            converting.push_back(ctor);
+            all_ok = false;
         }
         if (all_ok) {
             // [over.match.ctor]/1 — see the same-class pick above.
@@ -23778,7 +23804,43 @@ bool probe_construct(const Node& target_type,
         };
         return probe_selected_ok(cands, rank, undecided);
     }
-    return class_conversion_route();
+    if (class_conversion_route()) return true;
+    // No constructor takes the arguments by standard conversions. One may
+    // take them through a user-defined conversion of an argument
+    // (`X(int)` from a class with `operator int`), which a copy-
+    // initialisation does not nest ([over.best.ics]/4), or through its
+    // `...` ([over.ics.ellipsis]).
+    if (require_trivial || arg_types.empty()) return false;
+    std::vector<const Declaration*> candidates;
+    for (const Declaration* ctor : converting) {
+        if (copy_init && ctor->is_explicit) continue;
+        // Whether the argument's conversion throws is not read here.
+        if ((copy_init || require_nothrow)
+            && !(decl_has_c_ellipsis(*ctor) && ctor_param_count(*ctor) == 0)) continue;
+        // The class's own copy / move constructor was asked above.
+        const Node* p0 = ctor_param_type_at(*ctor, 0);
+        const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
+        if (arg_types.size() == 1 && d0 && probe_ref_shape(*p0).is_ref
+            && (probe_leaf_name(*d0) == cls_decl->name
+                || probe_resolve_class_decl(*d0, st, scope) == cls_decl)) continue;
+        candidates.push_back(ctor);
+    }
+    if (candidates.empty()) return false;
+    std::vector<NodePtr> expressions;
+    std::vector<const Node*> arguments;
+    for (const Node* type : arg_types) {
+        if (!type) return false;
+        expressions.push_back(probe_argument_expression(*type));
+        arguments.push_back(expressions.back().get());
+    }
+    PickProbe probe;
+    const auto pick = pick_best(candidates, arguments, st, scope, nullptr,
+                                st.instance_registry(), &probe);
+    if (probe.undecided && undecided) *undecided = true;
+    const Declaration* winner = pick.concrete;
+    return winner && !probe.ambiguous && !winner->is_deleted && !probe_inaccessible(*winner)
+        && (!require_nothrow || function_is_nothrow(*winner->ast_node, st,
+                                                    winner->owning_scope, undecided));
 }
 
 bool probe_assign(const Node& target_type,
@@ -23816,9 +23878,26 @@ bool probe_assign(const Node& target_type,
         int r = conversion_rank(*u, *t, st, scope, scope,
                                   /*allow_udc=*/false,
                                   refbind::Category::Unknown);   // probe types
-        if (r == kRankIncompat) return false;
         // Built-in assignment is trivial + nothrow.
-        return true;
+        if (r != kRankIncompat) return true;
+        // A class source converts by its conversion function first
+        // ([expr.assign]/3, [conv.general]/3), an explicit one never.
+        if (require_trivial) return false;
+        const Scope* at = scope ? scope : &st.root();
+        const Declaration* source = class_instance_for_type(*u, st, at, st.instance_registry());
+        if (!source) source = probe_resolve_class_decl(*u, st, scope);
+        const ProbeRefShape shape = probe_ref_shape(source_type);
+        if (!source || source->template_decl_node || !source->ast_node || shape.is_volatile
+            || source->ast_node->kind != NodeKind::ClassDecl) return false;
+        const Declaration* conversion = nullptr;
+        bool open = false;
+        const bool found = user_conversion_exists(*u, source, *t, nullptr, st, at,
+            shape.is_ref && !shape.is_rvalue_ref, shape.is_const, /*to_lvalue_ref=*/false,
+            /*allow_explicit=*/false, &conversion, false, nullptr, nullptr, nullptr, &open);
+        if (open && undecided) *undecided = true;
+        return found && !open
+            && (!require_nothrow || (conversion && conversion->ast_node
+                && function_is_nothrow(*conversion->ast_node, st, conversion->owning_scope, undecided)));
     };
     if (t->kind == NodeKind::BuiltinType
         || t->kind == NodeKind::PointerType
@@ -24373,7 +24452,19 @@ bool probe_assign(const Node& target_type,
                          kRankUserConversion);
         }
     }
-    if (!settle(cands)) return false;
+    if (!settle(cands)) {
+        // `using B::operator=;` brings B's implicit operators as well
+        // ([namespace.udecl]/1), which are no declarations here.
+        const Declaration* source = undecided ? probe_resolve_class_decl(*u, st, scope) : nullptr;
+        for (auto& [_, decls] : body->by_name) {
+            for (const Declaration* op : decls) {
+                const Declaration* owner = source && op && op->owning_scope != body && assign_param(op)
+                    ? op->owning_scope->owning_decl : nullptr;
+                if (owner && (source == owner || is_derived_from(source, owner))) *undecided = true;
+            }
+        }
+        return false;
+    }
     return probe_selected_ok(cands, rank_assign, undecided);
 }
 
@@ -26849,6 +26940,130 @@ bool static_cast_provably_ill_formed(SymbolTable& st, const Node& cast,
         && class_has_no_conversion_function(*cls, 0, &st, registry);
 }
 
+// The type a trait would be asked about for the operand `e`: its type under
+// `&` or `&&` for its value category. Null when either is not known, or when
+// `e` is more than its type — a braced list, a null pointer constant.
+NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope) {
+    const Node& bare = *ast_helpers::peel_parens(&e);
+    if (e.is_pack || bare.kind == NodeKind::PackExpansion || bare.kind == NodeKind::InitList) return nullptr;
+    // `0` is a null pointer too, which its type does not say.
+    if (bare.kind == NodeKind::IntegerLit
+        && std::strtoull(std::string(bare.text).c_str(), nullptr, 0) == 0) return nullptr;
+    NodePtr t = infer_type(e, st, scope, st.instance_registry());
+    if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) return nullptr;
+    refbind::Category category = arg_category(e, t.get(), st, scope);
+    // A call not resolved yet is what its return type says ([expr.call]/13).
+    if (category == refbind::Category::Unknown && e.kind == NodeKind::CallExpr
+        && t->kind == NodeKind::ReferenceType) {
+        if (t->punct_id == PunctuatorId::Amp) category = refbind::Category::LValue;
+        if (t->punct_id == PunctuatorId::LogicalAnd) category = refbind::Category::XValue;
+    }
+    if (category == refbind::Category::Unknown) return nullptr;
+    if (t->kind == NodeKind::ReferenceType) {
+        if (t->children.empty() || !t->children[0]) return nullptr;
+        NodePtr referent = std::move(t->children[0]);
+        t = std::move(referent);
+    }
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = category == refbind::Category::LValue ? PunctuatorId::Amp
+                                                          : PunctuatorId::LogicalAnd;
+    ref->start_loc = e.start_loc;
+    ref->end_loc = e.end_loc;
+    ref->children.push_back(std::move(t));
+    return ref;
+}
+
+bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope* scope) {
+    if (e.kind != NodeKind::BinaryOp || e.punct_id != PunctuatorId::Assign
+        || e.children.size() != 2 || !e.children[0] || !e.children[1]
+        || e.is_dependent || tree_has_dependent_name_ref(e)) return false;
+    const NodePtr target = probed_operand_type(*e.children[0], st, scope);
+    const NodePtr source = probed_operand_type(*e.children[1], st, scope);
+    if (!target || !source) return false;
+    // From its own class or a derived one the implicit operators decide,
+    // which `assignment_provably_deleted` reads with access and cv.
+    const auto class_of = [&](const Node& t) {
+        const Node* named = unwrap_type_for_probe(&t);
+        return named ? class_decl_for_type(*named, st, scope, st.instance_registry()) : nullptr;
+    };
+    const Declaration* to = class_of(*target);
+    const Declaration* from = class_of(*source);
+    if (to && from && (to == from || is_derived_from(from, to))
+        && !probe_ref_shape(*target).is_const) return false;
+    bool undecided = false;
+    return !can_assign_type(*target, *source, st, scope, false, false, &undecided) && !undecided;
+}
+
+bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
+        || !call.children[1]
+        || (call.children[1]->kind != NodeKind::ArgList
+            && call.children[1]->kind != NodeKind::InitList)
+        || call.children[1]->children.empty()
+        || call.is_dependent || tree_has_dependent_name_ref(call)) return false;
+    const Node& type = *call.children[0];
+    const Node& args = *call.children[1];
+    const bool braced = args.kind == NodeKind::InitList;
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node* t = ast_helpers::peel_cv(&type);
+    if (t && (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName)) {
+        const Declaration* named = t->resolved_decl;
+        if (!named || (named->kind != DeclKind::Type && named->kind != DeclKind::TypeAlias)
+            || named->is_template) return false;
+        t = ast_helpers::peel_cv(peel_type_alias_chain(t, st, scope, registry));
+    }
+    if (!t) return false;
+    bool scalar = t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType
+        || (t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Void
+            && t->keyword_id != KeywordId::Auto);
+    const Declaration* cls = scalar ? nullptr : class_decl_for_type(*t, st, scope, registry);
+    scalar = scalar || (cls && cls->ast_node && cls->ast_node->kind == NodeKind::EnumDecl);
+    if (scalar) {
+        // One value at most ([expr.type.conv]/2, [dcl.init.list]/3.9).
+        for (const auto& a : args.children)
+            if (!a || a->is_pack || a->kind == NodeKind::PackExpansion) return false;
+        if (args.children.size() > 1) return true;
+        // `E{1}` may name a value of the enumeration ([dcl.init.list]/3.8).
+        if (cls && braced) return false;
+    } else if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->ast_node
+               || cls->ast_node->kind != NodeKind::ClassDecl) {
+        return false;
+    } else if (braced && semantics::is_aggregate_class(cls)) {
+        UnevaluatedOperandScope unevaluated(scope);
+        const ListConversion made = list_conversion(args, type, st, scope, scope, registry, /*direct=*/true);
+        return made.known && !made.error && made.rank == kRankIncompat;
+    } else if (braced) {
+        // `X{…}` first asks the constructors that take the list as a whole.
+        for (const Declaration* ctor : class_constructor_candidates(*cls, &st)) {
+            const Node* first = ctor ? ctor_param_type_at(*ctor, 0) : nullptr;
+            if (ctor && (ctor->is_template
+                    || (first && initializer_list_element(*first, st, ctor->owning_scope, registry))))
+                return false;
+        }
+    }
+    std::vector<NodePtr> owned;
+    std::vector<const Node*> types;
+    for (const auto& a : args.children) {
+        NodePtr at = a ? probed_operand_type(*a, st, scope) : nullptr;
+        if (!at) return false;
+        types.push_back(at.get());
+        owned.push_back(std::move(at));
+    }
+    // `bool{nullptr}` is direct-initialisation too ([conv.bool]).
+    if (scalar && t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Bool
+        && class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry) == nullptr) return false;
+    if (scalar && !braced) {
+        // `int(x)` is the cast `(int)x` ([expr.type.conv]/2), which can do
+        // more than initialise — except from a class.
+        const Declaration* from = class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry);
+        if (!from || !from->ast_node || from->ast_node->kind != NodeKind::ClassDecl) return false;
+    }
+    bool undecided = false;
+    return !can_construct_type(*t, types, st, scope, false, false, false, &undecided)
+        && !undecided;
+}
+
 const Declaration* pick_ctor_template(
         const std::vector<const Declaration*>& candidates,
         const std::vector<const Node*>& args,
@@ -28583,8 +28798,10 @@ const char* call_braced_initialization_error(SymbolTable& st,
             && !(named && named->kind == DeclKind::Type && !named->is_template)) return nullptr;
         UnevaluatedOperandScope unevaluated(scope);
         const ListConversion made = list_conversion(args, type, st, scope, scope,
-                                                    st.instance_registry());
-        return made.known ? made.error : nullptr;
+                                                    st.instance_registry(), /*direct=*/true);
+        if (made.known && made.error) return made.error;
+        return construction_provably_ill_formed(st, call, scope)
+            ? "no viable constructor for the initializer list" : nullptr;
     }
     bool has_braces = false;
     for (const auto& arg : args.children)

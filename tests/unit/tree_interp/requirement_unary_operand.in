@@ -1,0 +1,56 @@
+// [expr.unary.op], [expr.pre.incr], [expr.post.incr], [expr.sub],
+// [expr.cond]: a requirement naming one of these is satisfied only for an
+// operand the built-in operation or an operator function takes.
+struct Y { int v; };
+struct ToInt { operator int() const { return 1; } };
+struct ToPtr { operator int*() const { return nullptr; } };
+struct ToRef { int v; operator int&() { return v; } };
+struct ToBool { explicit operator bool() const { return true; } };
+struct It {
+    int& operator*();
+    It& operator++();
+    It operator++(int);
+    It& operator--() = delete;
+    It operator-() const;
+};
+struct Free {};
+int operator*(const Free&);
+Free& operator++(Free&);
+struct Der : It {};
+enum E { e0 };
+enum class Ec { a };
+template<class T> concept Deref = requires(T t) { *t; };
+template<class T> concept Minus = requires(T t) { -t; };
+template<class T> concept Plus = requires(T t) { +t; };
+template<class T> concept Flip = requires(T t) { ~t; };
+template<class T> concept Pre = requires(T t) { ++t; };
+template<class T> concept Post = requires(T t) { t++; };
+template<class T> concept Dec = requires(T t) { --t; };
+template<class T> concept Index = requires(T t) { t[0]; };
+template<class T> concept Cond = requires(T t) { t ? 1 : 2; };
+template<class T> concept Truth = requires(T t) { (bool)t; };
+using Null = decltype(nullptr);
+using Fn = int (*)();
+static_assert(Deref<int*> && Deref<const int*> && Deref<Fn> && Deref<int[3]> && Deref<ToPtr>);
+static_assert(Deref<It> && Deref<Der> && Deref<Free> && !Deref<const It>);
+static_assert(!Deref<int> && !Deref<Null> && !Deref<E> && !Deref<Y> && !Deref<ToInt> && !Deref<int Y::*>);
+static_assert(Minus<int> && Minus<double> && Minus<E> && Minus<ToInt> && Minus<const It>);
+static_assert(!Minus<int*> && !Minus<Ec> && !Minus<Y> && !Minus<Null> && !Minus<ToBool>);
+static_assert(Plus<int*> && Plus<Fn> && !Plus<Y> && !Plus<Ec>);
+static_assert(Flip<int> && Flip<E> && !Flip<double> && !Flip<int*> && !Flip<Y>);
+static_assert(Pre<int> && Pre<double> && Pre<int*> && Pre<It> && Pre<Free> && Pre<ToRef>);
+static_assert(!Pre<bool> && !Pre<const int> && !Pre<void*> && !Pre<E> && !Pre<Y> && !Pre<ToInt> && !Pre<const It>);
+static_assert(Post<int> && Post<It> && !Post<Free> && !Post<E> && !Post<Y> && !Post<const int&>);
+static_assert(Dec<int> && !Dec<It> && !Dec<Der> && !Dec<bool>);
+static_assert(Index<int*> && Index<int[3]> && Index<ToPtr> && !Index<int> && !Index<void*> && !Index<Y> && !Index<ToInt>);
+static_assert(Cond<int> && Cond<int*> && Cond<ToBool> && Cond<ToInt> && Cond<int Y::*> && !Cond<Ec> && !Cond<Y>);
+static_assert(Truth<Ec> && Truth<ToBool> && !Truth<Y>);
+template<class T> int read(T t) {
+    if constexpr (requires { *t; }) return *t;
+    else return -t;
+}
+int main() {
+    int i = 42;
+    if (read(&i) != 42) return 50;
+    return read(-42);
+}

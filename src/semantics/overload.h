@@ -454,6 +454,13 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
 bool static_cast_provably_ill_formed(SymbolTable& st, const Node& cast,
                                      const Scope* scope);
 
+// `X(args)` naming a non-aggregate class `X` no constructor of which takes
+// the arguments ([expr.type.conv]/2). False = valid or unknown.
+bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope);
+// `a = b`: no assignment operator, built-in or declared, takes `b`
+// ([expr.assign], [over.assign]). False = valid or unknown.
+bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope* scope);
+
 // A selected call's braced argument is provably ill-formed (including
 // narrowing). Null means valid or not yet decidable; shared with SFINAE.
 const char* call_braced_initialization_error(SymbolTable& st,

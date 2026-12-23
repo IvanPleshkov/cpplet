@@ -1,0 +1,39 @@
+// [expr.assign], [over.assign]: `t = u;` in a requirement needs a built-in
+// assignment the operand converts to, or an operator function; a conversion
+// function of the right operand counts, an explicit one does not.
+template<class T> T&& dv();
+struct Y { int v; };
+struct D : Y {};
+struct ToInt { operator int() const { return 42; } };
+struct ToPtr { operator int*() const { return nullptr; } };
+struct Explicit { explicit operator int() const { return 1; } };
+struct FromInt { int v; FromInt& operator=(int i) { v = i; return *this; } };
+struct Conv { Conv(int) {} };
+struct Base { int v; Base& operator=(int i) { v = i; return *this; } };
+struct Using : Base { using Base::operator=; };
+struct Hides : Base {};
+enum E { e0 };
+template<class T, class U> concept Sets = requires(T t, U u) { t = u; };
+template<class T, class U> concept SetsValue = requires { dv<T&>() = dv<U>(); };
+static_assert(Sets<int, double> && Sets<int, E> && Sets<int*, decltype(nullptr)> && Sets<const int*, int*>);
+static_assert(!Sets<int, int*> && !Sets<int*, int> && !Sets<int*, const int*> && !Sets<E, int> && !Sets<const int, int>);
+static_assert(Sets<int, ToInt> && Sets<double, ToInt> && Sets<int*, ToPtr> && Sets<bool, ToPtr>);
+static_assert(!Sets<int, Explicit> && !Sets<int*, ToInt> && !Sets<int, Y> && !Sets<int, ToPtr>);
+static_assert(Sets<Y, Y> && Sets<Y, D> && !Sets<D, Y> && !Sets<Y, int> && !Sets<const Y, Y>);
+static_assert(Sets<FromInt, int> && Sets<FromInt, ToInt> && !Sets<FromInt, Y> && Sets<Conv, int> && !Sets<Conv, Y>);
+static_assert(Sets<Using, int> && Sets<Using, Base> && !Sets<Hides, int> && !Sets<Hides, Base>);
+static_assert(SetsValue<int, ToInt> && !SetsValue<int, Y> && !SetsValue<const int, int> && SetsValue<Y, D>);
+static_assert(__is_assignable(int&, ToInt) && __is_assignable(int*&, ToPtr&) && !__is_assignable(int&, Explicit));
+static_assert(!__is_assignable(int&, Y) && !__is_assignable(int, ToInt) && !__is_trivially_assignable(int&, ToInt));
+template<class T, class U> int assign(T& t, U u) {
+    if constexpr (requires { t = u; }) { t = u; return 1; }
+    else return 0;
+}
+int main() {
+    int i = 0;
+    if (!assign(i, ToInt{}) || i != 42) return 50;
+    if (assign(i, Y{1})) return 51;
+    Using d{};
+    if (!assign(d, 5) || d.v != 5) return 52;
+    return i;
+}

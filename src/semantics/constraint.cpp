@@ -1453,6 +1453,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                                                 const_cast<Scope*>(eval_scope))) {
             return false;
         }
+        if (e.kind == NodeKind::CallExpr
+            && construction_provably_ill_formed(st, e, eval_scope)) {
+            return false;
+        }
         // #3068 — `static_cast<const char*>(v)` from a class with no
         // conversion function: no direct-initialisation can exist.
         if (e.kind == NodeKind::NamedCast
@@ -1513,37 +1517,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                           == LogicalNotVerdict::IllFormed)
                 return false;
         }
-        if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
-            && e.children[0]
-            && (e.punct_id == PunctuatorId::Minus
-                || e.punct_id == PunctuatorId::Tilde
-                || e.punct_id == PunctuatorId::Plus)) {
-            NodePtr ot = infer_type(*e.children[0], st, eval_scope);
-            const Node* b = ot ? peel_ref_cv(ot.get()) : nullptr;
-            if (b && (b->kind == NodeKind::NameRef
-                      || b->kind == NodeKind::QualifiedName)) {
-                b = peel_ref_cv(peel_type_alias_chain(b, st, eval_scope,
-                                                      nullptr));
-            }
-            const Declaration* ed = b ? b->resolved_decl : nullptr;
-            if (!ed && b && b->kind == NodeKind::QualifiedName
-                && !b->children.empty() && b->children.back())
-                ed = b->children.back()->resolved_decl;
-            if (ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl
-                && (ed->ast_node->keyword_id == KeywordId::Class
-                    || ed->ast_node->keyword_id == KeywordId::Struct)) {
-                const std::string key =
-                    "operator" + std::string(punct_spelling(e.punct_id));
-                // The operator resolution's own candidate assembly
-                // (members cannot apply: an enumeration has none).
-                const OperatorCandidates cands = operator_candidates(
-                    st, std::vector<const Node*>{e.children[0].get()},
-                    eval_scope, key, nullptr,
-                    definition_scope ? &e : nullptr);
-                const bool candidate = !cands.complete || cands.any_viable;
-                if (!candidate) return false;
-            }
-        }
+        if (assignment_provably_ill_formed(st, e, eval_scope)) return false;
+        if (operand_provably_unusable(e, st, eval_scope, st.instance_registry(),
+                                      definition_scope ? &e : nullptr)) return false;
         if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
             && e.children[0] && e.children[1]) {
             static const PunctuatorId kProbed[] = {

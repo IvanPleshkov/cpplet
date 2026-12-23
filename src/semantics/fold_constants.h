@@ -574,7 +574,8 @@ std::optional<bool> if_constexpr_condition(const Node& if_stmt, SymbolTable& st,
 // intrinsic fold that turns `__is_same(int, int)` into a literal.
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
-                                          SymbolTable& st);
+                                          SymbolTable& st,
+                                          bool final_pass = false);
 
 // #2124 — the instance half of the above, restricted to the registry
 // entries at index >= `from`.

@@ -112,6 +112,14 @@ NodePtr infer_this_type(const Node& source, const Scope* scope);
 // SFINAE oracle (constraint.cpp) prunes on IllFormed alone.
 enum class LogicalNotVerdict { Builtin, BuiltinIfWellFormed, IllFormed, Undecided };
 
+// `*e`, `+e`, `-e`, `~e`, `++e`, `--e`, `e++`, `e--`, `a[i]` or `e ? … : …`
+// (this node, not its operands): is the operand's type one that neither the
+// built-in operation nor an operator function takes? One-sided: false is
+// "valid or unknown". `definition_point` as in `operator_candidates`.
+bool operand_provably_unusable(const Node& e, SymbolTable& st, const Scope* scope,
+                               const InstanceRegistry* registry,
+                               const Node* definition_point = nullptr);
+
 // w118 r7 / #2509 — could a non-member operator function `op` taking `n`
 // arguments be declared ANYWHERE in the TU (namespace or block scope, a
 // template, a friend — hidden ones included)? Over-approximates both halves

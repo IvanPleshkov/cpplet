@@ -5417,6 +5417,11 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
     return false;
 }
 
+// Set while the bodies of instances are read, and while the tree is the one
+// the lowering is about to read.
+thread_local bool g_if_constexpr_in_instance = false;
+thread_local bool g_if_constexpr_final = false;
+
 // #876 — `if constexpr (C<T>)`, where the condition is a CONCEPT-ID
 // rather than an integral constant expression. `try_fold_constant`
 // only knows literals and arithmetic, so such a condition never
@@ -5442,10 +5447,12 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
 //     instantiation;
 //   * a TemplateId whose head names no reachable concept (a class or
 //     variable template) is refused by `evaluate_concept_id_to_bool`;
-//   * a bare `requires { … }` in condition position is deliberately
-//     NOT handled: its dependent-ness is carried by the TYPES of the
-//     names in its body, which `tree_has_dependent_name_ref` cannot
-//     see, so a pattern could not be told from an instance.
+//   * a bare `requires { … }` is read in an INSTANCE only: its
+//     dependent-ness is carried by the TYPES of the names in its body,
+//     which `tree_has_dependent_name_ref` cannot see, so a pattern could
+//     not be told from an instance. "Unsatisfied" is a proof; the
+//     permissive "satisfied" counts at the last pass, where the lowering
+//     would answer the same.
 bool constraint_condition_verdict(const Node& n, SymbolTable& st,
                                    const Scope* scope, bool& taken) {
     switch (n.kind) {
@@ -5504,6 +5511,13 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             // result; an unread member must not discard either arm.
             const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
             if (result.undecided) return false;
+            taken = result.satisfied;
+            return true;
+        }
+        case NodeKind::RequiresExpr: {
+            if (!g_if_constexpr_in_instance || tree_has_dependent_name_ref(n)) return false;
+            const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
+            if (result.undecided || (result.satisfied && !g_if_constexpr_final)) return false;
             taken = result.satisfied;
             return true;
         }
@@ -5762,7 +5776,6 @@ void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
 // closures of the lambdas in it are never built ([stmt.if]/2). Outside a
 // templated entity a discarded statement is still fully checked, and its
 // closures are lowered for their diagnostics (#1735 c8 r4).
-thread_local bool g_if_constexpr_in_instance = false;
 
 void note_lambda_tags(const Node& n, SymbolTable& st) {
     if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
@@ -5935,11 +5948,14 @@ void evaluate_if_constexpr_literal_conditions(Node& tree,
 
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
-                                          SymbolTable& st) {
+                                          SymbolTable& st, bool final_pass) {
+    const bool saved = g_if_constexpr_final;
+    g_if_constexpr_final = final_pass;
     fold_noexcept_operator_in_instances(registry, st, registry.entries().size(), &root);
     DiscardedStatements discarded(st);
     evaluate_if_constexpr(root, st);
     evaluate_if_constexpr_in_registry_tail(registry, st, 0);
+    g_if_constexpr_final = saved;
 }
 
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,

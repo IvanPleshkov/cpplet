@@ -1,0 +1,47 @@
+// [expr.type.conv]/2, [expr.prim.req.simple]: `X(t);`, `X{t};` and `T(u);` in
+// a requirement are satisfied only when a constructor takes the arguments —
+// and are expressions there, never declarations.
+template<class T> T&& dv();
+struct Y { int v; };
+struct D : Y {};
+struct Z { operator int() const { return 1; } };
+struct X { int v; X(int a) : v(a) {} X(int*, int) : v(0) {} };
+struct Ex { explicit Ex(int) {} explicit Ex(char*) {} };
+struct Any { Any(...) {} };
+struct Ref { Ref(Y&) {} };
+struct Outer { Outer(Ex) {} };
+template<class T> concept Paren = requires(T t) { X(t); };
+template<class T> concept Brace = requires(T t) { X{t}; };
+template<class T> concept Value = requires { X(dv<T>()); };
+template<class T> concept Two = requires(T t) { X(nullptr, t); };
+static_assert(Paren<int> && Paren<long> && Paren<X> && Paren<Z> && !Paren<Y> && !Paren<int*>);
+static_assert(Brace<int> && Brace<X> && !Brace<Y> && !Brace<double>);
+static_assert(Value<int> && Value<Z> && !Value<Y> && !Value<char*>);
+static_assert(Two<int> && Two<Z> && !Two<Y>);
+template<class T, class U> concept Makes = requires(U u) { T(u); };
+template<class T, class U> concept Lists = requires(U u) { T{u}; };
+template<class T, class U> concept Pair = requires(U u) { T(u, u); };
+// `T{u}` is direct-initialisation: an explicit constructor takes part.
+static_assert(Lists<Ex, int> && Lists<Ex, char*> && !Lists<Ex, Y> && Makes<Ex, int>);
+template<class T> concept Nested = requires(T i) { Outer{{i}}; };
+template<class T> concept Rvalue = requires { Ref(dv<T>()); };
+static_assert(!Nested<int> && !Rvalue<Y>);
+static_assert(Makes<Any, Y> && Makes<Any, int> && Lists<Any, D>);
+static_assert(Makes<Ref, Y>);
+static_assert(Makes<Y, D> && Lists<Y, D> && Lists<Y, int> && !Lists<Y, int*> && !Pair<Y, int>);
+static_assert(Makes<int, Z> && !Makes<int, Y> && !Pair<int, int> && !Pair<int*, int*>);
+static_assert(__is_constructible(X, Z) && __is_constructible(Any, int) && !__is_constructible(X, Y));
+template<class T> int in_body(T t) {
+    if constexpr (requires { X(t); }) return X(t).v;
+    else return -1;
+}
+int take(Y) { return 1; }
+int take(int) { return 2; }
+int main() {
+    if (in_body(7) != 7) return 50;
+    if (in_body(Y{1}) != -1) return 51;
+    if (in_body(Z{}) != 1) return 52;
+    D d{};
+    if (take({d}) != 1) return 53;
+    return 42;
+}

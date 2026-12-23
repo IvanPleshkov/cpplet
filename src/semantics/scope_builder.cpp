@@ -2000,12 +2000,18 @@ void reread_function_typed_member(SymbolTable& st, const Node& member,
     mut.is_noexcept = is_noexcept;
 }
 
+// The requirement-body being visited: its braces hold requirements, never
+// declarations ([expr.prim.req.general]/1).
+thread_local const Node* g_requirement_body = nullptr;
+
 void visit_children(SymbolTable& st, const Node& node, Scope* current) {
     // [basic.scope.pdecl]/7: the smallest enclosing namespace or BLOCK.
     const bool ns_level = node.kind == NodeKind::Root
                           || node.kind == NodeKind::NamespaceBody
-                          || node.kind == NodeKind::Block;
+                          || (node.kind == NodeKind::Block && &node != g_requirement_body);
     for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (node.kind == NodeKind::RequiresExpr && node.children[i]
+            && node.children[i]->kind == NodeKind::Block) g_requirement_body = node.children[i].get();
         if (ns_level) {
             reread_typename_call_as_declaration(st, node, i, current);
             reread_value_paren_declarator(st, node, i, current);

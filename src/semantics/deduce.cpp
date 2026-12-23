@@ -1,4 +1,5 @@
 #include "semantics/deduce.h"
+#include "semantics/bind_capture_types.h"
 
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
@@ -4930,6 +4931,243 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
     return V::BuiltinIfWellFormed;
 }
 
+namespace {
+
+// The operand types the built-in unary operators, subscripting and a
+// condition tell apart ([expr.unary.op], [expr.pre.incr], [expr.post.incr],
+// [expr.sub], [conv.bool]).
+enum class OperandClass {
+    Unknown, Integer, Bool, Floating, Nullptr, ObjectPointer, VoidPointer,
+    FunctionPointer, MemberPointer, Array, Function, UnscopedEnum, ScopedEnum, Class,
+};
+struct OperandType {
+    OperandClass kind = OperandClass::Unknown;
+    bool is_const = false;
+    bool is_reference = false;
+    const Declaration* cls = nullptr;
+};
+
+OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scope,
+                               const InstanceRegistry* registry) {
+    OperandType out;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) {
+            // A top-level `const` above a reference qualifies nothing.
+            if (t->kind == NodeKind::ReferenceType) {
+                out.is_const = false;
+                out.is_reference = true;
+            }
+            else if (t->keyword_id == KeywordId::Const) out.is_const = true;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        const Node* peeled = peel_type_alias_chain(t, st, scope, registry);
+        if (!peeled || peeled == t) break;
+        t = peeled;
+    }
+    if (!t) return out;
+    using K = OperandClass;
+    switch (t->kind) {
+    case NodeKind::BuiltinType:
+        if (t->keyword_id == KeywordId::Void || t->keyword_id == KeywordId::Auto) return out;
+        out.kind = t->keyword_id == KeywordId::Bool ? K::Bool
+                 : t->keyword_id == KeywordId::Nullptr ? K::Nullptr
+                 : semantics::int_kind_of(*t) ? K::Integer
+                 : semantics::float_kind_of(*t, st.target_info()) ? K::Floating : K::Unknown;
+        return out;
+    case NodeKind::PointerType: {
+        const OperandType to = t->children.empty() ? OperandType{}
+            : operand_type_class(t->children[0].get(), st, scope, registry);
+        const Node* pointee = t->children.empty() ? nullptr : ast_helpers::peel_cv(t->children[0].get());
+        const Node* named = pointee ? ast_helpers::peel_cv(peel_type_alias_chain(pointee, st, scope, registry)) : nullptr;
+        out.kind = !named ? K::Unknown
+                 : named->kind == NodeKind::BuiltinType && named->keyword_id == KeywordId::Void ? K::VoidPointer
+                 : to.kind == K::Function ? K::FunctionPointer : K::ObjectPointer;
+        return out;
+    }
+    case NodeKind::DecltypeExpr:
+        if (t->children.size() == 1 && t->children[0] && t->children[0]->kind == NodeKind::NullPtrLit)
+            out.kind = K::Nullptr;
+        return out;
+    case NodeKind::MemberPointerType: out.kind = K::MemberPointer; return out;
+    case NodeKind::ArrayType: out.kind = K::Array; return out;
+    case NodeKind::FunctionType: out.kind = K::Function; return out;
+    case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: break;
+    default: return out;
+    }
+    if (const Node* en = enum_decl_named_by_type(t)) {
+        out.kind = en->keyword_id == KeywordId::Class || en->keyword_id == KeywordId::Struct
+            ? K::ScopedEnum : K::UnscopedEnum;
+        return out;
+    }
+    const Declaration* cls = resolve_class_decl_for_type(t, st, scope, registry);
+    if (cls && cls->kind == DeclKind::Type && !cls->is_template && cls->introduced_scope
+        && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl
+        && !class_has_unfolded_operator_member(cls)) {
+        out.kind = K::Class;
+        out.cls = cls;
+    }
+    return out;
+}
+
+enum class OperandUse {
+    Dereference, Plus, Minus, Complement, Step, Condition,
+    SubscriptBase, SubscriptIndex,   // the two sides of `a[i]`
+};
+
+// Does the built-in operation take an operand of type `t`? A class: could
+// one of its conversion functions, hidden or not, yield such a type?
+// True for anything not known.
+bool built_in_may_take(const OperandType& t, OperandUse use, SymbolTable& st,
+                       const InstanceRegistry* registry) {
+    using K = OperandClass;
+    using U = OperandUse;
+    switch (t.kind) {
+    case K::Unknown: return true;
+    case K::Integer:
+        return use != U::Dereference && use != U::SubscriptBase && !(use == U::Step && t.is_const);
+    case K::Bool: return use != U::Dereference && use != U::SubscriptBase && use != U::Step;
+    case K::Floating:
+        return use == U::Plus || use == U::Minus || use == U::Condition
+            || (use == U::Step && !t.is_const);
+    case K::Nullptr: case K::MemberPointer: return use == U::Condition;
+    case K::VoidPointer: return use == U::Condition || use == U::Plus;
+    case K::FunctionPointer: case K::Function:
+        return use == U::Condition || use == U::Plus || use == U::Dereference;
+    case K::ObjectPointer:
+        return use != U::Minus && use != U::Complement && use != U::SubscriptIndex
+            && !(use == U::Step && t.is_const);
+    // A parameter declared as an array is a pointer, which its type here
+    // does not say.
+    case K::Array: return use != U::Minus && use != U::Complement && use != U::SubscriptIndex;
+    case K::UnscopedEnum:
+        return use != U::Dereference && use != U::SubscriptBase && use != U::Step;
+    case K::ScopedEnum: return false;
+    case K::Class: break;
+    }
+    std::vector<const Declaration*> todo{t.cls}, seen;
+    while (!todo.empty()) {
+        const Declaration* c = todo.back();
+        todo.pop_back();
+        if (!c || !c->introduced_scope || c->is_template || seen.size() >= 64
+            || class_has_unfolded_operator_member(c)
+            || (c->ast_node && is_closure_class_decl(*c->ast_node))) return true;
+        if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+        seen.push_back(c);
+        for (const auto& [name, decls] : c->introduced_scope->by_name) {
+            if (name.substr(0, 9) != "operator " || name.substr(9, 3) == "new"
+                || name.substr(9, 6) == "delete") continue;
+            for (const Declaration* d : decls) {
+                if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
+                const Node* target = nullptr;
+                for (const auto& child : d->ast_node->children)
+                    if (child && child->kind == NodeKind::OperatorName)
+                        target = conv_target_of_operator_name(*child);
+                if (d->is_template || !target) return true;
+                OperandType yields = operand_type_class(target, st, c->introduced_scope, registry);
+                // One user-defined conversion only ([over.best.ics]/4).
+                if (yields.kind == K::Class) continue;
+                // An explicit one reaches a condition only, as `bool`
+                // ([over.match.conv]/1.1).
+                if (d->is_explicit && use != U::Condition) continue;
+                // `++` needs the lvalue a reference is.
+                if (use == U::Step && yields.kind != K::Unknown && !yields.is_reference) continue;
+                if (built_in_may_take(yields, use, st, registry)) return true;
+            }
+        }
+        for (const Declaration* base : c->bases) todo.push_back(base);
+    }
+    return false;
+}
+
+}  // namespace
+
+// See deduce.h.
+bool operand_provably_unusable(const Node& e, SymbolTable& st, const Scope* scope,
+                               const InstanceRegistry* registry, const Node* definition_point) {
+    if (e.resolved_decl || e.children.empty() || !e.children[0]) return false;
+    using U = OperandUse;
+    U use = U::Condition;
+    std::string name;
+    std::vector<const Node*> args{e.children[0].get()};
+    auto zero = std::make_unique<Node>();
+    zero->kind = NodeKind::IntegerLit;
+    zero->start_loc = e.start_loc;
+    zero->end_loc = e.end_loc;
+    switch (e.kind) {
+    case NodeKind::UnaryOp:
+        if (e.children.size() != 1) return false;
+        switch (e.punct_id) {
+        case PunctuatorId::Star: use = U::Dereference; break;
+        case PunctuatorId::Plus: use = U::Plus; break;
+        case PunctuatorId::Minus: use = U::Minus; break;
+        case PunctuatorId::Tilde: use = U::Complement; break;
+        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus: use = U::Step; break;
+        default: return false;
+        }
+        name = "operator" + std::string(punct_spelling(e.punct_id));
+        break;
+    case NodeKind::PostfixUnaryOp:
+        if (e.children.size() != 1 || (e.punct_id != PunctuatorId::PlusPlus
+                                       && e.punct_id != PunctuatorId::MinusMinus)) return false;
+        use = U::Step;
+        name = "operator" + std::string(punct_spelling(e.punct_id));
+        args.push_back(zero.get());
+        break;
+    case NodeKind::SubscriptExpr:
+        if (e.children.size() != 2 || !e.children[1]) return false;
+        use = U::SubscriptBase;
+        break;
+    case NodeKind::TernaryExpr: break;
+    case NodeKind::CastExpr:
+        // `(bool)x` converts a class as `bool b(x)` does; a scoped
+        // enumeration too ([expr.static.cast]/9).
+        if (e.children.size() != 2 || !e.children[1] || e.children[0]->kind != NodeKind::BuiltinType
+            || e.children[0]->keyword_id != KeywordId::Bool) return false;
+        args[0] = e.children[1].get();
+        break;
+    default: return false;
+    }
+    const auto type_of = [&](const Node& operand) {
+        NodePtr t = infer_type(operand, st, scope, registry);
+        if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) return OperandType{};
+        return operand_type_class(t.get(), st, scope, registry);
+    };
+    const OperandType t = type_of(*args[0]);
+    if (e.kind == NodeKind::CastExpr && t.kind == OperandClass::ScopedEnum) return false;
+    if (use == U::SubscriptBase) {
+        const OperandType i = type_of(*e.children[1]);
+        if (t.kind == OperandClass::Unknown || i.kind == OperandClass::Unknown) return false;
+        const auto fits = [&](const OperandType& base, const OperandType& index) {
+            return built_in_may_take(base, U::SubscriptBase, st, registry)
+                && built_in_may_take(index, U::SubscriptIndex, st, registry);
+        };
+        // `a[i]` is `i[a]` ([expr.sub]/2).
+        if (fits(t, i) || fits(i, t)) return false;
+        if (t.kind != OperandClass::Class) return true;
+        const OperatorCandidates own = operator_candidates(st, args, scope, "operator[]", registry);
+        return own.complete && own.members.empty();
+    }
+    if (built_in_may_take(t, use, st, registry)) return false;
+    if (use == U::Condition) return true;
+    // Only a class or an enumeration has operator functions
+    // ([over.match.oper]/1).
+    if (t.kind != OperandClass::Class && t.kind != OperandClass::UnscopedEnum
+        && t.kind != OperandClass::ScopedEnum) return true;
+    const OperatorCandidates cands =
+        operator_candidates(st, args, scope, name, registry, definition_point);
+    if (!cands.complete) return false;
+    if (!cands.any_viable) return true;
+    // Members alone, each deleted or one a const operand cannot call.
+    return !cands.any_non_member_viable
+        && std::all_of(cands.members.begin(), cands.members.end(), [&](const Declaration* d) {
+               return d->is_deleted
+                   || (t.is_const && !d->is_static_member && !d->is_const_method && d->ast_node
+                       && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)
+                       && !ast_helpers::has_explicit_object_parameter(*d->ast_node));
+           });
+}
+
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
     // #1703 — a `this` the USER wrote inside a hoisted closure class is
     // the enclosing object's: [expr.prim.lambda.closure]/12 types `this`
@@ -5587,6 +5825,48 @@ NodePtr infer_initializer_list_type(const Node& expr, SymbolTable& st,
 // type is handed back, a cv-qualifier over a reference alias is not
 // part of the type. The arms keep their own call (it peels in the
 // declaration's scope); this is the backstop in the asker's.
+// `f<A, B>()` before overload resolution pins it: `f` is one function
+// template without parameters and the list gives every template argument,
+// so nothing is deduced or chosen — the return type under the arguments.
+static NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st) {
+    if (call.children.size() != 2 || !call.children[0] || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList || !call.children[1]->children.empty()) return nullptr;
+    const Node& callee = *call.children[0];
+    if (callee.kind != NodeKind::TemplateId || callee.resolved_decl || callee.children.size() != 2
+        || !callee.children[0] || !callee.children[1]) return nullptr;
+    const Node* head = callee.children[0].get();
+    if (!head->resolved_decl && head->kind == NodeKind::QualifiedName && !head->children.empty()
+        && head->children.back()) head = head->children.back().get();
+    const Declaration* f = head->resolved_decl;
+    if (!f || f->kind != DeclKind::Function || !f->is_template || !f->template_decl_node
+        || f->associated_constraints() || f->template_decl_node->children.empty()
+        || !f->template_decl_node->children[0]) return nullptr;
+    const Node& params = *f->template_decl_node->children[0];
+    const auto& args = callee.children[1]->children;
+    const Node* fn = f->ast_node;
+    if (params.kind != NodeKind::TemplateParamList || params.children.size() != args.size() || !fn
+        || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
+        || fn->children.size() < 3 || !fn->children[0] || !fn->children[2]
+        || fn->children[2]->kind != NodeKind::ParamList || !fn->children[2]->children.empty()
+        || type_contains_auto_anchor(*fn->children[0])) return nullptr;
+    SubstitutionMap mapping;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* p = params.children[i].get();
+        if (!p || !args[i] || p->kind != NodeKind::TemplateTypeParam || p->is_pack || p->children.empty()
+            || !p->children[0] || p->children[0]->kind != NodeKind::NameRef
+            || args[i]->kind == NodeKind::PackExpansion || tree_has_dependent_name_ref(*args[i])) return nullptr;
+        mapping[p->children[0]->text] = args[i].get();
+    }
+    SubstitutionResult sub = substitute(*fn->children[0], mapping, st.target_info());
+    if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)
+        || type_contains_auto_anchor(*sub.tree)) return nullptr;
+    // An alias template or a member type is read once the call is pinned.
+    const Node* named = ast_helpers::peel_cv(sub.tree.get());
+    return named && (named->kind == NodeKind::ReferenceType || named->kind == NodeKind::PointerType
+                     || named->kind == NodeKind::BuiltinType || named->kind == NodeKind::NameRef)
+        ? std::move(sub.tree) : nullptr;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -6074,6 +6354,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
         case NodeKind::PostfixUnaryOp:
         case NodeKind::SubscriptExpr:
         case NodeKind::CommaExpr: {
+            if (expr.kind == NodeKind::CallExpr && !expr.resolved_decl) {
+                if (NodePtr t = explicit_nullary_call_type(expr, st)) return t;
+            }
             if (expr.kind == NodeKind::CommaExpr
                 && !value_category::is_overloaded_comma(expr)) {
                 // c6f7 — [expr.comma]/1: "The type and value of the result

@@ -2005,7 +2005,7 @@ int Compiler::run_pipeline(Stage stop) {
     // the lowerer share one evaluator (`evaluate_concept_id_to_bool`)
     // and now also one input.
     STEP("evaluate_if_constexpr#final",
-         semantics::evaluate_if_constexpr_with_instances(*root, registry, st));
+         semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true));
 
     // #2182: auto reference deduction can reveal const qualification only
     // after PRE. Recheck the root's existing diagnostic ownership after the
@@ -2069,7 +2069,7 @@ int Compiler::run_pipeline(Stage stop) {
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
         semantics::drain_var_template_objects(*root, st);   // #2791
-        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st); });
+        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
