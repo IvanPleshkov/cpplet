@@ -152,6 +152,7 @@ public:
     // so its TU no longer declares the NAME through it. Lookup keeps
     // `d` itself visible to its own TU through `tu_local_index`.
     void unnote_tu_declares(Declaration* d);
+    const std::vector<std::uint32_t>* tus_dropping(const Scope& s, std::string_view name) const;
     // #1837 — true when `n` stands for SEVERAL TUs' definitions: the
     // ProgramMerger kept it and dropped another TU's identical copy
     // (`shared_nodes`, handed over by `begin_tu_name_tracking`). False

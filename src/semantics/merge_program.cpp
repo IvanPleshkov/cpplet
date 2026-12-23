@@ -319,6 +319,20 @@ Entity classify(const Node& top, const std::string& path,
             e.name = std::string(last_name_ref(*nm));
             break;
         }
+        case NodeKind::FuncDecl:
+        case NodeKind::DeductionGuide: {
+            // A function declaration, like a forward declaration of a
+            // class, never conflicts; the same one from the same header in
+            // every TU is one ([basic.def]/1). Kept, each would lengthen
+            // every candidate list of its name by the number of TUs.
+            e.bucket = Entity::Bucket::Opaque;
+            e.key = path;
+            e.key += "opaque-fn:";
+            e.key += spell(top);
+            const Node* name = child_at(*cur, cur->kind == NodeKind::FuncDecl ? 1 : 0);
+            if (name) e.name = std::string(last_name_ref(*name));
+            break;
+        }
         case NodeKind::EnumDecl:
         case NodeKind::ConceptDecl: {
             // The parse tree can't reliably split declaration from

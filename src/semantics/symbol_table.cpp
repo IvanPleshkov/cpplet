@@ -99,6 +99,26 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     return raw;
 }
 
+// The TUs whose copy of a declaration of `name` in `s` the merge dropped.
+const std::vector<std::uint32_t>* SymbolTable::tus_dropping(const Scope& s,
+                                                            std::string_view name) const {
+    if (tu_dropped_names_.empty()) return nullptr;
+    // The key spells the scope the way the merger's walk does
+    // (`a::b::` + name).
+    std::vector<std::string_view> path;
+    for (const Scope* p = &s; p && p->kind == ScopeKind::Namespace; p = p->parent) {
+        path.push_back(p->name);
+    }
+    std::string key;
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        key += *it;
+        key += "::";
+    }
+    key += name;
+    auto d = tu_dropped_names_.find(key);
+    return d == tu_dropped_names_.end() ? nullptr : &d->second;
+}
+
 const TuSet* SymbolTable::note_tu_declares(Scope* s, std::string_view name,
                                           const Node* node) {
     if (!track_tu_names_ || !s) return nullptr;
@@ -113,24 +133,9 @@ const TuSet* SymbolTable::note_tu_declares(Scope* s, std::string_view name,
     if (found == names.end()) {
         found = names.emplace(std::string(name), TuSet{}).first;
         // First sight of the name here: fold in the TUs whose copy of a
-        // definition of it the merge dropped. The key spells the scope
-        // the way the merger's walk does (`a::b::` + name).
-        if (!tu_dropped_names_.empty()) {
-            std::vector<std::string_view> path;
-            for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
-                 p = p->parent) {
-                path.push_back(p->name);
-            }
-            std::string key;
-            for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                key += *it;
-                key += "::";
-            }
-            key += name;
-            auto d = tu_dropped_names_.find(key);
-            if (d != tu_dropped_names_.end()) {
-                for (std::uint32_t tu : d->second) found->second.add(tu);
-            }
+        // declaration of it the merge dropped.
+        if (const std::vector<std::uint32_t>* dropped = tus_dropping(*s, name)) {
+            for (std::uint32_t tu : *dropped) found->second.add(tu);
         }
     }
     TuSet& set = found->second;
@@ -150,8 +155,15 @@ const TuSet* SymbolTable::note_tu_declares(Scope* s, std::string_view name,
 
 void SymbolTable::unnote_tu_declares(Declaration* d) {
     if (!d || !d->ns_name_tus || !d->ast_node) return;
-    // The set lives in `ns_name_tus_`, which this table owns.
-    const_cast<TuSet*>(d->ns_name_tus)->remove(d->ast_node->tu_index);
+    const std::uint32_t tu = d->ast_node->tu_index;
+    // The TU may declare the name a second time, in a copy the merge
+    // dropped (a header's `int f(long);` beside its own `static int f(int)`).
+    const std::vector<std::uint32_t>* dropped =
+        d->owning_scope ? tus_dropping(*d->owning_scope, d->name) : nullptr;
+    if (!dropped || std::find(dropped->begin(), dropped->end(), tu) == dropped->end()) {
+        // The set lives in `ns_name_tus_`, which this table owns.
+        const_cast<TuSet*>(d->ns_name_tus)->remove(tu);
+    }
     d->ns_name_tus = nullptr;
 }
 

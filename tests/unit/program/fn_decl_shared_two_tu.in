@@ -1,0 +1,15 @@
+// A function declaration that a header brings into two translation units is
+// kept once, and still declares its name in both: also in the one that adds an
+// internal overload of the same name.
+#include "aux_fn_decl_shared.h"
+int f_shared(long) { return 2; }
+int f_shared(long, int b, int c) { return b + c; }
+template <class T> int t_shared(T) { return sizeof(T); }
+
+int main() {
+    if (f_shared(1L, 5) != 8) return 50;
+    if (t_shared('c') != 1) return 51;
+    if (g_shared(1) != 4) return 52;
+    if (int n = other()) return 60 + n;
+    return 42;
+}

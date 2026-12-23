@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstddef>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -1599,34 +1600,42 @@ void process_decl_list(ChildList& decls,
 // `scope` is every declaration list of the namespace `n` belongs to
 // (all reopenings, found from the root by name); a namespace the walk
 // cannot name (an anonymous one) keeps just its own list.
+// `scopes` keeps the lists found, by path: a merged program reopens a
+// namespace in every translation unit, and no merge moves a namespace.
+using NamespaceLists = std::map<std::vector<std::string_view>, std::vector<ChildList*>>;
 void walk(Node& n, Node& root, std::vector<std::string_view>& ns_path,
-          bool ns_named, const std::set<std::string>& spec_leaves) {
+          bool ns_named, const std::set<std::string>& spec_leaves, NamespaceLists& scopes) {
     if (n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody) {
-        std::vector<ChildList*> scope{&root.children};
-        for (std::string_view name : ns_path) {
-            std::vector<ChildList*> next;
-            Node* cls = nullptr;
-            if (!ns_named || !step_plain_name(scope, name, next, cls) || cls) {
-                next.clear();
+        const auto lists_of_path = [&]() -> const std::vector<ChildList*>& {
+            const auto it = scopes.find(ns_path);
+            if (it != scopes.end()) return it->second;
+            std::vector<ChildList*> scope{&root.children};
+            for (std::string_view name : ns_path) {
+                std::vector<ChildList*> next;
+                Node* cls = nullptr;
+                if (!step_plain_name(scope, name, next, cls) || cls) next.clear();
+                scope = std::move(next);
+                if (scope.empty()) break;
             }
-            scope = std::move(next);
-            if (scope.empty()) break;
-        }
-        if (scope.empty()) scope = {&n.children};
-        process_decl_list(n.children, scope, spec_leaves);
+            return scopes.emplace(ns_path, std::move(scope)).first->second;
+        };
+        std::vector<ChildList*> own{&n.children};
+        const std::vector<ChildList*>* scope = ns_named || ns_path.empty() ? &lists_of_path() : &own;
+        if (scope->empty()) scope = &own;
+        process_decl_list(n.children, *scope, spec_leaves);
     }
     if (n.kind == NodeKind::NamespaceDecl) {
         const bool named = !n.children.empty() && n.children[0]
                            && n.children[0]->kind == NodeKind::NameRef;
         ns_path.push_back(named ? n.children[0]->text : std::string_view{});
         for (auto& c : n.children) {
-            if (c) walk(*c, root, ns_path, ns_named && named, spec_leaves);
+            if (c) walk(*c, root, ns_path, ns_named && named, spec_leaves, scopes);
         }
         ns_path.pop_back();
         return;
     }
     for (auto& c : n.children) {
-        if (c) walk(*c, root, ns_path, ns_named, spec_leaves);
+        if (c) walk(*c, root, ns_path, ns_named, spec_leaves, scopes);
     }
 }
 
@@ -1886,7 +1895,8 @@ void merge_out_of_line_template_members(Node& root) {
     std::set<std::string> spec_leaves;
     collect_specialized_static_leaves(root, spec_leaves);
     std::vector<std::string_view> ns_path;
-    walk(root, root, ns_path, true, spec_leaves);
+    NamespaceLists scopes;
+    walk(root, root, ns_path, true, spec_leaves, scopes);
 }
 
 void collect_member_specializations(const Node& root,
