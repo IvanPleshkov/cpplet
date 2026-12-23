@@ -835,10 +835,18 @@ class month {
 public:
     month() = default;
     constexpr explicit month(unsigned m) noexcept : m_(m) {}
-    constexpr month& operator++() noexcept { ++m_; return *this; }
-    constexpr month& operator--() noexcept { --m_; return *this; }
-    constexpr month& operator+=(const months& n) noexcept { m_ += n.count(); return *this; }
-    constexpr month& operator-=(const months& n) noexcept { m_ -= n.count(); return *this; }
+    // [time.cal.month.members]: month arithmetic is modulo 12, so December
+    // is followed by January.
+    constexpr month& operator++() noexcept { return *this += months(1); }
+    constexpr month operator++(int) noexcept { auto t = *this; ++*this; return t; }
+    constexpr month& operator--() noexcept { return *this -= months(1); }
+    constexpr month operator--(int) noexcept { auto t = *this; --*this; return t; }
+    constexpr month& operator+=(const months& n) noexcept {
+        long r = ((long)m_ - 1 + n.count()) % 12;
+        m_ = (unsigned char)((r < 0 ? r + 12 : r) + 1);
+        return *this;
+    }
+    constexpr month& operator-=(const months& n) noexcept { return *this += months(-n.count()); }
     constexpr explicit operator unsigned() const noexcept { return m_; }
     constexpr bool ok() const noexcept { return m_ >= 1 && m_ <= 12; }
     friend constexpr auto operator<=>(const month&, const month&) noexcept = default;
@@ -851,7 +859,9 @@ public:
     year() = default;
     constexpr explicit year(int y) noexcept : y_(y) {}
     constexpr year& operator++() noexcept { ++y_; return *this; }
+    constexpr year operator++(int) noexcept { auto t = *this; ++y_; return t; }
     constexpr year& operator--() noexcept { --y_; return *this; }
+    constexpr year operator--(int) noexcept { auto t = *this; --y_; return t; }
     constexpr year operator+() const noexcept { return *this; }
     constexpr year operator-() const noexcept { return year(-y_); }
     constexpr year& operator+=(const years& n) noexcept { y_ += n.count(); return *this; }
@@ -875,7 +885,8 @@ class weekday {
     unsigned char wd_;
 public:
     weekday() = default;
-    constexpr explicit weekday(unsigned wd) noexcept : wd_(wd) {}
+    // [time.cal.wd.members]: 7 is another name for Sunday.
+    constexpr explicit weekday(unsigned wd) noexcept : wd_(wd == 7 ? 0 : wd) {}
     constexpr weekday(const sys_days& sd) noexcept {
         // 1970-01-01 is Thursday (Sunday=0, so Thu=4).
         int z = sd.time_since_epoch().count();
@@ -887,8 +898,17 @@ public:
         int w = ((z + 4) % 7 + 7) % 7;
         wd_ = (unsigned char)w;
     }
-    constexpr weekday& operator++() noexcept { ++wd_; return *this; }
-    constexpr weekday& operator--() noexcept { --wd_; return *this; }
+    // Weekday arithmetic is modulo 7: Saturday is followed by Sunday.
+    constexpr weekday& operator++() noexcept { return *this += days(1); }
+    constexpr weekday operator++(int) noexcept { auto t = *this; ++*this; return t; }
+    constexpr weekday& operator--() noexcept { return *this -= days(1); }
+    constexpr weekday operator--(int) noexcept { auto t = *this; --*this; return t; }
+    constexpr weekday& operator+=(const days& n) noexcept {
+        long r = ((long)wd_ + n.count()) % 7;
+        wd_ = (unsigned char)(r < 0 ? r + 7 : r);
+        return *this;
+    }
+    constexpr weekday& operator-=(const days& n) noexcept { return *this += days(-n.count()); }
     constexpr unsigned c_encoding() const noexcept { return wd_; }
     constexpr unsigned iso_encoding() const noexcept { return wd_ == 0 ? 7 : wd_; }
     constexpr bool ok() const noexcept { return wd_ <= 6; }
@@ -1374,8 +1394,9 @@ constexpr month operator+(month m, months dm) noexcept {
 constexpr month operator+(months dm, month m) noexcept { return m + dm; }
 constexpr month operator-(month m, months dm) noexcept { return m + months(-dm.count()); }
 constexpr months operator-(month x, month y) noexcept {
+    // [time.cal.month.nonmembers]/7: in [0, 11], with `y + result == x`.
     int diff = (int)(unsigned)x - (int)(unsigned)y;
-    return months(diff);
+    return months(((diff % 12) + 12) % 12);
 }
 
 constexpr day operator+(day d, days dd) noexcept {

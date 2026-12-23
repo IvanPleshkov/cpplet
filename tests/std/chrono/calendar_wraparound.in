@@ -1,0 +1,30 @@
+// #494 — month arithmetic is modulo 12 and weekday arithmetic modulo 7
+// ([time.cal.month], [time.cal.wd]); weekday 7 is Sunday.
+#include <chrono>
+using namespace std::chrono;
+static_assert((January - December) == months{1} && (March - January) == months{2} && (January - March) == months{10});
+static_assert(weekday{7} == Sunday && weekday{7}.c_encoding() == 0 && weekday{7}.iso_encoding() == 7 && !weekday{8}.ok());
+constexpr month plus(month m, int n) { m += months{n}; return m; }
+constexpr weekday plus(weekday w, int n) { w += days{n}; return w; }
+static_assert(plus(November, 3) == February && plus(January, -1) == December && plus(May, -29) == December && plus(June, 24) == June);
+static_assert(plus(Saturday, 1) == Sunday && plus(Sunday, -1) == Saturday && plus(Monday, -15) == Sunday);
+int main() {
+    month m = December;
+    if (++m != January) return 50;
+    if (--m != December) return 51;
+    if (m++ != December || m != January) return 52;
+    if (m-- != January || m != December) return 53;
+    m -= months{12};
+    if (m != December) return 54;
+    weekday w = Saturday;
+    if (++w != Sunday) return 55;
+    if (--w != Saturday) return 56;
+    if (w++ != Saturday || w-- != Sunday || w != Saturday) return 57;
+    w -= days{8};
+    if (w != Friday) return 58;
+    year y{2023};
+    if (y++ != year{2023} || y-- != year{2024} || y != year{2023}) return 59;
+    int n = 0;
+    for (month k = March; k != February; ++k) ++n;
+    return n == 11 ? 42 : 60;
+}
