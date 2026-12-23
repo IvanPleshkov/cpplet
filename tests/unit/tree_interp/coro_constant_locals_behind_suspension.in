@@ -1,0 +1,65 @@
+// #3315 - [stmt.if]/3, [dcl.constexpr]/1: a constexpr variable of an `if` or
+// `switch` header, of a `for` or behind a label lives in the coroutine like any
+// other local, and a constexpr class object that a constant expression of the
+// function names is still there behind a suspension.
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { while (!h.done()) h.resume(); h.destroy(); }
+};
+using Stop = std::suspend_always;
+struct P { int x, y; constexpr P(int a, int b) : x(a), y(b) {} constexpr int sum() const { return x + y; } };
+int got = 0;
+
+Task if_init() { if (constexpr int h = 4; h > 0) { co_await Stop{}; got = h; } }
+Task if_cond() { if (constexpr int h = 4) { co_await Stop{}; got = h; } else { co_await Stop{}; } }
+Task if_two() { if (constexpr int h = 4, k = 5; h > 0) { co_await Stop{}; got = h * 10 + k; } }
+Task if_class() { if (constexpr P p{1, 2}; p.x == 1) { co_await Stop{}; got = p.y; } }
+Task switch_init() { switch (constexpr int h = 2; h) { case h: co_await Stop{}; got = h + 5; break; default: got = -1; } }
+Task for_init() { got = 0; for (constexpr int n = 3; got < n;) { co_await Stop{}; got += n; } }
+Task static_names() {
+    constexpr P p{1, 2};
+    static constexpr int t = p.x;
+    co_await Stop{};
+    static constexpr int u = p.y;
+    got = p.y * 100 + t * 10 + u;
+}
+Task static_names_twice() {
+    for (int i = 0; i < 2; ++i) {
+        constexpr P p{3, 4};
+        static constexpr int t = p.sum();
+        co_await Stop{};
+        got = got * 10 + p.x + t;
+    }
+}
+consteval int twice(int a) { return 2 * a; }
+Task immediate() { constexpr P p{1, 2}; int k = twice(p.y); co_await Stop{}; got = k + p.x; }
+Task array() { constexpr int a[3] = {1, 2, 3}; static constexpr int t = a[1]; co_await Stop{}; got = a[2] * 10 + t; }
+Task nested() { constexpr P p{1, 2}; constexpr P q{p.y, p.x}; static constexpr int t = q.x; co_await Stop{}; got = q.x * 100 + p.y * 10 + t; }
+Task bound() { constexpr P p{1, 2}; static constexpr int t = p.y; int a[p.y]; co_await Stop{}; got = (int)(sizeof(a) / sizeof(int)) * 10 + t; }
+Task label() { int n = 0; again: int k = 5; co_await Stop{}; if (++n < 3) goto again; got = n * 10 + k; }
+
+template <class F> int run(F f) { got = 0; f().run(); return got; }
+int main() {
+    if (run(if_init) != 4) return 50;
+    if (run(if_cond) != 4) return 51;
+    if (run(if_two) != 45) return 52;
+    if (run(if_class) != 2) return 53;
+    if (run(switch_init) != 7) return 54;
+    if (run(for_init) != 3) return 55;
+    if (run(static_names) != 212) return 56;
+    if (run(static_names_twice) != 110) return 57;
+    if (run(immediate) != 5) return 58;
+    if (run(array) != 32) return 59;
+    if (run(nested) != 222) return 60;
+    if (run(bound) != 22) return 61;
+    if (run(label) != 35) return 62;
+    return 42;
+}

@@ -2299,12 +2299,16 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
     }
 }
 
+const Node* plain_local_decl(const Node& s);
+
 // A header / for-init declaration was registered by scope-builder in
 // the statement's OWN scope; flattening lifts it into the enclosing
 // statement list, so re-expose it in the enclosing scope for post-flatten
 // lookup (lower_var_decl's `current_scope_->find_direct`).
 void expose_in_enclosing_scope(SymbolTable& st, const Node& stmt,
-                               const Node& vd) {
+                               const Node& s) {
+    const Node* plain = plain_local_decl(s);   // `constexpr T x …;` too
+    const Node& vd = plain ? *plain : s;
     Scope* own = st.scope_for(&stmt);
     // #2624 — each name of a structured binding.
     if (vd.kind == NodeKind::StructuredBindingDecl && own && own->parent
@@ -2350,8 +2354,11 @@ void expose_in_enclosing_scope(SymbolTable& st, const Node& stmt,
 // declaration, anything but one plain VarDecl — leaves the statement
 // unflattened, as before.
 bool header_is_flattenable(const Node& h) {
-    auto plain = [](const Node& v) {
-        return v.kind == NodeKind::VarDecl && v.children.size() >= 2
+    auto plain = [](const Node& s) {
+        const Node* d = plain_local_decl(s);
+        if (!d) return false;
+        const Node& v = *d;
+        return v.children.size() >= 2
                && v.children[1] && v.children[1]->kind == NodeKind::NameRef;
     };
     if (plain(h)) return true;
@@ -2380,7 +2387,9 @@ void hoist_header_decl(SymbolTable& st, const Node& stmt, NodePtr hdr,
 // The controlling value of a condition declaration ([stmt.pre]/4) — the
 // declared variable — as a NameRef bound to its Declaration (the uses
 // `rewrite_local_refs` routes through the frame), or null.
-NodePtr condition_decl_ref(SymbolTable& st, const Node& stmt, Node& vd) {
+NodePtr condition_decl_ref(SymbolTable& st, const Node& stmt, Node& s) {
+    const Node* plain = plain_local_decl(s);
+    Node& vd = plain ? const_cast<Node&>(*plain) : s;
     if (vd.kind != NodeKind::VarDecl || vd.children.size() < 2
         || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef)
         return nullptr;
@@ -2535,7 +2544,7 @@ std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss) {
         if (ss.children.size() >= 3 && ss.children[1]
             && rules::is_expr_kind(ss.children[1]->kind))
             body_i = 2;
-        else if (hdr->kind != NodeKind::VarDecl)
+        else if (!plain_local_decl(*hdr))
             return out;
     }
     if (ss.children.size() <= body_i || !ss.children[body_i]
@@ -2691,7 +2700,7 @@ std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs) {
             && rules::is_expr_kind(ifs.children[1]->kind)) {
             then_i = 2;
         } else {
-            if (hdr->kind != NodeKind::VarDecl) return out;
+            if (!plain_local_decl(*hdr)) return out;
             cond = condition_decl_ref(st, ifs, *ifs.children[0]);
             if (!cond) return out;
         }
@@ -2752,21 +2761,25 @@ std::vector<NodePtr> constant_local_decls;
 
 // The declaration in the statement `s` of a local that lives in the frame,
 // or null: `T x …;`, or `constexpr T x …;` with its specifiers.
-NodePtr* frame_local_decl(NodePtr& s) {
-    if (!s) return nullptr;
-    if (s->kind == NodeKind::VarDecl) return &s;
-    if (s->kind != NodeKind::DeclModifierList || s->children.size() < 2 || !s->children.back()
-        || s->children.back()->kind != NodeKind::VarDecl)
+const Node* plain_local_decl(const Node& s) {
+    if (s.kind == NodeKind::VarDecl) return &s;
+    if (s.kind != NodeKind::DeclModifierList || s.children.size() < 2 || !s.children.back()
+        || s.children.back()->kind != NodeKind::VarDecl)
         return nullptr;
-    for (std::size_t i = 0; i + 1 < s->children.size(); ++i)
-        if (!s->children[i]
-            || (s->children[i]->kind != NodeKind::AttributeList
-                && s->children[i]->keyword_id != KeywordId::Constexpr))
+    for (std::size_t i = 0; i + 1 < s.children.size(); ++i)
+        if (!s.children[i]
+            || (s.children[i]->kind != NodeKind::AttributeList
+                && s.children[i]->keyword_id != KeywordId::Constexpr))
             return nullptr;
-    return &s->children.back();
+    return s.children.back().get();
+}
+NodePtr* frame_local_decl(NodePtr& s) {
+    if (!s || !plain_local_decl(*s)) return nullptr;
+    return s->kind == NodeKind::VarDecl ? &s : &s->children.back();
 }
 
-// `[[maybe_unused]] T x …;` is `T x …;` to every walk below.
+// `[[maybe_unused]] T x …;` is `T x …;` to every walk below, and `l: T x …;`
+// ([stmt.label]/1, C++23) is `l: {} T x …;`.
 void drop_local_attributes(Node& n) {
     switch (n.kind) {
         case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
@@ -2774,6 +2787,20 @@ void drop_local_attributes(Node& n) {
             return;
         default:
             break;
+    }
+    for (std::size_t i = 0; n.kind == NodeKind::Block && i < n.children.size(); ++i) {
+        Node* l = n.children[i].get();
+        if (!l || l->kind != NodeKind::LabelStmt) continue;
+        while (l->children.size() > 1 && l->children[1] && l->children[1]->kind == NodeKind::LabelStmt)
+            l = l->children[1].get();
+        if (l->children.size() < 2 || !l->children[1]
+            || (l->children[1]->kind != NodeKind::VarDecl
+                && l->children[1]->kind != NodeKind::DeclModifierList
+                && l->children[1]->kind != NodeKind::StructuredBindingDecl))
+            continue;
+        NodePtr decl = std::move(l->children[1]);
+        l->children[1] = make_block(*l);
+        n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i + 1), std::move(decl));
     }
     for (NodePtr& c : n.children) {
         if (!c) continue;
@@ -2877,9 +2904,14 @@ bool is_immediate_call(const Node& n) {
 //   requires-expression;
 // - a `constexpr` whose initializer has a lambda with captures, and every
 //   `constexpr` named in it: a capture needs the enclosing variable.
+// The first kind lives in the frame as well, for every other use of its name,
+// and the local becomes `static`: a resume function starts anew behind each
+// suspension.
 std::vector<const Declaration*> constants_kept_local;
+std::vector<const Declaration*> constants_kept_for_capture;
 
-void keep_constant_local(const Declaration* d) {
+void keep_constant_local(const Declaration* d, bool captured) {
+    if (captured) constants_kept_for_capture.push_back(d);
     if (std::find(constants_kept_local.begin(), constants_kept_local.end(), d)
         == constants_kept_local.end())
         constants_kept_local.push_back(d);
@@ -2897,7 +2929,7 @@ void keep_constants_named_in(const Node& e, bool captured,
         seen.push_back(d);
         if (captured ? d->is_constexpr
                      : !is_scalar_constant_type(d->ast_node->children[0].get()))
-            keep_constant_local(d);
+            keep_constant_local(d, captured);
         keep_constants_named_in(*d->ast_node->children[2], captured, seen);
     }
     for (const NodePtr& c : e.children)
@@ -2916,7 +2948,7 @@ void collect_constants_kept_local(Scope* search_root, Node& n, bool in_block, bo
         if (is_static || !in_block) keep_constants_named_in(**init, false);
         if (holds_capturing_lambda(**init)) {
             if (const Declaration* d = find_decl_for_vardecl(search_root, n.children.back().get()))
-                keep_constant_local(d);
+                keep_constant_local(d, true);
             constant = true;
         }
     }
@@ -2932,6 +2964,13 @@ void collect_constants_kept_local(Scope* search_root, Node& n, bool in_block, bo
         if (n.children[i])
             collect_constants_kept_local(search_root, *n.children[i], n.kind == NodeKind::Block,
                                          constant || is_constant_expression_place(n, i));
+}
+
+// Does `d` stay a local for a lambda alone? Its closure type is the one of the
+// declaration as written: no second object is made of it.
+bool kept_for_capture(const Declaration* d) {
+    return std::find(constants_kept_for_capture.begin(), constants_kept_for_capture.end(), d)
+           != constants_kept_for_capture.end();
 }
 
 struct SpilledLocal {
@@ -4005,10 +4044,10 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
         }
         if (dup) continue;
         const bool constant = is_constant_local(*d, c);
-        if (constant
+        const bool kept = constant
             && std::find(constants_kept_local.begin(), constants_kept_local.end(), d)
-                   != constants_kept_local.end())
-            continue;
+                   != constants_kept_local.end();
+        if (kept && (kept_for_capture(d) || only_constants)) continue;
 
         std::string fld_raw = "__local_" + std::string(orig_name)
             + "_" + std::to_string(local_counter++);
@@ -4059,16 +4098,16 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
             // `__frame->field = init;` assignment lost the form (`D d(42)`
             // became copy-initialisation from `42`) and stored an image
             // of a temporary (a self-pointer kept naming the temporary).
-            auto decl = std::move(*slot);
+            auto decl = kept ? deep_copy(c) : std::move(*slot);
             if (constant) {
                 // The store takes a copy: its names become frame members,
                 // which a constant expression cannot read.
-                NodePtr copy = deep_copy(*decl);
+                NodePtr copy = kept ? std::move(decl) : deep_copy(*decl);
                 copy->children[1]->text = st.intern("__coro_" + std::string(fld));
                 st.make_declaration(copy->children[1]->text, DeclKind::Variable,
                                     d->owning_scope, copy.get())
-                    ->location = decl->start_loc;
-                constant_local_decls.push_back(std::move(decl));
+                    ->location = copy->start_loc;
+                if (!kept) constant_local_decls.push_back(std::move(decl));
                 decl = std::move(copy);
             }
             auto assign = make_node(NodeKind::BinaryOp, *decl);
@@ -4079,7 +4118,21 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
                 make_arrow_access(frame_ref(frame_decl, *decl), fld, *decl));
             const Node& src = *decl;
             assign->children.push_back(std::move(decl));
-            body.children[i] = make_expr_stmt(std::move(assign), src);
+            NodePtr store = make_expr_stmt(std::move(assign), src);
+            if (kept) {
+                // A constant expression behind a suspension names it as well.
+                Node& mods = *body.children[i];
+                if (mods.kind == NodeKind::DeclModifierList) {
+                    auto kw = make_node(NodeKind::TokenKw, mods);
+                    kw->keyword_id = KeywordId::Static;
+                    kw->text = "static";
+                    mods.children.insert(mods.children.begin(), std::move(kw));
+                    d->is_static_local = true;
+                }
+                body.children.insert(body.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                                     std::move(store));
+            } else
+                body.children[i] = std::move(store);
         }
     }
 }
@@ -4207,10 +4260,14 @@ void rewrite_local_refs(Node& node,
                           const std::vector<SpilledLocal>& spilled,
                           Declaration* frame_decl, bool constant) {
     bool is_static = false;
-    if (NodePtr* init = constant_declaration_init(node, is_static))
+    if (NodePtr* init = constant_declaration_init(node, is_static)) {
         name_constants_by_value(*init, spilled);
-    if (is_immediate_call(node))
+        constant = true;
+    }
+    if (is_immediate_call(node)) {
         for (NodePtr& c : node.children) name_constants_by_value(c, spilled);
+        constant = true;
+    }
     switch (node.kind) {
         case NodeKind::LambdaExpr:
         case NodeKind::FuncDef:
@@ -6546,6 +6603,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     int local_counter = 0;
     if (frame_body) {
         constants_kept_local.clear();
+        constants_kept_for_capture.clear();
         collect_constants_kept_local(func_scope, *user_body, false, false);
         spill_locals(st, *user_body, func_scope, frame_body,
                        frame_class_scope(func_scope->parent, frame_class_name),
