@@ -9750,6 +9750,119 @@
                 (NameRef U)))
             (NameRef type))))
       (ClassDecl struct
+        (NameRef __synth_three_way_fn)
+        (ClassBody struct
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (FuncDef const
+                (BuiltinType auto)
+                (OperatorName operator())
+                (ParamList
+                  (ParamDecl
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T)))
+                    (NameRef t))
+                  (ParamDecl
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef U)))
+                    (NameRef u)))
+                (Block
+                  (IfStmt
+                    (TemplateId
+                      (NameRef three_way_comparable_with)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U)))
+                    (Block
+                      (ReturnStmt
+                        (BinaryOp <=>
+                          (NameRef t)
+                          (NameRef u))))
+                    (Block
+                      (IfStmt
+                        (BinaryOp <
+                          (NameRef t)
+                          (NameRef u))
+                        (ReturnStmt
+                          (QualifiedName
+                            (NameRef weak_ordering)
+                            (NameRef less))))
+                      (IfStmt
+                        (BinaryOp <
+                          (NameRef u)
+                          (NameRef t))
+                        (ReturnStmt
+                          (QualifiedName
+                            (NameRef weak_ordering)
+                            (NameRef greater))))
+                      (ReturnStmt
+                        (QualifiedName
+                          (NameRef weak_ordering)
+                          (NameRef equivalent))))))
+                (RequiresClause
+                  (RequiresExpr
+                    (Block
+                      (Block
+                        (BinaryOp <
+                          (NameRef t)
+                          (NameRef u)))
+                      (TokenPunct ->)
+                      (ExprStmt
+                        (QualifiedName
+                          (NameRef __cmp_detail)
+                          (NameRef __boolean_testable)))
+                      (Block
+                        (BinaryOp <
+                          (NameRef u)
+                          (NameRef t)))
+                      (TokenPunct ->)
+                      (ExprStmt
+                        (QualifiedName
+                          (NameRef __cmp_detail)
+                          (NameRef __boolean_testable)))))))))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef __synth_three_way_fn)
+          (NameRef __synth_three_way)
+          (InitList)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)
+            (NameRef T)))
+        (UsingAliasDecl
+          (NameRef __synth_three_way_result)
+          (DecltypeExpr
+            (CallExpr
+              (NameRef __synth_three_way)
+              (ArgList
+                (CallExpr
+                  (TemplateId
+                    (NameRef declval)
+                    (TemplateArgList
+                      (ReferenceType
+                        (NameRef T))))
+                  (ArgList))
+                (CallExpr
+                  (TemplateId
+                    (NameRef declval)
+                    (TemplateArgList
+                      (ReferenceType
+                        (NameRef U))))
+                  (ArgList)))))))
+      (ClassDecl struct
         (NameRef compare_three_way)
         (ClassBody struct
           (TemplateDecl

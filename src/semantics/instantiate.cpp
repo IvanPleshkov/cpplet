@@ -2389,6 +2389,22 @@ bool explicit_member_class_spec_for(
     return true;
 }
 
+// `decltype` nodes of a type: one written there, and (`through_aliases`) any
+// alias-template id, whose type-id may be one.
+static bool holds_decltype(const Node& n, bool through_aliases) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (through_aliases && n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) return true;
+    }
+    for (const auto& c : n.children)
+        if (c && holds_decltype(*c, through_aliases)) return true;
+    return false;
+}
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
@@ -3059,6 +3075,18 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
         if (sm.undecided) ++g_undecided_alias_picks;
+        // An argument that is a `decltype` with no answer yet (a call of a
+        // function whose return type is still to be deduced) matches no
+        // specialisation, and proves nothing about the primary: the member
+        // is read once the argument has a type.
+        if (!sm.spec) {
+            for (const Node* arg : spec_requested) {
+                if (!arg || !holds_decltype(*arg, /*through_aliases=*/true)) continue;
+                NodePtr type = deep_copy(*arg);
+                reduce_inferred_alias_ids(type, st);
+                if (type && !has_dependent(*type) && holds_decltype(*type, false)) return nullptr;
+            }
+        }
         if (sm.spec && sm.spec->ast_node
             && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
             body_decl = sm.spec;

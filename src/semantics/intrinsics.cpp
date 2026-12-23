@@ -466,6 +466,16 @@ bool holds_unanswered_member_decltype(
                 *op->children[0], st, const_cast<Scope*>(scope));
             if (ret && type_contains_auto_anchor(*ret)) return true;
         }
+        // The same of a function template or a function object, and of an
+        // operator: no answer, or one that names such a `decltype`
+        // (`common_comparison_category_t<decltype(f(a)), …>`).
+        if ((op->kind == NodeKind::CallExpr || op->kind == NodeKind::BinaryOp
+             || op->kind == NodeKind::UnaryOp)
+            && !contains_dependent_node(*op)) {
+            NodePtr ty = infer_decltype_type(t, st, scope, st.instance_registry());
+            if (!ty || type_contains_auto_anchor(*ty)) return true;
+            return holds_unanswered_member_decltype(*ty, st, scope, seen, depth + 1);
+        }
     }
     // `decltype(x)` for a variable declared `decltype(p.v) x;`: its
     // answer is that declared type, so the question is asked of it.
@@ -509,6 +519,12 @@ bool holds_unanswered_member_decltype(
                                                     depth + 1)) {
                 return true;
             }
+        }
+    }
+    // An alias-template id is the type it is an alias of.
+    if (t.kind == NodeKind::TemplateId && !contains_dependent_node(t)) {
+        if (NodePtr target = try_reduce_alias_template_id(t, st)) {
+            return holds_unanswered_member_decltype(*target, st, scope, seen, depth + 1);
         }
     }
     // A member alias of a class-template SPECIALISATION (`Arr<3>::NT`,

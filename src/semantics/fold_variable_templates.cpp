@@ -3914,6 +3914,20 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
             if (unresolved) return true;
         }
     }
+    // A member alias of a class-template specialisation (`W<int>::type`)
+    // names its target with the arguments put in (#3187).
+    if (st && n.kind == NodeKind::QualifiedName && n.children.size() >= 2
+        && n.children[n.children.size() - 2]
+        && n.children[n.children.size() - 2]->kind == NodeKind::TemplateId) {
+        if (NodePtr target = reduce_member_alias_for_key(n, *st)) {
+            static thread_local int depth = 0;
+            if (depth > 16) return true;
+            ++depth;
+            const bool unresolved = has_unresolved_decltype_argument(*target, st, nested);
+            --depth;
+            if (unresolved) return true;
+        }
+    }
     const bool below = nested || n.kind == NodeKind::TemplateId;
     for (const auto& child : n.children)
         if (child && has_unresolved_decltype_argument(*child, st, below))
@@ -4013,8 +4027,17 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             break;
         case FoldSpecPick::Undecided:
             return nullptr;   // #2033 / #2058 — undecided, not the primary
-        case FoldSpecPick::Primary:
+        case FoldSpecPick::Primary: {
+            // Nor is the primary proven while an argument is a `decltype`
+            // with no answer yet: it matches no specialisation.
+            const Declaration* primary = maps.st
+                ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
+            if (primary && !maps.st->specializations_of(primary).empty()
+                && has_unresolved_decltype_argument(*head.children[1], maps.st)) {
+                return nullptr;
+            }
             break;
+        }
         }
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);

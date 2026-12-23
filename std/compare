@@ -228,6 +228,29 @@ concept three_way_comparable_with =
 template<class T, class U = T> struct compare_three_way_result { using type = decltype(declval<T>() <=> declval<U>()); };
 template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
 
+// [expos.only.entity] synth-three-way and synth-three-way-result: `<=>` where
+// the operands have it, else a weak_ordering built from `<`.
+struct __synth_three_way_fn {
+    template<class T, class U>
+    constexpr auto operator()(const T& t, const U& u) const
+        requires requires {
+            { t < u } -> __cmp_detail::__boolean_testable;
+            { u < t } -> __cmp_detail::__boolean_testable;
+        }
+    {
+        if constexpr (three_way_comparable_with<T, U>) {
+            return t <=> u;
+        } else {
+            if (t < u) return weak_ordering::less;
+            if (u < t) return weak_ordering::greater;
+            return weak_ordering::equivalent;
+        }
+    }
+};
+inline constexpr __synth_three_way_fn __synth_three_way{};
+template<class T, class U = T>
+using __synth_three_way_result = decltype(__synth_three_way(declval<T&>(), declval<U&>()));
+
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
 //
 // Canonical libc++/libstdc++ shape uses `T&& <=> U&&` perfect-

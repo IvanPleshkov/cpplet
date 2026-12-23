@@ -1,0 +1,44 @@
+// A `decltype` of a call whose return type is still to be deduced, reached
+// through a member alias of a class template (#3187), as an argument that
+// selects a specialisation, or inside `__is_same`: nothing is decided until
+// the type is known.
+template<class T> T&& dv();
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+struct F { template<class T> constexpr auto operator()(const T& t) const { return 'c'; } };
+inline constexpr F fa{};
+template<class T> auto fn(const T& t) { return 'c'; }
+template<class T> using RA = decltype(fa(dv<T&>()));
+template<class T> using RF = decltype(fn(dv<T&>()));
+template<class T> struct W2 { using type = RA<T>; };
+template<class T> struct W3 { using type = RF<T>; };
+template<class... T> struct first { using type = void; };
+template<class A, class... T> struct first<A, T...> { using type = A; };
+template<class... T> using first_t = typename first<T...>::type;
+template<class... T> struct tup {};
+template<class... T> constexpr first_t<RA<T>...> operator+(tup<T...>, tup<T...>) { return {}; }
+template<class... T> constexpr first_t<RF<T>...> operator-(tup<T...>, tup<T...>) { return {}; }
+template<class A, class B> struct wk { using type = void; };
+template<> struct wk<char, char> { using type = char; };
+template<class... T> struct cc { using type = char; };
+template<class A, class... T> struct cc<A, T...> { using type = typename wk<A, typename cc<T...>::type>::type; };
+template<class... T> using cc_t = typename cc<T...>::type;
+template<class... T> cc_t<RA<T>...> operator*(tup<T...>, tup<T...>);
+auto plain(const int&) { return 'c'; }
+template<class T> using RP = decltype(plain(dv<T&>()));
+template<class T> struct W4 { using type = RP<T>; };
+int main() {
+    tup<int, long> t;
+    if (!same<W2<int>::type, char>::v) return 50;
+    if (!same<W3<int>::type, char>::v) return 51;
+    if (!same<W4<int>::type, char>::v) return 52;
+    if (!same<wk<RF<int>, char>::type, char>::v) return 53;
+    if (!same<cc_t<RF<int>, RF<long>>, char>::v) return 54;
+    if (!same<decltype(t * t), char>::v) return 55;
+    if (!same<decltype(t + t), char>::v) return 56;
+    if (!__is_same(W3<long>::type, char)) return 57;
+    if (!__is_same(decltype(t * t), char)) return 58;
+    if (!__is_same(cc_t<RA<int>>, char)) return 59;
+    if (__is_same(cc_t<RA<int>>, long)) return 60;
+    return 42;
+}

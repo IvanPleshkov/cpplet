@@ -392,6 +392,17 @@ struct eq<storage<TH, TT...>, storage<UH, UT...>> {
             && eq<storage<TT...>, storage<UT...>>::run(a.tail_, b.tail_);
     }
 };
+template<class Category, class T, class U> struct cmp;
+template<class Category> struct cmp<Category, storage<>, storage<>> {
+    static constexpr Category run(const storage<>&, const storage<>&) { return strong_ordering::equal; }
+};
+template<class Category, class TH, class... TT, class UH, class... UT>
+struct cmp<Category, storage<TH, TT...>, storage<UH, UT...>> {
+    static constexpr Category run(const storage<TH, TT...>& a, const storage<UH, UT...>& b) {
+        if (auto c = __synth_three_way(a.head_, b.head_); c != 0) return c;
+        return cmp<Category, storage<TT...>, storage<UT...>>::run(a.tail_, b.tail_);
+    }
+};
 }  // namespace __tuple_detail
 
 template<class... TTypes, class... UTypes>
@@ -400,16 +411,15 @@ constexpr bool operator==(const tuple<TTypes...>& t, const tuple<UTypes...>& u) 
     return __tuple_detail::eq<__tuple_detail::storage<TTypes...>,
                               __tuple_detail::storage<UTypes...>>::run(t.__elems_, u.__elems_);
 }
-// BLOCKED (#1681): [tuple.rel]/5 is the lexicographic synth-three-way
-// fold returning common_comparison_category_t<synth-three-way-result<
-// TTypes, UTypes>...>. Written that way it is blocked on cpplet: the
-// decltype of a call to a deduced-return function, reached through a
-// class template's member type, does not select a class-template
-// specialization (#3187), so the category reads `void`; and <compare>'s
-// three_way_comparable needs convertible_to from <concepts>, which it
-// cannot reach (#2609). Kept as a stub until those land.
-template<class... Types1, class... Types2>
-constexpr auto operator<=>(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
+// [tuple.rel]/5: the lexicographic synth-three-way fold.
+template<class... TTypes, class... UTypes>
+    requires (sizeof...(TTypes) == sizeof...(UTypes))
+constexpr common_comparison_category_t<__synth_three_way_result<TTypes, UTypes>...>
+operator<=>(const tuple<TTypes...>& t, const tuple<UTypes...>& u) {
+    using category = common_comparison_category_t<__synth_three_way_result<TTypes, UTypes>...>;
+    return __tuple_detail::cmp<category, __tuple_detail::storage<TTypes...>,
+                               __tuple_detail::storage<UTypes...>>::run(t.__elems_, u.__elems_);
+}
 
 template<class... Types>
 constexpr void swap(tuple<Types...>& x, tuple<Types...>& y) noexcept { x.swap(y); }
