@@ -5347,9 +5347,8 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         // uses (`build_global_ctor_construct`, as for the unreached
         // tail below); otherwise it is aggregate initialisation
         // (`lower_aggregate_element` -> `lower_class_construct`).
-        // Phase 1 (an `initializer_list` constructor) has a
-        // per-context builder this value walk cannot pick, so it stays
-        // a loud refusal rather than a positional call.
+        // An `initializer_list` constructor, asked first, is called as a
+        // default member initializer calls one (#2748).
         if (clause->kind == NodeKind::InitList && elem
             && elem->kind == TypeKind::Struct && elem->class_def) {
             Class* ec = elem->class_def;
@@ -5371,10 +5370,10 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 ir = placeholder(*clause, "array element: designated "
                                           "initializer in a static or member "
                                           "initializer not yet supported");
-            } else if (select_il_ctor(ec, *clause, /*arg_types=*/nullptr, il_cls)) {
-                ir = placeholder(*clause, "array element: initializer_list "
-                                          "constructor in a static or member "
-                                          "initializer not yet supported");
+            } else if (Function* il_ctor =
+                           select_il_ctor(ec, *clause, /*arg_types=*/nullptr, il_cls)) {
+                ir = own_constructed_element(
+                    build_il_ctor_construct_expr(elem, *clause, il_ctor, il_cls), elem, *clause);
             } else if (list_init_needs_call(ec, *clause)) {
                 std::vector<const Node*> args;
                 for (const auto& a : clause->children)
