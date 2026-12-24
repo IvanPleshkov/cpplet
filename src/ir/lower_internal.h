@@ -425,6 +425,10 @@ bool type_may_hold_binding(TypePtr t, int depth = 0);
 // `peel_forwarded_addrof` or `to_rvalue` it reads as the prvalue itself, to be
 // built in place.
 bool xvalue_of_temporary(const IrNode& e);
+// The object `e` materialises is a copy, bit by bit, of the temporary an xvalue
+// names (`S(static_cast<S&&>(make(1)))` with the implicit copy constructor). It
+// shares nothing with that temporary, which ends for itself.
+inline bool copies_other_temporary(const IrNode& e) { return e.kind == IrKind::Materialize && e.bool_value; }
 
 // Whether a default member initializer of `c`, or of a class it holds, names
 // `this`: not to be run for a value that has yet to get its place.

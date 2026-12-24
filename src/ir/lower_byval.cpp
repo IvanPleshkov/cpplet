@@ -1518,7 +1518,8 @@ Variable* prvalue_slot_built_in_place(const IrNode& raw, TypePtr target) {
 bool xvalue_of_temporary(const IrNode& e) {
     return e.kind == IrKind::UnaryOp && e.un_op == UnOp::AddrOf && e.type
         && e.type->kind == TypeKind::Reference && !e.children.empty() && e.children[0]
-        && classify_arg(*e.children[0]) == ArgShape::Prvalue;
+        && (classify_arg(*e.children[0]) == ArgShape::Prvalue
+            || copies_other_temporary(*e.children[0]));
 }
 
 // ---------------------------------------------------------------------
@@ -2399,6 +2400,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     }
     Variable* slot = built->var_ref;
     if (slot) slot->owned_by_funnel = true;
+    if (names_temporary && built->kind == IrKind::Materialize) built->bool_value = true;
     return OwnedValue(std::move(built), target, slot,
                       OwnDecision::Constructed, policy, kind);
 }

@@ -1475,6 +1475,8 @@ struct IrNodePayload {
                               // elements have (the array form);
                               // on an aggregate Construct: `T()`,
                               // zero-initialised (padding too);
+                              // on a Materialize: a copy of another
+                              // temporary (`copies_other_temporary`);
                               // on a VarDecl: members zeroed
                               // (an array new with an initializer,
                               // #2300 T7a); on a VarDecl with no

@@ -4661,7 +4661,7 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
                     && value_source_temps(w->children[1].get(), more);
                 if (ok && holds)
                     ok = proven_element_temps(w->children[1].get(), w->children[0]->type, more, 0);
-            } else {
+            } else if (!copies_other_temporary(*w)) {
                 if (!constructs_from_another_object(*w))
                     for (const auto& c : w->children)
                         if (!value_source_temps(c.get(), more)) ok = false;

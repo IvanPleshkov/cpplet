@@ -1,0 +1,69 @@
+// [class.temporary]/6: a reference extends the temporary it is bound to. The copy
+// that `S(static_cast<S&&>(make(1)))` makes with the implicit copy constructor is
+// such a temporary, `make(1)` is another object and ends with the full-expression.
+// Each line is what g++ and clang++ print.
+#include <initializer_list>
+char lg[200]; int ln = 0;
+void put(char c) { if (ln < 199) lg[ln++] = c; }
+void put(char c, int n) { put(c); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S { int v; ~S() { put('d', v); } };
+struct A { S a; S b; };
+struct D : S { int w; ~D() { put('D', w); } };
+struct R { const S& r; S s; };
+using IS = std::initializer_list<S>;
+S make(int k) { return S(k); }
+int val(const S& s) { return s.v; }
+S&& same(S&& s) { return static_cast<S&&>(s); }
+int one = 1;
+
+const S& global = S(static_cast<S&&>(make(1)));
+bool global_right = is("d1 ");
+template <class T> void in_template() { const T& x = T(static_cast<T&&>(make(1))); put('|'); }
+int local() { static const S& x = S(static_cast<S&&>(make(2))); return x.v; }
+
+int main() {
+    if (!global_right || global.v != 1) return 50;
+    { const S& x = S(static_cast<S&&>(make(1))); put('|'); }           if (!is("d1 |d1 ")) return 51;
+    { S&& x = S(static_cast<S&&>(make(1))); x.v = 2; put('|'); }       if (!is("d1 |d2 ")) return 52;
+    { const S& x = S{static_cast<S&&>(make(1))}; put('|'); }           if (!is("d1 |d1 ")) return 53;
+    { const S& x = S(static_cast<S&&>(S(static_cast<S&&>(make(1))))); put('|'); }
+    if (!is("d1 d1 |d1 ")) return 54;
+    { const S& x = S(static_cast<S&&>(make(val(S(static_cast<S&&>(make(3))))))); put('|'); }
+    if (!is("d3 d3 d3 |d3 ")) return 55;
+    // A member, a base, an element.
+    { const A& x = A{S(static_cast<S&&>(make(1))), static_cast<S&&>(make(2))}; put('|'); }
+    if (!is("d2 d1 |d2 d1 ")) return 56;
+    { const S& x = A(static_cast<A&&>(A{make(1), make(2)})).b; put('|'); }
+    if (!is("d2 d1 |d2 d1 ")) return 57;
+    { auto&& [a, b] = A(static_cast<A&&>(A{make(1), make(2)})); put('v', a.v); put('v', b.v); put('|'); }
+    if (!is("d2 d1 v1 v2 |d2 d1 ")) return 58;
+    { const S& x = S(static_cast<D&&>(D{{1}, 2})); put('|'); }         if (!is("D2 d1 |d1 ")) return 59;
+    { const IS& x = {S(static_cast<S&&>(make(1))), make(2)}; put('|'); }
+    if (!is("d1 |d2 d1 ")) return 60;
+    { const S (&x)[2] = {S(static_cast<S&&>(make(1))), make(2)}; put('|'); }
+    if (!is("d1 |d2 d1 ")) return 61;
+    // What the source binds is not extended through the copy.
+    { const R& x = R(static_cast<R&&>(R{make(1), make(2)})); put('|'); }
+    if (!is("d2 d1 |d2 ")) return 62;
+    // Other declarations.
+    for (const S& x = S(static_cast<S&&>(make(1))); one; one = 0) put('v', x.v);
+    if (!is("d1 v1 d1 ")) return 63;
+    if (const S& x = S(static_cast<S&&>(make(3))); x.v == 3) put('|');
+    if (!is("d3 |d3 ")) return 64;
+    in_template<S>();                                                  if (!is("d1 |d1 ")) return 65;
+    if (local() != 2 || !is("d2 ") || local() != 2 || !is("")) return 66;
+    { const S& x = one ? make(2) : S(static_cast<S&&>(make(1))); put('|'); }
+    if (!is("d1 |d1 ")) return 67;
+    // The temporary itself, and an object that is no copy.
+    { const S& x = make(1); put('|'); }                                if (!is("|d1 ")) return 68;
+    { const S& x = S(make(1)); put('|'); }                             if (!is("|d1 ")) return 69;
+    { const S& x = A{make(1), make(2)}.a; put('|'); }                  if (!is("|d2 d1 ")) return 70;
+    { const S& x = S(same(make(1))); put('|'); }                       if (!is("d1 |d1 ")) return 71;
+    return 42;
+}
