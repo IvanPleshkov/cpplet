@@ -1640,6 +1640,22 @@ bool type_is_pending_ctad_name(const Node& t) {
            && d->template_decl_node && d->ast_node
            && d->ast_node->kind == NodeKind::ClassDecl;
 }
+
+const Declaration* decltype_named_variable(const Node& decltype_expr) {
+    const Node* op = decltype_expr.children.size() == 1
+        ? decltype_expr.children[0].get() : nullptr;
+    while (op && op->kind == NodeKind::ParenExpr && op->children.size() == 1)
+        op = op->children[0].get();
+    if (!op || (op->kind != NodeKind::NameRef && op->kind != NodeKind::QualifiedName))
+        return nullptr;
+    const Declaration* d = op->resolved_decl;
+    if (!d && op->kind == NodeKind::QualifiedName && !op->children.empty()
+        && op->children.back()) d = op->children.back()->resolved_decl;
+    return d && d->kind == DeclKind::Variable && d->ast_node
+            && d->ast_node->kind == NodeKind::VarDecl
+            && !d->ast_node->children.empty() && d->ast_node->children[0]
+        ? d : nullptr;
+}
 namespace {
 
 // The reference-wrapper spelling of a still-unresolved `auto` slot:

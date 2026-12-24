@@ -98,6 +98,10 @@ bool type_contains_auto_anchor(const Node& t);
 // a type: a reader that answers from it must wait for the deduction.
 bool type_is_pending_ctad_name(const Node& t);
 
+// The variable whose declared type `decltype(v)` / `decltype((v))` reads, `v` a
+// name, qualified or not (`ns::v`, `C::v`); null for any other operand.
+const Declaration* decltype_named_variable(const Node& decltype_expr);
+
 // The lexical `this` pointer, including the enclosing member's cv.
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);

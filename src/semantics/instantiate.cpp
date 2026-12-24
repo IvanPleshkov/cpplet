@@ -8140,6 +8140,8 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
     NodePtr ty = infer_decltype_type(a, st, scope,
                                      st.instance_registry());
     if (!ty || spells_placeholder(*ty)) return nullptr;
+    // `B b(3);` whose class is not deduced yet (#2797).
+    if (type_is_pending_ctad_name(*ty)) return nullptr;
     // #1493 — a TYPE-dependent operand ([temp.dep.expr]/3: an
     // id-expression whose declared type names a template parameter,
     // `decltype(value)` for `const U& value`) carries no

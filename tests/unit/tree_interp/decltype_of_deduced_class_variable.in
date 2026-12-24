@@ -1,0 +1,28 @@
+// #2797 — `decltype` of a variable declared with a deduced class type, reached
+// through an alias, a qualified name or an alias template.
+template <class T> struct B { T v; B(T x) : v(x) {} };
+template <class T> struct Rm { using type = T; };
+template <class T> struct Rm<T&> { using type = T; };
+template <class T> using rm_t = typename Rm<T>::type;
+template <class T, class U> constexpr bool same_v = false;
+template <class T> constexpr bool same_v<T, T> = true;
+
+namespace ns { B nb(3L); }
+struct H { static inline B sb{4L}; };
+B gb(3);
+static_assert(same_v<rm_t<decltype((gb))>, B<int>>);
+static_assert(same_v<rm_t<decltype(ns::nb)>, B<long>>);
+
+int main() {
+    B b(3L);
+    using X = decltype((b));
+    if (!__is_same(typename Rm<X>::type, B<long>)) return 50;
+    if (!__is_same(typename Rm<decltype(ns::nb)>::type, B<long>)) return 51;
+    if (!__is_same(typename Rm<decltype((H::sb))>::type, B<long>)) return 52;
+    if (!same_v<rm_t<X>, B<long>>) return 53;
+    using Y = decltype(H::sb);
+    if (!__is_same(rm_t<Y&>, B<long>)) return 54;
+    typename Rm<X>::type copy(5L);
+    if (copy.v != 5 || sizeof(copy) != sizeof(long)) return 55;
+    return 42;
+}

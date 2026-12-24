@@ -3941,38 +3941,32 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // (the matcher reads a declared type), so the whole fold
             // waits for `resolve_auto_types` like a top-level
             // `decltype` of a placeholder does below.
-            if (a->kind == NodeKind::QualifiedName) {
+            if (a->kind != NodeKind::DecltypeExpr) {
                 std::function<bool(const Node&, bool&)> scan =
                     [&](const Node& n, bool& placeholder) -> bool {
                     bool found = false;
                     if (n.kind == NodeKind::DecltypeExpr) {
                         found = true;
-                        const Node* op = n.children.size() == 1
-                            ? n.children[0].get() : nullptr;
-                        // `decltype((y))` names the same variable: the
-                        // parentheses change the category, not whose
-                        // declared type is still pending (#2760).
-                        while (op && op->kind == NodeKind::ParenExpr
-                               && op->children.size() == 1) {
-                            op = op->children[0].get();
-                        }
-                        const Declaration* d =
-                            op && op->kind == NodeKind::NameRef
-                                ? op->resolved_decl : nullptr;
-                        if (d && d->kind == DeclKind::Variable && d->ast_node
-                            && d->ast_node->kind == NodeKind::VarDecl
-                            && !d->ast_node->children.empty()
-                            && d->ast_node->children[0]
-                            && (type_contains_auto_anchor(
-                                    *d->ast_node->children[0])
-                                // #2760 — `B b(3);` before
-                                // `apply_ctad`: the slot is the class
-                                // template's name, the same
-                                // not-yet-a-type as `auto`.
-                                || type_is_pending_ctad_name(
-                                       *d->ast_node->children[0]))) {
+                        const Declaration* d = decltype_named_variable(n);
+                        if (d && (type_contains_auto_anchor(
+                                      *d->ast_node->children[0])
+                                  // #2760 — `B b(3);` before
+                                  // `apply_ctad`: the slot is the class
+                                  // template's name, the same
+                                  // not-yet-a-type as `auto`.
+                                  || type_is_pending_ctad_name(
+                                         *d->ast_node->children[0]))) {
                             placeholder = true;
                         }
+                    }
+                    // `using X = decltype((b));` (#2797).
+                    const Declaration* alias = n.resolved_decl;
+                    const Node* target = alias && alias->ast_node && !alias->is_template
+                        ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+                    if (target && target->kind == NodeKind::DecltypeExpr) {
+                        bool pending = false;
+                        scan(*target, pending);
+                        if (pending) placeholder = found = true;
                     }
                     for (const auto& c : n.children) {
                         if (c && scan(*c, placeholder)) found = true;
@@ -3982,9 +3976,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 bool placeholder = false;
                 if (scan(*a, placeholder)) {
                     if (placeholder) return nullptr;
-                    if (NodePtr r = reduce_member_alias_for_key(*a, st)) {
-                        stage(std::move(r));
-                    }
+                    NodePtr r = a->kind == NodeKind::QualifiedName
+                        ? reduce_member_alias_for_key(*a, st) : nullptr;
+                    if (r) stage(std::move(r));
                 }
             }
             // #2968 — an alias-template id in a TYPE operand

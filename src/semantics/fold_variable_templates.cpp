@@ -5309,17 +5309,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
 // NOT this, and is left to the callers' own rules.
 bool mentions_pending_ctad_decltype(const Node& n) {
     if (n.kind == NodeKind::DecltypeExpr && n.children.size() == 1) {
-        const Node* op = n.children[0].get();
-        while (op && op->kind == NodeKind::ParenExpr
-               && op->children.size() == 1) {
-            op = op->children[0].get();
-        }
-        const Declaration* d =
-            op && op->kind == NodeKind::NameRef ? op->resolved_decl : nullptr;
-        return d && d->kind == DeclKind::Variable && d->ast_node
-            && d->ast_node->kind == NodeKind::VarDecl
-            && !d->ast_node->children.empty() && d->ast_node->children[0]
-            && type_is_pending_ctad_name(*d->ast_node->children[0]);
+        const Declaration* d = decltype_named_variable(n);
+        return d && type_is_pending_ctad_name(*d->ast_node->children[0]);
     }
     static thread_local std::vector<const Declaration*> active;
     const Declaration* decl = n.resolved_decl;
@@ -5502,6 +5493,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             }
         }
     }
+    // The type of `B b(3);` is not known yet (#2797): a later fold expands it.
+    if (tid.children[1] && mentions_pending_ctad_decltype(*tid.children[1])) return nullptr;
     // `G<T>::template ptr<int>`: the member that `G` declares, never the
     // `ptr` of another class.
     if (maps.st && member_alias_template_of_class_template(tid, *maps.st))
