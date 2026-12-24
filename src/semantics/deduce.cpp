@@ -979,6 +979,22 @@ const Declaration* peel_alias_decl_to_class(
         const Declaration* d, SymbolTable& st,
         const InstanceRegistry* registry);
 
+// The target of the alias `name` of the class `cls`, or of its bases.
+const Node* member_alias_in_class(const Declaration& cls, const Node& name, SymbolTable& st) {
+    if (!cls.introduced_scope || scope_inside_template(cls.introduced_scope)) return nullptr;
+    LookupRequest req;
+    req.path = {name.text};
+    req.from_scope = cls.introduced_scope;
+    req.kind = LookupKind::Ordinary;
+    req.tu = name.tu_index;
+    const LookupResult found = lookup(st, req);
+    if (found.candidates.size() != 1 || found.is_ambiguous) return nullptr;
+    const Declaration* d = found.candidates[0];
+    return d && !d->is_template && d->ast_node && d->owning_scope
+            && d->owning_scope->kind == ScopeKind::Class
+        ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+}
+
 // `V::t` where a class `A` has taken the place of `V`: what the alias `t` of
 // `A`, or of a base, stands for. Null when `t` is bound already or no alias.
 const Node* member_alias_of_named_class(const Node& t, SymbolTable& st,
@@ -991,19 +1007,15 @@ const Node* member_alias_of_named_class(const Node& t, SymbolTable& st,
     if (!pin || (pin->kind != DeclKind::Type && pin->kind != DeclKind::TypeAlias)
         || pin->is_template) return nullptr;
     const Declaration* cls = resolve_class_decl_for_type(t.children[0].get(), st, &st.root(), registry);
-    if (!cls || !cls->introduced_scope || scope_inside_template(cls->introduced_scope))
-        return nullptr;
-    LookupRequest req;
-    req.path = {t.children[1]->text};
-    req.from_scope = cls->introduced_scope;
-    req.kind = LookupKind::Ordinary;
-    req.tu = t.tu_index;
-    const LookupResult found = lookup(st, req);
-    if (found.candidates.size() != 1 || found.is_ambiguous) return nullptr;
-    const Declaration* d = found.candidates[0];
-    return d && !d->is_template && d->ast_node && d->owning_scope
-            && d->owning_scope->kind == ScopeKind::Class
-        ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+    // `using R = decltype(f());` then `R::type`.
+    if (!cls) {
+        const Node* named = peel_type_alias_chain(t.children[0].get(), st, &st.root(), registry);
+        const NodePtr denoted = named && named->kind == NodeKind::DecltypeExpr
+            ? infer_decltype_type(*named, st, pin->owning_scope, registry) : nullptr;
+        if (denoted && denoted->kind != NodeKind::ReferenceType)
+            cls = resolve_class_decl_for_type(denoted.get(), st, pin->owning_scope, registry);
+    }
+    return cls ? member_alias_in_class(*cls, *t.children[1], st) : nullptr;
 }
 
 // Alias peel that survives copies: prefer the node's own
@@ -1083,7 +1095,10 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
                 if (dbg) std::fprintf(stderr, "[peel] stop: no member '%.*s'\n",
                                       static_cast<int>(t->children.back()->text.size()),
                                       t->children.back()->text.data());
-                return t;
+                const Node* inherited = member_alias_in_class(*cd, *t->children.back(), st);
+                if (!inherited) return t;
+                t = inherited;
+                continue;
             }
             const Node* target = nullptr;
             for (const Declaration* ad : *hit) {

@@ -2915,6 +2915,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         return is_class(pd) ? pd : nullptr;
     };
     plain_class = qualified_head_class(head_p);
+    const Scope* alias_scope = nullptr;   // of the last alias the hops passed
     for (int hop = 0;
          hop < 4 && head_p && head_p->kind == NodeKind::NameRef; ++hop) {
         const Declaration* hd = head_p->resolved_decl;
@@ -2976,6 +2977,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             }
         }
         if (!hd || !hd->ast_node) break;
+        alias_scope = hd->owning_scope;
         const Node& had = *hd->ast_node;
         const Node* tgt = nullptr;
         if (had.kind == NodeKind::UsingAliasDecl
@@ -2993,6 +2995,25 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             break;
         }
         head_p = tgt;
+    }
+    // `using R = decltype(f());` then `R::type`: the member of the class the
+    // `decltype` denotes.
+    if (!plain_class && alias_scope && nested_path.empty() && head_p
+        && head_p->kind == NodeKind::DecltypeExpr) {
+        NodePtr denoted =
+            infer_decltype_type(*head_p, st, alias_scope, st.instance_registry());
+        const Node* cls = denoted ? ast_helpers::peel_cv(denoted.get()) : nullptr;
+        if (!cls || (cls->kind != NodeKind::TemplateId && cls->kind != NodeKind::NameRef
+                     && cls->kind != NodeKind::QualifiedName)) return nullptr;
+        NodePtr joined = std::make_unique<Node>();
+        joined->kind = NodeKind::QualifiedName;
+        joined->start_loc = qname.start_loc;
+        joined->end_loc = qname.end_loc;
+        joined->tu_index = qname.tu_index;
+        joined->children.push_back(deep_copy(*cls));
+        joined->children.push_back(deep_copy(leaf));
+        joined->children.back()->resolved_decl = nullptr;
+        return try_reduce_qname_member(*joined, st);
     }
     // c6f1p round 4 — a chain that leaves the NameRef hops on a
     // QUALIFIED class name (`using K2 = ns::K;`, `using K = ::Clk;`).

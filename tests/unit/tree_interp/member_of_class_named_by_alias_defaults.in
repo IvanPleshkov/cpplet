@@ -1,0 +1,32 @@
+// `typename C<T>::type` through an alias template: the specialisation is chosen
+// for the whole argument list, defaults included ([temp.arg]/9). And a member of
+// the class a `decltype` alias names is the type it stands for.
+template <class T> struct Al {};
+template <class T, class A = Al<T>> struct C { using type = int; };
+template <class T, class A> struct C<T*, A> { using type = double; };
+template <class T> using c_t = typename C<T>::type;
+template <class T> c_t<T> get(T) { return 7; }
+
+template <class T, class = void> struct D { using type = short; };
+template <class T> struct D<T, decltype(void(sizeof(typename T::x)))> { using type = double; };
+template <class T> using d_t = typename D<T>::type;
+struct HasX { using x = int; };
+template <class T> int size_of(T) { return sizeof(d_t<T>); }
+
+template <class T, class U> struct is_same { static constexpr bool value = false; };
+template <class T> struct is_same<T, T> { static constexpr bool value = true; };
+struct Base { using type = double; };
+struct Der : Base {};
+Der make();
+using R = decltype(make());
+
+int main() {
+    int* p = nullptr;
+    if (sizeof(get(p)) != sizeof(double)) return 50;
+    if (sizeof(get(1)) != sizeof(int)) return 51;
+    if (get(p) != 7) return 52;
+    if (size_of(HasX{}) != sizeof(double)) return 53;
+    if (size_of(1) != sizeof(short)) return 54;
+    if (!is_same<R::type, double>::value) return 55;
+    return 42;
+}

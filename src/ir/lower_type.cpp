@@ -1340,8 +1340,13 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 && t.children[t.children.size() - 2]->kind == NodeKind::TemplateId
                 && t.children.back()
                 && t.children.back()->kind == NodeKind::NameRef) {
-                const Node& head_tid =
+                const Node& written_tid =
                     *t.children[t.children.size() - 2];
+                // The arguments a specialisation is matched on include the
+                // defaulted ones ([temp.arg]/9).
+                const NodePtr completed_tid =
+                    complete_defaulted_template_args(written_tid, st_.target_info());
+                const Node& head_tid = completed_tid ? *completed_tid : written_tid;
                 TypePtr inner_t = lower_type(head_tid);
                 if (inner_t
                     && inner_t->kind == TypeKind::Struct

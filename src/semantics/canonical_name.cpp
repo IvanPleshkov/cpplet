@@ -1041,6 +1041,11 @@ const Node* instance_member_alias_target(const Node& qn) {
             if (subtree_has_unbound_template_param(*peeled)) return nullptr;
             return keep_reduced(env, env.reduce(env.ctx, qn));
         }
+        // `using R = decltype(f());` then `R::type`: the reducer asks what the
+        // `decltype` denotes.
+        if (peeled && peeled->kind == NodeKind::DecltypeExpr
+            && !subtree_has_unbound_template_param(*peeled))
+            return keep_reduced(env, env.reduce(env.ctx, qn));
         if (!peeled || peeled->kind != NodeKind::TemplateId) return nullptr;
         headn = peeled;
     }
