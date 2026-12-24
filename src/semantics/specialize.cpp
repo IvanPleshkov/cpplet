@@ -3914,12 +3914,51 @@ bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
         && (index < params.size() || param->is_pack);
 }
 
+// `const A3` with `using A3 = int[3]` is `const int[3]`, an array of `const int`
+// ([basic.type.qualifier]/3), and is matched as that. Null for any other type.
+static NodePtr array_with_element_cv(const Node& t, SymbolTable& st) {
+    if (t.kind != NodeKind::QualifiedType) return nullptr;
+    const Node* inner = ast_helpers::peel_cv(&t);
+    inner = inner ? peel_type_alias_chain(inner, st, &st.root(), st.instance_registry()) : nullptr;
+    if (!inner || inner->kind != NodeKind::ArrayType) return nullptr;
+    NodePtr array = deep_copy(*inner);
+    NodePtr* slot = &array;
+    while ((*slot)->kind == NodeKind::ArrayType && !(*slot)->children.empty()
+           && (*slot)->children[0]) slot = &(*slot)->children[0];
+    for (const Node* q = &t; q && q->kind == NodeKind::QualifiedType;
+         q = q->children.empty() ? nullptr : q->children[0].get()) {
+        auto qualified = std::make_unique<Node>();
+        qualified->kind = NodeKind::QualifiedType;
+        qualified->keyword_id = q->keyword_id;
+        qualified->start_loc = q->start_loc;
+        qualified->end_loc = q->end_loc;
+        qualified->children.push_back(std::move(*slot));
+        *slot = std::move(qualified);
+    }
+    return array;
+}
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args,
                                  const EnclosingInstance& through) {
     SpecMatch none;
     const auto& specs = st.specializations_of(&primary);
+    if (!specs.empty()) {
+        std::vector<const Node*> args = requested_args;
+        std::vector<NodePtr> arrays;
+        for (const Node*& a : args) {
+            if (NodePtr array = a ? array_with_element_cv(*a, st) : nullptr) {
+                a = array.get();
+                arrays.push_back(std::move(array));
+            }
+        }
+        if (!arrays.empty()) {
+            SpecMatch out = select_specialization(st, primary, args, through);
+            for (NodePtr& array : arrays) out.mapping_storage.push_back(std::move(array));
+            return out;
+        }
+    }
     if (g_dbg_spec) {
         std::fprintf(stderr, "spec-match: select for %s: %zu specs, %zu requested\n",
                      std::string(primary.name).c_str(), specs.size(), requested_args.size());

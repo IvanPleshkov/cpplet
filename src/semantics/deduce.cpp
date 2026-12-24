@@ -15224,6 +15224,33 @@ bool alias_decls_equivalent(const Node& a, const Node& b) {
     return types_equal(*ta, *tb);
 }
 
+// [dcl.fct]/5 — do `a` and `b`, two parameters of function types, give one
+// type? Top-level cv is no part of it, an array and a function are pointers.
+static bool parameter_types_equal(const Node& a, const Node& b) {
+    const auto slot = [](const Node& p) -> const Node* {
+        const Node* t = p.kind == NodeKind::ParamDecl && !p.children.empty()
+            ? p.children[0].get() : &p;
+        return t ? ast_helpers::peel_cv(t) : nullptr;
+    };
+    if (a.is_pack != b.is_pack || (a.kind == NodeKind::ParamDecl) != (b.kind == NodeKind::ParamDecl))
+        return false;
+    const Node* x = slot(a);
+    const Node* y = slot(b);
+    if (!x || !y) return x == y;
+    // The type a pointer parameter points to, null for any other.
+    const auto pointee = [](const Node& t) -> const Node* {
+        return (t.kind == NodeKind::PointerType || t.kind == NodeKind::ArrayType)
+                && !t.children.empty() ? t.children[0].get()
+            : t.kind == NodeKind::FunctionType ? &t : nullptr;
+    };
+    if (x->kind != y->kind || x->kind == NodeKind::ArrayType) {
+        const Node* px = pointee(*x);
+        const Node* py = pointee(*y);
+        return px && py && types_equal(*px, *py);
+    }
+    return types_equal(*x, *y);
+}
+
 bool types_equal(const Node& a, const Node& b) {
     if (a.kind != b.kind) return false;
     if (a.keyword_id != b.keyword_id) return false;
@@ -15257,7 +15284,16 @@ bool types_equal(const Node& a, const Node& b) {
         && a.is_volatile_method != b.is_volatile_method) return false;
     if (a.children.size() != b.children.size()) return false;
     for (std::size_t i = 0; i < a.children.size(); ++i) {
-        if (!types_equal(*a.children[i], *b.children[i])) return false;
+        const Node& x = *a.children[i];
+        const Node& y = *b.children[i];
+        if (a.kind == NodeKind::FunctionType && x.kind == NodeKind::ParamList
+            && y.kind == NodeKind::ParamList) {
+            if (x.children.size() != y.children.size()) return false;
+            for (std::size_t k = 0; k < x.children.size(); ++k)
+                if (!parameter_types_equal(*x.children[k], *y.children[k])) return false;
+            continue;
+        }
+        if (!types_equal(x, y)) return false;
     }
     return true;
 }

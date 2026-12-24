@@ -1,0 +1,50 @@
+// One type, two spellings: the top-level const of a function's parameter is no
+// part of its type ([dcl.fct]/5), the const of an array is its elements'
+// ([basic.type.qualifier]/3); two types, one spelling: `OT<int>::In` in `ns`.
+template <class A, class B> struct Same { static constexpr bool value = false; };
+template <class A> struct Same<A, A> { static constexpr bool value = true; };
+template <class T> int count() { static int n = 0; return ++n; }
+template <class T> struct Id { using type = T; };
+
+struct S { void f(const int) const; };
+int f(const int);
+template <class T> struct K { static constexpr int v = 0; };
+template <> struct K<int(int)> { static constexpr int v = 1; };
+template <class T> using Fn = int(const T);
+using CV = int (*)(const int);
+
+template <class T> struct Q { static constexpr int v = 0; };
+template <class T> struct Q<const T> { static constexpr int v = 1; };
+template <class T, int N> struct Q<T[N]> { static constexpr int v = 2; };
+template <class T, int N> struct Q<const T[N]> { static constexpr int v = 3; };
+template <class T> struct R { static constexpr int v = 0; };
+template <class T> struct R<const T[3]> { static constexpr int v = 1; };
+using A3 = int[3];
+
+namespace ns {
+template <class T> struct OT { struct In { int v; }; template <class U> struct Of {}; };
+using NIn = OT<int>::In;
+using NOf = OT<int>::Of<int>;
+int f() { return count<OT<int>::In>(); }
+}
+template <class T> struct OT { struct In { long v; }; template <class U> struct Of {}; };
+namespace a { namespace b { template <class T> struct OT { struct In {}; }; } using X = b::OT<int>::In; }
+namespace b { template <class T> struct OT { struct In {}; }; }
+namespace c = a::b;
+
+int main() {
+    if (!Same<int (*)(const int), int (*)(int)>::value || !Same<void(const int), void(int)>::value) return 50;
+    if (Same<void(const int*), void(int*)>::value) return 51;
+    if (!Same<Id<CV>::type, int (*)(int)>::value) return 52;
+    if (!Same<decltype(&f), int (*)(int)>::value || !Same<decltype(f), int(int)>::value) return 53;
+    if (!Same<decltype(&S::f), void (S::*)(int) const>::value) return 54;
+    if (K<Fn<int>>::v != 1 || K<int(const int)>::v != 1 || K<int(long)>::v != 0) return 55;
+    if (R<const A3>::v != 1 || R<const int[3]>::v != 1 || R<A3>::v != 0) return 56;
+    if (Q<const A3>::v != 3 || Q<A3>::v != 2 || Q<const int>::v != 1) return 57;
+    if (Same<ns::NIn, OT<int>::In>::value || !Same<ns::NIn, ns::OT<int>::In>::value) return 58;
+    if (Same<ns::NOf, OT<int>::Of<int>>::value) return 59;
+    if (Same<a::X, b::OT<int>::In>::value || !Same<c::OT<int>::In, a::X>::value) return 60;
+    ns::f();
+    if (count<OT<int>::In>() != 1 || count<ns::OT<int>::In>() != 2) return 61;
+    return 42;
+}

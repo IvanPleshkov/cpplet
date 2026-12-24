@@ -2974,7 +2974,29 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     }
                 }
             }
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
+            // `OT<int>::In`: the class template in front is spelled by its
+            // declaration, as an argument `OT<int>` is — written in `ns` or
+            // as `ns::OT<int>::In` it is `ns::OT`, not the `::OT`.
+            std::size_t first = 0;
+            if (c.qualify_namespace && pos_takes_ns_prefix(pos)) {
+                std::size_t k = 0;
+                while (k < n.children.size() && n.children[k]
+                       && n.children[k]->kind == NodeKind::NameRef) ++k;
+                if (k + 1 < n.children.size() && n.children[k]
+                    && n.children[k]->kind == NodeKind::TemplateId) {
+                    const std::size_t qn_rollback = out.size();
+                    const Node& tid = *n.children[k];
+                    const Node* head = tid.children.empty() ? nullptr : tid.children[0].get();
+                    if (head && head->resolved_decl
+                        && spell_impl(tid, out, c, Pos::Arg)) {
+                        out += "::";
+                        first = k + 1;
+                    } else {
+                        out.resize(qn_rollback);
+                    }
+                }
+            }
+            for (std::size_t i = first; i < n.children.size(); ++i) {
                 // Non-first components: qualification already spelled
                 // by the preceding path — suppress the #657 prefix.
                 if (!n.children[i]
