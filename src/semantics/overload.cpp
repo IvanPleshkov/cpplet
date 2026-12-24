@@ -8520,7 +8520,7 @@ bool signature_type_prunes(const Node& t,
             }
             if (qualified_member_provably_missing(t, mapping, pack_mapping,
                                                   st, scope, param_list)) return true;
-            if (!g_substitution_scope) return false;
+            if (!g_substitution_scope || names_a_public_member(t, st)) return false;
             const SubstitutionResult name = substitute(t, mapping, pack_mapping, st.target_info());
             return name.ok && name.tree
                 && qualified_name_provably_inaccessible(*name.tree, st, scope, g_substitution_scope);

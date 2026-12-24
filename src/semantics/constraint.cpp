@@ -1308,6 +1308,15 @@ const Scope* class_body(const Declaration* d) {
     return d && !d->is_template && !d->template_decl_node ? members_scope(d) : nullptr;
 }
 
+// The declaration that the name of a type is pinned to, for a template-id its template.
+const Declaration* declaration_named(const Node& type) {
+    const Node* t = &type;
+    while (t && !t->resolved_decl && !t->children.empty()
+           && (t->kind == NodeKind::TemplateId || t->kind == NodeKind::QualifiedName))
+        t = (t->kind == NodeKind::TemplateId ? t->children.front() : t->children.back()).get();
+    return t ? t->resolved_decl : nullptr;
+}
+
 // The class of an object or a qualifier of type `type`; the template itself, whose members
 // have the access of every instance's, while there is no instance.
 const Declaration* class_for_access(const Node& type, SymbolTable& st, const Scope* scope) {
@@ -4284,7 +4293,41 @@ bool class_member_provably_inaccessible(const Declaration& naming, const ClassMe
 
 bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
                                           const Scope* from) {
-    if (!from) return false;
+    if (!from || names_a_public_member(name, st)) return false;
+// `private` and `protected` are written neither in the class `d` nor in a base or a specialization
+// of it: every name looked up in it is accessible.
+static bool has_only_public_members(const Declaration* d, SymbolTable& st, int depth) {
+    if (depth > 8 || !d || d->kind != DeclKind::Type || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
+        || d->ast_node->keyword_id == KeywordId::Class) return false;
+    const auto public_base = [&](const Node& spec) {
+        if (spec.keyword_id == KeywordId::Private || spec.keyword_id == KeywordId::Protected
+            || spec.children.empty() || !spec.children[0]) return false;
+        return has_only_public_members(declaration_named(*spec.children[0]), st, depth + 1);
+    };
+    bool body = false;
+    for (const NodePtr& c : d->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec && !public_base(*c)) return false;
+        if (c->kind == NodeKind::BaseSpecList
+            && !std::all_of(c->children.begin(), c->children.end(), [&](const NodePtr& b) {
+                   return b && b->kind == NodeKind::BaseSpec && public_base(*b); })) return false;
+        if (c->kind != NodeKind::ClassBody) continue;
+        body = true;
+        if (std::any_of(c->children.begin(), c->children.end(), [](const NodePtr& m) {
+                return m && m->kind == NodeKind::AccessSpec && m->keyword_id != KeywordId::Public; })) return false;
+    }
+    if (!body) return false;
+    const auto& others = st.specializations_of(d);
+    return std::all_of(others.begin(), others.end(), [&](const Declaration* s) {
+        return s == d || has_only_public_members(s, st, depth + 1);
+    });
+}
+
+bool names_a_public_member(const Node& name, SymbolTable& st) {
+    return name.kind == NodeKind::QualifiedName && name.children.size() == 2 && name.children[0]
+        && has_only_public_members(declaration_named(*name.children[0]), st, 0);
+}
+
     if (name.kind == NodeKind::TemplateId)
         return !name.children.empty() && name.children[0]
             && qualified_name_provably_inaccessible(*name.children[0], st, scope, from);

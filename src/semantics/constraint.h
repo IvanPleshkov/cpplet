@@ -177,6 +177,10 @@ const Declaration* resolve_class_decl_for_concept(const Node& base,
                                                     SymbolTable& st,
                                                     const Scope* eval_scope);
 
+// `name` is `C::m` with no `private` and no `protected` in the class `C`, its bases and
+// specializations: a cheap reason not to ask for its access.
+bool names_a_public_member(const Node& name, SymbolTable& st);
+
 // Class member lookup of `name` in one class: a name in a class hides its bases'.
 struct ClassMembers {
     const std::vector<Declaration*>* found = nullptr;   // null: nothing
