@@ -7,6 +7,57 @@ using namespace rules;
 
 namespace {
 
+// Can `( n )` in front of another parenthesis only be a callee, `(*fp)(0)`? A
+// name may be a type, and the parentheses a cast.
+bool is_parenthesised_callee(const Node& n) {
+    if (n.kind != NodeKind::ParenExpr || n.children.size() != 1 || !n.children[0]) return false;
+    switch (n.children[0]->kind) {
+        case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr:
+        case NodeKind::MemberAccess: case NodeKind::SubscriptExpr: case NodeKind::CallExpr:
+        case NodeKind::LambdaExpr: case NodeKind::CommaExpr:
+            return true;
+        case NodeKind::ParenExpr:
+            return is_parenthesised_callee(*n.children[0]);
+        default:
+            return false;
+    }
+}
+
+// Is the parenthesised expression at `i` the argument list of what stands in
+// front of it, which `func-call` has still to fold? An object expression there
+// may have become one node in this pass only (`m . at`), and the scan reaches
+// the parentheses before it comes back to the call.
+bool is_argument_list(const Node& p, std::size_t i) {
+    long off = -1;
+    const Node* n = peek(p, i, off);
+    // `f(a, b)(0)[1]`, `v[0](1)[1]`: groups that wait in front of this one.
+    while (n && (n->kind == NodeKind::ParenGroup || n->kind == NodeKind::ParenExpr
+                 || n->kind == NodeKind::BracketGroup)) {
+        if (n->kind != NodeKind::BracketGroup && condition_keyword_before(p, i, off - 1))
+            return false;   // `if (a) (b)[0] = 1;`
+        const Node* before = peek(p, i, off - 1);
+        if (!before || !(is_expr_kind(before->kind) || before->kind == NodeKind::ParenGroup
+                         || before->kind == NodeKind::BracketGroup))
+            return is_parenthesised_callee(*n);
+        n = before;
+        --off;
+    }
+    if (!n) return false;
+    switch (n->kind) {
+        case NodeKind::MemberAccess: case NodeKind::CallExpr: case NodeKind::SubscriptExpr:
+        case NodeKind::LambdaExpr:
+            return true;
+        case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId:
+        case NodeKind::OperatorName: {
+            // `f(1).at(0)[1]`; without the dot it may be a declarator, `T (a)[1];`.
+            const Node* dot = peek(p, i, off - 1);
+            return off != -1 || is_punct(dot, PunctuatorId::Dot) || is_punct(dot, PunctuatorId::Arrow);
+        }
+        default:
+            return false;
+    }
+}
+
 // `[Expr, BracketGroup{single Expr}]` → `SubscriptExpr(callee, index)`.
 // Restricted to source-sequence containers (same reasoning as
 // `func-call`): inside expression-composition nodes the two children
@@ -99,6 +150,8 @@ public:
         // and reference-type apply at this silhouette.
         if (is_punct(left_of_sub, PunctuatorId::Dot)
             || is_punct(left_of_sub, PunctuatorId::Arrow)) return {};
+        // `m.at(0)[1]` is `(m.at(0))[1]`: the call takes its arguments first.
+        if (callee->kind == NodeKind::ParenExpr && is_argument_list(p, i)) return {};
         // #2646 — `int (*p)(), (*q)[3];`: a post-comma `(*q)[3]` of a
         // declaration is an array-pointer DECLARATOR. Folded, it
         // reaches the splitter that re-emits `int` in front of it as
