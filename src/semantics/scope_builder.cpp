@@ -5479,6 +5479,22 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
     }
 
+    // `template<class V> int H::b = sizeof(V);` defines the static member
+    // variable template `b` that the class declares.
+    const bool defines_member_variable =
+        inner_decl.kind == NodeKind::VarDecl && inner_decl.children.size() >= 2
+        && inner_decl.children[1] && inner_decl.children[1]->kind == NodeKind::QualifiedName;
+    if (defines_member_variable) {
+        const Node& qn = *inner_decl.children[1];
+        const Node* last = qn.children.empty() ? nullptr : qn.children.back().get();
+        Scope* owner = last && last->kind == NodeKind::NameRef
+            ? out_of_line_owner_scope(st, qn, parent) : nullptr;
+        if (owner && owner->kind == ScopeKind::Class) {
+            qualified_owner = owner;
+            qualified_leaf = last->text;
+        }
+    }
+
     // 2. Visit the wrapped declaration with `parent` so the inner
     //    declaration name lives in the outer scope.
     const std::size_t scopes_before = parent->children.size();
@@ -5503,7 +5519,16 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // arguments. Every scope the visit opened belongs to that
     // initializer: it moves under the template parameters, as the
     // class / function scope does below.
-    if (inner_decl.kind == NodeKind::VarDecl
+    if (qualified_owner && defines_member_variable) {
+        Scope* init = inner_decl.children.size() >= 3 && inner_decl.children[2]
+            ? st.scope_for(inner_decl.children[2].get()) : nullptr;
+        if (init && init->parent == qualified_owner) {
+            auto& sib = init->parent->children;
+            sib.erase(std::remove(sib.begin(), sib.end(), init), sib.end());
+            init->parent = tparam_scope;
+            tparam_scope->children.push_back(init);
+        }
+    } else if (inner_decl.kind == NodeKind::VarDecl
         && parent->children.size() > scopes_before) {
         for (std::size_t k = scopes_before; k < parent->children.size(); ++k) {
             Scope* opened = parent->children[k];
@@ -5548,7 +5573,8 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             break;
         case NodeKind::VarDecl:
             // Variable template — name slot is children[1].
-            if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
+            if (qualified_owner) nm = qualified_leaf;
+            else if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
             break;
         case NodeKind::UsingAliasDecl:
             // Alias template — name slot is children[0] (the

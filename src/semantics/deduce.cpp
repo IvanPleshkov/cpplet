@@ -4114,6 +4114,9 @@ NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
         && head.children.back() && head.children.back()->resolved_decl) {
         d = head.children.back()->resolved_decl;
     }
+    // `T::template k<int>`, `H<int>::b<char>`: the class named has it.
+    if (const Declaration* named = semantics::template_of_named_class(tid, st))
+        d = named;
     if (!d || d->kind != DeclKind::Variable || !d->is_template
         || !d->template_decl_node || type_mentions_dependent(*tid.children[1])) {
         return nullptr;
@@ -6481,6 +6484,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                    [](const NodePtr& c) {
                                        return c && c->kind == NodeKind::TemplateId;
                                    }))
+                    return nullptr;
+                if (!hd && head.kind == NodeKind::QualifiedName && !head.children.empty()
+                    && head.children.back()
+                    && st.member_variable_template_names.count(head.children.back()->text))
                     return nullptr;
                 // An overload set is left unpinned on the head.
                 if (!hd && scope && !head.is_dependent

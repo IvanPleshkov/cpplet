@@ -606,6 +606,7 @@ NodePtr spell_from_global(const Declaration& v, const Node& at) {
         n->tu_index = at.tu_index;
         qn->children.push_back(std::move(n));
     }
+    qn->children.back()->resolved_decl = &v;
     return qn;
 }
 
@@ -788,6 +789,7 @@ bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
     NodePtr head;
     if (own && look(current) == v) {
         head = std::move(tid.children[0]);
+        head->resolved_decl = v;
     } else if (NodePtr named = spell_from_global(*v, *tid.children[0])) {
         head = std::move(named);
     } else if (t && t->kind == NodeKind::TemplateId) {
@@ -2544,6 +2546,19 @@ void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
     mark_dependent_names_in_registry_tail(st, registry, 0);
 }
 
+bool names_member_variable_template(const Node& n, const SymbolTable& st) {
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::QualifiedName && !n.children[0]->children.empty()) {
+        const Node* leaf = n.children[0]->children.back().get();
+        if (leaf && leaf->kind == NodeKind::NameRef
+            && st.member_variable_template_names.count(leaf->text)) return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && names_member_variable_template(*c, st)) return true;
+    }
+    return false;
+}
+
 void mark_dependent_names_in_registry_tail(SymbolTable& st,
                                            InstanceRegistry& registry,
                                            std::size_t from) {
@@ -2574,7 +2589,11 @@ void mark_dependent_names_in_registry_tail(SymbolTable& st,
         const NamesBound bound;
         const std::size_t reads = st.member_variable_template_reads;
         walk(st, *inst->tree, start);
-        if (st.member_variable_template_reads != reads && registry.root_ast())
+        if (registry.root_ast()
+            && (st.member_variable_template_reads != reads
+                || (!st.member_variable_template_names.empty()
+                    && names_member_variable_template(*inst->tree, st)))) {
             semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
+        }
     }
 }

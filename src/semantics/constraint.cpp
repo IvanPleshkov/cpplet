@@ -3603,6 +3603,20 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     return true;
 }
 
+// The declarations of the variable templates `n` uses.
+void variable_templates_used(const Node& n, SymbolTable& st, const Scope* scope,
+                             std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Declaration* member = semantics::template_of_named_class(n, st);
+        const Node* td = member ? member->template_decl_node : template_decl_for_head(n, scope);
+        const Declaration* d = td ? st.primary_for_template_decl(td) : nullptr;
+        if (d && d->kind == DeclKind::Variable) out.push_back(td);
+    }
+    for (const auto& c : n.children) {
+        if (c) variable_templates_used(*c, st, scope, out);
+    }
+}
+
 // Substitute one atom, run the one-shot variable-template / value-
 // alias fold over the result, and turn what comes out into a verdict.
 // Returns false when nothing decisive came out, which leaves the
@@ -3654,7 +3668,13 @@ bool fold_atom_verdict(const Node& expr,
     // the only declaration the fold needs (explicit / partial specs
     // are reached through the SymbolTable).
     std::vector<const Node*> fold_sources;
-    if (const Node* td = template_decl_for_head(fold_head, scope)) {
+    // `T::template v<int>`: the class put in for `T` says which `v`.
+    const Declaration* member = &expr == &fold_head && fold_head.children[0]
+            && fold_head.children[0]->kind == NodeKind::QualifiedName
+        ? semantics::template_of_named_class(*wrapper.children[0], st) : nullptr;
+    if (member) {
+        fold_sources.push_back(member->template_decl_node);
+    } else if (const Node* td = template_decl_for_head(fold_head, scope)) {
         fold_sources.push_back(td);
     }
     if (fold_sources.empty()) {
@@ -4361,6 +4381,14 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                /*chain_qname=*/true, folded)) {
             return folded;
         }
+        // `T::template v<int>` where the class has no `v`: not satisfied
+        // ([temp.constr.atomic]/3).
+        if (expr.children[0] && expr.children[0]->kind == NodeKind::QualifiedName) {
+            const SubstitutionResult sub =
+                substitute(*expr.children[0], mapping, pack_mapping, st.target_info());
+            if (sub.ok && sub.tree && names_missing_member(*sub.tree, st, scope))
+                return {false, &expr, false};
+        }
         return eval_concept_id(expr, mapping, pack_mapping, st, scope);
     }
     // `Trait<args>::value` atom (#719). `fold_variable_templates`
@@ -4450,6 +4478,10 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
                                       mapping, pack_mapping))
                 return {false, &expr, false};
+            // `T::template v<int> == 2`, `v<T> == 2` where `v` is specialised.
+            std::vector<const Node*> used;
+            variable_templates_used(*sub.tree, st, scope, used);
+            if (!used.empty()) semantics::fold_variable_templates_in(*sub.tree, used, &st);
             fold_intrinsic_operands_in_place(*sub.tree, st, scope);
             // #3139 — the atom's VALUE: a constexpr call with arguments
             // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).

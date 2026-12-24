@@ -59,6 +59,12 @@ void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st = nullptr);
 
+// The template `C<int>::vt<2>` names once `C<int>` is a class, and `A::vt<2>`
+// where `A` has taken the place of a template parameter: that class's own `vt`
+// or a base's. Null when the head is pinned (the pin answers) or the class is
+// not known.
+const Declaration* template_of_named_class(const Node& tid, SymbolTable& st);
+
 // #2171 — the ONE evaluate-first pick (#2058) for a pick made OUTSIDE
 // this pass: `select_specialization` at key / lowering time, where an
 // alias template's body was substituted (`typename K<narrow<long, int>

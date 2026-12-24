@@ -12836,8 +12836,12 @@ Instance* materialize_one(const Node& template_decl,
                 *inst->tree, st, registry.root_ast());
         }
     }
-    // `x.template vt<4>` has just become a name (#3128).
-    if (st.member_variable_template_reads != member_reads && registry.root_ast()) {
+    // `x.template vt<4>` has just become a name (#3128); `T::template vt<4>`
+    // names a class now, and a deduced return type is asked next.
+    if (registry.root_ast()
+        && (st.member_variable_template_reads != member_reads
+            || (!st.member_variable_template_names.empty()
+                && names_member_variable_template(*inst->tree, st)))) {
         semantics::fold_variable_templates_in(
             *inst->tree, {registry.root_ast()}, &st);
     }
@@ -12845,9 +12849,12 @@ Instance* materialize_one(const Node& template_decl,
     // template's specialisation placed in THIS class (`template <> template
     // <> constexpr int R<int>::vt<long> = 7;`), so it is read now that the
     // class is registered and its names are bound to its own members.
-    if (g_member_variable_specs && registry.root_ast()) {
+    // Likewise its object: `b<int> = 1` in a member function of `H<char>`
+    // writes the one that `H<char>` has.
+    if ((g_member_variable_specs || !st.member_variable_template_names.empty())
+        && registry.root_ast()) {
         semantics::materialize_var_template_objects_in(
-            *inst->tree, st, registry.root_ast(), true);
+            *inst->tree, st, registry.root_ast(), g_member_variable_specs);
     }
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments

@@ -1,0 +1,74 @@
+// A static member variable template of an instance `H<int>` is a variable of
+// that instance: `H<int>::b<char>` can be written, whether it is named from
+// outside, in a member function, in a derived class or in a function template.
+int made = 0;
+struct S { int v = 1; S() { ++made; } };
+
+template <class T> struct H {
+    static constexpr int k = sizeof(T);
+    static int g() { return k * 10; }
+    template <class U> static inline int b = 0;
+    template <class U> static inline T typed = T(3);
+    template <class U> static inline int from_constant = k * 10 + sizeof(U);
+    template <class U> static inline int from_function = g() + sizeof(U);
+    template <class U> static inline S made_late;
+    static int up() { return ++b<T>; }
+    template <class U> static T& ref() { return typed<U>; }
+};
+template <> struct H<short> { template <class U> static inline int b = 100; };
+
+template <class T> struct D : H<T> { int f() { return ++this->template b<long>; } };
+struct E : H<long> { long f() { return ++typed<char>; } };
+template <class T> int inc() { return ++H<T>::template b<T*>; }
+template <class T> int* at() { return &H<T>::template b<void>; }
+using X = H<unsigned>;
+
+// Defined outside the class.
+struct Plain {
+    static int g() { return 7; }
+    template <class U> static int n;
+    template <class U> static const int c;
+    template <class U> static U zero;
+    int f() { return ++n<int>; }
+};
+template <class V> int Plain::n = g() + sizeof(V);
+template <class V> const int Plain::c = sizeof(V);
+template <class V> V Plain::zero;
+
+namespace ns { template <class T> struct N { template <class U> static inline T b = T(3); }; }
+using ns::N;
+
+int main() {
+    H<int>::up(); H<char>::up(); H<int>::up();
+    if (H<int>::b<int> != 2 || H<char>::b<char> != 1 || H<char>::b<int> != 0) return 50;
+    ++H<int>::from_constant<char>;
+    if (H<int>::from_constant<char> != 42 || H<char>::from_constant<char> != 11) return 51;
+    ++H<int>::from_function<char>;
+    if (H<int>::from_function<char> != 42 || H<char>::from_function<char> != 11) return 52;
+    H<int>::ref<char>() = 9;
+    if (H<int>::typed<char> != 9 || H<int>::ref<long>() != 3) return 53;
+    D<int> d; d.f(); d.f();
+    if (H<int>::b<long> != 2 || D<int>::b<long> != 2) return 54;
+    E e;
+    if (e.f() != 4 || H<long>::typed<char> != 4 || E::typed<char> != 4) return 55;
+    inc<int>(); inc<char>(); inc<int>();
+    if (H<int>::b<int*> != 2 || H<char>::b<char*> != 1) return 56;
+    *at<int>() = 5;
+    if (at<int>() != &H<int>::b<void> || H<int>::b<void> != 5 || at<char>() == at<int>()) return 57;
+    ++X::b<char>;
+    if (H<unsigned>::b<char> != 1) return 58;
+    ++H<short>::b<char>;
+    if (H<short>::b<char> != 101 || H<int>::b<char> != 0) return 59;
+    if (H<int>::made_late<char>.v != 1 || &H<int>::made_late<char> == &H<char>::made_late<char>)
+        return 60;
+    if (made != 2) return 61;
+    Plain p; p.f(); p.f();
+    if (Plain::n<int> != 13 || Plain::n<char> != 8) return 62;
+    int a[Plain::c<int>];
+    if (sizeof a != 16 || *&Plain::c<char> != 1) return 63;
+    Plain::zero<int> += 4;
+    if (Plain::zero<int> != 4 || Plain::zero<char> != 0) return 64;
+    ++N<int>::b<char>;
+    if (ns::N<int>::b<char> != 4) return 65;
+    return 42;
+}

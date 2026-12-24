@@ -34,6 +34,10 @@ void mark_dependent_names(SymbolTable& st, Node& root);
 void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
                                           InstanceRegistry& registry);
 
+// Is `H<int>::b<char>`, `b` a variable template of some class, still written
+// in `n`? The class may have become an instance after this body did.
+bool names_member_variable_template(const Node& n, const SymbolTable& st);
+
 // #2124 — the instance half of the above, restricted to the registry
 // entries at index >= `from` (an instance born at LOWERING time, after
 // the pipeline's own passes ran).

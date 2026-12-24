@@ -2299,6 +2299,12 @@ std::string qualified_head_spelling(const Node& tid) {
     return out;
 }
 
+// Is `d` a member of a class template, or of a class inside a template?
+bool is_member_of_class_pattern(const Declaration& d) {
+    return d.owning_scope && d.owning_scope->kind == ScopeKind::Class
+        && scope_inside_template(d.owning_scope);
+}
+
 // Is `d` a member of the substituted class of an instance (rather than of
 // the class template it was made from)?
 bool is_member_of_instance(const Declaration& d) {
@@ -2307,28 +2313,48 @@ bool is_member_of_instance(const Declaration& d) {
         && s->owning_decl->specialization_of;
 }
 
-// The template `C<int>::vt<2>` names once `C<int>` is a class: that class's own
-// `vt`. Null when the head is pinned (the pin answers) or no instance is known.
-const Declaration* template_of_named_instance(const Node& tid, const TargetMaps& maps) {
-    const InstanceRegistry* registry = maps.st ? maps.st->instance_registry() : nullptr;
-    if (!registry || registry->entries().empty() || pinned_template_decl(tid)
-        || tid.children.empty() || !tid.children[0]) return nullptr;
+}  // namespace
+
+const Declaration* template_of_named_class(const Node& tid, SymbolTable& st) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry || tid.children.empty() || !tid.children[0]) return nullptr;
+    // A pin to the class template's own says nothing of the instance.
+    if (const Declaration* pin = pinned_template_decl(tid);
+        pin && !is_member_of_class_pattern(*pin)) return nullptr;
     const Node& head = *tid.children[0];
     if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) return nullptr;
     const Node* leaf = head.children.back().get();
     const Node* qualifier = head.children[head.children.size() - 2].get();
     if (!leaf || leaf->kind != NodeKind::NameRef || !qualifier
-        || qualifier->kind != NodeKind::TemplateId || any_dependent_name_ref(*qualifier)
-        || !maps.st->member_variable_template_names.count(leaf->text)) return nullptr;
+        || any_dependent_name_ref(*qualifier)
+        || !st.member_variable_template_names.count(leaf->text)) return nullptr;
+    // A name nothing has bound is not looked up from here.
+    const bool written = qualifier->kind == NodeKind::TemplateId
+        || (qualifier->kind == NodeKind::QualifiedName
+            && std::any_of(qualifier->children.begin(), qualifier->children.end(),
+                           [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; }));
+    if (!written && !qualifier->resolved_decl
+        && (qualifier->children.empty() || !qualifier->children.back()
+            || !qualifier->children.back()->resolved_decl)) return nullptr;
     const Declaration* cls =
-        class_decl_for_type(*qualifier, *maps.st, &maps.st->root(), registry);
-    const auto* bucket = cls && cls->introduced_scope
-        ? cls->introduced_scope->find_direct(leaf->text) : nullptr;
-    if (!bucket || bucket->empty()) return nullptr;
-    const Declaration* d = bucket->back();
+        class_decl_for_type(*qualifier, st, &st.root(), registry);
+    if (!cls || !cls->introduced_scope || scope_inside_template(cls->introduced_scope))
+        return nullptr;
+    // Its own, or the one a base has.
+    LookupRequest req;
+    req.path = {leaf->text};
+    req.from_scope = cls->introduced_scope;
+    req.kind = LookupKind::Ordinary;
+    req.tu = tid.tu_index;
+    const LookupResult found = lookup(st, req);
+    if (found.candidates.size() != 1 || found.is_ambiguous) return nullptr;
+    const Declaration* d = found.candidates[0];
     return d && d->kind == DeclKind::Variable && d->is_template && d->template_decl_node
+            && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
         ? d : nullptr;
 }
+
+namespace {
 
 // Pick the variable template a use site actually names. A qualified
 // spelling (`b::V`) beats the first-wins bare-name map when it names
@@ -2355,10 +2381,12 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     // with another class's member, so the first-wins spelling list held
     // only the first of them and `vt<2>` in `S::m()` (or `S::vt<3>`)
     // folded the namespace-scope initialiser.
-    if (const Declaration* named = template_of_named_instance(tid, maps))
+    if (const Declaration* named = (maps.st ? template_of_named_class(tid, *maps.st) : nullptr))
         return named->template_decl_node;
     if (const Declaration* pinned = pinned_template_decl(tid);
         pinned && maps.st) {
+        // `n<int>()` calls the function template, whatever some class has.
+        if (pinned->kind != DeclKind::Variable) return nullptr;
         const Declaration* want =
             maps.st->primary_for_template_decl(pinned->template_decl_node);
         if (!want) want = pinned;
@@ -2394,9 +2422,18 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
         return nullptr;
     }
     const std::string spelled = qualified_head_spelling(tid);
-    if (spelled.empty() || !fallback) return fallback;
+    // `W<A>::type::vt<2>`, a class that is not known yet, several of them with
+    // a `vt`: none is a guess.
+    const auto unless_guess = [&]() -> const Node* {
+        auto all = maps.collected->var_templates_all.find(nm);
+        const bool guess = qualifier && maps.st
+            && maps.st->member_variable_template_names.count(nm)
+            && all != maps.collected->var_templates_all.end() && all->second.size() > 1;
+        return guess ? nullptr : fallback;
+    };
+    if (spelled.empty() || !fallback) return unless_guess();
     auto qit = maps.collected->var_template_quals.find(nm);
-    if (qit == maps.collected->var_template_quals.end()) return fallback;
+    if (qit == maps.collected->var_template_quals.end()) return unless_guess();
     // Enclosing scopes, innermost first: "x::y::", "x::", "".
     std::string scope = use_ns;
     for (;;) {
@@ -2410,7 +2447,7 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
         scope = cut == std::string::npos ? std::string()
                                           : scope.substr(0, cut + 2);
     }
-    return fallback;
+    return unless_guess();
 }
 
 bool any_dependent_name_ref(const Node& n);  // defined below
@@ -5961,6 +5998,13 @@ bool mentions_injected_class_name(const Node& n, const Node* param,
     return false;
 }
 
+// Is this `template<class V> int H::b = sizeof(V);`?
+bool defines_member_outside(const Node& tdecl) {
+    const Node* vd = var_decl_from_template(tdecl);
+    return vd && vd->children.size() >= 2 && vd->children[1]
+        && vd->children[1]->kind == NodeKind::QualifiedName;
+}
+
 // #2791 — the one object of the specialisation `tid` (concrete
 // arguments) of the object-naming variable template `primary_tdecl`,
 // declared at namespace scope next to the primary under the name
@@ -5987,7 +6031,10 @@ const Declaration* declare_var_template_object(
     while (scope->kind == ScopeKind::Class && scope->owning_decl && scope->parent
            && !scope_inside_template(scope)) {
         owner = std::string(scope->owning_decl->name) + "::" + owner;
-        anchor = scope->owning_decl->ast_node;
+        // An instance is in no list of declarations; its template is.
+        const Declaration* pattern = scope->owning_decl->specialization_of;
+        anchor = pattern && pattern->template_decl_node ? pattern->template_decl_node
+                                                        : scope->owning_decl->ast_node;
         scope = scope->parent;
     }
     if (scope->kind != ScopeKind::Global
@@ -5996,7 +6043,8 @@ const Declaration* declare_var_template_object(
     }
     // The declaration in the class says nothing of the definition's
     // initialiser when that is written outside.
-    if (!owner.empty() && !init) return nullptr;
+    if (!owner.empty() && !init && !has_modifier(&primary_tdecl, KeywordId::Inline)
+        && !defines_member_outside(primary_tdecl)) return nullptr;
     std::vector<const Node*> requested;
     for (const auto& a : tid.children[1]->children) {
         if (!a) return nullptr;
@@ -6265,6 +6313,10 @@ bool bind_enclosing_class_arguments(const Node& tid, const Declaration* primary,
 // `address`: such a use, of a constant as well (#2809).
 NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                                  const std::string& use_ns, bool address = false) {
+    // `T::template vt<int>`: which class `T` is, the instance says.
+    if (!tid.children.empty() && tid.children[0]
+        && tid.children[0]->kind == NodeKind::QualifiedName
+        && any_dependent_name_ref(*tid.children[0])) return nullptr;
     std::string_view nm = template_id_name(tid);
     const Node* primary_tdecl = pick_var_template(tid, nm, maps, use_ns);
     if (!primary_tdecl) return nullptr;
@@ -6283,6 +6335,15 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     Declaration* primary = maps.st
         ? maps.st->primary_for_template_decl(primary_tdecl)
         : nullptr;
+    // Defined outside its class: the definition has the initialiser, and the
+    // names of the parameters it uses.
+    if (primary && primary->template_decl_node && primary->template_decl_node != primary_tdecl
+        && primary->owning_scope && primary->owning_scope->kind == ScopeKind::Class) {
+        const Node* const declared = var_decl_from_template(*primary_tdecl);
+        if (defines_member_outside(*primary->template_decl_node)
+            && declared && !var_decl_init(*declared))
+            primary_tdecl = primary->template_decl_node;
+    }
     const bool has_specs =
         primary && !maps.st->specializations_of(primary).empty();
     // #2791 — likewise for a variable template that names an object:
@@ -6302,7 +6363,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     // instantiator placed there the ones that name the instance.
     const Node* spread_spec = nullptr;
     std::vector<PathStep> tid_path;
-    const Declaration* pinned = template_of_named_instance(tid, maps);
+    const Declaration* pinned = (maps.st ? template_of_named_class(tid, *maps.st) : nullptr);
     if (!pinned) pinned = pinned_template_decl(tid);
     if (!(pinned && is_member_of_instance(*pinned))
         && path_steps(tid, tid_path)
@@ -6430,6 +6491,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         if (ty_sub.ok && ty_sub.tree
             && (var_template_names_object(wrapper, ty_sub.tree.get())
                 || (address && ty_sub.tree->kind != NodeKind::ReferenceType))) {
+            // A static member of a class template: its instance has the object.
+            if (primary && is_member_of_class_pattern(*primary)) return nullptr;
             NodePtr obj_init;
             if (init) {
                 SubstitutionResult init_sub =
@@ -7901,7 +7964,9 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             // Only for CONCRETE arguments: a dependent one (a member
             // template's `counter<U>`, a generic lambda's
             // `counter<decltype(x)>`) is named by a later instance.
-            if (init && !any_dependent_name_ref(*init)
+            const Declaration* named = maps.st->primary_for_template_decl(primary);
+            if (init && !(named && is_member_of_class_pattern(*named))
+                && !any_dependent_name_ref(*init)
                 && !any_dependent_name_ref(*c->children[1])
                 && !has_unresolved_decltype_argument(*c->children[1],
                                                      maps.st)) {

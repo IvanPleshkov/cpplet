@@ -1,0 +1,68 @@
+// `T::template k<int>` is the member of the class put in for `T`. It was the
+// `k` of whichever class declared one first.
+struct A { template <class V> static constexpr int k = 1;
+           template <class V> static constexpr bool ok = true; };
+struct B { template <class V> static constexpr int k = 2;
+           template <class V> static constexpr bool ok = false; };
+struct FromB : B {};
+struct Own : B { template <class V> static constexpr int k = 3; };
+struct None {};
+struct Counts { template <class V> static inline int n = 1; };
+struct Other { template <class V> static inline int n = 2; };
+
+struct Wide { template <class V> static constexpr long long k = 4; };
+template <class T> auto deduced(T) { return T::template k<int>; }
+template <class T> int size_of_local(T) { auto z = T::template k<int>; return sizeof z; }
+int which(int) { return 1; }
+int which(long long) { return 2; }
+template <class T> int overload(T) { return which(T::template k<int>); }
+
+template <class T> int f() { return T::template k<int>; }
+template <class T> int& n() { return T::template n<int>; }
+template <class T> int through_alias() { using X = T; return X::template k<int>; }
+template <class T> struct Id { using type = T; };
+template <class T> int through_type() { return Id<T>::type::template k<int>; }
+template <class T> struct W {
+    T t;
+    static constexpr int v = T::template k<int>;
+    template <class U> static constexpr int w = T::template k<U> * 10;
+    int object() { return t.template k<int>; }
+};
+template <class T, bool = T::template ok<int>> struct Pick { static constexpr int v = 1; };
+template <class T> struct Pick<T, false> { static constexpr int v = 2; };
+template <class T> using Array = int[T::template k<int>];
+template <int N> struct I { static constexpr int v = N; };
+template <class T> struct Base : I<T::template k<int>> {};
+template <class... Ts> constexpr int sum = (Ts::template k<int> + ... + 0);
+
+template <class T> concept Ok = T::template ok<int>;
+template <class T> concept Two = T::template k<int> == 2;
+template <class T> requires (T::template ok<int>) int g(T) { return 1; }
+template <class T> requires (!T::template ok<int>) int g(T) { return 2; }
+template <class T> constexpr int v = 1;
+template <> constexpr int v<char> = 2;
+template <class T> concept Special = v<T> == 2;
+
+int main() {
+    if (f<A>() != 1 || f<B>() != 2 || f<FromB>() != 2 || f<Own>() != 3) return 50;
+    ++n<Counts>(); ++n<Other>();
+    if (Counts::n<int> != 2 || Other::n<int> != 3) return 51;
+    if (through_alias<A>() != 1 || through_alias<B>() != 2) return 52;
+    if (through_type<A>() != 1 || through_type<B>() != 2) return 53;
+    if (W<A>::v != 1 || W<B>::v != 2 || W<A>::w<int> != 10 || W<B>::w<int> != 20) return 54;
+    if (W<A>{}.object() != 1 || W<B>{}.object() != 2) return 55;
+    if (Pick<A>::v != 1 || Pick<B>::v != 2) return 56;
+    if (sizeof(Array<A>) != 4 || sizeof(Array<B>) != 8) return 57;
+    if (Base<A>::v != 1 || Base<B>::v != 2) return 58;
+    if (sum<A, B, B> != 5) return 59;
+    if (!Ok<A> || Ok<B> || Ok<None>) return 60;
+    if (Two<A> || !Two<B> || Two<None>) return 61;
+    if (g(A{}) != 1 || g(B{}) != 2) return 62;
+    if (Special<int> || !Special<char>) return 63;
+    auto l = [](auto x) { return decltype(x)::template k<int>; };
+    if (l(A{}) != 1 || l(B{}) != 2) return 64;
+    if (sizeof(deduced(A{})) != 4 || sizeof(deduced(Wide{})) != 8 || sizeof(l(Wide{})) != 8) return 65;
+    if (size_of_local(A{}) != 4 || size_of_local(Wide{}) != 8) return 66;
+    if (overload(A{}) != 1 || overload(Wide{}) != 2) return 67;
+    return 42;
+}
