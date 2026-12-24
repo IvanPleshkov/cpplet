@@ -572,6 +572,11 @@ struct ListArgument {
 ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTable& st,
                               const Scope* scope, const Scope* param_scope);
 
+// Is there known to be no implicit conversion sequence from the braced `list` to
+// the parameter declared `param` ([over.ics.list])? `{nullptr}` to a `const float&`.
+bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTable& st,
+                                 const Scope* scope, const Scope* param_scope);
+
 // [over.ics.user]: is the argument `arg` known to convert to the class of the
 // parameter declared `param`, or a reference to one, by exactly one of the
 // class's own converting constructors, a template included? Whether the

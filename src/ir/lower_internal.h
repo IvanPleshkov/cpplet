@@ -831,7 +831,8 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     SymbolTable* st = nullptr;
     const Scope* scope = nullptr;
     const InstanceRegistry* reg = nullptr;
-    std::vector<const Node*> args;
+    std::vector<const Node*> args;        // null for a braced list
+    std::vector<const Node*> lists;       // which is here
     std::vector<IrOperandShape> shapes;   // the lowered operand's shape
     std::vector<int> proven_xvalue;       // #1506 / [class.copy.elision]/3
     // A pointer to member, a function or a pointer to one: no reference

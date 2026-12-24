@@ -1,0 +1,32 @@
+// [over.ics.list], [dcl.init.list]/3: `{}` and `{a, b}` make a temporary, which a
+// non-const `T&` does not bind; `{nullptr}` is no number.
+struct A { int n; A(int&) : n(9) {} A(int) : n(1) {} };
+struct B { int n; B(int&&) : n(2) {} B(int&) : n(9) {} };
+struct Pt { int x, y; };
+struct C { int n; C(Pt&) : n(9) {} C(const Pt& p) : n(p.x * 10 + p.y) {} };
+struct D { int n; D(const float&) : n(9) {} D(int*) : n(3) {} };
+struct E { int n; E(long, int) : n(9) {} E(const int* const&, int k) : n(k) {} };
+struct F { int n; F(bool) : n(9) {} F(const char*) : n(4) {} };
+using Ci = const int;
+struct G { int n; G(Ci& x) : n(x + 5) {} };
+struct H : A { H() : A({}) {} };
+struct I { B b; I() : b({}) {} };
+
+int main() {
+    if (A({}).n != 1) return 50;
+    A a({}); if (a.n != 1) return 51;
+    if (B({}).n != 2) return 52;
+    B b({}); if (b.n != 2) return 53;
+    if (C({3, 4}).n != 34) return 54;
+    C c({5, 6}); if (c.n != 56) return 55;
+    if (D({nullptr}).n != 3) return 56;
+    D d({nullptr}); if (d.n != 3) return 57;
+    E e({nullptr}, 7); if (e.n != 7) return 58;
+    if (F({nullptr}).n != 4) return 59;
+    if (G({}).n != 5) return 60;
+    H h; if (h.n != 1) return 61;
+    I i; if (i.b.n != 2) return 62;
+    A* p = new A({}); if (p->n != 1) return 63;
+    delete p;
+    return 42;
+}

@@ -2155,8 +2155,7 @@ Function* Lowerer::pick_constructor(Class* cls,
         std::vector<const IrNode*> veto_irs;
         for (std::size_t k = 0; k < arg_asts.size(); ++k) {
             const Node* a = arg_asts[k];
-            veto_args.push_back(a && a->kind != NodeKind::InitList ? a
-                                                                   : nullptr);
+            veto_args.push_back(a);
             veto_irs.push_back(arg_irs[k].get());
         }
         veto_store = binding_veto(veto_args, veto_irs);
@@ -2189,7 +2188,7 @@ Function* Lowerer::prefer_better_ctor_template_for_args(
     std::vector<const IrNode*> veto_irs;
     for (std::size_t k = 0; k < arg_asts.size(); ++k) {
         const Node* a = arg_asts[k];
-        veto_args.push_back(a && a->kind != NodeKind::InitList ? a : nullptr);
+        veto_args.push_back(a);
         veto_irs.push_back(arg_irs[k].get());
     }
     const SemanticBindingVeto veto = binding_veto(veto_args, veto_irs);
@@ -2209,7 +2208,7 @@ Function* Lowerer::pick_constructor_via_conversion(
         if (arg_asts->size() == arg_types.size()) {
             std::vector<const Node*> veto_args;
             for (const Node* a : *arg_asts)
-                veto_args.push_back(a && a->kind != NodeKind::InitList ? a : nullptr);
+                veto_args.push_back(a);
             veto_store = binding_veto(veto_args, /*irs=*/{}, InitCategory::AsWritten,
                                       &arg_types);
             veto = &veto_store;
@@ -6322,6 +6321,27 @@ const Node* SemanticBindingVeto::parameter_type(
 callable_select::BindingAnswer SemanticBindingVeto::answer(
         const Function& fn, std::size_t i, std::size_t param_idx) const {
     using callable_select::BindingAnswer;
+    if (st && i < lists.size() && lists[i] && param_idx < fn.params.size() && fn.params[param_idx]) {
+        const Node* t = parameter_type(fn, *fn.params[param_idx]);
+        if (!t) return BindingAnswer::Unknown;
+        const Scope* const at = fn.owning_class && fn.owning_class->ast_back
+            ? st->scope_for(fn.owning_class->ast_back) : nullptr;
+        const TypePtr ir = fn.params[param_idx]->type;
+        const TypePtr of = ir && ir->kind == TypeKind::Reference ? ir->pointee : ir;
+        if (of && (of->kind != TypeKind::Struct || callable_select::is_initializer_list_type(of))
+            && list_provably_unconvertible(*lists[i], *t, *st, scope, at)) return BindingAnswer::Refuses;
+        // `{}` and `{a, b}` make a temporary, which no `T&` binds
+        // ([dcl.init.list]/3.10); `{x}` may stand for `x` itself (/3.9).
+        if (lists[i]->children.size() == 1 || t->kind != NodeKind::ReferenceType
+            || t->punct_id != PunctuatorId::Amp || t->children.empty()
+            || value_category::is_const_qualified_type(t)) return BindingAnswer::Unknown;
+        t = peel_type_alias_chain(t->children[0].get(), *st, at, reg);
+        const bool read = t && !tree_has_dependent_name_ref(*t)
+            && (t->kind == NodeKind::BuiltinType || t->kind == NodeKind::PointerType
+                || (t->kind == NodeKind::NameRef && t->resolved_decl
+                    && t->resolved_decl->kind == DeclKind::Type));
+        return read ? BindingAnswer::Refuses : BindingAnswer::Unknown;
+    }
     if (!st || i >= args.size() || !args[i] || i >= shapes.size()
         || shapes[i].kind == IrOperandShape::Kind::Unknown) {
         return BindingAnswer::Unknown;
@@ -6575,6 +6595,9 @@ SemanticBindingVeto Lowerer::binding_veto(
     v.scope = current_scope_;
     v.reg = &reg_;
     v.args = args;
+    v.lists.resize(args.size());
+    for (std::size_t k = 0; k < args.size(); ++k)
+        if (args[k] && args[k]->kind == NodeKind::InitList) std::swap(v.args[k], v.lists[k]);
     v.shapes.reserve(args.size());
     v.proven_xvalue.reserve(args.size());
     for (std::size_t k = 0; k < args.size(); ++k) {
@@ -7271,8 +7294,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         std::vector<const Node*> veto_args;
         std::vector<const IrNode*> veto_irs;
         for (std::size_t k = 0; k < holder_args.size(); ++k) {
-            veto_args.push_back(holder_args[k]->kind == NodeKind::InitList
-                                    ? nullptr : holder_args[k]);
+            veto_args.push_back(holder_args[k]);
             veto_irs.push_back(k < arg_irs.size() ? arg_irs[k].get()
                                                   : nullptr);
         }
