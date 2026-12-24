@@ -1,0 +1,24 @@
+// [expr.prim.lambda.capture]/6: `[v = e]` declares `auto v = e;`, and `decltype(v)` in
+// the body names that type, whatever the initializer reads.
+template <class A, class B> constexpr int Same = 0;
+template <class A> constexpr int Same<A, A> = 1;
+template <class A> struct Kind { static constexpr int v = 1; };
+template <> struct Kind<int> { static constexpr int v = 2; };
+struct S { long n; };
+int gv = 7;
+template <class T> int inst(T t) { T* p = &t; return [q = *p]() mutable { decltype(q) w = q; return Same<decltype(w), T> + Same<decltype(q), T>; }(); }
+template <class T> int plain(T t) { return [t]() mutable { return Same<decltype(t), T> + Kind<decltype(t)>::v; }(); }
+int main() {
+  int* p = &gv; S s{3}; long arr[2] = {1, 2};
+  if ([p, v = *p]() mutable { decltype(v) w = 3; return Same<decltype(w), int> + w; }() != 4) return 50;
+  if ([v = *p]() mutable { return Same<decltype(v), int>; }() != 1) return 51;
+  if ([p, v = 1]() mutable { decltype(v) w = 3; return Same<decltype(w), int>; }() != 1) return 52;
+  if ([v = p[0]]() mutable { decltype(v) w = 3; return Kind<decltype(w)>::v; }() != 2) return 53;
+  if ([v = s.n, u = arr[1]]() mutable { decltype(u) w = v; return Same<decltype(w), long> + Same<decltype(v), long>; }() != 2) return 54;
+  if ([p = *p]() mutable { decltype(p) w = p; return Same<decltype(w), int> + w; }() != 8) return 55;
+  if ([&r = *p]() { decltype(r) w = r; return Same<decltype(w), int&> + Same<decltype(r), int&>; }() != 2) return 56;
+  if ([v = *p](auto x) mutable { return Same<decltype(v), int> + Same<decltype(x), char>; }('a') != 2) return 57;
+  if (inst(1) != 2 || inst('a') != 2) return 58;
+  if (plain(1) != 3 || plain('a') != 2) return 59;
+  return 42;
+}

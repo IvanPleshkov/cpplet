@@ -1000,6 +1000,7 @@ void note_captured_as(Node& field, const Node& declared, const Declaration* enti
     const Node* own = &declared;
     if (own->kind == NodeKind::ReferenceType && entity && structured_binding_declares_reference(*entity)
         && !own->children.empty() && own->children[0]) own = own->children[0].get();
+    field.captured_const_added = outer != As::None && entity->ast_node->captured_const_added;
     field.captured_as = outer != As::None && outer != As::Own ? outer
         : own->kind != NodeKind::ReferenceType ? As::Object
         : own->punct_id == PunctuatorId::LogicalAnd ? As::RvalueRef : As::LvalueRef;
@@ -2220,7 +2221,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             && by_ref_capture_names_const_copy(cap_name.text, outer_d,
                                                enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
-            field.captured_as = Node::CapturedAs::None;   // the const is the copy's
+            if (const_copy_t) field.captured_const_added = true;
         }
         Node& field_type = *field.children[0];
         if (is_auto_builtin(field_type)) {
@@ -2860,7 +2861,7 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             && by_ref_capture_names_const_copy(cap_name.text, outer_d,
                                                enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
-            field.captured_as = Node::CapturedAs::None;   // the const is the copy's
+            if (const_copy_t) field.captured_const_added = true;
         }
         // A by-REFERENCE capture wears a `ReferenceType` the peeled
         // outer type no longer has: that node is the CAPTURE's, not

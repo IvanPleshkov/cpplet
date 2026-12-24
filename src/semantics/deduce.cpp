@@ -1861,7 +1861,11 @@ NodePtr infer_through_auto_init(const Declaration& d,
     static thread_local int depth = 0;
     if (depth >= 8) return nullptr;
     ++depth;
-    const Scope* init_scope = d.owning_scope ? d.owning_scope : scope;
+    // The member for `[v = e]` is declared in the closure, `e` is written
+    // outside of it.
+    const Scope* init_scope = d.owning_scope && d.owning_scope->kind == ScopeKind::Class
+            && d.owning_scope->lambda_enclosing ? d.owning_scope->lambda_enclosing
+        : d.owning_scope ? d.owning_scope : scope;
     NodePtr inferred = infer_type(*vd->children[2], st, init_scope);
     // #2586 — the member-access cv, as resolve_auto.cpp's
     // `resolve_var_decl` adds it: `auto& c = t;` in a const member
@@ -4702,12 +4706,22 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             if (ty && of_class(*ty)) ty = nullptr;
         }
     if (!ty) return nullptr;
+    // `decltype(n)` of a variable, a capture's member included, whose type is
+    // still `auto`.
+    const auto names_untyped_member = [](const Node& t) {
+        const Declaration* named = t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
+                && t.children[0] && t.children[0]->kind == NodeKind::NameRef
+            ? t.children[0]->resolved_decl : nullptr;
+        return named && named->ast_node && named->ast_node->kind == NodeKind::VarDecl
+            && !named->ast_node->children.empty() && named->ast_node->children[0]
+            && type_contains_auto_anchor(*named->ast_node->children[0]);
+    };
     // #2031 — the operand's declared type is itself a `decltype`
     // (`decltype(g(5)) v; decltype(v)`): answer it here, from the
     // variable's own scope, while one is at hand — a scope-less
     // re-ask downstream cannot look an overload set up. Kept as
     // written when that answer is not available.
-    if (scope && ty->kind == NodeKind::DecltypeExpr
+    if ((scope || names_untyped_member(*ty)) && ty->kind == NodeKind::DecltypeExpr
         && inner->kind == NodeKind::NameRef && inner->resolved_decl
         && inner->resolved_decl->kind == DeclKind::Variable
         && inner->resolved_decl->owning_scope) {
@@ -4741,12 +4755,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             if (!cur) continue;
             if (ast_helpers::is_auto_builtin(*cur)) return nullptr;
             // So is `decltype(n)` of a capture whose member is not typed yet.
-            const Declaration* named = cur->kind == NodeKind::DecltypeExpr && cur->children.size() == 1
-                    && cur->children[0] && cur->children[0]->kind == NodeKind::NameRef
-                ? cur->children[0]->resolved_decl : nullptr;
-            if (named && named->ast_node && named->ast_node->kind == NodeKind::VarDecl
-                && !named->ast_node->children.empty() && named->ast_node->children[0]
-                && type_contains_auto_anchor(*named->ast_node->children[0])) return nullptr;
+            if (names_untyped_member(*cur)) return nullptr;
             for (const auto& c : cur->children) work.push_back(c.get());
         }
     }

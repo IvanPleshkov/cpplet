@@ -1,0 +1,47 @@
+// `decltype((v))` in a lambda that captures `v` by copy is `const T&` unless the
+// lambda is mutable ([expr.prim.id.unqual]/3). In a template the question is
+// answered in the lambda as written, before its body is copied into a closure.
+template <class A, class B> constexpr int Same = 0;
+template <class A> constexpr int Same<A, A> = 1;
+template <class F, class... A> int with(F&& f, A... a) { return f(a...); }
+
+template <class T> int by_default() {
+    int v = 5;
+    T w = 6;
+    if (!with([=] { return Same<decltype((v)), const int&>; })) return 50;
+    if (with([=](int) { return Same<decltype((v)), int&>; }, 1)) return 51;
+    if (!with([=] { return Same<decltype((w)), const T&>; })) return 52;
+    if (!Same<decltype((v)), int&>) return 53;
+    if (!with([=]() mutable { return Same<decltype((v)), int&>; })) return 54;
+    if (!with([=] { return Same<decltype(v), int>; })) return 55;
+    return 0;
+}
+
+template <class T> int by_name() {
+    int v = 5;
+    if (!with([v] { return Same<decltype((v)), const int&>; })) return 56;
+    if (!with([v]() mutable { return Same<decltype((v)), int&>; })) return 57;
+    if (!with([&v] { return Same<decltype((v)), int&>; })) return 58;
+    if (!with([&] { return Same<decltype((v)), int&>; })) return 59;
+    if (!with([&, v] { return Same<decltype((v)), const int&>; })) return 60;
+    if (!with([=, &v] { return Same<decltype((v)), int&>; })) return 61;
+    return 0;
+}
+
+template <class T> int nested() {
+    int v = 5;
+    if (!with([&] { return with([=] { return Same<decltype((v)), const int&>; }); })) return 62;
+    if (!with([=] { return with([=]() mutable { return Same<decltype((v)), int&>; }); })) return 63;
+    if (!with([=] { return with([](int v) { return Same<decltype((v)), int&>; }, 1); })) return 64;
+    if (!with([=] { int v = 1; return Same<decltype((v)), int&>; })) return 65;
+    return 0;
+}
+
+int main() {
+    if (int r = by_default<int>()) return r;
+    if (int r = by_name<int>()) return r;
+    if (int r = nested<int>()) return r;
+    // a generic lambda is a template too
+    if (![](auto a) { int k = a; return [=] { return Same<decltype((k)), const int&>; }(); }(3)) return 66;
+    return 42;
+}

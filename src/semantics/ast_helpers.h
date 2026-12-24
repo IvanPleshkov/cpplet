@@ -497,6 +497,9 @@ inline NodePtr captured_entity_type(const Node& field) {
     const Node* held = field.children[0].get();
     if (held->kind == NodeKind::ReferenceType && !held->children.empty() && held->children[0])
         held = held->children[0].get();
+    if (field.captured_const_added && held->kind == NodeKind::QualifiedType
+        && held->keyword_id == KeywordId::Const && !held->children.empty() && held->children[0])
+        held = held->children[0].get();
     NodePtr entity = deep_copy(*held);
     if (field.captured_as == Node::CapturedAs::Object) return entity;
     auto ref = std::make_unique<Node>();

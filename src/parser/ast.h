@@ -1600,6 +1600,9 @@ struct NodePayload {
     // in the closure made for one instance of a template.
     enum class CapturedAs : std::uint8_t { None, Object, LvalueRef, RvalueRef, Own };
     CapturedAs captured_as = CapturedAs::None;
+    // The `const` of that member's type is the one of an enclosing closure's
+    // copy, not of the variable: `[=] { [&] { decltype(x) y; }; }`.
+    bool captured_const_added = false;
     // #2240: on a RequiresExpr or a TemplateId, the scope it is WRITTEN in
     // (stamped by build_scopes) — the context access checks belong to: of the
     // requirements, and of the concept a template-id names. A payload field,

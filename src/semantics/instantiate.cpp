@@ -9713,6 +9713,13 @@ const Node* member_of_enclosing_closure(const Scope* from, std::string_view name
         && field->children[0] && !names_template_parameter(*field->children[0]) ? field : nullptr;
 }
 
+void rescope_decltypes(SymbolTable& st, Node& n, Scope* at) {
+    if (Scope* s = st.scope_for(&n); s && s->ast_node == &n) at = s;
+    if (n.kind == NodeKind::DecltypeExpr) n.decltype_definition_scope = at;
+    for (const auto& c : n.children)
+        if (c) rescope_decltypes(st, *c, at);
+}
+
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                               int& fresh_id,
                               bool sig_needs_instance = false) {
@@ -10721,7 +10728,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             q->end_loc = field_t->children[0]->end_loc;
             q->children.push_back(std::move(field_t->children[0]));
             field_t->children[0] = std::move(q);
-            if (!e.init) vd->captured_as = Node::CapturedAs::None;   // the const is the copy's
+            vd->captured_const_added = true;
         }
         vd->children.push_back(std::move(field_t));
         auto fn = std::make_unique<Node>();
@@ -11074,6 +11081,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             }
             d->synthesized_type = std::move(type);
         }
+    // A `decltype` in the copy is written in this class: `decltype((v))` is
+    // const for a by-copy `v` unless the lambda is mutable.
+    if (op_fd_for_decl) rescope_decltypes(st, *op_fd_for_decl, class_scope);
 
     // Move the ClassDecl into root so the IR collector visits it.
     root.children.push_back(std::move(class_decl));
@@ -11102,6 +11112,15 @@ int g_pack_closure_fresh_id = 0;
 // reason as the counter above (reset in
 // `reset_instantiation_process_state`).
 std::unordered_set<std::string> g_synthesized_closure_tags;
+
+// Does a template argument in `n` spell a `decltype`?
+bool has_decltype_template_argument(const Node& n, bool in_arguments) {
+    if (in_arguments && n.kind == NodeKind::DecltypeExpr) return true;
+    in_arguments = in_arguments || n.kind == NodeKind::TemplateArgList;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && has_decltype_template_argument(*c, in_arguments);
+    });
+}
 
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                       const Node* pattern) {
@@ -13332,6 +13351,11 @@ Instance* materialize_one(const Node& template_decl,
     // closure (`sizeof: type unresolved`).
     synthesize_pack_capture_closures(
         st, *inst->tree, spec_match.spec ? body_source : &template_decl);
+    // `Same<decltype(k), T>` in the body of `[k]`, or `Same<decltype(a), T>` in
+    // the one of `[k](auto a)`: the type is known since the member is typed and
+    // `a` is bound to this instance's parameter.
+    if (registry.root_ast() && has_decltype_template_argument(*inst->tree, false))
+        semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
 
     return inst;
 }
