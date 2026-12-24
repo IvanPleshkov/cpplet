@@ -1,0 +1,19 @@
+// A constructor whose only parameter is a pack takes no arguments: `V{}` runs it and asks
+// no initializer-list constructor ([dcl.init.list]/3.4), in a requirement too.
+#include <initializer_list>
+struct C { };
+struct V { int n; template <class... T> V(T&&...) : n(3) { } V(std::initializer_list<C>) : n(1) { } V(std::initializer_list<int*>) : n(2) { } };
+struct W { int n; template <class... T> W(int, T&&...) : n(3) { } W(std::initializer_list<C>) : n(1) { } };
+struct X { X(int); X(std::initializer_list<C>); X(std::initializer_list<int*>); };
+template <class T> concept Empty = requires { T{}; };
+int f(V v) { return v.n; }
+int g(const W& w) { return w.n; }
+int main() {
+    if (!requires { V{}; }) return 50;
+    if (!Empty<V> || !Empty<W> || Empty<X>) return 51;
+    V a{}; if (a.n != 3) return 52;
+    V b = {}; if (b.n != 3) return 53;
+    if (f({}) != 3) return 54;
+    if (g({}) != 1) return 55;
+    return 42;
+}

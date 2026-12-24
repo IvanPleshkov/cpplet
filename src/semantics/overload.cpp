@@ -12024,7 +12024,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
     for (const Declaration* ctor : ctors) {
-        has_default |= param_count_min(*ctor) == 0;
+        // (An empty pack leaves none out.)
+        const Node* const params = ctor->ast_node && ctor->ast_node->children.size() > 1
+            ? ctor->ast_node->children[1].get() : nullptr;
+        has_default |= param_count_min(*ctor) == 0
+            || (params && params->kind == NodeKind::ParamList
+                && std::all_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+                       return p && p->kind == NodeKind::ParamDecl && (p->is_pack || p->children.size() >= 3);
+                   }));
         const Node* p0 = param_type_at(*ctor, 0);
         if (p0 && param_count_min(*ctor) <= 1
             && initializer_list_element(*p0, st, ctor->owning_scope, registry))
