@@ -1,0 +1,38 @@
+// A function found only through the namespace of a template argument, whose parameter is a class
+// unrelated to that of the argument, does not satisfy the requirement.
+template<class T> struct ar { using type = T&&; };
+template<class T> typename ar<T>::type dv() noexcept;
+template<class T> struct Q { T t; };
+template<class T> struct Q2 { T t; };
+template<class T> struct Q3 : Q2<T> { };
+struct Plain { };
+template<class T> struct Q4 : Plain { T* t; };
+template<class T> struct V { T* t; operator T&() const { return *t; } };
+template<class T> struct Fr { T* t; friend void sw(Fr&) {} };
+namespace x { void sw() = delete; template<class T> concept H = requires { sw(dv<T&>()); }; }
+namespace y { void sw(...) = delete; template<class T> concept H = requires { sw(dv<T&>()); }; }
+namespace z { void sw() = delete; template<class T> concept H = requires(T& t) { sw(t); }; }
+namespace u {
+  struct C {}; void sw(C&) {}
+  struct BA {};
+}
+namespace t { struct BA {}; struct B { template<class T> B(const T&) {} }; void sw(B) {} }
+namespace w { struct A {}; void sw(Q2<A>&) {} }
+template<class T> void* use(T&) { return nullptr; }
+int main() {
+  if (x::H<Q<u::C>>) return 50;
+  if (y::H<Q<u::C>>) return 51;
+  if (z::H<Q<u::C>>) return 52;
+  if (!x::H<u::C>) return 53;
+  if (!y::H<u::C>) return 54;
+  if (x::H<w::A>) return 55;
+  if (!x::H<Q2<w::A>>) return 56;
+  if (!x::H<Q3<w::A>>) return 57;
+  if (x::H<Q<w::A>>) return 58;
+  if (x::H<Q4<w::A>>) return 59;
+  if (y::H<Q4<w::A>>) return 60;
+  if (x::H<Q<u::BA>>) return 61;
+  if (!x::H<Fr<u::C>>) return 62;
+  if (!x::H<Q<t::BA>>) return 63;
+  return 42;
+}

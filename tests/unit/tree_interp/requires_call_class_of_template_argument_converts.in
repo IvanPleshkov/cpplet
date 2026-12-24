@@ -1,0 +1,27 @@
+// The same, where a conversion function, a converting constructor or a pointer parameter is asked.
+template<class T> struct ar { using type = T&&; };
+template<class T> typename ar<T>::type dv() noexcept;
+template<class T> struct Q { T t; };
+template<class T> struct V { T* t; operator T&() const { return *t; } };
+namespace x { void sw() = delete; template<class T> concept H = requires { sw(dv<T&>()); }; }
+namespace y { void sw(...) = delete; template<class T> concept H = requires { sw(dv<T&>()); }; }
+namespace u { struct C {}; void sw(C&) {}  }
+namespace k { struct K {}; void sw(const K&) {} }
+namespace n { struct W { W(const Q<W>&) {} W() {} }; void sw(W) {} }
+namespace m { struct A {}; struct P { P(int) {} }; void sw(P) {} void sw(int) {} void sw(P*) {} template<class T> void sw(T*) {} }
+namespace o { struct A {}; template<class T> struct G {}; template<class T> void sw(G<T>&) {} }
+int main() {
+  if (x::H<Q<u::C>>) return 50;
+  if (x::H<Q<k::K>>) return 51;
+  if (y::H<Q<k::K>>) return 52;
+  if (!x::H<Q<n::W>>) return 53;
+  if (!x::H<V<u::C>>) return 54;
+  if (!x::H<V<k::K>>) return 55;
+  if (x::H<Q<m::A>>) return 56;
+  if (y::H<Q<m::A>>) return 57;
+  if (x::H<Q<o::A>>) return 58;
+  if (!x::H<o::G<Q<o::A>>>) return 59;
+  if (x::H<Q<Q<u::C>>>) return 60;
+  if (x::H<Q<u::C*>>) return 61;
+  return 42;
+}

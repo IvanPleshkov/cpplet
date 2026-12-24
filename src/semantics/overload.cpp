@@ -27109,7 +27109,8 @@ bool class_arg_reaches_no_class_param(SymbolTable& st, const Node& pt,
     const RefCvShape a = peel_ref_cv(at);
     if (!a.core || a.other_wrapper
         || (a.core->kind != NodeKind::NameRef
-            && a.core->kind != NodeKind::QualifiedName)) {
+            && a.core->kind != NodeKind::QualifiedName
+            && a.core->kind != NodeKind::TemplateId)) {
         return false;
     }
     const Declaration* ac = class_decl_for_type(*a.core, st, scope, registry);
@@ -27119,14 +27120,14 @@ bool class_arg_reaches_no_class_param(SymbolTable& st, const Node& pt,
         || !verdict_class_body(*ac) || verdict_is_closure_class(ac)) {
         return false;
     }
-    // No base at all (no derived-to-base conversion, [conv.ptr] /
-    // [dcl.init.ref]/5.1.1), no conversion function.
-    if (!ac->bases.empty()) return false;
-    for (const auto& c : ac->ast_node->children) {
-        if (c && (c->kind == NodeKind::BaseSpec
-                  || c->kind == NodeKind::BaseSpecList)) {
-            return false;
-        }
+    // Every base is known: the argument also reaches a parameter of the type of
+    // one ([conv.ptr], [dcl.init.ref]/5.1.1). No conversion function.
+    std::vector<const Declaration*> bases;
+    for (std::size_t next = 0; next <= bases.size(); ++next) {
+        const Declaration* const c = next == 0 ? ac : bases[next - 1];
+        const auto direct = concrete_member_bases(c, st, registry);
+        if (bases.size() > 64 || !verdict_bases_known(*c, &direct)) return false;
+        bases.insert(bases.end(), direct.begin(), direct.end());
     }
     if (!class_has_no_conversion_function(*ac, 0, &st, registry)) return false;
     // Is `t` (cv / one reference peeled, aliases followed) PROVABLY not
@@ -27157,8 +27158,15 @@ bool class_arg_reaches_no_class_param(SymbolTable& st, const Node& pt,
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:
-            return provably_different_canonical_type(*core, *a.core,
-                                                     st.target_info());
+            if (!provably_different_canonical_type(*core, *a.core, st.target_info())) return false;
+            if (!bases.empty()) {
+                const Declaration* const c = class_decl_for_type(*core, st, scope, registry);
+                return c && !c->is_template && !c->template_decl_node
+                    && std::none_of(bases.begin(), bases.end(), [&](const Declaration* b) {
+                           return b == c || b->ast_node == c->ast_node;
+                       });
+            }
+            return true;
         default:
             return false;
         }
