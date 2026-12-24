@@ -1,0 +1,19 @@
+// A member function template hides the one that a using-declaration brings from a base with the
+// same parameters; `const` of a parameter does not count ([namespace.udecl]/14, [dcl.fct]/5).
+struct A { };
+struct B0 { template <class T> int f(T) { return 1; } template <class T> int g(T) && { return 1; } template <class T> int h(T*) { return 1; } };
+struct D : B0 {
+    using B0::f; using B0::g; using B0::h;
+    template <class T> int f(const T) { return 2; }
+    template <class T> int g(const T) { return 2; }
+    template <class T> int h(T) { return 2; }
+};
+struct E : B0 { using B0::f; template <class T> int f(T) { return 3; } };
+int main() {
+    D d; E e; int i = 0;
+    if (d.f(A{}) != 2 || d.f(i) != 2) return 50;
+    if (e.f(1) != 3) return 51;
+    if (D().g(i) != 2 || d.g(1) != 2) return 52;
+    if (d.h(&i) != 1 || d.h(1) != 2) return 53;
+    return 42;
+}
