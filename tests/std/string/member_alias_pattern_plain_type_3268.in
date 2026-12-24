@@ -1,0 +1,41 @@
+// #3268: a partial specialization whose argument is a member alias of an instance
+// (`V<int>::sz`, `const V<int>::sz`, `V<int>::ptr`, `std::string::value_type`) matches
+// the type it names and no other.
+#include <string>
+#include <vector>
+#include <array>
+struct S {}; struct R {}; enum En { e0 };
+template<class T> struct V { using sz = unsigned long; using ptr = int*; using cls = S; using en = En; using ref = int&; using self = T; };
+template<class T, class U> struct X { static int id() { return 1; } };
+template<class T> struct X<T, std::vector<int>::pointer> { static int id() { return 2; } };
+template<class T, class U> struct W { static int id() { return 1; } };
+template<class T> struct W<T, const V<int>::sz> { static int id() { return 2; } };
+template<class T> struct W<T, V<int>::cls*> { static int id() { return 3; } };
+template<class T> struct W<T, V<int>::en> { static int id() { return 4; } };
+template<class T> struct W<T, V<char>::self**> { static int id() { return 5; } };
+template<class T> struct W<T, V<int>::ref> { static int id() { return 6; } };
+template<class T, class U> struct B { static int id() { return 1; } };
+template<class T> struct B<T, unsigned long> { static int id() { return 2; } };
+template<class T> struct B<T*, V<int>::sz> { static int id() { return 3; } };
+template<class T, class U> struct C { static int id() { return 0; } };
+template<class T> struct C<T, std::string::value_type> { static int id() { return 1; } };
+template<class T, class U> struct A { static int id() { return 0; } };
+template<class T> struct A<T, std::array<int, 3>::value_type> { static int id() { return 1; } };
+template<class T, class U> constexpr int vt = 1;
+template<class T> constexpr int vt<T, V<int>::sz> = 2;
+template<class T> constexpr int vt<T, V<int>::cls> = 3;
+template<class T> int in() { return W<int, T>::id(); }
+int main() {
+    if (X<int, char*>::id() != 1 || X<int, std::vector<int>::pointer>::id() != 2) return 50;
+    if (X<int, std::vector<char>::pointer>::id() != 1 || X<int, std::string::pointer>::id() != 1) return 51;
+    if (W<int, const unsigned long>::id() != 2 || W<int, unsigned long>::id() != 1 || W<int, const int>::id() != 1) return 52;
+    if (W<int, S*>::id() != 3 || W<int, R*>::id() != 1 || W<int, S>::id() != 1 || W<int, const S*>::id() != 1) return 53;
+    if (W<int, En>::id() != 4 || W<int, char**>::id() != 5 || W<int, char*>::id() != 1) return 54;
+    if (W<int, int&>::id() != 6 || W<int, int&&>::id() != 1 || W<int, const int&>::id() != 1) return 55;
+    if (B<int*, unsigned long>::id() != 3 || B<int, unsigned long>::id() != 2 || B<int*, long>::id() != 1) return 56;
+    if (C<int, char>::id() != 1 || C<int, unsigned char>::id() != 0 || C<int, std::string>::id() != 0) return 57;
+    if (A<int, int>::id() != 1 || A<int, std::string>::id() != 0 || A<int, V<int>>::id() != 0) return 58;
+    if (vt<int, unsigned long> != 2 || vt<int, S> != 3 || vt<int, R> != 1) return 59;
+    if (in<S*>() != 3 || in<V<int>::sz>() != 1 || in<const V<int>::sz>() != 2) return 60;
+    return 42;
+}

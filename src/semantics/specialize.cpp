@@ -66,6 +66,84 @@ bool member_alias_proof_cut() {
     return false;
 }
 
+// #3268 — `V<int>::iterator`, `const V<int>::sz`, `V<int>::cls*`.
+bool spells_member_of_instance(const Node& n) {
+    if (n.kind == NodeKind::PointerType || n.kind == NodeKind::ReferenceType
+        || n.kind == NodeKind::QualifiedType)
+        return !n.children.empty() && n.children[0] && spells_member_of_instance(*n.children[0]);
+    return n.kind == NodeKind::QualifiedName;
+}
+
+// `n` read through every alias, when that ends on a builtin type or on a class or an
+// enumeration of a namespace, that is no template, behind pointers, references and
+// cv-qualifiers; null for any other type and when that is not certain.
+NodePtr plain_type(const Node& n, SymbolTable& st, int depth = 0) {
+    if (depth > 16 || n.is_dependent) return nullptr;
+    if (n.kind == NodeKind::BuiltinType)
+        return n.children.empty() && n.keyword_id != KeywordId::Auto ? deep_copy(n) : nullptr;
+    if (n.kind == NodeKind::PointerType || n.kind == NodeKind::ReferenceType
+        || n.kind == NodeKind::QualifiedType) {
+        if (n.children.size() != 1 || !n.children[0]) return nullptr;
+        NodePtr inner = plain_type(*n.children[0], st, depth + 1);
+        // `const (T&)`, `(T&)*`, `(T&)&`, `const (const T)` collapse or are no types
+        if (!inner || inner->kind == NodeKind::ReferenceType
+            || (n.kind == NodeKind::QualifiedType && inner->kind == NodeKind::QualifiedType))
+            return nullptr;
+        NodePtr copy = deep_copy(n);
+        copy->children[0] = std::move(inner);
+        return copy;
+    }
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node) {
+        const Declaration& d = *n.resolved_decl;
+        const NodeKind k = d.ast_node->kind;
+        const bool outside = d.owning_scope && (d.owning_scope->kind == ScopeKind::Namespace
+                                                || d.owning_scope->kind == ScopeKind::Global);
+        if (k == NodeKind::ClassDecl || k == NodeKind::EnumDecl)
+            return outside && !d.is_template && !d.specialization_of && !d.template_decl_node
+                ? deep_copy(n) : nullptr;
+        const Node* target = outside && !d.is_template ? ast_helpers::alias_target_of(*d.ast_node)
+                                                       : nullptr;
+        return target ? plain_type(*target, st, depth + 1) : nullptr;
+    }
+    if (n.kind != NodeKind::QualifiedName && n.kind != NodeKind::DecltypeExpr) return nullptr;
+    const long undecided = undecided_alias_pick_count();
+    NodePtr read = n.kind == NodeKind::QualifiedName ? reduce_member_alias_for_key(n, st) : nullptr;
+    if (!read) read = alias_reduce_hook(st)(n);
+    if (!read || undecided_alias_pick_count() != undecided) return nullptr;
+    return plain_type(*read, st, depth + 1);
+}
+
+// `Box<int>`, or an alias of it.
+bool names_class_specialization(const Node& written) {
+    const Node* n = &written;
+    for (int hop = 0; n && hop < 16; ++hop) {
+        const Node* head = n->kind == NodeKind::TemplateId && !n->children.empty()
+            ? n->children[0].get() : n;
+        if (!head) return false;
+        const Declaration* d = head->resolved_decl;
+        if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty()
+            && head->children.back()) d = head->children.back()->resolved_decl;
+        if (!d || !d->ast_node) return false;
+        if (n->kind == NodeKind::TemplateId)
+            return d->is_template && d->ast_node->kind == NodeKind::ClassDecl;
+        n = d->is_template ? nullptr : ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return false;
+}
+
+// Are the two types one? Nothing when that is not certain.
+std::optional<bool> same_plain_type(const Node& a, const Node& b, SymbolTable& st) {
+    const NodePtr x = plain_type(a, st);
+    const NodePtr y = x ? plain_type(b, st) : nullptr;
+    if (!y) return x && names_class_specialization(b) ? std::optional(false) : std::nullopt;
+    std::string xs, ys;
+    const auto key = canonical::registry_key(st.target_info());
+    if (!canonical::spell(*x, key, xs, canonical::Pos::Arg)
+        || !canonical::spell(*y, key, ys, canonical::Pos::Arg) || xs.empty() || ys.empty())
+        return std::nullopt;
+    return xs == ys;
+}
+
 // c6f4b3 (R4c) — how many `reduce_arg_once` hops ONE argument may take
 // before the matcher gives up on it. The legs are all descents — an
 // alias peel ([dcl.typedef]/2: an alias IS the type it names), the
@@ -1558,6 +1636,13 @@ bool try_match_spec_list(SymbolTable& st,
         // table is — but ONE-SIDED: this only ever proves a MISMATCH.
         // Whenever it cannot (a side it cannot resolve, a qualifier it
         // cannot key), the old answer below stands.
+        if (g_member_alias_proofs_on && spells_member_of_instance(pattern)
+            && !mentions_any_name(pattern, spec_tp)) {
+            if (const auto same = same_plain_type(pattern, arg, st)) {
+                value_decided = true;   // no reduction of the argument changes it
+                return *same || member_alias_proof_cut();
+            }
+        }
         if (pattern.kind == NodeKind::QualifiedName
             && !mentions_any_name(pattern, spec_tp)) {
             const Scope* sc = spec.owning_scope;
