@@ -187,8 +187,7 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 && name->children.size() == 2
                 && name->children[0]
                 && name->children[0]->kind == NodeKind::NameRef
-                && name->children[1]
-                && is_type_kind(name->children[1]->kind)) {
+                && reads_as_type_id(name->children[1].get())) {
                 s.name_idx = k + kw_offset;
                 s.binary_assign_slot = true;
                 consume += 1;
@@ -199,8 +198,8 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
             if (!s.binary_assign_slot
                 && k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
-                const Node* def = peek(p, k + consume + 1);
-                if (!def || !is_type_kind(def->kind)) return nullptr;
+                // `class U = T(T)`: a type-id that an expression rule folded.
+                if (!reads_as_type_id(peek(p, k + consume + 1))) return nullptr;
                 s.default_idx = k + consume + 1;
                 consume += 2;
             }
@@ -465,7 +464,7 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                     NodePtr bop = std::move(p.children[s.name_idx]);
                     if (bop && bop->children.size() == 2) {
                         tp->children.push_back(std::move(bop->children[0]));
-                        tp->children.push_back(std::move(bop->children[1]));
+                        tp->children.push_back(take_type_id(std::move(bop->children[1])));
                     }
                 } else {
                     if (s.name_idx != SIZE_MAX) {
@@ -475,7 +474,7 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                             *tp, param_list->children.size()));
                     }
                     if (s.default_idx != SIZE_MAX) {
-                        tp->children.push_back(std::move(p.children[s.default_idx]));
+                        tp->children.push_back(take_type_id(std::move(p.children[s.default_idx])));
                     }
                 }
                 param_list->children.push_back(std::move(tp));

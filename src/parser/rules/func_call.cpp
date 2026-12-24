@@ -301,6 +301,40 @@ bool holds_a_computed_argument(const Node* group) {
     return false;
 }
 
+// `struct S<R(A)>`: is `R(A)` here surely an expression? No type-id starts with a
+// parenthesis or an object, and none goes on with an operator, a `?`, a `.` or a
+// further group: `struct S<f(k) - 6>`, `struct S<(P)(k)>`. An `&` or `&&` is one
+// only before an operand: `struct S<R(A) &>` has a function type.
+bool is_computed_first_argument(const Node& p, std::size_t i) {
+    const NodeKind callee = peek(p, i)->kind;
+    if (!is_type_kind(callee) && callee != NodeKind::NameRef
+        && callee != NodeKind::QualifiedName && callee != NodeKind::TemplateId) return true;
+    const Node* next = peek(p, i, 2);
+    if (!next) return false;
+    if (next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr
+        || next->kind == NodeKind::BracketGroup) return true;
+    if (next->kind != NodeKind::TokenPunct) return false;
+    switch (next->punct_id) {
+        case PunctuatorId::Question:
+        case PunctuatorId::Dot:
+        case PunctuatorId::Arrow:
+            return true;
+        case PunctuatorId::Greater:
+        case PunctuatorId::RightShift:
+            return false;
+        case PunctuatorId::Amp:
+        case PunctuatorId::LogicalAnd: {
+            const Node* operand = peek(p, i, 3);
+            return operand && operand->kind != NodeKind::TokenPunct
+                && operand->kind != NodeKind::NoexceptExpr
+                && operand->kind != NodeKind::NoexceptSpec
+                && !is_kw(operand, KeywordId::Noexcept);
+        }
+        default:
+            return op_precedence(next->punct_id) > 0;
+    }
+}
+
 // `Expr <tail>` → CallExpr, where `tail` is one of these call shapes:
 //   - empty `ParenGroup` (zero args)
 //   - `ParenGroup{ArgList}` (≥2 args, already grouped by `arg-list`)
@@ -524,7 +558,8 @@ public:
         // intrinsic calls inside other template-arg contexts
         // (`bool_constant<__is_trivially_constructible(T, const
         // T&)>`) keep folding as CallExpr.
-        // `struct S<h(1000)>` has a call: no parameter is a literal.
+        // `struct S<h(1000)>` has a call: no parameter is a literal. So does
+        // `struct S<h(C::v) - 6>`: no function type goes on with a `-`.
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Less)
             && i >= 3) {
             const Node* head = peek(p, i, -2);
@@ -533,7 +568,8 @@ public:
                 && class_kw && class_kw->kind == NodeKind::TokenKw
                 && (class_kw->keyword_id == KeywordId::Class
                      || class_kw->keyword_id == KeywordId::Struct)
-                && !holds_a_computed_argument(tail)) {
+                && !holds_a_computed_argument(tail)
+                && !is_computed_first_argument(p, i)) {
                 return {};
             }
         }

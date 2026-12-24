@@ -1,6 +1,7 @@
 #include "semantics/specialize.h"
 #include "semantics/fold_variable_templates.h"
 
+#include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/constraint.h"
 
@@ -4292,6 +4293,19 @@ static NodePtr array_with_element_cv(const Node& t, SymbolTable& st) {
     return array;
 }
 
+// `template <> struct S<…>`: a specialisation with a head and no parameter.
+static bool is_explicit_specialization(const Declaration& spec) {
+    const Node* const td = spec.template_decl_node;
+    return td && !td->children.empty() && td->children[0]
+        && td->children[0]->kind == NodeKind::TemplateParamList
+        && td->children[0]->children.empty();
+}
+
+static bool is_undefined_explicit_specialization(const Declaration& spec) {
+    return is_explicit_specialization(spec) && spec.kind == DeclKind::Type
+        && spec.ast_node && !semantics::class_body_of(&spec);
+}
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args,
@@ -4377,6 +4391,17 @@ SpecMatch select_specialization(SymbolTable& st,
             ~ArmOff() { g_member_alias_proofs_on = true; }
         } off;
         return select_specialization(st, primary, requested_args, enclosing);
+    }
+    // Two specialisations without parameters that match the same arguments are one
+    // ([temp.expl.spec]/1): `template <> struct S<f(0)>;` is defined by
+    // `template <> struct S<5> { … };`.
+    for (std::size_t i = matches.size(); matches.size() > 1 && i-- > 0;) {
+        if (!is_undefined_explicit_specialization(*matches[i].spec)) continue;
+        for (std::size_t j = 0; j < matches.size(); ++j) {
+            if (j == i || !is_explicit_specialization(*matches[j].spec)) continue;
+            matches.erase(matches.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
     }
     if (matches.empty()) {
         // #2171 — evaluate first (specialize.h): the pick on the

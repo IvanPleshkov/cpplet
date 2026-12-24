@@ -1,0 +1,67 @@
+// `template <> struct S<cf(C::v) - 6>`: `cf(C::v)` begins a computed argument and no
+// function type `cf(C::v)`; the specialisation was not parsed and not there. `R(A)`,
+// `R(A)` in a list and `R(&)(A)` are types as before.
+struct C { int a = 2; static constexpr int v = 2; };
+struct A {};
+struct R {};
+constexpr int cf(int a) { return a + 5; }
+constexpr int c0() { return 4; }
+constexpr int c2(int a, int b) { return a * b; }
+template <class T> constexpr int sz() { return sizeof(T); }
+namespace N { constexpr int cf(int a) { return a + 1; } }
+using I = int;
+constexpr int k = 3;
+constexpr int m = 4;
+
+template <int N> struct S { static constexpr int v = 1; };
+template <> struct S<cf(C::v) - 6> { static constexpr int v = 10; };
+template <> struct S<sz<C>() + 1> { static constexpr int v = 11; };
+template <> struct S<c0() * 2> { static constexpr int v = 12; };
+template <> struct S<c2(k, m) - 2> { static constexpr int v = 13; };
+template <> struct S<N::cf(C::v) - 6> { static constexpr int v = 14; };
+template <> struct S<(I)(k)> { static constexpr int v = 15; };
+template <> struct S<I(k) | I(m)> { static constexpr int v = 16; };
+template <> struct S<cf(k) ? 6 : 7> { static constexpr int v = 17; };
+template <> struct S<cf(k) & m> { static constexpr int v = 18; };
+template <> struct S<cf(k) << 1> { struct In { int f() { return 19; } }; };
+template <> struct S<cf(cf(C::v)) - 1>;                 // declared here, defined below
+template <> struct S<11> { static constexpr int v = 20; };
+
+template <int N, class T> struct P { static constexpr int v = 1; };
+template <class T> struct P<sz<int>() + 1, T*> { static constexpr int v = 2; };
+
+template <class T> struct F { static constexpr int v = 1; };
+template <> struct F<R(A)> { static constexpr int v = 2; };
+template <> struct F<R()> { static constexpr int v = 3; };
+template <class T> struct F<T (&)(A)> { static constexpr int v = 5; };
+
+// A type-id as the default of a type parameter, which looks like a call.
+template <class T, class U = T(T)> struct D { using t = U; using self = D; };
+template <class T, class V, class U = T(T, V), class W = int> struct D2 { using t = U; };
+template <class T, class U = T()> struct D3 { static constexpr int v = 1; };
+template <class T> struct D3<T, T()> { static constexpr int v = 2; };
+template <class T, class U = T[2]> struct D4 { using t = U; };
+template <class T, class U> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+
+int main() {
+    if (S<1>::v != 10) return 50;
+    if (S<5>::v != 11) return 51;
+    if (S<8>::v != 12) return 52;
+    if (S<10>::v != 13) return 53;
+    if (S<-3>::v != 14) return 54;
+    if (S<3>::v != 15) return 55;
+    if (S<7>::v != 16) return 56;
+    if (S<6>::v != 17) return 57;
+    if (S<0>::v != 18) return 58;
+    if (S<16>::In{}.f() != 19) return 59;
+    if (S<11>::v != 20) return 60;
+    if (S<2>::v != 1) return 61;
+    if (P<5, char*>::v != 2 || P<5, char>::v != 1) return 62;
+    if (F<R(A)>::v != 2 || F<R()>::v != 3 || F<R (&)(A)>::v != 5) return 63;
+    if (!Same<D<short>::t, short(short)> || !Same<D<short>::self, D<short, short(short)>>) return 64;
+    if (!Same<D2<int, char>::t, int(int, char)>) return 65;
+    if (D3<int>::v != 2 || D3<int, int>::v != 1) return 66;
+    if (!Same<D4<int>::t, int[2]>) return 67;
+    return 42;
+}
