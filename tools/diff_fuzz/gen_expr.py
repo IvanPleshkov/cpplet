@@ -134,7 +134,7 @@ def generate(R):
         decls += ['using L = long; int ga = 8; int* inc(int* p) { return p + 1; } int idf(int k) { return k; } int two(int x, int y) { return x * 7 + y; }',
                   'struct M { int a = 2, b = 7; template <class T> int g(T t) const { return t + a; } int size() const { return 4; } int arr[2] = {5, 6}; };']
     if kind == 'order':
-        decls += ['int arr[8]; int t(int k) { pf("t%d ", k); return k; } int* at(int k) { pf("@%d ", k); return arr; } struct O { O& operator<<(int k) { pf("<%d ", k); return *this; } O& put(int k) { pf("p%d ", k); return *this; } } o; struct P2 { int a; int b = t(7); }; '
+        decls += ['int arr[32]; int t(int k) { pf("t%d ", k); return k; } int* at(int k) { pf("@%d ", k); return arr; } struct O { O& operator<<(int k) { pf("<%d ", k); return *this; } O& put(int k) { pf("p%d ", k); return *this; } } o; struct P2 { int a; int b = t(7); }; '
                   'void ca(int k) { pf("a%d ", k); } void cb(int k) { pf("b%d ", k); } auto pick(int k) { pf("k%d ", k); return k > 1 ? ca : cb; }']
     f = {'pure': [pure, assigned], 'syntax': [syntax], 'order': [order], 'mixed': [pure, assigned, syntax]}[kind]
     return Case(decls, [R.choice(f)(R) for _ in range(R.randint(9, 13))])
