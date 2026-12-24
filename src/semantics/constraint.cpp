@@ -1138,7 +1138,7 @@ bool compound_operand_known_throwing(const Node& expr) {
 // while the class has no instance, and for a class this cannot read.
 enum class Named { Yes, No, Undecided, Waiting };
 Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope* scope,
-                      const Scope* from) {
+                      const Scope* from, const Declaration** member_type = nullptr) {
     const InstanceRegistry* const registry = st.instance_registry();
     // `P::template rebind<U>` is a template-id with a qualified head.
     if (name.kind == NodeKind::TemplateId && name.children.size() == 2 && name.children[0]
@@ -1151,7 +1151,7 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         id->children.push_back(std::move(moved->children.back()));
         id->children.push_back(deep_copy(*name.children[1]));
         moved->children.back() = std::move(id);
-        return member_is_named(*moved, type, st, scope, from);
+        return member_is_named(*moved, type, st, scope, from, member_type);
     }
     const std::size_t n = name.children.size();
     if (name.kind != NodeKind::QualifiedName || n < 2 || tree_has_dependent_name_ref(name))
@@ -1238,10 +1238,11 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         if (!hit) return unknown ? Named::Undecided : Named::No;
         const bool must_be_type = type || i + 1 < n;
         answer = Named::Yes;
-        if (!must_be_type) continue;
         const Declaration* found = nullptr;
         for (const Declaration* d : *hit)
             if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) found = d;
+        if (member_type && i + 1 == n) *member_type = found;
+        if (!must_be_type) continue;
         if (!found) {
             // `using B::t;` names what the base declares.
             const bool functions_or_data = std::all_of(hit->begin(), hit->end(),
@@ -1494,6 +1495,33 @@ ConstraintResult eval_requires_expr(const Node& re,
             && member->children[0]->text == param->children[1]->text
             && member->children[1] && member->children[1]->text == nm;
     };
+    // Asks for the specialisation `W<int>` that is the class of a parameter
+    // named in `expr` and has no instance yet; true when one was asked for.
+    std::function<bool(const Node&, bool)> request_parameter_classes;
+    request_parameter_classes = [&](const Node& expr, bool nested) -> bool {
+        bool waiting = false;
+        if (expr.kind == NodeKind::NameRef) {
+            for (const Scope* s = eval_scope; s && s->ast_node
+                 && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent) {
+                const auto* found = s->find_direct(expr.text);
+                if (!found || found->size() != 1 || !found->front()
+                    || !found->front()->synthesized_type) continue;
+                const Node* type = peel_ref_cv(found->front()->synthesized_type.get());
+                if (type && type->kind == NodeKind::PointerType && nested && !type->children.empty())
+                    type = peel_ref_cv(type->children[0].get());
+                if (type) type = peel_ref_cv(peel_type_alias_chain(type, st, eval_scope,
+                                                                   st.instance_registry()));
+                return type && type->kind == NodeKind::TemplateId
+                    && request_class_instance(*type, st);
+            }
+            return false;
+        }
+        for (const NodePtr& c : expr.children) {
+            if (c && (nested || c->kind == NodeKind::NameRef || c->kind == NodeKind::ParenExpr))
+                waiting |= request_parameter_classes(*c, nested);
+        }
+        return waiting;
+    };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
@@ -1503,6 +1531,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             && (e.children[0]->kind == NodeKind::TemplateId
                 || e.children[0]->kind == NodeKind::QualifiedName)
             && !well_formed(*e.children[0])) return false;
+        // An operator of a class is looked for in the complete class.
+        if ((e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp
+             || e.kind == NodeKind::BinaryOp || e.kind == NodeKind::SubscriptExpr)
+            && request_parameter_classes(e, /*nested=*/false)) req_undecided = true;
         if (const_builtin_mutation_target(e, st, eval_scope)
             || assignment_provably_deleted(e, st, eval_scope, definition_scope)
             || expression_provably_selects_deleted(e, st, eval_scope, definition_scope)
@@ -3294,6 +3326,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 ConstraintResult cr = evaluate_constraint(
                     *next->children[0], mapping, pack_mapping, st, eval_scope);
+                if (cr.undecided) request_parameter_classes(*next->children[0], /*nested=*/true);
                 if (!cr.satisfied) return {false, next, cr.undecided};
                 if (cr.undecided) req_undecided = true;
             }
@@ -3357,6 +3390,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                     const ConstraintResult result = check_compound_result_type(
                         *expr_inner, concept_ref, mapping, pack_mapping,
                         st, eval_scope);
+                    if (result.undecided) request_parameter_classes(*expr_inner, /*nested=*/true);
                     if (!result.satisfied)
                         return {false, body.children[k].get(), result.undecided};
                     req_undecided |= result.undecided;
@@ -3764,6 +3798,36 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
             if (!expression_well_formed(*operand, st, scope)) return false;
         }
     }
+    // A parameter of a requires-expression around the atom has no pin.
+    if (!inferred && operand->kind == NodeKind::NameRef && !operand->resolved_decl) {
+        for (const Scope* p = scope; p && p->ast_node
+             && p->ast_node->kind == NodeKind::RequiresExpr; p = p->parent) {
+            const auto* found = p->find_direct(operand->text);
+            if (!found || found->size() != 1 || !found->front()->synthesized_type) continue;
+            inferred = deep_copy(*found->front()->synthesized_type);
+            if (inferred->kind == NodeKind::ReferenceType && inferred->children.size() == 1
+                && inferred->children[0]) inferred = std::move(inferred->children[0]);
+            operand = inferred.get();
+            break;
+        }
+    }
+    // `sizeof(typename X<T>::type)`: no such member, or one a base declares.
+    if (operand->kind == NodeKind::QualifiedName && !tree_has_dependent_name_ref(*operand)) {
+        const Declaration* member = nullptr;
+        if (member_is_named(*operand, /*type=*/false, st, scope, nullptr, &member) == Named::No)
+            return false;
+        const Node* named = member && member->ast_node
+            ? ast_helpers::alias_target_of(*member->ast_node) : nullptr;
+        if (named && !tree_has_dependent_name_ref(*named)) operand = named;
+        if (!named && member && member->kind == DeclKind::Type && !member->is_template) {
+            inferred = std::make_unique<Node>();
+            inferred->kind = NodeKind::NameRef;
+            inferred->text = member->name;
+            inferred->resolved_decl = const_cast<Declaration*>(member);
+            operand = inferred.get();
+        }
+    }
+    if (operand->kind == NodeKind::TemplateId) (void)request_class_instance(*operand, st);
     semantics::AstLayoutRefusal refusal;
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof

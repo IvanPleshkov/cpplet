@@ -1,0 +1,22 @@
+// `sizeof(typename X<T>::type)` in a constraint: a member that does not exist
+// makes the constraint false, one of a base or of a partial specialisation is
+// read ([temp.constr.atomic]/3).
+template<class T> struct tr {};
+template<class T> struct tr<T*> { using type = long long; };
+template<class T> struct tr<const T> : tr<T> {};
+template<class T> struct D : tr<T> {};
+struct F { using type = int; struct N { char c[5]; }; };
+struct G : F {};
+template<class I> concept A = requires { requires sizeof(typename tr<I>::type) == 8; };
+template<class I> concept B = sizeof(typename tr<I>::type) == 8;
+template<class I> concept C = sizeof(typename D<I>::type) == 8;
+template<class I> concept T = sizeof(typename I::type) == 4;
+template<class I> concept N = sizeof(typename I::N) == 5;
+int main() {
+    if (!A<int*> || A<int> || !A<int* const>) return 50;
+    if (!B<int*> || B<int> || !B<int* const>) return 51;
+    if (!C<int*> || C<int>) return 52;
+    if (!T<F> || !T<G> || T<D<int>>) return 53;
+    if (!N<F> || !N<G> || N<tr<int>>) return 54;
+    return 42;
+}

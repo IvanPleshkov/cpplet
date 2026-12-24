@@ -1,0 +1,20 @@
+// A requirement on an object of a class template specialisation instantiates
+// the class ([temp.inst]/2): `*t` and `sizeof(t)` need nothing else to do so.
+template<class T, class U> concept same = __is_same(T, U);
+template<class I> struct W { int& operator*() const; int m; int f() const; };
+template<class T> concept Deref = requires(const T t) { { *t } -> same<int&>; };
+template<class T> concept Data = requires(const T t) { { (t.m) } -> same<const int&>; };
+template<class T> concept Call = requires(const T t) { { t.f() } -> same<int>; };
+template<class T> concept Index = requires(const T& t) { t[0]; };
+template<class T> concept Plus = requires(const T& t) { t + 1; };
+template<class T> concept Size = requires(T t) { requires sizeof(t) == sizeof(int); };
+template<class T> concept SizeT = requires { requires sizeof(T) == sizeof(int); };
+template<class I> concept WDeref = Deref<W<I>>;
+template<class I> constexpr bool g() { return WDeref<I>; }
+int main() {
+    if (!g<char*>()) return 50;
+    if (!Deref<W<int>> || !Data<W<short>> || !Call<W<long>>) return 51;
+    if (Index<W<char>> || Plus<W<bool>>) return 52;
+    if (!Size<W<unsigned>> || !SizeT<W<float>> || Size<W<int>[2]>) return 53;
+    return 42;
+}
