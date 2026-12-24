@@ -1,0 +1,41 @@
+// The built-in `++`, `--`, `&` and assignments take an lvalue, and no operator
+// but the comma takes an operand of type `void`: a requirement that applies one
+// to the result of an operator or a call is false, `{ *i++ }` reads the type
+// of the dereferenced copy ([expr.pre.incr], [expr.assign]/1, [expr.unary.op]/3).
+template<class T, class U> concept same = __is_same(T, U);
+struct Val { int operator*() const; Val operator++(int); int operator[](int) const; int f() const; };
+struct Ref { int& operator*() const; Ref operator++(int); int& operator[](int) const; int& f() const; };
+struct None { void operator*() const; void operator++(int); void operator[](int) const; void f() const; };
+struct Big { long v; Big& operator=(int); Big& operator++(); };
+struct Cls { Big operator*() const; Cls operator++(int); Big operator[](int) const; Big f() const; };
+template<class I> concept Assign = requires(I i, int t) { *i = t; };
+template<class I> concept AssignPost = requires(I i, int t) { *i++ = t; };
+template<class I> concept AssignAt = requires(I i, int t) { i[0] = t; };
+template<class I> concept AssignCall = requires(I i, int t) { i.f() = t; };
+template<class I> concept Add = requires(I i, int t) { *i += t; };
+template<class I> concept Step = requires(I i) { ++*i; };
+template<class I> concept Post = requires(I i) { (*i)++; };
+template<class I> concept Address = requires(I i) { &*i; };
+template<class I> concept From = requires(I i, int t) { t = *i; };
+template<class I> concept Plus = requires(I i) { i.f() + 1; };
+template<class I> concept Not = requires(I i) { !i.f(); };
+template<class I> concept Comma = requires(I i) { i.f(), 1; };
+template<class I, class T> concept PostIs = requires(I i) { { *i++ } -> same<T>; };
+template<class T> concept Cast = requires(T t) { static_cast<T>(t) = t; };
+int main() {
+    if (!Assign<Ref> || !Assign<int*> || Assign<Val> || Assign<None> || Assign<const int*>) return 50;
+    if (!AssignPost<Ref> || !AssignPost<int*> || AssignPost<Val> || AssignPost<None>) return 51;
+    if (!AssignAt<Ref> || !AssignAt<int*> || AssignAt<Val> || AssignAt<None>) return 52;
+    if (!AssignCall<Ref> || AssignCall<Val> || AssignCall<None>) return 53;
+    if (!Assign<Cls> || !AssignPost<Cls> || !AssignAt<Cls> || !AssignCall<Cls>) return 54;
+    if (!Add<Ref> || !Add<int*> || Add<Val> || Add<None>) return 55;
+    if (!Step<Ref> || !Step<int*> || !Step<Cls> || Step<Val> || Step<None>) return 56;
+    if (!Post<Ref> || !Post<int*> || Post<Val> || Post<None>) return 57;
+    if (!Address<Ref> || !Address<int*> || Address<Val> || Address<None>) return 58;
+    if (!From<Ref> || !From<Val> || From<None>) return 59;
+    if (!Plus<Ref> || !Plus<Val> || Plus<None>) return 60;
+    if (!Not<Ref> || !Not<Val> || Not<None> || !Comma<None>) return 61;
+    if (!PostIs<Ref, int&> || !PostIs<int*, int&> || !PostIs<Val, int> || PostIs<Val, int&>) return 62;
+    if (Cast<int> || Cast<int*> || !Cast<int&>) return 63;
+    return 42;
+}

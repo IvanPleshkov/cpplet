@@ -28005,15 +28005,37 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope) 
     // `0` is a null pointer too, which its type does not say.
     if (bare.kind == NodeKind::IntegerLit
         && std::strtoull(std::string(bare.text).c_str(), nullptr, 0) == 0) return nullptr;
+    UnevaluatedOperandScope unevaluated(scope);
     NodePtr t = infer_type(e, st, scope, st.instance_registry());
     if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) return nullptr;
-    refbind::Category category = arg_category(e, t.get(), st, scope);
-    // A call not resolved yet is what its return type says ([expr.call]/13).
-    if (category == refbind::Category::Unknown && e.kind == NodeKind::CallExpr
-        && t->kind == NodeKind::ReferenceType) {
-        if (t->punct_id == PunctuatorId::Amp) category = refbind::Category::LValue;
-        if (t->punct_id == PunctuatorId::LogicalAnd) category = refbind::Category::XValue;
+    refbind::Category category = refbind::Category::Unknown;
+    const auto by_return_type = [&] {
+        switch (value_category::return_type_category(t.get())) {
+        case value_category::OpCallCategory::LValue: category = refbind::Category::LValue; break;
+        case value_category::OpCallCategory::XValue: category = refbind::Category::XValue; break;
+        case value_category::OpCallCategory::PRValue: category = refbind::Category::PRValue; break;
+        case value_category::OpCallCategory::Builtin: break;
+        }
+    };
+    // An operator of a class that converts to nothing is an operator function,
+    // whose return type says the category: `*i` with `int operator*()`.
+    if (!bare.resolved_decl && !bare.children.empty() && bare.children[0]
+        && (bare.kind == NodeKind::UnaryOp || bare.kind == NodeKind::PostfixUnaryOp
+            || bare.kind == NodeKind::SubscriptExpr)) {
+        const NodePtr object = infer_type(*bare.children[0], st, scope, st.instance_registry());
+        const Declaration* cls = object
+            ? class_decl_for_type(*object, st, scope, st.instance_registry()) : nullptr;
+        if (cls && !cls->is_template && cls->ast_node
+            && cls->ast_node->kind == NodeKind::ClassDecl
+            && class_has_no_conversion_function(*cls, 0, &st, st.instance_registry())) {
+            by_return_type();
+        }
     }
+    if (category == refbind::Category::Unknown) category = arg_category(e, t.get(), st, scope);
+    // A call not resolved yet is what its return type says ([expr.call]/13). A
+    // pointer may be the decayed array of an `auto&`.
+    if (category == refbind::Category::Unknown && bare.kind == NodeKind::CallExpr
+        && t->kind != NodeKind::PointerType) by_return_type();
     if (category == refbind::Category::Unknown) return nullptr;
     if (t->kind == NodeKind::ReferenceType) {
         if (t->children.empty() || !t->children[0]) return nullptr;
@@ -28030,13 +28052,48 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope) 
     return ref;
 }
 
+// The built-in `++`, `--`, `&` and compound assignments take an lvalue ([expr.pre.incr],
+// [expr.unary.op]/3, [expr.assign]/1). True when the operand is an rvalue of a built-in or
+// pointer type and no operand has a type an operator function could take.
+bool built_in_lvalue_operand_missing(SymbolTable& st, const Node& e, const Scope* scope) {
+    using P = PunctuatorId;
+    if (e.resolved_decl || e.children.empty() || !e.children[0] || e.is_dependent
+        || tree_has_dependent_name_ref(e)) return false;
+    const bool step = e.punct_id == P::PlusPlus || e.punct_id == P::MinusMinus;
+    const auto built_in = [&](const Node& t) {
+        const Node* core = view_deduced_type(t, st, scope).core;
+        return core && (core->kind == NodeKind::BuiltinType || core->kind == NodeKind::PointerType);
+    };
+    if (e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp) {
+        if (!step && !(e.kind == NodeKind::UnaryOp && e.punct_id == P::Amp)) return false;
+    } else {
+        if (e.kind != NodeKind::BinaryOp || e.children.size() != 2 || !e.children[1]) return false;
+        switch (e.punct_id) {
+        case P::PlusAssign: case P::MinusAssign: case P::StarAssign: case P::SlashAssign:
+        case P::PercentAssign: case P::AmpAssign: case P::PipeAssign: case P::CaretAssign:
+        case P::LeftShiftAssign: case P::RightShiftAssign: break;
+        default: return false;
+        }
+        UnevaluatedOperandScope unevaluated(scope);
+        const NodePtr right = infer_type(*e.children[1], st, scope, st.instance_registry());
+        if (!right || !built_in(*right)) return false;
+    }
+    const NodePtr operand = probed_operand_type(*e.children[0], st, scope);
+    return operand && operand->punct_id == P::LogicalAnd && built_in(*operand);
+}
+
 bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope* scope) {
+    if (built_in_lvalue_operand_missing(st, e, scope)) return true;
     if (e.kind != NodeKind::BinaryOp || e.punct_id != PunctuatorId::Assign
         || e.children.size() != 2 || !e.children[0] || !e.children[1]
         || e.is_dependent || tree_has_dependent_name_ref(e)) return false;
     const NodePtr target = probed_operand_type(*e.children[0], st, scope);
     const NodePtr source = probed_operand_type(*e.children[1], st, scope);
     if (!target || !source) return false;
+    const Node* given = view_deduced_type(*source, st, scope).core;
+    if (given && given->kind == NodeKind::BuiltinType && given->keyword_id == KeywordId::Void) {
+        return true;
+    }
     // From its own class or a derived one the implicit operators decide,
     // which `assignment_provably_deleted` reads with access and cv.
     const auto class_of = [&](const Node& t) {
@@ -29208,9 +29265,14 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const Declaration* target = lhs ? class_decl_for_type(*lhs, st, scope, st.instance_registry()) : nullptr;
     if (!target || !rhs) return false;
     const Declaration* selected = nullptr;
+    PickProbe probe;
     (void)try_member_operator(st, {expr.children[0].get(), expr.children[1].get()},
-        scope, "operator=", nullptr, nullptr, nullptr, &selected, st.instance_registry());
-    const auto implicit = pick_implicit_assignment(expr, selected, st, scope);
+        scope, "operator=", nullptr, nullptr, &probe, &selected, st.instance_registry());
+    // A class that declares no operator has the implicit ones alone, the copy
+    // deleted by a declared move constructor or by a member ([class.copy.assign]/4,7).
+    const auto implicit = selected || probe.undecided || probe.ambiguous
+        ? pick_implicit_assignment(expr, selected, st, scope)
+        : pick_implicit_assignment_among(expr, nullptr, st, scope);
     if (implicit.kind != ImplicitAssignmentPick::None) return implicit.is_deleted;
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)

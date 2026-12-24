@@ -1,0 +1,21 @@
+// A class with a move constructor and no assignment has a deleted copy
+// assignment ([class.copy.assign]/4), so `a = b` in a requirement is false.
+struct Move { Move() {} Move(Move&&) {} };
+struct Copy { Copy() {} Copy(const Copy&) {} };
+struct Holder { Move m; };
+struct Derived : Move {};
+struct Const { const int i; };
+struct Refs { int& r; };
+struct Both { Both(Both&&) {} Both& operator=(Both&&) { return *this; } };
+template<class T> struct Box { Box(Box&&) {} T t; };
+template<class T> concept MoveAssign = requires(T& a, T&& b) { a = static_cast<T&&>(b); };
+template<class T> concept CopyAssign = requires(T& a, const T& b) { a = b; };
+int main() {
+    if (MoveAssign<Move> || CopyAssign<Move>) return 50;
+    if (!MoveAssign<Copy> || !CopyAssign<Copy>) return 51;
+    if (MoveAssign<Holder> || MoveAssign<Derived>) return 52;
+    if (MoveAssign<Const> || MoveAssign<Refs>) return 53;
+    if (!MoveAssign<Both> || CopyAssign<Both>) return 54;
+    if (MoveAssign<Box<int>>) return 55;
+    return 42;
+}

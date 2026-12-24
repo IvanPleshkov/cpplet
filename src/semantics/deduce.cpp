@@ -5017,6 +5017,8 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         || v->kind == NodeKind::ArrayType
         || v->kind == NodeKind::FunctionType)
         return V::Builtin;
+    if (v->kind == NodeKind::BuiltinType && v->keyword_id == KeywordId::Void)
+        return V::IllFormed;
     // A class or an enumeration: the operator resolution's own candidates.
     const OperatorCandidates cands = operator_candidates(
         st, std::vector<const Node*>{&operand}, scope, "operator!", registry,
@@ -5217,6 +5219,7 @@ namespace {
 enum class OperandClass {
     Unknown, Integer, Bool, Floating, Nullptr, ObjectPointer, VoidPointer,
     FunctionPointer, MemberPointer, Array, Function, UnscopedEnum, ScopedEnum, Class,
+    Void,
 };
 struct OperandType {
     OperandClass kind = OperandClass::Unknown;
@@ -5249,8 +5252,9 @@ OperandType operand_type_class(const Node* t, SymbolTable& st, const Scope* scop
     using K = OperandClass;
     switch (t->kind) {
     case NodeKind::BuiltinType:
-        if (t->keyword_id == KeywordId::Void || t->keyword_id == KeywordId::Auto) return out;
-        out.kind = t->keyword_id == KeywordId::Bool ? K::Bool
+        if (t->keyword_id == KeywordId::Auto) return out;
+        out.kind = t->keyword_id == KeywordId::Void ? K::Void
+                 : t->keyword_id == KeywordId::Bool ? K::Bool
                  : t->keyword_id == KeywordId::Nullptr ? K::Nullptr
                  : semantics::int_kind_of(*t) ? K::Integer
                  : semantics::float_kind_of(*t, st.target_info()) ? K::Floating : K::Unknown;
@@ -5326,7 +5330,7 @@ bool built_in_may_take(const OperandType& t, OperandUse use, SymbolTable& st,
     case K::Array: return use != U::Minus && use != U::Complement && use != U::SubscriptIndex;
     case K::UnscopedEnum:
         return use != U::Dereference && use != U::SubscriptBase && use != U::Step;
-    case K::ScopedEnum: return false;
+    case K::ScopedEnum: case K::Void: return false;
     case K::Class: break;
     }
     std::vector<const Declaration*> todo{t.cls}, seen;
@@ -5493,6 +5497,8 @@ bool binary_operands_provably_unusable(const Node& e, SymbolTable& st, const Sco
         if (!type || tree_has_dependent_name_ref(*type) || type_contains_auto_anchor(*type)) return false;
         t[i] = operand_type_class(type.get(), st, scope, registry);
         if (t[i].kind == K::Unknown) return false;
+        // The comma aside, no operator takes an operand of type `void`.
+        if (t[i].kind == K::Void) return true;
         null_constant[i] = operands[i]->kind == NodeKind::IntegerLit && operands[i]->int_value == 0;
     }
     const auto user_type = [](const OperandType& x) {
@@ -5535,6 +5541,9 @@ bool binary_operands_provably_unusable(const Node& e, SymbolTable& st, const Sco
 bool operand_provably_unusable(const Node& e, SymbolTable& st, const Scope* scope,
                                const InstanceRegistry* registry, const Node* definition_point) {
     if (e.resolved_decl || e.children.empty() || !e.children[0]) return false;
+    // An operand that is itself an operator or a call nothing has pinned is
+    // typed by the unevaluated ranker: `*i++`.
+    UnevaluatedOperandScope unevaluated(scope);
     using U = OperandUse;
     U use = U::Condition;
     std::string name;
