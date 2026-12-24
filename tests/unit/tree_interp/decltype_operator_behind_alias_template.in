@@ -1,0 +1,41 @@
+// The operand of `decltype` in an alias template selects a member operator as
+// one written at the place of use does: inherited, or a template with a
+// default argument. The type was the built-in operator's, or none.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> T&& dv();
+
+struct Base {
+    int v;
+    long operator-() const { return v; }
+    char operator*() const { return 1; }
+    long operator+(long) const { return v; }
+    short operator[](int) const { return 2; }
+    bool operator!() const { return true; }
+};
+struct Derived : Base {};
+struct Tmpl {
+    int v;
+    template <class U = char> U operator-() const { return U(v); }
+    template <class U = short> U operator*() const { return U(v); }
+    template <class U> U operator+(U) const { return U(v); }
+    template <class U> U operator[](U) const { return U(v); }
+    template <class U = long> U operator++() { return U(v); }
+};
+template <class I> using neg = decltype(-dv<I&>());
+template <class I> using deref = decltype(*dv<I&>());
+template <class I> using plus = decltype(dv<I&>() + 1L);
+template <class I> using at = decltype(dv<I&>()[1]);
+template <class I> using no = decltype(!dv<I&>());
+template <class I> using inc = decltype(++dv<I&>());
+
+int main() {
+    if (!same<neg<Derived>, long>::v || !same<neg<Tmpl>, char>::v) return 50;
+    if (!same<deref<Derived>, char>::v || !same<deref<Tmpl>, short>::v) return 51;
+    if (!same<plus<Derived>, long>::v || !same<plus<Tmpl>, long>::v) return 52;
+    if (!same<at<Derived>, short>::v || !same<at<Tmpl>, int>::v) return 53;
+    if (!same<no<Derived>, bool>::v) return 54;
+    if (!same<inc<Tmpl>, long>::v) return 55;
+    if (!same<neg<int>, int>::v || !same<deref<int*>, int&>::v || !same<inc<int>, int&>::v) return 56;
+    return 42;
+}

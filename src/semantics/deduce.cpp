@@ -4416,6 +4416,26 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
         UnevaluatedOperandScope relexed(own);
         ty = infer_type(*inner, st, nullptr, registry);
     }
+    // An alias template is a template by its parameters alone: around them its
+    // operand has a scope like any other, where an operator is looked up.
+    if (!ty && !scope
+        && (inner->kind == NodeKind::UnaryOp || inner->kind == NodeKind::BinaryOp
+            || inner->kind == NodeKind::PostfixUnaryOp
+            || inner->kind == NodeKind::SubscriptExpr)) {
+        const Scope* lexical = decltype_expr.decltype_definition_scope;
+        while (lexical && lexical->kind == ScopeKind::TemplateParams) lexical = lexical->parent;
+        // Of a class: no other operand has operators nobody found yet.
+        const auto of_class = [&](const NodePtr& operand) {
+            const NodePtr t = operand ? infer_type(*operand, st, nullptr, registry) : nullptr;
+            return t && resolve_class_decl_for_type(t.get(), st, nullptr, registry);
+        };
+        if (lexical && !scope_inside_template(lexical) && !operand_is_type_dependent(*inner)
+            && std::any_of(inner->children.begin(), inner->children.end(), of_class)) {
+            scope = lexical;
+            UnevaluatedOperandScope relexed(scope);
+            ty = infer_type(*inner, st, scope, registry);
+        }
+    }
     // A bare name whose declaration `infer_type` could not reach (no
     // scope, no usable type slot) still has its declared type hanging
     // off the pin `mark_dependent_names` left.
@@ -11662,6 +11682,41 @@ const Node* infer_type_memo(const Node& expr, SymbolTable& st,
 // checks an argument template against.
 namespace {
 thread_local const Node* t_ttp_param_list = nullptr;
+// The packs a call gives elements of explicitly, `f<int>(…)`; null outside
+// the deduction of a call. A pack deduced follows its explicit elements.
+thread_local const SubstitutionPackMap* t_explicit_packs = nullptr;
+struct ExplicitPacksScope {
+    const SubstitutionPackMap* prev;
+    explicit ExplicitPacksScope(const SubstitutionPackMap* packs) : prev(t_explicit_packs) {
+        t_explicit_packs = packs;
+    }
+    ~ExplicitPacksScope() { t_explicit_packs = prev; }
+    ExplicitPacksScope(const ExplicitPacksScope&) = delete;
+    ExplicitPacksScope& operator=(const ExplicitPacksScope&) = delete;
+};
+
+// `elements` are what one argument deduces for the pack `name`; another one
+// that did has the same ([temp.deduct.type]/2): `R(P<A*...>, A...)`.
+bool bind_deduced_pack(SubstitutionPackMap& packs, std::string_view name,
+                       const std::vector<const Node*>& elements, bool in_call,
+                       const target::TargetInfo& ti) {
+    const auto given = t_explicit_packs ? t_explicit_packs->find(name) : SubstitutionPackMap::const_iterator{};
+    const bool is_explicit = in_call && t_explicit_packs && given != t_explicit_packs->end();
+    const std::size_t first = is_explicit ? given->second.size() : 0;
+    const auto [it, fresh] = packs.emplace(name, elements);
+    if (fresh) return true;
+    std::vector<const Node*>& bound = it->second;
+    if (is_explicit && bound.size() == first) {
+        bound.insert(bound.end(), elements.begin(), elements.end());
+        return true;
+    }
+    if (bound.size() != first + elements.size()) return false;
+    for (std::size_t j = 0; j < elements.size(); ++j) {
+        const Node* had = bound[first + j];
+        if (!had || !elements[j] || !types_equal_with_identity(*had, *elements[j], ti)) return false;
+    }
+    return true;
+}
 thread_local SymbolTable* t_ttp_symbols = nullptr;
 }  // namespace
 
@@ -12871,15 +12926,15 @@ bool deduce_pattern(const Node& pattern,
                     return false;
                 }
             }
-            auto& slot = (*pack_mapping)[tail_pack];
+            std::vector<const Node*> elements;
             for (std::size_t k = pn - 1; k < an; ++k) {
                 const Node* ap = a_list[k];
                 if (!ap || ap->kind != NodeKind::ParamDecl
                     || ap->children.empty() || !ap->children[0]) return false;
                 owned_storage.push_back(adjusted_parameter(*ap->children[0]));
-                slot.push_back(owned_storage.back().get());
+                elements.push_back(owned_storage.back().get());
             }
-            return true;
+            return bind_deduced_pack(*pack_mapping, tail_pack, elements, !strict_partial_spec, ti);
         }
         if (pn != an) return false;
         for (std::size_t k = 0; k < pn; ++k) {
@@ -13233,7 +13288,6 @@ bool deduce_pattern(const Node& pattern,
             // entries dangle and substitute reads garbage memory.
             const std::string_view pack_name =
                 p_args.children[pn - 1]->children[0]->text;
-            auto& slot = (*pack_mapping)[pack_name];
             // CB-223: when the SAME pack appears in more than one
             // parameter type (`f(const X<T...>&, const Y<T...>&)`), the
             // first parameter already filled `slot`. A second match must
@@ -13241,23 +13295,13 @@ bool deduce_pattern(const Node& pattern,
             // (appending doubled `T...` to `int,int,int,int` and the
             // call instantiated nothing). Mirrors the bare-T param's
             // already-bound check.
-            const std::size_t new_count = an - (pn - 1);
-            if (!slot.empty()) {
-                if (slot.size() != new_count) return false;
-                for (std::size_t k = pn - 1, j = 0; k < an; ++k, ++j) {
-                    if (!a_args.children[k] || !slot[j]) return false;
-                    if (!types_equal_with_identity(*slot[j], *a_args.children[k], ti)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
+            std::vector<const Node*> elements;
             for (std::size_t k = pn - 1; k < an; ++k) {
                 if (!a_args.children[k]) return false;
                 owned_storage.push_back(deep_copy(*a_args.children[k]));
-                slot.push_back(owned_storage.back().get());
+                elements.push_back(owned_storage.back().get());
             }
-            return true;
+            return bind_deduced_pack(*pack_mapping, pack_name, elements, !strict_partial_spec, ti);
         }
         // `P<Bs*...>`, `P<pair<A, B>...>`: every argument left is matched with the
         // pattern of the expansion and gives one element to each of its packs.
@@ -13305,14 +13349,7 @@ bool deduce_pattern(const Node& pattern,
                 mapping = std::move(one);
             }
             for (std::size_t p = 0; p < packs.size(); ++p) {
-                const auto [it, fresh] = pack_mapping->emplace(packs[p], elements[p]);
-                if (fresh) continue;
-                if (it->second.size() != elements[p].size()) return false;
-                for (std::size_t j = 0; j < elements[p].size(); ++j) {
-                    if (!it->second[j]
-                        || !types_equal_with_identity(*it->second[j], *elements[p][j], ti))
-                        return false;
-                }
+                if (!bind_deduced_pack(*pack_mapping, packs[p], elements[p], !strict_partial_spec, ti)) return false;
             }
             return true;
         }
@@ -14612,6 +14649,7 @@ bool deduce_template_args(const Node& template_decl,
     // (overload.cpp, [temp.arg.explicit]/9), so two sequences are
     // compared from position K of the deduced part on.
     const SubstitutionPackMap explicit_packs = out_pack_mapping;
+    const ExplicitPacksScope explicit_scope(&explicit_packs);
     std::unordered_set<std::string_view> deduced_pack_names;
     auto merge_pack_deductions = [&](const SubstitutionPackMap& position) {
         for (const auto& [name, seq] : position) {

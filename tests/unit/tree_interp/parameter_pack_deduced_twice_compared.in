@@ -1,0 +1,26 @@
+// [temp.deduct.type]/2: a pack deduced from two places has the same elements in
+// both. The second ones were added to the first: `sizeof...(A)` was 4.
+template <class... T> struct P {};
+template <class F> struct Fn { static constexpr int n = 9; };
+template <class R, class... A> struct Fn<R(P<A*...>, A...)> { static constexpr int n = sizeof...(A); };
+template <class F> struct Gn { static constexpr int n = 9; };
+template <class R, class... A> struct Gn<R(P<A...>, A...)> { static constexpr int n = sizeof...(A); };
+
+template <class... A> int same(P<A...>, int (*)(A...)) { return sizeof...(A); }
+template <class... A> int same(...) { return 9; }
+template <class R, class... A> int params(R (*)(A...)) { return sizeof...(A); }
+template <class... A> int list(P<A...>) { return sizeof...(A); }
+int g(int, char) { return 0; }
+int h() { return 0; }
+
+int main() {
+    if (Fn<int(P<int*, char*>, int, char)>::n != 2) return 50;
+    if (Fn<int(P<int*, char*>, int, long)>::n != 9) return 51;
+    if (Gn<int(P<int, char>, int, char)>::n != 2) return 52;
+    if (Gn<int(P<>, int)>::n != 9 || Gn<int(P<>)>::n != 0 || Gn<int(P<int>)>::n != 9) return 53;
+    if (same(P<int, char>{}, g) != 2 || same(P<int, int>{}, g) != 9) return 54;
+    if (same(P<>{}, h) != 0 || same(P<>{}, g) != 9) return 55;
+    if (params<int, int>(g) != 2 || params<int>(g) != 2) return 56;   // explicit elements first
+    if (list<int>(P<int, char>{}) != 2) return 57;
+    return 42;
+}
