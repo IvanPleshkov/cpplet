@@ -1,0 +1,59 @@
+// In a coroutine a reference bound to an aggregate prvalue extends also the
+// temporaries its reference members are bound to ([class.temporary]/6).
+#include <coroutine>
+int log_[64];
+int n = 0;
+void ev(int k) { log_[n++] = k; }
+struct S {
+    int id;
+    S(int i) : id(i) { ev(i); }
+    S(const S& o) : id(o.id) { ev(100 + id); }
+    ~S() { ev(-id); id = 99; }
+};
+struct Err {};
+struct A {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { ev(20 + k); return k; }
+};
+struct T {
+    struct promise_type {
+        T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { ev(98); }
+    };
+    std::coroutine_handle<promise_type> h;
+    void run() { while (!h.done()) h.resume(); h.destroy(); }
+};
+template <int N> bool is(const int (&want)[N]) {
+    bool ok = n == N;
+    for (int i = 0; ok && i < N; ++i) ok = log_[i] == want[i];
+    n = 0;
+    return ok;
+}
+struct Rf { const S& a; const S& b; };
+struct Mx { S a; const S& b; };
+T f1() { const Rf& r = Rf{S(6), S(7)}; ev(50 + r.a.id); co_await A{1}; ev(50 + r.b.id); }
+T f2() { Rf&& r = Rf{S(6), S(7)}; co_await A{1}; ev(50 + r.b.id); }
+T f3(bool z) {
+    if (z) { auto&& r = Mx{S(3), S(4)}; co_await A{1}; ev(50 + r.b.id); }
+    ev(9);
+    co_await A{2};
+}
+T f4() { try { const Rf& r = Rf{S(6), S(7)}; co_await A{1}; ev(50 + r.b.id); throw Err{}; } catch (Err&) { ev(9); } }
+int main() {
+    f1().run();
+    if (int w[] = {6, 7, 56, 21, 57, -7, -6}; !is(w)) return 50;
+    f2().run();
+    if (int w[] = {6, 7, 21, 57, -7, -6}; !is(w)) return 51;
+    f3(true).run();
+    if (n != 8 || log_[0] != 3 || log_[1] != 4 || log_[2] != 21 || log_[3] != 54 || log_[4] + log_[5] != -7
+        || log_[6] != 9 || log_[7] != 22) return 52;
+    n = 0;
+    f4().run();
+    if (int w[] = {6, 7, 21, 57, -7, -6, 9}; !is(w)) return 53;
+    return 42;
+}

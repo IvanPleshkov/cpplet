@@ -4587,9 +4587,13 @@ static void mark_reference_member_temps(const IrNode& node, const Variable* obj)
 
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd) {
-    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3
-        || !vd.children.back() || vd.children.back()->kind != NodeKind::InitList)
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3 || !vd.children.back())
         return;
+    // The object a coroutine's `const T& r = T{…};` is bound to is a local of
+    // its own (`split_reference_temporary`): what it binds, `r` extends.
+    const bool bound_by_reference = vd.children[1] && vd.children[1]->kind == NodeKind::NameRef
+                                    && vd.children[1]->text.substr(0, 6) == "__tmp_";
+    if (vd.children.back()->kind != NodeKind::InitList && !bound_by_reference) return;
     const Variable* obj = declared_object_of(decl);
     if (!obj || !obj->type || (obj->type->kind != TypeKind::Struct
                                && obj->type->kind != TypeKind::Array))
