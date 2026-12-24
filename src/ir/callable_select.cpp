@@ -3281,8 +3281,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                           standard_orderings);
         };
         // [over.ics.rank]/3.2.3 for a braced argument: the object made of the list is an
-        // rvalue, `X&&` takes it before `const X&`. (An aggregate `cls` is built from the list
-        // itself, `Lowerer::list_in_parentheses`.)
+        // rvalue, `X&&` takes it before `const X&`. (Two routes read the tie and build the object
+        // from the list itself: `Lowerer::list_in_parentheses` for an aggregate `cls`,
+        // `Lowerer::paren_brace1_copy_list_source` for a list of one element that is no list.)
         auto list_binding_better = [&](const Scored& a, const Scored& b) {
             if (a.per_arg != b.per_arg || cls->is_aggregate()) return false;
             bool better = false;
@@ -3294,9 +3295,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 const TypePtr pa = a.fn->params[p]->type, pb = b.fn->params[p]->type;
                 if (pa == pb && pa) continue;
                 const bool list = (arg_brace_elems && i < arg_brace_elems->size()
-                                   && (*arg_brace_elems)[i] > 0)
+                                   && (*arg_brace_elems)[i] > 1)
                     || (brace1_elems && i < brace1_elems->size()
-                        && (*brace1_elems)[i] == Brace1Elem::NoElement);
+                        && ((*brace1_elems)[i] == Brace1Elem::NoElement
+                            || (*brace1_elems)[i] == Brace1Elem::BracedList));
                 if (!list || !pa || !pb || pa->kind != TypeKind::Reference
                     || pb->kind != TypeKind::Reference || pa->pointee != pb->pointee
                     || !param_is_rvalue_ref(*a.fn->params[p])
