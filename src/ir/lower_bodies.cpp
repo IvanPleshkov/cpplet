@@ -551,8 +551,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // d08 — the pick came from `select_init_ctor`'s one-UDC
             // retry (#544): run the parameter class's converting
             // constructor first, as the member route does.
+            const Node& asrc = i < arg_asts.size() && arg_asts[i] ? *arg_asts[i] : src;
             if (needs_conversion) {
-                maybe_convert_arg_via_ctor(arg_irs[i], pt, src,
+                maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
                                            /*bind_reference=*/true);
             }
             // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
@@ -561,7 +562,6 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // prologue runs with `block_locals_` empty (#1001), so
             // that temp is not destroyed yet — a leak, not a
             // use-after-free.
-            const Node& asrc = i < arg_asts.size() && arg_asts[i] ? *arg_asts[i] : src;
             call->children.push_back(
                 list_argument ? pass_list_object(std::move(arg_irs[i]), *base_ctor, asrc)
                               : pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -1357,17 +1357,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     }
                     // d08 — the one-UDC retry's pick (#544): convert
                     // first, as the member route does.
+                    const Node& asrc = i < arg_asts.size() && arg_asts[i]
+                        ? *arg_asts[i] : *delegating_mi;
                     if (dpick.needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt,
-                                                   *delegating_mi,
+                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
                                                    /*bind_reference=*/true);
                     }
                     // D3 (lower_byval.cpp) — one funnel, replacing the
                     // `bind_ref` / `to_rvalue` fork; a by-value class
                     // parameter of the delegated-to ctor now gets its
                     // D2 temp (undestroyed here — #1001).
-                    const Node& asrc = i < arg_asts.size() && arg_asts[i]
-                        ? *arg_asts[i] : *delegating_mi;
                     call->children.push_back(
                         list_target ? pass_list_object(std::move(arg_irs[i]), *target, asrc)
                                     : pass_arg(std::move(arg_irs[i]), pt, asrc));

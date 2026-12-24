@@ -2967,6 +2967,17 @@ static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
     return 67;
 }
 
+// Is user parameter `i` of `ctor` a class, or a reference to one, and the
+// argument of a type that is no class?
+static bool takes_class_from_non_class(const Function& ctor, std::size_t i,
+                                       const TypePtr& arg) {
+    if (!arg || i + 1 >= ctor.params.size() || !ctor.params[i + 1]) return false;
+    TypePtr p = ctor.params[i + 1]->type;
+    if (p && p->kind == TypeKind::Reference) p = p->pointee;
+    const TypePtr a = arg->kind == TypeKind::Reference ? arg->pointee : arg;
+    return p && p->kind == TypeKind::Struct && a && a->kind != TypeKind::Struct;
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -3127,6 +3138,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                       + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)
                 : ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
                                    is_null_arg, is_const_arg);
+            if (s < 0 && allow_udc && veto && takes_class_from_non_class(*m, i, arg_types[i])
+                && veto->class_converts_from(*m, i)) {
+                s = 0;
+            }
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
@@ -3160,6 +3175,16 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             }
             per_arg[i] = s;
             sum += s;
+        }
+        // The scorer takes a scoped enumeration for a number and a number for an
+        // enumeration ([conv.integral], [conv.prom] do not): the semantic side is asked.
+        for (std::size_t i = 0; veto && !reject && i < arg_types.size() && i + 1 < m->params.size(); ++i) {
+            const auto value = [](TypePtr t) { return t && t->kind == TypeKind::Reference ? t->pointee : t; };
+            const TypePtr from = value(arg_types[i]);
+            const TypePtr to = m->params[i + 1] ? value(m->params[i + 1]->type) : nullptr;
+            reject = from && to && from->kind != TypeKind::Struct && to->kind != TypeKind::Struct
+                && from->enum_of != to->enum_of
+                && proven_unconvertible(*veto, *m, i, arg_types[i]);
         }
         if (reject) continue;
         // [over.ics.rank]/2: an ellipsis conversion sequence is worse

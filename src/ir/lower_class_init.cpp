@@ -6532,6 +6532,17 @@ int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
     return r < 0 ? -1 : r;
 }
 
+// Contract in callable_select.h.
+bool SemanticBindingVeto::class_converts_from(const Function& ctor, std::size_t i) const {
+    if (!st || i >= args.size() || !args[i] || i + 1 >= ctor.params.size()
+        || !ctor.params[i + 1] || !ctor.owning_class || !ctor.owning_class->ast_back) {
+        return false;
+    }
+    const Node* const pt = parameter_type(ctor, *ctor.params[i + 1]);
+    return pt && converting_constructor_takes(*args[i], *pt, *st, scope,
+                                              st->scope_for(ctor.owning_class->ast_back));
+}
+
 // Contract in callable_select.h. Only for a call with an argument of a class
 // other than `cls`: that is where a user-defined conversion can tie.
 Function* SemanticBindingVeto::best_of_tied(

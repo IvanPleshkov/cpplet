@@ -493,6 +493,13 @@ struct BindingVeto {
     // Is argument `arg_idx`, an integer, known not to be the literal `0`? Then
     // no pointer takes it ([conv.ptr]/1).
     virtual bool never_null(std::size_t) const { return false; }
+    // Is user parameter `arg_idx` of constructor `ctor` a class, or a
+    // reference to one, that a converting constructor of its own, a template
+    // included, makes from argument `arg_idx` ([over.ics.user])? The scorer
+    // sees the constructors that have a `Function` only.
+    virtual bool class_converts_from(const Function&, std::size_t) const {
+        return false;
+    }
     // The one of the constructors `tied` of `cls` that overload resolution
     // on the declarations selects, or null. The IR types have no cv, so two
     // user-defined conversions through one function that only the referent's

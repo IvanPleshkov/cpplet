@@ -1,0 +1,66 @@
+// [over.ics.user]: a parameter of class type takes an argument that a constructor
+// TEMPLATE of its class makes the class from, whatever else is among the constructors.
+struct Any { int k; template <class T> Any(T) : k(10 + sizeof(T)) {} };
+struct Ref { int k; template <class T> Ref(const T&) : k(20 + sizeof(T)) {} };
+struct Ptr { int k; template <class T> Ptr(T*) : k(30 + sizeof(T)) {} };
+struct Lref { int k; template <class T> Lref(T&) : k(40) {} };
+struct Expl { int k; template <class T> explicit Expl(T) : k(50) {} };
+
+char c = 1; int i = 2; double d = 3; const char cc = 4;
+
+struct V { int n; V(Any x) : n(x.k) {} V(void*) : n(90) {} };
+struct U { int n; U(const Any& x) : n(x.k) {} U(int*) : n(91) {} };
+struct W { int n; W(Any&&  x) : n(x.k) {} W(const U&, int) : n(92) {} };
+struct X { int n; X(Ref x) : n(x.k) {} };
+struct Y { int n; Y(int a, const Ref& x) : n(a * 100 + x.k) {} };
+struct P { int n; P(const Ptr& x) : n(x.k) {} P(P* const&) : n(93) {} P(const P& o) : n(o.n) {} };
+struct Q { int n; Q(Expl) : n(94) {} Q(double) : n(5) {} };
+struct R { int n; R(Lref x) : n(x.k) {} R(int*) : n(95) {} };
+struct Base : U { Base() : U(c) {} Base(int) : U(d) {} Base(char*) : Base(1) {} };
+struct Mem { V v; U u; X x; Mem() : v(c), u{d}, x(i) {} };
+struct Dv { V v = V(c); U u{d}; };
+
+int fv(V v) { return v.n; }
+
+// The program of a fuzz finding: `C1 o{&c0}` where `C0(T*)` is a template.
+struct C0 { int a; template <class T> C0(T*) : a(7) {} };
+struct C1 { int a; C1(C0* const&) : a(1) {} C1(const C0& x) : a(x.a) {} };
+const char* text = "t";
+
+struct AnyOf { template <class T> AnyOf(T&&) {} }; struct Obj {};
+struct Pt { int n; Pt(Obj*) : n(1) {} Pt(const AnyOf&) : n(2) {} };
+
+int main() {
+    V v1(c); if (v1.n != 11) return 50;
+    V v2{c}; if (v2.n != 11) return 51;
+    U u1(d); if (u1.n != 18) return 52;
+    U u2{i}; if (u2.n != 14) return 53;
+    W w1(c); if (w1.n != 11) return 54;
+    X x1(cc); if (x1.n != 21) return 55;
+    X x2{d}; if (x2.n != 28) return 56;
+    Y y1(1, c); if (y1.n != 121) return 57;
+    Y y2{2, i}; if (y2.n != 224) return 58;
+    P p1(&d); if (p1.n != 38) return 59;
+    P p2(&p1); if (p2.n != 93) return 60;
+    P p3(&c); if (p3.n != 31) return 61;
+    Q q1(c); if (q1.n != 5) return 62;
+    R r1(c); if (r1.n != 40) return 63;
+    R r2(cc); if (r2.n != 40) return 64;
+    R r3(&i); if (r3.n != 95) return 65;
+    U* pu = new U(c); if (pu->n != 11) return 66;
+    delete pu;
+    Base b0; if (b0.n != 11) return 67;
+    Base b1(1); if (b1.n != 18) return 68;
+    Base b2(&c); if (b2.n != 18) return 69;
+    Mem m; if (m.v.n != 11 || m.u.n != 18 || m.x.n != 24) return 70;
+    Dv dv; if (dv.v.n != 11 || dv.u.n != 18) return 71;
+    if (V(c).n != 11 || U{d}.n != 18) return 72;
+    if (fv(V(c)) != 11) return 73;
+    U a[2] = {U(c), U(d)}; if (a[0].n != 11 || a[1].n != 18) return 74;
+    V v3(&c); if (v3.n != 90) return 75;     // a standard conversion comes first
+    C1 o1{&text}; if (o1.a != 7) return 76;
+    C0 z{&c}; C1 o2{&z}; if (o2.a != 1) return 77;
+    const C0 cz{&c}; C1 o3{&cz}; if (o3.a != 7) return 78;   // no `C0* const&` from `const C0*`
+    const Obj co{}; Obj mo; Pt t1{&co}, t2{&mo}; if (t1.n != 2 || t2.n != 1) return 79;
+    return 42;
+}

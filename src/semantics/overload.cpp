@@ -18127,6 +18127,18 @@ ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTabl
 }
 
 // See overload.h.
+bool converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
+                                  const Scope* scope, const Scope* param_scope) {
+    if (tree_has_dependent_name_ref(arg) || tree_has_dependent_name_ref(param)) return false;
+    const Node* target = &param;
+    if (target->kind == NodeKind::ReferenceType && !target->children.empty() && target->children[0])
+        target = target->children[0].get();
+    const ListConversion c = copy_class_conversion(arg, *ast_helpers::peel_cv(target), st, scope,
+                                                   param_scope, st.instance_registry());
+    return c.known && c.rank == kRankUserConversion && !c.error;
+}
+
+// See overload.h.
 bool qualification_rules_out(const Node& arg_type, const Node& param_type,
                              SymbolTable& st, const Scope* scope,
                              const Scope* param_scope) {
