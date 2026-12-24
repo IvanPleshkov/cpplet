@@ -5421,6 +5421,10 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     if (n.kind == NodeKind::DecltypeExpr) {
         if (!st) return true;
         if (nested && decltype_names_placeholder_variable(n)) return true;
+        // An operand with a type-dependent part has a type where the part does not
+        // decide it (`decltype((k ? a : b))`), yet no category before the instance:
+        // [temp.dep.type]/10 makes the whole `decltype` dependent.
+        if (decltype_is_type_dependent(n, st)) return true;
         NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
         if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer)) return true;

@@ -1,0 +1,36 @@
+// [temp.dep.type]/10: `decltype((k ? a : b))` is dependent where `k` is, though the type
+// of its arms is known. `Of<decltype((k ? a : b))>::v` was read in the pattern, from
+// the primary, for every instance: 3 in a condition, 1 in the initializer beside it.
+struct V { int x; };
+template <class T> struct Of { static const int v = 3; };
+template <class T> struct Of<T&> { static const int v = 1; };
+template <class T> struct Of<T&&> { static const int v = 2; };
+
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+template <class Z> int conditional(Z yes) {
+    V a{1}, b{2};
+    if (Of<decltype((yes ? a : b))>::v != 1) return 50;
+    if (Of<decltype(yes ? a : b)>::v == 3) return 51;
+    if (Of<decltype(yes ? mv(a) : mv(b))>::v != 2) return 52;
+    if (Of<decltype(yes ? V{1} : V{2})>::v != 3) return 53;
+    int q = Of<decltype((yes ? a : b))>::v;
+    return q == 1 ? 0 : 54;
+}
+
+template <class Z> int others(Z k) {
+    V a{1};
+    int n[2] = {1, 2};
+    if (Of<decltype((k, a))>::v != 1) return 60;
+    if (Of<decltype((k, mv(a)))>::v != 2) return 61;
+    if (Of<decltype((n[k]))>::v != 1) return 62;
+    if (Of<decltype(k ? 1 : 2)>::v != 3) return 63;
+    return 0;
+}
+
+int main() {
+    if (int bad = conditional(true)) return bad;
+    if (int bad = conditional(1)) return bad;
+    if (int bad = others(1)) return bad;
+    return 42;
+}
