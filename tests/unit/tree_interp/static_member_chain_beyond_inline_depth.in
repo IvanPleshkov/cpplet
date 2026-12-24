@@ -1,0 +1,29 @@
+// A static member's value through a chain of 40 to 300 members, each step two members
+// (`K<L<N - 1>::v>::v`), picks the specialisation of the alias's target.
+template <int N> struct K { static constexpr int v = N + 1; };
+template <> struct K<30> { static constexpr int v = 100; };
+template <int N> struct L { static constexpr int v = K<L<N - 1>::v>::v; };
+template <> struct L<0> { static constexpr int v = 0; };
+template <int N> struct M { using t = char; };
+template <> struct M<109> { using t = long long; };
+template <> struct M<300> { using t = short; };
+template <class T> using mt = typename M<L<sizeof(T) + 32>::v>::t;
+template <class T> int f() { return sizeof(mt<T>); }
+
+template <int N> struct C { static constexpr int v = C<N - 1>::v + 1; };
+template <> struct C<0> { static constexpr int v = 0; };
+template <class T> using ct = typename M<C<sizeof(T) + 292>::v>::t;
+template <class T> int g() { return sizeof(ct<T>); }
+
+template <int N> struct D { static constexpr unsigned v = D<N - 1>::v + D<N - 1>::v; };
+template <> struct D<0> { static constexpr unsigned v = 1; };
+template <class T> int h() { return D<sizeof(T) + 12>::v == 1u << 20 ? 1 : 2; }
+static_assert(D<90>::v == 0 && C<200>::v == 200);
+
+int main() {
+  if (f<long long>() != 8) return 50;
+  if (g<long long>() != 2) return 51;
+  if (h<long long>() != 1) return 52;
+  if (L<40>::v != 109 || C<300>::v != 300) return 53;
+  return 42;
+}

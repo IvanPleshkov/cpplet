@@ -5829,8 +5829,9 @@ constexpr int kMaxSlotRetries = kMaxInlineDepth;
 // deep as this, which every later pass reads.
 constexpr int kMaxVariableInlineDepth = 256;
 // The value of a member read outside a template argument is left to the
-// instance after so many levels: an endless `Q<N>::v = Q<N - 1>::v + …`
-// leaves an expression as deep.
+// instance after so many levels when its chain has no end within
+// `kMaxInlineDepth`: an endless `Q<N>::v = Q<N - 1>::v + …` would leave an
+// expression as deep as that.
 constexpr int kMaxExpressionInlineDepth = 64;
 
 // A slot whose VALUE becomes part of a type, converted to a type of its
@@ -6227,6 +6228,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         bool changed = true;
         bool slot_inlined = false;
         std::vector<Node*> pinned;
+        NodePtr written;   // the slot at `kMaxExpressionInlineDepth`
         int retries = 0;
         // wave-d10 — a request this pass already folded in the same
         // context (`TargetMaps::slot_folds`): its constant, or, when its
@@ -6277,10 +6279,10 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 break;
             }
             maps.cur_inline_depth = inline_depth;   // #2058 F2
-            if (inline_depth >= kMaxExpressionInlineDepth && maps.template_arg_depth == 0
-                && maps.template_arg_nesting == 0 && child->kind == NodeKind::QualifiedName) {
-                ++maps.bound_cuts;
-                break;
+            if (inline_depth == kMaxExpressionInlineDepth && !written
+                && maps.template_arg_depth == 0 && maps.template_arg_nesting == 0
+                && child->kind == NodeKind::QualifiedName) {
+                written = deep_copy(*child);
             }
             // A member template named through a class is read as the
             // member of that class, never as a namesake.
@@ -6398,6 +6400,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     slot_inlined ? inline_depth + 1 : inline_depth,
                     child_prefix, child_preserve_objects);
         }
+        if (slot_inlined && written && maps.bound_cuts != slot_cuts)
+            n.children[i] = std::move(written);
         if (slot_inlined && !slot_key.empty() && n.children[i]) {
             if (maps.bound_cuts != slot_cuts
                 || maps.member_copy_fold_cut.size() != slot_copy_cuts) {
