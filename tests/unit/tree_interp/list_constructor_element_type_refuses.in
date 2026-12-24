@@ -1,0 +1,53 @@
+// [over.match.list]/1.1, [conv.integral], [over.match.copy]: a number does not
+// convert to an enumeration, nor a pointer to a class without a constructor for it.
+// An initializer-list constructor of such an element type is no candidate, also
+// when the other candidate is an initializer-list constructor.
+#include <functional>
+#include <initializer_list>
+enum class Ec { x, y };
+enum Eu { p, q };
+enum class Eb : bool { no, yes };
+struct Pt { Pt(int*) {} };
+struct Pb { Pb(bool) {} };
+struct Y { Y(int, int) {} explicit Y(int) {} };
+struct Ag { int a; };
+template<class A, class B> struct L {   // the second list as written: `B`
+    int n;
+    L(std::initializer_list<A>) : n(1) {}
+    L(B) : n(2) {}
+};
+template<class A, class B, class C> struct M {
+    int n;
+    M(std::initializer_list<A>) : n(1) {}
+    M(B) : n(2) {}
+    M(C) : n(3) {}
+};
+template<class A, class C> struct N {   // one list by value beside an ordinary one
+    int n;
+    N(std::initializer_list<A>) : n(1) {}
+    N(C, C) : n(3) {}
+};
+template<class T> using CR = const std::initializer_list<T>&;
+template<class T> using RR = std::initializer_list<T>&&;
+int main() {
+    int i = 1;
+    L<double, CR<Ec>> a{1, 2};        if (a.n != 1) return 50;
+    L<double, RR<Ec>> b{1, 2};        if (b.n != 1) return 51;
+    L<double, CR<Eu>> c = {1, 2};     if (c.n != 1) return 52;
+    L<double, CR<Eb>> d{1};           if (d.n != 1) return 53;
+    M<double, CR<Ec>, Ec> e{1};       if (e.n != 1) return 54;
+    L<Pt, RR<Y>> f = {&i};            if (f.n != 1) return 55;
+    L<Pt, CR<Ag>> g{&i, &i};          if (g.n != 1) return 56;
+    L<Pt, CR<Y>> h{&i};               if (h.n != 1) return 57;
+    L<Ec, CR<Y>> k{Ec::x};            if (k.n != 1) return 58;
+    N<Ec, int> l{1, 2};               if (l.n != 3) return 59;
+    N<Eu, int> m{1, 2};               if (m.n != 3) return 60;
+    // The elements convert:
+    L<double, CR<Ec>> r{Ec::x, Ec::y};    if (r.n != 2) return 61;
+    N<Eu, int> s{p, q};               if (s.n != 1) return 62;
+    N<Ec, Ec> t{Ec::x, Ec(1)};        if (t.n != 1) return 63;
+    L<Y, CR<Pt>> u{&i, nullptr};      if (u.n != 2) return 64;
+    L<Y, CR<Pb>> v{&i};               if (v.n != 2) return 65;
+    L<std::function<int()>, CR<int>> w{1, 2};  if (w.n != 2) return 66;
+    return 42;
+}

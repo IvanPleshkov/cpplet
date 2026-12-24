@@ -2491,6 +2491,20 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
     for (const ListCtor& c : ctors)
         if (il_elems_convertible(args, *arg_types, c.list)) viable.push_back(c);
     if (viable.empty()) return nullptr;
+    if (viable.size() > 1) {
+        // One that is known to take every element goes before one that is only
+        // not known to refuse: that one converts by a user's function at best.
+        std::vector<ListCtor> known;
+        for (const ListCtor& c : viable) {
+            IlFields f;
+            if (resolve_il_fields(c.list, f)
+                && std::all_of(args.children.begin(), args.children.end(), [&](const NodePtr& e) {
+                       return !e || element_conversion(f.elem_type, *e) == ElemConv::Yes;
+                   }))
+                known.push_back(c);
+        }
+        if (!known.empty()) viable = std::move(known);
+    }
     const ListCtor best = best_list_ctor(viable, args, *arg_types);
     // An element is admitted above unless it provably cannot become an E. Of
     // several constructors, or for a reference to a list, that is not enough
@@ -7671,13 +7685,15 @@ static bool ctor_set_complete(const Class* cls) {
     return declared != 0 && lowered == declared;
 }
 
-// Is there provably no implicit conversion of `elem`, of type `a`, to `e`, a
-// pointer or a class ([conv.ptr]/1, [over.match.copy])?
+// Is there provably no implicit conversion of `elem`, of type `a`, to `e`, an
+// enumeration, a pointer or a class ([conv.integral], [conv.ptr]/1, [over.match.copy])?
 static bool element_provably_not(const TypePtr& e, const Node& elem, const TypePtr& a) {
     const auto number = [](const TypePtr& t) {
         return !t->member_of && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
                                  || t->kind == TypeKind::Bool);
     };
+    // No number converts to an enumeration.
+    if (number(e)) return e->enum_of && number(a) && !a->enum_of;
     if (e->kind == TypeKind::Pointer && !e->member_of) {
         if (number(a)) {
             const Node* lit = &elem;
@@ -7698,7 +7714,8 @@ static bool element_provably_not(const TypePtr& e, const Node& elem, const TypeP
     if (e->kind != TypeKind::Struct || !e->class_def) return false;
     if (a->kind == TypeKind::Struct)
         return a->class_def && class_unreachable_from(e->class_def, a->class_def);
-    if (!number(a)) return false;
+    const bool ptr = (a->kind == TypeKind::Pointer && !a->member_of) || a->kind == TypeKind::Array;
+    if (!number(a) && !ptr) return false;
     if (e->class_def->is_aggregate()) return true;
     if (!ctor_set_complete(e->class_def)) return false;
     for (const Function* f : ctors_accepting(e->class_def, 1)) {
@@ -7706,7 +7723,11 @@ static bool element_provably_not(const TypePtr& e, const Node& elem, const TypeP
         const TypePtr p = f->params.size() > 1 && f->params[1] ? f->params[1]->type : nullptr;
         const TypePtr q = p && p->kind == TypeKind::Reference ? p->pointee : p;
         // A class parameter would need a second user-defined conversion.
-        if (!q || q->kind != TypeKind::Struct) return false;
+        if (!q) return false;
+        if (q->kind == TypeKind::Struct) continue;
+        // Of the numbers only `bool` takes a pointer ([conv.bool]).
+        if (ptr && number(q) && (q->enum_of || q->kind != TypeKind::Bool)) continue;
+        if (!element_provably_not(q, elem, a)) return false;
     }
     return true;
 }
