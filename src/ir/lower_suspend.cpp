@@ -99,6 +99,7 @@ std::vector<std::size_t> evaluation_order(const IrNode& n) {
         return order;
     }
     for (std::size_t i = 0; i < k; ++i) order.push_back(i);
+    if (n.kind == IrKind::Subscript && n.bool_value) std::reverse(order.begin(), order.end());
     return order;
 }
 

@@ -5211,6 +5211,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     // order (its `operator[]` may legitimately take a pointer index),
     // so a Struct base never swaps and the class branch below can keep
     // reading the index AST from `n.children[1]`.
+    bool index_first = false;
     if (base && raw_idx && base->type && raw_idx->type) {
         auto peel = [](const TypePtr& t) {
             return (t->kind == TypeKind::Reference && t->pointee) ? t->pointee
@@ -5225,6 +5226,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                    || idx_probe->kind == TypeKind::Pointer;
         if (!base_indexable && idx_indexable) {
             std::swap(base, raw_idx);
+            index_first = true;
         }
     }
     // opsub — the index stays UN-decayed until the receiver is known: a
@@ -5370,6 +5372,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     idx = to_rvalue(std::move(idx));   // opsub — the built-in form only
     if (!idx) return placeholder(n, "subscript: child didn't lower");
     auto out = make_node(IrKind::Subscript, n);
+    out->bool_value = index_first;
     out->type = elem_type;
     out->children.push_back(std::move(base));
     // #1050 B8 — the BUILT-IN subscript only: its index is integral, so a

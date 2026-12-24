@@ -3949,6 +3949,20 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     out->callee = nullptr;
                     out->int_value = 1;
                     out->type = fn_ir->type->pointee->return_type;
+                    // The object is evaluated first ([expr.mptr.oper]/4), and
+                    // the executors take the pointer first.
+                    if (this_ir->type && !(result_lend::pure_place(*fn_ir)
+                                           && result_lend::pure_place(*this_ir))) {
+                        const TypePtr pt = this_ir->type;
+                        this_ir = make_materialize(std::move(this_ir), pt, *pm_callee);
+                        if (this_ir && this_ir->kind == IrKind::Materialize && this_ir->var_ref) {
+                            auto kept = make_node(IrKind::VarRef, *pm_callee);
+                            kept->var_ref = this_ir->var_ref;
+                            kept->type = pt;
+                            fn_ir = sequence_discarded(std::move(this_ir), std::move(fn_ir), *pm_callee);
+                            this_ir = to_rvalue(std::move(kept));
+                        }
+                    }
                     out->children.push_back(std::move(fn_ir));
                     out->children.push_back(std::move(this_ir));
                     lower_call_args(n, *out, /*this_arg=*/nullptr);

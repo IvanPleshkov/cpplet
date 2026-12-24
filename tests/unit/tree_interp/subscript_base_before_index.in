@@ -1,0 +1,107 @@
+// [expr.sub]/1: in `E1[E2]` E1 is evaluated before E2, whichever of them is
+// the pointer; [expr.mptr.oper]/4: so it is in `E1.*E2` and `E1->*E2`.
+// Traces of clang 18; g++ 13 suspends before it evaluates the pointer.
+#include <coroutine>
+
+int seen = 0;
+int l(int k) { seen = seen * 10 + k; return k; }
+int log_() { int s = seen; seen = 0; return s; }
+
+int arr[8] = {10, 11, 12, 13, 14, 15, 16, 17};
+int* ptr() { l(1); return arr; }
+using A8 = int[8];
+A8& ref() { l(1); return arr; }
+int val(int k) { l(9); return k; }
+
+struct P {
+    int a = 1, b = 2;
+    int f() { return a; }
+    int g(int k) { l(k); return b; }
+};
+P one;
+P* po() { l(1); return &one; }
+P& ro() { l(1); return one; }
+int P::* pm() { l(2); return &P::b; }
+using F = int (P::*)(int);
+F pf() { l(2); return &P::g; }
+
+struct M { int d[3][4]; M* next; };
+
+constexpr int folded() {
+    int a[4] = {1, 2, 3, 4};
+    int i = 0;
+    int* p = a;
+    return (++i, p)[i] * 100 + (p = a + 1)[(p = a, 2)] * 10 + (i = 2)[(++p, a)];
+}
+static_assert(folded() == 243);
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Aw {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) { l(7); }
+    int await_resume() { return l(k); }
+};
+int got[3];
+Task co() {
+    got[0] = ptr()[co_await Aw{3}];
+    got[1] = (co_await Aw{4})[ptr()];
+    got[2] = val(1) + l(5)[(co_await Aw{2}, ref())];
+}
+
+int main() {
+    if (ptr()[l(3)] != 13 || log_() != 13) return 50;
+    ptr()[l(3)] = val(20);
+    if (log_() != 913 || arr[3] != 20) return 51;
+    ptr()[l(3)] += val(1);
+    if (log_() != 913 || arr[3] != 21) return 52;
+    ref()[l(4)] = val(30);
+    if (log_() != 914 || arr[4] != 30) return 53;
+    l(3)[ptr()] = 5;
+    if (log_() != 31 || arr[3] != 5) return 54;
+    int* q = &ptr()[l(2)];
+    int& r = ref()[l(2)];
+    if (log_() != 1212 || q != arr + 2 || &r != q) return 55;
+    ptr()[l(5)]++;
+    if (log_() != 15 || arr[5] != 16) return 56;
+
+    int a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
+    int* p = a;
+    int i = 0;
+    if (p[(p = b, 1)] != 2) return 57;
+    if ((p = b)[(p = a, 2)] != 7) return 58;
+    if ((++i, p)[i--] != 2 || i != 0) return 59;
+    M m{}, k{};
+    m.next = &k;
+    k.d[1][2] = 9;
+    M* w = &m;
+    if (w->next->d[(w = nullptr, 1)][2] != 9) return 60;
+    m.next->d[2][(m.next = nullptr, 3)] = 4;
+    if (k.d[2][3] != 4) return 61;
+
+    if (po()->*pm() != 2 || log_() != 12) return 62;
+    (ro().*pm()) = val(3);
+    if (one.b != 3 || log_() != 912) return 63;
+    if ((po()->*pf())(l(4)) != 3 || log_() != 1244) return 64;
+    if ((ro().*pf())(5) != 3 || log_() != 125) return 65;
+    seen = 0;
+    Task t = co();
+    if (log_() != 17) return 66;
+    t.h.resume();
+    if (log_() != 37 || got[0] != 5) return 67;
+    t.h.resume();
+    if (log_() != 41957 || got[1] != 30) return 68;
+    t.h.resume();
+    if (log_() != 21 || got[2] != 17) return 69;
+    t.h.destroy();
+    return 42;
+}

@@ -29,10 +29,10 @@ bb0:
   store i32 [%10 + 4], %12
   %13 = call @4:call(%9, %10)
   %14 = add i32 %8, %13
-  %15 = const i32 0
-  %16 = data_addr $2:table
-  %17 = load i32 [%16]
-  %18 = load i32 [%16 + 4]
+  %15 = data_addr $2:table
+  %16 = const i32 0
+  %17 = load i32 [%15]
+  %18 = load i32 [%15 + 4]
   %19 = const i32 0
   %20 = ne i32 %17, %19
   %21 = const i8 0

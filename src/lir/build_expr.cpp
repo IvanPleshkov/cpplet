@@ -570,8 +570,8 @@ Place FunctionBuilder::place(const IrNode& n) {
         }
         case IrKind::Subscript: {
             const IrNode &base = child(n, 0), &index = child(n, 1);
-            const Val i = scalar(index);
-            if (i.reg == kNoReg || !is_int(ty(i.reg))) unsupported(&n, "a subscript that is no integer");
+            Val i;
+            if (n.bool_value) i = scalar(index);
             const TypePtr bt = strip_ref(base.type);
             Place p;
             if (bt && bt->kind == TypeKind::Array) {
@@ -583,6 +583,8 @@ Place FunctionBuilder::place(const IrNode& n) {
                 if (p.addr == kNoReg || ty(p.addr) != Ty::Ptr) unsupported(&n, "a subscript of no pointer");
                 p.type = n.type ? n.type : bt ? bt->pointee : nullptr;
             }
+            if (!n.bool_value) i = scalar(index);
+            if (i.reg == kNoReg || !is_int(ty(i.reg))) unsupported(&n, "a subscript that is no integer");
             p.type = strip_ref(p.type);
             const std::int64_t size = p.type ? ir::type_byte_size(mb_.tg, p.type) : -1;
             if (size <= 0) unsupported(&n, "a subscript of a pointer to an incomplete type");

@@ -260,8 +260,8 @@ Val FunctionBuilder::compare_members(const IrNode& n, const IrNode& l, const IrN
 Place FunctionBuilder::member_access(const IrNode& n, const IrNode& object, const IrNode& pointer) {
     const TypePtr pt = strip_ref(pointer.type);
     if (!is_data_member_pointer(pt)) unsupported(&n, "an access through no pointer to data member");
+    const Place o = place(object);   // ([expr.mptr.oper]/4)
     const Reg m = scalar(pointer).reg;
-    const Place o = place(object);
     trap_if(compare(Op::Eq, m, constant(pointer_int(*mb_.out), -1)), "access through a null pointer to member");
     const Reg a = to_base(address_of(o), class_of(o.type), pt->member_of, &n);
     Place p;

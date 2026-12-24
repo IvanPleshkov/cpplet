@@ -943,7 +943,8 @@ enum class IrKind {
                      // either an Array lvalue (indexed in place) or a
                      // Pointer rvalue (then we index `*(base + idx)`
                      // in the allocation the pointer points into). Element type lives in
-                     // `type`.
+                     // `type`. The base is evaluated first ([expr.sub]/1),
+                     // the index when `bool_value`: it is written `i[p]`.
     MemberPtrAccess, // `obj .* mp` / `ptr ->* mp` for a POINTER-TO-DATA
                      // -MEMBER (#611). children: [object, member
                      // pointer]; payload: `class_ref` (the member

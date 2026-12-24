@@ -377,8 +377,8 @@ struct Ctrl {
         KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KPlaceInit, KAssignLend,
         KTernary, KNarrow,
         KTernaryPlace, KCallArg,
-        KFieldBase, KMemPtrIdx, KMemPtrBase,
-        KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
+        KFieldBase, KMemPtrObj, KMemPtrMember,
+        KSubIndex, KSubBase, KSubStep, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
         KNewArrayCtor, KNewArrayPlace, KNewInitGuard, KNewInitProgress,
@@ -7518,17 +7518,14 @@ private:
                 case Ctrl::KFieldBase:
                     enter_field_place(*c.node, c.node->field_index);
                     break;
-                case Ctrl::KMemPtrIdx: {
-                    // #611 — the member-pointer operand has been
-                    // evaluated (its offset, #2300 T7c-2a); now evaluate
-                    // the object as a place and enter the member.
-                    Ctrl kb = mk(Ctrl::KMemPtrBase);
-                    kb.node = c.node; kb.held = reg_;
-                    push(std::move(kb));
-                    push_node(Ctrl::EvalPlace, c.node->children[0].get());
+                case Ctrl::KMemPtrObj: {   // the object is known, then the pointer
+                    Ctrl k = mk(Ctrl::KMemPtrMember);
+                    k.node = c.node; k.place = reg_place_;
+                    push(std::move(k));
+                    push_node(Ctrl::EvalRV, c.node->children[1].get());
                     break;
                 }
-                case Ctrl::KMemPtrBase: {
+                case Ctrl::KMemPtrMember: {
                     // #2300 T7c-2a — the member a pointer to data member
                     // designates is at its byte offset in the object of
                     // the class the pointer's type names (the operand's
@@ -7541,7 +7538,8 @@ private:
                     while (pmt && pmt->kind == TypeKind::Reference) pmt = pmt->pointee;
                     const Class* pmc = pmt && pmt->member_of ? pmt->member_of
                                                              : mn.class_ref;
-                    const MemberPtr m = member_ptr_value(c.held, pmt);
+                    reg_place_ = c.place;
+                    const MemberPtr m = member_ptr_value(reg_, pmt);
                     if (m.is_null())
                         boom("access through a null pointer to member");
                     TypePtr mt = mn.type;
@@ -7565,59 +7563,32 @@ private:
                     }
                     break;
                 }
-                case Ctrl::KSubIndex: {
+                case Ctrl::KSubIndex: {   // the index is known, then the base
                     const IrNode& sn = *c.node;
-                    const IrNode& base_n = *sn.children[0];
-                    TypePtr bp = base_n.type;
-                    if (bp && bp->kind == TypeKind::Reference && bp->pointee)
-                        bp = bp->pointee;
-                    bool is_array = (bp && bp->kind == TypeKind::Array);
-                    Ctrl sb = mk(Ctrl::KSubBase); sb.held = reg_; sb.flag = is_array;
-                    sb.aux = &sn;   // #2300 T7a — the element type
+                    Ctrl sb = mk(Ctrl::KSubBase); sb.held = reg_; sb.node = &sn;
+                    sb.flag = is_array_base(sn);
+                    const bool array = sb.flag;
                     push(std::move(sb));
-                    if (is_array) push_node(Ctrl::EvalPlace, &base_n); else push_node(Ctrl::EvalRV, &base_n);
+                    push_node(array ? Ctrl::EvalPlace : Ctrl::EvalRV, sn.children[0].get());
                     break;
                 }
-                case Ctrl::KSubBase: {
-                    std::int64_t idx = to_int(c.held);
-                    if (c.flag) {
-                        // #2300 T7a — an array in bytes: element `idx` is
-                        // `idx * sizeof(elem)` bytes in; `idx == N` is the
-                        // one-past-the-end place ([expr.add]/4, #921).
-                        const Place base_pl = reg_place_;
-                        TypePtr at = base_pl.btype();
-                        if (!at || at->kind != TypeKind::Array)
-                            boom("Subscript base isn't an array value");
-                        if (idx < 0 || static_cast<std::uint64_t>(idx) > at->array.size)
-                            boom("Subscript index out of range");
-                        const std::int64_t es =
-                            type_byte_size(module_->target, at->array.elem);
-                        GuestAddr e = base_pl.gaddr();
-                        e.addr += static_cast<std::uint64_t>(idx * es);
-                        reg_place_ = byte_place(e, at->array.elem);
-                        reg_place_.one_past =
-                            static_cast<std::uint64_t>(idx) == at->array.size;
+                case Ctrl::KSubStep: {    // the base is known, then the index
+                    if (c.idx == 0) {
+                        const IrNode* index = c.node->children[1].get();
+                        if (c.flag) c.place = reg_place_; else c.held = std::move(reg_);
+                        c.idx = 1;
+                        push(std::move(c));
+                        push_node(Ctrl::EvalRV, index);
                         break;
                     }
-                    if (!c.flag && is_gptr(reg_)) {
-                        // #2300 T7a — `p[i]` through a byte address is
-                        // `*(p + i)`: the step is checked against the
-                        // allocation ([expr.add]/4), the access by the
-                        // place's consumer.
-                        TypePtr et = c.aux ? c.aux->type : nullptr;
-                        while (et && et->kind == TypeKind::Reference) et = et->pointee;
-                        if (!et) et = pointee_of(reg_.type);
-                        const std::int64_t es = type_byte_size(module_->target, et);
-                        if (es <= 0) boom("Subscript through a pointer to an incomplete type");
-                        GuestAddr g = ir::get<GuestAddr>(reg_.payload);
-                        gmem().check_arith(g, idx, es, "Subscript", fail);
-                        g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(idx * es));
-                        Value ep = gptr_val(reg_.type, g);
-                        place_of_ptr(ep, et, reg_place_);
-                        break;
-                    }
-                    boom("Subscript on null pointer");
+                    const std::int64_t idx = to_int(reg_);
+                    if (c.flag) reg_place_ = c.place; else reg_ = std::move(c.held);
+                    subscript_place(*c.node, c.flag, idx);
+                    break;
                 }
+                case Ctrl::KSubBase:
+                    subscript_place(*c.node, c.flag, to_int(c.held));
+                    break;
                 case Ctrl::KMaterialize: {
                     drop_result_lends(c.lend_mark);   // #2300 T7c-2c
                     const IrNode& mn = *c.node;
@@ -9868,6 +9839,59 @@ private:
         }
     }
 
+    // Is the base of the subscript `n` an array, indexed in place?
+    static bool is_array_base(const IrNode& n) {
+        TypePtr t = n.children[0]->type;
+        if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        return t && t->kind == TypeKind::Array;
+    }
+    // Is `n` a variable of an array type? No evaluation changes where it is.
+    static bool is_named_array(const IrNode& n) {
+        return (n.kind == IrKind::VarRef || n.kind == IrKind::GlobalRef) && n.type
+               && n.type->kind == TypeKind::Array;
+    }
+    // Element `idx` of the array at `reg_place_`, or of what the pointer in
+    // `reg_` points to: its place, to `reg_place_`.
+    void subscript_place(const IrNode& n, bool array, std::int64_t idx) {
+        if (array) {
+            // #2300 T7a — an array in bytes: element `idx` is
+            // `idx * sizeof(elem)` bytes in; `idx == N` is the
+            // one-past-the-end place ([expr.add]/4, #921).
+            const Place base_pl = reg_place_;
+            TypePtr at = base_pl.btype();
+            if (!at || at->kind != TypeKind::Array)
+                boom("Subscript base isn't an array value");
+            if (idx < 0 || static_cast<std::uint64_t>(idx) > at->array.size)
+                boom("Subscript index out of range");
+            const std::int64_t es =
+                type_byte_size(module_->target, at->array.elem);
+            GuestAddr e = base_pl.gaddr();
+            e.addr += static_cast<std::uint64_t>(idx * es);
+            reg_place_ = byte_place(e, at->array.elem);
+            reg_place_.one_past =
+                static_cast<std::uint64_t>(idx) == at->array.size;
+            return;
+        }
+        if (is_gptr(reg_)) {
+            // #2300 T7a — `p[i]` through a byte address is
+            // `*(p + i)`: the step is checked against the
+            // allocation ([expr.add]/4), the access by the
+            // place's consumer.
+            TypePtr et = n.type;
+            while (et && et->kind == TypeKind::Reference) et = et->pointee;
+            if (!et) et = pointee_of(reg_.type);
+            const std::int64_t es = type_byte_size(module_->target, et);
+            if (es <= 0) boom("Subscript through a pointer to an incomplete type");
+            GuestAddr g = ir::get<GuestAddr>(reg_.payload);
+            gmem().check_arith(g, idx, es, "Subscript", boom_fail());
+            g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(idx * es));
+            Value ep = gptr_val(reg_.type, g);
+            place_of_ptr(ep, et, reg_place_);
+            return;
+        }
+        boom("Subscript on null pointer");
+    }
+
     // The storage of an exception object of a class type.
     GuestAddr exception_storage(TypePtr t) {
         refuse_unless_bytes(t, "throw");
@@ -10877,14 +10901,22 @@ private:
                 push(std::move(k)); push_node(Ctrl::EvalPlace, n.children[0].get()); return;
             }
             case IrKind::MemberPtrAccess: {
-                // #611 — the member pointer first (children[1]), the
-                // object second, mirroring `Subscript`.
-                Ctrl k = mk(Ctrl::KMemPtrIdx); k.node = &n;
-                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get()); return;
+                // The object, then the member pointer ([expr.mptr.oper]/4).
+                Ctrl k = mk(Ctrl::KMemPtrObj); k.node = &n;
+                push(std::move(k)); push_node(Ctrl::EvalPlace, n.children[0].get()); return;
             }
             case IrKind::Subscript: {
-                Ctrl k = mk(Ctrl::KSubIndex); k.node = &n;
-                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get()); return;
+                // The base first ([expr.sub]/1), unless it is written
+                // `i[p]`; that of a named array can wait.
+                if (n.bool_value || is_named_array(*n.children[0])) {
+                    Ctrl k = mk(Ctrl::KSubIndex); k.node = &n;
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get()); return;
+                }
+                Ctrl k = mk(Ctrl::KSubStep); k.node = &n;
+                const bool array = k.flag = is_array_base(n);
+                push(std::move(k));
+                push_node(array ? Ctrl::EvalPlace : Ctrl::EvalRV, n.children[0].get());
+                return;
             }
             case IrKind::Materialize: {
                 if (!n.var_ref) boom("materialize without temp slot");
