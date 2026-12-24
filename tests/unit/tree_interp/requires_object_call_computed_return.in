@@ -1,0 +1,55 @@
+// A function object is judged by its own `operator()` also when the return type is computed
+// (`typename X<T>::type`, an alias) or a constraint asks for a function of the object's own
+// name ([over.call.object], [customization.point.object]).
+template<class T> T&& make() noexcept;
+template<class A, class B> concept same = __is_same(A, B);
+template<class T> struct as_rvalue { using type = decltype(static_cast<int&&>(*make<T>())); };
+template<class T> struct always_int { using type = int; };
+template<class T> struct wrap { T t; };
+template<class T> using as_rvalue_t = typename as_rvalue<T>::type;
+
+struct moved_fn {
+    template<class T> constexpr typename as_rvalue<T>::type operator()(T&& t) const { return static_cast<int&&>(*t); }
+};
+struct alias_fn {
+    template<class T> constexpr as_rvalue_t<T> operator()(T&& t) const { return static_cast<int&&>(*t); }
+};
+struct any_fn { template<class T> constexpr typename always_int<T>::type operator()(const T&) const { return 7; } };
+struct wrap_fn { template<class T> constexpr wrap<T> operator()(T t) const { return {t}; } };
+inline constexpr moved_fn moved{};
+inline constexpr alias_fn aliased{};
+inline constexpr any_fn any{};
+inline constexpr wrap_fn wrapped{};
+
+namespace pt {
+namespace adl {
+void take() = delete;
+template<class T> concept has = __is_class(T) && requires(T& t) { take(t); };
+}
+struct take_fn {
+    template<class T> requires adl::has<T> constexpr int operator()(T& t) const { return 1; }
+    template<class T> requires (!adl::has<T>) && requires(T& t) { *t; } constexpr int operator()(T& t) const { return 2; }
+};
+inline constexpr take_fn take{};
+}
+struct own { friend int take(own&) { return 5; } };
+struct star { int operator*() const { return 1; } };
+struct none {};
+
+template<class I> concept is_moved = requires(const I i) { { moved(i) } -> same<int&&>; };
+template<class I> concept is_aliased = requires(const I i) { { aliased(i) } -> same<as_rvalue_t<const I&>>; };
+template<class I> concept is_any = requires(I i) { any(i); { any(i) } -> same<int>; };
+template<class I> concept is_wrapped = requires(I i) { { wrapped(i) } -> same<wrap<I>>; };
+template<class I> concept takes = requires(I& i) { pt::take(i); };
+
+int main() {
+    if (!is_moved<int*>) return 50;
+    if (!is_aliased<int*>) return 51;
+    if (!is_any<int*> || !is_any<int> || !is_any<none>) return 52;
+    if (!is_wrapped<int> || !is_wrapped<none>) return 53;
+    if (!takes<own> || !takes<star> || !takes<int*>) return 54;
+    if (takes<none> || takes<int>) return 55;
+    own o; star s;
+    if (pt::take(o) != 1 || pt::take(s) != 2) return 56;
+    return 42;
+}

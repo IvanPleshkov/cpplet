@@ -1438,20 +1438,21 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         if (!operators) return false;
         const std::function<bool(const Node&)> computes = [&](const Node& t) {
-            return t.kind == NodeKind::DecltypeExpr || t.kind == NodeKind::QualifiedName
-                || t.kind == NodeKind::TemplateId
+            return t.kind == NodeKind::DecltypeExpr
                 || std::any_of(t.children.begin(), t.children.end(),
                                [&](const NodePtr& c) { return c && computes(*c); });
         };
         const std::string_view own_name = trailing_name(object);
-        const std::function<bool(const Node&, int)> names_itself = [&](const Node& t, int depth) {
+        const std::function<bool(const Node&, int)> asks_member = [&](const Node& t, int depth) {
             if (depth > 16) return true;
-            if (t.kind == NodeKind::NameRef && t.text == own_name) return true;
+            if (t.kind == NodeKind::MemberAccess && t.children.size() == 2 && t.children[1]
+                && t.children[1]->kind == NodeKind::NameRef && t.children[1]->text == own_name)
+                return true;
             const Declaration* used = t.resolved_decl;
             if (used && used->kind == DeclKind::Concept && used->ast_node
-                && names_itself(*used->ast_node, depth + 1)) return true;
+                && asks_member(*used->ast_node, depth + 1)) return true;
             return std::any_of(t.children.begin(), t.children.end(),
-                               [&](const NodePtr& c) { return c && names_itself(*c, depth); });
+                               [&](const NodePtr& c) { return c && asks_member(*c, depth); });
         };
         return std::any_of(operators->begin(), operators->end(), [&](const Declaration* d) {
             const Node* fn = d->ast_node;
@@ -1463,9 +1464,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                 ? d->template_decl_node->children[0].get() : nullptr;
             if (!params) return false;
             // The overload ranker reads the constraints, unless they ask for
-            // a member or a function of the object's own name.
+            // a member of the object's own name.
             if (const AssociatedConstraints c = d->associated_constraints())
-                return !(c.head && names_itself(*c.head, 0)) && !(c.trailing && names_itself(*c.trailing, 0));
+                return !(c.head && asks_member(*c.head, 0)) && !(c.trailing && asks_member(*c.trailing, 0));
             if (computes(*fn->children[0])) return false;
             for (const auto& c : fn->children)
                 if (c && c->kind == NodeKind::DecltypeExpr) return false;
