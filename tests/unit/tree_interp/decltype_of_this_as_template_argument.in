@@ -1,0 +1,61 @@
+// [expr.prim.this]/2: in a const member function `this` is `const C*`. As a
+// template argument `decltype(this)` and `decltype(*this)` name that type,
+// also in a class template, a partial specialisation, a member template.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> constexpr bool to_const = false;
+template <class T> constexpr bool to_const<const T*> = true;
+template <class T> constexpr bool to_const<const T&> = true;
+
+struct Plain {
+    int k = same<decltype(this), Plain*>::v ? 1 : 0;
+    bool c() const { return same<decltype(this), const Plain*>::v && to_const<decltype(this)>; }
+    bool m() { return same<decltype(*this), Plain&>::v && !to_const<decltype(this)>; }
+    bool v() volatile { return same<decltype(this), volatile Plain*>::v; }
+    bool out() const;
+    auto self() -> decltype(this) { return this; }
+    template <class U> bool t() const {
+        return same<decltype(this), const Plain*>::v && same<U, int>::v;
+    }
+};
+bool Plain::out() const { return same<decltype((*this)), const Plain&>::v; }
+
+template <class T> struct Box {
+    bool c() const { return same<decltype(this), const Box<T>*>::v && to_const<decltype(*this)>; }
+    bool m() { return same<decltype(*this), Box<T>&>::v && !to_const<decltype(*this)>; }
+    template <class U> struct In {
+        bool c() const { return same<decltype(this), const typename Box<T>::template In<U>*>::v; }
+    };
+};
+template <class T> struct Box<T*> {
+    bool c() const { return same<decltype(this), const Box<T*>*>::v; }
+};
+
+struct Lam {
+    int k;
+    int by_pointer() { return [this] { return same<decltype(this), Lam*>::v ? k : 0; }(); }
+    int by_pointer_const() const { return [=] { return same<decltype(*this), const Lam&>::v ? k : 0; }(); }
+    int copy() { return [*this] { return same<decltype(this), const Lam*>::v ? k : 0; }(); }
+    int copy_mutable() { return [*this]() mutable { return same<decltype(this), Lam*>::v ? k : 0; }(); }
+    int nested() { return [*this] { return [this] { return same<decltype(this), const Lam*>::v ? k : 0; }(); }(); }
+    int generic() { return [this](auto x) { return same<decltype(this), Lam*>::v ? k + x : 0; }(0); }
+};
+template <class T> struct LamT {
+    int copy() { return [*this] { return same<decltype(this), const LamT<T>*>::v ? 1 : 0; }(); }
+};
+
+int main() {
+    Plain p;
+    if (p.k != 1) return 50;
+    if (!p.c() || !p.m()) return 51;
+    if (!p.v() || !p.out()) return 52;
+    if (!p.t<int>() || p.t<long>()) return 53;
+    if (p.self() != &p || !same<decltype(p.self()), Plain*>::v) return 54;
+    if (!Box<int>{}.c() || !Box<int>{}.m()) return 55;
+    if (!Box<int>::In<char>{}.c()) return 56;
+    if (!Box<int*>{}.c()) return 57;
+    Lam l{1};
+    if (l.by_pointer() + l.by_pointer_const() + l.copy() != 3) return 58;
+    if (l.copy_mutable() + l.nested() + l.generic() + LamT<int>{}.copy() != 4) return 59;
+    return 42;
+}

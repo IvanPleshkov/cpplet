@@ -190,6 +190,7 @@ NodePtr build_capture_field(const Node& cap, std::string_view /*class_name*/) {
         auto name = std::make_unique<Node>();
         name->kind = NodeKind::NameRef;
         name->text = "__this";
+        name->int_value = cap.is_pack ? 1 : 0;   // `[*this]`: the object, not a pointer
         name->start_loc = cap.start_loc;
         name->end_loc = cap.end_loc;
         auto vd = std::make_unique<Node>();

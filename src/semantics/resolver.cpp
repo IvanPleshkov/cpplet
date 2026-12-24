@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -1725,12 +1726,76 @@ void name_through_uninstantiated_base(SymbolTable& st, Node& qname) {
                           std::make_move_iterator(path->children.end()));
 }
 
+// `decltype(this)` is `cv C*`, `decltype(*this)` `cv C&` ([expr.prim.this]/2),
+// written so while the member function around it is known: as a template
+// argument both read alike in a const and a non-const one. Null for any other
+// type.
+NodePtr decltype_of_this(const Node& n, const Scope* scope) {
+    if (n.kind != NodeKind::DecltypeExpr || n.children.size() != 1 || !n.children[0]) return nullptr;
+    const auto peel = [](const Node* e) {
+        while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) e = e->children[0].get();
+        return e;
+    };
+    const Node* e = peel(n.children[0].get());
+    const bool object = e && e->kind == NodeKind::UnaryOp && e->punct_id == PunctuatorId::Star
+        && e->children.size() == 1 && !e->resolved_decl;
+    if (object) e = peel(e->children[0].get());
+    if (!e || e->kind != NodeKind::ThisExpr || !e->children.empty()) return nullptr;
+    NodePtr type = infer_this_type(*e, scope);
+    if (!type || type->kind != NodeKind::PointerType || type->children.empty()) return type;
+    // `[*this]`: the copy, a const object where the call operator is const. A
+    // lambda is seen here as written or as its closure class.
+    const Node* op = nullptr;
+    bool copied = false;
+    for (const Scope* s = scope; s && !copied;) {
+        if (s->kind == ScopeKind::Class) {
+            const auto* field = s->lambda_enclosing ? s->find_direct("__this") : nullptr;
+            const Node* var = field && !field->empty() ? field->front()->ast_node : nullptr;
+            copied = var && var->children.size() > 1 && var->children[1]
+                && var->children[1]->int_value == 1;
+            if (!copied) op = nullptr;
+            s = s->lambda_enclosing;
+            continue;
+        }
+        if (s->kind == ScopeKind::Function && s->ast_node) {
+            if (!op) op = s->ast_node;
+            if (op->kind == NodeKind::LambdaExpr) {
+                for (const auto& list : op->children) {
+                    if (list && list->kind == NodeKind::CaptureList)
+                        copied = std::any_of(list->children.begin(), list->children.end(), [](const NodePtr& c) {
+                            return c && c->keyword_id == KeywordId::This && c->is_pack; });
+                }
+                if (!copied) op = nullptr;
+            }
+        }
+        s = s->parent;
+    }
+    NodePtr& target = type->children[0];
+    bool is_const = false;
+    for (const Node* q = target.get(); q->kind == NodeKind::QualifiedType && !q->children.empty();
+         q = q->children[0].get()) is_const = is_const || q->keyword_id == KeywordId::Const;
+    if (copied && op && !is_const
+        && (op->kind == NodeKind::LambdaExpr ? lambda_call_operator_is_const(*op)
+                                             : op->keyword_id == KeywordId::Const)) {
+        auto q = std::make_unique<Node>();
+        q->kind = NodeKind::QualifiedType;
+        q->keyword_id = KeywordId::Const;
+        q->children.push_back(std::move(target));
+        target = std::move(q);
+    }
+    if (!object) return type;
+    type->kind = NodeKind::ReferenceType;
+    type->punct_id = PunctuatorId::Amp;
+    return type;
+}
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
                bool declaration_head = false) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
+    if (NodePtr type = decltype_of_this(node, here)) node = std::move(*type);
     if (node.kind == NodeKind::DecltypeExpr && !node.decltype_definition_scope)
         node.decltype_definition_scope = here;
     // #1660 — entering an enumerator-definition: its initialiser sees
