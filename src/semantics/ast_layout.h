@@ -62,6 +62,14 @@ std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope,
 std::optional<bool> ast_record_is_empty(const Node& type, SymbolTable& st,
                                         const Scope* scope);
 
+// #914 — [meta.unary.prop]/10's second half for a trivially copyable type:
+// does every bit of its object representation take part in the value? False
+// for a floating-point type, `std::nullptr_t`, padding anywhere, a vptr, an
+// empty class, a union with a member smaller than it. Nullopt when the type
+// cannot be described exactly.
+std::optional<bool> ast_has_no_padding_bits(const Node& type, SymbolTable& st,
+                                            const Scope* scope);
+
 
 // [support.types.layout]/1 — `__builtin_offsetof(type, designator)`: the
 // byte offset of the member the designator names (`m`, `m.n`, `a[2]`,

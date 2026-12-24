@@ -1,0 +1,27 @@
+// An array of a class is trivial, trivially copyable, trivially
+// destructible when the class is, however many dimensions it has.
+struct X { ~X() {} };
+struct N { N(const N&); };
+struct NN { NN(); };
+struct P { int a; };
+template<class T> struct Box { T t; ~Box() {} };
+template<class T> struct Plain { T t; };
+using XA = X[2]; using XB = X[2][3]; using CX = const X; typedef CX CXA[4];
+#define TD(...) __is_trivially_destructible(__VA_ARGS__)
+#define TR(...) __is_trivial(__VA_ARGS__)
+#define TC(...) __is_trivially_copyable(__VA_ARGS__)
+template<class T> constexpr bool td = TD(T);
+template<class T> constexpr bool tr = TR(T);
+template<class T> constexpr bool tc = TC(T);
+template<class T> struct Three { static constexpr int v = TD(T[2]) + 2 * TR(T[2]) + 4 * TC(T[2]); };
+
+static_assert(!TD(X[2]) && !TD(XA) && !TD(XB) && !TD(X[2][3]) && !TD(CXA));
+static_assert(TD(P[2]) && TD(P[2][3]) && TD(int[2]) && TD(int[2][3]) && TD(X*[2]));
+static_assert(!td<X[2]> && !td<X[2][3]> && !td<XB> && !td<const X[2]> && td<P[2][3]> && td<X*[2]>);
+static_assert(!TR(N[2]) && !TR(N[2][3]) && !TR(NN[3]) && TR(P[2]) && TR(P[2][3]) && TR(int[2][3]));
+static_assert(!tr<N[2]> && !tr<NN[2][3]> && tr<P[2]> && tr<const P[2][3]>);
+static_assert(!TC(N[2]) && !TC(N[2][3]) && !TC(X[1][2][3]) && TC(P[2][3]) && TC(NN[2][3]));
+static_assert(!tc<N[2][3]> && tc<P[2][3]>);
+static_assert(!TD(Box<int>[2]) && TD(Plain<int>[2]) && !TD(Plain<X>[2][2]) && !td<Box<char>[2]>);
+static_assert(Three<X>::v == 0 && Three<P>::v == 7 && Three<NN>::v == 5 && Three<N>::v == 1 && Three<int>::v == 7);
+int main() { return 42; }

@@ -1,0 +1,30 @@
+// #914 — `__has_unique_object_representations`: trivially copyable, and no
+// bit of the object that the value does not use. Values: clang++; g++ says
+// false for a class with a reference member and for `Nua`.
+#define TRAIT(...) __has_unique_object_representations(__VA_ARGS__)
+struct Pad { char c; int a; }; struct Emp {}; struct Flt { float f; }; struct Two { int a, b; }; struct Tail { int a; char b; };
+struct D1 : Two { int c; }; struct D2 : Emp { int c; }; struct D3 : Tail { char d[3]; }; struct NT { int a; NT(const NT&); }; struct V { virtual void f(); int x; };
+struct Ref { int& r; }; struct Ptr { int* p; void (*f)(); }; struct Mp { int Two::* p; int (Two::*f)(); }; union U1 { int a; unsigned b; }; union U2 { int a; char b; }; union U3 { float f; int a; };
+struct BF1 { int a : 16; int b : 16; }; struct BF2 { int a : 16; int b : 15; }; struct BF3 { int a : 16; int : 16; }; struct BF4 { int a : 16; int : 0; int b; }; struct BF5 { unsigned char a : 8; };
+struct Arr { int a[3]; short s[2]; }; struct Arr2 { Pad p[2]; }; struct In { Two t; int z; }; struct An { union { int a; unsigned b; }; int c; }; struct An2 { union { int a; char b; }; };
+enum E { e1 }; enum class Ec : char { a }; struct WithE { E e; Ec c[4]; }; struct Np { decltype(nullptr) n; }; struct Bo { bool b; char c; }; struct alignas(8) Al { int a; }; struct Pk { long a; int b; int c; };
+struct Mix { long a; int b; }; struct Nua { [[no_unique_address]] Emp e; int a; }; struct Priv { Priv(int); private: int a; public: int b; }; template<class T, class U> struct P2 { T a; U b; }; union Ue {};
+struct Dv : virtual Two {}; struct D4 : Two, Emp {}; struct St { static int s; int a; }; struct Ld { long double d; }; struct Cc { const int a; }; struct Del { int a; ~Del() {} }; using CI = const int; typedef Two TwoT;
+template<class T> concept Unique = TRAIT(T);
+template<class T> constexpr bool in_template() { if constexpr (TRAIT(T)) return Unique<T>; else return false; }
+constexpr bool wide = sizeof(long) == 8;
+#define CHECK(value, ...) static_assert(TRAIT(__VA_ARGS__) == (value)); static_assert(in_template<__VA_ARGS__>() == (value))
+CHECK(false, Pad); CHECK(false, Emp); CHECK(false, Flt); CHECK(true, Two); CHECK(false, Tail);
+CHECK(true, D1); CHECK(true, D2); CHECK(false, NT); CHECK(false, V);
+CHECK(true, Ref); CHECK(true, Ptr); CHECK(true, U1); CHECK(false, U2); CHECK(false, U3);
+CHECK(true, BF1); CHECK(false, BF2); CHECK(false, BF3); CHECK(true, BF5);
+CHECK(true, Arr); CHECK(false, Arr2); CHECK(true, In); CHECK(true, An); CHECK(false, An2);
+CHECK(true, E); CHECK(true, Ec); CHECK(true, WithE); CHECK(false, Np); CHECK(true, Bo); CHECK(false, Al); CHECK(true, Pk);
+CHECK(!wide, Mix); CHECK(true, Nua); CHECK(false, Ue); CHECK(false, Dv); CHECK(true, D4); CHECK(true, St); CHECK(false, Ld);
+CHECK(true, Cc); CHECK(false, Del);
+CHECK(true, P2<int, int>); CHECK(false, P2<char, int>); CHECK(true, P2<int, Two>); CHECK(false, P2<int, float>);
+CHECK(true, int); CHECK(false, float); CHECK(false, long double); CHECK(false, int&); CHECK(false, int&&); CHECK(false, void);
+CHECK(true, int*); CHECK(true, int (*)()); CHECK(true, int Two::*); CHECK(false, decltype(nullptr)); CHECK(true, bool);
+CHECK(true, int[3]); CHECK(false, float[2]); CHECK(false, Pad[2]); CHECK(true, Two[2][2]); CHECK(true, const int);
+CHECK(true, CI); CHECK(true, TwoT); CHECK(true, const Two); CHECK(false, const Pad);
+int main() { return TRAIT(Pad) ? 50 : 42; }

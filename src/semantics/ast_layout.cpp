@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <algorithm>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -207,6 +208,11 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
             if (const std::optional<target::FloatKind> f = float_kind_of(t, c.ti)) {
                 out.kind = K::Float;
                 out.float_kind = *f;
+                return true;
+            }
+            if (t.keyword_id == KeywordId::Nullptr) {
+                out.kind = K::Pointer;
+                out.is_nullptr = true;
                 return true;
             }
             return false;
@@ -669,6 +675,92 @@ std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope, A
 
 std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
     return layout_of(type, st, scope, refusal).align;
+}
+
+namespace {
+
+// How many bits of a record its value uses, laid end to end from its start:
+// -1 when there is a gap, or a part whose own representation is not unique.
+// Trailing padding is the caller's to see: the count then falls short of the
+// size.
+std::int64_t value_bits(const target::RecordShape& s, const target::RecordLayout& l, Ctx& c);
+
+// The bits one element of a non-array type uses; -1 as above.
+std::int64_t value_bits(const target::TypeShape& t, Ctx& c) {
+    using K = target::TypeShape::Kind;
+    if (t.kind == K::Unknown || t.kind == K::Float || t.is_nullptr) return -1;
+    if (t.kind == K::Record) {
+        if (!t.record || !t.record_layout) return -1;
+        const std::int64_t bits = value_bits(*t.record, *t.record_layout, c);
+        return bits == t.record_layout->size * 8 ? bits : -1;
+    }
+    target::TypeShape element = t;
+    element.is_array = false;
+    return object_layout(element, c).size * 8;
+}
+
+std::int64_t value_bits(const target::RecordShape& s, const target::RecordLayout& l, Ctx& c) {
+    if (s.is_dynamic || !l.valid) return -1;
+    // [start, start + bits) of every part, in address order.
+    std::vector<std::pair<std::int64_t, std::int64_t>> parts;
+    for (std::size_t i = 0; i < s.bases.size(); ++i) {
+        const auto& b = s.bases[i];
+        if (!b.record || !b.layout) return -1;
+        if (b.layout->empty) continue;
+        // A base's tail padding may hold what follows it.
+        const std::int64_t bits = value_bits(*b.record, *b.layout, c);
+        if (bits < 0) return -1;
+        parts.emplace_back(l.base_offsets[i] * 8, bits);
+    }
+    for (std::size_t i = 0; i < s.fields.size(); ++i) {
+        const auto& f = s.fields[i];
+        if (f.bit_width >= 0) {
+            // An unnamed bit-field is padding: what follows shows the gap.
+            if (f.unnamed_bit_field) continue;
+            const std::int64_t declared = value_bits(f.type, c);
+            if (declared < 0 || f.bit_width > declared) return -1;
+            parts.emplace_back(l.field_bit_offsets[i], f.bit_width);
+            continue;
+        }
+        const bool record = f.type.kind == target::TypeShape::Kind::Record && f.type.record_layout;
+        if (f.no_unique_address && record && f.type.record_layout->empty) continue;
+        if (f.type.is_array && f.type.array_count == 0) continue;
+        const std::int64_t bits = f.no_unique_address && record && f.type.record && !f.type.is_array
+                                      ? value_bits(*f.type.record, *f.type.record_layout, c)
+                                      : value_bits(f.type, c);
+        if (bits < 0) return -1;
+        const auto count = f.type.is_array ? static_cast<std::int64_t>(f.type.array_count) : 1;
+        parts.emplace_back(l.field_offsets[i] * 8, bits * count);
+    }
+    if (s.is_union) {
+        // Every member has to fill the union, whichever is active.
+        for (const auto& p : parts)
+            if (p.second != l.size * 8) return -1;
+        return parts.empty() ? 0 : l.size * 8;
+    }
+    std::sort(parts.begin(), parts.end());
+    std::int64_t end = 0;
+    for (const auto& p : parts) {
+        if (p.first != end) return -1;
+        end += p.second;
+    }
+    return end;
+}
+
+}  // namespace
+
+std::optional<bool> ast_has_no_padding_bits(const Node& type, SymbolTable& st,
+                                            const Scope* scope) {
+    const Node* t = &type;
+    while (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType)
+           && !t->children.empty()) t = t->children[0].get();
+    if (!t) return std::nullopt;
+    if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::FunctionType) return false;
+    if (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Void) return false;
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    target::TypeShape shape;
+    if (!type_shape(*t, scope, c, 0, shape)) return std::nullopt;
+    return value_bits(shape, c) > 0;
 }
 
 std::optional<bool> ast_record_is_empty(const Node& type, SymbolTable& st,

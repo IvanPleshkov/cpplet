@@ -4436,13 +4436,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return nullptr;
         }
         const Node* base = t->children[0].get();
+        // `S[2][3]` names a type when `S[2]` does.
+        const Node* named = base;
+        while (named->kind == NodeKind::SubscriptExpr && named->children.size() == 2
+               && named->children[0]) named = named->children[0].get();
         // BuiltinType base — `int[3]` — always a type form.
-        if (base->kind == NodeKind::BuiltinType) return base;
-        const Declaration* d = base->resolved_decl;
-        if (!d && base->kind == NodeKind::QualifiedName
-            && !base->children.empty()
-            && base->children.back()) {
-            d = base->children.back()->resolved_decl;
+        if (named->kind == NodeKind::BuiltinType) return base;
+        const Declaration* d = named->resolved_decl;
+        if (!d && named->kind == NodeKind::QualifiedName
+            && !named->children.empty()
+            && named->children.back()) {
+            d = named->children.back()->resolved_decl;
         }
         if (d && (d->kind == DeclKind::Type
                    || d->kind == DeclKind::TypeAlias)) {
@@ -5129,7 +5133,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     if (name == "__is_trivially_copyable") {
         const Node* t = strip_cv(args.children[0].get());
         if (!t) return nullptr;
-        if (const Node* element = subscript_array_element(t)) t = element;
+        while (const Node* element = subscript_array_element(t)) t = element;
         const auto answer = type_trivially_copyable(*t, st, scope);
         return answer ? make_bool_lit(*answer, call) : nullptr;
     }
@@ -5138,6 +5142,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // v1 conservative: trivially-X holds for classes without
         // user-declared ctors / dtors. Built-in types are trivially
         // X by definition, so we report true for them too.
+        // [basic.types.general]/9: an array is trivially-X when its element is.
+        const NodePtr whole = denoted_type(*args.children[0]);
+        const Node* element = whole ? strip_cv(whole.get()) : nullptr;
+        bool is_array = false;
+        while (element) {
+            const Node* inner = element->kind == NodeKind::ArrayType && !element->children.empty()
+                ? element->children[0].get() : subscript_array_element(element);
+            if (!inner) break;
+            is_array = true;
+            element = strip_cv(peel_type_alias(inner));
+        }
+        if (is_array && element) {
+            const NodePtr of_element = deep_copy(call);
+            of_element->children[1]->children[0] = deep_copy(*element);
+            return try_fold_intrinsic_call(*of_element, st, file_name, enclosing_function_name,
+                                           registry, diagnostics, enclosing_class, local_aliases,
+                                           enclosing_scope);
+        }
         ClassFlavour cf = classify_arg0();
         if (cf.kind == ClassFlavour::None
             || cf.kind == ClassFlavour::Enum) {
@@ -5210,7 +5232,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // trivial, those of the members included.
         if (name == "__is_trivial") {
             const Node* t = strip_cv(args.children[0].get());
-            if (const Node* element = t ? subscript_array_element(t) : nullptr) t = element;
+            while (const Node* element = t ? subscript_array_element(t) : nullptr) t = element;
             const std::optional<bool> copyable =
                 t ? type_trivially_copyable(*t, st, scope) : std::nullopt;
             if (!copyable && !t_final_fold) return nullptr;
@@ -5915,18 +5937,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return undecided ? nullptr : make_bool_lit(value, call);
     }
     if (name == "__has_unique_object_representations") {
-        // [meta.unary.prop]/9: floating-point types and types
-        // containing padding never have a unique object
-        // representation. We model the obvious negative case for
-        // built-in floats; the standard says the answer for class
-        // types is implementation-defined, so the simple-class
-        // approximation continues to report `true`.
-        const Node* t = strip_cv(args.children[0].get());
-        bool ok = true;
-        if (t && t->kind == NodeKind::BuiltinType) {
-            if (semantics::is_floating_type_keyword(t->keyword_id)) ok = false;
-        }
-        return make_bool_lit(ok, call);
+        // [meta.unary.prop]/10: trivially copyable, and two objects with
+        // the same value have the same bytes (#914).
+        // An array answers as its element ([meta.unary.prop]/10).
+        const Node* operand = strip_cv(args.children[0].get());
+        if (!operand) return nullptr;
+        while (const Node* element = subscript_array_element(operand)) operand = element;
+        const NodePtr type = denoted_type(*operand);
+        if (!type) return nullptr;
+        const auto copyable = type_trivially_copyable(*type, st, scope);
+        if (!copyable) return nullptr;
+        if (!*copyable) return make_bool_lit(false, call);
+        const auto unique = ast_has_no_padding_bits(*type, st, scope);
+        return unique ? make_bool_lit(*unique, call) : nullptr;
     }
     // [meta.unary.prop] C++23 reference-binding traits. True when
     // initialising the reference `T` from a `U` operand binds it to a

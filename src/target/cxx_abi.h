@@ -93,6 +93,8 @@ struct TypeShape {
     // in the code address space.
     AddressSpace space = AddressSpace::Data;
     MemberKind member_kind = MemberKind::Data;
+    // `std::nullptr_t`: laid out as a pointer, its bits mean nothing.
+    bool is_nullptr = false;
     const RecordShape* record = nullptr;
     const RecordLayout* record_layout = nullptr;
     bool is_array = false;
