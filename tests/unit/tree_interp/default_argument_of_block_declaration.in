@@ -1,0 +1,35 @@
+// The default arguments of a declaration in a block belong to it alone: two blocks give
+// `f` two defaults, and the function's own stays after them (#2823).
+int f(int a, int b) { return a + b; }
+int f(int a, char b) { return a * b; }
+int own(int a, int b = 7) { return a + b; }
+int three(int a, int b, int c) { return a * 100 + b * 10 + c; }
+struct A { int v; A(int x) : v(x) {} };
+int g(A a) { return a.v; }
+int g(A a, int b) { return a.v + b; }
+int n = 1;
+template <class T> int in_template(T) { int f(int, int = sizeof(T)); return f(1); }
+
+int one() { int f(int, int = 1); return f(3); }
+int two() { int f(int, int = 2); return f(3); }
+int counted() { int f(int, int = n++); return f(3) + f(3); }
+int hidden() { int own(int, int = 1); return own(3); }
+int nested() {
+  int three(int, int, int = 1);
+  int r = three(3, 2);
+  { int three(int, int = 4, int = 5); r = r * 1000 + three(3); }
+  return r;
+}
+
+int main() {
+  if (one() != 4 || two() != 5) return 50;
+  { int f(int, int = 5); if (f(3) != 8) return 51; }
+  { int f(int, int = 6); if (f(3) != 9) return 52; }
+  if (counted() != 9 || n != 3) return 53;
+  if (hidden() != 4 || own(3) != 10) return 54;
+  if (nested() != 321345) return 55;
+  { int g(A, int = 5); if (g(A{1}) != 6) return 56; }
+  if (g(A{1}) != 1) return 57;
+  if (in_template('a') != 2) return 58;
+  return 42;
+}

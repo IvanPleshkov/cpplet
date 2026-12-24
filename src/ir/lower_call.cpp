@@ -8126,15 +8126,17 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     // still that declaration's scope's ([dcl.fct.default]/4).
     const Scope* defaults_scope = nullptr;
     const Function* defaults_fn = callee;
-    if (callee->c_language_linkage && !call_ast.children.empty()
-        && call_ast.children[0]) {
+    if (!call_ast.children.empty() && call_ast.children[0]) {
         const Node& named = *call_ast.children[0];
         const Declaration* d = named.resolved_decl;
         if (!d && named.kind == NodeKind::QualifiedName
             && !named.children.empty() && named.children.back()) {
             d = named.children.back()->resolved_decl;
         }
-        if (d && d->kind == DeclKind::Function) {
+        if (d && d->kind == DeclKind::Function
+            && (callee->c_language_linkage
+                || (d->owning_scope && (d->owning_scope->kind == ScopeKind::Block
+                                        || d->owning_scope->kind == ScopeKind::Function)))) {
             defaults_scope = function_namespace_owner(d);
             // #2887 — a BLOCK-scope declaration (`int f(int x = 42);`
             // in a body) has no namespace owner; its defaults are its
