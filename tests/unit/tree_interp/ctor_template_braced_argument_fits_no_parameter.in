@@ -1,0 +1,24 @@
+// [over.ics.list]: a braced argument deduces nothing; where it does not convert to the parameter
+// type that the other arguments deduced, the constructor template is not viable. `Tm` has no
+// default constructor, so `{}` makes none.
+struct Tm { int k; template<class T> Tm(T) : k(3) {} };
+struct De { int k = 4; };
+struct Un { int k; Un(const Tm& t) : k(t.k + 1) {} };
+struct Fi { int k; Fi(int a) : k(a) {} };
+struct V { int n; template<class T> V(T, T) : n(1) {} template<class T> V(De, T) : n(2) {} };
+struct W { int n; template<class T> W(T, T) : n(1) {} W(De, Un) : n(2) {} };
+struct X { int n; template<class T> X(T, T) : n(1) {} X(De, ...) : n(2) {} };
+struct Y { int n; template<class T> Y(const T&, const T&) : n(1) {} Y(int, Un) : n(2) {} };
+struct Z { int n; template<class T> Z(T, T) : n(1) {} Z(Fi, Un) : n(2) {} };
+int main() {
+    Tm tm(1);
+    V a({}, tm); if (a.n != 2) return 50;
+    W b({}, tm); if (b.n != 2) return 51;
+    X c({}, tm); if (c.n != 2) return 52;
+    Y d({}, tm); if (d.n != 2) return 53;
+    const W& e{ {}, tm }; if (e.n != 2) return 54;
+    W* p = new W({}, tm); if (p->n != 2) return 55;
+    if (W({}, tm).n != 2) return 56;
+    Y f({ }, 5); if (f.n != 1) return 57;
+    return 42;
+}

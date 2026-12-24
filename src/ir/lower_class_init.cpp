@@ -5694,6 +5694,23 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                                            st_, enclosing_scope)) {
             return nullptr;
         }
+        // A braced argument deduces nothing. One that does not convert to the parameter the other
+        // arguments deduced leaves the template not viable ([over.ics.list]): `V({}, tm)` of
+        // `template<class T> V(T, T)`, where `Tm` has no default constructor.
+        const Node* const ctor = template_wrapped_decl(member);
+        const Node* const params = ctor && ctor->children.size() > 1 ? ctor->children[1].get() : nullptr;
+        for (std::size_t i = 0; params && params->kind == NodeKind::ParamList
+                 && i < params->children.size() && i < args_holder.children.size(); ++i) {
+            const Node* const param = params->children[i].get();
+            const Node* const list = args_holder.children[i].get();
+            if (!param || param->is_pack || param->children.empty() || !param->children[0]) break;
+            if (!list || list->kind != NodeKind::InitList) continue;
+            const SubstitutionResult type =
+                substitute(*param->children[0], mapping, pack_mapping, st_.target_info());
+            if (type.ok && type.tree
+                && list_provably_unconvertible(*list, *type.tree, st_, current_scope_, enclosing_scope))
+                return nullptr;
+        }
         return instantiate_member_template_late(member, mapping, pack_mapping,
                                                 cls, outer_inst, loc_src);
     };
