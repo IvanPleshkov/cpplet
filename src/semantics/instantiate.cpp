@@ -7727,6 +7727,11 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                 *sub.tree, st, depth + 1, allow_partial)) {
             sub.tree = std::move(inner);
         }
+        // #3366 — `make_index_sequence<2>` is `integer_sequence<size_t, 0, 1>`.
+        if (sub.tree->kind == NodeKind::TemplateId && !sub.tree->children.empty()
+            && sub.tree->children[0]
+            && sub.tree->children[0]->text == "__make_integer_seq" && st.tu_root())
+            expand_integer_seq(sub.tree, st, st.tu_root());
     }
     // The same for the ids and members inside the arguments: `at<ra<U>>`
     // with `ra` another alias template (#1751).

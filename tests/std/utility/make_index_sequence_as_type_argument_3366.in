@@ -1,0 +1,34 @@
+// #3366: `make_index_sequence<N>` as a template argument, written out, through an
+// alias, and with an N that depends on a parameter.
+#include <utility>
+#include <tuple>
+template<class T, class U> struct sm { static constexpr bool v = false; };
+template<class T> struct sm<T, T> { static constexpr bool v = true; };
+template<unsigned long N> struct Sz { static constexpr unsigned long value = N; };
+template<class T> using idx = std::make_index_sequence<T::value>;
+template<class T> struct len { static constexpr int v = -1; };
+template<std::size_t... I> struct len<std::index_sequence<I...>> { static constexpr int v = sizeof...(I); };
+template<class S> struct sum { static int n; };
+template<class S> int sum<S>::n = 0;
+int f(std::index_sequence<0, 1>) { return 1; }
+template<class T> int g() { return f(idx<T>()); }
+template<class T> int h() { return len<idx<T>>::v + 10 * sm<idx<T>, std::index_sequence<0, 1, 2>>::v; }
+template<class... T> struct B {
+    using seq = std::index_sequence_for<T...>;
+    static constexpr int n = len<seq>::v;
+    int m() { return len<std::make_index_sequence<sizeof...(T) + 1>>::v; }
+};
+int main() {
+    if (!sm<std::make_index_sequence<2>, std::index_sequence<0, 1>>::v) return 50;
+    if (!sm<idx<Sz<2>>, std::index_sequence<0, 1>>::v) return 51;
+    if (!__is_same(idx<Sz<2>>, std::index_sequence<0, 1>)) return 52;
+    if (g<Sz<2>>() != 1) return 53;
+    if (sm<idx<Sz<2>>, idx<Sz<3>>>::v || !sm<idx<Sz<3>>, std::make_index_sequence<3>>::v) return 54;
+    if (h<Sz<3>>() != 13 || h<Sz<0>>() != 0) return 55;
+    if (B<int, char, long>::n != 3 || B<int>{}.m() != 2 || B<>::n != 0) return 56;
+    if (!sm<std::make_integer_sequence<char, 2>, std::integer_sequence<char, 0, 1>>::v) return 57;
+    sum<idx<Sz<2>>>::n = 7;
+    if (sum<std::index_sequence<0, 1>>::n != 7) return 58;
+    if (std::tuple_size<std::tuple<idx<Sz<1>>, int>>::value != 2) return 59;
+    return 42;
+}
