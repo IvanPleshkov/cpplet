@@ -1,0 +1,34 @@
+// [dcl.init.list]/3.2: a mem-initializer list with one object of the member's
+// aggregate class copies or elides that object; nothing else is built or ended.
+int live, copies;
+struct K {
+    int v;
+    K(int a = 7) : v(a) { ++live; }
+    K(const K& o) : v(o.v) { ++live; ++copies; }
+    ~K() { --live; }
+};
+struct A0 { K f2[2]; };
+struct A1 { A0 f0; };
+A1 mk() { return {}; }
+struct Z1 { A1 v; Z1() : v{A1{}} {} };
+struct Z2 { A1 v; Z2() : v{mk()} {} };
+struct Z3 { A1 v = {A1{}}; };
+struct Z5 { A1 v; Z5(const A1& a) : v{a} {} };
+struct Z6 { A1 v; Z6(A1 a) : v{static_cast<A1&&>(a)} {} };
+struct Z7 { A1 v[2]; Z7() : v{A1{}, mk()} {} };
+struct Z8 { A1 v; Z8(const A0& a) : v{a} {} };
+struct Z9 { A1 v; Z9() : v{A0{}} {} };
+
+int main() {
+    { Z1 z; if (live != 2 || copies != 0 || z.v.f0.f2[1].v != 7) return 50; }
+    if (live != 0) return 51;
+    { Z2 z; if (live != 2 || copies != 0) return 52; }
+    { Z3 z; if (live != 2 || copies != 0) return 53; }
+    { A1 a; Z5 z(a); if (live != 4 || copies != 2) return 54; }
+    { A1 a; Z6 z(a); if (live != 4 || copies != 6) return 55; }
+    { Z7 z; if (live != 4 || copies != 6) return 56; }
+    { A0 a; Z8 z(a); if (live != 4 || copies != 8) return 57; }
+    { Z9 z; if (live != 2 || copies != 8) return 58; }
+    if (live != 0) return 59;
+    return 42;
+}

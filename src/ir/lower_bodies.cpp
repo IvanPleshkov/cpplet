@@ -1963,7 +1963,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         while (member_leaf && member_leaf->kind == TypeKind::Array) member_leaf = member_leaf->array.elem;
         if (args_n.kind == NodeKind::InitList && !storage_applies_initializer(cls, fi) && member_leaf
             && member_leaf->kind == TypeKind::Struct && member_leaf->class_def
-            && member_leaf->class_def->is_aggregate() && !type_may_hold_binding(field_type)) {
+            && member_leaf->class_def->is_aggregate() && !type_may_hold_binding(field_type)
+            && !lone_element_is_object_of(args_n, field_type)) {   // `v{A{}}` copies or elides
             FullExprFrame tried(*this, FrameKind::Speculative);
             IrNodePtr value = default_member_initializer_value(cls, fi, args_n);
             if (value && value->kind != IrKind::Placeholder) {

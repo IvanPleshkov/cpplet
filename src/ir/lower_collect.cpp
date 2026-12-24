@@ -9008,7 +9008,11 @@ IrNodePtr Lowerer::default_member_initializer_value(Class* cls, std::size_t i, c
         for (const auto& a : ast.children) {
             if (a) args.push_back(a.get());
         }
+        // (What it lowered is dropped when no constructor takes it.)
+        FullExprFrame tried(*this, FrameKind::Speculative);
         ir = build_global_ctor_construct(ast, field_t, args);
+        if (ir) tried.commit();
+        else tried.drop();
     }
     // #1092 — the COPY-init NSDMI `struct H { V m = 5; };`.
     // Only the braced and parenthesised forms above reached
