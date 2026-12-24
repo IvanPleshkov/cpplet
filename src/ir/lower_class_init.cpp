@@ -946,7 +946,10 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
                 if (!built || built->kind == IrKind::Placeholder) return nullptr;
                 return own_aggregate_element(std::move(built), target, val_ast);
             }
-            return lower_class_construct(val_ast, target->class_def, target);
+            // (`{x}` with `x` of the class copies `x`: the element owns the copy.)
+            return lone_element_is_object_of(val_ast, target)
+                ? own_aggregate_element(lower_expr(*val_ast.children[0]), target, val_ast)
+                : lower_class_construct(val_ast, target->class_def, target);
         }
         if (target->kind == TypeKind::Array) {
             auto arr = make_node(IrKind::Construct, val_ast);

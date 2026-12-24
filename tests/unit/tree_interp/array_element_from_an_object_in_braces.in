@@ -1,0 +1,26 @@
+// [dcl.init.list]/3.2: `{x}` with `x` of the element's class copies `x` into the element, and
+// `{T{}}` is the element. Each object is destroyed once.
+int live = 0, made = 0, copied = 0;
+struct K { int k; K(int a = 9) : k(a) { ++live; ++made; } K(const K& o) : k(o.k) { ++live; ++copied; } ~K() { --live; } };
+struct T { K c; int y = 4; };
+struct D : T { int z = 1; };
+struct Z { T v[2]; int k; };
+struct N { T a; T b; };
+T& same(T& t) { return t; }
+int main() {
+    { T a[2] = {{T{}}, {T{5}}}; if (live != 2 || made != 2 || copied != 0 || a[0].c.k != 9 || a[1].c.k != 5) return 50; }
+    if (live != 0) return 51;
+    { T x{8}; T a[1] = {{x}}; if (live != 2 || copied != 1 || a[0].c.k != 8 || a[0].y != 4) return 52; }
+    if (live != 0) return 53;
+    { T x{6, 7}; T a[2] = {{same(x)}, {static_cast<T&&>(x)}}; if (live != 3 || copied != 3 || a[1].y != 7) return 54; }
+    if (live != 0) return 55;
+    { D d; d.y = 3; T a[2] = {{d}, d}; if (live != 3 || a[0].y != 3 || a[1].y != 3) return 56; }
+    if (live != 0) return 57;
+    { Z z = {{{T{1}}, T{2}}, 3}; if (live != 2 || z.v[0].c.k != 1 || z.k != 3) return 58; T x{4}; N n{{x}, {T{2}}}; if (live != 5 || n.a.c.k != 4) return 59; }
+    if (live != 0) return 60;
+    { T x{8}; static T s[2] = {{x}, {T{3}}}; if (live != 3 || s[0].c.k != 8 || s[1].c.k != 3) return 61; }
+    if (live != 2) return 62;
+    T* p = new T[2]{{T{3}}, {}}; if (live != 4 || p[0].c.k != 3 || p[1].c.k != 9) return 63;
+    delete[] p;
+    return live == 2 ? 42 : 64;
+}
