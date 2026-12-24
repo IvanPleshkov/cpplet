@@ -161,7 +161,90 @@ private:
 
     void collect(std::size_t from, std::size_t to, std::size_t where) {
         for (std::size_t k = from; k < to; ++k)
-            if (is_id(at(k))) note_template(at(k)->text, where);
+            if (is_id(at(k)) && !is_qualified(k)) note_template(at(k)->text, where);
+    }
+
+    // `T::k`, `t.k`, `p->k`: a use, or a template its class declares too.
+    bool is_qualified(std::size_t k) const {
+        return is_punct(before(k), PunctuatorId::ScopeResolution)
+            || is_punct(before(k), PunctuatorId::Dot)
+            || is_punct(before(k), PunctuatorId::Arrow);
+    }
+
+    struct Head {
+        std::size_t end = kNone;                      // behind its `>`
+        std::unordered_set<std::string_view> names;   // no template among them
+        std::vector<std::size_t> parameters;
+    };
+
+    // Does the `<` at `k` open a list, in a template-head or behind it? A
+    // template is declared before it is named, a parameter and a member of
+    // one are none (`M < 4`, `T::k < 3`). `sure`: only where the syntax says so.
+    bool opens_list(std::size_t k, const Head& head, bool sure) const {
+        const Node* name = before(k);
+        if (!name) return false;
+        if (name->kind == NodeKind::TokenKw) return !is_literal(name);
+        if (!is_id(name)) return false;
+        if (is_intrinsic(name) || is_kw(before(k, 2), KeywordId::Template)) return true;
+        std::size_t root = k - 1;
+        while (root >= 2 && is_punct(at(root - 1), PunctuatorId::ScopeResolution)
+               && is_id(at(root - 2))) root -= 2;
+        if (head.names.count(at(root)->text))
+            return root != k - 1 && is_kw(before(root), KeywordId::Typename);
+        return !sure && templates_.count(name->text) > 0;
+    }
+
+    Head read_head(std::size_t i, bool sure) {
+        Head head;
+        int depth = 1;
+        bool in_default = false;
+        for (std::size_t k = i + 2; k < n_; ++k) {
+            const Node* x = at(k);
+            if (match_[k] != kNone) {
+                if (!is_open_bracket(k) || is_class_brace(k)) return head;
+                k = match_[k];
+            } else if (is_punct(x, PunctuatorId::Semicolon)) {
+                return head;
+            } else if (is_punct(x, PunctuatorId::Less)) {
+                if (opens_list(k, head, sure)) ++depth;
+            } else if (is_punct(x, PunctuatorId::Greater)
+                       || is_punct(x, PunctuatorId::RightShift)) {
+                depth -= is_punct(x, PunctuatorId::Greater) ? 1 : 2;
+                if (depth <= 0) { head.end = k + 1; return head; }
+            } else if (depth == 1 && is_punct(x, PunctuatorId::Assign)) {
+                in_default = true;
+            } else if (depth == 1 && is_punct(x, PunctuatorId::Comma)) {
+                in_default = false;
+            } else if (is_id(x)) {
+                if (names_a_parameter(k)) {
+                    head.parameters.push_back(k);
+                    head.names.insert(x->text);
+                } else if (names_a_template_parameter(k)) {
+                    note_template(x->text, i);
+                } else if (depth == 1 && !in_default && ends_a_parameter(k)
+                           && !starts_a_parameter(k) && !is_qualified(k)) {
+                    head.names.insert(x->text);       // `std::size_t N`, `C<int> T`
+                }
+            }
+        }
+        return head;
+    }
+
+    bool ends_a_parameter(std::size_t k) const {
+        const Node* next = at(k + 1);
+        return is_punct(next, PunctuatorId::Comma) || is_punct(next, PunctuatorId::Greater)
+            || is_punct(next, PunctuatorId::RightShift) || is_punct(next, PunctuatorId::Assign);
+    }
+
+    bool starts_a_parameter(std::size_t k) const {
+        return is_punct(before(k), PunctuatorId::Comma) || is_punct(before(k), PunctuatorId::Less);
+    }
+
+    // `template <class> class TT`
+    bool names_a_template_parameter(std::size_t k) const {
+        const std::size_t key = is_punct(before(k), PunctuatorId::Ellipsis) ? 2 : 1;
+        return (is_kw(before(k, key), KeywordId::Class) || is_kw(before(k, key), KeywordId::Typename))
+            && is_punct(before(k, key + 1), PunctuatorId::Greater);
     }
 
     // `template < … > declaration`: every name that could be the one it
@@ -171,41 +254,27 @@ private:
     // the declaration shows it, does not count as a declaration of anything
     // else.
     void note_template_declaration(std::size_t i) {
-        std::size_t k = i + 2;
-        int depth = 1;
-        for (; k < n_ && depth > 0; ++k) {
-            if (match_[k] != kNone) {
-                if (!is_open_bracket(k)) return;
-                collect(k, match_[k], i);
-                k = match_[k];
-                continue;
-            }
-            if (is_punct(at(k), PunctuatorId::Semicolon)) return;
-            if (is_punct(at(k), PunctuatorId::Less)) {
-                // `int N = sizeof(T) < 4`, `bool = 3 < N`: no list.
-                if (is_id(before(k)) || is_kw(before(k), KeywordId::Template)
-                    || (before(k) && before(k)->kind == NodeKind::TokenKw)) ++depth;
-            } else if (is_punct(at(k), PunctuatorId::Greater)) {
-                --depth;
-            } else if (is_punct(at(k), PunctuatorId::RightShift)) {
-                depth -= 2;
-            } else if (is_id(at(k))) {
-                // The end of the head is a guess when a default compares.
-                if (names_a_parameter(k)) template_parameters_.insert(k);
-                else note_template(at(k)->text, i);
-            }
+        Head head = read_head(i, false);
+        // A variable named like a template of another scope: `lim < N> int v;`
+        if (head.end == kNone) head = read_head(i, true);
+        std::size_t k = head.end;
+        if (k == kNone) {
+            for (k = i + 2; k < n_ && !is_punct(at(k), PunctuatorId::Semicolon); ++k)
+                if (is_id(at(k))) note_template(at(k)->text, i);
+            return;
         }
+        template_parameters_.insert(head.parameters.begin(), head.parameters.end());
         bool constrained = false, alias = false;
         bool class_head = false;          // of a class whose name is not known
         std::size_t declarator = kNone;   // the last name outside `<…>`
-        depth = 0;
+        int depth = 0;
         for (; k < n_; ++k) {
             const Node* x = at(k);
             if (is_kw(x, KeywordId::Requires)) constrained = true;
             if (is_kw(x, KeywordId::Operator)) return;
             if (is_kw(x, KeywordId::Using)) alias = true;
             if (is_id(x)) {
-                note_template(x->text, i);
+                if (!is_qualified(k) && !head.names.count(x->text)) note_template(x->text, i);
                 if (depth <= 0) declarator = k;
                 continue;
             }
@@ -225,7 +294,10 @@ private:
                 }
                 continue;
             }
-            if (is_punct(x, PunctuatorId::Less)) { ++depth; continue; }
+            if (is_punct(x, PunctuatorId::Less)) {
+                if (opens_list(k, head, false)) ++depth;
+                continue;
+            }
             if (is_punct(x, PunctuatorId::Greater)) { --depth; continue; }
             if (is_punct(x, PunctuatorId::RightShift)) { depth -= 2; continue; }
             if (match_[k] != kNone) {
@@ -249,8 +321,9 @@ private:
                 // and `T (f)(T)` have the name inside their first group.
                 if (is_punct(x, PunctuatorId::LeftParen) && !constrained && !more
                     && depth <= 0 && named) return;
-                collect(k, close, i);
-                k = close;
+                for (; k < close; ++k)                // `requires (M > 0)`: M is none
+                    if (is_id(at(k)) && !is_qualified(k) && !head.names.count(at(k)->text))
+                        note_template(at(k)->text, i);
                 continue;
             }
             if (is_punct(x, PunctuatorId::Semicolon)
@@ -292,10 +365,7 @@ private:
 
     // `class T`, `typename... Ts`, `int N` in a template-parameter-list.
     bool names_a_parameter(std::size_t k) const {
-        const Node* next = at(k + 1);
-        if (!is_punct(next, PunctuatorId::Comma) && !is_punct(next, PunctuatorId::Greater)
-            && !is_punct(next, PunctuatorId::RightShift)
-            && !is_punct(next, PunctuatorId::Assign)) return false;
+        if (!ends_a_parameter(k)) return false;
         const Node* prev = before(k);
         if (is_punct(prev, PunctuatorId::Ellipsis)) prev = before(k, 2);
         const Node* head = is_punct(before(k), PunctuatorId::Ellipsis) ? before(k, 3) : before(k, 2);

@@ -1,0 +1,36 @@
+// `M < 4>` in a default argument compares the parameter M and ends the
+// template-head: what follows declares a template, not another parameter.
+template <int M, bool B = M < 4> constexpr int val = 5 + B;
+template <class T, bool B = T::k < 3> constexpr int vq = B + 4;
+template <class T, int N = T::k < 3> int f(T t) { return t.k + N; }
+template <class T, int N = (T::k < 3)> int g(T t) { return t.k + N; }
+template <class T> requires (T::k < 3) int h(T t) { return t.k; }
+template <int M, class T = int, bool B = M < 4> requires (M > 0) constexpr int vr = B;
+template <int M, bool B = M < 4> inline auto lam = [](int a) { return a + B; };
+template <int M, bool B = M < 4> struct S { int v = B; };
+template <int M, bool B = M < 4> constexpr int arr[] = {M, B};
+template <int M, bool B = M < 4> int * ptr = nullptr;
+template <class T, T M, bool B = M < T(4)> constexpr int vt = B;
+namespace z { template <class T> struct lim {}; }
+constexpr int lim = 3;
+template <int N, bool B = lim < N> constexpr int vl = B;
+template <class T> constexpr int sz = sizeof(T);
+template <class T, bool B = sz<T> < 8> constexpr int vs = B;
+struct Q { static constexpr int k = 2; };
+int main() {
+    if (val<2> != 6 || val<4> != 5) return 50;
+    if (vq<Q> != 5) return 51;
+    if (f(Q{}) != 3) return 52;
+    if (g(Q{}) != 3) return 53;
+    if (h(Q{}) != 2) return 54;
+    if (vr<2> != 1 || vr<5> != 0) return 55;
+    if (lam<2>(41) != 42) return 56;
+    S<2> s; S<2> * p = &s;
+    if (p->v != 1 || S<5>{}.v != 0) return 57;
+    if (arr<2>[0] + arr<2>[1] != 3) return 58;
+    if (ptr<2> != nullptr) return 59;
+    if (vt<int, 2> != 1 || vt<int, 6> != 0) return 60;
+    if (vl<2> != 0 || vl<5> != 1) return 61;
+    if (vs<int> != 1 || vs<long long> != 0) return 62;
+    return 42;
+}
