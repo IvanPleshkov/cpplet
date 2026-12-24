@@ -1,0 +1,44 @@
+// `{ j - n } -> C` with a member operator while free operators of the same name are
+// visible: they cannot take the operands, so the member is called.
+template <class T, class U> concept same = __is_same(T, U);
+template <class T> struct X {};
+template <class T> long long operator-(const X<T>&, const X<T>&);
+struct Q {};
+Q operator-(Q, Q);
+Q operator-(Q);
+Q operator++(Q&, int);
+Q& operator++(Q&);
+long long operator*(Q, int);
+
+struct M {
+  M operator-(long long) const { return *this; }
+  M operator-() const { return *this; }
+  M& operator++() { return *this; }
+  M operator++(int) { return *this; }
+  M operator+(long long) const { return *this; }
+  friend M operator+(long long, const M& m) { return m; }
+  int operator*() const { return 1; }
+  long long operator*(int) const { return 1; }
+};
+char operator-(const M&, const M&);
+
+template <class I> concept random = requires(I i, const I j, long long n) {
+  { j - n } -> same<I>;
+  { -j } -> same<I>;
+  { ++i } -> same<I&>;
+  { i++ } -> same<I>;
+  { j + n } -> same<I>;
+  { n + j } -> same<I>;
+  { j - j } -> same<char>;
+  { *j } -> same<int>;
+  { j * 2 } -> same<long long>;
+};
+template <class I> concept increments = requires(I i) { { ++i } -> same<I&>; { i++ } -> same<I>; };
+
+int main() {
+  if (!random<M>) return 50;
+  if (random<Q> || !increments<Q>) return 51;
+  M m;
+  if (!__is_same(decltype(m - 1), M)) return 52;
+  return 42;
+}

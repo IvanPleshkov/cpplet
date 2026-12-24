@@ -18318,13 +18318,35 @@ static bool operator_args_fully_read(SymbolTable& st,
     return true;
 }
 
+// An operator function other than `operator()` and `operator[]` has no default
+// argument ([over.oper.general]/8), a template included: another number of
+// parameters than of operands and it is no candidate, whatever the types
+// (`-j` beside `template<class T> long operator-(const X<T>&, const X<T>&)`).
+static bool operator_arity_refused(const Declaration& d, bool member, std::size_t operands) {
+    if (d.name == "operator()" || d.name == "operator[]" || !d.ast_node
+        || (d.ast_node->kind != NodeKind::FuncDef && d.ast_node->kind != NodeKind::FuncDecl)
+        || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) return false;
+    if (ast_helpers::has_explicit_object_parameter(*d.ast_node)) member = false;
+    const int params = param_count(d);
+    // `operator-(void)` may be written with one parameter.
+    if (params == 1 && operands == (member ? 1u : 0u)) {
+        const Node* t = param_type_at(d, 0);
+        if (!t || (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Void))
+            return false;
+    }
+    return params >= 0
+        && static_cast<std::size_t>(params) + (member ? 1u : 0u) != operands;
+}
+
 // `args` are ALL the operands (a member ranks those after the receiver);
 // `args_read` is `operator_args_fully_read(args)`.
 static bool operator_candidate_may_be_viable(SymbolTable& st,
                                              const Declaration* d, bool member,
                                              const std::vector<const Node*>& args,
                                              bool args_read, const Scope* scope) {
-    if (!d || !d->ast_node || d->is_template) return true;
+    if (!d || !d->ast_node) return true;
+    if (operator_arity_refused(*d, member, args.size())) return false;
+    if (d->is_template) return true;
     if (!args_read) return true;
     // More arguments than parameters, whatever their types: a postfix `x++`
     // passes a second one.
@@ -18473,6 +18495,7 @@ bool operator_non_members_provably_unviable(SymbolTable& st, const OperatorCandi
             }
             continue;
         }
+        if (operator_arity_refused(*d, false, args.size())) continue;
         // A non-member template: the resolver's own ranking, deduction
         // and associated constraints included, refuses it or not.
         if (!args_read

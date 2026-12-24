@@ -3546,7 +3546,13 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         if (l->kind == NodeKind::BuiltinType
             || l->kind == NodeKind::PointerType
             || l->kind == NodeKind::ArrayType) {
-            if (!comparison) return nullptr;
+            // `n + x` of a class `x` has the non-member candidates.
+            const NodePtr rt = binary && !comparison && expr.punct_id != PunctuatorId::Assign
+                ? infer_type(*expr.children[1], st, scope, registry) : nullptr;
+            const Declaration* const right =
+                rt ? class_decl_for_type(*rt, st, scope, registry) : nullptr;
+            if (!comparison && (!right || !right->ast_node
+                                || right->ast_node->kind != NodeKind::ClassDecl)) return nullptr;
             left_has_members = false;
         }
         // #2935 / #2839 — `a = b` over a class whose OWN lookup set of
@@ -3673,14 +3679,15 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     }
     if (!non_member) return member_answer;
     // A set with BOTH halves is the full operator ranker's
-    // (resolve_operator's member-vs-free comparison) — declined. A #2869
-    // comparison whose non-member half is provably not viable for these
+    // (resolve_operator's member-vs-free comparison) — declined. One
+    // whose non-member half is provably not viable for these
     // operands (`operator_candidates`, the resolver's own lookup and
     // ranking) is the member half alone.
     if (member_answer) {
-        if (comparison) {
-            const std::vector<const Node*> operands{expr.children[0].get(),
-                                                    expr.children[1].get()};
+        {
+            std::vector<const Node*> operands;
+            for (const auto& c : expr.children) operands.push_back(c.get());
+            if (postfix) operands.push_back(free_args->children[0].get());   // `0`
             if (operator_non_members_provably_unviable(
                     st, operator_candidates(st, operands, scope, name, registry),
                     operands, scope, registry))
