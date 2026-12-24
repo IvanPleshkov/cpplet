@@ -1,0 +1,76 @@
+// Which functions a call in a requirement chooses from: a friend declared in a class only is found
+// for the objects of that class, a constraint and `...` rank as in an evaluated call, and an array
+// or a function becomes a `bool` that is a new value ([basic.lookup.argdep]/4, [conv.bool]).
+template<class T> struct ar { using type = T; };
+template<class T> typename ar<T>::type dv();
+struct Q { int i; };
+struct R { friend void own(R&) = delete; };
+
+struct P1 { template<class U> friend int s1(U&) = delete; };
+template<class T> void s1(T&);
+struct P2 { friend int s2(Q&) = delete; };
+template<class T> void s2(T&);
+struct P3 { template<class U> friend int s3(U&); };
+template<class T> void s3(const T&) = delete;
+struct P4 { friend int s4(Q&); };
+int s4(Q&);
+void s4(...) = delete;
+struct P5 { friend int s5(); };
+template<class T> void own(const T&);
+template<class T> concept S1 = requires { s1(dv<T&>()); };
+template<class T> concept S2 = requires { s2(dv<T&>()); };
+template<class T> concept S3 = requires { s3(dv<T&>()); };
+template<class T> concept S4 = requires { s4(dv<T&>()); };
+template<class T> concept S5 = requires { s5(dv<T&>()); };
+template<class T> concept Own = requires { own(dv<T&>()); };
+
+template<class T> requires (sizeof(T) > 1) void big(T) = delete;
+template<class T> void big(const T&, int = 0);
+void big(char);
+template<class T> concept Big = requires { big(dv<T>()); };
+template<class T> requires (sizeof(T) > 1) void more(T);
+template<class T> void more(T) = delete;
+template<class T> concept More = requires { more(dv<T>()); };
+void any(...) = delete;
+template<class T> void any(T, T);
+template<class T, class U> concept Any = requires { any(dv<T>(), dv<U>()); };
+
+// `T()` is an rvalue without cv, if `T` is no class.
+template<class T> T lval(T&);
+template<class T> concept Lval = requires { lval(T()); };
+template<class, class> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+template<class A, class B> concept Is = same<A, B>;
+template<class T> concept Void = requires { { lval(T()) } -> Is<void>; };
+void byr(const char*); void byr(int&) = delete;
+template<class T> concept Byr = requires { byr(T()); };
+
+int flag(bool&) { return 1; }
+int flag(bool) { return 2; }
+template<class T> auto det(int, T&& t) -> decltype(flag(t)) { return flag(t); }
+template<class T> int det(long, T&&) { return 3; }
+int plain(bool&) { return 1; }
+int plain(int*&) { return 2; }
+int plain(...) { return 3; }
+int fun(int i) { return i; }
+
+int main() {
+    if (!S1<Q>) return 50;
+    if (!S2<Q>) return 51;
+    if (S3<Q>) return 52;
+    if (!S4<Q> || S4<R> || S5<Q>) return 53;
+    if (Own<R> || !Own<Q>) return 54;
+    if (Big<int*> || Big<Q>) return 55;
+    if (!Big<char>) return 56;
+    if (!More<Q> || More<char>) return 57;
+    if (Any<Q, int> || !Any<Q, Q>) return 58;
+    if (Lval<int> || Lval<const int> || Lval<void*> || Lval<Q> || Lval<int Q::*>) return 62;
+    if (Void<int> || Void<const int*> || Void<Q>) return 63;
+    if (!Byr<char*> || !Byr<const char*> || Byr<void*> || Byr<Q>) return 64;
+    int a[2]{};
+    bool b = true;
+    if (det(0, a) != 2 || det(0, fun) != 2 || det(0, Q{}) != 3) return 59;
+    if (det(0, &Q::i) != 2 || flag(a + 1) != 2 || plain(b) != 1) return 60;
+    if (plain(a) != 3 || plain(fun) != 3) return 61;
+    return 42;
+}

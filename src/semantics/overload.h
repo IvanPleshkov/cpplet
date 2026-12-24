@@ -411,6 +411,11 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
                                             const Node& call,
                                             Scope* scope);
 
+// The associated classes of an argument of type `type`, the class and its bases, are complete
+// where a call is resolved: their friends are candidates ([basic.lookup.argdep]/3, [temp.inst]/2).
+// Asks for the specialisations with no instance yet; true when one was asked for.
+bool request_associated_classes(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0);
+
 // #2150 — the DECIDED "no viable candidate" answer for a call (an empty
 // pick conflates it with "unknown"): true only when `call` is a
 // qualified, non-dependent call whose whole candidate set is provably
@@ -427,10 +432,13 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 // #2895: or no BEST viable function — the call (free, static or member)
 // is provably AMBIGUOUS by `validate_ambiguous_calls`' own ranking
 // (`arithmetic_call_provably_ambiguous`), equally ill-formed.
+// `waits` is set where the answer needs the class of an argument that has no
+// instance yet; it has been asked for.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
-                                           const Scope* definition_scope = nullptr);
+                                           const Scope* definition_scope = nullptr,
+                                           bool* waits = nullptr);
 
 // #2790 — `e(args)` where `e` is an EXPRESSION of object type (a
 // variable, a cast, a temporary — not a function name) whose type can

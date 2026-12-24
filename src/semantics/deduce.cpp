@@ -12441,8 +12441,10 @@ bool deduce_pattern(const Node& pattern,
                                    /*under_reference=*/true, pack_mapping);
         }
         // Array-to-pointer decay only applies in function-call
-        // deduction; partial-spec mode requires a literal pointer.
-        if (!strict_partial_spec && arg.kind == NodeKind::ArrayType) {
+        // deduction; partial-spec mode requires a literal pointer. A
+        // reference parameter (`T*&`) takes the array as it is
+        // ([temp.deduct.call]/2).
+        if (!strict_partial_spec && !under_reference && arg.kind == NodeKind::ArrayType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage, ti,
@@ -12458,7 +12460,7 @@ bool deduce_pattern(const Node& pattern,
         // F = `int(int)`). Same standard-mandated decay shape as
         // array-to-pointer; only applies in call-side deduction,
         // never partial-ordering.
-        if (!strict_partial_spec && arg.kind == NodeKind::FunctionType
+        if (!strict_partial_spec && !under_reference && arg.kind == NodeKind::FunctionType
             && pattern.children[0]
             && (pattern.children[0]->kind == NodeKind::FunctionType
                 || deducible_parameter_name(*pattern.children[0],
@@ -14926,6 +14928,15 @@ bool deduce_template_args(const Node& template_decl,
         };
         return given(given, type) && names_one;
     };
+    // [temp.deduct.call]/3: the top-level cv of a parameter is ignored: `const T` and an
+    // array of const, which it would match with an array for `T`.
+    const auto without_top_level_cv = [](const Node& type) -> const Node& {
+        const Node* t = &type;
+        while (t->kind == NodeKind::QualifiedType && !t->children.empty() && t->children[0]
+               && (t->keyword_id == KeywordId::Const || t->keyword_id == KeywordId::Volatile))
+            t = t->children[0].get();
+        return *t;
+    };
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count). When the caller supplied fewer args than there
     // are head params (trailing-defaults path), only deduce on the
@@ -14945,7 +14956,7 @@ bool deduce_template_args(const Node& template_decl,
             continue;
         }
         const NodePtr adjusted_p = adjusted_parameter_pattern(*pd.children[0]);
-        const Node& param_type = adjusted_p ? *adjusted_p : *pd.children[0];
+        const Node& param_type = without_top_level_cv(adjusted_p ? *adjusted_p : *pd.children[0]);
 
         remember_names(remember_names, param_type, other_deduction_names);
         // L7 (#2049) — the argument's type for deduction is the ONE
@@ -15023,7 +15034,7 @@ bool deduce_template_args(const Node& template_decl,
                 continue;
             }
             const NodePtr adjusted_p = adjusted_parameter_pattern(*pd.children[0]);
-            const Node& param_type = adjusted_p ? *adjusted_p : *pd.children[0];
+            const Node& param_type = without_top_level_cv(adjusted_p ? *adjusted_p : *pd.children[0]);
 
             remember_names(remember_names, param_type, other_deduction_names);
             NodePtr inferred =
@@ -15921,21 +15932,24 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
             // gain a diagnosis nobody asked for is the wrong trade.
             // Gap, not a regression — recorded in #895.
             //
-            // /7 (drop top-level cv) and /9's cv leg are likewise NOT
-            // implemented: the referents keep their `QualifiedType`
-            // wrapper and are still compared structurally below, so a
-            // cv difference makes the pair mutually non-absorbing —
-            // "no winner", exactly what it produced before this
-            // change. `const T&` vs `T&&` and `const T&` vs `T&` were
-            // both checked against clang++ and agree, because ranking
-            // decides them before ordering is consulted.
+            // /7 — and top-level cv is dropped from both: `const T&` takes the
+            // array of `T (&)[N]`. /9's cv leg, `const T&` before `T&`, is
+            // `more_cv_qualified_references`' answer once the two absorb each
+            // other.
+            auto uncv = [](const Node* n) {
+                while (n && n->kind == NodeKind::QualifiedType
+                       && !n->children.empty() && n->children[0]) {
+                    n = n->children[0].get();
+                }
+                return n;
+            };
             if (p_ref && a_ref) {
                 if (p_ref->children.empty() || a_ref->children.empty()
                     || !p_ref->children[0] || !a_ref->children[0]) {
                     return false;
                 }
-                bp = p_ref->children[0].get();
-                ap = a_ref->children[0].get();
+                bp = uncv(p_ref->children[0].get());
+                ap = uncv(a_ref->children[0].get());
             } else if (one_sided_ref_strip && (p_ref || a_ref)) {
                 // #1612 — /5 and /7 at a REFERENCE-vs-VALUE position
                 // (`bg(C&)` vs `bg(IL<E>)`): the reference is replaced
@@ -15944,13 +15958,6 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                 // the bare `C` it is more specialised than. Only the
                 // second tier of `is_more_specialized` asks for this —
                 // see the note there.
-                auto uncv = [](const Node* n) {
-                    while (n && n->kind == NodeKind::QualifiedType
-                           && !n->children.empty() && n->children[0]) {
-                        n = n->children[0].get();
-                    }
-                    return n;
-                };
                 auto referent = [&](const Node* ref) -> const Node* {
                     if (ref->children.empty() || !ref->children[0])
                         return nullptr;
@@ -15959,6 +15966,9 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                 bp = p_ref ? referent(p_ref) : uncv(bp);
                 ap = a_ref ? referent(a_ref) : uncv(ap);
                 if (!bp || !ap) return false;
+            } else if (!p_ref && !a_ref) {
+                bp = uncv(bp);
+                ap = uncv(ap);
             }
         }
         if (!deduce_pattern(*bp, *ap,
@@ -16114,6 +16124,28 @@ void collect_nttp_placeholders(const Node& n, const Node& params,
 
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
+// [temp.deduct.partial]/9 for two lists that absorb each other: where both have a reference,
+// the referent of `a` has more cv-qualifiers at some position and fewer at none.
+bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::vector<const Node*>& b) {
+    const auto quals = [](const Node* ref) {
+        unsigned q = 0;
+        for (const Node* n = ref->children.empty() ? nullptr : ref->children[0].get();
+             n && n->kind == NodeKind::QualifiedType && !n->children.empty(); n = n->children[0].get())
+            q |= n->keyword_id == KeywordId::Const ? 1u : 2u;
+        return q;
+    };
+    bool more = false;
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        const Node* const ar = top_level_reference(a[i]);
+        const Node* const br = top_level_reference(b[i]);
+        if (!ar || !br) continue;
+        const unsigned aq = quals(ar), bq = quals(br);
+        if ((bq & ~aq) != 0) return false;
+        more = more || aq != bq;
+    }
+    return more;
+}
+
 PartialOrder partial_order(const Node& a, const Node& b,
                            std::size_t call_args, const target::TargetInfo& ti, bool conversion = false) {
     std::vector<const Node*> a_params, b_params;
@@ -16168,6 +16200,12 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // parameters get NO such rule: `f(T*, int = 0)` vs `f(T*, long = 0)`
     // stays unordered (g++ / clang: ambiguous).
     auto both_absorb_verdict = [&]() {
+        // The ranking before this one does not compare the elements of a pack: `f(const T&...)`
+        // beside `f(T&&...)`, which an lvalue prefers, stays equivalent.
+        if (!a_var && !b_var) {
+            if (more_cv_qualified_references(a_params, b_params)) return PartialOrder::AMore;
+            if (more_cv_qualified_references(b_params, a_params)) return PartialOrder::BMore;
+        }
         if (b_unused_pack && !a_unused_pack && !a_var) {
             return PartialOrder::AMore;
         }

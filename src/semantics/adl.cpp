@@ -315,9 +315,8 @@ void collect_from_type(const Node& t,
     }
 }
 
-// Is `t`, behind its references and pointers, a member of a class template
-// specialisation or an alias template: `add_rvalue_reference<S&>::type`? The
-// target of such an alias names the parameters, not the arguments.
+}  // namespace
+
 bool names_alias_with_arguments(const Node& t) {
     const Node* n = &t;
     while ((n->kind == NodeKind::PointerType || n->kind == NodeKind::ReferenceType
@@ -344,8 +343,6 @@ bool names_alias_with_arguments(const Node& t) {
     }
     return decl->kind == NodeKind::UsingAliasDecl;
 }
-
-}  // namespace
 
 AdlAssociated associated_entities(
     const std::vector<const Node*>& args,

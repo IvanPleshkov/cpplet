@@ -2848,6 +2848,14 @@ AssociatedConstraints spec_associated_constraints(const Declaration& spec) {
     return constraint;
 }
 
+// A call `f(...)` of an unqualified name is written in `n`.
+bool writes_unqualified_call(const Node& n) {
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && writes_unqualified_call(*c); });
+}
+
 bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                             const std::vector<const Node*>& requested_args,
                             const SpecMatch& m, bool* undecided) {
@@ -2905,6 +2913,10 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                                  std::string(spec.name).c_str());
                 }
                 return false;
+            }
+            if (a->kind == NodeKind::DecltypeExpr && writes_unqualified_call(*a)) {
+                for (const auto& [name, bound] : m.spec_mapping)
+                    if (bound && request_associated_classes(*bound, st, scope)) *undecided = true;
             }
             // A `decltype` takes no part in deduction; its type, once the
             // parameters are known, has to be the argument

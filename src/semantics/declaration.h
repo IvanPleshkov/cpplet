@@ -382,6 +382,9 @@ struct Declaration {
     // treats it the way it treats any uninstantiated primary — no
     // `ir::Class`, no member Functions.
     bool superseded_pattern_closure = false;
+    // A function that a friend declaration in a class body declares here: with no other
+    // declaration in its namespace, only the objects of that class find it.
+    bool declared_as_friend = false;
     // Resolved `std::coroutine_traits<R, Args…>::promise_type` for a
     // coroutine function. Owned NodePtr (typically a NameRef /
     // QualifiedName / TemplateId). Null when `is_coroutine` is false

@@ -60,6 +60,11 @@ AdlAssociated associated_entities(
     const Scope* call_scope,
     const InstanceRegistry* registry = nullptr);
 
+// Is `t`, behind its references and pointers, a member of a class template
+// specialisation or an alias template: `add_rvalue_reference<S&>::type`? The
+// target of such an alias names the parameters, not the arguments.
+bool names_alias_with_arguments(const Node& t);
+
 // Legacy entry point — returns only the namespace half. Kept for
 // callers that don't (yet) consume the class half.
 std::vector<Scope*> associated_namespaces(

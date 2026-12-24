@@ -1,0 +1,100 @@
+// A call in a requirement whose best candidate is deleted, or that no candidate takes, for
+// arrays, enumerations, specialisations of a template and rvalues ([temp.deduct.general]/8).
+template<class T> T&& dv() noexcept;
+template<class T> struct ar { using type = T; };
+template<class T> typename ar<T>::type dt();
+
+struct R { friend void fr(R) { } };
+struct V : R { int i; };
+enum class En { a };
+struct I { operator int() const { return 3; } };
+namespace y {
+template<class T> struct Bx { friend void hid(Bx&) { } T t; };
+struct Db : Bx<int> { };
+template<class T> int pat(Bx<T>);
+}
+void fr();
+void pat();
+struct Dx;
+
+template<class T> concept Fr = requires { fr(dt<T>()); };
+template<class T> concept Pat = requires { pat(dv<T>()); };
+
+template<class T> void cr(const T&) = delete;
+template<class T> void cr(T);
+template<class T> concept Cr = requires { cr(dv<T>()); };
+
+template<class T> void rr(T&&) = delete;
+template<class T> void rr(T&);
+template<class T> concept Rr = requires { rr(dv<T>()); };
+
+void box(y::Bx<int>&);
+template<class T> concept Box = requires { box(dv<T>()); };
+
+template<class T> void lv(T&);
+template<class T> concept Lv = requires { lv(dv<T>()); };
+
+template<class T, unsigned long N> void bound(T (&)[N]) = delete;
+template<class T> void bound(const T&);
+template<class T> concept Bound = requires { bound(dv<T>()); };
+
+template<class T> void ptr(T*&);
+template<class T> concept Ptr = requires { ptr(dv<T>()); };
+
+void yes(bool);
+template<class T> concept Yes = requires { yes(dv<T>()); };
+
+template<class T> T by();
+template<class T> const T byc();
+template<class T> concept By = requires { by<T>(); };
+template<class T> concept Byc = requires { byc<T>(); };
+template<class T> concept Dt = requires { dt<T>(); };
+template<class T> concept Yest = requires { yes(dt<T>()); };
+template<class T> concept Ptrt = requires { ptr(dt<T>()); };
+
+template<class T, class = void> struct hid_v { static constexpr bool v = false; };
+template<class T> struct hid_v<T, decltype(void(hid(dv<T>())))> { static constexpr bool v = true; };
+
+struct Any { template<class T> Any(T&&) { } Any(const Any&) = default; };
+void any(Any&&);
+template<class T> concept An = requires { any(dv<T>()); };
+void nul(decltype(nullptr)); template<class T> void nul(T&) = delete;
+template<class T> concept Nu = requires { nul(dv<T>()); };
+template<class T> struct Un { T t; };
+template<class T, unsigned long N> void two(T (&&)[N], T (&&)[N]) = delete;
+template<class T> void two(const T&, const T&);
+template<class T, class U> concept Tw = requires { two(dv<T>(), dv<U>()); };
+
+using A = int[2];
+using CA = const int[2];
+
+int main() {
+    if (Fr<V[]>) return 50;
+    if (!Fr<V>) return 51;
+    if (Pat<Dx>) return 52;
+    if (!Pat<y::Bx<Dx*>>) return 53;
+    if (Cr<int> || Cr<int*> || Cr<V>) return 54;   // ambiguous
+    if (Cr<int[2]> || Cr<V[3]>) return 55;         // the array for a reference is no better than its pointer
+    if (Rr<V> || Rr<En> || Rr<int[2]> || Rr<y::Bx<int>>) return 56;
+    if (Rr<const V>) return 57;
+    if (!Rr<V&> || !Rr<En&> || !Rr<int(&)[2]> || !Rr<const y::Bx<int>&>) return 58;
+    if (Box<V&> || Box<En&> || Box<y::Bx<char>&> || Box<int(&)[2]> || Box<y::Bx<int>>) return 59;
+    if (!Box<y::Bx<int>&> || !Box<y::Db&>) return 60;
+    if (Lv<int[2]> || Lv<A> || Lv<V[2]> || Lv<En> || Lv<y::Bx<int>>) return 61;
+    if (!Lv<const int[2]> || !Lv<CA> || !Lv<const V> || !Lv<A&>) return 62;
+    if (Bound<int(&)[2]> || Bound<const V(&)[2]>) return 63;
+    if (!Bound<int> || !Bound<y::Bx<int>>) return 64;
+    if (Ptr<int(&)[2]> || Ptr<int*> || Ptr<V&>) return 65;
+    if (!Ptr<int*&> || !Ptr<V*&>) return 66;
+    if (!Yes<I> || !Yes<int*> || Yes<En> || Yes<V>) return 67;
+    if (hid_v<y::Bx<int>>::v || hid_v<y::Db>::v) return 68;
+    if (!hid_v<y::Bx<char>&>::v || !hid_v<y::Db&>::v) return 69;
+    if (By<int[2]> || By<A> || By<int(int)> || Byc<V[2]> || Dt<A> || Dt<V[]>) return 70;   // no such function
+    if (!By<int(&)[2]> || !By<V> || !Byc<V> || !Dt<V*> || !Dt<int(&&)[2]>) return 71;
+    if (!Yest<const I> || !Yest<I> || Yest<V>) return 72;
+    if (Ptrt<int*> || !Ptrt<int*&>) return 73;
+    if (!An<const Un<int>&> || !An<Un<int>&> || !An<Un<char>> || !An<V&> || !An<int*>) return 74;
+    if (!Nu<const decltype(nullptr)> || !Nu<decltype(nullptr)>) return 75;
+    if (!Tw<CA&, CA> || !Tw<A&, A> || !Tw<A, A&> || Tw<A, A>) return 76;
+    return 42;
+}

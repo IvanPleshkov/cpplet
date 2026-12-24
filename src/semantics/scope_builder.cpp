@@ -6530,6 +6530,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 }
                 if (class_decl && friend_decl) {
                     class_decl->hidden_friends.push_back(friend_decl);
+                    friend_decl->declared_as_friend = true;
                 }
                 if (inline_friend && friend_decl) {
                     // Strict hidden-friend invisibility: pull the

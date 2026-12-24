@@ -1,0 +1,68 @@
+// A reference parameter takes an array as it is, its cv is the cv of the elements, and partial
+// ordering drops the cv of a referent before it compares ([temp.deduct.call]/2, [temp.deduct.partial]/7, /9).
+struct P { int i; };
+template<class T> struct Bx { T t; };
+
+template<class T> int f(T*&) { return 1; }
+int f(...) { return 2; }
+template<class T> int g(T*&&) { return 1; }
+int g(...) { return 2; }
+int k(int*&) { return 1; }
+int k(...) { return 2; }
+
+template<class T> int c(const T&) { return 1; }
+template<class T, unsigned long N> int c(T (&)[N]) { return 2; }
+template<class T> int d(const T&) { return 1; }
+template<class T, unsigned long N> int d(const T (&)[N]) { return 2; }
+template<class T> int e(T&) { return 1; }
+template<class T> int e(const T&) { return 2; }
+
+template<class T> int q(T&) { return 1; }
+int q(...) { return 2; }
+template<class T, unsigned long N> int h(T (&)[N]) { return 1; }
+int h(...) { return 2; }
+
+template<class T> int m(T&&) { return 1; }
+template<class T> int m(const T&) { return 2; }
+int fun(int i) { return i; }
+template<class F> int w(F*&) { return 1; }
+int w(...) { return 2; }
+
+using A = int[2];
+
+// The top-level cv of a parameter taken by value is neither deduced nor compared.
+template<class T> int by(const T) { return 1; }
+template<class T> int by(T*, int = 0) { return 2; }
+template<class T> int pass(const T& t) { return by(t); }
+template<class T> int o(Bx<T>) { return 1; }
+template<class T> int o(const T) { return 2; }
+// No lvalue for `T&&`, whatever the array is called.
+template<class T, unsigned long N> int r(T (&&)[N], T (&&)[N]) { return 1; }
+template<class T> int r(const T&, const T&) { return 2; }
+using CA = const int[2];
+CA one = {1, 2};
+CA& lv() { return one; }
+CA&& xv() { return static_cast<CA&&>(one); }
+
+int main() {
+    int a[2]{};
+    const int ca[2]{};
+    P p[2]{};
+    const P cp[3]{};
+    int* i = a;
+    if (f(a) != 2 || f(i) != 1) return 50;
+    if (g(a) != 2 || g(+a) != 1) return 51;
+    if (k(a) != 2 || k(i) != 1) return 52;
+    if (c(ca) != 2 || c(cp) != 2) return 53;
+    if (c(a) != 2 || c(p) != 2) return 54;
+    if (d(ca) != 2 || d(cp) != 2 || d(a) != 2) return 55;
+    if (e(ca) != 2 || e(a) != 1) return 56;
+    if (q(static_cast<A&&>(a)) != 2 || q(a) != 1) return 57;
+    if (h(static_cast<A&&>(a)) != 2 || h(a) != 1) return 58;
+    if (m(static_cast<const P&&>(cp[0])) != 1 || m(cp[0]) != 2 || m(p[0]) != 1) return 59;
+    if (w(fun) != 2) return 60;
+    if (pass(ca) != 2 || pass("ab") != 2 || pass(3) != 1) return 61;
+    if (o(Bx<int>{1}) != 1 || o(1) != 2) return 62;
+    if (r(lv(), xv()) != 2 || r(xv(), lv()) != 2 || r(xv(), xv()) != 1) return 63;
+    return 42;
+}

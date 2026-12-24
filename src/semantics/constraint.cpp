@@ -2054,13 +2054,15 @@ ConstraintResult eval_requires_expr(const Node& re,
         // an object whose type supplies nothing to call (`f(1)` on a
         // class without `operator()`, on an `int`). Every other call
         // keeps the permissive default.
+        bool waits = false;
         if (e.kind == NodeKind::CallExpr && e.children.size() == 2
             && e.children[0]
             && (call_provably_has_no_viable_candidate(
-                    st, e, const_cast<Scope*>(eval_scope), definition_scope)
+                    st, e, const_cast<Scope*>(eval_scope), definition_scope, &waits)
                 || object_call_provably_ill_formed(st, e, eval_scope))) {
             return false;
         }
+        req_undecided |= waits;
         if (e.kind == NodeKind::CallExpr
             && call_braced_initialization_error(st, e,
                                                 const_cast<Scope*>(eval_scope))) {
