@@ -2368,7 +2368,13 @@ const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& m
         const LookupResult res = lookup_visible_at(st, req, tu_order);
         if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
         d = res.candidates.front();
-        if (d->kind == DeclKind::Variable && !crossing_needs_capture(d)) return d;
+        if (d->kind == DeclKind::Variable && !crossing_needs_capture(d)) {
+            // In a template it may have a value for an instance only: the
+            // closure of the instance asks again there.
+            for (const Scope* s = d->owning_scope; s; s = s->parent)
+                if (s->kind == ScopeKind::TemplateParams) return nullptr;
+            return d;
+        }
     }
     return nullptr;
 }
