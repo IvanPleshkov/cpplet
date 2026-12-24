@@ -2343,6 +2343,12 @@ struct Function {
     // using-declaration's — `Lowerer::report_inaccessible_ctor_pick`
     // reads it.
     const Function* inherited_from = nullptr;
+    // #3334 — on an inherited constructor: another one the class inherits
+    // with the same parameter types and no rule of [over.match.best] orders
+    // the two (`using A::A; using B::B;` over `A(int)` and `B(int)`).
+    // Declaring both is fine; an initialisation that selects this one is
+    // ambiguous (`Lowerer::report_ambiguous_inherited_ctor_pick`).
+    const Function* ambiguous_with = nullptr;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

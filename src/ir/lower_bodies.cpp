@@ -1193,6 +1193,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // declared-only / defaulted target has no body for the
             // runtime to enter.
             if (target == &fn) target = nullptr;
+            if (target) report_ambiguous_inherited_ctor_pick(*delegating_mi, *target,
+                                                             arg_irs.size());
             if (!target && dpick.ambiguous) {
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(hard_placeholder(
@@ -1357,6 +1359,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 vb_block->children.push_back(ambiguous_base_init(vb, *src));
                 continue;
             }
+            if (fc) report_ambiguous_inherited_ctor_pick(*src, *fc, arg_irs.size());
             // #2300 T7d-3 — `: V()` VALUE-initialises the virtual base as
             // Phase 2 does a non-virtual one ([dcl.init]/9): with no
             // user-provided default constructor, zero-initialisation of its
@@ -1467,6 +1470,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 ambiguous_base_init(base, *src_for_call));
             continue;
         }
+        if (base_ctor) report_ambiguous_inherited_ctor_pick(*src_for_call, *base_ctor,
+                                                            arg_irs.size());
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
         // base is ill-formed; the call below would silently drop it.
         if (!base_ctor && mem_init && mem_init->children.size() >= 2

@@ -1424,6 +1424,13 @@ bool class_is_base_of(const Class* base, const Class* derived) {
     return class_has_base(derived, base);
 }
 
+// Contract in callable_select.h.
+const Function& declared_constructor(const Function& ctor) {
+    const Function* f = &ctor;
+    while (f->inherited_from) f = f->inherited_from;
+    return *f;
+}
+
 // [over.match.funcs.general]/9 — contract in callable_select.h.
 bool inherited_ctor_excluded_for_one_argument(const Class* base,
                                               const Class* derived,
@@ -1437,6 +1444,15 @@ bool inherited_ctor_excluded_for_one_argument(const Class* base,
     if (!p) return false;
     return (p == base || class_is_base_of(base, p))
         && (p == derived || class_is_base_of(p, derived));
+}
+
+bool inherited_ctor_excluded_for_one_argument(const Function& ctor,
+                                              const Class* derived) {
+    const Function& d = declared_constructor(ctor);
+    return d.owning_class && d.owning_class != derived && d.params.size() >= 2
+        && d.params[1] && ctor_accepts_arity(d, 1)
+        && inherited_ctor_excluded_for_one_argument(d.owning_class, derived,
+                                                    d.params[1]->type);
 }
 
 // #2631 review r1 — does the single clause `x` (of type `et`) provably
@@ -2985,6 +3001,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // a non-ctor path, and the local was stored as a scalar
         // FloatConst (CB-46).
         if (!ctor_accepts_arity(*m, arg_types.size())) continue;
+        if (arg_types.size() == 1 && m->inherited_from
+            && inherited_ctor_excluded_for_one_argument(*m, cls)) {
+            continue;
+        }
         int sum = 0;
         bool reject = false;
         std::vector<int> per_arg(arg_types.size(), 0);
@@ -3153,13 +3173,19 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // #3223 r2 — [over.match.best.general]/2.7: otherwise equal, a
         // constructor of `cls` itself (a written or implicit one) beats a
         // constructor inherited from a base (`using B::B;`,
-        // `Function::inherited_from`) when, for every argument, the
+        // `Function::inherited_from`), and one inherited from a class beats
+        // one of that class's own base, when, for every argument, the
         // corresponding parameters of the two have the same type. Once an
         // inherited constructor's default arguments count (#3223), `D(int)`
         // ties `B(int, int = 0)` for `D d(1)` and `E`'s implicit `E()`
         // ties `C(int = 4)` for `E e;` — both decided here, nothing else.
-        auto own_beats_inherited = [&](const Scored& a, const Scored& b) {
-            if (a.fn->inherited_from || !b.fn->inherited_from) return false;
+        auto better_binding = [&](const Scored& a, const Scored& b) {
+            return a.per_arg == b.per_arg
+                && udc_ref_binding_better(ti, *a.fn, *b.fn, arg_types,
+                                          arg_is_const, veto,
+                                          standard_orderings);
+        };
+        auto same_ir_params = [&](const Scored& a, const Scored& b) {
             if (a.per_arg != b.per_arg) return false;
             for (std::size_t i = 0; i < arg_types.size(); ++i) {
                 const std::size_t p = i + 1;    // params[0] is `this`
@@ -3171,23 +3197,47 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             }
             return true;
         };
+        auto own_beats_inherited = [&](const Scored& a, const Scored& b) {
+            if (!b.fn->inherited_from) return false;
+            return (!a.fn->inherited_from
+                    || class_is_base_of(declared_constructor(*b.fn).owning_class,
+                                        declared_constructor(*a.fn).owning_class))
+                && same_ir_params(a, b) && !better_binding(b, a);
+        };
+        // #3331 — two inherited constructors whose parameters differ in what
+        // the IR type leaves out (`A1(const int&)`, `A2(int&)`), and no
+        // ordering found: the first one stands for both, as it did when the
+        // class kept only one of them.
+        auto stands_for = [&](const Scored& a, const Scored& b) {
+            return a.fn->inherited_from && b.fn->inherited_from
+                && a.fn->params.size() == b.fn->params.size()
+                && same_ir_params(a, b) && !better_binding(b, a);
+        };
         const Scored* winner = nullptr;
         for (const Scored* a : tied) {
             bool beats_all = true;
             for (const Scored* b : tied) {
                 if (a == b) continue;
-                if (own_beats_inherited(*a, *b)) continue;
-                if (a->per_arg != b->per_arg
-                    || !udc_ref_binding_better(ti, *a->fn, *b->fn, arg_types,
-                                               arg_is_const, veto,
-                                               standard_orderings)) {
+                if (own_beats_inherited(*a, *b) || better_binding(*a, *b)) continue;
+                if (!stands_for(*a, *b)) {
                     beats_all = false;
                     break;
                 }
             }
             if (beats_all) { winner = a; break; }
         }
-        if (winner) return winner->fn;
+        if (winner) {
+            // #3334 — `explicit A(int)` and `B(int)` are both kept, for a
+            // copy-initialisation sees the second alone; with both in play
+            // the marked one says that the call is ambiguous.
+            for (const Scored* b : tied)
+                if (b != winner && b->fn->ambiguous_with
+                    && !winner->fn->ambiguous_with && stands_for(*winner, *b)
+                    && !better_binding(*winner, *b)
+                    && !own_beats_inherited(*winner, *b))
+                    return b->fn;
+            return winner->fn;
+        }
         if (veto && standard_orderings) {
             std::vector<Function*> fns;
             for (const Scored* c : tied) fns.push_back(c->fn);

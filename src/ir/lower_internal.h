@@ -3647,6 +3647,13 @@ private:
     void report_inaccessible_ctor_pick(const Node& site, const Function& ctor,
                                        const Class* cls,
                                        const char* what = nullptr);
+    // #3334 — `ctor`, selected at `site` for `args` arguments, is one of two
+    // inherited constructors no rule orders (`Function::ambiguous_with`):
+    // reports it, once. `D d;` through `A(int = 0)` and `B(int = 0)` stays
+    // accepted: g++ rejects it, clang does not.
+    void report_ambiguous_inherited_ctor_pick(const Node& site,
+                                              const Function& ctor,
+                                              std::size_t args);
     // Its verdict from an explicit context `from`: the Declaration of the
     // constructor `ctor` names (an inherited one's base constructor) when
     // it is provably inaccessible there, else null (#2956).

@@ -1,0 +1,40 @@
+// A copy or move constructor of a base is no candidate for one argument
+// ([over.match.funcs.general]/9), so it is no rival of `A(const B&)`.
+struct B { int v = 1; B() {} B(const B&) : v(2) {} };
+struct A { int k = 0; A() {} A(const B&) : k(7) {} };
+struct D : A, B { using A::A; using B::B; };
+struct R : B, A { using B::B; using A::A; };
+template <class X, class Y> struct Both : X, Y { using X::X; using Y::Y; };
+
+struct NoCopy { int v = 1; NoCopy() {} NoCopy(const NoCopy&) = delete; };
+struct FromNoCopy { int k = 0; FromNoCopy(const NoCopy&) : k(7) {} };
+struct DN : FromNoCopy, NoCopy { using FromNoCopy::FromNoCopy; using NoCopy::NoCopy; };
+
+struct M { int v = 1; M() {} M(M&&) : v(2) {} M(const M&) : v(3) {} };
+struct AM { int k = 0; AM(M&&) : k(7) {} AM(const M&) : k(8) {} };
+struct DM : AM, M { using AM::AM; using M::M; };
+
+struct Base { int v = 0; Base() = default; Base(const Base&) = default; Base(int x) : v(x) {} };
+struct Wrap { int w = 0; Wrap() = default; Wrap(const Base& b) : w(b.v) {} };
+struct DB : Wrap, Base { using Wrap::Wrap; using Base::Base; };
+
+// With a default argument the copy constructor is a candidate for two
+// arguments only.
+struct B2 { int v = 1; B2() {} B2(const B2&, int = 0) : v(2) {} };
+struct A2 { int k = 0; A2() {} A2(const B2&, int = 0) : k(7) {} };
+struct D2 : A2, B2 { using A2::A2; using B2::B2; };
+struct R2 : B2, A2 { using B2::B2; using A2::A2; };
+
+int main() {
+    B b;
+    D d(b); if (d.k != 7 || d.v != 1) return 50;
+    R r(b); if (r.k != 7 || r.v != 1) return 51;
+    Both<A, B> t(b); Both<B, A> u{b}; if (t.k != 7 || u.k != 7) return 52;
+    D c = b; D dd(d); if (c.k != 7 || dd.k != 7 || dd.v != 2) return 53;
+    NoCopy n; DN dn(n); if (dn.k != 7) return 54;
+    M m; DM e(m); DM f(static_cast<M&&>(m)); if (e.k != 8 || f.k != 7) return 55;
+    Base x(3); DB g(x); DB h(4); DB i = x;
+    if (g.w != 3 || g.v != 0 || h.v != 4 || i.w != 3) return 56;
+    B2 b2; D2 d2(b2); R2 r2(b2); if (d2.k != 7 || d2.v != 1 || r2.k != 7 || r2.v != 1) return 57;
+    return 42;
+}

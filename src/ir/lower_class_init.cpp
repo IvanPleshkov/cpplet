@@ -6989,8 +6989,10 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // selected ([over.match]/3), here for every route that shares this
     // selector: a declared object, `T(args)`, a namespace-scope object or
     // NSDMI, and a member's mem-initializer.
-    if (check_access && out.ctor)
+    if (check_access && out.ctor) {
         report_inaccessible_ctor_pick(loc_src, *out.ctor, cls);
+        report_ambiguous_inherited_ctor_pick(loc_src, *out.ctor, arg_types.size());
+    }
     out.ambiguous = !out.ctor && tied;
     return out;
 }
@@ -7671,6 +7673,33 @@ const Declaration* Lowerer::ctor_pick_provably_inaccessible(
         return nullptr;
     }
     return decl;
+}
+
+// #3334 — see the header.
+void Lowerer::report_ambiguous_inherited_ctor_pick(const Node& site,
+                                                   const Function& ctor,
+                                                   std::size_t args) {
+    if (args == 0 || !ctor.ambiguous_with || !ctor.owning_class
+        || constexpr_if_depth_ != 0
+        || (args == 1 && callable_select::inherited_ctor_excluded_for_one_argument(
+                             *ctor.ambiguous_with, ctor.owning_class))
+        || !deleted_call_reported_.insert(NodeKey{&site}).second)
+        return;
+    std::string msg = "call to constructor of class '";
+    msg.append(ctor.owning_class->name);
+    const Function& a = callable_select::declared_constructor(ctor);
+    const Function& b = callable_select::declared_constructor(*ctor.ambiguous_with);
+    if (&a == &b) {
+        msg += "' is ambiguous: it is inherited from two base class subobjects of type '";
+        msg.append(a.owning_class->name);
+    } else {
+        msg += "' is ambiguous: constructors with the same parameters are inherited from '";
+        msg.append(a.owning_class->name);
+        msg += "' and '";
+        msg.append(b.owning_class->name);
+    }
+    msg += "'";
+    report_lowering_error(diag_loc(site), std::move(msg));
 }
 
 void Lowerer::report_inaccessible_ctor_pick(const Node& site,
@@ -9163,7 +9192,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         && template_ctor_needs_arg_conversion(ctor, arg_types)) {
         ctor_needs_conversion = true;
     }
-    if (check_access) report_inaccessible_ctor_pick(init_list, *ctor, member_cls);
+    if (check_access) {
+        report_inaccessible_ctor_pick(init_list, *ctor, member_cls);
+        report_ambiguous_inherited_ctor_pick(init_list, *ctor, arg_types.size());
+    }
     // Declared-only (`C();`) and body-less defaulted ctors have no
     // executable body — bail so the caller falls back. A `CtorDef`
     // with real source IS callable even though `ctor->body` is still

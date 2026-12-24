@@ -1501,6 +1501,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (ok && ctor) {
                 // #2940 — the selected constructor's access.
                 report_inaccessible_ctor_pick(n, *ctor, cls);
+                report_ambiguous_inherited_ctor_pick(n, *ctor, arg_irs.size());
                 if (callable_select::is_deleted_function(ctor)) {   // #1337 landing (see the heap twin)
                     report_deleted_ctor_pick(n, *ctor);
                     if (!lowering_error_defers()) {
@@ -2415,6 +2416,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (ctor) {
                 // #2940 — the selected constructor's access.
                 report_inaccessible_ctor_pick(n, *ctor, cls);
+                report_ambiguous_inherited_ctor_pick(n, *ctor, arg_irs.size());
                 // #1337 landing — a DELETED constructor is never called:
                 // with the implicit copy/move constructors now RECORDED
                 // as deleted (a body-less Function), this arm would hand
@@ -2709,6 +2711,7 @@ IrNodePtr Lowerer::emit_ctor_prvalue(const Node& n, TypePtr cls_type,
                                      const std::vector<const Node*>& arg_asts,
                                      bool needs_conversion) {
     report_inaccessible_ctor_pick(n, *ctor, cls_type->class_def);   // #2940
+    report_ambiguous_inherited_ctor_pick(n, *ctor, arg_irs.size());
     build_deferred_brace_args(arg_irs, arg_asts, *ctor);
     // #630 — this slot backs a materialised temporary
     // (`f(T(41))`), not a named local: `is_temp` is what
@@ -7430,6 +7433,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // variable, a returned operand — asks the shared #2940 check. The
     // conversion is still built, so the tree stays well-formed for the
     // lowering gate that rejects the program.
+    report_ambiguous_inherited_ctor_pick(src, *ctor, 1);
     if (!callee) {
         report_inaccessible_ctor_pick(src, *ctor, class_t->class_def,
                                       "selected implicit conversion is inaccessible");

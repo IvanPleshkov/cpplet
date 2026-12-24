@@ -2053,6 +2053,97 @@ std::vector<Function*> inherited_from_virtual_bases(const Function& f) {
     return out;
 }
 
+// The type the declaration of parameter `p` spells, as [dcl.fct]/5 reads
+// it: no top-level cv, an array or a function is a pointer. Unlike the IR
+// type it tells `const int&` from `int&`. False when it cannot be spelled.
+bool spelled_parameter_type(const Variable& p, const target::TargetInfo& ti,
+                            std::string& out) {
+    const Node* t = p.ast_back && !p.ast_back->children.empty()
+                        ? p.ast_back->children[0].get() : nullptr;
+    for (int hop = 0; t && hop < 32; ++hop) {
+        const Node* next = t->kind == NodeKind::QualifiedType && !t->children.empty()
+                               ? t->children[0].get()
+                               : value_category::alias_hop_through_pin(t);
+        if (!next) break;
+        t = next;
+    }
+    if (!t) return false;
+    std::string prefix;
+    if (t->kind == NodeKind::ReferenceType) {
+        prefix = t->punct_id == PunctuatorId::LogicalAnd ? "&&" : "&";
+    } else if (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType
+               || t->kind == NodeKind::FunctionType) {
+        prefix = "*";
+    }
+    if (!prefix.empty() && t->kind != NodeKind::FunctionType) {
+        if (t->children.empty() || !t->children[0]) return false;
+        t = t->children[0].get();
+    }
+    if (!canonical::spell(*t, canonical::registry_key(ti), out)) return false;
+    out.insert(0, prefix);
+    return true;
+}
+
+// Do two constructors have the same parameter types? `Unknown`: the IR
+// types are the same and nothing more can be said — a constructor template's
+// specialisation, a spelling that cannot be read, or one with an ellipsis.
+enum class SameParams { No, Unknown, Yes };
+
+SameParams same_ctor_parameters(const Function& a, const Function& b,
+                                const target::TargetInfo& ti) {
+    if (a.params.size() != b.params.size()) return SameParams::No;
+    for (std::size_t i = 1; i < a.params.size(); ++i) {
+        if (!a.params[i] || !b.params[i]
+            || a.params[i]->type != b.params[i]->type)
+            return SameParams::No;
+    }
+    const Function& da = callable_select::declared_constructor(a);
+    const Function& db = callable_select::declared_constructor(b);
+    if (da.is_template_instance || db.is_template_instance
+        || callable_select::ctor_has_c_ellipsis(da)
+        || callable_select::ctor_has_c_ellipsis(db))
+        return SameParams::Unknown;
+    SameParams out = SameParams::Yes;
+    for (std::size_t i = 1; i < a.params.size(); ++i) {
+        std::string sa, sb;
+        if (!a.params[i]->type
+            || !spelled_parameter_type(*a.params[i], ti, sa)
+            || !spelled_parameter_type(*b.params[i], ti, sb))
+            out = SameParams::Unknown;
+        else if (sa != sb)
+            return SameParams::No;
+    }
+    return out;
+}
+
+// Which of two inherited constructors with the same parameter types
+// [over.match.best]/2 prefers. `Unknown` when a constraint may decide.
+enum class InheritedOrder { First, Second, Same, Neither, Unknown };
+
+InheritedOrder order_inherited_ctors(const Class& c, const Function& a,
+                                     const Function& b) {
+    const Function& da = callable_select::declared_constructor(a);
+    const Function& db = callable_select::declared_constructor(b);
+    for (const Function* f : {&da, &db})
+        if (!f->owning_class || !f->ast_back
+            || !semantics::is_ctor_node(*f->ast_back)
+            || has_requires_clause(*f->ast_back))
+            return InheritedOrder::Unknown;
+    if (&da == &db) {
+        // One constructor inherited over two paths: of one subobject when
+        // its class is a virtual base; else [class.inhctor.init]/2.
+        const auto& vs = c.virtual_subobjects;
+        return std::find(vs.begin(), vs.end(), da.owning_class) != vs.end()
+                   ? InheritedOrder::Same : InheritedOrder::Neither;
+    }
+    // /2.7 — the constructor of the derived class.
+    if (callable_select::class_is_base_of(db.owning_class, da.owning_class))
+        return InheritedOrder::First;
+    if (callable_select::class_is_base_of(da.owning_class, db.owning_class))
+        return InheritedOrder::Second;
+    return InheritedOrder::Neither;
+}
+
 // The call an inherited constructor makes for the base at a slot: to the
 // constructor it stands for, or to the virtual base's own when given.
 using InheritedCall = std::function<IrNodePtr(std::size_t, Function*)>;
@@ -7989,24 +8080,42 @@ void Lowerer::synthesize_implicit_constructors() {
                            base, c, bc->params[1]->type)) {
                     continue;
                 }
-                // A derived ctor with the same signature hides the
-                // inherited one ([class.inhctor.init]/2); so does an
-                // already-synthesized inherited ctor from another
-                // base, which keeps the set unambiguous.
+                // A constructor of the class itself with the same
+                // parameter types hides the inherited one
+                // ([namespace.udecl]/14). Of two inherited ones the
+                // better by [over.match.best]/2.7 stays, or the first
+                // (`ambiguous_with`, below, says when no rule orders
+                // them). Both stay where the parameters are proven to
+                // differ (#3331: `A1(const int&)`, `A2(int&)`), and where
+                // only the one that would go can be copy-initialised from.
                 bool hidden = false;
-                for (Function* m : c->methods) {
+                for (std::size_t mi = 0; mi < c->methods.size() && !hidden; ++mi) {
+                    Function* m = c->methods[mi];
                     if (!m || m->owning_class != c) continue;
                     if (!m->is_constructor) continue;
-                    if (m->params.size() != bc->params.size()) continue;
-                    bool same = true;
-                    for (std::size_t i = 1; i < m->params.size(); ++i) {
-                        if (!m->params[i] || !bc->params[i]
-                            || m->params[i]->type != bc->params[i]->type) {
-                            same = false;
-                            break;
+                    const SameParams same =
+                        same_ctor_parameters(*m, *bc, module_->target.info);
+                    if (same == SameParams::No) continue;
+                    if (same == SameParams::Yes && m->inherited_from) {
+                        const InheritedOrder order = order_inherited_ctors(*c, *m, *bc);
+                        if (order == InheritedOrder::Second
+                            && (m->is_explicit || !bc->is_explicit)) {
+                            c->methods.erase(c->methods.begin()
+                                             + static_cast<std::ptrdiff_t>(mi--));
+                            continue;
                         }
+                        if (m->is_explicit != bc->is_explicit
+                            && (order == InheritedOrder::Neither
+                                || order == InheritedOrder::Second
+                                || (order == InheritedOrder::First && m->is_explicit)))
+                            continue;
+                        // `A(const B&, int = 0)` and `B(const B&, int = 0)`:
+                        // only the first is called with one argument.
+                        if (callable_select::inherited_ctor_excluded_for_one_argument(*m, c)
+                            != callable_select::inherited_ctor_excluded_for_one_argument(*bc, c))
+                            continue;
                     }
-                    if (same) { hidden = true; break; }
+                    hidden = true;
                 }
                 if (hidden) continue;
 
@@ -8015,6 +8124,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 fn->return_type = module_->types.void_t();
                 fn->is_constructor = true;
                 fn->inherited_from = bc;   // #2927
+                fn->ambiguous_with = bc->ambiguous_with;   // `using D::D;`
                 // #3124 — the candidate a using-declarator adds IS the
                 // base constructor ([namespace.udecl]/16), so the
                 // forwarder answers the pickers' two questions about
@@ -8118,6 +8228,43 @@ void Lowerer::synthesize_implicit_constructors() {
                                        nullptr, md, base, &forward,
                                        /*keep_trivial=*/false, &vbases);
                 if (raw->body) raw->synth_default_ctor_body = true;  // #787
+            }
+        }
+        // #3334 — the inherited constructors whose selection is ambiguous. A
+        // deleted constructor of a base counts, although it has no forwarder
+        // ([dcl.fct.def.delete]/2). An `explicit` rival does not count
+        // against a converting constructor: `D d = 1;` never sees it. Nor
+        // does one that no call of its arity can select: a copy or move
+        // constructor of `B` in `struct D : A, B` with `A(const B&)`.
+        for (const auto& ch : class_body->children) {
+            if (!ch || ch->kind != NodeKind::UsingDecl) continue;
+            Class* base = inherited_ctor_base(c, *ch);
+            if (!base || base_slot_of(c, base) == SIZE_MAX) continue;
+            for (Function* m : c->methods) {
+                if (!m || m->owning_class != c || !m->inherited_from
+                    || m->inherited_from->owning_class == base)
+                    continue;
+                // A rival of every call goes before one of calls with more
+                // than one argument.
+                if (m->ambiguous_with
+                    && !callable_select::inherited_ctor_excluded_for_one_argument(
+                           *m->ambiguous_with, c))
+                    continue;
+                for (const Function* bc : base->methods) {
+                    if (bc && bc->owning_class == base && bc->is_constructor
+                        && (m->is_explicit || !bc->is_explicit)
+                        && same_ctor_parameters(*m, *bc, module_->target.info)
+                               == SameParams::Yes
+                        && order_inherited_ctors(*c, *m, *bc)
+                               == InheritedOrder::Neither) {
+                        const bool excluded =
+                            callable_select::inherited_ctor_excluded_for_one_argument(*bc, c);
+                        if (excluded && (m->ambiguous_with || bc->params.size() == 2))
+                            continue;
+                        m->ambiguous_with = bc;
+                        break;
+                    }
+                }
             }
         }
     };

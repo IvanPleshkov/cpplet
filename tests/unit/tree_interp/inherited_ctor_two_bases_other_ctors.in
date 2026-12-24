@@ -1,0 +1,35 @@
+// #3331, #3334: the other constructors of such a class, a discarded statement,
+// a noexcept function pointer, class references.
+#include <string>
+#include <vector>
+#include <type_traits>
+int w = 0;
+struct A { A() {} A(int) { w = 1; } A(const char*) { w = 3; } A(int, int) { w = 5; } };
+struct B { B() {} B(int) { w = 2; } B(double) { w = 4; } B(void(*)(int)) { w = 6; } };
+struct D : A, B { using A::A; using B::B; };
+template<class T> int pick(T t) { if constexpr (sizeof(T) == 1000) { D d(1); return 7; } else { D d(t); return w; } }
+void fn(int) {}
+struct C1 { C1() {} C1(void (*)(int)) { w = 1; } };
+struct C2 { C2() {} C2(void (*)(int) noexcept) { w = 2; } };
+struct F : C1, C2 { using C1::C1; using C2::C2; };
+void fne(int) noexcept {}
+struct S1 { S1() {} S1(const std::string&) { w = 1; } };
+struct S2 { S2() {} S2(std::string&) { w = 2; } };
+struct S : S1, S2 { using S1::S1; using S2::S2; };
+int main() {
+    D d; D a("x"); if (w != 3) return 50;
+    D b(2.5); if (w != 4) return 51;
+    D c(1, 2); if (w != 5) return 52;
+    if (pick("q") != 3) return 53;
+    D e(fn); if (w != 6) return 54;
+    D copy = e; D mv = static_cast<D&&>(copy); (void)mv;
+    F f(fn); if (w != 1) return 55;
+    F f2(fne); if (w != 2) return 56;
+    std::string s = "a"; const std::string cs = "b";
+    S x(s); if (w != 2) return 57;
+    S y(cs); if (w != 1) return 58;
+    S z("lit"); if (w != 1) return 59;
+    std::vector<S> v; v.emplace_back(s); if (w != 2) return 60;
+    v.push_back(S(cs)); if (w != 1) return 61;
+    return 42;
+}

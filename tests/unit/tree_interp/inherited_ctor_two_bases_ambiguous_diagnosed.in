@@ -1,0 +1,53 @@
+// #3334: no rule orders two constructors with the same parameters inherited from
+// unrelated bases; selecting one is ambiguous, one error a line.
+struct A { A() {} A(int) {} A(void (*)(int)) {} A(const int*) {} };
+struct B { B() {} B(int) {} B(void(int)) {} B(const int[]) {} };
+struct D : A, B { using A::A; using B::B; };
+struct H : D { using D::D; };
+struct E : A { using A::A; };
+struct F : A { using A::A; };
+struct G : E, F { using E::E; using F::F; };
+struct X { X() {} explicit X(int) {} };
+struct Y : X, B { using X::X; using B::B; };
+struct Z { Z() {} Z(int) = delete; };
+struct Q : B, Z { using B::B; using Z::Z; };
+template <class T> struct TA { TA() {} TA(T) {} };
+template <class T> struct TB { TB() {} TB(T) {} };
+template <class T> struct TD : TA<T>, TB<T> { using TA<T>::TA; using TB<T>::TB; };
+void h(int) {}
+void take(D) {}
+struct M { D d; M() : d(1) {} };
+struct N : D { N() : D(1) {} };
+D global(1);
+D ret() { return 1; }
+// A constructor of the base from the base itself is a rival when the call has
+// two arguments, or when its parameter is a base of that base.
+struct Rt { int r = 0; };
+struct Cp : Rt { Cp() {} Cp(const Cp&, int) {} Cp(const Rt&) {} };
+struct Ac { Ac() {} Ac(const Cp&, int) {} Ac(const Rt&) {} };
+struct Dc : Ac, Cp { using Ac::Ac; using Cp::Cp; };
+int main() {
+    Cp cp;
+    Dc dc1(cp, 1);
+    Dc dc2(cp);
+    int a[2] = {};
+    D d1(1);
+    D d2 = 1;
+    D d3{1};
+    D d4(h);
+    D d5(a);
+    delete new D(1);
+    (void)D(1);
+    take(1);
+    d1 = 1;
+    H h1(1);
+    G g1(1);
+    Y y1(1);
+    Y y2 = 1;          // B(int): the explicit one is no candidate
+    Q q1(1);
+    TD<int> t1(1);
+    D fine;
+    M m;
+    N n;
+    ret();
+}

@@ -1,0 +1,17 @@
+// #3334: no ambiguity where a constraint or a template decides.
+int w = 0;
+template<class T> concept Small = sizeof(T) <= 4;
+template<class T> struct A { A() {} A(T) requires Small<T> { w = 1; } };
+template<class T> struct B { B() {} B(T) { w = 2; } };
+struct D : A<int>, B<int> { using A<int>::A; using B<int>::B; };
+struct TA { TA() {} template<class T> TA(T) { w = 3; } };
+struct TB { TB() {} TB(int) { w = 4; } };
+struct T1 : TA, TB { using TA::TA; using TB::TB; };
+struct T2 : TB, TA { using TB::TB; using TA::TA; };
+int main() {
+    D d(1); if (w != 1) return 50;
+    T1 t(1); if (w != 4) return 51;
+    T2 u(1); if (w != 4) return 52;
+    T1 t3('c'); if (w != 3) return 53;
+    return 42;
+}

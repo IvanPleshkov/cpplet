@@ -1,0 +1,34 @@
+// #3331, #3334: of two constructors with the same parameters the derived class's
+// wins ([over.match.best]/2.7), one of a shared virtual base is one, an explicit
+// one is no candidate of a copy-initialisation, an own one hides both.
+int w = 0; int n = 0;
+struct A { A() { w += 100; } A(int) { ++n; w = 1; } };
+struct B1 : virtual A { using A::A; B1() {} B1(int) { w = 2; } };
+struct D : virtual A, B1 { using A::A; using B1::B1; };
+struct D2 : B1, virtual A { using B1::B1; using A::A; };
+struct M1 : virtual A { using A::A; };
+struct M2 : virtual A { using A::A; };
+struct V : M1, M2 { using M1::M1; using M2::M2; };
+struct E1 { E1() {} explicit E1(int) { w = 1; } };
+struct E2 { E2() {} E2(int) { w = 2; } };
+struct X : E1, E2 { using E1::E1; using E2::E2; };
+struct Y : E2, E1 { using E2::E2; using E1::E1; };
+struct Z : E1, E2 { using E1::E1; using E2::E2; Z(int) { w = 3; } };
+struct P { P() {} P(int) { w = 1; } };
+struct Q : P { using P::P; explicit Q(int) { w = 2; } };
+struct R : P { using P::P; R(int, int = 0) { w = 3; } };
+struct S1 : P { S1() {} explicit S1(int) { w = 4; } };
+int take(X) { return w; }
+int main() {
+    D d(1); if (w != 2) return 50;
+    D2 d2(1); if (w != 2) return 51;
+    n = 0; w = 0; V v(1); if (w != 1 || n != 1) return 52;
+    X x = 1; if (w != 2) return 53;
+    Y y = 1; if (w != 2) return 54;
+    w = 0; if (take(3) != 2) return 55;
+    Z z(1); if (w != 3) return 56;
+    Z z2 = 1; if (w != 3) return 57;
+    Q q(1); if (w != 2) return 58;
+    R r(1); if (w != 3) return 59;
+    return 42;
+}

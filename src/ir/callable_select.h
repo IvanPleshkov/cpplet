@@ -630,6 +630,10 @@ bool class_declares_conversion_template(const Class* cls, int depth = 0,
                                         bool class_yielding_only = false);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
+// The constructor `ctor` names in the end: an inherited constructor stands
+// for the one its base declares, through any number of using-declarations
+// (`Function::inherited_from`); any other is itself.
+const Function& declared_constructor(const Function& ctor);
 
 // [over.match.funcs.general]/9: "A constructor inherited from class type
 // C that has a first parameter of type 'reference to cv1 P' (including
@@ -645,6 +649,10 @@ bool class_is_base_of(const Class* base, const Class* derived);
 bool inherited_ctor_excluded_for_one_argument(const Class* base,
                                               const Class* derived,
                                               TypePtr first_param);
+// The same of `ctor`, a constructor `derived` inherits or one of a base's
+// that it would: may it be called with one argument, and never is?
+bool inherited_ctor_excluded_for_one_argument(const Function& ctor,
+                                              const Class* derived);
 
 // #2283 / #1116 — the cv-qualifiers the declared referent of `fn`'s
 // reference parameter at `param_idx` (0 = the first user parameter)

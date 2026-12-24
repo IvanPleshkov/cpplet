@@ -1,0 +1,46 @@
+// #3331: constructors inherited from two bases, or one of them the class's own,
+// are ranked by their full parameter types, whichever base comes first.
+int w = 0;
+struct S { int a = 0; double d = 0; };
+using cref = const int&; using ref = int&;
+int fi(int) { return 0; }
+int fl(long) { return 0; }
+#define TWO(N, A, B) \
+    struct N##1 { N##1() {} N##1(A) { w = 1; } }; \
+    struct N##2 { N##2() {} N##2(B) { w = 2; } }; \
+    struct N : N##1, N##2 { using N##1::N##1; using N##2::N##2; }; \
+    struct N##r : N##2, N##1 { using N##2::N##2; using N##1::N##1; }; \
+    struct N##o : N##2 { using N##2::N##2; N##o(A) { w = 1; } }; \
+    struct N##p : N##1 { using N##1::N##1; N##p(B) { w = 2; } };
+#define RUN(N, ARG, WANT, CODE) \
+    { w = 0; N x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N##r x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N##o x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N##p x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N x = ARG; if (w != WANT) return CODE; } \
+    { w = 0; N##r x{ARG}; if (w != WANT) return CODE; } \
+    { w = 0; delete new N##o(ARG); if (w != WANT) return CODE; } \
+    { w = 0; (void)N##p(ARG); if (w != WANT) return CODE; }
+TWO(Ir, const int&, int&)
+TWO(Sr, const S&, S&)
+TWO(Sp, const S*, S*)
+TWO(Cp, const char*, char*)
+TWO(Vp, const void*, void*)
+TWO(Mt, int S::*, double S::*)
+TWO(Mc, const int S::*, int S::*)
+TWO(Al, cref, ref)
+TWO(Fn, int (*)(int), int (*)(long))
+int main() {
+    int i = 1; const int c = 2; S s; const S cs{}; char b[2] = "x";
+    RUN(Ir, i, 2, 50) RUN(Ir, c, 1, 51) RUN(Ir, 5, 1, 52)
+    RUN(Sr, s, 2, 53) RUN(Sr, cs, 1, 54) RUN(Sr, S{}, 1, 55)
+    RUN(Sp, &s, 2, 56) RUN(Sp, &cs, 1, 57)
+    RUN(Cp, b, 2, 58) RUN(Cp, "u", 1, 59)
+    RUN(Vp, &i, 2, 60) RUN(Vp, &c, 1, 61)
+    double S::* md = &S::d; int S::* mi = &S::a; const int S::* mc = &S::a;
+    RUN(Mt, md, 2, 62) RUN(Mt, mi, 1, 63)
+    RUN(Mc, mi, 2, 64) RUN(Mc, mc, 1, 65)
+    RUN(Al, i, 2, 66) RUN(Al, c, 1, 67)
+    RUN(Fn, fi, 1, 68) RUN(Fn, fl, 2, 69)
+    return 42;
+}

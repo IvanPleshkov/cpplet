@@ -1,0 +1,17 @@
+// #3331: the bases are instances, and T holds the const of the parameter.
+int w = 0;
+template<class T> struct B1 { B1() {} B1(T&) { w = 1; } };
+template<class T> struct B2 { B2() {} B2(T&) { w = 2; } };
+struct D : B1<const int>, B2<int> { using B1<const int>::B1; using B2<int>::B2; };
+template<class A, class B> struct E : A, B { using A::A; using B::B; };
+int main() {
+    int i = 1; const int c = 2;
+    D d(i); if (w != 2) return 50;
+    D d2(c); if (w != 1) return 51;
+    D d3(5); if (w != 1) return 52;
+    E<B1<const int>, B2<int>> e(i); if (w != 2) return 53;
+    E<B1<const int>, B2<int>> e2(c); if (w != 1) return 54;
+    E<B2<int>, B1<const int>> e3(c); if (w != 1) return 55;
+    E<B2<int>, B1<const int>> e4(i); if (w != 2) return 56;
+    return 42;
+}
