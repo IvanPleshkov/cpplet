@@ -82,8 +82,16 @@ struct BlockOrder {
 BlockOrder block_order(const IrNode& block);
 // The variables built within `n`, an initializer: its temporaries and the
 // arrays of its lists, each with its rank in the reverse of the order in which
-// they are complete (0: the last).
-std::unordered_map<const Variable*, std::uint32_t> objects_made_in(const IrNode& n);
+// they are made (0: the last). An array that is whole counts from its last
+// element, one that an exception leaves in parts from its beginning.
+struct MadeAt {
+    std::uint32_t begun = 0;
+    std::uint32_t whole = 0;
+};
+std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n);
+// Is the mark `index` of `array` one of those that say it is whole
+// (`IrNode::ctor_progress_whole`)?
+bool marks_whole_array(const Variable& array, int index);
 
 // [class.dtor]/8: destroying an object of `c` does nothing.
 bool class_trivially_destructible(const Class* c);

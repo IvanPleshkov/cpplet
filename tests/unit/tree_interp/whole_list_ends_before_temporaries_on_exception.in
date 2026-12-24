@@ -1,0 +1,76 @@
+// [except.ctor]/3: an exception ends what was made in the reverse order. The array
+// of a list that is whole was made after the temporaries of its elements, and ends
+// before them, also as a member of an object whose next part throws. An array that is
+// left in parts ends behind them. Each line is what clang++ prints; g++ agrees on the
+// first four and leaks the array of a declared object.
+#include <coroutine>
+#include <initializer_list>
+char lg[200]; int ln = 0;
+void put(int n) { if (n > 9) put(n / 10); lg[ln++] = '0' + n % 10; }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S { int v; S(int x) : v(x) { if (x == 99) throw 1; } ~S() { put(v); lg[ln++] = ' '; } };
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+int fail(int x) { throw x; }
+struct A { IL f; S g; };
+struct B { IL f[2]; };
+struct Q { IL f; int n; };
+struct R { const S& r; IL f; S g; };
+struct A2 { S h; IL f; IL k; S g; };
+struct N { A a; IL l; S z; };
+void take(const A&) {}
+void take(const B&) {}
+struct Co {
+    struct promise_type {
+        Co get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { lg[ln++] = 'U'; }
+    };
+};
+Co coroutine() { { A a{{S(10), S(val(S(12)) - 1)}, S(99)}; } co_await std::suspend_never{}; }
+template <class F> bool ends(F f, const char* e) {
+    try { f(); } catch (int) { lg[ln++] = 'X'; }
+    return is(e);
+}
+template <class T> void in_template() { T a{{S(10), S(val(S(12)) - 1)}, S(99)}; }
+
+int main() {
+    if (!ends([] { take(A{{S(10), S(val(S(12)) - 1)}, S(99)}); }, "11 10 12 X")) return 50;
+    if (!ends([] { take(B{{{S(10), S(val(S(12)) - 1)}, {S(99)}}}); }, "11 10 12 X")) return 51;
+    if (!ends([] { new A[2]{{{S(10), S(val(S(12)) - 1)}, S(9)}, {{S(99)}, 7}}; }, "11 10 12 9 X")) return 52;
+    if (!ends([] { Q a{{S(10), S(val(S(12)) - 1), fail(1)}, 1}; }, "12 11 10 X")) return 53;
+    if (!ends([] { new A{{S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 X")) return 54;
+    // A declared object.
+    if (!ends([] { A a{{S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 X")) return 55;
+    if (!ends([] { A a = {{S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 X")) return 56;
+    if (!ends([] { B a{{{S(10), S(val(S(12)) - 1)}, {S(13), S(99)}}}; }, "13 11 10 12 X")) return 57;
+    if (!ends([] { const A& a = A{{S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 X")) return 58;
+    if (!ends([] { R a{S(5), {S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 5 X")) return 59;
+    if (!ends([] { const R& a = R{S(5), {S(10), S(val(S(12)) - 1)}, S(99)}; }, "11 10 12 5 X")) return 60;
+    if (!ends([] { Q a[2]{{{S(10), S(val(S(12)) - 1)}, 1}, {{S(20), S(val(S(22)) - 1)}, fail(1)}}; },
+              "21 20 22 11 10 12 X")) return 61;
+    if (!ends([] { in_template<A>(); }, "11 10 12 X")) return 62;
+    if (coroutine(); !is("11 10 12 U")) return 63;
+    // More than one list.
+    if (!ends([] { A2 a{S(1), {S(10), S(val(S(12)) - 1)}, {S(val(S(21)) + 1), 5}, S(99)}; },
+              "5 22 21 11 10 12 1 X")) return 64;
+    if (!ends([] { A2 a{S(1), {S(10), S(val(S(12)) - 1)}, {S(val(S(21)) + 1), 99}, S(3)}; },
+              "21 22 11 10 12 1 X")) return 65;
+    if (!ends([] { N a{{{S(10), S(val(S(12)) - 1)}, S(8)}, {S(val(S(21)) + 1)}, S(99)}; },
+              "22 21 8 11 10 12 X")) return 66;
+    // Nothing throws, or later, or in another turn.
+    if (!ends([] { Q a{{S(10), S(val(S(12)) - 1)}, 1}; lg[ln++] = '|'; }, "12 |11 10 ")) return 67;
+    if (!ends([] { Q a{{S(10), S(val(S(12)) - 1)}, 1}; lg[ln++] = '|'; fail(1); }, "12 |11 10 X")) return 68;
+    if (!ends([] { const Q& a = Q{{S(10), S(val(S(12)) - 1)}, 1}; lg[ln++] = '|'; fail(1); }, "12 |11 10 X")) return 69;
+    if (!ends([] {
+            for (int i = 0; i < 2; ++i) { Q a{{S(10 + i), S(val(S(13 + i)) - 1)}, i ? fail(1) : 1}; lg[ln++] = '|'; }
+        }, "13 |12 10 13 11 14 X")) return 70;
+    return 42;
+}

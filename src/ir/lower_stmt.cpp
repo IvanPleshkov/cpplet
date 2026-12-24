@@ -4034,8 +4034,13 @@ std::vector<IrNodePtr> Lowerer::emit_frame_temp_dtors(
                 if (std::find(made->second.begin(), made->second.end(), temps[k]) != made->second.end()
                     && emit_local_dtor_call(temps[k], src))
                     last = temps[k];
-            if (last && mark_whole_array(roots_first, roots_last, v)) {
-                partly.emplace_back(last, std::move(d));
+            // (those of a declaration that keeps the array end with it, in a scope of their own)
+            const bool elsewhere = std::any_of(made->second.begin(), made->second.end(), [&](Variable* t) {
+                return (v->lives_with_declaration || t->discarded_operand_temp)
+                    && std::find(temps.begin(), temps.end(), t) == temps.end() && emit_local_dtor_call(t, src);
+            });
+            if ((last || elsewhere) && mark_whole_array(roots_first, roots_last, v)) {
+                partly.emplace_back(last ? last : v, std::move(d));
                 d = make_node(IrKind::Block, src);
                 auto base = make_node(IrKind::VarRef, src);
                 base->var_ref = v;

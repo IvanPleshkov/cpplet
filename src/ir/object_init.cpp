@@ -180,20 +180,32 @@ BlockOrder block_order(const IrNode& block) {
     return bo;
 }
 
-std::unordered_map<const Variable*, std::uint32_t> objects_made_in(const IrNode& n) {
-    std::unordered_map<const Variable*, std::uint32_t> made;
+std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n) {
+    std::unordered_map<const Variable*, MadeAt> made;
+    std::unordered_map<const Variable*, std::uint32_t> whole;
+    std::uint32_t rank = 0;
     // (a node before its children and these from the last to the first: the
     // reverse of the order in which they are evaluated)
     std::vector<const IrNode*> todo{&n};
     while (!todo.empty()) {
         const IrNode* at = todo.back();
         todo.pop_back();
-        if (at->var_ref && (at->kind == IrKind::VarDecl || at->kind == IrKind::Materialize || at->kind == IrKind::Construct))
-            made.emplace(at->var_ref, static_cast<std::uint32_t>(made.size()));
+        if (at->ctor_progress_whole && at->ctor_progress_var) whole.emplace(at->ctor_progress_var, rank++);
+        if (at->var_ref && (at->kind == IrKind::VarDecl || at->kind == IrKind::Materialize || at->kind == IrKind::Construct)
+            && made.emplace(at->var_ref, MadeAt{rank, rank}).second) ++rank;
         for (const auto& c : at->children)
             if (c) todo.push_back(c.get());
     }
+    for (const auto& [v, r] : whole)
+        if (const auto it = made.find(v); it != made.end()) it->second.whole = r;
     return made;
+}
+
+bool marks_whole_array(const Variable& array, int index) {
+    int elements = 1;
+    for (TypePtr t = array.type; t && t->kind == TypeKind::Array; t = t->array.elem)
+        elements *= static_cast<int>(t->array.size);
+    return index >= elements;
 }
 
 bool class_trivially_destructible(const Class* c) {

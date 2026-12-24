@@ -6672,13 +6672,16 @@ private:
                 const auto v = made.find(c ? cleanup_target(c.get()) : nullptr);
                 if (v == made.end() || !end_now(*c, /*run=*/false)) continue;
                 // (an object in static storage is not one of the activation)
-                if (asks_progress(*c) || cleanup_live(c.get())) due.emplace_back(v->second, c.get());
+                const IrNode* const mark = progress_asked(*c);
+                if (!mark && !cleanup_live(c.get())) continue;
+                const bool whole = mark && ir::marks_whole_array(*v->first, mark->ctor_progress_index);
+                due.emplace_back(whole ? v->second.whole : v->second.begun, c.get());
             }
         }
         std::stable_sort(due.begin(), due.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (const auto& [rank, c] : due) {
             end_now(*c, /*run=*/true);
-            if (!asks_progress(*c)) envs_.back().live.erase(cleanup_target(c));
+            if (!progress_asked(*c)) envs_.back().live.erase(cleanup_target(c));
         }
     }
     // The Block that an exception out of `n`, a Try, runs on its way
@@ -6689,10 +6692,12 @@ private:
             return nullptr;
         return n->children[1]->children[0].get();
     }
-    static bool asks_progress(const IrNode& n) {
-        return n.ctor_progress_guard
-               || std::any_of(n.children.begin(), n.children.end(),
-                              [](const auto& c) { return c && asks_progress(*c); });
+    // The first statement in `n` that runs for a mark only; null: none does.
+    static const IrNode* progress_asked(const IrNode& n) {
+        if (n.ctor_progress_guard) return &n;
+        for (const auto& c : n.children)
+            if (const IrNode* asks = c ? progress_asked(*c) : nullptr) return asks;
+        return nullptr;
     }
     // Runs the cleanup statement `n` of a temporary at once. Without `run`: is
     // it one of the statements this knows, destructor calls on a variable or on

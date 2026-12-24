@@ -251,8 +251,12 @@ std::vector<Cleanup> FunctionBuilder::temporaries_of(const IrNode& init) {
             copy.shared = true;
             out.push_back(std::move(copy));
         }
+    const auto rank = [&](const Cleanup& c) {
+        const ir::MadeAt& at = made.at(c.target);
+        return c.progress && ir::marks_whole_array(*c.progress, c.index) ? at.whole : at.begun;
+    };
     std::stable_sort(out.begin(), out.end(), [&](const Cleanup& a, const Cleanup& b) {
-        return made.at(a.target) < made.at(b.target);
+        return rank(a) < rank(b);
     });
     std::reverse(out.begin(), out.end());
     return out;
