@@ -5,6 +5,8 @@ template<class T> concept Val = requires(T t) { 1; };
 template<class T> concept Ptr = requires(T* t) { 1; };
 template<class T> concept Member = requires(typename T::type t) { 1; };
 template<class T> concept Fn = requires(T (*t)(int)) { 1; };
+template<class T> bool body() { return requires(T t) { 1; }; }
+template<class T> int branch() { if constexpr (requires(const T t, int) { 1; }) return 1; return 2; }
 struct S { using type = int; };
 int main() {
     if (!Ref<int> || !Ref<int&> || Ref<void> || Ref<const void>) return 50;
@@ -12,5 +14,7 @@ int main() {
     if (!Ptr<int> || !Ptr<void> || Ptr<int&>) return 52;
     if (!Member<S> || Member<int>) return 53;
     if (!Fn<int> || !Fn<void> || Fn<int[2]>) return 54;
+    if (!body<int>() || body<void>() || branch<int>() != 1 || branch<void>() != 2) return 55;
+    if (!requires(void) { 1; }) return 56;
     return 42;
 }

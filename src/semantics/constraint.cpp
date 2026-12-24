@@ -984,6 +984,8 @@ Scope* synthesise_req_param_scope(const Node& re,
         // took its permissive exit (`equality_comparable<S>` true for an
         // `S` with no `==`). Same reduction as the concept arguments'.
         reduce_alias_types_deep(sub.tree, st);
+        // `decltype(*p)` of an earlier parameter `p`.
+        if (synth && has_decltype(*sub.tree)) reduce_decltype_types_deep(sub.tree, st, synth);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
         pd->synthesized_type = std::move(sub.tree);
@@ -1028,10 +1030,14 @@ bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMa
             || !p->children[0]) continue;
         const Node& type = *p->children[0];
         if (type_provably_ill_formed_under(type, mapping, pack_mapping, st, scope)) return true;
-        // `T t` with `T = void`; `(void)` itself declares no parameter.
-        if (type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedType) {
+        // `T t` with `T = void`, also in an instance body, which spells the
+        // type; `(void)` itself declares no parameter.
+        const bool named = p->children.size() > 1 && p->children[1] && !p->children[1]->text.empty();
+        if (is_void(&type)) {
+            if (named) return true;
+        } else if (type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedType) {
             SubstitutionResult sub = substitute(type, mapping, pack_mapping, st.target_info());
-            if (!is_void(&type) && sub.ok && is_void(sub.tree.get())) return true;
+            if (sub.ok && is_void(sub.tree.get())) return true;
         }
     }
     return false;
@@ -1301,14 +1307,15 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
-    // A parameter whose type cannot be formed makes the expression false
-    // ([expr.prim.req.general]/5): `T& a` with `T = void`.
-    if (requires_parameter_provably_ill_formed(re, mapping, pack_mapping, st, scope)) {
-        return {false, &re};
-    }
     Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
                                                       st, scope);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
+    // A parameter whose type cannot be formed makes the expression false
+    // ([expr.prim.req.general]/5): `T& a` with `T = void`. The type may name an
+    // earlier parameter: `requires(T* p, decltype(*p) x)`.
+    if (requires_parameter_provably_ill_formed(re, mapping, pack_mapping, st, eval_scope)) {
+        return {false, &re};
+    }
     // #2240 — the scope the requires-expression is WRITTEN in (stamped by
     // build_scopes and carried by every copy), the context its access
     // checks belong to. Null for a synthetic requirement
