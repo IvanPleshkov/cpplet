@@ -26887,10 +26887,11 @@ const Declaration* deduced_class_template(const Declaration& d, const RefCvShape
         ? primary : nullptr;
 }
 
-// Every parameter of the template `best` is a bare `T&` or `T&&`, to which any argument it
-// takes converts by the identity, while `d` takes one of the arguments as a base of it
-// (the template `Tw<T>&` and a class derived from `Tw<int>`), or, being no template, as
-// another type or as `const X&`: `d` is the worse candidate ([over.ics.rank]/3.2.6, /4).
+// Every parameter of the template `best` is a bare `T`, `T&` or `T&&`, to which any argument
+// it takes converts by the identity (or by a decay, which ranks alike), while `d` takes one
+// of the arguments as a base of it (the template `Tw<T>&` and a class derived from `Tw<int>`)
+// or, being no template, as another type or, where `best` takes a reference, as `const X&`:
+// `d` is the worse candidate ([over.ics.rank]/3.2.6, /4).
 bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
                                  const std::vector<const Node*>& args,
                                  const std::vector<NodePtr>& arg_types, const Scope* scope) {
@@ -26906,11 +26907,11 @@ bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const 
         const Node* const dt = param_type_at(d, static_cast<int>(i));
         if (!bt || !dt || i >= arg_types.size() || !arg_types[i]) return false;
         const RefCvShape b = peel_ref_cv(*bt);
-        if (!b.core || b.core->kind != NodeKind::NameRef || !b.is_ref || b.is_const || b.other_wrapper
+        if (!b.core || b.core->kind != NodeKind::NameRef || (b.is_ref && b.is_const) || b.other_wrapper
             || !is_type_parameter_of(best, b.core->text)) return false;
         const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
         // `T&` takes no rvalue but a const one ([temp.deduct.call]/3, [dcl.init.ref]/5).
-        if (!b.is_rvalue_ref && !(a.is_const && !a.is_volatile)
+        if (b.is_ref && !b.is_rvalue_ref && !(a.is_const && !a.is_volatile)
             && known_argument_category(*args[i], *arg_types[i], a, st, scope) != refbind::Category::LValue)
             return false;
         if (!d.is_template) {
@@ -26918,7 +26919,7 @@ bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const 
             const Declaration* const from = class_of(a.core, scope);
             const Declaration* const to = class_of(p.core, d.owning_scope);
             base |= from && to
-                && (from != to || (p.is_lvalue_ref && p.is_const && !a.is_const));
+                && (from != to || (b.is_ref && p.is_lvalue_ref && p.is_const && !a.is_const));
             continue;
         }
         const Declaration* const primary = deduced_class_template(d, peel_ref_cv(*dt));

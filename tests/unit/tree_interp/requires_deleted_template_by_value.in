@@ -1,0 +1,75 @@
+// A deleted template that takes its parameters by value: `T` from an lvalue of a class is the
+// identity, so a function that takes a base of it is worse ([over.ics.rank]/4) and the call is
+// ill-formed. A function that takes the class itself, by value or as `const X&`, is no worse and
+// is no template: it is chosen.
+template<class T> T&& dv() noexcept;
+namespace x {
+  template<class T> void sw(T, T) = delete;
+  template<class I, class J> void isw(I, J) = delete;
+  template<class T> void cw(const T, T) = delete;
+  template<class T> concept H = requires { sw(dv<T&>(), dv<T&>()); };
+  template<class T> concept R = requires { sw(dv<T>(), dv<T>()); };
+  template<class T> concept C = requires { cw(dv<T&>(), dv<T&>()); };
+  template<class I, class J> concept Is = requires { isw(dv<I&>(), dv<J&>()); };
+}
+namespace y {
+  struct C0 {};
+  struct C1 : C0 {};
+  void sw(C0, C0) {}
+  void isw(C0, C0) {}
+  void cw(C0, C0) {}
+  void isw(C0, int*) {}
+  void isw(C0, int (&)(int)) {}
+}
+namespace z {
+  struct C0 {};
+  struct C1 : C0 {};
+  struct C2 : C0 {};
+  struct C3 : C0 {};
+  void sw(C1, C1) {}
+  void isw(C1, C1) {}
+  void isw(C1, int*) {}
+  void isw(const C2&, int (&)[4]) {}
+  void isw(C1, int (*)(int)) {}
+  void sw(const C2&, const C2&) {}
+  void isw(const C2&, const C2&) {}
+  void sw(C0&, C0&) {}
+}
+namespace w {
+  struct Pl {};
+  struct Co { operator Pl() const { return {}; } };
+  void sw(Pl, Pl) {}
+  template<class T> struct Tw {};
+  struct Dt : Tw<int> {};
+  template<class T> void sw(Tw<T>, Tw<T>) {}
+}
+int main() {
+  if (x::H<y::C1>) return 50;
+  if (x::R<y::C1>) return 51;
+  if (x::C<y::C1>) return 52;
+  if (x::Is<y::C1, y::C1>) return 53;
+  if (x::H<const y::C1>) return 54;
+  if (!x::H<y::C0>) return 55;
+  if (!x::C<y::C0>) return 56;
+  if (!x::Is<y::C0, y::C0>) return 57;
+  if (!x::H<z::C1>) return 58;
+  if (!x::R<z::C1>) return 59;
+  if (!x::Is<z::C1, z::C1>) return 60;
+  if (!x::H<z::C2>) return 61;
+  if (!x::Is<z::C2, z::C2>) return 62;
+  if (x::H<z::C3>) return 63;
+  if (x::H<w::Co>) return 64;
+  if (!x::H<w::Pl>) return 65;
+  if (x::H<w::Dt>) return 66;
+  if (!x::H<w::Tw<int>>) return 67;
+  if (x::Is<y::C1, int[3]>) return 68;
+  if (!x::Is<y::C0, int[3]>) return 69;
+  if (!x::Is<z::C1, int[3]>) return 70;
+  if (!x::Is<z::C2, int[4]>) return 71;
+  if (!x::Is<z::C1, int(int)>) return 72;
+  if (x::Is<y::C1, int(int)>) return 73;
+  if (x::H<int[3]>) return 74;
+  if (x::H<int(int)>) return 75;
+  if (x::H<int>) return 76;
+  return 42;
+}
