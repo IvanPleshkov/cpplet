@@ -6604,11 +6604,16 @@ int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
 callable_select::BindingAnswer SemanticBindingVeto::class_converts_from(const Function& ctor,
                                                                        std::size_t i) const {
     using callable_select::BindingAnswer;
-    if (!st || i >= args.size() || !args[i] || i + 1 >= ctor.params.size()
+    const Node* const list = i < lists.size() ? lists[i] : nullptr;
+    if (!st || i >= args.size() || (!args[i] && !list) || i + 1 >= ctor.params.size()
         || !ctor.params[i + 1] || !ctor.owning_class || !ctor.owning_class->ast_back) {
         return BindingAnswer::Unknown;
     }
     const Node* const pt = parameter_type(ctor, *ctor.params[i + 1]);
+    // `{3}` is taken by a constructor of the class that has a list for it, too.
+    if (list)
+        return pt && list_converts_to_class(*list, *pt, *st, scope, st->scope_for(ctor.owning_class->ast_back))
+            ? BindingAnswer::Binds : BindingAnswer::Unknown;
     const std::optional<bool> takes = pt
         ? converting_constructor_takes(*args[i], *pt, *st, scope,
                                        st->scope_for(ctor.owning_class->ast_back))
@@ -9797,9 +9802,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     std::vector<const Node*> arg_asts;
     for (const auto& c : init_list.children) {
         if (!c) continue;
-        IrNodePtr ir = lower_expr(*c);
-        if (!ir) return false;
-        arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+        const bool braced_arg = is_deferred_brace_arg(*c);
+        IrNodePtr ir = braced_arg ? nullptr : lower_expr(*c);
+        if (!ir && !braced_arg) return false;
+        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type) : nullptr);
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
@@ -9879,6 +9885,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
             const Variable* p = ctor->params[pidx].get();
             if (p) param_type = p->type;
         }
+        if (!arg_irs[i]) return false;
         if (ctor_needs_conversion) {                      // #1920
             convert_arg_for_udc_ctor(arg_irs[i], param_type, init_list,
                                      arg_asts[i], ctor, pidx);

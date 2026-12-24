@@ -1,0 +1,22 @@
+// `m{{1, {3}}}`: the pair of the list is made from `1` and `{3}`, and `{3}` is a
+// vector of one element.
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+struct Reg { std::map<int, std::vector<int>> m; Reg() : m{{1, {3}}, {2, {4, 5}}} { } };
+int main() {
+    std::map<int, std::vector<int>> m{{1, {3}}};
+    if (m.size() != 1 || m[1].size() != 1 || m[1][0] != 3) return 50;
+    std::pair<const int, std::vector<int>> p{1, {3}};
+    if (p.second.size() != 1 || p.second[0] != 3) return 51;
+    std::vector<std::pair<int, std::vector<int>>> v{{1, {3}}, {2, {}}, {3, {7, 8}}};
+    if (v.size() != 3 || v[0].second.size() != 1 || !v[1].second.empty() || v[2].second[1] != 8) return 52;
+    Reg r;
+    if (r.m[1].size() != 1 || r.m[2].size() != 2) return 53;
+    std::pair<int, std::string> s{1, {"ab"}};
+    if (s.second != "ab") return 54;
+    std::pair<int, std::vector<int>> a[2] = {{2, {}}, {3, {4}}};
+    if (!a[0].second.empty() || a[1].second.size() != 1) return 55;
+    return 42;
+}

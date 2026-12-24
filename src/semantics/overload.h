@@ -600,6 +600,11 @@ ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTabl
 bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTable& st,
                                  const Scope* scope, const Scope* param_scope);
 
+// Is it known that one constructor of the class of the parameter declared `param`, or of the
+// class it refers to, makes an object of the braced `list` ([over.ics.list]/7)?
+bool list_converts_to_class(const Node& list, const Node& param, SymbolTable& st,
+                            const Scope* scope, const Scope* param_scope);
+
 // [over.ics.user]: does the argument `arg` convert to the class of the parameter
 // declared `param`, or a reference to one, by exactly one of the class's own
 // converting constructors, a template included? Whether the reference then binds

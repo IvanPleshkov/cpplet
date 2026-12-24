@@ -2899,6 +2899,22 @@ void Lowerer::build_deferred_brace_args(
                     continue;
                 }
             }
+            // A class that has an initializer-list constructor for the list is
+            // built by it ([over.match.list]/1): `P({3})` of `P(const V&)` with
+            // `V(initializer_list<int>)` beside `V(int)`.
+            if (k < ctor.params.size() && ctor.params[k] && ctor.params[k]->type) {
+                TypePtr pt = ctor.params[k]->type;
+                if (pt->kind == TypeKind::Reference && pt->pointee) pt = pt->pointee;
+                Class* const cls = pt->kind == TypeKind::Struct ? pt->class_def : nullptr;
+                Class* il_cls = nullptr;
+                if (cls && !cls->is_aggregate() && !lone_element_is_object_of(*arg_asts[i], pt)
+                    && select_il_ctor(cls, *arg_asts[i], /*arg_types=*/nullptr, il_cls)) {
+                    if (IrNodePtr built = build_brace_list_for_param(*arg_asts[i], ctor.params[k]->type)) {
+                        arg_irs[i] = std::move(built);
+                        continue;
+                    }
+                }
+            }
             if (!arg_irs[i] || arg_irs[i]->kind == IrKind::Placeholder
                 || k >= ctor.params.size() || !ctor.params[k]
                 || !callable_select::brace1_aggregate_initialises_param(

@@ -1,0 +1,52 @@
+// `P p(1, {3});`: the list for a class parameter is asked of the initializer-list
+// constructors of the class first ([over.match.list]/1), one element or more.
+// `explicit V(int)` beside it is no reason to refuse the call.
+#include <initializer_list>
+int made, gone, asked;
+struct S { int v; S(int a) : v(a) { ++made; } S(const S& o) : v(o.v) { ++made; } ~S() { ++gone; } };
+struct V { int how; explicit V(int) : how(1) { } V(std::initializer_list<int> l) : how(10 + (int)l.size()) { } };
+struct N { int how; N(int) : how(1) { } N(std::initializer_list<int> l) : how(10 + (int)l.size()) { } };
+struct L { int how; L(const S&) : how(1) { } L(std::initializer_list<S> l) : how(10 + l.begin()->v) { } };
+struct O { int how; O(int a) : how(a) { } };
+struct A { V a; N b; A(int, const V& x, N y) : a(x), b(y) { } };
+struct R { N b; R(int, N&& y) : b(y) { } R(int, const N& y) : b(y) { b.how += 50; } };
+struct T { N b; T(const N& y, int = 0) : b(y) { } };
+struct Q { L l; Q(int, const L& x) : l(x) { } };
+struct U { O o; U(int, const O& x) : o(x) { } };
+template <class X> struct G { X x; G(const int&, const X& y) : x(y) { } template <class Y, class Z> G(Y&&, Z&&) : x(7) { } };
+struct Base : A { Base() : A(1, {3}, {4}) { } };
+struct Member { A a; Member() : a{1, {3}, {4}} { } };
+struct Del { A a; Del(int, const V& x) : a(1, x, {4}) { } Del() : Del(1, {3}) { } };
+struct Dflt { A a{1, {3}, {4}}; };
+A global(1, {3}, {4});
+N same{5};
+int ask() { ++asked; return 3; }
+bool both(const A& a) { return a.a.how == 11 && a.b.how == 11; }
+A ret() { return {1, {3}, {4}}; }
+int take(A a) { return both(a) ? 1 : 0; }
+int main() {
+    A a(1, {3}, {4}); if (!both(a)) return 50;
+    A b{1, {3}, {4}}; if (!both(b)) return 51;
+    A c = {1, {3}, {4}}; if (!both(c)) return 52;
+    A* p = new A(1, {3}, {4}); if (!both(*p)) return 53; delete p;
+    A* q = new A{1, {3}, {4}}; if (!both(*q)) return 54; delete q;
+    if (!both(A(1, {3}, {4}))) return 55;
+    if (!both(Base())) return 56;
+    if (!both(Member().a)) return 57;
+    if (!both(Del().a)) return 58;
+    if (!both(Dflt().a)) return 59;
+    if (!both(global)) return 60;
+    if (!both(ret())) return 61;
+    if (take({1, {3}, {4}}) != 1) return 62;
+    A arr[2] = {{1, {3}, {4}}, A(1, {3}, {4})}; if (!both(arr[0]) || !both(arr[1])) return 63;
+    if (A(1, {3, 4}, {5}).a.how != 12) return 64;
+    if (R(1, {3}).b.how != 11) return 65;
+    if (T({3}, 1).b.how != 11) return 66;
+    if (T(same, 1).b.how != 11 || T({same}, 1).b.how != 11) return 67;
+    if (G<V>(1, {3}).x.how != 11) return 68;
+    if (U(1, {3}).o.how != 3) return 69;
+    { Q k(1, {S(3)}); if (k.l.how != 13) return 70; }
+    if (made != 1 || gone != 1) return 71;
+    if (A(1, {ask()}, {ask()}).a.how != 11 || asked != 2) return 72;
+    return 42;
+}

@@ -18442,6 +18442,15 @@ std::optional<bool> converting_constructor_takes(const Node& arg, const Node& pa
 }
 
 // See overload.h.
+bool list_converts_to_class(const Node& list, const Node& param, SymbolTable& st,
+                            const Scope* scope, const Scope* param_scope) {
+    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)
+        || tree_has_dependent_name_ref(param)) return false;
+    const ListConversion c = list_conversion(list, param, st, scope, param_scope, st.instance_registry());
+    return c.known && !c.error && c.rank == kRankUserConversion;
+}
+
+// See overload.h.
 bool qualification_rules_out(const Node& arg_type, const Node& param_type,
                              SymbolTable& st, const Scope* scope,
                              const Scope* param_scope) {
