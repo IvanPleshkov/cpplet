@@ -12428,43 +12428,6 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
     return true;
 }
 
-// [namespace.udecl]/14 — a member function template of the class `own` hides the one that a
-// using-declaration brings from a base with the same parameters, `const` and ref-qualifier (or
-// none, [basic.scope.scope]/4). A top-level `const` of a parameter does not tell them apart.
-void drop_templates_hidden_by_own(std::vector<const Declaration*>& set, const Scope* own,
-                                  const target::TargetInfo& ti) {
-    const auto parameters = [](const Declaration& d) {
-        std::vector<const Node*> out;
-        for (int i = 0; i < param_count(d); ++i) out.push_back(ast_helpers::peel_cv(param_type_at(d, i)));
-        return out;
-    };
-    const auto hides = [&](const Declaration& a, const Declaration& b) {
-        const MemberRefQual ra = member_ref_qual(&a), rb = member_ref_qual(&b);
-        if (a.is_const_method != b.is_const_method || a.associated_constraints() || b.associated_constraints()
-            || (ra != rb && ra != MemberRefQual::None && rb != MemberRefQual::None)
-            || !tparam_kinds_match(&a, &b) || param_count(a) != param_count(b)) return false;
-        const auto pa = parameters(a), pb = parameters(b);
-        const auto ma = tparam_index_map(&a), mb = tparam_index_map(&b);
-        for (std::size_t i = 0; i < pa.size(); ++i)
-            if (!pa[i] || !pb[i] || !types_equal_modulo_tparams(*pa[i], *pb[i], ma, mb)) return false;
-        const Node *const ta = value_category::decl_return_slot(a), *const tb = value_category::decl_return_slot(b);
-        return ta && tb && types_equal_modulo_tparams(*ta, *tb, ma, mb);
-    };
-    const auto is_template = [](const Declaration* d) {
-        return d && d->is_template && d->ast_node && d->kind == DeclKind::Function;
-    };
-    const auto declared_in = [](const Declaration* d) {
-        const Scope* s = d->owning_scope;
-        while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
-        return s;
-    };
-    const std::vector<const Declaration*> all = set;
-    set.erase(std::remove_if(set.begin(), set.end(), [&](const Declaration* b) {
-        return is_template(b) && declared_in(b) != own && std::any_of(all.begin(), all.end(), [&](const Declaration* a) {
-            return is_template(a) && declared_in(a) == own && hides(*a, *b); });
-    }), set.end());
-}
-
 // #2425 r3 — are two functions' parameter-type-lists PROVABLY different?
 // A different arity is, and so is a pair of parameter types built from
 // builtin types alone (cv, pointers, references), which no alias can
@@ -17783,7 +17746,6 @@ void resolve_member_call(SymbolTable& st,
     }
     std::vector<const Declaration*> member_fns =
         member_call_candidates(*hit, is_dtor_call);
-    drop_templates_hidden_by_own(member_fns, class_scope, st.target_info());
     // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
     // `fun_` is a class-typed Field on the receiver (the lambda
     // stored inside `transform_view`). When the lookup found a
