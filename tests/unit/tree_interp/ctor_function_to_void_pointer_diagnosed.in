@@ -1,0 +1,4 @@
+// [conv.ptr]/2: a function converts to no `void*`, and no constructor is left.
+struct D { D(const void*) {} };
+int f(int) { return 0; }
+int main() { D d(f); return 0; }

@@ -5712,7 +5712,14 @@ const Node* SemanticBindingVeto::implicit_param_type(
 const Node* SemanticBindingVeto::parameter_type(
         const Function& fn, const Variable& pv) const {
     if (pv.ast_back && !pv.ast_back->children.empty()
-        && pv.ast_back->children[0]) return pv.ast_back->children[0].get();
+        && pv.ast_back->children[0]) {
+        const Node* const t = pv.ast_back->children[0].get();
+        // `using CR = const int&; C(CR)` — the reference the alias names.
+        const Node* r = t;
+        for (int hop = 0; r && r->kind != NodeKind::ReferenceType && hop < 8; ++hop)
+            r = value_category::alias_hop_through_pin(r);
+        return r && r->kind == NodeKind::ReferenceType ? r : t;
+    }
     return implicit_param_type(fn, pv);
 }
 
@@ -5804,20 +5811,79 @@ static const Node* written_array_type(const Declaration* d) {
 // parameter is initialised by a constructor the IR scorer ranks itself.
 int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
                                        std::size_t param_idx) const {
+    return rank_parameter(fn, i, param_idx, /*cv_only=*/false);
+}
+
+bool SemanticBindingVeto::cv_rules_out(const Function& fn, std::size_t i,
+                                       std::size_t param_idx) const {
+    return rank_parameter(fn, i, param_idx, /*cv_only=*/true) == -1;
+}
+
+int SemanticBindingVeto::rank_parameter(const Function& fn, std::size_t i,
+                                        std::size_t param_idx, bool cv_only) const {
     constexpr int kUnknown = callable_select::BindingVeto::kRankUnknown;
     if (param_idx >= fn.params.size() || !fn.params[param_idx]) return kUnknown;
     const Variable& pv = *fn.params[param_idx];
-    if (!pv.type || pv.type->kind == TypeKind::Reference
-        || pv.type->kind == TypeKind::Struct) {
-        return kUnknown;
+    const TypePtr ty = pv.type && pv.type->kind == TypeKind::Reference
+        ? pv.type->pointee : pv.type;
+    if (!ty || ty->kind == TypeKind::Struct) return kUnknown;
+    if (ty != pv.type) {
+        const Node* t = parameter_type(fn, pv);
+        return t && t->kind == NodeKind::ReferenceType && !t->children.empty()
+                       && t->children[0]
+                   ? rank_at(fn, i, *t->children[0], /*referent=*/true, cv_only)
+                   : kUnknown;
     }
     // The declaration's own type: a synthesized member has none here.
     if (!pv.ast_back || pv.ast_back->children.empty()
         || !pv.ast_back->children[0]) {
         return kUnknown;
     }
-    const Node& pt = *pv.ast_back->children[0];
-    if (!st || tree_has_dependent_name_ref(pt)) return kUnknown;
+    return rank_at(fn, i, *pv.ast_back->children[0], /*referent=*/false, cv_only);
+}
+
+// Contract in callable_select.h.
+int SemanticBindingVeto::standard_tier(const Function& fn, std::size_t i,
+                                       std::size_t param_idx) const {
+    if (param_idx >= fn.params.size() || !fn.params[param_idx]
+        || !fn.params[param_idx]->type) {
+        return -1;
+    }
+    const Variable& pv = *fn.params[param_idx];
+    const bool ref = pv.type->kind == TypeKind::Reference;
+    const TypePtr pt = ref ? pv.type->pointee : pv.type;
+    if (!pt || pt->kind == TypeKind::Struct) return -1;
+    if (ref && answer(fn, i, param_idx) != callable_select::BindingAnswer::Binds) return -1;
+    const int r = standard_rank(fn, i, param_idx);
+    // 40 is a user-defined conversion.
+    if (r < 0 || r >= 40) return -1;
+    if (r < 20) return 0;
+    if (r < 30) return 1;
+    const bool pointer = shapes[i].kind == IrOperandShape::Kind::Pointer
+        || (i < rank_by_inference.size() && rank_by_inference[i]);
+    return pointer && pt->kind == TypeKind::Bool ? 3 : 2;
+}
+
+int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
+                                 const Node& written, bool referent,
+                                 bool cv_only) const {
+    constexpr int kUnknown = callable_select::BindingVeto::kRankUnknown;
+    if (!st || tree_has_dependent_name_ref(written)) return kUnknown;
+    const Scope* param_scope = nullptr;
+    if (fn.owning_class && fn.owning_class->ast_back) {
+        param_scope = st->scope_for(fn.owning_class->ast_back);
+    }
+    // `using CA = const A; D(CA)`: the cv of an array is its element's.
+    const Node* named = peel_type_alias_chain(&written, *st, param_scope, reg);
+    const NodePtr elem_cv = array_with_element_cv(named ? *named : written, *st, param_scope, reg);
+    const Node* bare = peel_type_alias_chain(elem_cv ? elem_cv.get() : &written,
+                                             *st, param_scope, reg);
+    // A function's type is inferred as the pointer it decays to, and a string
+    // literal's too: a reference to the function or the array is not ranked.
+    if (referent && bare && bare->kind == NodeKind::FunctionType) return kUnknown;
+    const bool to_array = referent && bare && bare->kind == NodeKind::ArrayType;
+    const NodePtr adjusted = bare && !referent ? adjusted_parameter_pattern(*bare) : nullptr;
+    const Node& pt = adjusted ? *adjusted : written;
     // A string literal or an ARRAY is no binding question
     // (`argument_binding_type` refuses the one and finds the other's
     // array type at odds with the decayed pointer operand), but at a
@@ -5835,11 +5901,21 @@ int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
     const Node* at = nullptr;
     refbind::Category cat = refbind::Category::LValue;
     if (e && e->kind == NodeKind::StringLit) {
+        if (to_array) return kUnknown;
         arr_type = infer_operand_type(*e, *st, scope, reg);
         at = arr_type.get();
     } else if (const ArgFacts* f = facts_for(i)) {
         at = f->type.get();
         cat = f->cat;
+    } else if (e && i < rank_by_inference.size() && rank_by_inference[i]) {
+        arr_type = infer_operand_type(*e, *st, scope, reg);
+        if (arr_type && arr_type->kind == NodeKind::FunctionType) {
+            auto p = std::make_unique<Node>();   // [conv.func]
+            p->kind = NodeKind::PointerType;
+            p->children.push_back(std::move(arr_type));
+            arr_type = std::move(p);
+        }
+        if (arr_type && !tree_has_dependent_name_ref(*arr_type)) at = arr_type.get();
     } else if (e && i < shapes.size()
                && shapes[i].kind == IrOperandShape::Kind::Pointer
                && e->kind == NodeKind::NameRef) {
@@ -5855,10 +5931,7 @@ int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
         at = written_array_type(e->resolved_decl);
     }
     if (!at) return kUnknown;
-    const Scope* param_scope = nullptr;
-    if (fn.owning_class && fn.owning_class->ast_back) {
-        param_scope = st->scope_for(fn.owning_class->ast_back);
-    }
+    if (cv_only) return qualification_rules_out(*at, pt, *st, scope, param_scope) ? -1 : 0;
     const int r = argument_standard_rank(*at, pt, cat, *st, scope,
                                          param_scope);
     return r < 0 ? -1 : r;
@@ -5925,6 +5998,10 @@ SemanticBindingVeto Lowerer::binding_veto(
             }
         }
         v.shapes.push_back(shape);
+        v.rank_by_inference.push_back(
+            t && (t->member_of || t->kind == TypeKind::Function
+                  || (t->kind == TypeKind::Pointer && t->pointee
+                      && t->pointee->kind == TypeKind::Function)));
         bool xv = false;
         if (args[k] && ir) {
             // #1506 — the IR proved `E.m` a plain data member of an

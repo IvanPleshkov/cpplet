@@ -1758,6 +1758,45 @@ int cv_tick_for_referent(const Node& arg_type, const Node& param_type) {
     return ticks * kSubConvMoreCvQualifiedReferent;
 }
 
+// How many base class subobjects of type `base` a `derived` has, a base that
+// is a template's specialization included; `virt` is set for a virtual one.
+int count_base_paths(const Declaration* derived, const Declaration* base,
+                     SymbolTable& st, bool& virt, int depth) {
+    if (depth > 32) return 0;
+    const auto bases = concrete_member_bases(derived, st, st.instance_registry());
+    const auto facts = semantics::base_specifier_facts(derived);
+    int paths = 0;
+    for (std::size_t i = 0; i < bases.size() && paths < 2; ++i) {
+        if (!bases[i]) continue;
+        const int n = bases[i] == base ? 1 : count_base_paths(bases[i], base, st, virt, depth + 1);
+        if (n && i < facts.size() && facts[i].is_virtual) virt = true;
+        paths += n;
+    }
+    return paths;
+}
+
+// [conv.mem]/2: is `base` an unambiguous, non-virtual base of `derived`?
+bool one_nonvirtual_base_path(const Declaration* derived, const Declaration* base,
+                              SymbolTable& st) {
+    bool virt = false;
+    return count_base_paths(derived, base, st, virt, 0) == 1 && !virt;
+}
+
+// Is `base` a base of `derived`, one that is a template's specialization or
+// named by a template parameter included?
+bool class_derives(const Declaration* derived, const Declaration* base, SymbolTable& st) {
+    bool virt = false;
+    return is_derived_from(derived, base) || count_base_paths(derived, base, st, virt, 0) > 0;
+}
+
+// Is `t` a function type, spelled as one or through an alias?
+bool names_function_type(const Node& t, SymbolTable& st, const Scope* scope) {
+    const Node* x = peel_type_alias_chain(ast_helpers::peel_cv(&t), st, scope,
+                                          st.instance_registry());
+    if (x) x = ast_helpers::peel_cv(x);
+    return x && x->kind == NodeKind::FunctionType;
+}
+
 // True when `t` names a type concrete enough to reject on. Dependent
 // or unresolved referents are ranked optimistically pre-substitution
 // (see the `concrete_pointee` guard in the reference branch), so the
@@ -1837,6 +1876,35 @@ bool is_concrete_referent(const Node& t) {
     }
     return x->kind == NodeKind::NameRef && !x->is_dependent
            && x->resolved_decl && x->resolved_decl->kind == DeclKind::Type;
+}
+
+// A copy of the array type `t` without the cv of its element, which is the
+// array's own too ([basic.type.qualifier]/3) and goes to `cv`. Null when `t`
+// spells no array of a concrete element.
+NodePtr array_without_cv(const Node& t, unsigned& cv, SymbolTable& st, const Scope* scope) {
+    cv = 0;
+    const Node* array = &t;
+    for (int hop = 0; array && array->kind != NodeKind::ArrayType; ++hop) {
+        cv |= top_cv_quals(*array);
+        const Node* next = peel_type_alias_chain(ast_helpers::peel_cv(array), st, scope,
+                                                 st.instance_registry());
+        if (!next || next == array || hop > 16) return nullptr;
+        array = next;
+    }
+    if (!array) return nullptr;
+    NodePtr out = deep_copy(*array);
+    NodePtr* at = &out;
+    while (*at && ((*at)->kind == NodeKind::ArrayType || (*at)->kind == NodeKind::QualifiedType)
+           && !(*at)->children.empty()) {
+        if ((*at)->kind == NodeKind::ArrayType) {
+            at = &(*at)->children[0];
+            continue;
+        }
+        cv |= top_cv_quals(**at);
+        NodePtr inner = std::move((*at)->children[0]);
+        *at = std::move(inner);
+    }
+    return *at && is_concrete_referent(**at) ? std::move(out) : nullptr;
 }
 
 // #1223 — does the source class `cls_scope` declare a NON-explicit
@@ -5493,6 +5561,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const Node& p_pointee = strip_const(*p.children[0]);
         if (is_void_builtin(*ast_helpers::peel_cv(&p_pointee))
             && !is_void_builtin(*ast_helpers::peel_cv(&a_pointee))) {
+            // [conv.ptr]/2 is about a pointer to an OBJECT type.
+            if (names_function_type(a_pointee, st, scope)) return kRankIncompat;
             // #885 — [conv.ptr]/2 converts "pointer to cv T" to
             // "pointer to cv void" with the SAME cv: the stripping above
             // is for the identity test only, and a `const S*` reaching
@@ -5567,6 +5637,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         {
             const Node& a_pointee = *a.children[0];
             const Node& p_pointee = *p.children[0];
+            unsigned ca = 0, cp = 0;
+            const NodePtr aa = array_without_cv(a_pointee, ca, st, scope);
+            const NodePtr pa = aa ? array_without_cv(p_pointee, cp, st, param_scope ? param_scope : scope) : nullptr;
+            if (aa && pa) {
+                if ((ca & ~cp) != 0) return kRankIncompat;
+                if (same_canonical_type(*aa, *pa, st.target_info())) {
+                    return ca == cp ? kRankExact
+                         : (cp & ~ca) == (kCvConst | kCvVolatile) ? kRankCvAdjust + 1
+                         : kRankCvAdjust;
+                }
+            }
             if ((top_cv_quals(a_pointee) & ~top_cv_quals(p_pointee)) != 0
                 && is_concrete_referent(a_pointee)
                 && is_concrete_referent(p_pointee)) {
@@ -5625,18 +5706,32 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const Node* au = ast_helpers::peel_cv(&am);
         const Node* pu = ast_helpers::peel_cv(&pm);
         if (!au || !pu) return kRankIncompat;
+        unsigned ca = 0, cp = 0;
+        const NodePtr aa = array_without_cv(am, ca, st, scope);
+        const NodePtr pa = aa ? array_without_cv(pm, cp, st, param_scope ? param_scope : scope) : nullptr;
+        if (aa && pa) {
+            if ((ca & ~cp) != 0) return kRankIncompat;
+            au = aa.get();
+            pu = pa.get();
+        }
         const bool same_member = same_canonical_type(*au, *pu, st.target_info());
         const bool fn_conversion = au->kind == NodeKind::FunctionType
             && pu->kind == NodeKind::FunctionType
             && same_function_signature(*au, *pu, st.target_info())
             && au->is_noexcept && !pu->is_noexcept;
         if (!same_member && !fn_conversion) return kRankIncompat;
-        const Declaration* base = class_decl_for_type(*a.children[1], st, scope, st.instance_registry());
-        const Declaration* derived = class_decl_for_type(*p.children[1], st,
+        const Declaration* base = class_instance_for_type(*a.children[1], st, scope, st.instance_registry());
+        const Declaration* derived = class_instance_for_type(*p.children[1], st,
             param_scope ? param_scope : scope, st.instance_registry());
         if (base && derived && base == derived) return kRankCvAdjust;
-        if (base && derived && is_derived_from(derived, base)
-            && !semantics::base_provably_virtual(derived, base)
+        // `&D::f` of a function of a template base names the template, not
+        // its specialization.
+        const bool derives = base && derived
+            && (base->template_decl_node
+                    ? is_derived_from(derived, base)
+                          && !semantics::base_provably_virtual(derived, base)
+                    : one_nonvirtual_base_path(derived, base, st));
+        if (derives
             && !base_access_provably_invalid(derived, base, scope))
             return kRankConversion;
         return kRankIncompat;
@@ -5677,6 +5772,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             return kRankIncompat;
         }
+    }
+    // [conv.func], then [conv.ptr]/2 or [conv.bool]: a function's address is
+    // no `void*`, and it converts to `bool` as every pointer does.
+    if (a.kind == NodeKind::FunctionType) {
+        if (p.kind == NodeKind::PointerType && !p.children.empty() && p.children[0]
+            && is_void_builtin(*ast_helpers::peel_cv(p.children[0].get()))) {
+            return kRankIncompat;
+        }
+        // Not a function template's: a target type selects its specialization.
+        if (is_bool_builtin(p) && !tree_has_dependent_name_ref(a))
+            return kRankConversion + kSubConvBoolean;
     }
     // Array-to-pointer decay: `T[N]` argument matches a `T*` param
     // via the lvalue transformation from [conv.array]. Standard
@@ -9623,17 +9729,22 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             }
             if (!pt || !at) continue;
             BaseConversion bc;
-            if (pt->kind == NodeKind::ReferenceType) {
+            const bool by_reference = pt->kind == NodeKind::ReferenceType;
+            if (by_reference) {
                 if (pt->children.empty()) continue;
-                bc.to = class_of(pt->children[0].get(), owner);
-                bc.from = class_of(at, scope);
                 if (pt->punct_id == PunctuatorId::LogicalAnd) bc.ref = 1;
                 else if (pt->punct_id == PunctuatorId::Amp) bc.ref = -1;
                 const auto cat = arg_category(*args[i], cached_arg_types[i].get(), st, scope);
                 bc.rvalue_arg = cat == refbind::Category::PRValue
                     || cat == refbind::Category::XValue;
                 bc.category_known = cat != refbind::Category::Unknown;
-            } else if (pt->kind == NodeKind::PointerType) {
+                // `int T::* const&`: a temporary of the referent's type is
+                // bound, converted as a by-value one is ([over.ics.ref]/2).
+                pt = ast_helpers::peel_cv(peel_type_alias_chain(pt->children[0].get(), st,
+                                                                owner, registry));
+                if (!pt) continue;
+            }
+            if (pt->kind == NodeKind::PointerType) {
                 if (at->kind != NodeKind::PointerType || pt->children.empty()
                     || at->children.empty()) continue;
                 bc.to = class_of(pt->children[0].get(), owner);
@@ -9649,7 +9760,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 bc.from = class_of(at, scope);
             }
             if (!bc.from || !bc.to || bc.from == bc.to) continue;
-            if (bc.member ? !is_derived_from(bc.to, bc.from) : !is_derived_from(bc.from, bc.to))
+            if (bc.member ? !class_derives(bc.to, bc.from, st) : !class_derives(bc.from, bc.to, st))
                 continue;
             if (base_conversions[k].empty()) base_conversions[k].assign(c.ranks.size(), {});
             base_conversions[k][i + object_offset] = bc;
@@ -9828,10 +9939,10 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             if (ca.to && cb.to && ca.from == cb.from && ca.member == cb.member
                 && ca.to != cb.to) {
                 int order = 0;
-                if (ca.member ? is_derived_from(cb.to, ca.to) : is_derived_from(ca.to, cb.to))
+                if (ca.member ? class_derives(cb.to, ca.to, st) : class_derives(ca.to, cb.to, st))
                     order = -1;
-                else if (ca.member ? is_derived_from(ca.to, cb.to)
-                                   : is_derived_from(cb.to, ca.to))
+                else if (ca.member ? class_derives(ca.to, cb.to, st)
+                                   : class_derives(cb.to, ca.to, st))
                     order = 1;
                 if (order != 0) {
                     if (order != old_order) reference_comparison_refined = true;
@@ -16709,6 +16820,58 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
     by_value_param_views(rank_arg, rank_param);   // #1818
     return conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
                            /*allow_udc=*/true, category);
+}
+
+// See overload.h.
+bool qualification_rules_out(const Node& arg_type, const Node& param_type,
+                             SymbolTable& st, const Scope* scope,
+                             const Scope* param_scope) {
+    // The type under the cv and the aliases of `t`; `cv` collects the cv.
+    const auto bare = [&](const Node* t, const Scope* at, unsigned& cv) -> const Node* {
+        cv = 0;
+        for (int hop = 0; t && hop < 16; ++hop) {
+            cv |= top_cv_quals(*t);
+            const Node* next = peel_type_alias_chain(ast_helpers::peel_cv(t), st, at,
+                                                     st.instance_registry());
+            if (!next || next == t) return next;
+            t = next;
+        }
+        return t;
+    };
+    const auto pointee = [](const Node* t) -> const Node* {
+        return t && !t->children.empty()
+                && (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType
+                    || t->kind == NodeKind::MemberPointerType)
+            ? t->children[0].get() : nullptr;
+    };
+    if (!param_scope) param_scope = scope;
+    unsigned ca = 0, cp = 0;
+    const Node* a = &arg_type;
+    if (a->kind == NodeKind::ReferenceType && !a->children.empty()) a = a->children[0].get();
+    a = pointee(bare(a, scope, ca));
+    const Node* p = pointee(bare(&param_type, param_scope, cp));
+    bool const_so_far = true;
+    for (int level = 0; a && p && level < 16; ++level) {
+        a = bare(a, scope, ca);
+        p = bare(p, param_scope, cp);
+        if (!a || !p) return false;
+        // The cv of an array is its element's ([basic.type.qualifier]/3).
+        const bool arrays = a->kind == NodeKind::ArrayType && p->kind == NodeKind::ArrayType;
+        while (a->kind == NodeKind::ArrayType && p->kind == NodeKind::ArrayType) {
+            unsigned ea = 0, ep = 0;
+            a = bare(pointee(a), scope, ea);
+            p = bare(pointee(p), param_scope, ep);
+            if (!a || !p) return false;
+            ca |= ea;
+            cp |= ep;
+        }
+        if ((ca & ~cp) != 0 || (ca != cp && !const_so_far)) return true;
+        const_so_far = const_so_far && (cp & kCvConst) != 0;
+        if (arrays || a->kind != p->kind) return false;
+        a = pointee(a);
+        p = pointee(p);
+    }
+    return false;
 }
 
 namespace {

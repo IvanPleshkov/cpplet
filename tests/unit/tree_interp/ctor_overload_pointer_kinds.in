@@ -1,0 +1,78 @@
+// Two or three constructors that take a pointer: an array parameter is a
+// pointer ([dcl.fct]/5), a function converts to `bool` and to no `void*`
+// ([conv.ptr]/2), a reference converts as its referent ([over.ics.ref]), and
+// the nearer base wins whatever cv is added ([over.ics.rank]/4.4.3).
+int w = 0;
+struct S { int m = 0; void fn() {} };
+struct T : S {};
+struct U : T {};
+using Fn = void(int);
+using Three = int[3];
+void fi(int) {}
+void fx(int) noexcept {}
+int other(int) { return 0; }
+#define TWO(N, A, B) \
+    struct N { N(A) { w = 1; } N(B) { w = 2; } }; \
+    struct N##r { N##r(B) { w = 2; } N##r(A) { w = 1; } }; \
+    void take##N(N) {}
+#define RUN(N, ARG, WANT, CODE) \
+    { w = 0; N x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N##r x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N x = ARG; if (w != WANT) return CODE; } \
+    { w = 0; delete new N##r(ARG); if (w != WANT) return CODE; } \
+    { w = 0; take##N(ARG); if (w != WANT) return CODE; }
+TWO(Arr, int p[], const void*)
+TWO(ArrV, void*, char s[])
+TWO(Bound, Three, bool)
+TWO(FnV, bool, const void*)
+TWO(FnR, void (*const&)(int), int (*)(int))
+TWO(RefV, int* const&, const void*)
+TWO(RefC, const int* const&, int*)
+TWO(RefB, S* const&, bool)
+TWO(Near, const T*, S*)
+TWO(NearR, const T* const&, S*)
+TWO(Mem, bool, void (S::*)())
+TWO(Lit, int (&)[3], int (&)[4])
+struct Three3 {
+    Three3(bool) { w = 1; }
+    Three3(void*) { w = 2; }
+    Three3(const void*) { w = 3; }
+};
+int main() {
+    int i = 0; int* p = &i; const int c = 0; const int* pc = &c;
+    int a3[3] = {}; int a4[4] = {}; char s[4] = "abc"; char* ps = s;
+    S so; U u; Fn* pf = fi;
+    RUN(Arr, p, 1, 50)
+    RUN(Arr, pc, 2, 51)
+    RUN(ArrV, ps, 2, 52)
+    { ArrV x(s); if (w != 2) return 53; }
+    RUN(Bound, p, 1, 54)
+    RUN(Bound, pc, 2, 55)
+    RUN(FnV, fi, 1, 56)
+    RUN(FnV, &fi, 1, 57)
+    RUN(FnV, pf, 1, 58)
+    RUN(FnV, p, 2, 59)
+    RUN(FnR, fi, 1, 60)
+    RUN(FnR, fx, 1, 61)
+    RUN(FnR, other, 2, 62)
+    RUN(RefV, p, 1, 63)
+    RUN(RefV, &i, 1, 64)
+    RUN(RefV, pc, 2, 65)
+    RUN(RefC, p, 2, 66)
+    RUN(RefC, pc, 1, 67)
+    RUN(RefB, &so, 1, 68)
+    { RefB x(&u); if (w != 1) return 80; }
+    RUN(RefB, p, 2, 69)
+    RUN(Near, &u, 1, 70)
+    { NearR x(&u); if (w != 1) return 71; }
+    { w = 0; delete new NearRr(&u); if (w != 1) return 81; }
+    RUN(Mem, &S::fn, 2, 72)
+    RUN(Mem, &S::m, 1, 73)
+    { Lit x(a3); if (w != 1) return 74; }
+    { Lit x(a4); if (w != 2) return 75; }
+    { Three3 x(fi); if (w != 1) return 76; }
+    { Three3 x(pf); if (w != 1) return 77; }
+    { Three3 x(p); if (w != 2) return 78; }
+    { Three3 x(pc); if (w != 3) return 79; }
+    return 42;
+}

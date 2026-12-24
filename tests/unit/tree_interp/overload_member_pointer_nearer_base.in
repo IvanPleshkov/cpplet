@@ -1,0 +1,48 @@
+// A pointer to member goes to the nearer derived class ([over.ics.rank]/4.4.4),
+// through a reference to one too ([over.ics.ref]/2), whatever is a template.
+struct S { int m = 0; int f(int) { return 0; } };
+struct T : S {};
+struct U : T {};
+template<class X> struct B { int n = 0; int g(int) { return 0; } };
+struct N : B<int> {};
+struct N2 : N {};
+template<class X> struct P : X {};
+template<class X> struct D1 : B<X> {};
+template<class X> struct D2 : D1<X> {};
+
+int a(int T::*) { return 1; }
+int a(int U::*) { return 2; }
+int b(int T::* const&) { return 1; }
+int b(int U::*) { return 2; }
+int c(int U::* const&) { return 1; }
+int c(int T::*) { return 2; }
+int d(int U::*) { return 1; }
+int d(int T::* const&) { return 2; }
+int e(int N2::*) { return 1; }
+int e(int N::* const&) { return 2; }
+int f(int P<N>::*) { return 1; }
+int f(int N::* const&) { return 2; }
+int g(const int D2<int>::*) { return 1; }
+int g(int D1<int>::*) { return 2; }
+int h(int (D2<int>::*)(int)) { return 1; }
+int h(int D2<int>::*) { return 2; }
+int k(S* const&) { return 1; }
+int k(T*) { return 2; }
+int l(T* const&) { return 1; }
+int l(S*) { return 2; }
+
+int main() {
+    if (a(&S::m) != 1) return 50;
+    if (b(&S::m) != 1) return 51;
+    if (c(&S::m) != 2) return 52;
+    if (d(&S::m) != 2) return 53;
+    if (e(&N::n) != 2) return 54;
+    if (e(&B<int>::n) != 2) return 55;
+    if (f(&N::n) != 2) return 56;
+    if (g(&B<int>::n) != 2) return 57;
+    if (h(&N::g) != 1) return 58;
+    U u;
+    if (k(&u) != 2) return 59;
+    if (l(&u) != 1) return 60;
+    return 42;
+}

@@ -1,0 +1,58 @@
+// The cv of an array is its element's ([basic.type.qualifier]/3): `const
+// int(*)[3]` converts to no `int(*)[3]`, and `int(*)[3]` prefers the parameter
+// that adds no `const`, in a constructor and in a plain call.
+struct S { const int a[2] = {}; int b[2] = {}; };
+struct T : S {};
+using A2 = int[2];
+using CA2 = const A2;
+using A23 = int[2][3];
+template<class X> struct W { using C = const X; };
+
+#define PAIR(N, A, B) \
+    struct N { int g; N(A) : g(1) {} N(B) : g(2) {} }; \
+    struct N##r { int g; N##r(B) : g(2) {} N##r(A) : g(1) {} }; \
+    int f##N(A) { return 1; } \
+    int f##N(B) { return 2; }
+#define RUN(N, ARG, WANT, CODE) \
+    { N x(ARG); if (x.g != WANT) return CODE; } \
+    { N##r x(ARG); if (x.g != WANT) return CODE; } \
+    if (f##N(ARG) != WANT) return CODE;
+
+PAIR(Row, int (*)[3], const int (*)[3])
+PAIR(RowV, int (*)[3], const void*)
+PAIR(RowA, A23, const void*)
+PAIR(Mem, int (S::*)[2], const int (S::*)[2])
+PAIR(MemA, A2 S::*, CA2 S::*)
+PAIR(MemW, A2 S::*, W<A2>::C S::*)
+PAIR(MemT, const int (T::*)[2], CA2 S::*)
+struct Alias { int g; Alias(CA2) : g(1) {} Alias(A2) : g(2) {} };
+
+int main() {
+    int m[2][3] = {};
+    const int cm[2][3] = {};
+    const int (*q)[3] = cm;
+    int i = 0;
+    const int c = 0;
+    int* p = &i;
+    const int* cp = &c;
+    RUN(Row, &m[0], 1, 50)
+    RUN(Row, m, 1, 51)
+    RUN(Row, &cm[0], 2, 52)
+    RUN(Row, q, 2, 53)
+    RUN(RowV, &m[0], 1, 54)
+    RUN(RowV, &cm[0], 2, 55)
+    RUN(RowV, q, 2, 56)
+    RUN(RowA, m, 1, 57)
+    RUN(RowA, &cm[0], 2, 58)
+    RUN(Mem, &S::a, 2, 59)
+    RUN(Mem, &S::b, 1, 60)
+    RUN(MemA, &S::a, 2, 61)
+    RUN(MemA, &S::b, 1, 62)
+    RUN(MemW, &S::a, 2, 63)
+    RUN(MemW, &S::b, 1, 64)
+    RUN(MemT, &S::a, 2, 65)
+    RUN(MemT, &S::b, 2, 66)
+    if (Alias(p).g != 2) return 67;
+    if (Alias(cp).g != 1) return 68;
+    return 42;
+}

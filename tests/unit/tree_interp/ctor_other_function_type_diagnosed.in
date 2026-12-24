@@ -1,0 +1,4 @@
+// Neither constructor is viable: `int(int)` is neither `void()` nor an object.
+struct D { D(void (*)()) {} D(const void*) {} };
+int f(int) { return 0; }
+int main() { D d(f); return 0; }

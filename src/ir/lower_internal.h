@@ -806,12 +806,26 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     std::vector<const Node*> args;
     std::vector<IrOperandShape> shapes;   // the lowered operand's shape
     std::vector<int> proven_xvalue;       // #1506 / [class.copy.elision]/3
+    // A pointer to member, a function or a pointer to one: no reference
+    // verdict rests on it, and `standard_rank` infers its type.
+    std::vector<bool> rank_by_inference;
     callable_select::BindingAnswer answer(const Function& fn,
                                           std::size_t arg_idx,
                                           std::size_t param_idx) const override;
     // #2593 — contract in callable_select.h (`BindingVeto::standard_rank`).
     int standard_rank(const Function& fn, std::size_t arg_idx,
                       std::size_t param_idx) const override;
+    bool cv_rules_out(const Function& fn, std::size_t arg_idx,
+                      std::size_t param_idx) const override;
+    int standard_tier(const Function& fn, std::size_t arg_idx,
+                      std::size_t param_idx) const override;
+    // The rank of argument `arg_idx` at a parameter of the type `pt`, or a
+    // reference to it. A parameter's own type is adjusted ([dcl.fct]/5).
+    // `cv_only`: -1 where the cv alone rules the conversion out, else 0.
+    int rank_at(const Function& fn, std::size_t arg_idx, const Node& pt,
+                bool referent, bool cv_only) const;
+    int rank_parameter(const Function& fn, std::size_t arg_idx,
+                       std::size_t param_idx, bool cv_only) const;
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;

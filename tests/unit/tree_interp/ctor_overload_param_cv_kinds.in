@@ -1,0 +1,40 @@
+// Two constructors whose parameters differ in what the IR type leaves out:
+// the class of a pointer to member, the cv of a pointee or of an alias's
+// referent ([over.ics.rank]/3.2.5, /3.2.6), and an overload of functions.
+int w = 0;
+struct S { int a = 0; double d = 0; };
+using cref = const int&; using ref = int&;
+int fi(int) { return 0; }
+int fl(long) { return 0; }
+#define TWO(N, A, B) \
+    struct N { N(A) { w = 1; } N(B) { w = 2; } }; \
+    struct N##r { N##r(B) { w = 2; } N##r(A) { w = 1; } }; \
+    void take(N) {} void taker(N##r) {}
+#define RUN(N, ARG, WANT, CODE) \
+    { w = 0; N x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N##r x(ARG); if (w != WANT) return CODE; } \
+    { w = 0; N x = ARG; if (w != WANT) return CODE; } \
+    { w = 0; N##r x{ARG}; if (w != WANT) return CODE; } \
+    { w = 0; delete new N(ARG); if (w != WANT) return CODE; } \
+    { w = 0; (void)N##r(ARG); if (w != WANT) return CODE; }
+TWO(Mt, int S::*, double S::*)
+TWO(Mc, const int S::*, int S::*)
+TWO(Vp, const void*, void*)
+TWO(Al, cref, ref)
+TWO(Fn, int (*)(int), int (*)(long))
+int main() {
+    double S::* md = &S::d; int S::* mi = &S::a; const int S::* mc = &S::a;
+    int i = 1; const int c = 2;
+    RUN(Mt, md, 2, 50)
+    RUN(Mt, mi, 1, 51)
+    RUN(Mc, mi, 2, 52)
+    RUN(Mc, mc, 1, 53)
+    RUN(Vp, &i, 2, 54)
+    RUN(Vp, &c, 1, 55)
+    RUN(Al, i, 2, 56)
+    RUN(Al, c, 1, 57)
+    RUN(Fn, fi, 1, 58)
+    RUN(Fn, fl, 2, 59)
+    RUN(Fn, &fl, 2, 60)
+    return 42;
+}

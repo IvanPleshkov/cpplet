@@ -1,0 +1,65 @@
+// [conv.mem]/2: a pointer to a member of a base that is a template's
+// specialization converts to a pointer to member of the derived class.
+template <class T> struct B {
+    T n{};
+    const int c = 5;
+    void hit(int x) { n += x; }
+    int get(int x) const { return x; }
+    void quiet() noexcept {}
+};
+struct D : B<int> {};
+template <class T> struct D1 : B<T> {};
+template <class T> struct D2 : D1<T> { int own = 0; };
+using Alias = B<int>;
+struct ViaAlias : Alias {};
+template <class X> struct Param : X {};
+struct S { int m = 0; };
+template <class T> struct FromPlain : S {};
+
+#define TAKES(N, ...) struct N { int g; N(__VA_ARGS__) : g(1) {} N(...) : g(2) {} }; \
+    int call##N(__VA_ARGS__) { return 1; } int call##N(...) { return 2; }
+#define RUN(N, ARG, WANT, CODE) \
+    { N x(ARG); N y{ARG}; if (x.g != WANT || y.g != WANT || call##N(ARG) != WANT) return CODE; }
+TAKES(Data, int D::*)
+TAKES(DataC, const int D::*)
+TAKES(DataR, int D::* const&)
+TAKES(Two, int D2<int>::*)
+TAKES(AliasP, int ViaAlias::*)
+TAKES(ParamP, int Param<D>::*)
+TAKES(PlainP, int FromPlain<int>::*)
+TAKES(Other, int D1<long>::*)
+struct Fn { int g; Fn(void (D2<int>::*)(int)) : g(1) {} };
+struct FnC { int g; FnC(int (D2<int>::* const&)(int) const) : g(1) {} };
+struct FnQ { int g; FnQ(void (D2<int>::*)()) : g(1) {} };
+struct Pair { int g; Pair(int D2<int>::*) : g(1) {} Pair(void (D2<int>::*)(int)) : g(2) {} };
+struct Near { int g; Near(int S::*) : g(1) {} Near(int D::*) : g(2) {} };
+
+template <class T> struct Der : B<T> {};
+template <class C> struct Conn {
+    C* o;
+    void (C::*m)(int);
+    Conn(C* p, void (C::*f)(int)) : o(p), m(f) {}
+    void go(int x) { (o->*m)(x); }
+};
+
+int main() {
+    RUN(Data, &D::n, 1, 50)
+    RUN(Data, &B<int>::n, 1, 51)
+    RUN(DataC, &D::n, 1, 52)
+    RUN(DataC, &D::c, 1, 53)
+    RUN(Data, &D::c, 2, 54)
+    RUN(DataR, &D::n, 1, 55)
+    RUN(Two, &D2<int>::n, 1, 56)
+    RUN(Two, &D1<int>::n, 1, 57)
+    RUN(AliasP, &ViaAlias::n, 1, 58)
+    RUN(ParamP, &Param<D>::n, 1, 59)
+    RUN(PlainP, &S::m, 1, 60)
+    RUN(Other, &D1<int>::n, 2, 61)
+    Fn f(&D1<int>::hit); FnC fc(&D2<int>::get); FnQ q(&D2<int>::quiet);
+    if (f.g != 1 || fc.g != 1 || q.g != 1) return 62;
+    Pair p(&D2<int>::n), h(&D2<int>::hit); if (p.g != 1 || h.g != 2) return 63;
+    Near n(&D::n), s(&S::m); if (n.g != 2 || s.g != 1) return 64;
+    Der<int> d; Conn<Der<int>> c(&d, &Der<int>::hit); c.go(42);
+    if (d.n != 42) return 65;
+    return 42;
+}

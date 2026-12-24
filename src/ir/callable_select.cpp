@@ -1710,6 +1710,15 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         // Any other arg type fails to bind to nullptr_t.
         return -1;
     }
+    // [conv.ptr]/2: a pointer to a function converts to no object pointer,
+    // `void*` among them; which function it is does not matter.
+    if (at && pt && pt->kind == TypeKind::Pointer && !pt->member_of && pt->pointee
+        && pt->pointee->kind != TypeKind::Function && !at->member_of
+        && (at->kind == TypeKind::Function
+            || (at->kind == TypeKind::Pointer && at->pointee
+                && at->pointee->kind == TypeKind::Function))) {
+        return -1;
+    }
     // #3114 — the decayed array reaching a pointer to ANOTHER pointee
     // (`const void*`, a base class) is a pointer conversion
     // ([conv.ptr], Conversion rank), while the decay to a pointer to
@@ -2276,6 +2285,35 @@ static const Node* declared_param_type(const Function& fn,
                ? pv.ast_back->children[0].get() : nullptr;
 }
 
+// What the pointer or pointer-to-member type `t` spells points to (aliases
+// and top-level cv peeled), or null when it spells neither.
+static const Node* declared_pointee(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType)
+            return t->children.empty() ? nullptr : t->children[0].get();
+        if (t->kind == NodeKind::QualifiedType)
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        else
+            t = value_category::alias_hop_through_pin(t);
+    }
+    return nullptr;
+}
+
+// The top-level cv of the type `t` spells, an array's being its element's
+// ([basic.type.qualifier]/3): 1 = const, 2 = volatile.
+static int declared_cv(const Node* t) {
+    int cv = 0;
+    for (int hop = 0; t && hop < 32; ++hop) {
+        cv |= (value_category::is_cv_qualified_type(t, KeywordId::Const, {}) ? 1 : 0)
+            | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {}) ? 2 : 0);
+        if (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType)
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        else
+            t = value_category::alias_hop_through_pin(t);
+    }
+    return cv;
+}
+
 static bool same_declared_param(const Function& a, const Function& b,
                                 std::size_t param_idx) {
     const std::size_t k = param_idx + 1;
@@ -2297,6 +2335,12 @@ static bool same_declared_param(const Function& a, const Function& b,
             != value_category::is_cv_qualified_type(tb, q, {})) {
             return false;
         }
+    }
+    // `int S::*` and `const int S::*` are one IR type as well.
+    if (pa.type->member_of) {
+        const Node* const ma = declared_pointee(ta);
+        const Node* const mb = declared_pointee(tb);
+        if (ma && mb && declared_cv(ma) != declared_cv(mb)) return false;
     }
     // #2593 — nor does it carry the cv of a POINTEE: `int*` and
     // `const int*` are one IR type, and two different parameters
@@ -2327,12 +2371,7 @@ static bool same_declared_param(const Function& a, const Function& b,
         if (!ta || !tb) return false;
         ta = ta->children[0].get();
         tb = tb->children[0].get();
-        for (KeywordId q : {KeywordId::Const, KeywordId::Volatile}) {
-            if (value_category::is_cv_qualified_type(ta, q, {})
-                != value_category::is_cv_qualified_type(tb, q, {})) {
-                return false;
-            }
-        }
+        if (declared_cv(ta) != declared_cv(tb)) return false;
         level = level->pointee;
     }
     return true;
@@ -2382,6 +2421,90 @@ static bool veto_proves_binding(const BindingVeto* veto, const Function& fn,
         && veto->answer(fn, param_idx, param_idx + 1) == BindingAnswer::Binds;
 }
 
+// [over.ics.rank]/3.2.5 — of two conversions to the same pointer (or data
+// member pointer) type but for the cv of what it points to, the one that adds
+// less cv: +1 `a`, -1 `b`, 0 when the declarations do not order them. Both
+// are viable and rank alike (`BindingVeto::standard_rank`), as `int*` does to
+// `void*` and `const void*`.
+static int pointee_cv_order(const Function& a, const Function& b, std::size_t i) {
+    const Node* ta = declared_pointee(declared_param_type(a, i));
+    const Node* tb = declared_pointee(declared_param_type(b, i));
+    // One level only: at more the cv of the levels between counts too.
+    if (!ta || !tb || declared_pointee(ta) || declared_pointee(tb)) return 0;
+    const int ca = declared_cv(ta), cb = declared_cv(tb);
+    if (ca == cb) return 0;
+    return (ca & cb) == ca ? 1 : (ca & cb) == cb ? -1 : 0;
+}
+
+// Do the IR types of a pointer, pointer-to-member, array or function argument
+// and of a parameter (or its referent) allow a conversion, the cv of what
+// they point to apart, which they do not carry ([conv.ptr], [conv.mem],
+// [conv.fctptr])?
+static bool pointer_types_convert(TypePtr from, TypePtr to) {
+    if (from->member_of || to->member_of) {
+        if (!from->member_of || !to->member_of) return false;
+        if (from->member_of != to->member_of
+            && !class_has_base(to->member_of, from->member_of)) {
+            return false;
+        }
+        if (from->member_type || to->member_type)
+            return from->member_type == to->member_type;
+        const TypePtr f = from->pointee, t = to->pointee;
+        // `this` comes first, and is a pointer to the class of each.
+        return f && t && f->return_type == t->return_type
+            && f->param_types.size() == t->param_types.size()
+            && !f->param_types.empty()
+            && std::equal(f->param_types.begin() + 1, f->param_types.end(),
+                          t->param_types.begin() + 1)
+            && (f->fn_quals == t->fn_quals
+                || ((f->fn_quals & kFnQualNoexcept)
+                    && (f->fn_quals & ~kFnQualNoexcept) == t->fn_quals));
+    }
+    if (to->kind == TypeKind::Array)
+        return from->kind == TypeKind::Array && from->array.elem == to->array.elem
+            && (from->array.size == to->array.size || !from->array.size || !to->array.size);
+    const auto pointee = [](const TypePtr& t) -> TypePtr {
+        return t->kind == TypeKind::Pointer ? t->pointee
+             : t->kind == TypeKind::Array ? t->array.elem : t;
+    };
+    from = pointee(from);
+    to = pointee(to);
+    if (!from || !to || from == to) return true;
+    if (from->kind == TypeKind::Function || to->kind == TypeKind::Function)
+        return function_pointer_type_compatible(from, to);
+    return to->kind == TypeKind::Void
+        || (from->kind == TypeKind::Struct && to->kind == TypeKind::Struct
+            && class_has_base(from->class_def, to->class_def));
+}
+
+// Are both of a pointer, pointer-to-member, array or function type (or a
+// reference to one)? The scores of such a pair say nothing about a conversion.
+static bool pointer_like_pair(TypePtr arg, TypePtr param) {
+    for (TypePtr* t : {&arg, &param}) {
+        if (*t && (*t)->kind == TypeKind::Reference) *t = (*t)->pointee;
+        if (!*t || !((*t)->member_of || (*t)->kind == TypeKind::Pointer
+                     || (*t)->kind == TypeKind::Array || (*t)->kind == TypeKind::Function))
+            return false;
+    }
+    return true;
+}
+
+// Is argument `i`, of the IR type `arg`, proven not to convert to the
+// parameter of `fn` it initialises? The semantic rank alone is no proof for
+// two pointer types: it answers "not convertible" for a class relation it
+// does not find (a base that is a template's specialization) and a type it
+// does not read (`f<long>`, an overloaded name). Where the IR types allow the
+// conversion, only the cv may rule it out.
+static bool proven_unconvertible(const BindingVeto& veto, const Function& fn,
+                                 std::size_t i, TypePtr arg) {
+    if (veto.standard_rank(fn, i, i + 1) != -1) return false;
+    TypePtr to = fn.params[i + 1]->type;
+    if (arg && arg->kind == TypeKind::Reference) arg = arg->pointee;
+    if (to && to->kind == TypeKind::Reference) to = to->pointee;
+    return !pointer_like_pair(arg, to) || !pointer_types_convert(arg, to)
+        || veto.cv_rules_out(fn, i, i + 1);
+}
+
 // #2283 — one argument position of two tied candidates, ordered by the
 // two [over.ics.rank] rules the scorer's bands cannot see: /3.2.6 (two
 // reference bindings to the same type, the less cv-qualified referent
@@ -2406,34 +2529,12 @@ static int ics_rank_position(const Function& a, const Function& b,
     const TypePtr tb = b.params[k]->type;
     const bool ra = ta->kind == TypeKind::Reference;
     const bool rb = tb->kind == TypeKind::Reference;
-    if (ra != rb) return 0;
-    if (ra && ta->ref_is_rvalue != tb->ref_is_rvalue) return 0;
     const TypePtr pa = ra ? ta->pointee : ta;
     const TypePtr pb = rb ? tb->pointee : tb;
     if (!pa || !pb) return 0;
-    // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
-    // band is one number for every pointer conversion, so what orders
-    // them is the rank a function call gives the same argument
-    // (`BindingVeto::standard_rank`, overload.cpp's ranker): the pointee
-    // cv /3.2.5 (`int* -> int*` over `int* -> const int*`), /4.4.2
-    // (`D* -> B*` over `D* -> void*`), `nullptr -> nullptr_t` over
-    // `nullptr -> T*`. A candidate that rank proves not viable (`int*`
-    // from a `const int*`) loses to a viable one. Equal ranks leave
-    // /4.4.3, which that additive rank cannot carry: of two derived-to-
-    // base POINTER conversions of the same argument, the one to the
-    // nearer base is better — the pointer twin of /4.4.4 below.
-    if (!ra && !rb && pa->kind != TypeKind::Struct
-        && pb->kind != TypeKind::Struct) {
-        if (!veto) return 0;
-        const int sa = veto->standard_rank(a, i, k);
-        const int sb = veto->standard_rank(b, i, k);
-        if (sa == BindingVeto::kRankUnknown || sb == BindingVeto::kRankUnknown
-            || (sa < 0 && sb < 0)) {
-            return 0;
-        }
-        if (sb < 0) return 1;
-        if (sa < 0) return -1;
-        if (sa != sb) return sa < sb ? 1 : -1;
+    // Of two derived-to-base pointer conversions of one argument, the one
+    // to the nearer base is better (/4.4.3), whatever cv either adds.
+    const auto nearer_base_pointer = [&]() -> int {
         TypePtr at = arg_type;
         if (at && at->kind == TypeKind::Reference) at = at->pointee;
         const auto pointee_class = [](const TypePtr& t) -> const Class* {
@@ -2448,8 +2549,68 @@ static int ics_rank_position(const Function& a, const Function& b,
             || !class_has_base(ac, ca) || !class_has_base(ac, cb)) {
             return 0;
         }
-        if (class_has_base(ca, cb)) return 1;
-        if (class_has_base(cb, ca)) return -1;
+        return class_has_base(ca, cb) ? 1 : class_has_base(cb, ca) ? -1 : 0;
+    };
+    const auto rank_of = [&](const Function& f) {
+        const int r = veto->standard_rank(f, i, k);
+        return r != -1 || proven_unconvertible(*veto, f, i, arg_type)
+            ? r : BindingVeto::kRankUnknown;
+    };
+    // [over.ics.ref] — a reference converts its argument as its referent
+    // taken by value would: `D(int* const&)` before `D(const void*)` from an
+    // `int*` (/3.2.2), and before `D(const int*)` (/3.2.1: an identity
+    // before any other conversion).
+    if ((ra || rb) && veto && pa->kind != TypeKind::Struct
+        && pb->kind != TypeKind::Struct) {
+        const int sa = rank_of(a);
+        const int sb = rank_of(b);
+        const int la = veto->standard_tier(a, i, k);
+        const int lb = veto->standard_tier(b, i, k);
+        if (la >= 0 && sb == -1) return 1;
+        if (lb >= 0 && sa == -1) return -1;
+        if (la >= 0 && lb >= 0) {
+            if (la != lb) return la < lb ? 1 : -1;
+            if (const int near = nearer_base_pointer()) return near;
+            if ((sa == 0) != (sb == 0)) return sa == 0 ? 1 : -1;
+        }
+    }
+    if (ra != rb) return 0;
+    if (ra && ta->ref_is_rvalue != tb->ref_is_rvalue) return 0;
+    // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
+    // band is one number for every pointer conversion, so what orders
+    // them is the rank a function call gives the same argument
+    // (`BindingVeto::standard_rank`, overload.cpp's ranker): the pointee
+    // cv /3.2.5 (`int* -> int*` over `int* -> const int*`), /4.4.2
+    // (`D* -> B*` over `D* -> void*`), `nullptr -> nullptr_t` over
+    // `nullptr -> T*`. A candidate that rank proves not viable (`int*`
+    // from a `const int*`) loses to a viable one. Equal ranks leave
+    // /4.4.3, which that additive rank cannot carry: of two derived-to-
+    // base POINTER conversions of the same argument, the one to the
+    // nearer base is better — the pointer twin of /4.4.4 below.
+    if (!ra && !rb && pa->kind != TypeKind::Struct
+        && pb->kind != TypeKind::Struct) {
+        if (!veto) return 0;
+        const int sa = rank_of(a);
+        const int sb = rank_of(b);
+        if (sa == BindingVeto::kRankUnknown || sb == BindingVeto::kRankUnknown
+            || (sa < 0 && sb < 0)) {
+            return 0;
+        }
+        if (sb < 0) return 1;
+        if (sa < 0) return -1;
+        if (const int near = nearer_base_pointer()) return near;
+        if (sa != sb) return sa < sb ? 1 : -1;
+        if (ta == tb) {
+            // Not for a null pointer constant: it is no pointer to add cv
+            // to, and `C(int*)` / `C(const int*)` tie from `nullptr`.
+            TypePtr from = arg_type;
+            if (from && from->kind == TypeKind::Reference) from = from->pointee;
+            const bool pointer = from
+                && (from->member_of
+                    || (from->kind == TypeKind::Pointer && from->pointee
+                        && from->pointee->kind != TypeKind::Void));
+            return pointer ? pointee_cv_order(a, b, i) : 0;
+        }
         return 0;
     }
     // A reference binding is ordered only between two PROVEN bindings.
@@ -2902,6 +3063,16 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
             if (veto && veto->refuses(*m, i)) { reject = true; break; }
+            // Nor is one of a pointer (array, function) type that this
+            // argument does not convert to, nor `bool` from `nullptr`
+            // ([conv.bool]: in direct-initialization alone).
+            if (veto && m->params[i + 1]
+                && (pointer_like_pair(arg_types[i], m->params[i + 1]->type)
+                    || (is_null_arg && m->params[i + 1]->type
+                        && m->params[i + 1]->type->kind == TypeKind::Bool))
+                && proven_unconvertible(*veto, *m, i, arg_types[i])) {
+                reject = true; break;
+            }
             // CB-155 — when the candidate is a previously-
             // materialised template-ctor instance, require an
             // exact-type match (score 0 with no conversion

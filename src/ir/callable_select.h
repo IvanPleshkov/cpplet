@@ -471,10 +471,24 @@ struct BindingVeto {
     // bands flatten what it orders — the pointee cv (/3.2.5), `B*` vs
     // `void*` (/4.4.2), `nullptr_t` vs `T*` — so the constructor
     // picker's tie-break asks it instead of growing a ranking of its own.
+    // A reference is ranked as its referent, whether it binds or not.
     static constexpr int kRankUnknown = -2;
     virtual int standard_rank(const Function&, std::size_t,
                               std::size_t) const {
         return kRankUnknown;
+    }
+    // Do the cv-qualifiers of the two pointer types alone rule the conversion
+    // of argument `arg_idx` out (`const int*` at an `int*`)?
+    virtual bool cv_rules_out(const Function&, std::size_t, std::size_t) const {
+        return false;
+    }
+    // The rank category ([over.ics.scs], lower is better) of argument
+    // `arg_idx` at the non-class parameter `fn.params[param_idx]`, by value
+    // or a reference it provably binds: 0 exact match, 1 promotion,
+    // 2 conversion, 3 a pointer to `bool` (/4.1); -1 = unknown.
+    virtual int standard_tier(const Function&, std::size_t,
+                              std::size_t) const {
+        return -1;
     }
     // The one of the constructors `tied` of `cls` that overload resolution
     // on the declarations selects, or null. The IR types have no cv, so two

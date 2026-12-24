@@ -544,6 +544,13 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
                            refbind::Category category, SymbolTable& st,
                            const Scope* scope, const Scope* param_scope);
 
+// [conv.qual]/3 alone: do the cv-qualifiers of the pointer (pointer to
+// member, array) types `arg_type` and `param_type` rule a conversion out,
+// whatever the two point to? `const int*` to `int*`, `int**` to `const int**`.
+bool qualification_rules_out(const Node& arg_type, const Node& param_type,
+                             SymbolTable& st, const Scope* scope,
+                             const Scope* param_scope);
+
 // [variant.ctor]/14, [variant.assign]/11 — the alternative a converting
 // `variant(T&&)` / `operator=(T&&)` holds: overload resolution over the
 // imaginary functions FUN(T_i), one per alternative `alternatives[i]`,
