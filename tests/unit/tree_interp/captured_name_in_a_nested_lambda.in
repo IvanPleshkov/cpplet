@@ -1,0 +1,93 @@
+// A name in a lambda nested in another one, or written in a template, means the
+// variable around them: `decltype` gives its declared type, an init-capture is
+// what `auto` deduces, a constant has its value and hides a global one.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <int N> struct Iq { static constexpr int m = N; };
+struct S { int a; };
+
+constexpr int k = 7;
+constexpr int two() { return 2; }
+
+template <class F> int call(F f) { return f(); }
+
+int explicit_captures() {
+    int v = 2;
+    S s{3};
+    int r = [v, s] {
+        decltype(v) w = 3;
+        const decltype(v) c = 4;
+        decltype(s) t{5};
+        return [v, w, c, s, t](int) {
+            return Same<decltype(v), int> + 2 * Same<decltype(w), int> + 4 * Same<decltype(c), const int>
+                 + 8 * Same<decltype(s), S> + 16 * Same<decltype(t), S>;
+        }(1);
+    }();
+    return r + 32 * [&v] { decltype(v) w = 3; return [v, w] { return Same<decltype(w), int>; }(); }();
+}
+
+int init_captures() {
+    int v = 8;
+    auto f = [&](int a, auto) {
+        int r = [x = a]() mutable { return Same<decltype(x), int> && Same<decltype((x)), int&>; }();
+        r += 2 * [x = 1L] { return Same<decltype((x)), const long&>; }();
+        return r + call([&, x = [&] { return a; }()]() mutable {
+            return 4 * Same<decltype((x)), int&> + (int)sizeof(v) + 8 * (x == 3);
+        });
+    };
+    return f(3, 'c');
+}
+
+// The initializer names what the enclosing lambda has captured.
+template <class T> int from_captured(T t) {
+    int v = 4;
+    T u = 5;
+    int r = [=] { return [x = v] { return x; }(); }();
+    r += [=](auto a) { return [x = u + a] { return (int)x; }() + v; }(1);
+    r += [v](auto) { return [&, y = v] { return y; }(); }(1);
+    return r;
+}
+
+template <class T> int constants(T) {
+    constexpr int k = 2;
+    constexpr int n = two() + 1;
+    const int size = sizeof(T);
+    int r = [=] { return Iq<k>::m; }();
+    r += 10 * [=](auto) { return Iq<n * 2>::m; }(1);
+    r += 100 * [=] { constexpr int k = 3; return [=] { return Iq<k + 1>::m; }(); }();
+    r += 1000 * [=](auto) { return Iq<size + 1>::m; }(1);
+    return r;
+}
+
+// The type of `d` is asked beside its value.
+template <class T> int type_and_value(T) {
+    constexpr int d = Iq<2>::m;
+    return [=] { return Same<decltype(d), const int> + Iq<d * 2>::m; }()
+         + [=](auto) { return [&] { return Same<decltype(d), const int>; }() + Iq<d>::m; }(1);
+}
+
+// In the closure of one instance of the template: the parameter `a`, the copy
+// `(v)` and an init-capture that hides a variable of another type.
+template <class T> int in_an_instance(T t) {
+    int v = 1;
+    long long x = 1;
+    int r = [v](auto a) { return Same<decltype(a), char> + 2 * Same<decltype((v)), const int&>; }('c');
+    r += 4 * [&](auto b) { return [b](auto a) { return Same<decltype(a), int> + 2 * Same<decltype(b), T>; }(1); }(t);
+    r += 16 * [t](auto&& a) mutable { return Same<decltype((t)), T&> + 2 * Same<decltype(a), int&&>; }(1);
+    r += 64 * [x = v](auto) mutable { return [&](auto a) { return Same<decltype(x), int>; }(1); }(1);
+    r += 128 * [&x = t](auto) mutable { return [=](auto a) { return Same<decltype(x), T&>; }(1); }(1);
+    r += 256 * [=](auto) { return Same<decltype((v)), const int&>; }(1);
+    r += 512 * [&](auto) { return [v](auto) { return Same<decltype((v)), const int&>; }(1); }(1);
+    r += [y = 1024](int) { return [&, z = y] { return z; }(); }(1);
+    return r + (int)x - 1;
+}
+
+int main() {
+    if (explicit_captures() != 63) return 50;
+    if (init_captures() != 19) return 51;
+    if (from_captured(1) != 18 || from_captured('c') != 18) return 52;
+    if (constants(1) != 5462 || constants('c') != 2462) return 53;
+    if (type_and_value(1) != 8) return 54;
+    if (in_an_instance(1) != 2047 || in_an_instance('c') != 2047) return 55;
+    return 42;
+}

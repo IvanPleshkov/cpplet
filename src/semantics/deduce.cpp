@@ -4289,13 +4289,9 @@ bool is_std_initializer_list_template(const Declaration* decl,
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
 // (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
-namespace {
-// #2867 — does `operand` name, through its pin, a function PARAMETER
-// that ordinary lookup from `scope` does not reach, finding a
-// declaration that is not a parameter under that name instead? (A
-// nested lambda's body is its own scope and is not looked into.)
-bool names_parameter_hidden_from(const Node& operand, SymbolTable& st,
-                                 const Scope* scope, int depth = 0) {
+// #2867 — see deduce.h.
+bool names_local_hidden_from(const Node& operand, SymbolTable& st,
+                                 const Scope* scope, int depth) {
     if (depth > 64 || operand.kind == NodeKind::LambdaExpr) return false;
     if (operand.kind == NodeKind::NameRef && operand.resolved_decl) {
         const Declaration* pin = operand.resolved_decl;
@@ -4307,14 +4303,104 @@ bool names_parameter_hidden_from(const Node& operand, SymbolTable& st,
                 return true;
             }
         }
+        // A lambda that names a local variable in the operand only has no
+        // capture of it: what is found instead is a global.
+        if (pin->kind == DeclKind::Variable && pin->owning_scope
+            && (pin->owning_scope->kind == ScopeKind::Block || pin->owning_scope->kind == ScopeKind::Function)) {
+            const Declaration* found = lookup_name_decl(operand, st, scope);
+            if (found && found != pin && found->owning_scope
+                && (found->owning_scope->kind == ScopeKind::Global
+                    || found->owning_scope->kind == ScopeKind::Namespace)) return true;
+        }
     }
     for (const auto& c : operand.children) {
-        if (c && names_parameter_hidden_from(*c, st, scope, depth + 1))
+        if (c && names_local_hidden_from(*c, st, scope, depth + 1))
             return true;
     }
     return false;
 }
-}  // namespace
+
+// `[=] { decltype((v)) }` with no other use of `v`, a local variable or what an
+// enclosing lambda has captured: the lambda has no capture of it, and the operand
+// is an lvalue of the member that it would have, which is const unless the lambda
+// is `mutable` ([expr.prim.id.unqual]/3). `from` is the scope of the operand; a
+// closure class on the way does not tell how it captures.
+enum class WouldCopy { No, Const, Mutable };
+static WouldCopy would_copy(const Declaration& v, const Scope* from) {
+    for (const Scope* s = from; s && s != v.owning_scope; s = s->parent) {
+        if (s->kind == ScopeKind::Class) break;
+        if (!s->ast_node || s->ast_node->kind != NodeKind::LambdaExpr) {
+            if (s->find_direct(v.name)) break;
+            continue;
+        }
+        for (const auto& list : s->ast_node->children)
+            if (list && list->kind == NodeKind::CaptureList && list->punct_id == PunctuatorId::Assign)
+                return lambda_call_operator_is_const(*s->ast_node) ? WouldCopy::Const : WouldCopy::Mutable;
+    }
+    return WouldCopy::No;
+}
+
+// `[v = e] { decltype(v) }`, asked in the lambda itself, whose closure has the
+// member: what `auto v = e;` deduces ([expr.prim.lambda.capture]/6), and for
+// `decltype((v))` a reference to it, const unless the lambda is `mutable`. The
+// second goes for `[v]` too, whose member has the type of the variable, also when
+// an enclosing lambda holds that by copy or by reference. Null for any other
+// operand.
+static NodePtr type_of_copied_capture(const Node& operand, SymbolTable& st, const Scope* from) {
+    const Node* const name = ast_helpers::peel_parens(&operand);
+    const Declaration* const d = name && name->kind == NodeKind::NameRef ? name->resolved_decl : nullptr;
+    const Node* const cap = d ? d->ast_node : nullptr;
+    const Scope* const body = d ? d->owning_scope : nullptr;
+    if (!cap || cap->kind != NodeKind::Capture || cap->is_pack || cap->punct_id != PunctuatorId::Invalid
+        || !body || !body->parent || !body->ast_node || body->ast_node->kind != NodeKind::LambdaExpr) return nullptr;
+    NodePtr type;
+    if (cap->children.size() == 2 && cap->children[1]) {
+        Node var;
+        var.kind = NodeKind::VarDecl;
+        var.start_loc = cap->start_loc;
+        var.end_loc = cap->end_loc;
+        auto placeholder = std::make_unique<Node>();
+        placeholder->kind = NodeKind::BuiltinType;
+        placeholder->keyword_id = KeywordId::Auto;
+        var.children.push_back(std::move(placeholder));
+        var.children.push_back(deep_copy(*cap->children[0]));
+        var.children.push_back(deep_copy(*cap->children[1]));
+        if (resolve_auto_var_decl(var, st, body->parent)) type = std::move(var.children[0]);
+    } else if (cap->children.size() == 1 && name != &operand) {
+        const Declaration* const entity = entity_behind_capture(st, *d, name->tu_order);
+        if (!entity || entity == d || entity->ast_node->is_pack) return nullptr;
+        Node of_entity;
+        of_entity.kind = NodeKind::DecltypeExpr;
+        of_entity.start_loc = operand.start_loc;
+        of_entity.end_loc = operand.end_loc;
+        of_entity.children.push_back(deep_copy(*name));
+        of_entity.children[0]->resolved_decl = const_cast<Declaration*>(entity);
+        type = infer_decltype_type(of_entity, st, nullptr, nullptr);
+        if (type && type->kind == NodeKind::ReferenceType && !type->children.empty()) {
+            NodePtr referent = std::move(type->children[0]);
+            type = std::move(referent);
+        }
+    }
+    if (!type || type_contains_auto_anchor(*type) || type_mentions_dependent(*type)) return nullptr;
+    if (name == &operand) return type;
+    const auto around = [&](NodeKind kind, NodePtr inner) {
+        auto out = std::make_unique<Node>();
+        out->kind = kind;
+        out->start_loc = operand.start_loc;
+        out->end_loc = operand.end_loc;
+        out->children.push_back(std::move(inner));
+        return out;
+    };
+    const WouldCopy nested = would_copy(*d, from);
+    if (nested == WouldCopy::Const
+        || (nested == WouldCopy::No && lambda_call_operator_is_const(*body->ast_node))) {
+        type = around(NodeKind::QualifiedType, std::move(type));
+        type->keyword_id = KeywordId::Const;
+    }
+    type = around(NodeKind::ReferenceType, std::move(type));
+    type->punct_id = PunctuatorId::Amp;
+    return type;
+}
 
 // #2868 — see deduce.h.
 bool decltype_type_in_progress(const Node& decltype_expr) {
@@ -4389,6 +4475,30 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     if (operand.kind == NodeKind::NameRef && operand.resolved_decl && operand.resolved_decl->ast_node)
         if (NodePtr entity = ast_helpers::captured_entity_type(*operand.resolved_decl->ast_node);
             entity && !type_contains_auto_anchor(*entity)) return entity;
+    // The member has no type yet while the member of the enclosing closure that
+    // it copies has none, and in a nested lambda the name stands for the capture
+    // itself, which never has one: the variable has.
+    if (operand.kind == NodeKind::NameRef && operand.resolved_decl && operand.resolved_decl->ast_node) {
+        const Declaration& member = *operand.resolved_decl;
+        const Node& held = *member.ast_node;
+        const Declaration* entity = nullptr;
+        if (held.kind == NodeKind::Capture
+            || (held.kind == NodeKind::VarDecl && member.owning_scope && member.owning_scope->lambda_enclosing)) {
+            entity = entity_behind_capture(st, member, operand.tu_order);
+            if (!entity) entity = init_capture_behind(st, member, operand.tu_order);
+        }
+        if (entity && entity != &member && !entity->ast_node->is_pack) {
+            const NodePtr of_entity = deep_copy(decltype_expr);
+            of_entity->children[0]->resolved_decl = const_cast<Declaration*>(entity);
+            NodePtr declared = infer_decltype_type(*of_entity, st, nullptr, registry);
+            if (declared && !type_mentions_dependent(*declared) && !type_contains_auto_anchor(*declared))
+                return declared;
+            // The reference that the member of `[&]` is says nothing about it.
+            if (held.kind == NodeKind::VarDecl && !held.children.empty() && held.children[0]
+                && held.children[0]->kind == NodeKind::ReferenceType) return nullptr;
+        }
+    }
+    if (NodePtr of_member = type_of_copied_capture(operand, st, decltype_expr.decltype_definition_scope)) return of_member;
     // `infer_type` has no ParenExpr arm; peel every layer for the
     // INFERENCE only — `((x))` is still a parenthesised lvalue.
     const Node* inner = &operand;
@@ -4406,7 +4516,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // unbounded recursion. A parameter is in scope only in its own
     // function ([basic.scope.param]); when the asker's scope finds a
     // NON-parameter by that name instead, the pins answer, scope-less.
-    if (scope && names_parameter_hidden_from(*inner, st, scope))
+    if (scope && names_local_hidden_from(*inner, st, scope))
         scope = nullptr;
     // Operator selection needs the lexical ordinary-lookup context. A
     // copied template body must instead use its substituted pins/scopes.
@@ -4600,6 +4710,22 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // must be present before decltype applies the entity-vs-
     // parenthesized-expression category rule.
     if (entity) qualify_constexpr_object(ty, *entity, st, scope, registry);
+    if (entity && inner != &operand && inner->kind == NodeKind::NameRef && entity->kind == DeclKind::Variable
+        && entity->owning_scope && !entity->is_static_local
+        && (entity->owning_scope->kind == ScopeKind::Block || entity->owning_scope->kind == ScopeKind::Function)
+        && would_copy(*entity, decltype_expr.decltype_definition_scope) == WouldCopy::Const) {
+        if (ty->kind == NodeKind::ReferenceType && !ty->children.empty()) {
+            NodePtr referent = std::move(ty->children[0]);
+            ty = std::move(referent);
+        }
+        auto copy = std::make_unique<Node>();
+        copy->kind = NodeKind::QualifiedType;
+        copy->keyword_id = KeywordId::Const;
+        copy->start_loc = ty->start_loc;
+        copy->end_loc = ty->end_loc;
+        copy->children.push_back(std::move(ty));
+        ty = std::move(copy);
+    }
     // w118 r5 — with the context, so an operator over a class / enum
     // operand reads as the CALL it is (`operator_expr_category`).
     return apply_decltype_category(

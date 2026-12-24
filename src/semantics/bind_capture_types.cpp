@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
@@ -998,7 +999,7 @@ void note_captured_as(Node& field, const Node& declared, const Declaration* enti
     const Node* own = &declared;
     if (own->kind == NodeKind::ReferenceType && entity && structured_binding_declares_reference(*entity)
         && !own->children.empty() && own->children[0]) own = own->children[0].get();
-    field.captured_as = outer != As::None ? outer
+    field.captured_as = outer != As::None && outer != As::Own ? outer
         : own->kind != NodeKind::ReferenceType ? As::Object
         : own->punct_id == PunctuatorId::LogicalAnd ? As::RvalueRef : As::LvalueRef;
 }
@@ -1083,6 +1084,43 @@ void collect_decl_names(const Node& n,
 // own rewrite handles them, as in both rewriters); a local class is
 // entered only for its name.
 namespace {
+// A name the body leaves to the enclosing frame. `Operand`: it stands in an
+// unevaluated operand whose type does not depend on whether the name is the
+// entity or a const copy of it (`decltype(x.m)`), and captures nothing
+// ([expr.prim.lambda.capture]/7); `Name`: it is that operand (`sizeof(x)`).
+// `OperandIfPointer`, `OperandIfBuiltin`:
+// that holds for a pointer (`decltype(*p)`), for a pointer or an array
+// (`sizeof(a[0])`); a class has its own operator, which may ask for const.
+struct FreeName {
+    enum Use { Read, Name, Operand, OperandIfPointer, OperandIfBuiltin };
+    std::string_view name;
+    Use use = Read;
+};
+
+// The name the operand of the `sizeof` or `decltype` `n` starts with.
+const Node* name_of_operand(const Node& n, FreeName::Use& use) {
+    const bool size = n.kind == NodeKind::SizeofExpr;
+    if ((!size && n.kind != NodeKind::DecltypeExpr) || n.children.size() != 1) return nullptr;
+    const Node* e = n.children[0].get();
+    if (size) e = ast_helpers::peel_parens(e);   // `decltype((x))` is another type
+    use = e && e->kind == NodeKind::NameRef ? FreeName::Name : FreeName::Operand;
+    const auto indirect = size ? FreeName::OperandIfBuiltin : FreeName::OperandIfPointer;
+    while (e && e->kind == NodeKind::MemberAccess && e->children.size() == 2 && e->children[1]
+           && e->children[1]->kind == NodeKind::NameRef) {
+        if (use != FreeName::Operand) return nullptr;
+        if (e->punct_id != PunctuatorId::Dot) use = indirect;
+        e = e->children[0].get();
+    }
+    if (e && ((e->kind == NodeKind::UnaryOp && e->punct_id == PunctuatorId::Star)
+              || (e->kind == NodeKind::SubscriptExpr && e->children.size() == 2 && e->children[1]
+                  && e->children[1]->kind == NodeKind::IntegerLit))) {
+        if (use != FreeName::Operand || e->children.empty()) return nullptr;
+        use = indirect;
+        e = e->children[0].get();
+    }
+    return e && e->kind == NodeKind::NameRef ? e : nullptr;
+}
+
 struct BodyShadowWalk {
     std::vector<std::unordered_set<std::string_view>> frames;
     std::unordered_set<const Node*>& out;
@@ -1096,7 +1134,7 @@ struct BodyShadowWalk {
     // is entered through its capture list and (for a nested default
     // capture) its body, with its own parameters and init-captures
     // declared in a fresh frame.
-    std::vector<std::string_view>* free_out = nullptr;
+    std::vector<FreeName>* free_out = nullptr;
 
     bool visible(std::string_view name) const {
         for (const auto& f : frames) {
@@ -1267,7 +1305,12 @@ struct BodyShadowWalk {
                 return;
             }
             if (n.kind == NodeKind::NameRef && !visible(n.text)) {
-                free_out->push_back(n.text);
+                free_out->push_back({n.text});
+            }
+            FreeName::Use use;
+            if (const Node* name = name_of_operand(n, use); name && !visible(name->text)) {
+                free_out->push_back({name->text, use});
+                return;
             }
         }
         if (n.kind == NodeKind::NameRef && visible(n.text)) out.insert(&n);
@@ -1295,11 +1338,39 @@ void collect_body_shadowed_refs(const Node& body,
 // in its first reference.
 namespace {
 void collect_free_body_names(const Node& body,
-                             std::vector<std::string_view>& out) {
+                             std::vector<FreeName>& out) {
     std::unordered_set<const Node*> shadowed;
     BodyShadowWalk w{{}, shadowed};
     w.free_out = &out;
     w.visit(body);
+}
+
+// Does the use `use` of the local `d` capture nothing. A pack is captured
+// element by element, whatever its use. A structured binding and what an
+// enclosing lambda has captured are known by their name alone
+// (`infer_decltype_type`): `sizeof(x)`, not `sizeof(x.m)`.
+bool names_only_an_operand(SymbolTable& st, const Declaration& d, FreeName::Use use,
+                           std::uint32_t at) {
+    if (use == FreeName::Read) return false;
+    const Declaration* entity = entity_behind_capture(st, d, at);
+    const Node* node = entity ? entity->ast_node : nullptr;
+    if (!node || node->is_pack) return false;
+    // A closure in a template can be one class for all instances. The name of
+    // what it cannot tell apart there is found through the capture alone.
+    if (across_instances(st, *entity) == AcrossInstances::Unknown) return false;
+    // Nor is a constant (`B<k>` in the same body) without the value or the type.
+    if (constant_of_template(*entity)) {
+        if (node->children.empty() || !node->children[0] || type_contains_auto_anchor(*node->children[0])) return false;
+        const Node* init = node->children.size() > 2 ? node->children[2].get() : nullptr;
+        if (!init || !(semantics::is_template_arg_literal(*init) || semantics::fold_template_arg(*init, st))) return false;
+    }
+    if (use == FreeName::Name) return true;
+    if (entity != &d || node->kind == NodeKind::StructuredBindingDecl) return false;
+    if (use == FreeName::Operand) return true;
+    if (node->children.empty() || !node->children[0]) return false;
+    const NodeKind type = node->children[0]->kind;
+    return type == NodeKind::PointerType
+        || (type == NodeKind::ArrayType && use == FreeName::OperandIfBuiltin);
 }
 }  // namespace
 
@@ -1468,7 +1539,7 @@ void expand_default_captures(Node& le, Node& classbody,
     // itself hides (a `for (int q …)`, a local, a nested lambda's
     // parameter, a structured binding, a catch parameter …) names that
     // declaration, not the enclosing local.
-    std::vector<std::string_view> raw;
+    std::vector<FreeName> raw;
     collect_free_body_names(*body, raw);
 
     // Dedup + filter to outer locals. Skip names already explicitly
@@ -1534,11 +1605,12 @@ void expand_default_captures(Node& le, Node& classbody,
 
     std::vector<std::string_view> to_capture;
     std::unordered_set<std::string_view> seen;
-    for (auto nm : raw) {
-        if (already.count(nm)) continue;
-        if (!seen.insert(nm).second) continue;
+    for (const auto& [nm, use] : raw) {
+        if (already.count(nm) || seen.count(nm)) continue;
         const Declaration* outer =
             find_outer_local(nm, enclosing, le.tu_order);
+        if (outer && names_only_an_operand(st, *outer, use, le.tu_order)) continue;
+        seen.insert(nm);
         if (outer) {
             // #3152 — a block-scope `static` / `thread_local` variable
             // is not captured, `[=]` or `[&]` ([expr.prim.lambda.capture]

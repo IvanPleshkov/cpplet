@@ -361,6 +361,27 @@ private:
 const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& member,
                                            std::uint32_t tu_order);
 
+// The local variable, parameter or structured binding that the member `member`
+// of a closure (or a Capture) captures, through any number of nested lambdas;
+// `member` itself when it is one. Null for an init-capture and when the name
+// is not found.
+const Declaration* entity_behind_capture(SymbolTable& st, const Declaration& member,
+                                         std::uint32_t tu_order);
+
+// The init-capture `[v = e]` of an enclosing lambda that `member` captures in
+// the same way; `member` itself when it is one. Null when it captures a variable.
+const Declaration* init_capture_behind(SymbolTable& st, const Declaration& member, std::uint32_t tu_order);
+
+// Is `d` a variable of a template that a lambda reads without a capture
+// (`constexpr int k = B<2>::v;`)?
+bool constant_of_template(const Declaration& d);
+
+// Is the type of the variable (or what the alias) `d`, declared inside a
+// template, one type in all instances? With `depth` > 0, its value too.
+// `Unknown` for a structured binding, a closure and a class declared there.
+enum class AcrossInstances { Same, Differs, Unknown };
+AcrossInstances across_instances(SymbolTable& st, const Declaration& d, int depth = 0);
+
 // #1242 — [basic.lookup.qual]/1: a name introduced by a LEADING `::`
 // is looked up in the GLOBAL namespace and nowhere else. The parser's
 // `global-qualifier` rule strips the token and stamps

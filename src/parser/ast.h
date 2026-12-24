@@ -1594,8 +1594,10 @@ struct NodePayload {
     bool is_linkage_spec = false;
     bool is_c_linkage_spec = false;
     // On the member of a closure for a simple capture: what the captured
-    // variable is declared as, which `decltype(x)` in the body names.
-    enum class CapturedAs : std::uint8_t { None, Object, LvalueRef, RvalueRef };
+    // variable is declared as, which `decltype(x)` in the body names. `Own`: the
+    // member of an init-capture, a variable of its own, which has no initializer
+    // in the closure made for one instance of a template.
+    enum class CapturedAs : std::uint8_t { None, Object, LvalueRef, RvalueRef, Own };
     CapturedAs captured_as = CapturedAs::None;
     // #2240: on a RequiresExpr or a TemplateId, the scope it is WRITTEN in
     // (stamped by build_scopes) — the context access checks belong to: of the

@@ -1311,7 +1311,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // Guarded against re-entering this arm (`infer_type` can
             // hand back a decltype spelling it couldn't reduce) so the
             // recursion can't loop.
-            if (!t.children.empty() && t.children[0]) {
+            if (!t.children.empty() && t.children[0]
+                && !names_local_hidden_from(*t.children[0], st_, current_scope_)) {
                 if (NodePtr inferred =
                         infer_type(*t.children[0], st_, current_scope_)) {
                     if (inferred->kind != NodeKind::DecltypeExpr) {

@@ -731,6 +731,15 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
             : inner->kind == NodeKind::MemberAccess
                 ? member_access_field_decl(*inner, *ctx.st, ctx.scope, ctx.registry)
                 : nullptr;
+        // The capture of a lambda whose closure has its type: an lvalue of that
+        // (`synthesized_type`), found by its name as the member alone.
+        if (implicit && field && field->ast_node && field->ast_node->kind == NodeKind::Capture
+            && field->synthesized_type && inferred->kind != NodeKind::ReferenceType
+            && value_category::is_cv_qualified_type(field->synthesized_type.get(), KeywordId::Const, {})
+            && !value_category::is_cv_qualified_type(inferred.get(), KeywordId::Const, {})) {
+            add_object_cv(inferred, /*add_const=*/true, /*add_volatile=*/false);
+            return inferred;
+        }
         if (implicit && (!field || !field->owning_scope
             || field->owning_scope->kind != ScopeKind::Class)) return inferred;
         if (field && !field->is_static_member) {
@@ -754,8 +763,14 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
             // answers a member's declared type only.
             NodePtr object;
             if (implicit) {
-                object = infer_this_type(
-                    *inner, ctx.scope ? ctx.scope : ctx.this_scope);
+                const Scope* from = ctx.scope ? ctx.scope : ctx.this_scope;
+                // `[w = f(v)]` in the body of a closure with the member `v`:
+                // the object is that closure, around the nested lambda.
+                if (field->owning_scope->lambda_enclosing)
+                    for (const Scope* s = from; s && s != field->owning_scope; s = s->parent)
+                        if (s->kind == ScopeKind::Function && s->ast_node
+                            && s->ast_node->kind == NodeKind::LambdaExpr && s->parent) from = s->parent;
+                object = infer_this_type(*inner, from);
             } else if (!inner->children.empty() && inner->children[0]) {
                 const Node& obj = *inner->children[0];
                 object = qualify_member_expression_type(

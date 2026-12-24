@@ -3365,7 +3365,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         static_cast<std::uint32_t>(
                             string_lit_units(module_->target.info, op) + 1));
                 } else {
-                    IrNodePtr operand_ir = lower_expr(op);
+                    // A structured binding, or the capture of an enclosing
+                    // lambda, has no declared type to read and need not have a
+                    // slot here: `decltype` knows what the name is.
+                    const Node& name = *ast_helpers::peel_parens(&op);
+                    if (const Declaration* d = name.kind == NodeKind::NameRef ? type_decl_of(name) : nullptr;
+                        d && d->kind == DeclKind::Variable && d->ast_node
+                        && (d->ast_node->kind == NodeKind::StructuredBindingDecl
+                            || d->ast_node->kind == NodeKind::Capture)) {
+                        Node named;
+                        named.kind = NodeKind::DecltypeExpr;
+                        named.children.push_back(deep_copy(name));
+                        operand_type = lower_type(named);
+                        if (operand_type && operand_type->kind == TypeKind::Reference)
+                            operand_type = operand_type->pointee;
+                    }
+                    IrNodePtr operand_ir = operand_type ? nullptr : lower_expr(op);
                     if (operand_ir) operand_type = operand_ir->type;
                     // #1624 — `char buf[sizeof(s)]` naming a CLASS data
                     // member the expression route cannot give a type (a
@@ -4783,6 +4798,25 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                                d)) {
                     return synthesize_this_field_access(n, path);
                 }
+            }
+            // In the body of a closure made for an instance, the initializer
+            // of a nested init-capture (`[z = x]`) names the Capture of `x`
+            // itself: the member that holds the same variable.
+            if (current_class_ && this_var_ && d->ast_node && d->ast_node->kind == NodeKind::Capture) {
+                std::vector<std::size_t> path;
+                bool ambiguous = false;
+                const Scope* cls = current_class_->ast_back ? st_.scope_for(current_class_->ast_back) : nullptr;
+                const auto* member = cls && cls->lambda_enclosing ? cls->find_direct(n.text) : nullptr;
+                const auto behind = [&](const Declaration& capture) {
+                    const Declaration* v = entity_behind_capture(st_, capture, n.tu_order);
+                    return v ? v : init_capture_behind(st_, capture, n.tu_order);
+                };
+                const Declaration* entity = member && member->size() == 1 ? behind(*member->front()) : nullptr;
+                const Declaration* named = entity ? behind(*d) : nullptr;
+                // An init-capture is the member itself: no other is in between.
+                if (named && (entity == named || (entity == member->front() && named == d))
+                    && find_field(current_class_, n.text, path, ambiguous, member->front()) && !ambiguous)
+                    return synthesize_this_field_access(n, path);
             }
             // `static constexpr` (or `static const`) class member
             // referenced UNQUALIFIED from inside another member fn

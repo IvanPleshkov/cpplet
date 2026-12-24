@@ -16386,10 +16386,18 @@ const Declaration* access_member_decl(const Node& e, SymbolTable* st,
 // `this` inside the member function enclosing `scope`.
 RecvCv this_pointee_cv(const Scope* scope,
                         const Scope* implicit_member_owner = nullptr) {
+    bool in_nested_lambda = false;
     for (const Scope* s = scope; s; s = s->parent) {
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
         if (!fn) return RecvCv::Unknown;
+        // `[w = f(v)]` in the body of a closure: its member `v`, read there.
+        if (fn->kind == NodeKind::LambdaExpr && implicit_member_owner
+            && implicit_member_owner->lambda_enclosing) {
+            in_nested_lambda = true;
+            continue;
+        }
+        if (in_nested_lambda && s->parent != implicit_member_owner) return RecvCv::Unknown;
         if (fn->kind == NodeKind::CtorDef || fn->kind == NodeKind::DtorDef) {
             return RecvCv::NonConst;
         }

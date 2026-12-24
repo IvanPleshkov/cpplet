@@ -1795,6 +1795,26 @@ void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope*
         name->resolved_decl = pick.decl;
 }
 
+// `S x; [&] { return sizeof(x); }` in a template: the closure is one class for
+// all instances, where a name of the template means nothing. The operand names
+// the local variable all the same, and not a global behind it; a type that
+// depends on the instance stays unknown there. So does `k` in `B<k>` where it is
+// one constant in all instances.
+const Declaration* local_around_closure_in_template(SymbolTable& st, LookupRequest req, const Node& name) {
+    req.lambda_template_stop = false;
+    const LookupResult res = lookup_visible_at(st, req, name.tu_order);
+    if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+    const Declaration* d = res.candidates.front();
+    if (d->kind != DeclKind::Variable || !d->owning_scope
+        || (d->owning_scope->kind != ScopeKind::Block && d->owning_scope->kind != ScopeKind::Function)) return nullptr;
+    // A function that nothing calls is not lowered, nor is its static variable.
+    if (d->is_static_local && !req.unevaluated_operand) {
+        const Node* init = d->ast_node && d->ast_node->children.size() > 2 ? d->ast_node->children[2].get() : nullptr;
+        if (!init || !semantics::is_template_arg_literal(*init)) return nullptr;
+    }
+    return req.unevaluated_operand || across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
+}
+
 // `cls::name`, a path `cls` written out.
 NodePtr member_of_class(NodePtr cls, const Node& name) {
     auto out = std::make_unique<Node>();
@@ -2066,6 +2086,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // the later `N::str` — `lookup_visible_at` climbs past it.
         LookupResult res = lookup_before_enumerator(
             st, req, lookup_visible_at(st, req, node.tu_order));
+        if ((req.unevaluated_operand || g_constant_expression_depth > 0) && !defining
+            && !is_global_qualified_name(node)
+            && (res.candidates.empty() || (res.candidates.front()->owning_scope
+                                           && scope_pred::is_namespace_like(res.candidates.front()->owning_scope))))
+            if (const Declaration* local = local_around_closure_in_template(st, req, node)) {
+                res = LookupResult{};
+                res.candidates.push_back(local);
+            }
         // `[=] { return B<k>(); }` over `constexpr int k`: `k` is the variable,
         // not the closure's copy of it.
         if (g_constant_expression_depth > 0 && !defining && !res.is_ambiguous

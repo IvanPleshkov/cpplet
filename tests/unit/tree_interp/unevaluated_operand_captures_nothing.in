@@ -1,0 +1,109 @@
+// A default capture takes what the body reads. The operand of `sizeof` and of
+// `decltype` reads nothing ([expr.prim.lambda.capture]/7): the object is not
+// copied, and the closure has no member for it. The name still means the
+// variable, for a lambda in a template too, whatever is declared outside.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+
+int copies = 0;
+struct S {
+    int m;
+    S(int a) : m(a) {}
+    S(const S& o) : m(o.m) { ++copies; }
+};
+struct Only { Only() = default; Only(const Only&) = delete; int m = 2; };
+struct Pr { S a{1}; char b = 2; };
+
+long long v = 7;   // hidden by every local `v` below
+char x = 1;
+
+template <class F, class... A> int with(F&& f, A... a) { return f(a...); }
+
+template <class T> int in_function(T t) {
+    S v(4);
+    int r = [=] { return (int)sizeof(v); }();
+    r += with([&](int) { return Same<decltype(v), S> ? 10 : 0; }, 1);
+    r += [=](auto) { return [=] { return Same<decltype(t), T> ? 100 : 0; }(); }(1);
+    return r;
+}
+template <class T> struct Cls {
+    T own;
+    int g() {
+        const auto v = 2;
+        return with([&] { return with([&] { return Same<decltype(v), const int> ? (int)sizeof(v) : 0; }); });
+    }
+};
+template <class T> int in_lambda(T t) {
+    return [=] {
+        auto [v, w] = Pr{};
+        return [&] { return [=] { return (int)sizeof(v); }(); }();
+    }();
+}
+template <class T> int of_type(T t) {
+    T v = t;
+    return [=] { return [] (int) { return (int)sizeof(v); }(1); }();
+}
+
+// The closures of closures: `v` has another type in each instance.
+template <class T> int nested(T t) {
+    int v[sizeof(t)] = {};
+    return [&](auto a) {
+        return [&, k = 1](auto) { return [&] { return (int)sizeof(decltype(v)); }() + k; }(a);
+    }(1);
+}
+
+int main() {
+    S v(4);
+    Only only;
+    int three[3] = { 1, 2, 3 };
+    const int* p = three;
+
+    auto size = [=] { return (int)sizeof(v); };
+    if (size() != 4 || copies != 0 || sizeof(size) != 1) return 50;
+    auto type = [=] { return Same<decltype(v), S>; };
+    if (!type() || copies != 0 || sizeof(type) != 1) return 51;
+    auto made = [=] { decltype(v) w(3); return w.m; };
+    if (made() != 3 || copies != 0) return 52;
+    auto deleted = [=] { return (int)sizeof(only) + (int)sizeof(only.m); };
+    if (deleted() != 8 || sizeof(deleted) != 1) return 53;
+    auto count = [=] { return (int)(sizeof(three) / sizeof(three[0])); };
+    if (count() != 3 || sizeof(count) != 1) return 54;
+    auto behind = [=] { return Same<decltype(*p), const int&>; };
+    if (!behind() || sizeof(behind) != 1) return 55;
+
+    // Read somewhere else in the body, it is captured, once.
+    auto both = [=] { return (int)sizeof(v) + v.m; };
+    if (both() != 8 || copies != 1 || sizeof(both) != sizeof(S)) return 56;
+    // `decltype((v))` is the type of the copy.
+    copies = 0;
+    auto paren = [=] { return Same<decltype((v)), const S&>; };
+    if (!paren()) return 57;
+
+    // In a lambda nested in the one that has captured it.
+    copies = 0;
+    int r = [v](int) { [=] { return sizeof(v); }; return [=] { return Same<decltype(v), S>; }(); }(1);
+    if (r != 1 || copies != 1) return 58;
+    copies = 0;
+    r = [v](auto a) { return [=](auto) { return (int)sizeof(v); }(a); }(1);
+    if (r != 4 || copies != 1) return 59;
+    copies = 0;
+    r = [&v](auto) { return [] { return (int)sizeof(v) + (int)alignof(decltype(v)); }(); }(1);
+    if (r != 8 || copies != 0) return 60;
+
+    // A structured binding.
+    Pr pair;
+    copies = 0;
+    auto& [x, y] = pair;
+    auto parts = [=] { return (int)sizeof(x) + (int)sizeof(y); };
+    if (parts() != 5 || copies != 0) return 61;
+    if ([] { return (int)sizeof(x); }() != 4) return 62;
+
+    // A template: one closure for all instances, or one for each.
+    copies = 0;
+    if (in_function(1) != 114 || in_function('c') != 114 || copies != 0) return 63;
+    if (Cls<int>{}.g() != 4 || Cls<char>{}.g() != 4) return 64;
+    if (in_lambda(1) != 4 || in_lambda('c') != 4) return 65;
+    if (of_type(1) != 4 || of_type('c') != 1) return 66;
+    if (nested(1) != 17 || nested('c') != 5) return 67;
+    return 42;
+}

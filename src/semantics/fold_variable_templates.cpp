@@ -1549,6 +1549,10 @@ void append_pick_fingerprint(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.type_modifiers));
     out += ':';
     out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
+    // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
+    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::ParenExpr)
+        out += '@' + std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope));
     out += n.is_dependent ? "d(" : "(";
     for (const auto& c : n.children) {
         if (c) append_pick_fingerprint(*c, out);
@@ -5400,8 +5404,16 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         if (!st) return true;
         if (nested && decltype_names_placeholder_variable(n)) return true;
         NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
-        return !answer || decltype_answer_not_yet_a_value(n, answer.get())
-            || any_dependent_name_ref(*answer);
+        if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
+            || any_dependent_name_ref(*answer)) return true;
+        // `decltype(a) w;` of a parameter `auto a`: so is `decltype(w)`.
+        const std::function<bool(const Node&)> holds_open_decltype = [&](const Node& t) {
+            if (t.kind == NodeKind::DecltypeExpr)
+                return has_unresolved_decltype_argument(t, st, nested, nullptr);
+            return std::any_of(t.children.begin(), t.children.end(),
+                               [&](const NodePtr& c) { return c && holds_open_decltype(*c); });
+        };
+        return holds_open_decltype(*answer);
     }
     static thread_local std::vector<const Declaration*> active;
     const Declaration* decl = n.resolved_decl;
@@ -6871,6 +6883,10 @@ void append_slot_fingerprint(const Node& n, std::string& out) {
         out.append(n.ud_suffix.data(), n.ud_suffix.size());
     }
     if (n.is_pack) out += 'P';
+    // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
+    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::ParenExpr)
+        out += '@' + std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope));
     out += n.is_dependent ? "d(" : "(";
     for (const auto& c : n.children) {
         if (c) append_slot_fingerprint(*c, out);

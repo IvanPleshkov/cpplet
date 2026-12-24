@@ -8,6 +8,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/constraint.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -2346,28 +2347,35 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 
 }  // namespace
 
+// What the name of the variable captured by `d` (a member of a closure, or a
+// Capture) denotes around the lambda: the variable, or an enclosing lambda's
+// own capture of it. Null for any other declaration: an init-capture has its
+// initializer and is a variable of its own.
+static const Declaration* captured_from(SymbolTable& st, const Declaration& d, std::uint32_t tu_order) {
+    const Scope* in = d.owning_scope;
+    const Node* node = d.ast_node;
+    if (d.kind != DeclKind::Variable || !in || !node) return nullptr;
+    const Scope* around = nullptr;
+    if (in->kind == ScopeKind::Class && node->kind == NodeKind::VarDecl && node->children.size() == 2
+        && node->captured_as != Node::CapturedAs::Own)
+        around = in->lambda_enclosing;
+    else if (node->kind == NodeKind::Capture && node->children.size() == 1)
+        around = in->parent;
+    if (!around) return nullptr;
+    LookupRequest req;
+    req.path = {d.name};
+    req.from_scope = const_cast<Scope*>(around);
+    req.kind = LookupKind::Ordinary;
+    const LookupResult res = lookup_visible_at(st, req, tu_order);
+    return res.is_ambiguous || res.candidates.size() != 1 ? nullptr : res.candidates.front();
+}
+
 const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& member,
                                            std::uint32_t tu_order) {
     const Declaration* d = &member;
     for (int nested = 0; nested < 16; ++nested) {
-        const Scope* in = d->owning_scope;
-        const Node* node = d->ast_node;
-        if (d->kind != DeclKind::Variable || !in || !node) return nullptr;
-        // The scope around the lambda. An init-capture has its initializer:
-        // it is a variable of its own.
-        const Scope* around = nullptr;
-        if (in->kind == ScopeKind::Class && node->kind == NodeKind::VarDecl && node->children.size() == 2)
-            around = in->lambda_enclosing;
-        else if (node->kind == NodeKind::Capture && node->children.size() == 1)
-            around = in->parent;
-        if (!around) return nullptr;
-        LookupRequest req;
-        req.path = {d->name};
-        req.from_scope = const_cast<Scope*>(around);
-        req.kind = LookupKind::Ordinary;
-        const LookupResult res = lookup_visible_at(st, req, tu_order);
-        if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
-        d = res.candidates.front();
+        d = captured_from(st, *d, tu_order);
+        if (!d) return nullptr;
         if (d->kind == DeclKind::Variable && !crossing_needs_capture(d)) {
             // In a template it may have a value for an instance only: the
             // closure of the instance asks again there.
@@ -2377,6 +2385,107 @@ const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& m
         }
     }
     return nullptr;
+}
+
+static AcrossInstances across_instances(SymbolTable& st, const Node& n, Scope* scope, int depth);
+
+// Is `s` written inside a template: the body of a closure is where the lambda is.
+static bool written_in_template(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (scope_inside_template(s)) return true;
+        while (s->lambda_enclosing) {
+            s = s->lambda_enclosing;
+            if (scope_inside_template(s)) return true;
+        }
+    }
+    return false;
+}
+
+bool constant_of_template(const Declaration& d) {
+    return d.kind == DeclKind::Variable && !d.is_static_local && !crossing_needs_capture(&d)
+        && written_in_template(d.owning_scope);
+}
+
+AcrossInstances across_instances(SymbolTable& st, const Declaration& d, int depth) {
+    if (d.kind == DeclKind::TemplateParam) return AcrossInstances::Differs;
+    if (!d.owning_scope || !d.ast_node || depth > 8) return AcrossInstances::Unknown;
+    if (!written_in_template(d.owning_scope)) return AcrossInstances::Same;
+    const Node& def = *d.ast_node;
+    // The body of a lambda finds a capture as a Capture or as the member of the
+    // closure, according to the copy of the body.
+    if (def.kind == NodeKind::Capture || (d.owning_scope->kind == ScopeKind::Class && d.owning_scope->lambda_enclosing)) {
+        const Declaration* outer = captured_from(st, d, def.tu_order);
+        return outer ? across_instances(st, *outer, depth) : AcrossInstances::Unknown;
+    }
+    const bool alias = def.kind == NodeKind::UsingAliasDecl;
+    if (!alias && def.kind != NodeKind::VarDecl && def.kind != NodeKind::ParamDecl) return AcrossInstances::Unknown;
+    AcrossInstances all = AcrossInstances::Same;
+    // The initializer says something about the type of `d` where that is
+    // deduced; the value of another name stands in the type (`int v[n]`).
+    const Node* type = def.children.empty() ? nullptr : def.children[0].get();
+    const bool deduced = !type || type_has_auto_placeholder(*type)
+        || (type->kind == NodeKind::ArrayType && type->children.size() < 2);
+    const std::size_t end = alias || depth > 0 || deduced ? def.children.size() : 1;
+    for (std::size_t i = 0; i < end; ++i)
+        if (def.children[i] && i != (alias ? 0u : 1u))   // the name
+            all = std::max(all, across_instances(st, *def.children[i], d.owning_scope, depth + 1));
+    return all;
+}
+
+static AcrossInstances across_instances(SymbolTable& st, const Node& n, Scope* scope, int depth) {
+    if (n.kind == NodeKind::LambdaExpr) return AcrossInstances::Unknown;
+    AcrossInstances all = AcrossInstances::Same;
+    if (n.kind == NodeKind::NameRef && !is_global_qualified_name(n)) {
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = scope;
+        req.kind = LookupKind::Ordinary;
+        req.tu = n.tu_index;
+        req.lambda_template_stop = false;
+        const LookupResult res = lookup_visible_at(st, req, n.tu_order);
+        if (res.is_ambiguous || res.candidates.empty()) return AcrossInstances::Unknown;
+        for (const Declaration* d : res.candidates) all = std::max(all, across_instances(st, *d, depth));
+        return all;
+    }
+    // Of a path, the first name is looked up here.
+    const bool path = n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess;
+    for (std::size_t i = 0; i < n.children.size() && !(path && i > 0); ++i)
+        if (n.children[i]) all = std::max(all, across_instances(st, *n.children[i], scope, depth));
+    return all;
+}
+
+const Declaration* entity_behind_capture(SymbolTable& st, const Declaration& member,
+                                         std::uint32_t tu_order) {
+    const Declaration* d = &member;
+    for (int nested = 0; nested < 16; ++nested) {
+        const Declaration* outer = captured_from(st, *d, tu_order);
+        if (!outer) {
+            // Nothing further out is right only for the variable itself.
+            const NodeKind k = d->ast_node ? d->ast_node->kind : NodeKind::Capture;
+            return k == NodeKind::ParamDecl || k == NodeKind::StructuredBindingDecl
+                    || (k == NodeKind::VarDecl && d->owning_scope
+                        && d->owning_scope->kind != ScopeKind::Class)
+                ? d : nullptr;
+        }
+        d = outer;
+    }
+    return nullptr;
+}
+
+const Declaration* init_capture_behind(SymbolTable& st, const Declaration& member, std::uint32_t tu_order) {
+    const Declaration* d = &member;
+    for (int nested = 0; nested < 16; ++nested) {
+        const Declaration* outer = captured_from(st, *d, tu_order);
+        if (!outer) break;
+        d = outer;
+    }
+    const Node* const n = d->ast_node;
+    if (!n || !d->owning_scope) return nullptr;
+    const bool in_closure = n->kind == NodeKind::VarDecl && d->owning_scope->kind == ScopeKind::Class
+        && d->owning_scope->lambda_enclosing;
+    const bool init = n->kind == NodeKind::Capture ? n->children.size() > 1
+        : in_closure && (n->children.size() > 2 || n->captured_as == Node::CapturedAs::Own);
+    return init ? d : nullptr;
 }
 
 const Declaration* class_template_instance_decl(const Node& written,

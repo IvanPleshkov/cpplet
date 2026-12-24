@@ -10485,6 +10485,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 fn->start_loc = le.start_loc;
                 fn->end_loc = le.end_loc;
                 vd->children.push_back(std::move(fn));
+                vd->captured_as = Node::CapturedAs::Own;
                 Declaration* fd = st.make_declaration(
                     e.name, DeclKind::Variable, class_scope, vd.get());
                 field_map[e.name] = fd;
@@ -10579,7 +10580,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         NodePtr field_t = src_is_entity_type
             ? capture_field_type(*src_type, e.by_ref)
             : deep_copy(*src_type);
-        if (src_is_entity_type) note_captured_as(*vd, *src_type, src_decl_real);
+        if (e.init) vd->captured_as = Node::CapturedAs::Own;
+        else if (src_is_entity_type) note_captured_as(*vd, *src_type, src_decl_real);
         if (src_is_entity_type && e.by_ref && src_automatic && field_t
             && field_t->kind == NodeKind::ReferenceType
             && !field_t->children.empty() && field_t->children[0]
@@ -10600,7 +10602,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             q->end_loc = field_t->children[0]->end_loc;
             q->children.push_back(std::move(field_t->children[0]));
             field_t->children[0] = std::move(q);
-            vd->captured_as = Node::CapturedAs::None;   // the const is the copy's
+            if (!e.init) vd->captured_as = Node::CapturedAs::None;   // the const is the copy's
         }
         vd->children.push_back(std::move(field_t));
         auto fn = std::make_unique<Node>();
@@ -10922,6 +10924,29 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 if (op_fd_for_decl->children[i]) repin(*op_fd_for_decl->children[i]);
         }
     }
+
+    // The name of a capture stands for the member in the initializer of a nested
+    // init-capture, `[w = f(v)]`: an lvalue of the member's type, const as the
+    // call operator is.
+    if (const Scope* own = st.scope_for(&le))
+        for (const auto& f : class_decl->children[1]->children) {
+            if (!f || f->kind != NodeKind::VarDecl || f->children.size() < 2 || !f->children[0]
+                || !f->children[1] || type_contains_auto_anchor(*f->children[0])) continue;
+            const auto* named = own->find_direct(f->children[1]->text);
+            Declaration* d = named && named->size() == 1 ? named->front() : nullptr;
+            if (!d || !d->ast_node || d->ast_node->kind != NodeKind::Capture || d->synthesized_type) continue;
+            NodePtr type = deep_copy(*f->children[0]);
+            if (type->kind != NodeKind::ReferenceType && lambda_call_operator_is_const(le)) {
+                auto q = std::make_unique<Node>();
+                q->kind = NodeKind::QualifiedType;
+                q->keyword_id = KeywordId::Const;
+                q->start_loc = type->start_loc;
+                q->end_loc = type->end_loc;
+                q->children.push_back(std::move(type));
+                type = std::move(q);
+            }
+            d->synthesized_type = std::move(type);
+        }
 
     // Move the ClassDecl into root so the IR collector visits it.
     root.children.push_back(std::move(class_decl));
@@ -13090,9 +13115,21 @@ Instance* materialize_one(const Node& template_decl,
     // those arguments — `Rc<decltype(y)>::type` reduced through the
     // instance's `const int y`, `BTag<__is_same(decltype(u), int)>`
     // folded to `BTag<true>` before the next round keys it.
+    // In the closure made for one instance of a template the parameter `a` of
+    // the operator() is bound to nothing before the re-mark, and `decltype(a)`
+    // has no stamp.
+    std::function<bool(const Node&)> names_unbound =
+        [&](const Node& n) -> bool {
+        if (n.kind == NodeKind::NameRef && !n.resolved_decl) return true;
+        for (const auto& c : n.children) {
+            if (c && names_unbound(*c)) return true;
+        }
+        return false;
+    };
     std::function<bool(const Node&)> has_dependent_decltype =
         [&](const Node& n) -> bool {
-        if (n.kind == NodeKind::DecltypeExpr && n.is_dependent) return true;
+        if (n.kind == NodeKind::DecltypeExpr
+            && (n.is_dependent || names_unbound(n))) return true;
         for (const auto& c : n.children) {
             if (c && has_dependent_decltype(*c)) return true;
         }
@@ -13493,6 +13530,27 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
     if (cand.empty()) {
         stamp_superseded_closure_decoys(st, &root, registry);
         return;
+    }
+    // A closure made for a lambda in an instance that dies with a candidate
+    // (the pattern's own `__lambda_2::operator()<int>`) is one too, and so are
+    // the instances of that closure.
+    for (bool more = true; more;) {
+        more = false;
+        std::unordered_set<const Node*> bodies;
+        for (const auto& inst : registry.entries())
+            if (inst && !inst->pruned && inst->tree && instance_belongs_to_closure(*inst, cand))
+                bodies.insert(inst->tree.get());
+        if (bodies.empty()) break;
+        for (const auto& up : st.all_decls()) {
+            Declaration* d = up.get();
+            if (!d || d->kind != DeclKind::Type || !d->ast_node || !d->introduced_scope
+                || !is_closure_class_decl(*d->ast_node) || cand.count(d->name)) continue;
+            const Scope* s = d->introduced_scope->lambda_enclosing;
+            while (s && !bodies.count(s->ast_node)) s = s->parent;
+            if (!s) continue;
+            cand.emplace(d->name, d);
+            more = true;
+        }
     }
     // A candidate stays LIVE while any LambdaExpr carrying its tag is
     // reachable from code that is lowered: the source tree outside

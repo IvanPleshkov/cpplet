@@ -492,8 +492,8 @@ inline bool has_explicit_object_parameter(const Node& fn) {
 // (`Node::captured_as`): `const int` for a `const int&` member of `[&k]`,
 // `T&` for the `T` member of `[=]` over a reference. Null for any other node.
 inline NodePtr captured_entity_type(const Node& field) {
-    if (field.captured_as == Node::CapturedAs::None || field.children.empty() || !field.children[0])
-        return nullptr;
+    if (field.captured_as == Node::CapturedAs::None || field.captured_as == Node::CapturedAs::Own
+        || field.children.empty() || !field.children[0]) return nullptr;
     const Node* held = field.children[0].get();
     if (held->kind == NodeKind::ReferenceType && !held->children.empty() && held->children[0])
         held = held->children[0].get();

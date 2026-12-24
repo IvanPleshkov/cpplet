@@ -344,6 +344,12 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
 
+// #2867 — does `operand` name, through its pin, a function PARAMETER or a local
+// variable that ordinary lookup from `scope` does not reach, finding another
+// declaration under that name instead? (A nested lambda's body is its own scope
+// and is not looked into.)
+bool names_local_hidden_from(const Node& operand, SymbolTable& st, const Scope* scope, int depth = 0);
+
 // #2868 — is `infer_decltype_type` answering THIS specifier node right
 // now, further up the stack? Its answer then needs itself, and the
 // nested ask is answered "unknown": a function whose return type is
