@@ -1,0 +1,18 @@
+// `std::cout` exists before the initializers of the program run
+// ([iostream.objects.overview]/3), also when the variable stands before the
+// `#include <iostream>` and the call that prints is defined behind it.
+int report(int k);
+int early = report(1);
+inline int inline_early = report(2);
+#include <iostream>
+int report(int k) { std::cout << "init " << k << std::endl; return k; }
+struct T {
+    T() { std::cout << "T" << std::endl; }
+    ~T() { std::cout << "~T" << std::endl; }
+};
+inline T t;
+struct U { static inline int k = report(3); };
+int main() {
+    std::cout << "main " << early << inline_early << U::k << std::endl;
+    return 42;
+}

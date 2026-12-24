@@ -3666,6 +3666,16 @@ Declaration* Lowerer::explicit_spec_static_member_of(const Node& qn,
     return found;
 }
 
+// Is `d` declared in namespace `std`, or in one inside it?
+static bool belongs_to_std(const Declaration& d) {
+    const Scope* outermost = nullptr;
+    for (const Scope* s = d.owning_scope; s && s->parent; s = s->parent)
+        if (s->kind == ScopeKind::Namespace) outermost = s;
+    const Node* ns = outermost ? outermost->ast_node : nullptr;
+    return ns && ns->kind == NodeKind::NamespaceDecl && !ns->children.empty()
+           && ns->children[0]->kind == NodeKind::NameRef && ns->children[0]->text == "std";
+}
+
 void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                                      bool is_thread_local, bool is_inline) {
     switch (n.kind) {
@@ -3713,16 +3723,27 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                 collect_globals_inner(*n.children[1], parent_scope,
                                       is_thread_local, is_inline);
             }
+            // So are the in-class definitions of an explicit specialisation
+            // of a class (#3200). The module's class is the registry's tree,
+            // not this node.
+            if (n.children.size() >= 2 && n.children[0] && n.children[1]
+                && n.children[0]->kind == NodeKind::TemplateParamList && n.children[0]->children.empty()
+                && n.children[1]->kind == NodeKind::ClassDecl && !n.children[1]->children.empty()
+                && n.children[1]->children[0] && n.children[1]->children[0]->kind == NodeKind::TemplateId) {
+                Scope* saved_scope = current_scope_;
+                current_scope_ = parent_scope;
+                const TypePtr t = lower_type(*n.children[1]->children[0]);
+                current_scope_ = saved_scope;
+                if (t && t->kind == TypeKind::Struct && t->class_def && t->class_def->ast_back)
+                    note_in_class_static_positions(*t->class_def->ast_back);
+            }
             return;
         case NodeKind::DeclModifierList: {
             // `inline T name = …;` / `constexpr T name = …;` — the
             // VarDecl sits as the last non-keyword child. Also scan
             // for `thread_local` so the inner VarDecl handler can
             // tag the resulting `GlobalVar::is_thread_local`.
-            // `inline` likewise: an inline variable's dynamic
-            // initialisation is only PARTIALLY ordered
-            // ([basic.start.dynamic]/1), so it keeps the
-            // initialise-on-first-read route (`ordered_dynamic_init`).
+            // `inline` likewise (the VarDecl arm asks it).
             bool tl = is_thread_local;
             bool inl = is_inline;
             for (const auto& c : n.children) {
@@ -3870,10 +3891,15 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // global, an out-of-line static data member of a plain class
             // or of an explicit specialisation — is ordered by its
             // position; `stamp_ordered_dynamic_init` decides whether its
-            // initialiser is dynamic at all. An `inline` variable is
-            // partially ordered and a templated one (never reached here)
-            // unordered: both keep the first-read route.
-            gv->init_ordered = !is_inline && !d->is_constexpr;
+            // initialiser is dynamic at all. A templated one (never reached
+            // here) is unordered and keeps the first-read route.
+            // #3200 — an `inline` variable is partially ordered: within
+            // one translation unit it is initialised in definition order
+            // too ([basic.start.dynamic]/3.1), and an earlier initialiser
+            // that reads it sees its zero (/6). Not so an object of the
+            // library: `std::cout` is there for every initialiser of the
+            // program ([iostream.objects.overview]/3).
+            gv->init_ordered = !d->is_constexpr && !(is_inline && belongs_to_std(*d));
             if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) {
                 static_member_access_scopes_[gv.get()] = d->owning_scope;
             }
@@ -4150,6 +4176,8 @@ void Lowerer::collect_static_data_members(const Node& root, std::size_t from) {
                 if (def == vd) {
                     if (auto it = in_class_static_pos_.find(vd);
                         it != in_class_static_pos_.end()) {
+                        // (ordered as a namespace-scope `inline` variable)
+                        gv->init_ordered = !d->is_constexpr && !belongs_to_std(*d);
                         placed.push_back(Placed{it->second.first,
                                                 it->second.second,
                                                 std::move(gv)});
