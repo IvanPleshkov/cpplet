@@ -100,6 +100,7 @@ public:
         // between the relevant siblings don't confuse the math.
         std::size_t comma_idx;
         std::size_t init_idx = SIZE_MAX;
+        const bool copy_init = is_punct(peek(p, i, 2), PunctuatorId::Assign);
         const Node* third = peek(p, i, 2);
         if (!third) return {};
         if (is_punct(third, PunctuatorId::Comma)) {
@@ -446,6 +447,10 @@ public:
         vd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
+            // Copy-list-initialization, as in `var-decl`.
+            if (Node& init = *vd->children.back();
+                copy_init && init.kind == NodeKind::InitList)
+                init.punct_id = PunctuatorId::Assign;
         }
         // Clone the DECLARATION's base type for the remaining
         // declarators — not the leading declarator's decorated one.

@@ -9,6 +9,7 @@
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
 #include "semantics/validate_ambiguous_calls.h"
+#include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/canonical_name.h"
@@ -6347,6 +6348,12 @@ ListConversion list_conversion(const Node& list, const Node& target,
                                const InstanceRegistry* registry,
                                bool direct = false);
 
+// `ListConversion::error` of a copy-list-initialization that chooses an explicit
+// constructor ([over.match.list]/1). The second one, told from the first by its
+// address, is of a class whose initializer-list constructors do not take the list.
+const char kExplicitListCtor[] = "explicit constructor in a copy-list-initialized argument";
+const char kExplicitPastListCtors[] = "explicit constructor in a copy-list-initialized argument";
+
 // Every candidate at one braced-argument position uses this scale:
 // standard conversions precede user-defined conversions, then ellipsis.
 // Within either conversion category, initializer_list wins before rank.
@@ -11059,7 +11066,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         is_explicit = member_constructor_is_explicit(*body, *pick.concrete, st, &undecided);
     }
     if (undecided) return unknown;
-    if (is_explicit && !direct) result.error = "explicit constructor in a copy-list-initialized argument";
+    if (is_explicit && !direct)
+        result.error = list_phase || list_ctors.empty() ? kExplicitListCtor : kExplicitPastListCtors;
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* pt = param_type_at(*ctor, static_cast<int>(i));
@@ -30296,6 +30304,17 @@ const char* array_initialization_error(const Node& argument, const Node& target,
     if (!seq.known) return nullptr;
     if (seq.error) return seq.error;
     return seq.rank == kRankIncompat ? "array element cannot be initialized from its initializer list" : nullptr;
+}
+
+// Contract in validate_aggregate_init.h.
+const char* explicit_list_constructor_error(const Node& list, const Node& target, bool returned,
+                                            SymbolTable& st, const Scope* scope) {
+    if (list.kind != NodeKind::InitList) return nullptr;
+    const bool copy = returned || list.punct_id == PunctuatorId::Assign;
+    const ListConversion seq = list_conversion(list, target, st, scope, scope,
+                                               st.instance_registry(), /*direct=*/!copy);
+    return seq.known && seq.error == kExplicitPastListCtors
+        ? "the chosen constructor is explicit in copy-list-initialization" : nullptr;
 }
 
 // List narrowing is checked after overload selection. In an unevaluated

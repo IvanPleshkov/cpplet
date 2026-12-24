@@ -8,6 +8,7 @@
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
 #include "parser/rule_helpers.h"
+#include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
@@ -2931,6 +2932,10 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         if (operand.kind == NodeKind::InitList
             && ret_t && ret_t->kind == TypeKind::Struct
             && ret_t->class_def) {
+            if (const char* error = constexpr_if_depth_ == 0 && current_fn_->ret_type_ast
+                    ? explicit_list_constructor_error(operand, *current_fn_->ret_type_ast, true,
+                                                      st_, current_scope_) : nullptr)
+                report_lowering_error(diag_loc(operand), error);
             // #1278 — [stmt.return]/2 + [dcl.init.list]/3: the return
             // object is COPY-LIST-INITIALISED from the list, so when the
             // return type is not an aggregate the list is
@@ -6018,6 +6023,22 @@ static const Function* result_constructor(const IrNode* e) {
 }
 
 // Contract in lower_internal.h.
+void Lowerer::refuse_explicit_list_ctor(const IrNode* built, const Node& list) {
+    const Function* ctor = list.kind == NodeKind::InitList && constexpr_if_depth_ == 0
+        ? result_constructor(built) : nullptr;
+    if (!ctor || !ctor->is_explicit || !ctor->owning_class) return;
+    const TypePtr t = built->type && built->type->kind == TypeKind::Reference
+        ? built->type->pointee : built->type;
+    if (!t || t->kind != TypeKind::Struct || t->class_def != ctor->owning_class) return;
+    const std::vector<ListCtor> lists = list_constructors(ctor->owning_class);
+    if (lists.empty() || std::any_of(lists.begin(), lists.end(),
+                                     [&](const ListCtor& l) { return l.fn == ctor; }))
+        return;
+    report_lowering_error(diag_loc(list),
+                          "the chosen constructor is explicit in copy-list-initialization");
+}
+
+// Contract in lower_internal.h.
 IrNodePtr Lowerer::reference_list_temporary(const Node& init, TypePtr ref_t,
                                             const Node& decl) {
     if (init.kind != NodeKind::InitList || !ref_t
@@ -6168,6 +6189,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (constexpr_if_depth_ == 0 && n.children.size() >= 3 && n.children[0] && n.children[2])
         if (const char* error = array_initialization_error(*n.children[2], *n.children[0], st_, current_scope_))
             report_lowering_error(diag_loc(*n.children[2]), error);
+        else if (const char* chosen = explicit_list_constructor_error(
+                     *n.children[2], *n.children[0], /*returned=*/false, st_, current_scope_))
+            report_lowering_error(diag_loc(*n.children[2]), chosen);
     if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
     const Node& name_n = *n.children[1];
     if (name_n.kind != NodeKind::NameRef) {

@@ -1,0 +1,18 @@
+// [expr.assign]/8, [over.match.list]/1: the operand of `v = {4}` is a temporary
+// copy-list-initialised from the list, here by an explicit constructor. The
+// same for an argument and in an instance of a template. Five errors.
+#include <initializer_list>
+#include <vector>
+struct Id { int k = 0; Id() = default; explicit Id(int a) : k(a) {} };
+struct V { int n; V(std::initializer_list<Id> l) : n(-1) {} explicit V(int k) : n(k) {} };
+template <class T> int tm() { T v = {3}; return v.n; }
+template <class T> T tr() { return {3}; }
+int f(const V& v) { return v.n; }
+int main() {
+    V v{3};
+    v = V{4};
+    v = {4};
+    std::vector<Id> w;
+    w = {3};
+    return f({3}) + tm<V>() + tr<V>().n;
+}

@@ -354,6 +354,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             && target->params.size() >= 2 && target->params[1]) {
             rhs_ir = build_brace_list_for_param(rhs_n,
                                                 target->params[1]->type);
+            refuse_explicit_list_ctor(rhs_ir.get(), rhs_n);
         }
         if (!rhs_ir) rhs_ir = lower_expr(rhs_n);
         // #751 — an EMPTY braced RHS (`v = {};`, `s = {};`) has no
@@ -1938,6 +1939,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 && lhs_t->class_def) {
                 rhs = build_class_init_prvalue(*n.children[1],
                                                *n.children[1], lhs_t);
+                refuse_explicit_list_ctor(rhs.get(), *n.children[1]);
             }
         }
         if (!rhs) {

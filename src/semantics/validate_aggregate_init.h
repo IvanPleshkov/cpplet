@@ -1,6 +1,7 @@
 #pragma once
 
 struct Node;
+struct Scope;
 class SymbolTable;
 class Diagnostics;
 
@@ -29,3 +30,13 @@ void validate_aggregate_init(SymbolTable& st, Diagnostics& diag, Node& root);
 
 // #2384: final root-owned array list validation, shared with call SFINAE.
 void validate_array_initializers(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// [over.match.list]/1: copy-list-initialization considers the explicit
+// constructors too, and is ill-formed when it chooses one. The error for the
+// list `list` that initializes an object of type `target`, for a class whose
+// initializer-list constructors do not take the list; null otherwise and when
+// nothing is proven. `= {…}` is told by `punct_id == Assign`, which the parser
+// puts on the `InitList` of a declaration; `V v{…}` is direct, its nested lists
+// are not. `returned`: the list of a `return`, always a copy.
+const char* explicit_list_constructor_error(const Node& list, const Node& target, bool returned,
+                                            SymbolTable& st, const Scope* scope);

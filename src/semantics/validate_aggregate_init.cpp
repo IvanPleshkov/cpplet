@@ -300,18 +300,28 @@ void validate_aggregate_init(SymbolTable& st, Diagnostics& diag, Node& root) {
 }
 
 namespace {
-void walk_arrays(Node& n, Scope* scope, SymbolTable& st, Diagnostics& diag) {
+// `returned`: the return type of the function around `n`, null when unknown.
+void walk_arrays(Node& n, Scope* scope, SymbolTable& st, Diagnostics& diag, const Node* returned) {
     // Uninstantiated templates and discarded branches are not declarations
     // to diagnose. Instance diagnostics retain their existing on-use owner.
     if (n.kind == NodeKind::TemplateDecl) return;
     if (Scope* own = st.scope_for(&n)) scope = own;
-    if (n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0] && n.children[2])
-        if (const char* error = array_initialization_error(*n.children[2], *n.children[0], st, scope))
-            diag.error(loc_of(*n.children[2]), error);
-    for (auto& c : n.children) if (c) walk_arrays(*c, scope, st, diag);
+    if (n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0] && n.children[2]) {
+        const char* error = array_initialization_error(*n.children[2], *n.children[0], st, scope);
+        if (!error)
+            error = explicit_list_constructor_error(*n.children[2], *n.children[0],
+                                                    /*returned=*/false, st, scope);
+        if (error) diag.error(loc_of(*n.children[2]), error);
+    } else if (n.kind == NodeKind::ReturnStmt && n.children.size() == 1 && n.children[0] && returned) {
+        if (const char* error = explicit_list_constructor_error(*n.children[0], *returned, true, st, scope))
+            diag.error(loc_of(*n.children[0]), error);
+    }
+    if (n.kind == NodeKind::FuncDef && !n.children.empty()) returned = n.children[0].get();
+    if (n.kind == NodeKind::LambdaExpr) returned = nullptr;
+    for (auto& c : n.children) if (c) walk_arrays(*c, scope, st, diag, returned);
 }
 }
 
 void validate_array_initializers(SymbolTable& st, Diagnostics& diag, Node& root) {
-    walk_arrays(root, &st.root(), st, diag);
+    walk_arrays(root, &st.root(), st, diag, nullptr);
 }
