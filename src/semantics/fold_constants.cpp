@@ -3142,7 +3142,14 @@ bool nttp_param_binds_object(const Node& params, std::size_t index) {
     if (!p || p->kind != NodeKind::TemplateNonTypeParam) return false;
     // Past the last parameter only a trailing PACK absorbs it.
     if (index >= params.children.size() && !p->is_pack) return false;
-    if (p->children.empty() || !p->children[0]) return false;
+    return nttp_param_is_reference(*p);
+}
+
+bool nttp_param_is_reference(const Node& param) {
+    const Node* p = &param;
+    if (p->kind != NodeKind::TemplateNonTypeParam || p->children.empty()
+        || !p->children[0])
+        return false;
     // The declared type, cv and pinned aliases peeled (`using CR =
     // const int&; template<CR R>`).
     const Node* t = p->children[0].get();
@@ -3160,6 +3167,27 @@ bool nttp_param_binds_object(const Node& params, std::size_t index) {
     return t && t->kind == NodeKind::ReferenceType;
 }
 
+namespace {
+const Declaration* variable_named_by(const Node& arg) {
+    const Node* a = &arg;
+    if (a->kind == NodeKind::QualifiedName && !a->children.empty() && a->children.back()
+        && !a->resolved_decl)
+        a = a->children.back().get();
+    if (a->kind != NodeKind::NameRef && a->kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* d = a->resolved_decl;
+    return d && d->kind == DeclKind::Variable && !d->is_template ? d : nullptr;
+}
+}  // namespace
+
+bool names_a_variable(const Node& arg) { return variable_named_by(arg) != nullptr; }
+
+bool names_an_automatic_variable(const Node& arg) {
+    const Declaration* d = variable_named_by(arg);
+    return d && !d->is_static_local && d->owning_scope
+        && (d->owning_scope->kind == ScopeKind::Block
+            || d->owning_scope->kind == ScopeKind::Function);
+}
+
 bool template_arg_binds_object(const Node& tid, std::size_t index) {
     if (tid.kind != NodeKind::TemplateId || tid.children.empty()
         || !tid.children[0]) {
@@ -3171,7 +3199,29 @@ bool template_arg_binds_object(const Node& tid, std::size_t index) {
         && h->children.back()) {
         d = h->children.back()->resolved_decl;
     }
-    if (!d) return false;
+    // A member template named through an object or a dependent qualifier
+    // (`o.f<c1>()`, `T::template g<c1>()`) before the call is resolved:
+    // folding the name of a variable to its value would lose the object, so
+    // it waits until the parameter it goes to is known. Not for a constant of
+    // a class-template instance: its name says no value to a key, and nothing
+    // folds it after the call is resolved.
+    if (!d) {
+        const Declaration* v = tid.children.size() >= 2 && tid.children[1]
+                && index < tid.children[1]->children.size()
+                && tid.children[1]->children[index]
+            ? variable_named_by(*tid.children[1]->children[index]) : nullptr;
+        const Scope* home = v ? v->owning_scope : nullptr;
+        if (home && scope_pred::is_class(home)
+            && (scope_inside_template(home)
+                || (home->owning_decl && home->owning_decl->is_specialization))) {
+            return false;
+        }
+        return tid.children.size() >= 2 && tid.children[1]
+            && index < tid.children[1]->children.size()
+            && tid.children[1]->children[index]
+            && names_a_variable(*tid.children[1]->children[index])
+            && !names_an_automatic_variable(*tid.children[1]->children[index]);
+    }
     const auto params_of = [](const Declaration& t) -> const Node* {
         const Node* td = t.template_decl_node;
         if (!td && t.ast_node && t.ast_node->kind == NodeKind::TemplateDecl) {

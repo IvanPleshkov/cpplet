@@ -8220,11 +8220,19 @@ ExplicitArgFit explicit_template_arg_fit(const Node& tp, const Node& arg,
         if (arg.kind == NodeKind::IntegerLit
             || arg.kind == NodeKind::BoolLit
             || arg.kind == NodeKind::FloatLit
-            || arg.kind == NodeKind::CharLit) {
+            || arg.kind == NodeKind::CharLit
+            || semantics::names_a_variable(arg)) {
             return ExplicitArgFit::Misfits;
         }
         return ExplicitArgFit::Fits;
     }
+    // [temp.arg.nontype]/3 — a reference parameter binds an object, never
+    // the temporary a literal would need (#2698).
+    if ((arg.kind == NodeKind::IntegerLit || arg.kind == NodeKind::BoolLit
+         || arg.kind == NodeKind::FloatLit || arg.kind == NodeKind::CharLit
+         || semantics::names_an_automatic_variable(arg))
+        && semantics::nttp_param_is_reference(tp))
+        return ExplicitArgFit::Misfits;
     // #847 — the mirror rule. Rejecting only `BuiltinType` let every
     // USER-DEFINED type name (a class, an enum, an alias, `S*`) bind to a
     // `size_t` NTTP slot, so `std::get<E1>(v)` / `emplace<S1>()` crowned

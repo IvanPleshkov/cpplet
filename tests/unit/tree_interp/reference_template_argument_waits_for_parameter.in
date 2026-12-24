@@ -1,0 +1,63 @@
+// A template argument that names a variable is its value for `template<int N>` and the
+// object for `template<const int& R>`; which one is known only when the template is
+// chosen: a member template called through an object or a dependent qualifier, an
+// overload set with both, an inner template of a class template (#2698).
+const int c1 = 3, c2 = 3;
+struct Owner {
+  template <const int& R> const int* address() { return &R; }
+  template <const int& R> static const int* shared() { return &R; }
+  template <int N> int value() { return N; }
+  template <const int& R> int pick(int) { return &R == &c1 ? 1 : 0; }
+  template <int N> int pick(long) { return N + 10; }
+  template <const int& R> int either() { return 1; }
+  template <int N> int either() { return 2; }
+};
+template <class T> const int* through_type() { return T::template shared<c2>(); }
+template <class T> const int* through_object(T o) { return o.template address<c1>(); }
+template <const int& R> struct Outer {
+  template <const int& Q> struct Inner {
+    static bool ok() { return &R == &c1 && &Q == &c2; }
+  };
+};
+template <const int& R> int pick(int) { return &R == &c1 ? 1 : 0; }
+template <int N> int pick(long) { return N + 10; }
+template <class T> int kind() { return 1; }
+template <int N> int kind() { static int calls; return ++calls + 10; }
+template <const int& R> int kind() { return 3; }
+template <const int& R> int literal() { return 1; }
+template <int N> int literal() { return N; }
+// A constant of the class template's instance has a value per instance: it is
+// the value for `template<int K>`.
+template <class T> struct Uses {
+  static const int n = sizeof(T);
+  Owner o;
+  template <int K> int own(int) const { return K; }
+  template <int K> int own(const char*) const { return -1; }
+  int through_member() { return o.value<n>(); }
+  int through_dependent(T) { return Owner{}.template value<n>(); }
+  int from_set() const { return own<n>(1); }
+};
+template <int K> int of_two() { return K; }
+template <class T> int of_two() { return -1; }
+template <class T> struct Calls { static const int n = 6; int go() { return of_two<n>(); } };
+
+int main() {
+  Owner o;
+  Uses<int> ui;
+  Uses<char> uc;
+  if (ui.through_member() != 4 || uc.through_member() != 1) return 60;
+  if (ui.through_dependent(1) != 4 || ui.from_set() != 4) return 61;
+  if (Calls<int>{}.go() != 6) return 62;
+  if (o.address<c1>() != &c1 || o.template address<c2>() != &c2) return 50;
+  if (Owner::shared<c1>() != &c1 || through_type<Owner>() != &c2) return 51;
+  if (through_object(o) != &c1) return 52;
+  if (o.value<c1>() != 3) return 53;
+  if (!Outer<c1>::Inner<c2>::ok()) return 54;
+  if (pick<c1>(0) != 1 || pick<c2>(0) != 0 || pick<c1>(0L) != 13) return 55;
+  if (o.pick<c1>(0) != 1 || o.pick<c2>(0L) != 13) return 56;
+  if (kind<int>() != 1) return 57;
+  constexpr int n = 7;
+  if (kind<n>() != 11 || kind<7>() != 12 || kind<3 + 4>() != 13) return 58;
+  if (literal<7>() != 7 || o.either<7>() != 2) return 59;
+  return 42;
+}

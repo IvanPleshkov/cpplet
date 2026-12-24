@@ -166,6 +166,12 @@ NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti);
 // template parameter list.
 bool nttp_param_binds_object(const Node& params, std::size_t index);
 bool template_arg_binds_object(const Node& tid, std::size_t index);
+// One parameter: is its declared type a reference?
+bool nttp_param_is_reference(const Node& param);
+// Is `arg` the name of a variable (never a type)? Of one with automatic
+// storage, which no reference parameter can bind?
+bool names_a_variable(const Node& arg);
+bool names_an_automatic_variable(const Node& arg);
 
 // w11-r2 — stamp an IntegerLit that stands for a substituted non-type
 // template argument with its PARAMETER's type ([temp.arg.nontype]/2):
