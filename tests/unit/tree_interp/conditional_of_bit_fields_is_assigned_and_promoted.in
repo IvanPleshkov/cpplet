@@ -1,0 +1,69 @@
+// A conditional whose operands are bit-fields is a bit-field lvalue ([expr.cond]/5),
+// with a throw-expression as the other operand too (/2.1): it promotes by the
+// declared type, and a compound assignment evaluates it once, behind the right
+// operand ([expr.ass]/1, /7), and changes the member that is selected alone.
+// g++ prints these values; clang++ 18 does not compile such an lvalue.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+struct B { unsigned a : 3; unsigned c : 4; int s : 5; unsigned char u : 2; bool b : 1; unsigned long long l : 40; };
+enum E { E0, E1, E2, E3 };
+struct V { E e : 3; short h : 9; unsigned w : 32; };
+int n = 0, order = 0;
+int inc() { order = order * 10 + 1; return ++n; }
+bool sel(bool f) { order = order * 10 + 2; return f; }
+B g[3] = {{1, 1, 1, 1, 1, 1}, {2, 2, 2, 2, 0, 2}, {3, 3, 3, 3, 1, 3}};
+B& at(int k) { order = order * 10 + 3; return g[k]; }
+bool is(const B& b, unsigned a, unsigned c, int s, unsigned u = 1, unsigned long long l = 5) {
+    return b.a == a && b.c == c && b.s == s && b.u == u && b.b && b.l == l;
+}
+template <class X> int twice(X& x, bool f) { (f ? x.a : x.c) += 3; (f ? x.a : x.c) <<= 1; return f ? x.a : x.c; }
+struct W {
+    B b; bool f;
+    void go() { (f ? b.a : b.c) ^= 3; auto l = [&] { (f ? b.a : b.c) -= 1; }; l(); }
+};
+
+int main(int argc, char**) {
+    const bool f = argc == 1;
+    B b{1, 2, 3, 1, 1, 5}, d{5, 6, -7, 1, 1, 5};
+    static_assert(same<decltype((f ? b.a : throw 1) - 5), unsigned>);
+    if ((f ? b.a : throw 1) - 5 < 0) return 50;
+    if ((!f ? throw 1 : b.a) - 5 < 0) return 51;
+    if ((f ? b.a : throw 1) > -1) return 52;
+    if ((f ? b.s : throw 1) - 5 >= 0) return 53;
+    if ((f ? b.u : throw 1) - 5 >= 0) return 54;       // `unsigned char` promotes to `int`
+    long long q = (f ? b.a : throw 1) - 5;
+    if (q != 4294967292) return 55;
+    (f ? b.a : b.c) += 2; if (!is(b, 3, 2, 3)) return 56;
+    (!f ? b.a : b.c) += 2; if (!is(b, 3, 4, 3)) return 57;
+    (f ? b.a : throw 1) += 6; if (!is(b, 1, 4, 3)) return 58;       // modulo 8
+    (f ? b.s : d.s) -= 5; if (!is(b, 1, 4, -2) || !is(d, 5, 6, -7)) return 59;
+    (!f ? b.s : d.s) *= 2; if (!is(b, 1, 4, -2) || !is(d, 5, 6, -14)) return 60;
+    (f ? (!f ? b.a : b.c) : d.a) |= 3; if (!is(b, 1, 7, -2)) return 61;
+    (f ? b.l : d.l) += 1ull << 39; if (!is(b, 1, 7, -2, 1, (1ull << 39) + 5)) return 62;
+    (f ? b.l : d.l) += 1ull << 39; if (!is(b, 1, 7, -2)) return 63;
+    ++(f ? b.a : b.c); (!f ? b.a : b.c)--; if (!is(b, 2, 6, -2)) return 64;
+    int k = (sel(f) ? b.a : b.c) += inc();
+    if (k != 3 || order != 12 || !is(b, 3, 6, -2)) return 65;
+    order = 0; n = 0;
+    (sel(f) ? at(inc()).a : at(2).c) += 4;
+    if (order != 213 || g[1].a != 6 || g[1].c != 2 || g[2].c != 3 || n != 1) return 66;
+    order = 0;
+    (inc(), sel(!f) ? b.a : b.c) -= 1; if (order != 12 || !is(b, 3, 5, -2)) return 67;
+    (f ? b.a : b.c) += (!f ? b.c : b.a) += 1; if (!is(b, 0, 5, -2)) return 68;
+    unsigned u = 7;
+    (f ? u : b.a) += 9; (!f ? u : b.a) += 9; if (u != 16 || !is(b, 1, 5, -2)) return 69;
+    (f ? b.u : d.u) += 1.75; if (!is(b, 1, 5, -2, 2)) return 70;
+    (f ? b.b : d.b) &= false; if (b.b) return 71;
+    b.b = true;
+    try { (!f ? b.a : throw 7) += inc(); return 72; } catch (int e) { if (e != 7 || !is(b, 1, 5, -2, 2)) return 73; }
+    for (int i = 0; i < 4; ++i) (i % 2 ? b.a : b.c) += i;
+    if (!is(b, 5, 7, -2, 2)) return 74;
+    if (twice(b, f) != 0 || twice(b, !f) != 4) return 75;
+    W w{{1, 2, 3, 1, 1, 5}, true}; w.go(); w.f = false; w.go(); if (!is(w.b, 1, 0, 3)) return 76;
+    V v{E1, 3, 9};
+    (f ? v.h : v.h) += 300; if (v.h != -209 || v.e != E1) return 77;
+    (f ? v.w : b.a) /= 2; if (v.w != 4) return 78;
+    const unsigned& r = f ? b.a : throw 1;
+    b.a = 6; if (r != 0) return 79;
+    return 42;
+}

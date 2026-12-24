@@ -4106,6 +4106,8 @@ private:
     // #2201: retain the object identity of runtime constexpr member uses.
     IrNodePtr constexpr_member_object(const Declaration& d, const Node& src);
     void check_constexpr_mutation(const IrNode* target, const Node& src);
+    static bool selects_bit_field(const IrNode& lv, bool selected);
+    IrNodePtr hold_selected_place(IrNodePtr lv, IrNode& decls, std::function<IrNodePtr()>& again, const Node& src);
 
     IrNodePtr lower_name_ref(const Node& n);
 

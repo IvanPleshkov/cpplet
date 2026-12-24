@@ -2983,6 +2983,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `ternary_arm_category`).
             const bool same_category = !ternary_arms_differ_in_glvalue_category(
                 then_lv.get(), else_lv.get());
+            // #2391 — a conditional of integer bit-fields has their
+            // DECLARED type ([expr.cond]/5), which is what its value
+            // promotes by (g++ and clang: `(c ? s.a : s.b) - 5` over
+            // `unsigned a : 3, b : 4` is unsigned arithmetic), so has that
+            // of one and a throw (#3208). The store and the read go through
+            // the selected arm's place, which keeps that arm's own width. An
+            // enumeration bit-field keeps its decorated type.
+            const auto of_bit_fields = [&](TypePtr t) {
+                const bool plain = t && t->kind == TypeKind::Int && t->int_.field_bits && !t->enum_of
+                                   && !t->int_.has_enum_promotion;
+                return plain ? module_->types.int_t(t->int_.kind) : t;
+            };
             // #1853 — [expr.cond]/2.1: with exactly one throw arm the
             // result has the type and value category of the OTHER
             // operand. A glvalue other arm makes the conditional that
@@ -2999,7 +3011,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && (is_glvalue_ternary_arm_leaf(*other)
                         || is_glvalue_ternary(*other))) {
                     auto out = make_node(IrKind::Ternary, n);
-                    out->type = other->type;
+                    out->type = of_bit_fields(other->type);
                     out->children.push_back(std::move(cond));
                     out->children.push_back(std::move(then_lv));
                     out->children.push_back(std::move(else_lv));
@@ -3011,18 +3023,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 out->type = then_lv->type == else_lv->type
                                 ? then_lv->type
                                 : common_glvalue_t;
-                // #2391 — a conditional of integer bit-fields has their
-                // DECLARED type ([expr.cond]/5), which is what its value
-                // promotes by (g++ and clang: `(c ? s.a : s.b) - 5` over
-                // `unsigned a : 3, b : 4` is unsigned arithmetic). The
-                // store and the read go through the selected arm's place,
-                // which keeps that arm's own width. An enumeration
-                // bit-field keeps its decorated type.
-                if (out->type && out->type->kind == TypeKind::Int
-                    && out->type->int_.field_bits && !out->type->enum_of
-                    && !out->type->int_.has_enum_promotion) {
-                    out->type = module_->types.int_t(out->type->int_.kind);
-                }
+                out->type = of_bit_fields(out->type);
                 out->children.push_back(std::move(cond));
                 out->children.push_back(std::move(then_lv));
                 out->children.push_back(std::move(else_lv));

@@ -2454,7 +2454,9 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // A scratch POINTER holding the compound assignment's
         // once-evaluated left operand: no object of its own, so
         // `is_temp` stays false and nothing registers it (#1050 B8).
-        Variable* ptr_var = mint_temp(
+        const bool selection = selects_bit_field(*lhs_lv, false);
+        std::function<IrNodePtr()> selected;
+        Variable* ptr_var = selection ? nullptr : mint_temp(
             module_->types.pointer_to(addr_t), n, SlotPolicy::ConsumerOwns,
             TempSpec{"__ca_", /*numbered=*/true, /*is_temp=*/false});
 
@@ -2465,6 +2467,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             return vr;
         };
         auto deref = [&]() -> IrNodePtr {    // `*__ca` — an lvalue of elem_t
+            if (selection) return selected();
             auto d = make_node(IrKind::UnaryOp, n);
             d->un_op = UnOp::Deref;
             d->type = addr_t;
@@ -2481,7 +2484,9 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         auto eb = make_node(IrKind::ExprBlock, n);
         eb->type = elem_t;
         // `T* __ca;`
-        {
+        if (selection) {
+            lhs_lv = hold_selected_place(std::move(lhs_lv), *eb, selected, n);
+        } else {
             auto vd = make_node(IrKind::VarDecl, n);
             vd->var_ref = ptr_var;
             eb->children.push_back(std::move(vd));
@@ -2514,7 +2519,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             eb->children.push_back(std::move(stmt));
         }
         // `__ca = &E1;`  (E1 evaluated exactly once)
-        {
+        if (selection) {
+            auto stmt = make_node(IrKind::ExprStmt, n);
+            stmt->children.push_back(std::move(lhs_lv));
+            eb->children.push_back(std::move(stmt));
+        } else {
             auto addr = make_node(IrKind::UnaryOp, n);
             addr->un_op = UnOp::AddrOf;
             addr->type = ptr_var->type;
@@ -3995,6 +4004,121 @@ static const Node* peel_ast_type_alias(const Node* ty) {
         }
     }
     return ty;
+}
+
+// A conditional lvalue with a bit-field among its operands has no address
+// (`(c ? x.a : y.b) += 2`, #3208). `hold_selected_place`: an expression that
+// evaluates it once and notes which operand it is and where that is, in
+// variables declared in `decls`; `again` builds the selected place from them, as
+// often as it is needed.
+bool Lowerer::selects_bit_field(const IrNode& lv, bool selected) {
+    if (lv.kind == IrKind::ExprBlock)
+        return !lv.children.empty() && lv.children.back() && selects_bit_field(*lv.children.back(), selected);
+    if (lv.kind != IrKind::Ternary || lv.children.size() != 3) return selected && designates_bit_field(lv);
+    return (lv.children[1] && selects_bit_field(*lv.children[1], true))
+           || (lv.children[2] && selects_bit_field(*lv.children[2], true));
+}
+
+IrNodePtr Lowerer::hold_selected_place(IrNodePtr lv, IrNode& decls, std::function<IrNodePtr()>& again,
+                                       const Node& src) {
+    const TypePtr yes = module_->types.bool_t();
+    const auto note = [&](TypePtr t, IrNodePtr value) {   // `v = value`, and `v` for its reader
+        Variable* v = mint_temp(t, src, SlotPolicy::ConsumerOwns,
+                                TempSpec{"__ca_", /*numbered=*/true, /*is_temp=*/false});
+        auto vd = make_node(IrKind::VarDecl, src);
+        vd->var_ref = v;
+        decls.children.push_back(std::move(vd));
+        auto to = make_node(IrKind::VarRef, src);
+        to->var_ref = v;
+        to->type = t;
+        auto set = make_node(IrKind::Assign, src);
+        set->type = t;
+        set->children.push_back(std::move(to));
+        set->children.push_back(std::move(value));
+        return std::pair<Variable*, IrNodePtr>(v, std::move(set));
+    };
+    const auto then_bool = [&](IrNodePtr first, bool value) {   // `(first, value)`
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(first));
+        auto last = make_node(IrKind::BoolConst, src);
+        last->bool_value = value;
+        last->type = yes;
+        auto both = make_node(IrKind::ExprBlock, src);
+        both->type = yes;
+        both->children.push_back(std::move(stmt));
+        both->children.push_back(std::move(last));
+        return both;
+    };
+    // A place that is no selection: its object, or that of the bit-field.
+    const auto leaf = [&](IrNodePtr place, std::function<IrNodePtr()>& read) -> IrNodePtr {
+        const bool bits = place->kind == IrKind::FieldAccess && designates_bit_field(*place);
+        IrNodePtr object = bits ? std::move(place->children[0]) : std::move(place);
+        TypePtr t = object->type;
+        if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(t);
+        addr->children.push_back(std::move(object));
+        const TypePtr pt = addr->type;
+        auto [at, set] = note(pt, std::move(addr));
+        Class* cls = bits ? place->class_ref : nullptr;
+        const TypePtr ft = bits ? place->type : nullptr;
+        const std::uint32_t index = bits ? static_cast<std::uint32_t>(place->field_index) : 0;
+        read = [this, at = at, pt, t, cls, ft, index, &src]() -> IrNodePtr {
+            auto p = make_node(IrKind::VarRef, src);
+            p->var_ref = at;
+            p->type = pt;
+            auto d = make_node(IrKind::UnaryOp, src);
+            d->un_op = UnOp::Deref;
+            d->type = t;
+            d->children.push_back(std::move(p));
+            if (!cls) return d;
+            auto fa = make_node(IrKind::FieldAccess, src);
+            fa->class_ref = cls;
+            fa->field_index = index;
+            fa->type = ft;
+            fa->children.push_back(std::move(d));
+            return fa;
+        };
+        return std::move(set);
+    };
+    std::function<IrNodePtr(IrNodePtr, std::function<IrNodePtr()>&)> hold;
+    hold = [&](IrNodePtr e, std::function<IrNodePtr()>& read) -> IrNodePtr {
+        if (e->kind == IrKind::ExprBlock && !e->children.empty() && e->children.back()) {   // `(f(), lv)`
+            e->children.back() = hold(std::move(e->children.back()), read);
+            e->type = e->children.back()->type;
+            return e;
+        }
+        if (e->kind != IrKind::Ternary || e->children.size() != 3) return leaf(std::move(e), read);
+        const TypePtr t = e->type;
+        std::function<IrNodePtr()> first, second;
+        const auto arm = [&](std::size_t at, std::function<IrNodePtr()>& place) {
+            IrNodePtr& a = e->children[at];
+            if (a && a->kind != IrKind::Throw) a = then_bool(hold(std::move(a), place), at == 1);
+        };
+        arm(1, first);
+        arm(2, second);
+        e->type = yes;
+        auto [which, set] = note(yes, std::move(e));
+        if (!first || !second) {   // (`c ? x.a : throw 1`)
+            read = first ? std::move(first) : std::move(second);
+            return std::move(set);
+        }
+        read = [this, which = which, yes, t, first = std::move(first), second = std::move(second),
+                &src]() -> IrNodePtr {
+            auto w = make_node(IrKind::VarRef, src);
+            w->var_ref = which;
+            w->type = yes;
+            auto sel = make_node(IrKind::Ternary, src);
+            sel->type = t;
+            sel->children.push_back(to_rvalue(std::move(w)));
+            sel->children.push_back(first());
+            sel->children.push_back(second());
+            return sel;
+        };
+        return std::move(set);
+    };
+    return hold(std::move(lv), again);
 }
 
 // #2201: giving a constexpr scalar its required object storage must not
