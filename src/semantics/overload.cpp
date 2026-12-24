@@ -5930,7 +5930,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
         }
         return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc,
+                                st, scope, param_scope, /*allow_udc=*/false,
                                 refbind::Category::Unknown);   // pointees
     }
     // [conv.mem]: member pointers convert in the opposite direction to
@@ -6058,7 +6058,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
         }
         return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc,
+                                st, scope, param_scope, /*allow_udc=*/false,
                                 refbind::Category::Unknown);   // pointees
     }
     // `nullptr` → `T*` / `T (C::*)` per [conv.ptr]/1 and [conv.mem]/1
@@ -6790,14 +6790,6 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
         ? refbind::Category::PRValue : rvalue;
 }
 
-// The integer literal `0`, `(0)`, `0L`: the one null pointer constant that has
-// no type of its own ([conv.ptr]/1).
-bool is_zero_literal(const Node& arg) {
-    const Node* n = ast_helpers::peel_parens(&arg);
-    return n && n->kind == NodeKind::IntegerLit && n->int_value == 0
-        && !n->replaces_template_param;
-}
-
 // A type read level by level through cv and aliases: pointers and arrays from
 // the outside in, then the builtin type, function type, class or enumeration
 // they end in. The cv of an array is its elements' ([basic.type.qualifier]/3).
@@ -7154,7 +7146,7 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
                                    SymbolTable& st, const Scope* scope,
                                    const Scope* param_scope) {
     const Node* e = ast_helpers::peel_parens(&arg);
-    if (!e || e->kind == NodeKind::InitList || is_zero_literal(*e)) return {};
+    if (!e || e->kind == NodeKind::InitList || ast_helpers::is_zero_literal(*e)) return {};
     NodePtr literal;
     const Node* at = &arg_type;
     if (e->kind == NodeKind::StringLit) {
@@ -7320,7 +7312,7 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
 // of a `nullptr`; its type, `int`, has none.
 bool null_pointer_constant_for(const Node& arg, const Node& param, SymbolTable& st,
                                const Scope* param_scope, const InstanceRegistry* registry) {
-    if (!is_zero_literal(arg)) return false;
+    if (!ast_helpers::is_zero_literal(arg)) return false;
     const Node* p = &param;
     if (p->kind == NodeKind::ReferenceType && !p->children.empty()) p = p->children[0].get();
     p = list_type_core(p, st, param_scope, registry);
@@ -7427,7 +7419,7 @@ int rank_args_vec(const Declaration& cand,
         r = decided_standard_rank(r, *args[i], *inferred_view, cat, *param_type, st, scope,
                                  param_scope);
         // `std::nullptr_t`, or a class made from a pointer: `A(const char*)`.
-        if (r == kRankIncompat && is_zero_literal(*args[i])) {
+        if (r == kRankIncompat && ast_helpers::is_zero_literal(*args[i])) {
             r = argument_standard_rank(*nullptr_t_builtin_node(), *param_type, cat, st,
                                        scope, param_scope);
             if (r != kRankIncompat && r < kRankConversion) r = kRankConversion;
@@ -11364,6 +11356,8 @@ const Node* list_type_core(const Node* t, SymbolTable& st,
             t = t->children[0].get();
             continue;
         }
+        if (t->kind == NodeKind::DecltypeExpr && !t->children.empty() && t->children[0]
+            && t->children[0]->kind == NodeKind::NullPtrLit) return nullptr_t_builtin_node();
         return t;
     }
     return nullptr;
@@ -11398,6 +11392,34 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
     if (!primary) primary = tid->children[0]->resolved_decl;
     return is_std_initializer_list_template(primary, st)
         ? tid->children[1]->children[0].get() : nullptr;
+}
+
+// The type of parameter `i` of the chosen function, or null: a template's with its
+// arguments, where each element of a pack is a parameter of its own. `signature`
+// keeps them between calls.
+const Node* chosen_param_type(const PickResult& pick, std::size_t i, const SymbolTable& st,
+                              NodePtr& signature) {
+    if (!pick.template_decl) return pick.concrete ? param_type_at(*pick.concrete, static_cast<int>(i))
+                                                  : nullptr;
+    if (!signature) {
+        const Node* const fn = pick.template_decl->ast_node;
+        if (!fn) return nullptr;
+        const std::size_t at = fn->kind == NodeKind::CtorDef || fn->kind == NodeKind::CtorDecl ? 1 : 2;
+        if (fn->children.size() <= at || !fn->children[at]) return nullptr;
+        // Only within a function type are packs expanded.
+        Node pattern;
+        pattern.kind = NodeKind::FunctionType;
+        pattern.children.push_back(deep_copy(*fn->children[at]));
+        SubstitutionResult sub = substitute(pattern, pick.template_mapping,
+                                            pick.template_pack_mapping, st.target_info());
+        if (!sub.ok || !sub.tree) return nullptr;
+        signature = std::move(sub.tree);
+    }
+    if (signature->children.empty() || !signature->children[0]) return nullptr;
+    for (const NodePtr& p : signature->children[0]->children)
+        if (p && p->kind == NodeKind::ParamDecl && i-- == 0)
+            return p->children.empty() ? nullptr : p->children[0].get();
+    return nullptr;
 }
 
 bool verdict_is_closure_class(const Declaration* cls);
@@ -11464,6 +11486,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
         break;
     }
     if (!t) return unknown;
+    // The class a type names; an enumeration is none.
+    const auto class_of = [&](const Node& type, const Scope* at) -> const Declaration* {
+        const Declaration* d = class_decl_for_type(type, st, at, registry);
+        return d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl ? nullptr : d;
+    };
     if (t->kind == NodeKind::ReferenceType && !t->children.empty()) {
         // A single expression can bind directly; otherwise list-initialize
         // a temporary, which cannot bind a non-const lvalue reference.
@@ -11488,8 +11515,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 // `f({x})` does not take `f(T&&)`.
                 const Node* from = list_type_core(source.get(), st, scope, registry);
                 const Node* to = list_type_core(t, st, target_scope, registry);
-                const Declaration* from_class = class_decl_for_type(*from, st, scope, registry);
-                const Declaration* to_class = class_decl_for_type(*to, st, target_scope, registry);
+                const Declaration* from_class = class_of(*from, scope);
+                const Declaration* to_class = class_of(*to, target_scope);
                 if (rank == kRankIncompat && from->kind != NodeKind::ArrayType
                     && (from_class || to_class ? from_class && to_class
                             && (from_class == to_class || is_derived_from(from_class, to_class)) : types_equal(*from, *to)))
@@ -11547,7 +11574,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         // parameter (an unknown verdict, never a rejection); the lowering
         // converts it. Any OTHER parameter keeps the verdict: a closure in
         // an `int` / `bool` array stays diagnosed, as on the base (r4).
-        if (const Declaration* sc = class_decl_for_type(*a, st, scope, registry);
+        if (const Declaration* sc = class_of(*a, scope);
             sc && verdict_is_closure_class(sc) && parameter_core
             && parameter_core->kind == NodeKind::PointerType
             && !parameter_core->children.empty() && parameter_core->children[0]) {
@@ -11556,18 +11583,28 @@ ListConversion list_conversion(const Node& list, const Node& target,
             if (pointee && pointee->kind == NodeKind::FunctionType)
                 return unknown;
         }
+        // The ranker does not read whose object a conversion function is for.
+        if (const Declaration* from = class_of(*a, scope);
+            from && parameter_core && (parameter_core->kind == NodeKind::BuiltinType
+                                       || parameter_core->kind == NodeKind::PointerType
+                                       || parameter_core->kind == NodeKind::MemberPointerType)
+            && (top_cv_quals(*source) & kCvConst) != 0
+            && object_has_no_conversion_function(*from, true, st))
+            return ListConversion{};
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
             arg_category(arg, source.get(), st, scope));
         // Only a zero integer literal (possibly parenthesized) is a null
         // pointer constant in C++11 and later; an int variable is not.
         if (parameter_core && (parameter_core->kind == NodeKind::PointerType
-                || parameter_core->kind == NodeKind::MemberPointerType)
-            && is_zero_literal(arg))
+                || parameter_core->kind == NodeKind::MemberPointerType
+                || (parameter_core->kind == NodeKind::BuiltinType
+                    && parameter_core->keyword_id == KeywordId::Nullptr))
+            && ast_helpers::is_zero_literal(arg))
             result.rank = kRankConversion;
-        if (class_decl_for_type(*p, st, ps, registry)
+        if (class_of(*p, ps)
             && (result.rank == kRankIncompat
-                || !class_decl_for_type(*a, st, scope, registry)))
+                || !class_of(*a, scope)))
             return copy_class_conversion(arg, *p, st, scope, ps, registry);
         if (result.rank != kRankIncompat
             && list_element_narrows(arg, *a, *p, st, scope, ps, registry))
@@ -11615,10 +11652,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
                     next = self(self, *elem, clauses, pos);
                     if (pos == before) return unknown;
                 } else {
-                    const Declaration* ec = class_decl_for_type(*elem, st, target_scope, registry);
+                    const Declaration* ec = class_of(*elem, target_scope);
                     if (ec && semantics::is_aggregate_class(ec) && arg->kind != NodeKind::InitList) {
                         NodePtr source = infer_operand_type(*arg, st, scope, registry);
-                        if (!source || class_decl_for_type(*source, st, scope, registry) != ec) return unknown;
+                        if (!source || class_of(*source, scope) != ec) return unknown;
                     }
                     ++pos;
                     next = element(*arg, *array.children[0], target_scope);
@@ -11643,7 +11680,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
-    const Declaration* cls = class_decl_for_type(*t, st, target_scope, registry);
+    const Declaration* cls = class_of(*t, target_scope);
     if (!cls) {
         if (t->kind != NodeKind::BuiltinType && t->kind != NodeKind::PointerType
             && t->kind != NodeKind::MemberPointerType
@@ -11680,7 +11717,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
             NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
-            const Declaration* from = source ? class_decl_for_type(*source, st, scope, registry) : nullptr;
+            const Declaration* from = source ? class_of(*source, scope) : nullptr;
             // The class itself or one derived from it ([dcl.init.list]/3.2).
             if (from && (from == cls || is_derived_from(from, cls)))
                 return element(*list.children[0], *t, target_scope);
@@ -11785,17 +11822,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
     if (is_explicit && !direct)
         result.error = list_phase || list_ctors.empty() ? kExplicitListCtor : kExplicitPastListCtors;
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
+    NodePtr signature;
     for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node* pt = param_type_at(*ctor, static_cast<int>(i));
+        const Node* const pt = chosen_param_type(pick, i, st, signature);
         if (!pt || !args[i]) return unknown;
-        NodePtr substituted;
-        if (pick.template_decl) {
-            SubstitutionResult sub = substitute(*pt, pick.template_mapping,
-                                                pick.template_pack_mapping, st.target_info());
-            if (!sub.ok || !sub.tree) return unknown;
-            substituted = std::move(sub.tree);
-            pt = substituted.get();
-        }
         const ListConversion next = element(*args[i], *pt, ctor->owning_scope);
         if (!next.known) return unknown;
         if (next.rank == kRankIncompat) return next;
@@ -11834,23 +11864,29 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
         }
         return result;
     }
-    const Node* param = param_type_at(*winner, 0);
-    NodePtr substituted;
-    if (param && pick.template_decl) {
-        SubstitutionResult sub = substitute(*param, pick.template_mapping,
-                                            pick.template_pack_mapping, st.target_info());
-        if (!sub.ok || !sub.tree) { result.known = false; return result; }
-        substituted = std::move(sub.tree);
-        reduce_inferred_alias_ids(substituted, st);
-        param = substituted.get();
+    NodePtr signature;
+    const Node* param = chosen_param_type(pick, 0, st, signature);
+    if (!param) { result.known = false; return result; }
+    NodePtr reduced;
+    if (pick.template_decl) {
+        reduced = deep_copy(*param);
+        reduce_inferred_alias_ids(reduced, st);
+        param = reduced.get();
     }
     NodePtr source = infer_operand_type(arg, st, scope, registry);
-    if (!param || !source) { result.known = false; return result; }
-    const Node* a = source.get();
+    if (!source) { result.known = false; return result; }
+    // `0` where the constructor takes a pointer.
+    const Node* const null = null_pointer_constant_for(arg, *param, st, winner->owning_scope, registry)
+        ? nullptr_t_builtin_node() : nullptr;
+    const auto category = arg_category(arg, source.get(), st, scope);
+    const StandardSequence sequence =
+        standard_sequence(arg, *source, category, *param, st, scope, winner->owning_scope);
+    if (sequence.state == StandardSequence::State::NotViable) return result;
+    const Node* a = null ? null : source.get();
     const Node* p = param;
     by_value_param_views(a, p);
-    const int copy_rank = conversion_rank(*a, *p, st, scope, winner->owning_scope, false,
-            arg_category(arg, source.get(), st, scope));
+    const int copy_rank = sequence.state == StandardSequence::State::Viable ? sequence.rank
+        : conversion_rank(*a, *p, st, scope, winner->owning_scope, false, category);
     // Only a standard sequence may precede this converting constructor.
     // The legacy reference ranker can return an invalid-binding penalty
     // (99 for an incompatible lvalue bound to a class-template T&&),
@@ -18013,6 +18049,22 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
     by_value_param_views(rank_arg, rank_param);   // #1818
     return conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
                            /*allow_udc=*/true, category);
+}
+
+// See overload.h.
+ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTable& st,
+                              const Scope* scope, const Scope* param_scope) {
+    using Taken = ListArgument::Taken;
+    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)) return {};
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (!initializer_list_element(param, st, param_scope, registry)) return {};
+    const ListConversion c = list_conversion(list, param, st, scope, param_scope, registry);
+    if (!c.known || (c.rank == kRankIncompat && c.error)) return {};
+    static_assert(ListArgument::kByUser == kRankUserConversion);
+    if (c.rank == kRankIncompat) return {Taken::No, ListArgument::kByUser};
+    // The order of two conversions of numbers is one of single arguments.
+    return {Taken::Yes, c.rank == kRankConversion + kSubConvFloatingOtherRank
+                            ? kRankConversion : std::min(c.rank, kRankUserConversion)};
 }
 
 // See overload.h.

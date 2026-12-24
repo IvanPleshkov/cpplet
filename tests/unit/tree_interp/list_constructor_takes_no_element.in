@@ -1,0 +1,91 @@
+// A list constructor one element of the list does not convert to is no
+// candidate, wherever the object is ([over.match.list]/1, [over.ics.list]/6).
+#include <initializer_list>
+
+int gi = 5;
+const int* pc = &gi;
+int* pi = &gi;
+int vb = 1;
+struct ToInt { operator int() const { return 7; } };
+struct ToPtr { operator int*() const { return &gi; } };
+
+struct V {   // `const int*` is no `int*`
+    int n;
+    template<class... T> V(T...) : n(1) {}
+    V(const std::initializer_list<int*>& l) : n(10 + (int)l.size()) {}
+};
+struct W {   // the literal `{}` is an `int` as it is a `bool`
+    int n;
+    W(const std::initializer_list<int>&) : n(1) {}
+    W(std::initializer_list<bool> l) : n(10 + (int)l.size()) {}
+};
+struct X {   // `ToInt` is an `int`, `ToPtr` an `int*`
+    int n;
+    X(std::initializer_list<int> l) : n(l.begin()[0]) {}
+    X(std::initializer_list<int*> l) : n(20 + *l.begin()[0]) {}
+};
+struct Y {
+    int n;
+    Y(std::initializer_list<ToPtr>&&) : n(1) {}
+    Y(const int*, int) : n(2) {}
+    Y(const int*) : n(3) {}
+};
+
+V gv{pc};
+V gw{pi, pi};
+X gx{ToInt()};
+W make(bool b) { return {{}, b}; }
+V pass(V v) { return v; }
+struct Holds {
+    V a{pc, pc};
+    V b;
+    X c;
+    Y d{pc};
+    Holds() : b{pi}, c{ToInt()} {}
+};
+struct Plain { int k; V v; Y y; };
+
+int main() {
+    static V s{pc};
+    if (s.n != 1) return 50;
+    V v{pc, pi};
+    if (v.n != 1) return 51;
+    V v2{pi, nullptr, 0};
+    if (v2.n != 13) return 52;
+    if (gv.n != 1) return 53;
+    if (gw.n != 12) return 54;
+    if (pass({pc}).n != 1) return 55;
+    if (pass({pi}).n != 11) return 56;
+    V* p = new V{pc};
+    int pn = p->n;
+    delete p;
+    if (pn != 1) return 57;
+
+    auto g = []() -> W { return {{}, static_cast<bool>(vb)}; };
+    if (g().n != 12) return 58;
+    if (make(true).n != 12) return 59;
+    W w{{}, 2};
+    if (w.n != 1) return 60;
+    W w2[2] = {{true, {}}, {{}, 3, 4}};
+    if (w2[0].n != 12) return 61;
+    if (w2[1].n != 1) return 62;
+
+    X x{ToInt()};
+    if (x.n != 7) return 63;
+    X x2{ToPtr()};
+    if (x2.n != 25) return 64;
+    if (gx.n != 7) return 65;
+    X x3[2] = {{ToPtr(), pi}, {ToInt(), 1}};
+    if (x3[0].n != 25) return 66;
+    if (x3[1].n != 7) return 67;
+
+    Holds h;
+    if (h.a.n != 1) return 68;
+    if (h.b.n != 11) return 69;
+    if (h.c.n != 7) return 70;
+    if (h.d.n != 3) return 71;
+    Plain q = {1, {pc}, {pi, 2}};
+    if (q.v.n != 1) return 72;
+    if (q.y.n != 2) return 73;
+    return 42;
+}

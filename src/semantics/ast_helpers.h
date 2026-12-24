@@ -198,6 +198,14 @@ inline const Node* peel_parens(const Node* e) {
     return e;
 }
 
+// The integer literal `0`, `(0)`, `0L`: the one null pointer constant that has
+// no type of its own ([conv.ptr]/1).
+inline bool is_zero_literal(const Node& arg) {
+    const Node* n = peel_parens(&arg);
+    return n && n->kind == NodeKind::IntegerLit && n->int_value == 0
+        && !n->replaces_template_param;
+}
+
 // Child `i` of `n` is, or initialises, what must be a constant: a template
 // argument, the condition of a static_assert or of an `if constexpr`, an array
 // bound, a case label, a constexpr variable.

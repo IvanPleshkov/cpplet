@@ -1,0 +1,52 @@
+// [dcl.init.list]/3.10, [over.match.list]/1 - a reference to a class bound to a
+// braced list binds a temporary whose constructor is chosen as for a variable:
+// among the initializer-list constructors first, however many there are.
+#include <initializer_list>
+
+struct S {
+    int n;
+    S(std::initializer_list<int> l) : n(10 + (int)l.size()) {}
+    S(std::initializer_list<const int*> l) : n(20 + (int)l.size()) {}
+    S(int) : n(3) {}
+    S(int, int*) : n(4) {}
+    S() : n(5) {}
+};
+struct T {
+    int n;
+    T(std::initializer_list<const char*>) : n(1) {}
+    T(std::initializer_list<double>) : n(2) {}
+};
+struct Holds { int a; const S& s; };
+
+int gi = 1;
+const S& gs1 = {gi};
+S&& gs2 = {&gi, nullptr};
+
+int byRef(const S& s) { return s.n; }
+int byRvalue(S&& s) { return s.n; }
+
+int main() {
+    const S& s1 = {gi};
+    if (s1.n != 11) return 50;
+    S&& s2 = {&gi};
+    if (s2.n != 21) return 51;
+    const S& s3{gi, 2};
+    if (s3.n != 12) return 52;
+    const S& s4{gi, &gi};        // neither list constructor takes it
+    if (s4.n != 4) return 53;
+    const S& s5 = {};
+    if (s5.n != 5) return 54;
+    static const S& s6 = {&gi};
+    if (s6.n != 21) return 55;
+    if (gs1.n != 11) return 56;
+    if (gs2.n != 22) return 57;
+    Holds h{1, {&gi}};
+    if (h.s.n != 21) return 58;
+    if (byRef({gi}) != 11) return 59;
+    if (byRvalue({&gi, &gi}) != 22) return 60;
+    const T& t1 = {"ab", "c"};
+    if (t1.n != 1) return 61;
+    T&& t2{1.5f};
+    if (t2.n != 2) return 62;
+    return 42;
+}

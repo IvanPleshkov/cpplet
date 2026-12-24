@@ -5810,6 +5810,11 @@ void Lowerer::emit_array_assigns(IrNode& block,
                                        *lhs_prefix, elem_ast,
                                        /*check_access=*/true)) {
                 stamp_slot_progress(*lhs_prefix);
+            } else if (!elem_ast.children.empty()) {
+                auto refused = make_node(IrKind::ExprStmt, elem_ast);
+                refused->children.push_back(placeholder(
+                    elem_ast, "array element: no constructor takes the list"));
+                block.children.push_back(std::move(refused));
             }
         } else {
             emit_class_aggregate_assigns(block, elem_type->class_def,

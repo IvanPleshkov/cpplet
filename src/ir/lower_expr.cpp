@@ -2618,7 +2618,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         // exact match — that leg then reads "not
                         // formed" (the pre-w21 behaviour).
                         StdConv conv_leg = StdConv::No;
-                        TypePtr via = nullptr;
+                        TypePtr via = nullptr, converted = sc_t;   // what the class operand becomes
                         if (is_scalar_kind(sc_t)) {
                             const bool src_const =
                                 ast_receiver_is_const(cls_ast);
@@ -2687,6 +2687,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                         && via->kind
                                                == TypeKind::Pointer))) {
                                 conv_leg = StdConv::Yes;
+                                if (sc_t->enum_of) converted = via;
                             }
                         }
                         if (conv_leg == StdConv::Yes
@@ -2718,10 +2719,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                     std::move(it));
                             }
                             cls_arm = promote_integral_if_needed(
-                                sc_t,
+                                converted,
                                 apply_user_conversion(
-                                    std::move(cls_arm), sc_t, cls_ast,
-                                    ConvInit::Copy, &cls_ast, sc_decl),
+                                    std::move(cls_arm), converted, cls_ast,
+                                    ConvInit::Copy, &cls_ast,
+                                    converted == sc_t ? sc_decl : nullptr),
                                 cls_ast);
                         } else if (ctor_leg != CtorProbe::NotFormable) {
                             maybe_convert_arg_via_ctor(sc_arm, cls_t, sc_ast,

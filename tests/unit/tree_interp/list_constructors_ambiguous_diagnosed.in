@@ -1,0 +1,9 @@
+// Two list constructors take the list by a user's conversion each: no
+// ordinary constructor is asked then ([over.match.list]/1).
+#include <initializer_list>
+struct FromPtr { FromPtr(int*) {} };
+struct FromAnyPtr { template<class T> FromAnyPtr(T*) {} };
+struct V { int n; V(int*) : n(1) {} V(std::initializer_list<FromPtr>) : n(2) {} V(std::initializer_list<FromAnyPtr>&&) : n(3) {} };
+struct HoldsV { V v; HoldsV(int* p) : v{p} {} };
+int gi;
+int main() { V v{&gi}; HoldsV h(&gi); return v.n + h.v.n; }

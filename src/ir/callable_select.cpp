@@ -1205,6 +1205,8 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         if (yt->kind == TypeKind::Reference && yt->pointee) {
             yt = yt->pointee;
         }
+        // Nothing converts to an enumeration but itself.
+        if (dst->enum_of && yt->enum_of != dst->enum_of) return;
         int r = second_standard_conversion_rank(q.ti, yt, dst);
         if (r <= 0) return;
         if (r == kScalarConvExact
@@ -2514,6 +2516,14 @@ static bool pointer_like_pair(TypePtr arg, TypePtr param) {
     return true;
 }
 
+// Is `arg` of an integer type and `param` (or its referent) a pointer?
+static bool integer_at_pointer(TypePtr arg, TypePtr param) {
+    if (arg && arg->kind == TypeKind::Reference) arg = arg->pointee;
+    if (param && param->kind == TypeKind::Reference) param = param->pointee;
+    return arg && param && arg->kind == TypeKind::Int && !arg->member_of
+        && (param->kind == TypeKind::Pointer || param->member_of);
+}
+
 // Is argument `i`, of the IR type `arg`, proven not to convert to the
 // parameter of `fn` it initialises? The semantic rank alone is no proof for
 // two pointer types: it answers "not convertible" for a class relation it
@@ -3092,6 +3102,11 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
             if (veto && veto->refuses(*m, i)) { reject = true; break; }
+            if (veto && m->params[i + 1]
+                && integer_at_pointer(arg_types[i], m->params[i + 1]->type)
+                && veto->never_null(i)) {
+                reject = true; break;
+            }
             // Nor is one of a pointer (array, function) type that this
             // argument does not convert to, nor `bool` from `nullptr`
             // ([conv.bool]: in direct-initialization alone).

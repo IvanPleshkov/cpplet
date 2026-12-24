@@ -1,0 +1,7 @@
+// The one constructor of two parameters takes no `Derived` for a pointer.
+struct FromInt { FromInt(int) {} };
+struct Derived : FromInt { Derived() : FromInt(1) {} };
+struct FromDouble { FromDouble(double) {} };
+struct V { int n; V(int*, FromDouble) : n(1) {} };
+int f(const V& v) { return v.n; }
+int main() { Derived d; char c = 'c'; return f({d, c}); }

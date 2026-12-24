@@ -1,0 +1,2 @@
+<unknown>:7:40: error: call to constructor of class 'V' is ambiguous: two of its 'std::initializer_list' constructors take the list
+<unknown>:9:17: error: call to constructor of class 'V' is ambiguous: two of its 'std::initializer_list' constructors take the list

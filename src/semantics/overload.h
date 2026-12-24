@@ -559,6 +559,19 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
                            refbind::Category category, SymbolTable& st,
                            const Scope* scope, const Scope* param_scope);
 
+// [over.ics.list]/6: does the braced `list` convert to a parameter declared
+// `param`, a `std::initializer_list` or a reference to one? A narrowing element
+// converts; it makes the call ill-formed later. `rank` is that of its worst
+// element, a lower one is better ([over.ics.list]/6).
+struct ListArgument {
+    enum class Taken { Unknown, No, Yes };
+    static constexpr int kByUser = 40;
+    Taken taken = Taken::Unknown;
+    int rank = kByUser;
+};
+ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTable& st,
+                              const Scope* scope, const Scope* param_scope);
+
 // [conv.qual]/3 alone: do the cv-qualifiers of the pointer (pointer to
 // member, array) types `arg_type` and `param_type` rule a conversion out,
 // whatever the two point to? `const int*` to `int*`, `int**` to `const int**`.

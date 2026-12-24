@@ -1,0 +1,161 @@
+// [over.match.list]/1 asks the list constructors first, each by the conversion
+// of its worst element ([over.ics.list]/6), then the others.
+#include <initializer_list>
+
+int gi = 1;
+char gc = 'c';
+const int* cip = &gi;
+enum Eu { u0, u1 };
+enum class Ec { a, b };
+struct FromPtr { FromPtr(int*) {} };
+struct FromInt { FromInt(int) {} };
+struct ByCtorTemplate { int k; template<class T> ByCtorTemplate(const T&) : k(1) {} ByCtorTemplate() : k(2) {} };
+struct FromAnyPtr { template<class T> FromAnyPtr(T*) {} };
+struct Pair { int a; int b; };
+struct ToBool { operator bool() const { return true; } };
+struct Derived : FromInt { Derived() : FromInt(1) {} };
+struct OnlyConverts { operator int() const { return 3; } operator double() const { return 1.5; } };
+
+struct ForMutable { ForMutable(int) {} template<class T> operator T() { return T(); } };
+struct ForMutable1 { ForMutable1(int) {} operator int() { return 3; } operator int*() { return &gi; } };
+struct ForConst { ForConst(int) {} operator int() { return 3; } operator int() const { return 4; } };
+struct Packed { int k; template<class... T> Packed(T&&...) : k(sizeof...(T)) {} };
+struct Q { int n; Q(std::initializer_list<Packed> l) : n(10 * (int)l.size() + l.begin()->k) {} Q(int) : n(1) {} };
+template<class E> struct P { int n; P(std::initializer_list<E>) : n(1) {} P(std::initializer_list<int>) : n(2) {} P(std::initializer_list<int*>) : n(3) {} };
+
+struct A {
+    int n;
+    A(std::initializer_list<ByCtorTemplate> l) : n(10 + (int)l.size()) {}
+    A(std::initializer_list<long long>&&) = delete;
+    template<class T> A(T, int) : n(3) {}
+};
+struct B {
+    int n;
+    B(decltype(nullptr)&&) : n(4) {}
+    B(std::initializer_list<OnlyConverts> l) : n(10 + (int)l.size()) {}
+};
+struct B1 { int n; B1(decltype(nullptr)) : n(1) {} };
+struct C { int n; C(int*) : n(1) {} C(FromInt) : n(2) {} };
+struct C1 { int n; C1(int (*)(int)) : n(1) {} C1(double, int) : n(3) {} C1(FromInt) : n(2) {} };
+struct HoldsC { C c{gc}; };
+struct HoldsC2 { C c; C1 d; HoldsC2() : c{gc}, d(gc) {} };
+struct D { int n; template<class... T> D(T&&...) : n(1) {} D(std::initializer_list<const char*>) : n(2) {} };
+struct D1 { int n; template<class T> D1(const T&) : n(1) {} };
+struct HoldsD { int a; D d; };
+struct F { int n; F(int (*)(int), const char*) : n(1) {} F(std::initializer_list<Pair>) : n(2) {} F(std::initializer_list<char>&&) : n(3) {} };
+struct G { int n; template<class T> G(T&&) : n(2) {} G(Eu) : n(3) {} };
+struct HoldsG { int a; G g; };
+struct H { int n; H(std::initializer_list<Ec>) : n(1) {} H(Pair) : n(2) {} };
+struct I { int n; I(std::initializer_list<decltype(nullptr)>&& l) : n(10 + (int)l.size()) {} I(int*, Pair) : n(3) {} };
+struct I1 { int n; I1(std::initializer_list<int>) : n(1) {} I1(std::initializer_list<decltype(nullptr)>&&) : n(3) {} };
+struct J { int n; J(std::initializer_list<int*>) : n(1) {} J(std::initializer_list<const int*>) : n(2) {} };
+struct K { int n; K(std::initializer_list<bool>) : n(1) {} K(std::initializer_list<const void*>) : n(2) {} };
+struct L { int n; L(std::initializer_list<double>) : n(1) {} L(std::initializer_list<int>) : n(2) {} L(char, int) : n(3) {} };
+struct M { int n; M(std::initializer_list<Eu>) : n(1) {} M(std::initializer_list<bool>&&) : n(2) {} };
+struct N { int n; N(FromInt&&) : n(1) {} N(std::initializer_list<int (*)(int)>&&) : n(2) {} template<class T> N(T&&) : n(3) {} };
+struct O { int n; O(Derived, int&&) : n(1) {} O(const std::initializer_list<FromPtr>&) : n(2) {} O(int, int) : n(3) {} };
+
+int f(Ec) { return 1; }
+int f(Eu) { return 2; }
+int f(long long) { return 3; }
+int g(std::initializer_list<Ec>) { return 1; }
+int g(std::initializer_list<Eu>) { return 2; }
+int g(std::initializer_list<int>) { return 3; }
+
+struct None0 {};
+struct None1 {};
+template<class T> struct AnyRef { int k; template<class U> AnyRef(U&&) : k(7) {} };
+struct R {                         // AnyRef<None1> is no conversion of a pointee
+    int n;
+    R(std::initializer_list<AnyRef<int>*>) : n(1) {}
+    R(std::initializer_list<AnyRef<None1>> l) : n(l.begin()->k) {}
+};
+None0 none0;
+
+int main() {
+    const volatile long long vq = 5;
+    A a{vq, vq, ByCtorTemplate{}};
+    if (a.n != 13) return 50;
+    A as[2] = {{vq, ByCtorTemplate{}}, {1, 2, 3, ByCtorTemplate()}};
+    if (as[0].n != 12) return 51;
+    if (as[1].n != 14) return 52;
+
+    B b[2] = {{nullptr}, {nullptr}};
+    if (b[0].n != 4 || b[1].n != 4) return 53;
+    B1 b1[1] = {{nullptr}};
+    if (b1[0].n != 1) return 54;
+
+    C c{gc};
+    if (c.n != 2) return 55;
+    C cs[1] = {{gc}};
+    if (cs[0].n != 2) return 56;
+    if (HoldsC().c.n != 2) return 57;
+    if (HoldsC2().c.n != 2) return 58;
+    if (HoldsC2().d.n != 2) return 59;
+    C c0{0};
+    if (c0.n != 1) return 60;
+
+    D d{gc, gc};
+    if (d.n != 1) return 61;
+    D ds[2] = {{gc, gc, ToBool()}, {"a", "b"}};
+    if (ds[0].n != 1) return 62;
+    if (ds[1].n != 2) return 63;
+    D1 d1[1] = {{&gi}};
+    if (d1[0].n != 1) return 64;
+    std::initializer_list<ByCtorTemplate> il{{&gi}, {}};
+    if (il.begin()[0].k != 1) return 65;
+    if (il.begin()[1].k != 2) return 66;
+    HoldsD hd = {1, {ToBool(), 2.5}};
+    if (hd.d.n != 1) return 67;
+
+    F e{{1}, {1}};
+    if (e.n != 3) return 68;
+    F e2{{1, 2}, {1}};
+    if (e2.n != 2) return 69;
+    G gs[1] = {{ToBool()}};
+    if (gs[0].n != 2) return 70;
+    HoldsG hg = {1, {ToBool()}};
+    if (hg.g.n != 2) return 71;
+    H h{{1}};
+    if (h.n != 2) return 72;
+    I i{nullptr, {}};
+    if (i.n != 12) return 73;
+    I is[1] = {{nullptr, {}}};
+    if (is[0].n != 12) return 74;
+    I1 i1{nullptr, 0};
+    if (i1.n != 3) return 75;
+    J j{&gi, cip};
+    if (j.n != 2) return 76;
+    K k{&gi};
+    if (k.n != 2) return 77;
+    L l{'a', gi};
+    if (l.n != 2) return 78;
+    M m{u0};
+    if (m.n != 1) return 79;
+    N n[1] = {{gi}};
+    if (n[0].n != 3) return 80;
+    O o{gi, gi};
+    if (o.n != 3) return 81;
+    const ForMutable fm(1);
+    P<ForMutable> p1{fm, 1};   // a const object has no conversion to int
+    if (p1.n != 1) return 86;
+    const ForMutable1 fm1(1);
+    P<ForMutable1> p2{2, fm1};
+    if (p2.n != 1) return 87;
+    const ForConst fc(1);
+    P<ToBool> p3{fc};
+    if (p3.n != 2) return 88;
+    Q q{u1};
+    if (q.n != 11) return 89;
+    Q q1{{1, 'a'}, u1};
+    if (q1.n != 22) return 90;
+
+    if (f({1}) != 3) return 82;
+    if (f({u1}) != 2) return 83;
+    if (g({{1}}) != 3) return 84;
+    if (g({Ec::a, {Ec::b}}) != 1) return 85;
+
+    R r{&none0};
+    if (r.n != 7) return 91;
+    return 42;
+}

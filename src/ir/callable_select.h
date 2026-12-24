@@ -490,6 +490,9 @@ struct BindingVeto {
                               std::size_t) const {
         return -1;
     }
+    // Is argument `arg_idx`, an integer, known not to be the literal `0`? Then
+    // no pointer takes it ([conv.ptr]/1).
+    virtual bool never_null(std::size_t) const { return false; }
     // The one of the constructors `tied` of `cls` that overload resolution
     // on the declarations selects, or null. The IR types have no cv, so two
     // user-defined conversions through one function that only the referent's

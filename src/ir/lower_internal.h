@@ -334,7 +334,7 @@ bool class_needs_ctor_call(Class* c, std::size_t argc);
 // Constructors of `c` whose arity window accepts `argc`, skipping the
 // implicit copy/move carve-out (#466). `class_needs_ctor_call` is the
 // "is this list non-empty" question.
-std::vector<Function*> ctors_accepting(Class* c, std::size_t argc);
+std::vector<Function*> ctors_accepting(const Class* c, std::size_t argc);
 
 // #882 — the ONE constructor a brace list of `argc` elements must run
 // when type-based resolution could not pick one: a stamped
@@ -854,6 +854,10 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
                 bool referent, bool cv_only) const;
     int rank_parameter(const Function& fn, std::size_t arg_idx,
                        std::size_t param_idx, bool cv_only) const;
+    bool never_null(std::size_t arg_idx) const override {
+        return arg_idx < args.size() && args[arg_idx]
+            && !ast_helpers::is_zero_literal(*args[arg_idx]);
+    }
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
@@ -2753,6 +2757,8 @@ private:
     // other parameter has a default argument.
     struct ListCtor { Function* fn = nullptr; Class* list = nullptr; };
     std::vector<ListCtor> list_constructors(const Class* cls);
+    // Does the parameter of `ctor` take `list` ([over.ics.list]/6)?
+    ListArgument list_taken(const ListCtor& ctor, const Node& list);
     // The best of the viable `ctors` for the list `args`: the worst conversion
     // of an element is the list's ([over.ics.list]/6). Null when two are alike.
     ListCtor best_list_ctor(const std::vector<ListCtor>& ctors, const Node& args,

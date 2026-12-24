@@ -430,7 +430,7 @@ static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
 // no place to put a call statement, so it still bails. The implicit
 // copy/move ctors #466 synthesizes take the class itself and must not
 // count: counting them would reject every single-element nested brace.
-std::vector<Function*> ctors_accepting(Class* c, std::size_t argc) {
+std::vector<Function*> ctors_accepting(const Class* c, std::size_t argc) {
     std::vector<Function*> out;
     if (!c) return out;
     for (Function* m : c->methods) {
@@ -598,6 +598,14 @@ bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
     if (!c) return false;
     if (init_list.children.empty() && empty_list_builds_elements(c)) return false;
     if (class_needs_ctor_call(c, init_list.children.size())) return true;
+    // A constructor template is not among the methods before it is used.
+    if (!init_list.children.empty() && class_has_declared_ctor(c)
+        && callable_select::class_declares_ctor_template(c)) {
+        std::size_t explicit_n = 0, plain_n = 0;
+        callable_select::count_ctor_templates_by_explicitness(c, explicit_n, plain_n,
+                                                              module_->target.info);
+        if (plain_n > 0) return true;
+    }
     // [over.match.list]/1 phase 1 — an `initializer_list` ctor is
     // considered before the arity question is asked at all.
     Class* il_cls = nullptr;
@@ -636,12 +644,25 @@ bool class_has_declared_ctor(const Class* c) {
 bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
     if (!class_has_declared_ctor(cls)) return false;
     std::size_t live = 0;
+    bool nested = false;
     for (const auto& e : init_list.children) {
         if (!e) continue;
-        if (e->kind == NodeKind::InitList) return false;
+        nested = nested || e->kind == NodeKind::InitList;
         ++live;
     }
-    return live > 0;
+    // Where no constructor takes so many arguments, the type of an element
+    // does not matter; nor does it for a class with a list constructor, which
+    // was asked before.
+    if (live == 0 || !nested) return live > 0;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls || m->params.size() < 2
+            || !m->params[1] || !m->params[1]->type) continue;
+        TypePtr p = m->params[1]->type;
+        if (p->kind == TypeKind::Reference) p = p->pointee;
+        if (callable_select::is_initializer_list_type(p)) return true;
+    }
+    return ctors_accepting(cls, live).empty()
+        && !callable_select::class_declares_ctor_template(cls);
 }
 
 // The refusal both decomposition routes (the prvalue builder
@@ -1045,6 +1066,22 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
             }
         }
         if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
+        // An object of a class without a conversion function to the scalar
+        // parameter, a pointer at a number.
+        const auto kind_of = [](TypePtr t) {
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
+            return t ? t->kind : TypeKind::Void;
+        };
+        const TypeKind from = kind_of(ir->type), to = kind_of(pt);
+        if ((from == TypeKind::Struct
+             && (to == TypeKind::Int || to == TypeKind::Float || to == TypeKind::Bool
+                 || to == TypeKind::Pointer))
+            || (from == TypeKind::Pointer && (to == TypeKind::Int || to == TypeKind::Float))) {
+            if (callable_select::ctor_param_score(module_->target.info, *ctor, i, ir->type,
+                                                  /*allow_udc=*/true, false,
+                                                  ast_receiver_is_const(*elems[i])) < 0)
+                return hard_placeholder(init_list, nonaggregate_refusal_reason(cls, init_list));
+        }
         arg_irs.push_back(std::move(ir));
     }
     // #630 — `is_temp` is what makes the full-expression frame
@@ -2090,10 +2127,14 @@ Function* Lowerer::pick_constructor(Class* cls,
         veto_store = binding_veto(veto_args, veto_irs);
         veto = &veto_store;
     }
+    std::vector<bool> arg_is_null;
+    if (arg_asts.size() == arg_types.size())
+        for (std::size_t k = 0; k < arg_irs.size(); ++k)
+            arg_is_null.push_back(arg_irs[k] && is_nullptr_argument(*arg_irs[k], arg_asts[k]));
     const auto kinds = brace1_elem_kinds(arg_asts);
     return callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-        /*arg_is_null=*/nullptr,
+        arg_is_null.size() == arg_types.size() ? &arg_is_null : nullptr,
         elems.size() == arg_types.size() ? &elems : nullptr,
         /*arg_is_const=*/nullptr, veto, ambiguous,
         kinds.size() == arg_types.size() ? &kinds : nullptr);
@@ -2340,6 +2381,14 @@ std::vector<Lowerer::ListCtor> Lowerer::list_constructors(const Class* cls) {
     return out;
 }
 
+ListArgument Lowerer::list_taken(const ListCtor& ctor, const Node& list) {
+    const Variable& p = *ctor.fn->params[1];
+    const Class* const cls = ctor.fn->owning_class;
+    if (!p.ast_back || p.ast_back->children.empty() || !p.ast_back->children[0]) return {};
+    return list_argument_taken(list, *p.ast_back->children[0], st_, current_scope_,
+                               cls && cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr);
+}
+
 // Contract in lower_internal.h.
 Lowerer::ListCtor Lowerer::best_list_ctor(const std::vector<ListCtor>& ctors, const Node& args,
                                           const std::vector<TypePtr>& arg_types) {
@@ -2551,36 +2600,60 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         }
         arg_types = &probed;
     }
+    using Taken = ListArgument::Taken;
     std::vector<ListCtor> viable;
-    for (const ListCtor& c : ctors)
-        if (il_elems_convertible(args, *arg_types, c.list)) viable.push_back(c);
+    std::vector<ListArgument> taken;
+    for (const ListCtor& c : ctors) {
+        const ListArgument t = list_taken(c, args);
+        if (t.taken == Taken::No
+            || (t.taken == Taken::Unknown && !il_elems_convertible(args, *arg_types, c.list)))
+            continue;
+        viable.push_back(c);
+        taken.push_back(t);
+    }
     if (viable.empty()) return nullptr;
+    const auto takes_all = [&](const ListCtor& c, const ListArgument& t) {
+        if (t.taken == Taken::Yes) return true;
+        IlFields f;
+        return resolve_il_fields(c.list, f)
+            && std::all_of(args.children.begin(), args.children.end(), [&](const NodePtr& e) {
+                   return !e || element_conversion(f.elem_type, *e) == ElemConv::Yes;
+               });
+    };
+    bool known_ranks = false;
     if (viable.size() > 1) {
         // One that is known to take every element goes before one that is only
         // not known to refuse: that one converts by a user's function at best.
+        // Of those of a known rank the best remain.
         std::vector<ListCtor> known;
-        for (const ListCtor& c : viable) {
-            IlFields f;
-            if (resolve_il_fields(c.list, f)
-                && std::all_of(args.children.begin(), args.children.end(), [&](const NodePtr& e) {
-                       return !e || element_conversion(f.elem_type, *e) == ElemConv::Yes;
-                   }))
-                known.push_back(c);
+        bool unranked = false;
+        int best_rank = ListArgument::kByUser;
+        for (const ListArgument& t : taken)
+            if (t.taken == Taken::Yes) best_rank = std::min(best_rank, t.rank);
+        for (std::size_t i = 0; i < viable.size(); ++i) {
+            if (!takes_all(viable[i], taken[i])) continue;
+            unranked = unranked || taken[i].taken != Taken::Yes;
+            if (taken[i].taken != Taken::Yes || taken[i].rank == best_rank)
+                known.push_back(viable[i]);
         }
+        known_ranks = !known.empty() && !unranked;
         if (!known.empty()) viable = std::move(known);
     }
     const ListCtor best = best_list_ctor(viable, args, *arg_types);
+    // No other constructor is asked once one of these is viable
+    // ([over.match.list]/1).
+    if (!best.fn && known_ranks && constexpr_if_depth_ == 0 && !diag_.has_error_at(diag_loc(args))
+        && deleted_call_reported_.insert(NodeKey{&args}).second)
+        report_lowering_error(diag_loc(args), "call to constructor of class '"
+            + std::string(cls->name) + "' is ambiguous: two of its "
+              "'std::initializer_list' constructors take the list");
     // An element is admitted above unless it provably cannot become an E. Of
     // several constructors, or for a reference to a list, that is not enough
     // where an ordinary constructor may take the elements: each must be known
     // to convert (`V(const std::initializer_list<Ec>&)` beside `V(int, int)`).
     if (best.fn && (ctors.size() > 1 || best.fn->params[1]->type->kind == TypeKind::Reference)
-        && ordinary_ctor_may_take(cls, args, *arg_types)) {
-        IlFields f;
-        if (!resolve_il_fields(best.list, f)) return nullptr;
-        for (const auto& c : args.children)
-            if (c && element_conversion(f.elem_type, *c) != ElemConv::Yes) return nullptr;
-    }
+        && ordinary_ctor_may_take(cls, args, *arg_types)
+        && !takes_all(best, list_taken(best, args))) return nullptr;
     out_il_cls = best.list;
     return best.fn;
 }
@@ -7630,6 +7703,10 @@ bool Lowerer::list_init_phase_known(const Node& list, Class* cls) {
     if (!cls || list.children.empty()) return true;
     const std::vector<ListCtor> ctors = list_constructors(cls);
     if (ctors.empty()) return true;
+    if (std::all_of(ctors.begin(), ctors.end(), [&](const ListCtor& c) {
+            return list_taken(c, list).taken != ListArgument::Taken::Unknown;
+        }))
+        return true;
     if (ctors.size() > 1) return false;   // ranked by their conversions
     IlFields f;
     if (!resolve_il_fields(ctors[0].list, f) || !f.elem_type) return false;
@@ -9592,49 +9669,14 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         block.children.push_back(std::move(stmt));
         return true;
     }
-    // #1731 — a braced argument (its probe is the Placeholder) is told
-    // to the pick and built against the chosen parameter below.
-    Function* ctor = pick_constructor(member_cls, arg_types, arg_asts,
-                                      arg_irs);
-    if (ctor) {
-        ctor = prefer_forwarding_ctor_template(member_cls, ctor, arg_types,
-            &arg_asts, init_list, init_list, /*allow_explicit=*/true);
-        // #1944 — a better-matching constructor TEMPLATE beats the
-        // crowned concrete one here too, as in `select_init_ctor`: the
-        // brace mem-initializer `: i{1.5, Z(8)}` ran `I(int, Z)` where
-        // `I i{1.5, Z(8)};` and `: i(1.5, Z(8))` run `template<class U>
-        // I(U, Z)` (exact `U = double` against `double` → `int`).
-        ctor = prefer_better_ctor_template_for_args(
-            member_cls, ctor, arg_types, arg_asts, arg_irs, init_list,
-            init_list);
-    }
-    // #544 / #564 — a ctor whose class-typed parameter the argument
-    // only reaches through that class's own converting ctor (e.g.
-    // `pair<int, string>{1, "one"}` — `const string&` param, `const
-    // char*` argument) is tried BEFORE the member-template fallback:
-    // `pair`'s templated forwarding ctor `pair(U1&&, U2&&)` also
-    // matches arity-2 and, deduced with a raw `const char*`, would
-    // otherwise win first — instantiating a form whose own mem-init
-    // prologue for `second(static_cast<U2&&>(y))` isn't reachable
-    // from this synthesized call site. Preferring the concrete
-    // `pair(const T1&, const T2&)` ctor with one explicit UDC hop
-    // for `second` avoids that fresh-instantiation bug entirely.
-    bool ctor_needs_conversion = false;
-    if (!ctor) {
-        ctor = pick_constructor_via_conversion(member_cls, arg_types,
-                                               &arg_asts);
-        ctor_needs_conversion = ctor != nullptr;
-    }
-    if (!ctor && member_cls->ast_back) {
-        ctor = try_instantiate_ctor_template(member_cls, init_list,
-                                              init_list);
-    }
+    // The selector every other spelling of the initialisation asks. A braced
+    // argument is built against the chosen parameter below.
+    const InitCtorPick pick = select_init_ctor(member_cls, arg_types, arg_irs, init_list,
+                                               init_list, ConvInit::Direct,
+                                               /*forwarding_tiebreak=*/true, check_access);
+    Function* const ctor = pick.ctor;
+    const bool ctor_needs_conversion = pick.needs_conversion;
     if (!ctor) return false;
-    // #3124 r2 — the shared rule of `select_init_ctor`'s tail.
-    if (!ctor_needs_conversion
-        && template_ctor_needs_arg_conversion(ctor, arg_types)) {
-        ctor_needs_conversion = true;
-    }
     if (check_access) {
         report_inaccessible_ctor_pick(init_list, *ctor, member_cls);
         report_ambiguous_inherited_ctor_pick(init_list, *ctor, arg_types.size());
