@@ -2287,6 +2287,11 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
     if (reduced_enumerator) {
         value = semantics::enumerator_value(*reduced_enumerator, ti);
     }
+    // `constexpr E v = E::a;`: the enumerator that the constant holds.
+    if (!value && (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName)) {
+        const NodePtr held = semantics::fold_template_arg(arg, ti);
+        if (held && semantics::nttp_value(*held, ti)) return spell_integral_nttp(*held, param, out, ti, type_binding);
+    }
     if (!value) return false;
     // Defaults can reach the registry before the ordinary folding pass.
     // A fixed integral parameter must identify a named constant and its

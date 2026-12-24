@@ -1,0 +1,41 @@
+// The argument of `template <auto V>` that names a constant is its value ([temp.arg.nontype]):
+// `decltype(V)` is `char` where the object is a `const char`, and `Any<v>` is `Any<B>` for
+// `constexpr E v = B;` in the argument of a variable template too.
+template <class, class> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class, class> struct Is { static constexpr bool value = false; };
+template <class A> struct Is<A, A> { static constexpr bool value = true; };
+enum E { A, B, C };
+enum class F { X, Y };
+template <auto V> struct Any { using type = decltype(V); static type get() { return V; } };
+template <E V> struct OfE { using type = decltype(V); };
+template <auto... V> struct Pack {};
+template <const int& R> struct Ref { static constexpr const int* p = &R; };
+struct S { static constexpr E member = C; static constexpr short number = 7; };
+constexpr E ge = B;
+constexpr F gf = F::Y;
+constexpr char gc = 'c';
+constexpr int gi = 5;
+constexpr int gj = 5;
+int main() {
+    // The type of the parameter.
+    if (!Same<Any<gc>::type, char> || Same<Any<gc>::type, const char>) return 50;
+    if (!Same<Any<ge>::type, E> || Same<Any<ge>::type, const E>) return 51;
+    if (!Same<Any<gf>::type, F> || !Same<Any<S::number>::type, short> || !Same<Any<S::member>::type, E>) return 52;
+    constexpr long l = 4; constexpr E e = B; constexpr bool b = true;
+    if (!Same<Any<l>::type, long> || !Same<Any<e>::type, E> || !Same<Any<b>::type, bool>) return 53;
+    if (!Is<Any<l>::type, long>::value || !Is<Any<e>::type, E>::value) return 54;
+    if (!Same<OfE<ge>::type, E> || !Same<OfE<e>::type, E>) return 55;
+    using T = Any<l>::type; T t = 1; t = 2;
+    if (t != 2 || Any<l>::get() != 4 || Any<e>::get() != B) return 56;
+    // The specialization.
+    if (!Same<Any<ge>, Any<B>> || Same<Any<ge>, Any<C>> || Same<Any<ge>, Any<1>>) return 57;
+    if (!Same<Any<e>, Any<B>> || !Same<Any<e>, Any<ge>>) return 58;
+    if (!Same<Any<gf>, Any<F::Y>> || Same<Any<gf>, Any<F::X>>) return 59;
+    if (!Same<Any<S::member>, Any<C>> || !Is<Any<S::member>, Any<C>>::value) return 60;
+    if (!Same<OfE<ge>, OfE<B>> || !Same<OfE<e>, OfE<B>> || Same<OfE<e>, OfE<A>>) return 61;
+    if (!Same<Pack<ge, gc>, Pack<B, 'c'>> || Same<Pack<ge, gc>, Pack<B, 99>>) return 62;
+    // A reference parameter is the object.
+    if (Same<Ref<gi>, Ref<gj>> || !Same<Ref<gi>, Ref<gi>> || Ref<gi>::p != &gi || Ref<gj>::p != &gj) return 63;
+    return 42;
+}

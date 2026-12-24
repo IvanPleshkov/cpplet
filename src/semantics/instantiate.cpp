@@ -6685,6 +6685,9 @@ NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target:
     if ((placeholder || (decltype_auto && arg.kind != NodeKind::ParenExpr))
         && arg.kind != NodeKind::FloatLit) {
         if (NodePtr f = semantics::fold_floating_constant(arg, ti)) return f;
+        // `decltype(V)` is the type of the value, `char` for a `const char` object.
+        if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName)
+            if (NodePtr value = semantics::fold_template_arg(arg, ti)) return value;
     }
     if (arg.kind == NodeKind::IntegerLit) {
         NodePtr lit = deep_copy(arg);
@@ -6714,7 +6717,12 @@ NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target:
     }
     // w11-r3: a CharLit / BoolLit / enumerator / constexpr argument
     // folds to its value first, then is stamped.
-    return semantics::fold_nttp_argument_as_type(arg, type, ti);
+    if (NodePtr value = semantics::fold_nttp_argument_as_type(arg, type, ti)) return value;
+    // `constexpr E v = E::a;` for `template <E x>`: the enumerator.
+    if ((arg.kind != NodeKind::NameRef && arg.kind != NodeKind::QualifiedName)
+        || (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        || !semantics::enumeration_type_decl_named(type)) return nullptr;
+    return semantics::fold_template_arg(arg, ti);
 }
 }  // namespace
 
