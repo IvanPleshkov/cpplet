@@ -2784,6 +2784,11 @@ private:
     // cannot judge, so a caller with another lowering to keep asks first.
     bool list_init_phase_known(const Node& list, Class* cls);
 
+    // May a constructor of `cls` that is no initializer-list constructor take
+    // the elements of `args`? False is a proof.
+    bool ordinary_ctor_may_take(const Class* cls, const Node& args,
+                                const std::vector<TypePtr>& arg_types);
+
     // #859/#860 — THE "does the initializer_list ctor win?" predicate.
     // Every spelling of list-initialisation must answer this question
     // the same way, so all four sites route through here instead of
@@ -2806,7 +2811,9 @@ private:
     // `T{}` value-initialises through the default ctor); of the
     // initializer_list ctors of `cls` (`list_constructors`) whose E every
     // element can become (`il_elems_convertible`, the [over.match.list]/1
-    // phase-1 element check) one is the best (`best_list_ctor`).
+    // phase-1 element check) one is the best (`best_list_ctor`). Of
+    // several, or for a reference to a list, every element must be known to
+    // convert while an ordinary constructor may take them.
     //
     // `arg_types` is the caller's already-lowered per-element IR type
     // vector (parallel to the non-null `args.children`) when it has

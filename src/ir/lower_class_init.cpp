@@ -2492,8 +2492,60 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         if (il_elems_convertible(args, *arg_types, c.list)) viable.push_back(c);
     if (viable.empty()) return nullptr;
     const ListCtor best = best_list_ctor(viable, args, *arg_types);
+    // An element is admitted above unless it provably cannot become an E. Of
+    // several constructors, or for a reference to a list, that is not enough
+    // where an ordinary constructor may take the elements: each must be known
+    // to convert (`V(const std::initializer_list<Ec>&)` beside `V(int, int)`).
+    if (best.fn && (ctors.size() > 1 || best.fn->params[1]->type->kind == TypeKind::Reference)
+        && ordinary_ctor_may_take(cls, args, *arg_types)) {
+        IlFields f;
+        if (!resolve_il_fields(best.list, f)) return nullptr;
+        for (const auto& c : args.children)
+            if (c && element_conversion(f.elem_type, *c) != ElemConv::Yes) return nullptr;
+    }
     out_il_cls = best.list;
     return best.fn;
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::ordinary_ctor_may_take(const Class* cls, const Node& args,
+                                     const std::vector<TypePtr>& arg_types) {
+    if (callable_select::class_declares_ctor_template(cls)) return true;
+    std::vector<const Node*> elems;
+    for (const auto& c : args.children) if (c) elems.push_back(c.get());
+    const auto type_of = [&](std::size_t i) {
+        TypePtr a = i < arg_types.size() ? arg_types[i] : nullptr;
+        while (a && a->kind == TypeKind::Reference) a = a->pointee;
+        return a;
+    };
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls
+            || !callable_select::ctor_accepts_arity(*m, elems.size())
+            || (m->params.size() > 1 && m->params[1]
+                && callable_select::is_initializer_list_type(m->params[1]->type)))
+            continue;
+        // A copy takes an object of the class, or one that converts to it.
+        if (callable_select::copy_move_ctor(*m, cls) != callable_select::CopyMoveCtor::No
+            && type_of(0) && type_of(0)->kind != TypeKind::Struct)
+            continue;
+        bool may = true;
+        for (std::size_t i = 0; i < elems.size() && may && i + 1 < m->params.size(); ++i) {
+            TypePtr p = m->params[i + 1] ? m->params[i + 1]->type : nullptr;
+            while (p && p->kind == TypeKind::Reference) p = p->pointee;
+            const TypePtr a = type_of(i);
+            // A closure converts to a function pointer and to nothing else.
+            if (p && a && a->kind == TypeKind::Struct && class_is_lambda_closure(a->class_def)
+                && (p->kind == TypeKind::Int || p->kind == TypeKind::Float
+                    || (p->kind == TypeKind::Pointer && p->pointee
+                        && p->pointee->kind != TypeKind::Function)))
+                may = false;
+            else may = !p || !a || elems[i]->kind == NodeKind::InitList
+                || (!element_provably_not(p, *elems[i], a)
+                    && element_conversion(p, *elems[i]) != ElemConv::No);
+        }
+        if (may) return true;
+    }
+    return false;
 }
 
 // Find an own-field by name in `cls`'s own field list, skipping
@@ -7450,10 +7502,14 @@ Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
         if (arith(a) && arith(t)) return true;
         if (!ptr || t->kind != TypeKind::Pointer || t->member_of) return false;
         const TypePtr from = a->kind == TypeKind::Array ? a->array.elem : a->pointee;
-        return from && from == t->pointee;
+        const TypePtr& at = t->pointee;
+        return from && at && (from == at || (from->kind == TypeKind::Struct && at->kind == TypeKind::Struct
+            && callable_select::class_is_base_of(at->class_def, from->class_def)));
     };
     if (!e) {
         if (standard(to)) return ElemConv::Yes;
+        if (elem.kind == NodeKind::NullPtrLit && to->kind == TypeKind::Pointer && !to->member_of)
+            return ElemConv::Yes;
         if (arith(to) && to->kind != TypeKind::Bool
             && (ptr || (a->kind == TypeKind::Struct && a->class_def
                         && !class_may_convert(a->class_def)))) {
