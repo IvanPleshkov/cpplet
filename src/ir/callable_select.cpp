@@ -3282,7 +3282,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         };
         // [over.ics.rank]/3.2.3 for a braced argument: the object made of the list is an
         // rvalue, `X&&` takes it before `const X&`. (Two routes read the tie and build the object
-        // from the list itself: `Lowerer::list_in_parentheses` for an aggregate `cls`,
+        // from the list itself: `Lowerer::initializer_of`,
         // `Lowerer::paren_brace1_copy_list_source` for a list of one element that is no list.)
         auto list_binding_better = [&](const Scored& a, const Scored& b) {
             if (a.per_arg != b.per_arg || cls->is_aggregate()) return false;

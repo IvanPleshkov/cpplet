@@ -623,6 +623,14 @@ bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTabl
 bool list_converts_to_class(const Node& list, const Node& param, SymbolTable& st,
                             const Scope* scope, const Scope* param_scope);
 
+// `T({…})` of the class `cls`, with the one argument `list`: is the constructor that
+// is chosen the one that copies or moves a `T`, which the list then initializes? No
+// where another constructor takes the list, where that is not known, and where the
+// list initializes no `T`: `Z({1, 2})` of `struct Z { P p; int n; }` with `P(int, int)`
+// gives it to `p` ([dcl.init.general]/16.6.2).
+bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTable& st,
+                              const Scope* scope);
+
 // [over.ics.user]: does the argument `arg` convert to the class of the parameter
 // declared `param`, or a reference to one, by exactly one of the class's own
 // converting constructors, a template included? Whether the reference then binds

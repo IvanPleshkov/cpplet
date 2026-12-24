@@ -6339,25 +6339,6 @@ void Lowerer::flag_conditional_bound_temps(
 }
 
 // Contract in lower_internal.h.
-const Node& Lowerer::list_in_parentheses(const Node& args, const Class* cls) {
-    if ((args.kind != NodeKind::ArgList && args.kind != NodeKind::ParenExpr) || !cls || !cls->is_aggregate()
-        || !cls->ast_back) return args;
-    const Node* only = nullptr;
-    for (const NodePtr& c : args.children) {
-        if (!c) continue;
-        if (only) return args;
-        only = c.get();
-    }
-    const Scope* const members = only && only->kind == NodeKind::InitList ? st_.scope_for(cls->ast_back) : nullptr;
-    if (!members || !members->owning_decl) return args;
-    Node type;
-    type.kind = NodeKind::NameRef;
-    type.text = members->owning_decl->name;
-    type.resolved_decl = members->owning_decl;
-    return list_provably_unconvertible(*only, type, st_, current_scope_, members) ? args : *only;
-}
-
-// Contract in lower_internal.h.
 bool Lowerer::lone_element_is_object_of(const Node& list, TypePtr target) {
     if (list.children.size() != 1 || !list.children[0]
         || list.children[0]->kind == NodeKind::InitList
@@ -6806,31 +6787,34 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     const bool empty_paren_init = n.children.size() >= 3 && n.children[2]
         && n.children[2]->kind == NodeKind::ParenExpr
         && n.children[2]->children.empty();
+    // `T w({a, b});` is `T w{a, b};`.
+    const Node* const braced = n.children.size() >= 3 && n.children[2] && v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+        ? &initializer_of(v_ptr->type->class_def, *n.children[2]) : nullptr;
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && (n.children[2]->kind == NodeKind::InitList || empty_paren_init)) {
+        && braced
+        && (braced->kind == NodeKind::InitList || empty_paren_init)) {
         // Empty brace `A a{}` — value-init. If the class has a
         // user-declared default ctor, call it; otherwise leave
         // the default-init VarDecl alone (storage already zeroed
         // via `default_value`).
         // Without a default constructor the list goes to an
         // `initializer_list` one ([over.match.list]/1).
-        if (n.children[2]->children.empty()) {
+        if (braced->children.empty()) {
             Class* il_cls = nullptr;
-            if (Function* ctor = select_il_ctor(v_ptr->type->class_def, *n.children[2],
+            if (Function* ctor = select_il_ctor(v_ptr->type->class_def, *braced,
                                                 /*arg_types=*/nullptr, il_cls)) {
                 if (auto block = build_il_ctor_call_block(
-                        n, v_ptr, *n.children[2], ctor, il_cls)) {
+                        n, v_ptr, *braced, ctor, il_cls)) {
                     register_with_frame(v_ptr);
                     return block;
                 }
             }
             const bool by_elements = empty_list_builds_elements(v_ptr->type->class_def);
             if (auto block = by_elements ? nullptr
-                                         : build_class_ctor_call_block(n, v_ptr, *n.children[2])) {
+                                         : build_class_ctor_call_block(n, v_ptr, *braced)) {
                 register_with_frame(v_ptr);
                 return block;
             }
@@ -6838,7 +6822,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if ((by_elements || !class_needs_ctor_call(v_ptr->type->class_def, 0))
                 && v_ptr->type->class_def->is_aggregate()
                 && omitted_element_needs_init(v_ptr->type)) {
-                if (auto block = build_declared_aggregate_init(n, v_ptr, *n.children[2])) {
+                if (auto block = build_declared_aggregate_init(n, v_ptr, *braced)) {
                     register_with_frame(v_ptr);
                     return block;
                 }
@@ -6849,10 +6833,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::InitList
-        && !n.children[2]->children.empty()) {
+        && braced
+        && braced->kind == NodeKind::InitList
+        && !braced->children.empty()) {
         // `Pair p{Pair{3,4}}` — a single-element InitList whose
         // element is already of the variable's struct type is
         // copy-initialisation, not aggregate init. Without this
@@ -6862,7 +6845,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // signal we have. If it matches the variable's class, this
         // is copy-init from a same-class operand.
         bool copy_init_single = false;
-        const Node& il = *n.children[2];
+        const Node& il = *braced;
         IrNodePtr probe;
         if (il.children.size() == 1 && il.children[0]) {
             probe = lower_expr(*il.children[0]);
@@ -6934,7 +6917,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             {
                 if (callable_select::is_initializer_list_type(v_ptr->type)) {
                     if (auto block = build_il_var_init_block(
-                            n, v_ptr, *n.children[2])) {
+                            n, v_ptr, *braced)) {
                         register_with_frame(v_ptr);
                         return block;
                     }
@@ -6962,10 +6945,10 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 Class* il_cls = nullptr;
                 if (Function* ctor =
                         select_il_ctor(v_ptr->type->class_def,
-                                       *n.children[2],
+                                       *braced,
                                        /*arg_types=*/nullptr, il_cls)) {
                     if (auto block = build_il_ctor_call_block(
-                            n, v_ptr, *n.children[2], ctor, il_cls)) {
+                            n, v_ptr, *braced, ctor, il_cls)) {
                         register_with_frame(v_ptr);
                         return block;
                     }
@@ -6983,12 +6966,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // bypassing the ctor's logic. Now the matching
             // ctor runs and the user gets `x=8, y=105`.
             if (auto block = build_class_ctor_call_block(
-                    n, v_ptr, *n.children[2])) {
+                    n, v_ptr, *braced)) {
                 register_with_frame(v_ptr);
                 return block;
             }
             if (auto block =
-                    build_declared_aggregate_init(n, v_ptr, *n.children[2])) {
+                    build_declared_aggregate_init(n, v_ptr, *braced)) {
                 register_with_frame(v_ptr);
                 return block;
             }

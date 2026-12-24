@@ -18674,6 +18674,38 @@ bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTabl
 }
 
 // See overload.h.
+bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTable& st,
+                              const Scope* scope) {
+    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    Node type;
+    type.kind = NodeKind::NameRef;
+    type.text = cls.name;
+    type.resolved_decl = &cls;
+    const ListConversion made = list_conversion(list, type, st, scope, cls.owning_scope, registry);
+    if (made.error || (made.known && made.rank == kRankIncompat)) return false;
+    if (semantics::is_aggregate_class(&cls)) return true;
+    // The reference of the copy constructor binds the one element itself where that is
+    // a `T` ([dcl.init.list]/3.9): no list initializes an object.
+    if (list.children.size() == 1 && list.children[0]) {
+        const NodePtr element = infer_operand_type(*list.children[0], st, scope, registry);
+        const Declaration* const of = element ? class_decl_for_type(*element, st, scope, registry) : nullptr;
+        if (of && (of == &cls || is_derived_from(of, &cls))) return false;
+    }
+    bool complete = true;
+    const std::vector<const Declaration*> ctors = class_constructor_candidates(cls, &st, 0, &complete);
+    if (!made.known || !complete) return false;
+    PickProbe probe;
+    const PickResult pick = pick_best(ctors, {&list}, st, scope, nullptr, registry, &probe);
+    if (probe.undecided || probe.ambiguous || pick.template_decl) return false;
+    // The implicit copy and move constructors are no candidates here.
+    if (!pick.concrete) return probe.viable == 0;
+    const Node* const p0 = pick.concrete->is_deleted ? nullptr : param_type_at(*pick.concrete, 0);
+    return p0 && p0->kind == NodeKind::ReferenceType && !p0->children.empty() && p0->children[0]
+        && class_decl_for_type(*p0->children[0], st, pick.concrete->owning_scope, registry) == &cls;
+}
+
+// See overload.h.
 std::optional<bool> converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
                                                  const Scope* scope, const Scope* param_scope) {
     if (tree_has_dependent_name_ref(arg) || tree_has_dependent_name_ref(param)) return std::nullopt;

@@ -2663,9 +2663,6 @@ private:
     // of `target` (a class, or one derived from it; an array): its type is
     // that, or is not known. The element is lowered and dropped.
     bool lone_element_is_object_of(const Node& list, TypePtr target);
-    // `T({a, b})` copies a `T` made of the list ([dcl.init.general]/16.6.2), for an aggregate the
-    // object `T{a, b}` is: that list, else `args`. A list that makes no `T` is the first element.
-    const Node& list_in_parentheses(const Node& args, const Class* cls);
     // The declaration of an array of aggregates: the array's value in its
     // declaration, so that the elements are initialised in place and in order
     // ([dcl.init.list]/4), each default member initializer runs once, for the
@@ -2744,6 +2741,13 @@ private:
     // move constructor; else null (keep the caller's route).
     static const Node* paren_brace1_copy_list_source(const Class* cls,
                                                      const Node& args_holder);
+
+    // The initializer an object of `cls` has from the arguments `holder`: the
+    // list of `T w({…})` / `T({…})` where the constructor chosen copies a `T`
+    // that the list initializes. That `T` is the object itself, no constructor
+    // copies it: `T w{…}` ([class.copy.elision]/1; g++ and clang++). Any other
+    // holder is its own answer.
+    const Node& initializer_of(const Class* cls, const Node& holder);
 
     // Value-category-correct arg type for `pick_constructor`.
     // `callable_select::ctor_param_score` reads a top-level

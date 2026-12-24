@@ -727,14 +727,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     };
     // D3 — `arg_asts` carries each argument's own AST node, the only
     // place `pass_arg` can read its value category from.
-    auto collect_meminit_args = [&](const Node* mem_init,
+    auto collect_meminit_args = [&](const Class* target, const Node* mem_init,
                                      std::vector<IrNodePtr>& arg_irs,
                                      std::vector<TypePtr>& arg_types,
-                                     std::vector<const Node*>& arg_asts,
-                                     const Class* of = nullptr)
+                                     std::vector<const Node*>& arg_asts)
                                     -> bool {
         if (!mem_init || mem_init->children.size() < 2) return true;
-        const Node& args_n = list_in_parentheses(*mem_init->children[1], of);
+        const Node& args_n = initializer_of(target, *mem_init->children[1]);
         // #872 — a brace mem-init arrives as an InitList; its children
         // are the elements, read exactly like an ArgList's.
         if (args_n.kind != NodeKind::ArgList
@@ -782,7 +781,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                    const std::vector<IrNodePtr>& arg_irs,
                                    const Node& src) -> InitCtorPick {
         const Node* holder = mem_init && mem_init->children.size() >= 2
-            ? mem_init->children[1].get() : nullptr;
+            ? &initializer_of(target, *mem_init->children[1]) : nullptr;
         if (!holder || (holder->kind != NodeKind::ArgList
                         && holder->kind != NodeKind::InitList)) {
             InitCtorPick p;
@@ -1194,7 +1193,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         std::vector<TypePtr>   arg_types;
         std::vector<const Node*> arg_asts;
         Function* const list_target = pick_list_ctor(cls, delegating_mi, arg_irs, arg_asts);
-        if (list_target || collect_meminit_args(delegating_mi, arg_irs, arg_types, arg_asts)) {
+        if (list_target || collect_meminit_args(cls, delegating_mi, arg_irs, arg_types, arg_asts)) {
             InitCtorPick dpick;
             if (list_target) dpick.ctor = list_target;
             else dpick = select_meminit_ctor(cls, delegating_mi, arg_types, arg_irs, *delegating_mi);
@@ -1445,11 +1444,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     vb_block->children.push_back(std::move(stmt));
                 continue;
             }
-            if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts, vb)) {
+            if (!collect_meminit_args(vb, mi, arg_irs, arg_types, arg_asts)) {
                 continue;
             }
-            const Node* const written = mi && mi->children.size() >= 2 && mi->children[1]
-                ? &list_in_parentheses(*mi->children[1], vb) : nullptr;
+            const Node* const written = mi && mi->children.size() >= 2
+                ? &initializer_of(vb, *mi->children[1]) : nullptr;
             if (written && written->kind == NodeKind::InitList
                 && aggregate_base_init(*vb_block, vb, find_base_slot(vb), *written, *src))
                 continue;
@@ -1535,8 +1534,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // constructor the list selects (a copy from one same-class
         // element), else the positional aggregate stores. It was DROPPED
         // (no constructor to call), and a reference member stayed unbound.
-        const Node* const written = mem_init && mem_init->children.size() >= 2 && mem_init->children[1]
-            ? &list_in_parentheses(*mem_init->children[1], base) : nullptr;
+        const Node* const written = mem_init && mem_init->children.size() >= 2
+            ? &initializer_of(base, *mem_init->children[1]) : nullptr;
         if (written && written->kind == NodeKind::InitList
             && aggregate_base_init(*block, base, base_stamp_slot, *written, *src_for_call))
             continue;
@@ -1546,7 +1545,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 block->children.push_back(std::move(stmt));
             continue;
         }
-        if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts, base)) {
+        if (!collect_meminit_args(base, mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
         }
         InitCtorPick base_pick;
@@ -1568,9 +1567,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                                             arg_irs.size());
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
         // base is ill-formed; the call below would silently drop it.
-        if (!base_ctor && mem_init && mem_init->children.size() >= 2
-            && mem_init->children[1]
-            && mem_init->children[1]->kind != NodeKind::InitList) {
+        if (!base_ctor && written && written->kind != NodeKind::InitList) {
             report_no_viable_ctor(base, arg_irs, arg_asts, *mem_init);
         }
         // #2300 T7c — `: B()` / `: B{}` VALUE-initialises the base
@@ -1930,8 +1927,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const Node* c = mi;   // source node for the emitted IR below
         const std::uint32_t field_idx = static_cast<std::uint32_t>(fi);
         TypePtr field_type = cls->fields[fi].type;
-        const Node& args_n = list_in_parentheses(
-            *mi->children[1], field_type && field_type->kind == TypeKind::Struct ? field_type->class_def : nullptr);
+        // (`: w({a, b})` is `: w{a, b}`.)
+        const Node& args_n = initializer_of(field_type && field_type->kind == TypeKind::Struct
+                                                ? field_type->class_def : nullptr, *mi->children[1]);
         if (args_n.kind != NodeKind::ArgList
             && args_n.kind != NodeKind::InitList) continue;
         // CB-126: when the field is class-typed and the mem-init

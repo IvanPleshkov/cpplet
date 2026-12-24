@@ -4810,6 +4810,11 @@ void Lowerer::lower_global_initializers() {
         if (judge_default_init) {
             report_invalid_default_init(vd, gv->type, nullptr, true);
         }
+        // (`T g({a, b});` is `T g{a, b};`.)
+        const Node* const written = vd.children.size() >= 3 && vd.children[2]
+            ? &initializer_of(gv->type && gv->type->kind == TypeKind::Struct
+                                  ? gv->type->class_def : nullptr, *vd.children[2])
+            : nullptr;
         // initializer_list global (`constexpr auto a = {1, 2};`,
         // #495) — must claim the InitList BEFORE the generic
         // class-typed paths: the ctor path never matches (the
@@ -4817,8 +4822,8 @@ void Lowerer::lower_global_initializers() {
         // aggregate path would slot elements into begin_/size_.
         if (gv->type && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
-            && vd.children.size() >= 3 && vd.children[2]) {
-            const Node& il_list = il_object_list(*vd.children[2], gv->type);
+            && written) {
+            const Node& il_list = il_object_list(*written, gv->type);
             if (auto out = il_list.kind != NodeKind::InitList
                                ? nullptr
                                : build_global_il_init(*gv, il_list,
@@ -4844,9 +4849,8 @@ void Lowerer::lower_global_initializers() {
         // the #495 IL-global path already does.
         if (gv->type && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
-            && vd.children.size() >= 3 && vd.children[2]
-            && vd.children[2]->kind == NodeKind::InitList) {
-            const Node& il = *vd.children[2];
+            && written && written->kind == NodeKind::InitList) {
+            const Node& il = *written;
             // Designated init keeps aggregate semantics
             // ([dcl.init.aggr]/3) and is never list-initialisation.
             bool designated = false;
@@ -4883,8 +4887,7 @@ void Lowerer::lower_global_initializers() {
         // user-written default ctor unrun).
         if (gv->type && gv->type->kind == TypeKind::Struct
             && gv->type->class_def) {
-            const Node* init = (vd.children.size() >= 3 && vd.children[2])
-                                 ? vd.children[2].get() : nullptr;
+            const Node* init = written;
             std::vector<const Node*> args;
             bool try_ctor = true;
             // #1092 — `S g = e;` is COPY-initialisation: the
@@ -4954,16 +4957,10 @@ void Lowerer::lower_global_initializers() {
                         gv->init = std::move(out);
                         continue;
                     }
-                    // (The tail would drop what the list says.)
-                    if (&list_in_parentheses(*holder, gv->type->class_def) != holder) {
-                        gv->init = hard_placeholder(*holder, "the list does not fit the elements of '"
-                                                                 + std::string(gv->type->class_def->name) + "'");
-                        continue;
-                    }
                 }
             }
         }
-        if (vd.children.size() < 3 || !vd.children[2]) {
+        if (!written) {
             // [dcl.init.general]/7.2 — a default-initialised array of a
             // class with a constructor to run constructs every element
             // (`E g[2];` left them zero, never constructed): the same
@@ -4983,7 +4980,7 @@ void Lowerer::lower_global_initializers() {
             }
             continue;
         }
-        const Node& init_ast = *vd.children[2];
+        const Node& init_ast = *written;
         // Class-type aggregate init via brace-init list: emit a
         // `Construct` with each element as a child so the interp
         // materialises a ValueList directly. `lower_class_construct`
@@ -5000,6 +4997,9 @@ void Lowerer::lower_global_initializers() {
             if (auto out = lower_class_construct(
                     init_ast, gv->type->class_def, gv->type)) {
                 gv->init = std::move(out);
+            } else if (written != vd.children[2].get()) {
+                gv->init = hard_placeholder(*vd.children[2], "the list does not fit the elements of '"
+                                                                 + std::string(gv->type->class_def->name) + "'");
             }
             continue;
         }

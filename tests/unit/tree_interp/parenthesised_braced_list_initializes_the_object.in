@@ -1,0 +1,94 @@
+// `T({…})`: the constructor that is chosen copies or moves a `T` that the list
+// initializes, and that `T` is the object itself: `W({L(1), 2})` is `W{L(1), 2}`
+// ([dcl.init.general]/16.6, [class.copy.elision]/1; g++ and clang++). It is
+// so of a declared object, a prvalue, `new`, a mem-initializer and a base. Where the
+// list initializes no `T` it is the first element's ([dcl.init.general]/16.6.2), and
+// a constructor that takes the list keeps it.
+#include <initializer_list>
+#include <new>
+
+char trace[256];
+int at = 0;
+void note(char what, int v) {   // `v` has one digit
+    trace[at++] = what;
+    trace[at++] = static_cast<char>('0' + v);
+    trace[at] = 0;
+}
+bool saw(const char* expected) {
+    int i = 0;
+    while (trace[i] && trace[i] == expected[i]) ++i;
+    const bool same = !trace[i] && !expected[i];
+    at = 0;
+    trace[0] = 0;
+    return same;
+}
+
+struct L {
+    int v;
+    L(int x) : v(x) { note('+', v); }
+    L(const L& o) : v(o.v) { note('c', v); }
+    L(L&& o) : v(o.v) { note('m', v); }
+    ~L() { note('-', v); }
+};
+struct W { L a; int b; };
+struct Q { W w; int n; };
+struct Ar { int a[2]; int b; };
+struct Nd { int a = 7; int b = 8; };
+struct P { int x, y; P(int p, int q) : x(p), y(q) {} };
+struct Z { P p; int n; };               // `{1, 2}` is a `P`, no `Z`
+struct Two { L a, b; Two(int x, int y) : a(x), b(y) {} };
+struct Il { int n; Il(std::initializer_list<int> l) : n(static_cast<int>(l.size())) {} Il(int, int) : n(-1) {} };
+struct FromP { int n; FromP(P p) : n(p.x * 10 + p.y) {} };
+template <class T> struct Pair { T a; int b; };
+
+W at_file({L(1), 2});
+const Z& bound_at_file = Z({3, 4});
+
+struct Member { W w; Member() : w({L(3), 4}) {} };
+struct Base : W { Base() : W({L(4), 5}) {} };
+struct Virtual : virtual W { Virtual() : W({L(5), 6}) {} };
+struct Default { W w = W({L(6), 7}); };
+template <class T> int dependent() { T w({L(7), 8}); return w.b + T({L(8), 1}).b; }
+int by_value(W w) { return w.b; }
+
+int main() {
+    if (at_file.b != 2 || bound_at_file.p.y != 4 || bound_at_file.n != 0 || !saw("+1")) return 50;
+    { W w({L(1), 2}); if (w.b != 2) return 51; }
+    if (!saw("+1-1")) return 52;
+    { const int b = W({L(1), 3}).b; if (b != 3 || !saw("+1-1")) return 53; }
+    { W w = W({2, 3}); if (w.a.v != 2) return 54; }
+    if (!saw("+2-2")) return 55;
+    { W w({L(1)}); if (w.b != 0) return 56; }
+    if (!saw("+1-1")) return 57;
+    { W* p = new W({L(1), 9}); const int b = p->b; delete p; if (b != 9) return 58; }
+    if (!saw("+1-1")) return 59;
+    { alignas(W) char room[sizeof(W)]; W* p = ::new (room) W({L(2), 9}); if (p->b != 9) return 60; p->~W(); }
+    if (!saw("+2-2")) return 61;
+    { const W& r = W({L(3), 1}); note('b', r.b); }
+    if (!saw("+3b1-3")) return 62;
+    { W a[2] = {W({L(1), 2}), W({L(2), 3})}; if (a[1].b != 3) return 63; }
+    if (!saw("+1+2-2-1")) return 64;
+    { static W s({L(9), 5}); if (s.b != 5) return 65; }
+    if (!saw("+9")) return 66;
+    { Member m; if (m.w.b != 4) return 67; }
+    { Default d; if (d.w.b != 7) return 68; }
+    if (!saw("+3-3+6-6")) return 69;
+    { Base b; if (b.b != 5) return 70; }
+    { Virtual v; if (v.b != 6) return 71; }
+    at = 0;                              // (clang++ moves into a base)
+    if (dependent<W>() != 9 || !saw("+7+8-8-7")) return 72;
+    { const int b = by_value(W({L(1), 6})); if (b != 6 || !saw("+1-1")) return 73; }
+    { Q q({W{L(1), 2}, 3}), r({{L(2), 4}, 5}), t({L(3), 6, 7}); if (q.n * r.w.b * t.n != 84) return 74; }
+    if (!saw("+1+2+3-3-2-1")) return 75;
+    if (Ar({1, 2, 3}).b != 3 || Ar({{1, 2}, 4}).b != 4 || Ar({1, 2}).b != 0 || Ar({.a = {4, 5}, .b = 6}).b != 6) return 76;
+    if (Nd({.b = 2}).a != 7 || Nd({3}).b != 8 || Nd({}).b != 8) return 77;
+    { const int b = Pair<int>({1, 2}).b + Pair<L>({L(1), 2}).b; if (b != 4 || !saw("+1-1")) return 78; }
+    if (Z({1, 2}).p.y != 2 || Z({{1, 2}, 3}).n != 3) return 79;
+    { Z z({5, 6}); if (z.p.x != 5 || z.n != 0) return 80; }
+    { Two t({1, 2}); if (t.b.v != 2) return 81; }
+    if (!saw("+1+2-2-1")) return 82;
+    if (Il({1, 2}).n != 2 || Il({1, 2, 3}).n != 3 || FromP({3, 4}).n != 34) return 83;
+    { Two* p = new Two({3, 4}); const int b = p->b.v; delete p; if (b != 4) return 84; }
+    if (!saw("+3+4-4-3")) return 85;
+    return 42;
+}

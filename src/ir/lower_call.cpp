@@ -1263,6 +1263,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 && place_init->children.size() == 1) {
                 args_holder = place_init->children[0].get();
             }
+            if (args_holder) args_holder = &initializer_of(cls, *args_holder);
             // CB-136: `T()` / `T{}` lowers the init as an empty
             // ParenGroup / Block / ArgList. Spot the empty-init
             // shapes so we route to the no-ctor default-init path
@@ -2354,8 +2355,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.size() >= 2 && n.children[1]
         && pointee->kind == TypeKind::Struct
         && pointee->class_def) {
-        const Node& args_n = *n.children[1];
         Class* cls = pointee->class_def;
+        const Node& args_n = initializer_of(cls, *n.children[1]);
         // Accept ArgList directly or a ParenExpr-wrapped single arg.
         // #118 — the brace form `new T{a, b}` arrives as an InitList
         // and takes the same route: try the ctor overloads first,
@@ -3049,8 +3050,10 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                                      TypePtr cls_type,
                                      bool allow_il_ctor) {
     if (!cls_type || !cls_type->class_def) return nullptr;
-    if (const Node& list = list_in_parentheses(args, cls_type->class_def); &list != &args)
-        return build_class_init_prvalue(n, list, cls_type, allow_il_ctor);
+    // `T({a, b})` is `T{a, b}`.
+    if (const Node& list = initializer_of(cls_type->class_def, args); &list != &args) {
+        if (IrNodePtr built = build_class_init_prvalue(n, list, cls_type, allow_il_ctor)) return built;
+    }
     // [dcl.init.list]/3.7 — `std::initializer_list<E>{a, b}` is the list's
     // own object over its backing array, the one an argument builds.
     if (args.kind == NodeKind::InitList && !args.children.empty()

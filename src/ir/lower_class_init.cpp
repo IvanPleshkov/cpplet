@@ -1558,7 +1558,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   Class* cls,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
-    if (const Node& list = list_in_parentheses(init_list, cls); &list != &init_list)
+    if (const Node& list = initializer_of(cls, init_list); &list != &init_list)
         return lower_class_construct(list, cls, cls_type);
     // #2383 — a brace-elided list reads as the braced one it means.
     const std::size_t temps_before = registered_temps();
@@ -2425,6 +2425,21 @@ const Node* Lowerer::paren_brace1_copy_list_source(const Class* cls,
         if (!callable_select::is_initializer_list_type(pt)) return nullptr;
     }
     return list;
+}
+
+// Contract in lower_internal.h.
+const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
+    if (!cls || !cls->ast_back || holder.children.size() != 1 || !holder.children[0]) return holder;
+    const Node& only = *holder.children[0];
+    if (holder.kind == NodeKind::ParenGroup && only.kind == NodeKind::ArgList) {
+        const Node& inner = initializer_of(cls, only);
+        return &inner == &only ? holder : inner;
+    }
+    if ((holder.kind != NodeKind::ArgList && holder.kind != NodeKind::ParenExpr)
+        || only.kind != NodeKind::InitList) return holder;
+    const Scope* const body = st_.scope_for(cls->ast_back);
+    return body && body->owning_decl && list_makes_copied_object(only, *body->owning_decl, st_, current_scope_)
+        ? only : holder;
 }
 
 std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
@@ -10205,7 +10220,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            bool nsdmi_applied,
                                            bool storage_skips_nsdmi) {
     if (!cls) return false;
-    if (const Node& list = list_in_parentheses(init_list, cls); &list != &init_list)
+    if (const Node& list = initializer_of(cls, init_list); &list != &init_list)
         return emit_class_aggregate_assigns(block, cls, base_lvalue, list, sibling_covered, nsdmi_applied,
                                             storage_skips_nsdmi);
     // #2383 — a brace-elided list reads as the braced one it means.
