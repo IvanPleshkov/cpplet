@@ -6,6 +6,7 @@ namespace b { template <class T> constexpr int v = 4; struct P { int x; }; templ
 namespace c { template <class T> int s = 3; template <class T> constexpr int w = 5; }
 template <class T> constexpr int size(const T& t) { return sizeof(t); }
 template <class T, class U> int sum(T t, const U& u) { return t + u; }
+struct Holds { const int* p; Holds(const int& x) : p(&x) {} };
 int* p = &a::v<int>;
 int* q = &c::s<int>;
 static_assert(b::s<int>.x == 4);
@@ -34,7 +35,7 @@ template <class T> struct Plain : B<T> { int f() { typename Plain::B b; return b
 int main() {
     if (size(b::v<int>) != 4) return 50;
     if (sum(b::v<int>, 1) != 5) return 51;
-    { const int* r = &c::w<char>; if (*r != 5) return 52; }
+    { const int* r = &c::w<char>; if (*r != 5 || Holds{c::w<char>}.p != r) return 52; }
     if (size(c::w<int>) != 4) return 53;
     if (*p != 1 || *q != 3) return 54;
     short l = L{}, k = C{}, m = M{}, f = F{};

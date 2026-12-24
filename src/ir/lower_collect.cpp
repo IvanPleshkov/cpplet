@@ -3992,7 +3992,7 @@ void Lowerer::note_in_class_static_positions(const Node& class_decl) {
     }
 }
 
-void Lowerer::collect_static_data_members(const Node& root) {
+void Lowerer::collect_static_data_members(const Node& root, std::size_t from) {
     // #3191 — the in-class definitions `note_in_class_static_positions`
     // placed: (globals index, walk sequence, storage), merged into
     // `module_->globals` at their source positions after the walk.
@@ -4007,7 +4007,8 @@ void Lowerer::collect_static_data_members(const Node& root) {
     // InstanceRegistry trees. New globals are appended to
     // `module_->globals`, which this loop doesn't read, so growing that
     // vector mid-walk is safe.
-    for (const auto& cls : module_->classes) {
+    for (std::size_t ci = from; ci < module_->classes.size(); ++ci) {
+        const auto& cls = module_->classes[ci];
         if (!cls || !cls->ast_back) continue;
         Scope* cls_scope = st_.scope_for(cls->ast_back);
         if (!cls_scope) continue;

@@ -1525,7 +1525,9 @@ private:
     // Deliberately conservative: a member whose initializer we can't
     // locate is left alone, so the old placeholder still fires instead
     // of silently handing back zero-initialised storage.
-    void collect_static_data_members(const Node& root);
+    // `from`: the first of `module_->classes` to look at (a class instantiated
+    // while bodies are lowered is collected on its own).
+    void collect_static_data_members(const Node& root, std::size_t from = 0);
 
     // Find `template<class…> T C<…>::member = init;` at namespace scope
     // whose primary template is `base_name`. Returns the

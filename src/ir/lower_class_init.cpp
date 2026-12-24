@@ -3505,6 +3505,8 @@ Function* Lowerer::instantiate_member_template_late(
             flatten_class_fields(*tree);
             collect_functions(*tree);
         }
+        // The static members `lower()` gave the classes it knew.
+        if (lower_root_) collect_static_data_members(*lower_root_, pre_class_count);
         // #1127 — a class first seen HERE never passed the two
         // synthesis passes of `lower()` (they ran before body
         // lowering began), so it had no implicit copy/move ctor and

@@ -1,0 +1,95 @@
+// The static data members of a class template first instantiated by a
+// conversion or constructor template that lowering itself instantiates.
+template <class T> struct Inline { static inline int n = 40; };
+template <class T> struct Outside { static int n; };
+template <class T> int Outside<T>::n = 40;
+template <class T> struct Const { static const int n; };
+template <class T> const int Const<T>::n = 42;
+
+int made = 0, gone = 0;
+struct S {
+    int a;
+    S(int x) : a(x) { ++made; }
+    ~S() { ++gone; }
+};
+template <class T> struct Object { static inline S o{int(sizeof(T))}; };
+template <class T> struct Count {
+    static inline int n = 0;
+    int k;
+    Count() { k = ++n; }
+    ~Count() { --n; }
+};
+template <class T> struct Array {
+    static inline T arr[3] = {1, 2, 39};
+    static T sum() { T r = 0; for (T x : arr) r += x; return r; }
+};
+template <class T> struct Uses {
+    static inline int n = Inline<T*>::n + 1;
+    static inline int& r = n;
+    static int* p() { return &n; }
+};
+int forty() { return 40; }
+template <class T> struct Called {
+    static inline int n = forty();
+    static inline int m = [] { return 2; }();
+};
+template <class T> struct Outer { struct In { static inline int n = 40; }; };
+template <class T> struct Derived : Inline<T**> {};
+
+struct FromInline { template <class T> operator T() const { return ++Inline<T>::n; } };
+struct FromOutside { template <class T> operator T() const { return ++Outside<T>::n; } };
+struct FromConst { template <class T> operator T() const { const int& r = Const<T>::n; return r; } };
+struct FromObject { template <class T> operator T() const { return ++Object<T>::o.a; } };
+struct FromCount {
+    template <class T> operator T() const { Count<T> a, b; return a.k + b.k + Count<T>::n * 10; }
+};
+struct FromArray { template <class T> operator T() const { return Array<T>::sum(); } };
+struct FromUses {
+    template <class T> operator T() const { *Uses<T>::p() += 1; ++Uses<T>::r; return Uses<T>::n; }
+};
+struct FromCalled { template <class T> operator T() const { return Called<T>::n += Called<T>::m; } };
+struct FromOuter { template <class T> operator T() const { return ++Outer<T>::In::n; } };
+struct FromDerived { template <class T> operator T() const { return ++Derived<T>::n; } };
+
+struct Ctor {
+    int v;
+    template <class T> Ctor(T) : v(++Outer<T*>::In::n) {}
+};
+Ctor global = 1;
+struct Member { Ctor c = 2; };
+
+int main() {
+    short a = FromInline{};
+    long b = FromInline{};
+    short c = FromInline{};
+    if (a != 41 || b != 41 || c != 42) return 50;
+    a = FromOutside{};
+    short a2 = FromOutside{};
+    if (a2 != 42) return 51;
+    short d = FromConst{};
+    if (d != 42) return 52;
+    short e = FromObject{};
+    long f = FromObject{};
+    short g = FromObject{};
+    if (e != 3 || f != sizeof(long) + 1 || g != 4 || made != 2 || gone != 0) return 53;
+    short h = FromCount{};
+    short i = FromCount{};
+    if (h != 23 || i != 23) return 54;
+    short j = FromArray{};
+    if (j != 42) return 55;
+    short k = FromUses{};
+    short l = FromUses{};
+    if (k != 43 || l != 45) return 56;
+    short m = FromCalled{};
+    if (m != 42) return 57;
+    short n = FromOuter{};
+    short o = FromOuter{};
+    if (n != 41 || o != 42) return 58;
+    short p = FromDerived{};
+    short q = FromDerived{};
+    if (p != 41 || q != 42) return 59;
+    Member r;
+    Ctor s = 'c';
+    if (global.v != 41 || r.c.v != 42 || s.v != 41) return 60;
+    return 42;
+}

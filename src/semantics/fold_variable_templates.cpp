@@ -6249,7 +6249,8 @@ bool is_addressed_template(const Node& tid, const SymbolTable& st) {
 bool use_needs_object(const Node& n, const Node& c, const SymbolTable* st) {
     if (takes_address_of(n, c)) return true;
     return c.kind == NodeKind::TemplateId && st
-        && (n.kind == NodeKind::ArgList || n.kind == NodeKind::ReturnStmt
+        && (n.kind == NodeKind::ArgList || n.kind == NodeKind::InitList
+            || n.kind == NodeKind::ReturnStmt
             || (n.kind == NodeKind::MemberAccess && n.children[0].get() == &c))
         && is_addressed_template(c, *st);
 }
