@@ -5103,7 +5103,7 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
 
 std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
                                                           SymbolTable& st,
-                                                          const Scope* scope) {
+                                                          const Scope* scope, bool settle) {
     if (!holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
         return evaluate_exception_condition(condition, st, scope);
     }
@@ -5120,7 +5120,7 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     auto holder = std::make_unique<Node>();
     holder->children.push_back(deep_copy(condition));
     const NoexceptIndex index(*root, &st);
-    fold_noexcept_operator_rec(*holder, index, &st, scope, /*settle=*/true, nullptr);
+    fold_noexcept_operator_rec(*holder, index, &st, scope, settle, nullptr);
     return evaluate_exception_condition(*holder->children[0], st, scope);
 }
 

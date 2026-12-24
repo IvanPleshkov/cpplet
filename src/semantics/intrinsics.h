@@ -143,6 +143,9 @@ std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
                                              SymbolTable& st,
                                              EnumValuesRefusal* why = nullptr);
 
+// Is this the last fold of the pipeline? What it cannot read stays unread.
+bool in_final_fold();
+
 // Shared public, unambiguous derived-to-base conversion proof.
 bool derived_to_base_convertible(const Declaration* derived,
                                  const Declaration* base);

@@ -576,6 +576,8 @@ bool holds_unanswered_member_decltype(const Node& t, SymbolTable& st,
 }
 }  // namespace
 
+bool in_final_fold() { return t_final_fold; }
+
 const Node* unique_callee_return_type(const Node& callee,
                                        SymbolTable& st,
                                        Scope* from_scope) {

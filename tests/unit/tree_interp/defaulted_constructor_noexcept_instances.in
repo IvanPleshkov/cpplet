@@ -1,0 +1,71 @@
+// [except.spec]/7: the constructor of a base or member that is a specialisation decides, also a
+// virtual base, and also one whose `noexcept` condition is evaluated in the instance.
+struct Th { Th() {} int k; };
+template<class T> struct Bn { Bn() noexcept(noexcept(T())) {} T t; };
+template<class T> struct Bx { T t; };
+template<class T> struct Bd { Bd() = default; T t; };
+struct D1 : virtual Bn<Th> { };
+struct D2 : virtual Bx<Th> { };
+struct D3 : Bn<Th> { };
+struct D4 : virtual Bd<Th> { };
+struct D5 : virtual Bn<int> { D5() = default; };
+struct D6 : virtual Bx<int> { D6() = default; };
+struct D7 : Bn<int> { D7() = default; };
+struct D8 { D8() = default; Bn<int> b; };
+struct D9 { D9() = default; Bn<Th> b; };
+struct E1 { Bn<Th> b; };
+struct E2 : virtual Bn<Th> { E2() = default; };
+struct E3 : Bn<Th> { E3() = default; };
+struct Tm { Tm() {} };
+template<class T> struct By { T t; };
+struct M1 : By<Tm> { M1() = default; };
+struct M2 : virtual By<Tm> { M2() = default; };
+struct M3 { M3() = default; By<Tm> b; };
+struct M4 : By<int> { M4() = default; };
+struct M5 { M5() = default; By<int> b; };
+struct M6 : virtual Tm { M6() = default; };
+struct M7 : By<Tm> { };
+struct M8 { By<Tm> b; };
+struct M9 { M9() = default; By<By<Tm>> b[2]; };
+#define NC(T) __is_nothrow_constructible(T)
+template<class T> constexpr bool nt = __is_nothrow_constructible(T);
+template<class T, bool = __is_nothrow_constructible(T)> struct Sel { static constexpr int v = 0; };
+template<class T> struct Sel<T, true> { static constexpr int v = 1; };
+template<class T> int pick() requires (__is_nothrow_constructible(T)) { return 1; }
+template<class T> int pick() { return 0; }
+template<class T> int all() { return Sel<T>::v + 2 * pick<T>(); }
+struct N1 : Bn<Bx<Th>> { N1() = default; };
+struct N2 { N2() = default; Bx<Bn<int>> b; };
+struct N3 : Bx<Bn<Th>> { };
+struct N4 { N4() = default; Bn<Bx<int>> b; };
+int main() {
+  if (__is_nothrow_constructible(D1)) return 50;
+  if (nt<D1>) return 51;
+  if (nt<D2>) return 52;
+  if (nt<D3>) return 53;
+  if (nt<D4>) return 54;
+  if (!nt<D5>) return 55;
+  if (!nt<D6>) return 56;
+  if (!nt<D7>) return 57;
+  if (!nt<D8>) return 58;
+  if (nt<D9>) return 59;
+  if (nt<E1>) return 60;
+  if (nt<E2>) return 61;
+  if (nt<E3>) return 62;
+  if (NC(M1)) return 63;
+  if (NC(M2)) return 64;
+  if (NC(M3)) return 65;
+  if (!NC(M4)) return 66;
+  if (!NC(M5)) return 67;
+  if (NC(M6)) return 68;
+  if (NC(M7)) return 69;
+  if (NC(M8)) return 70;
+  if (NC(M9)) return 71;
+  if (noexcept(M1())) return 72;
+  if (Sel<N1>::v != 0) return 73;
+  if (all<N2>() != 3) return 74;
+  if (all<N3>() != 0) return 75;
+  if (all<N4>() != 3) return 76;
+  if (all<D3>() != 0) return 77;
+  return 42;
+}

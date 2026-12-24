@@ -499,9 +499,12 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
 // unfolded — is folded first, for this specialisation's operand. Never
 // for a pattern's own condition, whose operands may still depend on a
 // parameter in ways no name records (`F f` in `noexcept(f())`).
+// `settle` false leaves an operand that waits on another function's
+// condition undecided.
 std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
                                                           SymbolTable& st,
-                                                          const Scope* scope);
+                                                          const Scope* scope,
+                                                          bool settle = true);
 
 // #3166 — [expr.prim.req.compound]/1.2 for `{ T() } noexcept` /
 // `{ T{} } noexcept`: true only when the verdict cannot depend on a

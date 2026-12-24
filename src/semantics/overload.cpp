@@ -25346,6 +25346,12 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         explicit Guard(int& v) : d(v) { ++d; }
         ~Guard() { --d; }
     } guard(depth);
+    // What cannot be read yet is asked again; the last fold answers.
+    const auto unread = [&] {
+        if (semantics::in_final_fold()) return unproven;
+        if (undecided) *undecided = true;
+        return false;
+    };
     const auto constructs = [&](const Node& type, const Scope* scope) {
         const Node* t = &type;
         for (int hop = 0; hop < 16; ++hop) {
@@ -25358,12 +25364,14 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         // A reference or a const scalar needs an initializer ([class.default.ctor]/2).
         if (core && (core->kind == NodeKind::ReferenceType
                      || (core != t && core->kind == NodeKind::BuiltinType))) return unproven;
+        // A specialisation without an instance says nothing yet.
+        const Node* named = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, st.instance_registry()));
+        if (named && (named->kind == NodeKind::TemplateId || qualified_name_has_template_id(*named))
+            && !class_instance_for_type(*named, st, scope, st.instance_registry())
+            && !enum_decl_of_type_node(named, true, st, scope)) return unread();
         bool waits = false;
         if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
-        if (waits) {
-            if (undecided) *undecided = true;
-            return false;
-        }
+        if (waits) return unread();
         return unproven && !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
     };
     const auto throws = [&](const Node& value, const Scope* scope) {
@@ -25375,8 +25383,11 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         const auto no = semantics::evaluate_instance_exception_condition(question, st, scope);
         return no ? !*no : !unproven;
     };
-    for (const Declaration* base : cls->bases) {
-        if (!base) continue;
+    // `Declaration::bases` holds the template of a base that is a specialisation.
+    const auto bases = concrete_member_bases(cls, st, st.instance_registry());
+    if (!verdict_bases_known(*cls, &bases) && !unread()) return false;
+    for (const Declaration* base : bases) {
+        if (!base || base->template_decl_node) continue;
         Node name;
         name.kind = NodeKind::NameRef;
         name.text = base->name;
@@ -29682,6 +29693,36 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     return selected && deleted_or_inaccessible(selected, access_from);
 }
 
+// `noexcept(noexcept(T()))` of an instance no fold has reached yet: a step that
+// may throw is proven at any time, and an operand that calls no function or only
+// the default constructor of a class is read here.
+static std::optional<bool> proven_noexcept_condition(const Node& condition, SymbolTable& st,
+                                                     const Scope* scope) {
+    const Node* const c = ast_helpers::peel_parens(&condition);
+    if (!c || c->kind != NodeKind::NoexceptExpr) return std::nullopt;
+    const std::function<bool(const Node&)> calls = [&](const Node& n) {
+        const bool conversion = n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::BuiltinType && n.children[0]->keyword_id != KeywordId::Auto;
+        return (n.kind != NodeKind::NoexceptExpr && n.kind != NodeKind::ArgList
+                && n.kind != NodeKind::BuiltinType && n.kind != NodeKind::IntegerLit && !conversion)
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& x) { return x && calls(*x); });
+    };
+    const auto value = semantics::evaluate_instance_exception_condition(*c, st, scope, /*settle=*/false);
+    if (value != true || !calls(*c)) return value;
+    // `X()` calls the default constructor of the class `X`.
+    const Node* const x = ast_helpers::peel_parens(c->children[0].get());
+    static thread_local int depth = 0;
+    if (depth >= 8 || !x || x->kind != NodeKind::CallExpr || x->children.size() != 2 || !x->children[0]
+        || !x->children[1] || !x->children[1]->children.empty()) return std::nullopt;
+    const Declaration* const cls = class_instance_for_type(*x->children[0], st, scope, st.instance_registry());
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->template_decl_node || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return std::nullopt;
+    struct Guard { Guard() { ++depth; } ~Guard() { --depth; } } guard;
+    bool waits = false;
+    const bool nothrow = probe_construct(*x->children[0], {}, st, scope, false, true, false, nullptr, &waits);
+    return waits ? std::nullopt : std::optional<bool>(nothrow);
+}
+
 bool function_is_nothrow(const Node& function, SymbolTable& st,
     const Scope* enclosing_scope, bool* undecided,
     const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
@@ -29725,9 +29766,10 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     // #2943 — a specialisation's condition (substituted here, or one of
     // an instance tree, which no scope is bound to) folds the
     // `noexcept(e)` operators its pattern left for it.
-    const auto value = (substituted || !st.scope_for(&function))
+    auto value = (substituted || !st.scope_for(&function))
         ? semantics::evaluate_instance_exception_condition(condition, st, scope)
         : semantics::evaluate_exception_condition(condition, st, scope);
+    if (!value) value = proven_noexcept_condition(condition, st, scope);
     if (!value && undecided) *undecided = true;
     return value.value_or(false);
 }
