@@ -7472,12 +7472,77 @@ bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
             || (bound->int_value < 0 && !(bound->type_modifiers & kTypeModUnsigned)));
 }
 
+// The compound type `t` cannot be formed from the types its parts are substituted by
+// ([temp.deduct.general]/11): a reference to `void`, a pointer to a reference, an array of
+// `void`, references or functions, a pointer to a member of no class, a function that
+// returns an array or a function or has a `void` parameter.
+bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+                                    const Scope* scope) {
+    NodePtr owned;
+    const auto part = [&](const Node* n) -> const Node* {
+        if (!n) return nullptr;
+        SubstitutionResult sub = substitute(*n, mapping, pack_mapping, st.target_info());
+        if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) return nullptr;
+        owned = std::move(sub.tree);
+        const Node* v = owned.get();
+        for (int hops = 0; v && hops < 16; ++hops) {
+            while (v && v->kind == NodeKind::QualifiedType)
+                v = v->children.empty() ? nullptr : v->children[0].get();
+            if (!v || (v->kind != NodeKind::NameRef && v->kind != NodeKind::QualifiedName
+                       && v->kind != NodeKind::TemplateId)) break;
+            const Node* const next = peel_type_alias_chain(v, st, scope, st.instance_registry());
+            if (!next || next == v) return nullptr;
+            v = next;
+        }
+        return v;
+    };
+    const auto is_void = [](const Node* n) {
+        return n && n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Void;
+    };
+    if (t.children.empty()) return false;
+    switch (t.kind) {
+    case NodeKind::ReferenceType:
+        return is_void(part(t.children[0].get()));
+    case NodeKind::PointerType: {
+        const Node* const p = part(t.children[0].get());
+        return p && p->kind == NodeKind::ReferenceType;
+    }
+    case NodeKind::ArrayType: {
+        const Node* const p = part(t.children[0].get());
+        return p && (is_void(p) || p->kind == NodeKind::ReferenceType
+                     || p->kind == NodeKind::FunctionType);
+    }
+    case NodeKind::MemberPointerType: {
+        const Node* const p = t.children.size() > 1 ? part(t.children[1].get()) : nullptr;
+        return p && (p->kind == NodeKind::BuiltinType || p->kind == NodeKind::PointerType
+                     || p->kind == NodeKind::ReferenceType || p->kind == NodeKind::ArrayType
+                     || p->kind == NodeKind::FunctionType);
+    }
+    case NodeKind::FunctionType: {
+        const Node* const p = part(t.children[0].get());
+        if (p && (p->kind == NodeKind::ArrayType || p->kind == NodeKind::FunctionType)) return true;
+        const Node* const params = t.children.size() > 1 ? t.children[1].get() : nullptr;
+        if (!params || params->kind != NodeKind::ParamList) return false;
+        // `int(void)` has no parameters.
+        if (params->children.size() < 2) return false;
+        return std::any_of(params->children.begin(), params->children.end(), [&](const NodePtr& c) {
+            return c && c->kind == NodeKind::ParamDecl && !c->is_pack && !c->children.empty()
+                && is_void(part(c->children[0].get()));
+        });
+    }
+    default:
+        return false;
+    }
+}
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st,
                            const Scope* scope,
                            const Node* param_list = nullptr) {
+    if (compound_type_cannot_be_formed(t, mapping, pack_mapping, st, scope)) return true;
     switch (t.kind) {
         case NodeKind::QualifiedName:
             return qualified_member_provably_missing(t, mapping, pack_mapping,

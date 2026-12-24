@@ -1,0 +1,45 @@
+// [temp.deduct.general]/11: substitution fails when it forms a reference to `void`, a
+// pointer to a reference, an array of `void`, references or functions, a pointer to a
+// member of no class, or a function that returns an array or a function.
+template <class T> using Ref = T&;
+template <class T> using RRef = T&&;
+template <class T> using Ptr = T*;
+template <class T> using Arr = T[];
+template <class T> using Mem = int T::*;
+template <class T> using Fn = T();
+template <class T> concept refs = requires { typename Ref<T>; };
+template <class T> concept rrefs = requires { typename RRef<T>; };
+template <class T> concept ptrs = requires { typename Ptr<T>; };
+template <class T> concept arrs = requires { typename Arr<T>; };
+template <class T> concept mems = requires { typename Mem<T>; };
+template <class T> concept fns = requires { typename Fn<T>; };
+
+template <class T, class = T&> char d(int);
+template <class T> long long d(...);
+template <class T, class = Ref<T>> char e(int);
+template <class T> long long e(...);
+template <class T> char p(T (*)[3]);
+template <class T> long long p(...);
+template <class T> char q(T*);
+template <class T> long long q(...);
+
+template <class...> using void_t = void;
+template <class T, class = void> struct D { static constexpr bool v = false; };
+template <class T> struct D<T, void_t<T&>> { static constexpr bool v = true; };
+
+struct A {};
+
+int main() {
+  if (!refs<int> || refs<void> || refs<const void>) return 50;
+  if (!rrefs<int&> || rrefs<void>) return 51;
+  if (!ptrs<int> || !ptrs<void> || ptrs<int&>) return 52;
+  if (!arrs<int> || arrs<void> || arrs<int&> || arrs<int()>) return 53;
+  if (!mems<A> || mems<int>) return 54;
+  if (!fns<int> || !fns<void> || fns<int()> || fns<int[2]>) return 55;
+  if (sizeof(d<int>(0)) != 1 || sizeof(d<void>(0)) == 1) return 56;
+  if (sizeof(e<int>(0)) != 1 || sizeof(e<const void>(0)) == 1) return 57;
+  if (sizeof(p<int>(0)) != 1 || sizeof(p<void>(0)) == 1 || sizeof(p<int&>(0)) == 1) return 58;
+  if (sizeof(q<int>(0)) != 1 || sizeof(q<void>(0)) != 1 || sizeof(q<int&>(0)) == 1) return 59;
+  if (!D<int>::v || D<void>::v) return 60;
+  return 42;
+}
