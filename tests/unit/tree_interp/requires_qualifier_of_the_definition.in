@@ -1,0 +1,63 @@
+// A class or namespace a concept names before `::` is the one around the concept
+// ([temp.res.general]/1), and its answer is the same wherever it is asked.
+struct r { static void f(int) {} static constexpr bool v = true; using t = int; };
+struct s { using t = int; };
+namespace w { inline void f(int) {} }
+inline void g(int) {}
+constexpr bool k = true;
+template<class T> struct tm { static constexpr bool v = true; };
+template<class T> concept A = requires(T t) { r::f(t); };
+template<class T> concept B = requires(T t) { w::f(t); };
+template<class T> concept C = requires(T t) { g(t); };
+template<class T> concept D = r::v && sizeof(T) > 0;
+template<class T> concept E = requires { typename s::t; };
+template<class T> concept F = k && sizeof(T) > 0;
+template<class T> concept G = tm<T>::v;
+template<class T> concept H = requires { requires tm<T>::v; };
+template<class T> concept I = requires { typename T::t; };
+namespace n {
+  namespace r { inline void f(int*) {} constexpr bool v = false; }
+  struct s { };
+  struct w { static void f(int*) {} };
+  inline void g(int*) {}
+  constexpr bool k = false;
+  template<class T> struct tm { static constexpr bool v = false; };
+  template<class T> bool a() { return A<T>; }
+  template<class T> bool b() { return B<T>; }
+  template<class T> bool c() { return C<T>; }
+  template<class T> bool d() { return D<T>; }
+  template<class T> bool e() { return E<T>; }
+  template<class T> bool f() { return F<T>; }
+  template<class T> bool g1() { return G<T>; }
+  template<class T> bool h() { return H<T>; }
+  template<class T> bool i() { return I<T>; }
+}
+template<class T> bool a() { return A<T>; }
+template<class T> bool b() { return B<T>; }
+template<class T> bool c() { return C<T>; }
+template<class T> bool d() { return D<T>; }
+template<class T> bool e() { return E<T>; }
+template<class T> bool f() { return F<T>; }
+template<class T> bool g1() { return G<T>; }
+template<class T> bool h() { return H<T>; }
+int main() {
+  if (!n::a<int>()) return 50;
+  if (!a<int>()) return 51;
+  if (!n::b<int>()) return 52;
+  if (!b<int>()) return 53;
+  if (!n::c<int>()) return 54;
+  if (!c<int>()) return 55;
+  if (!n::d<int>()) return 56;
+  if (!d<int>()) return 57;
+  if (!n::e<int>()) return 58;
+  if (!e<int>()) return 59;
+  if (!n::f<int>()) return 60;
+  if (!f<int>()) return 61;
+  if (!n::g1<int>()) return 62;
+  if (!g1<int>()) return 63;
+  if (!n::h<int>()) return 64;
+  if (!h<int>()) return 65;
+  if (n::i<n::s>()) return 66;
+  if (!n::i<s>()) return 67;
+  return 42;
+}

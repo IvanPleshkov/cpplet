@@ -2868,6 +2868,28 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
     req.tu = name_node.tu_index;
 }
 
+// Is `scope` the one of a concept's template parameters?
+static bool scope_of_a_concept(const Scope* scope) {
+    const Node* n = scope ? scope->ast_node : nullptr;
+    return n && n->kind == NodeKind::TemplateDecl
+        && std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
+               return c && c->kind == NodeKind::ConceptDecl;
+           });
+}
+
+// Does a qualified name in `n` begin with `name`?
+static bool writes_qualifier(const Node& n, std::string_view name) {
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0]) {
+        const Node* head = n.children[0].get();
+        if (head->kind == NodeKind::TemplateId && !head->children.empty() && head->children[0])
+            head = head->children[0].get();
+        if (head->kind == NodeKind::NameRef && head->text == name) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && writes_qualifier(*c, name);
+    });
+}
+
 LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
@@ -2921,7 +2943,8 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     // A requirement is evaluated where its concept is used, but a namespace
     // it names (`ranges::swap(a, b)` in a concept of `std`) is the one its
     // definition sees ([temp.res.general]/1). A type may stand for a template
-    // parameter, so a type found at the use is kept. So is what a single name
+    // parameter, so a type found at the use is kept unless the concept writes
+    // the name itself. So is what a single name
     // finds there: only one the use does not see is read at the definition.
     WalkScratch at_definition;
     const bool in_requirement = req.from_scope->ast_node
@@ -2947,11 +2970,21 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         at_definition.qualifiers_only = true;
         at_definition.definition_st = scratch.definition_st;
         bool ambiguous = false;
-        const auto* written = !first || names_namespace(*first)
-            ? walk_chain(req.from_scope->ast_node->requires_definition_scope,
+        // `r::f(t)` written in a concept: the class or namespace `r` around
+        // the concept, whatever the use calls `r`.
+        const Node& requirement = *req.from_scope->ast_node;
+        const bool by_concept = scope_of_a_concept(requirement.requires_definition_scope)
+            && writes_qualifier(requirement, req.path[0]);
+        const auto names_type = [](const std::vector<Declaration*>& found) {
+            return !found.empty() && std::all_of(found.begin(), found.end(), [](const Declaration* d) {
+                return d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias);
+            });
+        };
+        const auto* written = !first || by_concept || names_namespace(*first)
+            ? walk_chain(requirement.requires_definition_scope,
                          req.path[0], ambiguous, at_definition, tu)
             : nullptr;
-        if (written && !ambiguous && names_namespace(*written)) {
+        if (written && !ambiguous && (names_namespace(*written) || (by_concept && names_type(*written)))) {
             first = written;
             first_ambiguous = false;
         }
