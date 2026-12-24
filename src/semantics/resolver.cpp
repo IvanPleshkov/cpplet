@@ -1792,6 +1792,16 @@ NodePtr decltype_of_this(const Node& n, const Scope* scope) {
     return type;
 }
 
+// The parameters of the requires-expressions around the node being walked,
+// those already declared, and the parameter list of the innermost one. No
+// scope holds them until the expression is evaluated, but they hide every
+// outer declaration of the name ([basic.scope.param]/1).
+struct RequiresParameters {
+    std::vector<std::string_view> names;
+    const Node* list = nullptr;
+};
+thread_local RequiresParameters g_requires_parameters;
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -1811,6 +1821,22 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     if (node.kind == NodeKind::Enumerator && parent_node
         && parent_node->kind == NodeKind::EnumDecl) {
         g_enumerator_in_progress = {parent_node, index_in_parent};
+    }
+
+    struct RequiresParametersScope {
+        const bool entered;
+        const std::size_t size = g_requires_parameters.names.size();
+        const Node* const list = g_requires_parameters.list;
+        ~RequiresParametersScope() {
+            if (!entered) return;
+            g_requires_parameters.names.resize(size);
+            g_requires_parameters.list = list;
+        }
+    } requires_scope{node.kind == NodeKind::RequiresExpr};
+    if (requires_scope.entered && !node.children.empty() && node.children[0]
+        && node.children[0]->kind == NodeKind::ParenGroup
+        && !node.children[0]->children.empty()) {
+        g_requires_parameters.list = node.children[0]->children[0].get();
     }
 
     bool defining = is_defining_name_slot(parent_kind, index_in_parent);
@@ -1891,7 +1917,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 return false;
         }
     };
-    if (node.kind == NodeKind::NameRef && !node.resolved_decl) {
+    const bool names_requires_parameter = !wrong_scope_for_this_name
+        && parent_kind != NodeKind::QualifiedName && node.kind == NodeKind::NameRef && !is_global_qualified_name(node)
+        && std::find(g_requires_parameters.names.begin(), g_requires_parameters.names.end(),
+                     node.text) != g_requires_parameters.names.end();
+    if (node.kind == NodeKind::NameRef && !node.resolved_decl && !names_requires_parameter) {
         LookupRequest req;
         req.path = {node.text};
         req.from_scope = node.ordinary_lookup_scope
@@ -2442,6 +2472,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
             g_constant_expression_depth -= constant;
+            if (&node == g_requires_parameters.list && node.children[i]->kind == NodeKind::ParamDecl
+                && node.children[i]->children.size() > 1 && node.children[i]->children[1]) {
+                g_requires_parameters.names.push_back(node.children[i]->children[1]->text);
+            }
             if (node.kind == NodeKind::QualifiedName && i == 0
                 && (ck == NodeKind::NameRef || ck == NodeKind::TemplateId)) {
                 name_through_uninstantiated_base(st, node);

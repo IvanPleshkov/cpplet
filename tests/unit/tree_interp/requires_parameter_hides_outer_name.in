@@ -1,0 +1,43 @@
+// A parameter of a requires-expression hides every outer declaration of its
+// name ([basic.scope.param]/1): a function, a variable, a parameter, a class.
+void t() {}
+void i() {}
+int n = 0;
+struct x { int k; };
+template<class T, class U> void f(T&, U&) {}
+struct B {};
+void b(int) {}
+struct Two { template<class T> requires (sizeof(T) > 1) void operator()(T&) const {} };
+inline constexpr Two o{};
+template<class T, class U> concept same = __is_same(T, U);
+template<class T> concept Step = requires(T& t) { ++t; t++; t += 1; };
+template<class T> concept Deref = requires(T i) { *i; i[0]; { *i } -> same<int&>; };
+template<class T> concept Var = requires(T n) { { n } -> same<T&>; *n; };
+template<class T> concept Obj = requires(T x) { x.v; };
+template<class T> concept Nest = requires(T t) { requires requires(T& i) { t = i; *i; }; };
+template<class T> concept Later = requires(T* t, decltype(*t) i) { i = *t; *t = i; };
+template<class T> concept Type = requires(x x, T t) { x.k = t; };
+template<class T> concept Outer = requires(T u) { ::t(); ::n = 1; };
+struct V { int v; };
+template<class T> bool in_body(int t) { return requires(T t) { *t; ++t; }; }
+template<class T> int in_if(T) { if constexpr (requires(T x, B b) { f(x, b); }) return 1; return 2; }
+template<class T> int clause(T) requires (sizeof(T) > 8) { return 2; }
+template<class T> int clause(T) requires requires(T x, B b) { f(x, b); } { return 1; }
+template<class T> bool object() { return requires(T t) { o(t); }; }
+template<class F, class T> bool callee() { return requires(const F& o, T& t) { o(t); }; }
+struct Any { template<class T> void operator()(T&) const {} };
+int main() {
+    if (!Step<int> || !Step<int*> || Step<V>) return 50;
+    if (!Deref<int*> || Deref<int> || Deref<const int*>) return 51;
+    if (!Var<int*> || Var<int>) return 52;
+    if (!Obj<V> || Obj<x>) return 53;
+    if (!Nest<int*> || Nest<int>) return 54;
+    if (!Later<int> || Later<const int>) return 55;
+    if (!Type<int> || Type<V>) return 56;
+    if (!Outer<int>) return 57;
+    if (!in_body<int*>(1) || in_body<int>(1)) return 58;
+    if (in_if(1) != 1 || clause(1) != 1) return 59;
+    if (!object<int>() || object<char>()) return 60;
+    if (!callee<Two, int>() || callee<Two, char>() || !callee<Any, char>()) return 61;
+    return 42;
+}
