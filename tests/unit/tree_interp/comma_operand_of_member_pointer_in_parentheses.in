@@ -1,0 +1,30 @@
+// A parenthesised comma expression may be the operand of `->*`, `.*`, `++`,
+// `sizeof` or `throw` inside other parentheses as well: a condition, an
+// argument ([expr.comma], [expr.mptr.oper]). g++ 13 returns 50: it reads `s` after
+// the comma expression.
+struct P { int a = 1, b = 2; int get(int k) { return a + k; } };
+int same(int k) { return k; }
+int second(int, int k) { return k; }
+int main() {
+    P o, u;
+    u.b = 7;
+    P* s = &u;
+    int P::*q = &P::a;
+    int n = 0;
+    if (s->*(s = &o, &P::b) != 7) return 50;   // the object first
+    if (s != &o || s->*(n++, q) != 1 || n != 1) return 51;
+    if (same(s->*(n++, &P::b)) != 2 || n != 2) return 52;
+    if (second(o.*(n++, q), u.*(n++, &P::b)) != 7 || n != 4) return 53;
+    while (s->*(n++, q) < 3) ++(s->*q);
+    if (o.a != 3 || n != 7) return 54;
+    if ((s->*(n++, &P::get))(4) != 7) return 55;
+    int i = 5, j = 8;
+    if (same(++(i++, j)) != 9 || i != 6 || same(--(i++, j)) != 8) return 56;
+    char c = 0;
+    if (same(sizeof(i++, c)) != 1 || i != 7) return 57;
+    try { same(i ? throw (i++, 3) : 1); return 58; } catch (int e) { if (e != 3 || i != 8) return 59; }
+    if (int k = s->*(n = 1, q); k != 3) return 60;
+    for (int k = 0; k < s->*(n++, q); ++k) i += k;
+    if (i != 11 || n != 5) return 61;
+    return 42;
+}

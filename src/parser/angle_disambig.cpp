@@ -451,6 +451,13 @@ bool in_argument_slot(const Node& p, std::size_t i) {
     // enclosing `if` / declaration / declarator down with it.
     if (!left) return true;
     if (is_punct(left, PunctuatorId::Comma)) return true;
+    // `s->*(a, b)`; `sizeof (a, b)`, `throw (a, b)`.
+    if (left->kind == NodeKind::TokenKw)
+        return left->keyword_id == KeywordId::Sizeof || left->keyword_id == KeywordId::Throw
+            || left->keyword_id == KeywordId::CoAwait || left->keyword_id == KeywordId::CoYield;
+    if (is_punct(left, PunctuatorId::DotStar) || is_punct(left, PunctuatorId::ArrowStar)
+        || is_punct(left, PunctuatorId::PlusPlus) || is_punct(left, PunctuatorId::MinusMinus))
+        return true;
     return left->kind == NodeKind::TokenPunct && operand_follows(left->punct_id);
 }
 
