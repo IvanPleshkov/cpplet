@@ -493,6 +493,14 @@ struct Shared {
     std::unordered_map<const GlobalVar*, std::uint64_t> global_off;
     std::unordered_set<const GlobalVar*> global_done;
     std::unordered_map<const Variable*, GuestAddr> static_bytes;
+    // The ones a constant evaluation named before their declaration was
+    // reached and whose value is not known there, so they have none.
+    std::unordered_set<const Variable*> static_unreached;
+    // The declarations of `constexpr` locals in the functions with a static
+    // one, read off the bodies the first time a constant evaluation wants one
+    // (`init_unreached_static`).
+    std::unordered_map<const Variable*, const IrNode*> constexpr_decls;
+    bool constexpr_decls_read = false;
     // #2300 T7d-4 review r1 S4 — the sealed static character blocks the
     // contract-violation handler's `comment` / `file` arguments name, one
     // per (character type, text): a violation re-raised in a loop reuses
@@ -1091,6 +1099,16 @@ public:
         return r;
     }
 
+    // The same for statements of a function that is not running.
+    void exec_standalone(const std::vector<const IrNode*>& stmts) {
+        layout_init_temps();
+        const std::size_t depth = envs_.size();
+        envs_.push_back({});
+        for (auto s = stmts.rbegin(); s != stmts.rend(); ++s) push_node(Ctrl::ExecStmt, *s);
+        trampoline();
+        if (envs_.size() == depth + 1 && ctrl_.empty()) pop_activation();
+    }
+
 private:
     std::vector<Env> envs_;
     std::vector<Ctrl> ctrl_;
@@ -1596,27 +1614,98 @@ private:
         if (f.addr != 0) gmem().release(f);
         for (const auto& a : aux) gmem().release(a.second);
     }
-    // A fresh zero-initialised block for one object of type `t` with
-    // static or thread storage duration ([basic.start.static]/2).
-    // `align_req`: the declaration's `alignas`.
+    // A fresh block for one object of type `t` with static or thread
+    // storage duration. `align_req`: the declaration's `alignas`.
+    GuestAddr static_block(TypePtr t, mem::BlockKind kind,
+                           std::int64_t align_req) {
+        return gmem().allocate(static_cast<std::uint64_t>(type_byte_size(module_->target, t)),
+                               storage_align(*module_, t, align_req), kind, t);
+    }
+    // Zero-initialisation of such an object ([basic.start.static]/2).
+    void zero_static(GuestAddr g, TypePtr t) {
+        gmem().fill(g, 0, static_cast<std::uint64_t>(type_byte_size(module_->target, t)), boom_fail());
+        gmem().null_member_ptrs(g, t, false, boom_fail());   // #2300 T7c-2a
+    }
     GuestAddr zeroed_block(TypePtr t, mem::BlockKind kind,
                            std::int64_t align_req) {
-        const std::uint64_t s =
-            static_cast<std::uint64_t>(type_byte_size(module_->target, t));
-        const std::uint64_t a = storage_align(*module_, t, align_req);
-        GuestAddr g = gmem().allocate(s, a, kind, t);
-        gmem().fill(g, 0, s, boom_fail());
-        gmem().null_member_ptrs(g, t, false, boom_fail());   // #2300 T7c-2a
+        const GuestAddr g = static_block(t, kind, align_req);
+        zero_static(g, t);
         return g;
+    }
+    // The statement that declares each `constexpr` local under `n`: its
+    // `VarDecl`, or the once-guard around the initialisation of a static one.
+    static void read_constexpr_decls(
+            const IrNode& n, std::unordered_map<const Variable*, const IrNode*>& out) {
+        if (n.kind == IrKind::VarDecl && n.var_ref && n.var_ref->is_constexpr)
+            out.emplace(n.var_ref, &n);
+        const bool guarded = n.kind == IrKind::Block && n.children.size() == 2 && n.children[0]
+            && n.children[1] && n.children[0]->kind == IrKind::VarDecl && n.children[0]->var_ref
+            && n.children[0]->var_ref->name.substr(0, 15) == "__static_guard_";
+        std::unordered_map<const Variable*, const IrNode*> inner;
+        for (const auto& c : n.children)
+            if (c) read_constexpr_decls(*c, guarded ? inner : out);
+        for (const auto& [v, d] : inner) out.emplace(v, &n);
+    }
+    // [expr.const]/5 — the value of a `constexpr` object is known wherever
+    // its name is, also where control never passed through the declaration
+    // (`static constexpr int t[2] = {0, 1}; [](int i) { return t[i]; }` in a
+    // `static_assert`): its constant initialisation runs now. False when it
+    // is not such an object, or its initializer has no value here.
+    bool init_unreached_static(const Variable* v) {
+        if (!v->is_constexpr || !module_) return false;
+        const auto& decls = shared_->constexpr_decls;
+        if (!std::exchange(shared_->constexpr_decls_read, true))
+            for (const auto& f : module_->functions)
+                if (f && f->body && std::any_of(f->locals.begin(), f->locals.end(), [](const auto& l) {
+                        return l && l->is_static && l->is_constexpr;
+                    }))
+                    read_constexpr_decls(*f->body, shared_->constexpr_decls);
+        const auto it = decls.find(v);
+        if (it == decls.end()) return false;
+        // The automatic `constexpr` locals the initializer names come first.
+        std::vector<const IrNode*> run;
+        std::unordered_set<const Variable*> seen;
+        const std::function<void(const IrNode&)> add = [&](const IrNode& stmt) {
+            const std::function<void(const IrNode&)> names = [&](const IrNode& n) {
+                if (n.var_ref && n.var_ref->is_constexpr && !n.var_ref->is_static && seen.insert(n.var_ref).second)
+                    if (const auto d = decls.find(n.var_ref); d != decls.end()) add(*d->second);
+                for (const auto& c : n.children) if (c) names(*c);
+            };
+            names(stmt);
+            run.push_back(&stmt);
+        };
+        add(*it->second);
+        Machine sub(*this, Nested{});
+        bool ok = false;
+        try {
+            sub.exec_standalone(run);
+            ok = !sub.terminated_by_throw() && sub.finished_ok();
+        } catch (const std::exception&) {
+        }
+        discard_nested_throw(sub);
+        const auto at = shared_->static_bytes.find(v);
+        if (ok && at != shared_->static_bytes.end()) return true;
+        shared_->static_inited.erase(v);
+        if (at == shared_->static_bytes.end()) return false;
+        shared_->static_unreached.insert(v);
+        mark_indeterminate(byte_place(at->second, v->type));
+        return true;
     }
     // A function-local `static` in bytes: its own static block, zeroed on
     // first use (its initialiser runs at the declaration, `static_inited`).
     bool static_place(const Variable* v, Place& out) {
         if (!var_in_bytes(v) && !is_binding(v)) return false;
         auto it = shared_->static_bytes.find(v);
-        if (it == shared_->static_bytes.end())
-            it = shared_->static_bytes.emplace(
-                v, zeroed_block(v->type, mem::BlockKind::Static, v->align_req)).first;
+        if (it == shared_->static_bytes.end()) {
+            const bool unreached = const_eval_ && shared_->static_inited.count(v) == 0;
+            if (!unreached || !init_unreached_static(v)) {
+                if (unreached) shared_->static_unreached.insert(v);
+                shared_->static_bytes.emplace(
+                    v, unreached ? static_block(v->type, mem::BlockKind::Static, v->align_req)
+                                 : zeroed_block(v->type, mem::BlockKind::Static, v->align_req));
+            }
+            it = shared_->static_bytes.find(v);
+        }
         out = byte_place(it->second, v->type);
         return true;
     }
@@ -10010,6 +10099,8 @@ private:
                         break;
                     }
                     shared_->static_inited.insert(n.var_ref);
+                    if (shared_->static_unreached.erase(n.var_ref) != 0)
+                        zero_static(shared_->static_bytes.at(n.var_ref), n.var_ref->type);
                     shared_->static_init_order.push_back(n.var_ref);
                     // Touch the slot so it exists before the init runs.
                     if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b

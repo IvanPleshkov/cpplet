@@ -1,0 +1,38 @@
+// A constant expression may read a `static constexpr` object of a function
+// ([expr.const]/5): it has its value wherever the expression is evaluated.
+struct P {
+    int x, y;
+    constexpr P(int a, int b) : x(a), y(b) {}
+    constexpr int sum() const { return x + y; }
+};
+constexpr int twice(const P& p) { return p.sum() * 2; }
+template <int N> struct Num { static constexpr int value = N; };
+int by_label(int z) {
+    static constexpr P p{1, 2};
+    static constexpr P a[2] = {{3, 4}, {5, 6}};
+    switch (z) {
+        case p.sum(): return 1;
+        case twice(p): return 2;
+        case a[1].sum(): return 3;
+        case p.x: return 4;
+    }
+    return 0;
+}
+int others() {
+    static constexpr P p{1, 2};
+    constexpr int n = p.sum() + 1;
+    int arr[p.sum()] = {7, 8, 9};
+    static constexpr int s = twice(p);
+    static_assert(p.sum() == 3 && n == 4 && s == 6);
+    if constexpr (p.sum() == 3) return n * 100 + arr[2] * 10 + s + Num<p.sum()>::value;
+    return 0;
+}
+int main() {
+    if (by_label(3) != 1) return 50;
+    if (by_label(6) != 2) return 51;
+    if (by_label(11) != 3) return 52;
+    if (by_label(1) != 4) return 53;
+    if (by_label(0) != 0) return 54;
+    if (others() != 499) return 55;
+    return 42;
+}

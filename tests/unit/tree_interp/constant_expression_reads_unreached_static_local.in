@@ -1,0 +1,49 @@
+// A `static constexpr` local has its value in a constant expression that names
+// it from a lambda or a member of a local class, where control never passed
+// through its declaration ([expr.const]/5): zero members, arrays, references,
+// an object with a destructor, one whose initializer names another local.
+#include <array>
+#include <initializer_list>
+struct P { int x, y; constexpr P(int a = 0, int b = 0) : x(a), y(b) {} constexpr int sum() const { return x + y; } };
+struct G { int v; constexpr G(int k) : v(k) {} constexpr ~G() {} constexpr int get() const { return v; } };
+struct A2 { G a, b; int c = 4; };
+template <int N> struct Num { static constexpr int value = N; };
+constexpr int gn = 11;
+int reads(int z) {
+    static constexpr int t[4] = {0, 5, 0, 1};
+    auto at = [](int i) { return t[i]; };
+    static_assert(at(0) == 0 && at(1) == 5 && at(3) == 1);
+    static constexpr P p{}, q{1, 5};
+    auto s = [] { return p.sum() * 10 + q.sum(); };
+    static_assert(s() == 6);
+    static constexpr std::array<int, 3> arr{}, br{7, 8};
+    auto el = [](int i) { return arr[i] + br[i]; };
+    static_assert(el(0) == 7 && el(2) == 0);
+    struct L { static constexpr int f(int k) { return t[k] + q.y; } enum { e = q.sum() }; };
+    static_assert(L::f(1) == 10 && L::e == 6);
+    static constexpr G g{9};
+    static constexpr A2 m{{1}, {2}};
+    auto h = [] { return g.get() + m.b.v * 10 + m.c * 100; };
+    static_assert(h() == 429);
+    static constexpr const int& r = gn;
+    static constexpr const int* o = &t[1];
+    auto w = [] { return r + *o; };
+    static_assert(w() == 16);
+    constexpr int n = 3;
+    static constexpr P u{n, n + 1};
+    auto k = [] { return u.sum(); };
+    static_assert(k() == 7 && Num<k()>::value == 7);
+    static constexpr P v{u.y, q.x};
+    auto j = [] { return v.x * 10 + v.y; };
+    static_assert(j() == 41);
+    switch (z) { case s(): return 1; case h(): return 2; case w(): return 3; case at(2): return 4; }
+    return 5;
+}
+int main() {
+    if (reads(6) != 1) return 50;
+    if (reads(429) != 2) return 51;
+    if (reads(16) != 3) return 52;
+    if (reads(0) != 4) return 53;
+    if (reads(1) != 5) return 54;
+    return 42;
+}

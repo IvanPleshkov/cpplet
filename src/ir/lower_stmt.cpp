@@ -75,6 +75,7 @@ bool is_ref_bind_shape(const IrNode* x) {
 
 }  // namespace
 
+static Variable* declared_object_of(const IrNode& node);
 // #2504 / #2743 — defined next to `collect_ref_bound_temps` below.
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
@@ -343,6 +344,11 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // constructor) needs the explicit once-guard built by
                 // `wrap_static_local_once` (#640).
                 if (fn_static) {
+                    // Of one with static storage a constant evaluation may
+                    // want the value before the declaration is reached, so
+                    // the object is marked whatever it lowers to.
+                    if (Variable* obj = has_constexpr_kw && out ? declared_object_of(*out) : nullptr)
+                        obj->is_constexpr = true;
                     out = wrap_static_local_once(std::move(out),
                                                  std::move(decl_locals),
                                                  std::move(init_temps), n,
