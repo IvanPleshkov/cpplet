@@ -1473,7 +1473,8 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
                 });
             return functions_or_data ? Named::No : Named::Undecided;
         }
-        if (class_member_provably_inaccessible(*cls, members, *found, from)) return Named::No;
+        if (!last->replaces_template_param && class_member_provably_inaccessible(*cls, members, *found, from))
+            return Named::No;
         if (last->kind == NodeKind::TemplateId
             && std::none_of(hit->begin(), hit->end(), [](const Declaration* d) {
                    return d && (d->is_template || d->template_decl_node);
@@ -4368,8 +4369,9 @@ bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, con
         const Node* leaf = name.children[i].get();
         if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty())
             leaf = leaf->children[0].get();
-        // `S::S` names the constructor or the class itself.
-        if (leaf && leaf->kind == NodeKind::NameRef && !leaf->text.empty() && leaf->text != cls->name
+        // `S::S` names the constructor or the class itself. A name that came with a template
+        // argument, `PP::Def` in `Def::type` of `T::type`, was judged where it is written.
+        if (leaf && !name.children[i]->replaces_template_param && leaf->kind == NodeKind::NameRef && !leaf->text.empty() && leaf->text != cls->name
             && all_provably_inaccessible(*cls, *leaf, st, from, /*through_object=*/false)) return true;
         before = cls;
     }
