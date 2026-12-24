@@ -144,7 +144,9 @@ public:
                 case PunctuatorId::MinusMinus:
                     return {};
                 case PunctuatorId::Less:
-                    if (opens_pending_template_id(p, index_alive_offset(p, i, 2))) return {};
+                    if (opens_list(after)
+                        || opens_pending_template_id(p, index_alive_offset(p, i, 2)))
+                        return {};
                     break;
                 default:
                     break;

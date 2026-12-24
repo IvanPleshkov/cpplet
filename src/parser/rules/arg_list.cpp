@@ -15,9 +15,12 @@ namespace {
 // whole element that is a LITERAL (#933), a lambda-expression (its
 // `[` introducer is never `[[` — #1873), a prefix / postfix operator
 // applied to an operand (`&x`, `-1`, `x++`), a member access `a.b` or
-// `this` is an expression. NOT a name, a call-shaped `U(u)` or a
-// binary-operator shape `U * u`: each of those can still be a
-// declarator ([dcl.ambig.res]) and needs the lookup this phase lacks.
+// `this` is an expression, and so are a conditional one and a binary one
+// whose operator stands in no parameter outside its default argument:
+// `V v(a + b, e);`, `V v(a < b, e);`. NOT a name, a call-shaped `U(u)`, a
+// binary-operator shape `U * u` / `U & u` / `U && u` or an unnamed
+// parameter with a default argument, `U = u`: each of those can still be
+// a declarator ([dcl.ambig.res]) and needs the lookup this phase lacks.
 bool any_non_parameter_at_arg_position(const Node& p) {
     auto is_literal = [](NodeKind k) {
         return k == NodeKind::IntegerLit || k == NodeKind::FloatLit
@@ -27,12 +30,20 @@ bool any_non_parameter_at_arg_position(const Node& p) {
             || k == NodeKind::PostfixUnaryOp
             || k == NodeKind::MemberAccess || k == NodeKind::ThisExpr;
     };
+    auto computes = [](const Node& e) {
+        return e.kind == NodeKind::TernaryExpr
+            || (e.kind == NodeKind::BinaryOp
+                && e.punct_id != PunctuatorId::Star
+                && e.punct_id != PunctuatorId::Amp
+                && e.punct_id != PunctuatorId::LogicalAnd
+                && e.punct_id != PunctuatorId::Assign);
+    };
     // Positions 0, 2, 4, … are the elements; the odd ones must be the
     // separating commas for this to be a comma chain at all.
     for (std::size_t k = 0; k < p.children.size(); k += 2) {
         const Node* e = p.children[k].get();
         if (!e) return false;
-        if (is_literal(e->kind)) return true;
+        if (is_literal(e->kind) || computes(*e)) return true;
         if (k + 1 < p.children.size()
             && !is_punct(p.children[k + 1].get(), PunctuatorId::Comma)) {
             return false;

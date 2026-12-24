@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -463,7 +464,7 @@ public:
         if (second->kind == NodeKind::BracketGroup
             && second->children.empty()) {
             const Node* e = peek(p, i, 2);
-            if (!e || !is_expr_kind(e->kind)) return {};
+            if (!e || !is_expr_kind(e->kind) || operand_goes_on(peek(p, i, 3))) return {};
             auto rep = fresh(NodeKind::DeleteExpr, *k, *e);
             rep->is_pack = true;
             rep->punct_id = k->punct_id;
@@ -471,7 +472,7 @@ public:
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `delete expr`.
-        if (is_expr_kind(second->kind)) {
+        if (is_expr_kind(second->kind) && !operand_goes_on(peek(p, i, 2))) {
             auto rep = fresh(NodeKind::DeleteExpr, *k, *second);
             rep->punct_id = k->punct_id;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));

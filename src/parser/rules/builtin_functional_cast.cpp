@@ -130,6 +130,9 @@ bool never_follows_declarator(const Node* n) {
         case PunctuatorId::Caret:
         case PunctuatorId::LeftShift:
         case PunctuatorId::RightShift:
+        case PunctuatorId::LessOperator:
+        case PunctuatorId::GreaterOperator:
+        case PunctuatorId::RightShiftOperator:
         case PunctuatorId::Less:
         case PunctuatorId::Greater:
         case PunctuatorId::LessEqual:
@@ -386,6 +389,9 @@ public:
                 case PunctuatorId::Caret:
                 case PunctuatorId::LeftShift:
                 case PunctuatorId::RightShift:
+                case PunctuatorId::LessOperator:
+                case PunctuatorId::GreaterOperator:
+                case PunctuatorId::RightShiftOperator:
                 case PunctuatorId::Equal:
                 case PunctuatorId::NotEqual:
                 case PunctuatorId::LessEqual:

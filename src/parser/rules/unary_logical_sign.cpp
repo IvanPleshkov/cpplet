@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -71,6 +72,9 @@ public:
             || is_punct(after, PunctuatorId::MinusMinus)) {
             return {};
         }
+        // `-s.g<1 | 2>()`: member-access waits for the template-id.
+        if (is_punct(after, PunctuatorId::Dot)
+            || is_punct(after, PunctuatorId::Arrow)) return {};
         // An unfolded postfix `a++` to our left is an Expr in waiting —
         // `a++ - 2` is a subtraction, not a unary minus (#668).
         if (left_is_pending_postfix(p, i)) return {};
@@ -81,6 +85,8 @@ public:
         // are held; the unary-only operators fold here as they always
         // did (that is how THEIR deferral clears).
         if (prefix_sign_defers_to_pending_named_cast(p, i)) return {};
+        // `vt<1 | 4> + 1`: the template-id in front is not folded yet.
+        if (follows_operand_with_raw_list(p, i)) return {};
         // The operator right after the `...` of a fold-expression is
         // the fold's BINARY operator: `(... + -a)`, `(... & *p)`. Since
         // a prefix chain folds within one pass (#2487), the operand's

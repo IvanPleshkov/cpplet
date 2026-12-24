@@ -1,0 +1,52 @@
+// #3371 #3369 #3350: a name that the translation unit declares in
+// template-declarations only is a template, and `<` after it opens a list
+// ([temp.names]/3), whatever stands in the list and after its `>`.
+struct X {};
+template<int N> constexpr int vt = N;
+template<int N> int cell = N;
+template<int N> struct B { static constexpr int v = N; int m = N; };
+template<class T> constexpr int K = 2;
+template<int A, int C> constexpr int two = A * 10 + C;
+enum E { x_, y_ };
+constexpr bool c = true;
+template<int N> int f(int a) { return a + N; }
+constexpr int k = 3, n = 5;
+int by_value([[maybe_unused]] B<1 | 2> b) { return b.m; }
+int main() {
+    if (B<c ? 7 : 8>::v != 7) return 50;
+    if (vt<k<n ? 7 : 8> + 1 != 8) return 51;
+    if (vt<(k > 4)> != 0) return 52;
+    B<c ? 1 : 2> object;
+    if (object.m != 1) return 53;
+    int i = 9, a = 10, b = 20;
+    int r = i < 8 ? a : i < 16 ? b : a > (b);
+    if (r != 20) return 54;
+    if ((K<X><<4) != 32) return 55;
+    if (K<X> >> 1 != 1) return 56;
+    if ((vt<1>>vt<0>) != true) return 57;
+    if ((vt<7>>1) != true) return 58;
+    if (f<c ? 1 : 2>(3) != 4) return 59;
+    if (f<1 | 2>(3) + 1 != 7) return 60;
+    if (two<1 | 2, c ? 4 : 5> - 1 != 33) return 61;
+    int q = -vt<1 | 2> * 2 + vt<3>;
+    if (q != -3) return 62;
+    if (!(vt<3> > vt<2>)) return 63;
+    if (!(vt<1 + 1> < vt<3>)) return 64;
+    B<k < 3 | 1> d;
+    if (d.m != 1) return 65;
+    if (cell<1>++ * n != 5 || cell<1> != 2) return 66;
+    int z = k < n > -vt<1>;
+    if (z != 1) return 67;
+    for (int j = 0; j < vt<3>; ++j) if (j > vt<2>) return 68;
+    B<(1 > 0)>* p = nullptr; B<1 | 2>& rr = *new B<1 | 2>; B<vt<1>> w; B<vt<1>>* pw = &w;
+    if (p || rr.m != 3 || pw->m != 1) return 69;
+    // #3350
+    int s1 = vt<1 | 4> + 1, s2 = vt<1 | 2> * 2, s3 = vt<1 | 2> - k;
+    if (s1 != 6 || s2 != 6 || s3 != 0) return 70;
+    if (by_value({}) != 3) return 71;
+    // members of a specialisation, an address, a conditional behind it
+    if (!((&B<true ? 1 : 2>::v == &B<1>::v) ? c : !c)) return 72;
+    if ((B<c ? 1 : 2>{}.m + B<k == 3>().m) != 2) return 73;
+    static_assert(vt<k != 3> == 0 && !vt<!c> && vt<c && k == 3>);
+    return 42;
+}

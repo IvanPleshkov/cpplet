@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 #include <optional>
@@ -237,6 +238,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             return std::nullopt;
         }
     }
+    if (assignment_expression_goes_on(peek(p, i, 2))) return std::nullopt;
     auto rep = fresh(NodeKind::ThrowExpr, *k, *next);
     rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     return Match{std::move(rep), index_alive_offset(p, i, 1) + 1 - i};

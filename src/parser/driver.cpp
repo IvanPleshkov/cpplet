@@ -629,6 +629,10 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                     }
                 }
             }
+            if (rules::continues_raw_template_id(node, i)) {
+                ++i;
+                continue;
+            }
             ++apply_calls;
             ++per_rule_apply_calls[ri];
             RuleResult res = r->apply(node, i);

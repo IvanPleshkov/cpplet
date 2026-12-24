@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -424,7 +425,9 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!can_compose_late_type(p, peek(p, i))
             && !abstract_ptr_operator_follows(p, i)
-            && !declares_range_variable(p, i)) return {};
+            && !declares_range_variable(p, i)
+            && !late_template_id_starts_declaration(p, i, PunctuatorId::Amp)
+            && !late_template_id_starts_declaration(p, i, PunctuatorId::LogicalAnd)) return {};
         return ReferenceTypeRule::apply(p, i);
     }
 };

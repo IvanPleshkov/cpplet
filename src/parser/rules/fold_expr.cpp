@@ -52,7 +52,7 @@ public:
             // explicitly so `(expr, ...)` / `(..., expr)` folds form.
             if (op_precedence(x->punct_id) <= 0
                 && x->punct_id != PunctuatorId::Comma) return false;
-            out = x->punct_id;
+            out = spelled_punct(x->punct_id);
             return true;
         };
         auto is_ellipsis = [&](std::size_t idx) -> bool {

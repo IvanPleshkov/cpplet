@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -23,6 +24,7 @@ public:
         const Node* e = peek(p, i, 1);
         if (!is_kw(k, KeywordId::CoAwait)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
+        if (operand_goes_on(peek(p, i, 2))) return {};
         auto rep = fresh(NodeKind::CoAwaitExpr, *k, *e);
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
@@ -40,6 +42,7 @@ public:
         const Node* e = peek(p, i, 1);
         if (!is_kw(k, KeywordId::CoYield)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
+        if (assignment_expression_goes_on(peek(p, i, 2))) return {};
         auto rep = fresh(NodeKind::CoYieldExpr, *k, *e);
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

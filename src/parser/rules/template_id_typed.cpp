@@ -120,6 +120,9 @@ bool brace_init_trailing_context(const Node& p, std::size_t i,
         case PunctuatorId::Caret:
         case PunctuatorId::LeftShift:
         case PunctuatorId::Less:
+        case PunctuatorId::LessOperator:
+        case PunctuatorId::GreaterOperator:
+        case PunctuatorId::RightShiftOperator:
         case PunctuatorId::LessEqual:
         case PunctuatorId::GreaterEqual:
         case PunctuatorId::Spaceship:
@@ -624,6 +627,11 @@ public:
                     // unfolded.
                     case PunctuatorId::Less:
                     case PunctuatorId::Greater:
+                    case PunctuatorId::LessOperator:
+                    case PunctuatorId::GreaterOperator:
+                    // #3369 — nor a shift: `K<X> << 4`.
+                    case PunctuatorId::LeftShift:
+                    case PunctuatorId::RightShiftOperator:
                     case PunctuatorId::Slash:
                     case PunctuatorId::Percent:
                     case PunctuatorId::Caret:
@@ -955,7 +963,7 @@ public:
         // declaration starts there), so `<` and `>` are comparisons — whatever the
         // arguments look like: `int(cb)` is also a functional cast, and
         // an argument that is only a type leaves no valid reading.
-        const bool operand_after = !empty_args && after
+        const bool operand_after = !opens_list(lt) && !empty_args && after
             && nm->kind == NodeKind::NameRef
             && (after->kind == NodeKind::NameRef
                 || after->kind == NodeKind::QualifiedName
@@ -1145,13 +1153,7 @@ public:
             // The closing token was `>>`; we consumed one `>` to
             // close ourselves and leave the other behind for the
             // outer template-id.
-            const Node& src = *peek(p, gt_idx);
-            auto gt_tok = std::make_unique<Node>();
-            gt_tok->kind = NodeKind::TokenPunct;
-            gt_tok->punct_id = PunctuatorId::Greater;
-            gt_tok->start_loc = src.start_loc;
-            gt_tok->end_loc = src.end_loc;
-            result.trailing = std::move(gt_tok);
+            result.trailing = second_half_of(*peek(p, gt_idx));
         }
         return result;
     }

@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -121,6 +122,9 @@ public:
             if (!is_expr_kind(item->kind)) break;
             off -= 2;
         }
+        // Nor the last declarator of a declaration whose type is a list
+        // still to be folded: `B<1 | 2> a, b;`.
+        if (follows_comma_after_raw_list(p, i)) return {};
         // Don't claim an `Expr ;` whose preceding live sibling is a
         // binary-op punctuator (`+`, `-`, `*`, …). The current Expr
         // is the right operand of a not-yet-folded binary-op chain;
@@ -145,6 +149,9 @@ public:
                         case PunctuatorId::RightShift:
                         case PunctuatorId::LogicalAnd:
                         case PunctuatorId::LogicalOr:
+                        case PunctuatorId::LessOperator:
+                        case PunctuatorId::GreaterOperator:
+                        case PunctuatorId::RightShiftOperator:
                         case PunctuatorId::Less:
                         case PunctuatorId::Greater:
                         case PunctuatorId::LessEqual:

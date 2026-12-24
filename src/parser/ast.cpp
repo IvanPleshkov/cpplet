@@ -550,7 +550,9 @@ std::string_view punct_spelling(PunctuatorId id) {
         case PunctuatorId::Star:         return "*";
         case PunctuatorId::Slash:        return "/";
         case PunctuatorId::Percent:      return "%";
+        case PunctuatorId::LessOperator:
         case PunctuatorId::Less:         return "<";
+        case PunctuatorId::GreaterOperator:
         case PunctuatorId::Greater:      return ">";
         case PunctuatorId::LessEqual:    return "<=";
         case PunctuatorId::GreaterEqual: return ">=";
@@ -562,6 +564,7 @@ std::string_view punct_spelling(PunctuatorId id) {
         case PunctuatorId::Pipe:         return "|";
         case PunctuatorId::Caret:        return "^";
         case PunctuatorId::LeftShift:    return "<<";
+        case PunctuatorId::RightShiftOperator:
         case PunctuatorId::RightShift:   return ">>";
         case PunctuatorId::Spaceship:    return "<=>";
         case PunctuatorId::Question:     return "?";
@@ -792,7 +795,8 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // `is_pack` on Capture nodes is repurposed as a by-ref marker
     // (rendered above as " &"); don't print the generic " pack" chip
     // for that case to avoid the duplicate "& pack" suffix.
-    if (n.is_pack && n.kind != NodeKind::Capture) out << " pack";
+    if (n.is_pack && n.kind != NodeKind::Capture
+        && n.kind != NodeKind::TokenPunct) out << " pack";
     // Slice-5 overload-resolution marker — `-> name@line:col` chip on
     // callee NameRefs / QualifiedNames that the overload pass tied
     // to a specific Declaration. The `@line:col` disambiguates when

@@ -821,6 +821,10 @@ std::string_view punctuator_id_name(PunctuatorId id) {
         case PunctuatorId::CatEars:          return "CatEars";
         case PunctuatorId::LeftSplice:       return "LeftSplice";
         case PunctuatorId::RightSplice:      return "RightSplice";
+        // Parser-internal, never on a lexed token.
+        case PunctuatorId::LessOperator:     return "Less";
+        case PunctuatorId::GreaterOperator:  return "Greater";
+        case PunctuatorId::RightShiftOperator: return "RightShift";
     }
     return "?";
 }

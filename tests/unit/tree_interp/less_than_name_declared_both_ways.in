@@ -1,0 +1,38 @@
+// A name declared both as a template and as a variable: a variable of an
+// enclosing block or parameter list hides the template.
+// names declared both ways
+template<int N> constexpr int x = N;
+template<class T> int count(T a) { return a; }
+namespace M { template<class T> struct size { static constexpr int v = 3; }; }
+int g(int x, int y) { return -x < y > -1; }
+int h(int count) { int y = 2, z = 0; bool a = -count < y > -z; return a; }
+struct S { template<int N> int get(int q) { return N + q; } int size; bool m(int w) { int size = 1; return size < 2 > (w); } };
+namespace F { int pick(int a) { return a; } template<class T> int pick(int a) { return a + (int)sizeof(T); }
+int use(int a) { return pick<char>(a) + pick(a); } }
+struct O { static int pick(int a) { return a; } template<int N> static int pick(int a) { return a + N; }
+    int q = pick<3>(4); int run(int a) { return pick<1>(a) > pick(a); } };
+int main() {
+    if (F::use(1) != 3 || O{}.q != 7 || O{}.run(2) != 1) return 70;
+    int r = -x<1> - 4;
+    if (r != -5) return 50;
+    if (g(1, 2) != 1) return 51;
+    if (h(1) != 1) return 52;
+    S s{1};
+    if (!s.m(0)) return 53;
+    if (s.get<1>(2) != 3) return 54;
+    if (s.size < 2) ; else return 55;
+    {
+        int x = 1, y = 2, z = 0;
+        bool a = -x < y > -z;
+        if (!a) return 56;
+        bool d[] = {x < y, z > (y)};
+        if (sizeof d != 2) return 57;
+        auto l = [&](int w) { return -x < y > -w; };
+        if (!l(0)) return 58;
+        for (int size = 0; -size < y > -z; ) { if (size < 1 > (z)) break; return 59; }
+    }
+    if (M::size<int>::v != 3) return 60;
+    if (x<2> + 1 != 3) return 61;
+    if (count<int>(4) != 4) return 62;
+    return 42;
+}

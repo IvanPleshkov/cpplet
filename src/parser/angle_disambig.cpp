@@ -50,6 +50,9 @@ bool operand_follows(PunctuatorId id) {
         case PunctuatorId::LogicalNot:
         case PunctuatorId::LogicalAnd:
         case PunctuatorId::LogicalOr:
+        case PunctuatorId::LessOperator:
+        case PunctuatorId::GreaterOperator:
+        case PunctuatorId::RightShiftOperator:
             return true;
         default:
             return false;
@@ -93,7 +96,7 @@ Match match_forward(const Node& p, std::size_t lt_idx,
         else if (depth == 1 && conditionals > 0 && is_punct(x, PunctuatorId::Colon)) --conditionals;
         if (is_punct(x, PunctuatorId::Less)) {
             ++depth;
-        } else if (depth == 1 && conditionals > 0
+        } else if (depth == 1 && conditionals > 0 && !rules::closes_list(x)
                    && (is_punct(x, PunctuatorId::Greater) || is_punct(x, PunctuatorId::RightShift))) {
             return m;
         } else if (is_punct(x, PunctuatorId::Greater)) {
@@ -233,6 +236,7 @@ bool in_expression_paren(const Node& p) {
 }
 
 bool comma_is_call_separator(const Node& p, std::size_t close_idx) {
+    if (rules::closes_list(p.children[close_idx].get())) return false;
     const Node* after = peek_next_alive(p, close_idx + 1);
     // #3215 — `(a < b, a > 0)`: no declarator is a literal, so the `>`
     // compares in any container.
@@ -300,6 +304,7 @@ bool slots_may_be_parameters(const Node& p) {
 bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
     const Node* lt = lt_idx < p.children.size() ? p.children[lt_idx].get() : nullptr;
     if (!is_punct(lt, PunctuatorId::Less)) return false;
+    if (rules::opens_list(lt)) return true;   // angle_roles.h
     const Node* head = peek_prev_alive(p, lt_idx);
     if (!head_matches(head, kHeadNameOrQualified)) return false;
     const Match m = match_forward(p, lt_idx, kFwdExpressionAngle);
@@ -352,6 +357,9 @@ bool argument_list_proof(const Node& p, std::size_t lt_idx, bool closes_two) {
                 case PunctuatorId::Pipe: case PunctuatorId::Caret:
                 case PunctuatorId::LogicalOr:
                 case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+                case PunctuatorId::LessOperator:
+                case PunctuatorId::GreaterOperator:
+                case PunctuatorId::LeftShift:
                 case PunctuatorId::Less: case PunctuatorId::LessEqual:
                 case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
                 case PunctuatorId::Assign: case PunctuatorId::Ellipsis:
@@ -425,6 +433,7 @@ bool proven_argument_list(const Node& p, std::size_t lt_idx) {
 }
 
 bool prefix_operand_is_template_id(const Node& p, std::size_t lt_idx) {
+    if (rules::opens_list(p.children[lt_idx].get())) return true;
     const Match m = match_forward(p, lt_idx, kFwdExpressionAngle);
     if (!m.matched) return false;
     return !is_punct(p.children[m.close_idx].get(), PunctuatorId::Greater)

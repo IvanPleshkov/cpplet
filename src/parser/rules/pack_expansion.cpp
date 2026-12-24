@@ -58,6 +58,7 @@ public:
                 || is_punct(head, PunctuatorId::LeftBrace)
                 || is_punct(head, PunctuatorId::Comma)
                 || is_punct(head, PunctuatorId::Less)
+                || is_punct(head, PunctuatorId::LessOperator)
                 || is_punct(head, PunctuatorId::Semicolon)
                 || is_punct(head, PunctuatorId::Assign);
             if (!global_scope_qualifier) return {};

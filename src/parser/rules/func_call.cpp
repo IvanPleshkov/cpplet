@@ -1,6 +1,7 @@
 #include "parser/rules/all.h"
 
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 #include "parser/rules/intrinsic_names.h"
 
@@ -297,6 +298,9 @@ public:
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
+        // `for (B<1 | 2> v(1), w(3); …)`: declarators of a declaration
+        // whose type is still to be folded (angle_roles.h).
+        if (operand_waits_for_list(p, i) || follows_comma_after_raw_list(p, i)) return {};
         // Only fire in horizontal source-order containers. Without
         // this, after `binary-op` folds `(a) + (b)` into a BinaryOp,
         // func-call sees `[ParenExpr, ParenExpr]` inside the BinaryOp

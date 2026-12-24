@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 #include <vector>
@@ -118,6 +119,8 @@ public:
         // tombstone (#314) — see the same guard in func-call.
         const Node* left_of_sub = (i > 0) ? peek(p, i, -1) : nullptr;
         if (left_of_sub && is_type_kind(left_of_sub->kind)) return {};
+        // `B<1 | 2> b[2], *p = b;`, `f<1 | 2>(3)[0]`.
+        if (operand_waits_for_list(p, i)) return {};
         // #3103 — the same type still raw: `decltype(x) b[2] = {4, 5};`.
         if (left_of_sub
             && (left_of_sub->kind == NodeKind::ParenGroup

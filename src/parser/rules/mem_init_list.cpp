@@ -77,6 +77,12 @@ public:
             j = index_alive_offset(p, j, 1);
         }
         if (slots.empty()) return {};
+        // `: A<1 | 2>(), V<B<1 | 4>>(), y(2)`: the next base is no name yet.
+        for (std::size_t k = j; k < p.children.size(); ++k) {
+            const Node* n = p.children[k].get();
+            if (opens_list(n)) return {};
+            if (n && (n->kind == NodeKind::Block || is_punct(n, PunctuatorId::Semicolon))) break;
+        }
 
         // Dry-run validation FIRST: a malformed args-wrap in slot N
         // would have us bail with {} after slots [0..N-1] had their

@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 #include "parser/angle_disambig.h"
 
@@ -97,6 +98,11 @@ public:
             && member->kind != NodeKind::TemplateId
             && member->kind != NodeKind::QualifiedName
             && member->kind != NodeKind::OperatorName) return {};
+        // `f<1 | 2>(4).m`: the object is the call.
+        if (operand_waits_for_list(p, i)) return {};
+        // `m.get1<P[4]>(1)`: the member is the template-id (angle_roles.h).
+        if (member->kind == NodeKind::NameRef && !pseudo_dtor
+            && opens_list(peek(p, i, member_off + 1))) return {};
         // #3110 — `m.get<P[4]>()`: a member NAME whose `<` closes into
         // an EMPTY call group is a member template called with no
         // arguments — `a < b > ()` has no comparison reading, `()` being

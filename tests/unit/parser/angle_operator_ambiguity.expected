@@ -42,23 +42,14 @@
     (Block
       (ReturnStmt
         (ParenExpr
-          (Ambiguous
-            (CallExpr
-              (TemplateId
-                (NameRef a)
-                (TemplateArgList
-                  (NameRef b)
-                  (NameRef c)))
-              (ArgList
-                (NameRef d)))
-            (CommaExpr
-              (BinaryOp <
-                (NameRef a)
-                (NameRef b))
-              (BinaryOp >
-                (NameRef c)
-                (ParenExpr
-                  (NameRef d)))))))))
+          (CommaExpr
+            (BinaryOp <
+              (NameRef a)
+              (NameRef b))
+            (BinaryOp >
+              (NameRef c)
+              (ParenExpr
+                (NameRef d))))))))
   (FuncDef
     (BuiltinType int)
     (NameRef tail)
@@ -74,22 +65,19 @@
         (NameRef c)))
     (Block
       (ReturnStmt
-        (BinaryOp &
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef a)
+            (NameRef b))
           (Ambiguous
-            (CallExpr
-              (TemplateId
-                (NameRef a)
-                (TemplateArgList
-                  (NameRef b)))
-              (ArgList
-                (NameRef c)))
-            (BinaryOp >
-              (BinaryOp <
-                (NameRef a)
-                (NameRef b))
+            (CastExpr
+              (NameRef c)
+              (UnaryOp &
+                (IntegerLit 3)))
+            (BinaryOp &
               (ParenExpr
-                (NameRef c))))
-          (IntegerLit 3)))))
+                (NameRef c))
+              (IntegerLit 3)))))))
   (FuncDef
     (BuiltinType int)
     (NameRef cast)
@@ -108,43 +96,22 @@
         (NameRef c)))
     (Block
       (ReturnStmt
-        (BinaryOp +
-          (NameRef x)
-          (Ambiguous
-            (CastExpr
-              (NameRef T)
-              (UnaryOp -
-                (Ambiguous
-                  (CallExpr
-                    (TemplateId
-                      (NameRef q)
-                      (TemplateArgList
-                        (NameRef b)))
-                    (ArgList
-                      (NameRef c)))
-                  (BinaryOp >
-                    (BinaryOp <
-                      (NameRef q)
-                      (NameRef b))
-                    (ParenExpr
-                      (NameRef c))))))
-            (BinaryOp -
-              (ParenExpr
-                (NameRef T))
+        (BinaryOp >
+          (BinaryOp <
+            (BinaryOp +
+              (NameRef x)
               (Ambiguous
-                (CallExpr
-                  (TemplateId
-                    (NameRef q)
-                    (TemplateArgList
-                      (NameRef b)))
-                  (ArgList
-                    (NameRef c)))
-                (BinaryOp >
-                  (BinaryOp <
-                    (NameRef q)
-                    (NameRef b))
+                (CastExpr
+                  (NameRef T)
+                  (UnaryOp -
+                    (NameRef q)))
+                (BinaryOp -
                   (ParenExpr
-                    (NameRef c))))))))))
+                    (NameRef T))
+                  (NameRef q))))
+            (NameRef b))
+          (ParenExpr
+            (NameRef c))))))
   (FuncDef
     (BuiltinType int)
     (NameRef builtin)

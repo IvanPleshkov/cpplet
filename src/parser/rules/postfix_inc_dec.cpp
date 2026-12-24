@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -23,6 +24,7 @@ public:
         // The member of a late-folding nested-name-specifier is not
         // a complete operand yet: X<decltype(e)>::n++.
         if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) return {};
+        if (operand_waits_for_list(p, i)) return {};
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::PlusPlus
             && op->punct_id != PunctuatorId::MinusMinus) return {};

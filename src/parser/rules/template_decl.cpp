@@ -62,13 +62,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     m.consumed = gt_idx + 1 - i;
     m.node = std::move(param_list);
     if (split_close) {
-        const Node& src = *peek(p, gt_idx);
-        auto gt_tok = std::make_unique<Node>();
-        gt_tok->kind = NodeKind::TokenPunct;
-        gt_tok->punct_id = PunctuatorId::Greater;
-        gt_tok->start_loc = src.start_loc;
-        gt_tok->end_loc = src.end_loc;
-        m.trailing = std::move(gt_tok);
+        m.trailing = second_half_of(*peek(p, gt_idx));
     }
     return m;
 }

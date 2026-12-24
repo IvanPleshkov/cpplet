@@ -1,0 +1,16 @@
+// A name the file declares nowhere, or declares both as a template and as
+// something else that lookup may find: both readings stay.
+int call(int c) { return u<b>(c); }
+int comma(int c) { return (u < b, c > (3)); }
+template<class T> int both(T t) { return 1; }
+namespace n { extern int both; }
+using namespace n;
+int either(int b, int c) { return both<b>(c); }
+// Decided by the declarations of the file.
+template<class T> int only(T t);
+int one(int b, int c) { return only<b>(c); }
+int other(int x, int b, int c) { return x<b>(c); }
+int local(int b, int c) { int both = 1; return both<b>(c); }
+// A parameter of another function hides no template.
+int elsewhere(int only) { return only < 2; }
+int two(int b, int c) { return only<b>(c); }

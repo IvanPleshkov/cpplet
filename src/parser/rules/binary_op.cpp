@@ -1,6 +1,7 @@
 #include "parser/rules/all.h"
 
 #include "parser/angle_disambig.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -134,6 +135,19 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        // The declarations of the names settled it (angle_roles.h): an angle
+        // of a list is no operator, and the right operand is a template-id.
+        if (opens_list(o) || closes_list(o) || opens_list(peek(p, i, 3))) return {};
+        // `t = s.g<1 | 2>(3)`: member-access waits for that template-id, and
+        // binds tighter than any operator.
+        if (is_punct(peek(p, i, 3), PunctuatorId::Dot)
+            || is_punct(peek(p, i, 3), PunctuatorId::Arrow)) return {};
+        // `template<size_t N = sizeof(T)>`: a parameter and its default.
+        // `B<1 | 2> a[2], *p = a;`: a declarator and its initializer.
+        if (is_assign_punct(o->punct_id)
+            && (closes_list(peek(p, i, 3)) || follows_comma_after_raw_list(p, i))) return {};
+        // `B<c ? 7 : 8>::v != 7`, `f<c ? 1 : 2>(3) != 4`.
+        if (operand_waits_for_list(p, i)) return {};
         // #2164 — the `>` that closes a still-unfolded template-head is
         // never a relational operator ([temp.param]/15: the first
         // non-nested `>` ends the template-parameter-list). A default
@@ -396,8 +410,7 @@ public:
             && is_assign_punct(next->punct_id)) {
             return {};
         }
-        if (next && next->kind == NodeKind::TokenPunct
-            && op_precedence(next->punct_id) > my_prec) {
+        if (infix_precedence(next) > my_prec) {
             // `>` after the right operand is normally a comparison
             // that should pull us into a higher-precedence chain;
             // but inside an unfolded template-arg list (`Tmpl <
@@ -696,7 +709,7 @@ public:
         }
 
         auto rep = fresh(NodeKind::BinaryOp, *l, *r);
-        rep->punct_id = o->punct_id;
+        rep->punct_id = spelled_punct(o->punct_id);
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};

@@ -1,0 +1,31 @@
+// #3371: a type that is a member of such a template-id, `B<1 | 2>::T* p = &l;`
+template<int N> struct B { int m = N; using T = long; template<int K> struct In { int q = N * 10 + K; using U = short; }; struct P { int a, b; }; };
+template<int N> using AL = B<N>; template<class T> struct V { T t{}; V() {} V(T a) : t(a) {} using value_type = T; };
+template<class T, int N> struct Ar { T d[N]; T& operator[](int i) { return d[i]; } using type = T; };
+B<1 | 2>::T gl = 5; B<1 | 2>::T gm(6), gn{7}; const B<1 | 4>::T ga[2] = {1, 2}, *gp = ga;
+typename B<1 | 2>::T fn(B<1 | 2>::T a, typename B<1 | 4>::T b = 3) { return a * b; }
+B<1 | 2>::In<1 | 4> gin; B<1 | 2>::In<1 | 4>::U gu = 3;
+struct D : B<1 | 2>, V<B<1 | 4>> { B<1 | 2>::T x = 4, y; D() : B<1 | 2>(), V<B<1 | 4>>(), y(2) {} B<1 | 2>::T f() const { return x * y; }  };
+template<int N> long g(typename B<N | 1>::T a) { typename B<N | 1>::T x = a, y(x), z[2] = {x, y}; return z[0] + z[1] + B<N | 1>{}.m; }
+int main() {
+  const int k = 2;
+  B<1 | 2>::T l = 5; typename B<k == 2>::T l2 = 6; const B<1 | 2>::T l3 = 7; if (l + l2 + l3 != 18) return 50;
+  B<1 | 2>::T a(5), b{6}, c[2] = {1, 2}, *d = c, e; e = 3; if (a + b + c[1] + *d + e != 17) return 51;
+  B<1 | 2>::T* p = &l; B<1 | 2>::T& r = l; B<1 | 2>::T *q = p, *s(p), **t = &q; if (*p + r + *q + *s + **t != 25) return 52;
+  if (gl + gm + gn + gp[1] != 20 || fn(4) != 12 || gin.q != 35 || gu != 3) return 53;
+  D x; if (x.f() != 8 || x.m != 3 || x.t.m != 5) return 54;
+  B<1 | 2>::In<0 | 1> i1, i2; B<1 | 2>::In<0 | 1> i3{}; if (i1.q != 31 || i3.q != i2.q) return 55;
+  V<B<1 | 2>> v; V<B<1 | 2>>::value_type w; V<V<B<1 | 2>>> vv; V<B<(k > 1)>> v3; if (v.t.m != 3 || w.m != 3 || vv.t.t.m != 3 || v3.t.m != 1) return 56;
+  Ar<int, k == 2 ? 3 : 4> ar{{1, 2, 3}}; Ar<B<1 | 2>, k * 2>::type el; if (ar[2] != 3 || sizeof(ar) != 12 || el.m != 3) return 57;
+  B<1 | 2>::P pp{1, 2}, pq = {3, 4}; if (pp.b + pq.a != 5) return 58;
+  for (B<1 | 2>::T j = 0; j < 3; ++j) l += j; if (l != 8) return 59;
+  if (B<1 | 2>::T j = 3; j == 3) l = 1; if (B<1 | 2>::T j = 0) return 60; if (l != 1) return 61;
+  auto la = [](B<1 | 2>::T y, B<1 | 2>::In<1 | 2>& z) -> B<1 | 2>::T { return y + z.q; }; B<1 | 2>::In<1 | 2> zz; if (la(1, zz) != 34) return 62;
+  using X = B<1 | 2>::T; typedef B<1 | 2>::In<1 | 2> Y; X x1 = 3; Y y1; if (x1 != 3 || y1.q != 33) return 63;
+  if (g<2>(4) != 11 || AL<1 | 2>{}.m != 3 || AL<1 | 2>::T(4) != 4 || static_cast<AL<1 | 2>::T>(5) != 5) return 64;
+  try { throw V<B<1 | 2>>(); } catch (V<B<1 | 2>>& ex) { if (ex.t.m != 3) return 65; }
+  B<1 | 2>::T n1 = 3, n2 = n1 + 1; int n3 = n2 > 3 ? 1 : 2; if (n1 + n2 + n3 != 8) return 66;
+  B<1 | 2>::template In<3> tm; B<1 | 2>::template In<1 | 2>::U tu = 2; if (tm.q != 33 || tu != 2) return 67;
+  if (B<1 | 2>::template In<1 | 4>{}.q != 35) return 68;
+  return 42;
+}

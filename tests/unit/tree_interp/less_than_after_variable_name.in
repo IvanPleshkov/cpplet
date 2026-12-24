@@ -1,0 +1,68 @@
+// #3344 #3312 #3215 #3137: a name that no template-declaration of the
+// translation unit declares is no template, and `<` after it compares
+// ([temp.names]/3), whatever follows the `>`.
+using T = int;
+int tail(int a, int b, int c) { return a < b > (c) & 3; }
+int tail2(int a, int b, int c) { return a < b > (c) + 3; }
+int tail3(int a, int b, int c) { return a < b > (c) * 3 | 4; }
+int cast(int x, int q, int b, int c) { return x + (T) - q < b > (c); }
+int comma(int a, int b, int c, int d) { return (a < b, c > (d)); }
+int neg(int a, int b, int c) { return a < b > (T) - c; }
+int ga = 1, gb = 2, gc = 1, gd = 0;
+struct St { static int t; };
+int St::t = ga < gb | gc > ::gd;
+template <class A> constexpr int vt = 3;
+struct Ag { bool a, b; };
+struct Vc { int r; Vc(bool a, bool b) : r(a * 10 + b) {} };
+struct P { int n; P* next; int f(int v) { return n + v; } };
+int mem(P* p, P q, int k) { return p->n < k > (q).n; }
+int mem2(P* p, P q, int k) { return p->next->n < k > q.f(1) && q.n < p->f(2) == true; }
+int two(bool a, bool b) { return a * 10 + b; }
+int three(int a, int b, int c) { return a * 100 + b * 10 + c; }
+int main() {
+    if (tail(1, 2, 0) != 1 || tail(2, 1, 0) != 0) return 50;
+    if (tail2(1, 2, -3) != 1 || tail2(1, 2, 0) != 0) return 51;
+    if (tail3(1, 2, 0) != 5 || tail3(2, 1, 0) != 4) return 52;
+    if (cast(5, 1, 9, 0) != 1 || cast(5, 1, 3, 0) != 0) return 53;
+    if (comma(1, 2, 3, 4) != 0 || comma(1, 2, 4, 3) != 1) return 54;
+    if (neg(1, 2, 1) != 1 || neg(1, 2, -1) != 0) return 55;
+    P z{0, nullptr}, y{3, &z};
+    if (mem(&y, z, 4) != 1 || mem(&y, y, 4) != 0) return 56;
+    if (mem2(&y, z, 4) != 0 || mem2(&y, P{-1, nullptr}, 4) != 1) return 57;
+    int a = 1, b = 2, c = 3, d = 4;
+    if (two(a < b, c > (d)) != 10 || two(a < b, d > c) != 11) return 58;
+    if (three(a < b, 7 > (c), 5) != 115) return 59;
+    int e[] = {a < b, c > (d), a < b > c, (a < b, c > d), a < b ? c > (d) : c >> (a)};
+    if (sizeof e != 5 * sizeof(int) || e[0] != 1 || e[1] || e[2] || e[3] || e[4]) return 60;
+    int arr[4] = {4, 3, 2, 1};
+    if (arr[a < b] != 3 || arr[a < b > (c)] != 4 || arr[a < b > -c] != 3) return 61;
+    int s = a < b >> a; if (s != 0) return 62;
+    s = a < b << a > (c); if (s != 0) return 63;
+    s = a < b > ~c; if (s != 1) return 64;
+    s = a < b > !c; if (s != 1) return 65;
+    s = a < b > *arr; if (s != 0) return 66;
+    int z0 = 0;
+    // a prefix operator after the `>` (#3344)
+    bool p1 = -a < b > -z0, p2 = !a < b > +z0, p3 = ~a < b > ~z0;
+    if (!p1 || !p2 || !p3) return 70;
+    if (-a < b > -z0) ; else return 71;
+    // an initializer list of two comparisons (#3312)
+    bool l1[] = {a < b, c > (d)};
+    int l2[] = {5, a < b, c > (d), 7};
+    Ag g1{a < b, c > (d)}, g2(a < b, c > (d));
+    Vc v1(a < b, c > (d)), v2{a < b, d > (c)};
+    if (sizeof l1 != 2 || sizeof l2 != 4 * sizeof(int)) return 72;
+    if (!g1.a || g1.b || !g2.a || g2.b || v1.r != 10 || v2.r != 11) return 73;
+    // #3215
+    bool c3 = a < b > ::vt<int>;
+    int w = (int)a < b > z0;
+    if (c3 || w != 1 || St::t != 1) return 74;
+    bool r = (a < b, d = 9, a > 0);
+    if (!r || d != 9) return 75;
+    if (a < b > ++z0) return 76;
+    while (a < b > z0) return 77;
+    // #3137
+    bool m1 = (y.n < c > d);
+    if (m1) return 78;
+    return 42;
+}

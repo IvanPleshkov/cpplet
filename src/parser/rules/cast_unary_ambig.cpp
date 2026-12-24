@@ -104,6 +104,7 @@ bool is_unary_only_punct(PunctuatorId pid) {
 bool sign_operand_tail_pending(const Node& p, std::size_t i, bool binary_tail = true) {
     const Node* after = peek(p, i, 3);
     if (!after) return false;
+    if (opens_list(after)) return true;
     if (is_punct(after, PunctuatorId::Less)
         && angle::match_forward(p, index_alive_offset(p, i, 3),
              angle::kFwdBinaryOpArgList).matched) return true;

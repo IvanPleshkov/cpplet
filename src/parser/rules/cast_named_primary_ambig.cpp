@@ -62,7 +62,8 @@ bool rule_would_match(const Node& p, std::size_t i) {
     const Node* after_rhs = peek(p, i, 2);
     if (after_rhs && after_rhs->kind == NodeKind::TokenPunct
         && (after_rhs->punct_id == PunctuatorId::Dot
-             || after_rhs->punct_id == PunctuatorId::Arrow)) {
+             || after_rhs->punct_id == PunctuatorId::Arrow
+             || opens_list(after_rhs))) {   // `(T)vt<1 | 2>`
         return false;
     }
     // CB-202: same precedence concern for call / subscript /
@@ -195,6 +196,17 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     const Node* rhs = peek(p, i, 1);
     if (!rhs) return false;
     const Node* after_rhs = peek(p, i, 2);
+
+    // `(T)vt<1 | 2>`, `(T)s.g<1 | 2>(3)`: the operand's template-id waits for
+    // its arguments (angle_roles.h).
+    if (is_expr_kind(rhs->kind)) {
+        long at = 2;
+        while (is_punct(peek(p, i, at), PunctuatorId::Dot)
+               || is_punct(peek(p, i, at), PunctuatorId::Arrow)) {
+            at += is_kw(peek(p, i, at + 1), KeywordId::Template) ? 3 : 2;
+        }
+        if (opens_list(peek(p, i, at))) return true;
+    }
 
     // #1282 — the same theft one level of NESTING deeper. A cast operand
     // is itself a cast-expression ([expr.cast]/4), so in

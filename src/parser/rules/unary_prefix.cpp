@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 #include "parser/angle_disambig.h"
 
@@ -49,6 +50,9 @@ public:
             || is_punct(after, PunctuatorId::MinusMinus)) {
             return {};
         }
+        // `*s.g<1 | 2>()`: member-access waits for the template-id.
+        if (is_punct(after, PunctuatorId::Dot)
+            || is_punct(after, PunctuatorId::Arrow)) return {};
         // While a named cast is waiting for its postfix operand, keep
         // the operator available for both its cast and binary readings.
         const auto group_idx = index_alive_offset(p, i, -1);
@@ -65,6 +69,9 @@ public:
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Ellipsis)) {
             return {};
         }
+        // The list of a template-id that is not folded yet (angle_roles.h):
+        // `vt<1 | 2> * n`, `B<1 | 2>& r`.
+        if (follows_operand_with_raw_list(p, i)) return {};
         // `B<1 | 2>* p;`, `B<N + 1>& f();`: the argument is still
         // unfolded, so the type in front is not there yet (#3242).
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Greater)) {

@@ -1,5 +1,7 @@
 #include "parser/parser.h"
 
+#include "parser/angle_roles.h"
+
 #include "parser/angle_disambig.h"
 #include "parser/driver.h"
 #include "parser/pipeline.h"
@@ -1310,6 +1312,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                                 case PunctuatorId::Question:
                                 case PunctuatorId::Equal:
                                 case PunctuatorId::NotEqual:
+                                case PunctuatorId::LessOperator:
+                                case PunctuatorId::GreaterOperator:
+                                case PunctuatorId::RightShiftOperator:
                                 case PunctuatorId::Less:
                                 case PunctuatorId::LessEqual:
                                 case PunctuatorId::GreaterEqual:
@@ -2231,18 +2236,21 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->end_loc = tokens.back().location;
     }
     reset_anon_tag_identities();
+    std::vector<NodePtr> leaves;
+    leaves.reserve(tokens.size());
     for (std::size_t ti = 0; ti < tokens.size(); ++ti) {
         const Token& tok = tokens[ti];
         if (tok.kind == TokenKind::EndOfFile) continue;
-        root->children.push_back(wrap_token_as_node(tok));
+        leaves.push_back(wrap_token_as_node(tok));
         if (opts.anon_tag_identity != nullptr) {
             const auto it = opts.anon_tag_identity->find(ti);
             if (it != opts.anon_tag_identity->end()) {
-                note_anon_tag_identity(root->children.back().get(),
-                                       it->second);
+                note_anon_tag_identity(leaves.back().get(), it->second);
             }
         }
     }
+    angle::mark_angle_roles(leaves);
+    for (auto& leaf : leaves) root->children.push_back(std::move(leaf));
 
     // #298 — refuse over-nested input up front and hand back the flat
     // token tree. The caller must check `has_fatal()`; see ParserOptions.

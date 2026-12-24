@@ -1,0 +1,19 @@
+// #3137: a member template called with an array of a class as its argument,
+// inside parentheses and behind other operators, is a call, not `m.get1 < P`.
+struct P { int v; };
+struct M { template<class T> int get1(int k) { return sizeof(T) / sizeof(P) + k; } };
+struct D { int get2; };
+int main() {
+    M m;
+    M* p = &m;
+    int r = (m.get1<P[4]>(1));
+    if (r != 5) return 50;
+    int s = (p->get1<P[4]>(2));
+    if (s != 6) return 51;
+    if ((m.get1<P[2]>(1)) + (p->get1<P[3]>(1)) != 7) return 52;
+    int P2[5] = {0, 0, 0, 0, 3};
+    D d{2};
+    bool c = (d.get2 < P2[4] > (0));
+    if (!c) return 53;
+    return 42;
+}

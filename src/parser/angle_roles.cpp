@@ -1,0 +1,739 @@
+#include "parser/angle_roles.h"
+
+#include "parser/rule_helpers.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace angle {
+
+namespace {
+
+using rules::is_kw;
+using rules::is_punct;
+
+constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+
+bool is_id(const Node* n) { return n && n->kind == NodeKind::TokenId; }
+
+bool is_class_key(const Node* n) {
+    return is_kw(n, KeywordId::Class) || is_kw(n, KeywordId::Struct)
+        || is_kw(n, KeywordId::Union) || is_kw(n, KeywordId::Enum);
+}
+
+// A keyword that ends a decl-specifier-seq in front of a declarator-id.
+bool is_type_keyword(const Node* n) {
+    return n && n->kind == NodeKind::TokenKw
+        && (rules::is_type_kw(n->keyword_id)
+            || rules::is_type_modifier_kw(n->keyword_id)
+            || n->keyword_id == KeywordId::Auto);
+}
+
+bool is_literal(const Node* n) {
+    if (!n) return false;
+    switch (n->kind) {
+        case NodeKind::TokenIntLit: case NodeKind::TokenFloatLit:
+        case NodeKind::TokenCharLit: case NodeKind::TokenStringLit:
+            return true;
+        default:
+            return is_kw(n, KeywordId::This) || is_kw(n, KeywordId::True)
+                || is_kw(n, KeywordId::False) || is_kw(n, KeywordId::Nullptr);
+    }
+}
+
+class Marker {
+public:
+    explicit Marker(const std::vector<NodePtr>& tokens) : t_(tokens), n_(tokens.size()) {}
+
+    void run() {
+        if (!pair_brackets()) return;
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (is_kw(at(i), KeywordId::Template)
+                && is_punct(at(i + 1), PunctuatorId::Less)) {
+                note_template_declaration(i);
+            } else if (is_kw(at(i), KeywordId::Auto)) {
+                note_abbreviated_template(i);
+            }
+        }
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (is_id(at(i)) && !declared_by_template_.count(i)
+                && declares_something_else(i))
+                others_[at(i)->text].push_back(reach_of(i));
+        }
+        assign_roles();
+    }
+
+private:
+    enum class Role { Unknown, Opener, Operator };
+
+    // A declaration at `at`, and the tokens where a name may find it.
+    struct Declared {
+        std::size_t at, from, to;
+    };
+
+    Node* at(std::size_t i) const { return i < n_ ? t_[i].get() : nullptr; }
+    Node* before(std::size_t i, std::size_t k = 1) const {
+        return i >= k ? t_[i - k].get() : nullptr;
+    }
+
+    // `match_[i]`: the partner of the bracket at i. `open_[i]`: the
+    // innermost bracket around i. False on unbalanced input.
+    bool pair_brackets() {
+        match_.assign(n_, kNone);
+        open_.assign(n_, kNone);
+        std::vector<std::size_t> stack;
+        for (std::size_t i = 0; i < n_; ++i) {
+            const Node* n = at(i);
+            open_[i] = stack.empty() ? kNone : stack.back();
+            if (!n || n->kind != NodeKind::TokenPunct) continue;
+            PunctuatorId opener = PunctuatorId::Invalid;
+            switch (n->punct_id) {
+                case PunctuatorId::LeftParen: case PunctuatorId::LeftBracket:
+                case PunctuatorId::LeftBrace:
+                    stack.push_back(i);
+                    continue;
+                case PunctuatorId::RightParen: opener = PunctuatorId::LeftParen; break;
+                case PunctuatorId::RightBracket: opener = PunctuatorId::LeftBracket; break;
+                case PunctuatorId::RightBrace: opener = PunctuatorId::LeftBrace; break;
+                default: continue;
+            }
+            if (stack.empty() || !is_punct(at(stack.back()), opener)) return false;
+            match_[i] = stack.back();
+            match_[stack.back()] = i;
+            stack.pop_back();
+            open_[i] = stack.empty() ? kNone : stack.back();
+        }
+        return stack.empty();
+    }
+
+    bool is_open_bracket(std::size_t i) const {
+        return match_[i] != kNone && match_[i] > i;
+    }
+
+    // `name` may be a template's; `where` is a token of its declaration.
+    void note_template(std::string_view name, std::size_t where) {
+        templates_.insert(name);
+        const std::size_t o = open_[where];
+        if (o != kNone && !is_namespace_brace(o)) member_templates_.insert(name);
+    }
+
+    bool is_namespace_brace(std::size_t o) const {
+        if (!is_punct(at(o), PunctuatorId::LeftBrace)) return false;
+        for (std::size_t k = o; k-- > 0;) {
+            const Node* n = at(k);
+            if (is_kw(n, KeywordId::Namespace)) return true;
+            if (n->kind == NodeKind::TokenStringLit) return true;   // extern "C"
+            if (is_punct(n, PunctuatorId::RightBracket)) k = match_[k];
+            else if (!is_id(n) && !is_punct(n, PunctuatorId::ScopeResolution)
+                     && !is_kw(n, KeywordId::Inline)) return false;
+        }
+        return false;
+    }
+
+    // `struct [[a]] S : B<1> {`, not `S s{`.
+    bool is_class_brace(std::size_t o) const {
+        if (!is_punct(at(o), PunctuatorId::LeftBrace)) return false;
+        for (std::size_t k = o; k-- > 0;) {
+            const Node* n = at(k);
+            if (is_class_key(n)) return true;
+            if (is_punct(n, PunctuatorId::Semicolon) || is_punct(n, PunctuatorId::Assign)) return false;
+            if (match_[k] == kNone) continue;
+            if (is_open_bracket(k) || is_punct(n, PunctuatorId::RightBrace)) return false;
+            k = match_[k];
+        }
+        return false;
+    }
+
+    void collect(std::size_t from, std::size_t to, std::size_t where) {
+        for (std::size_t k = from; k < to; ++k)
+            if (is_id(at(k))) note_template(at(k)->text, where);
+    }
+
+    // `template < … > declaration`: every name that could be the one it
+    // declares joins `templates_`. The set may only be too large: a name in
+    // it that is no template costs a decision, a template that is missing
+    // from it would be read as a variable. The exact declarator-id, where
+    // the declaration shows it, does not count as a declaration of anything
+    // else.
+    void note_template_declaration(std::size_t i) {
+        std::size_t k = i + 2;
+        int depth = 1;
+        for (; k < n_ && depth > 0; ++k) {
+            if (match_[k] != kNone) {
+                if (!is_open_bracket(k)) return;
+                collect(k, match_[k], i);
+                k = match_[k];
+                continue;
+            }
+            if (is_punct(at(k), PunctuatorId::Semicolon)) return;
+            if (is_punct(at(k), PunctuatorId::Less)) {
+                // `int N = sizeof(T) < 4`, `bool = 3 < N`: no list.
+                if (is_id(before(k)) || is_kw(before(k), KeywordId::Template)
+                    || (before(k) && before(k)->kind == NodeKind::TokenKw)) ++depth;
+            } else if (is_punct(at(k), PunctuatorId::Greater)) {
+                --depth;
+            } else if (is_punct(at(k), PunctuatorId::RightShift)) {
+                depth -= 2;
+            } else if (is_id(at(k))) {
+                // The end of the head is a guess when a default compares.
+                if (names_a_parameter(k)) template_parameters_.insert(k);
+                else note_template(at(k)->text, i);
+            }
+        }
+        bool constrained = false;
+        std::size_t declarator = kNone;   // the last name outside `<…>`
+        depth = 0;
+        for (; k < n_; ++k) {
+            const Node* x = at(k);
+            if (is_kw(x, KeywordId::Requires)) constrained = true;
+            if (is_kw(x, KeywordId::Operator)) return;
+            if (is_id(x)) {
+                note_template(x->text, i);
+                if (depth <= 0) declarator = k;
+                continue;
+            }
+            if (is_class_key(x) && depth <= 0) {
+                std::size_t name = k + 1;
+                while (name < n_ && match_[name] != kNone && is_open_bracket(name))
+                    name = match_[name] + 1;      // `struct [[a]] S`
+                if (is_id(at(name)) && (is_punct(at(name + 1), PunctuatorId::LeftBrace)
+                                        || is_punct(at(name + 1), PunctuatorId::Semicolon)
+                                        || is_punct(at(name + 1), PunctuatorId::Colon)
+                                        || is_punct(at(name + 1), PunctuatorId::Comma)
+                                        || is_punct(at(name + 1), PunctuatorId::Greater)
+                                        || is_punct(at(name + 1), PunctuatorId::Assign)
+                                        || is_id(at(name + 1))))
+                    declared_by_template_.insert(name);
+                continue;
+            }
+            if (is_punct(x, PunctuatorId::Less)) { ++depth; continue; }
+            if (is_punct(x, PunctuatorId::Greater)) { --depth; continue; }
+            if (is_punct(x, PunctuatorId::RightShift)) { depth -= 2; continue; }
+            if (match_[k] != kNone) {
+                if (!is_open_bracket(k)) return;
+                const std::size_t close = match_[k];
+                if (is_punct(x, PunctuatorId::LeftBrace)) {
+                    // The body of a requires-expression, or the end.
+                    if (!is_requires_body(k)) {
+                        note_declarator(declarator, k);
+                        return;
+                    }
+                    k = close;
+                    continue;
+                }
+                const bool more = is_punct(at(close + 1), PunctuatorId::LeftParen)
+                    || is_punct(at(close + 1), PunctuatorId::LeftBracket);
+                const bool named = (is_id(before(k)) && !is_intrinsic(before(k)))
+                    || is_punct(before(k), PunctuatorId::Greater);
+                if (depth <= 0) note_declarator(declarator, k);
+                // The parameters: what follows declares nothing. `T (*f(T))[2]`
+                // and `T (f)(T)` have the name inside their first group.
+                if (is_punct(x, PunctuatorId::LeftParen) && !constrained && !more
+                    && depth <= 0 && named) return;
+                collect(k, close, i);
+                k = close;
+                continue;
+            }
+            if (is_punct(x, PunctuatorId::Semicolon)
+                || (is_punct(x, PunctuatorId::Assign) && depth <= 0)
+                || (is_punct(x, PunctuatorId::Colon) && !constrained)) {
+                note_declarator(declarator, k);
+                return;
+            }
+        }
+    }
+
+    void note_declarator(std::size_t name, std::size_t end) {
+        if (name != kNone && name + 1 == end
+            && !is_punct(before(name), PunctuatorId::ScopeResolution))
+            declared_by_template_.insert(name);
+    }
+
+    static bool is_intrinsic(const Node* n) {
+        return is_id(n) && n->text.size() > 2 && n->text.substr(0, 2) == "__";
+    }
+
+    // `class T`, `typename... Ts`, `int N` in a template-parameter-list.
+    bool names_a_parameter(std::size_t k) const {
+        const Node* next = at(k + 1);
+        if (!is_punct(next, PunctuatorId::Comma) && !is_punct(next, PunctuatorId::Greater)
+            && !is_punct(next, PunctuatorId::RightShift)
+            && !is_punct(next, PunctuatorId::Assign)) return false;
+        const Node* prev = before(k);
+        if (is_punct(prev, PunctuatorId::Ellipsis)) prev = before(k, 2);
+        const Node* head = is_punct(before(k), PunctuatorId::Ellipsis) ? before(k, 3) : before(k, 2);
+        if (is_punct(head, PunctuatorId::Greater)) return false;  // `template<class> class TT`
+        return is_kw(prev, KeywordId::Class) || is_kw(prev, KeywordId::Typename)
+            || is_type_keyword(prev);
+    }
+
+    // [dcl.fct]/22: `void f(auto x)` declares a template.
+    void note_abbreviated_template(std::size_t i) {
+        for (std::size_t o = open_[i]; o != kNone; o = open_[o]) {
+            if (!is_punct(at(o), PunctuatorId::LeftParen)) return;
+            if (is_id(before(o))) note_template(before(o)->text, o);
+            // `void (f)(auto x)`
+            if (is_punct(before(o), PunctuatorId::RightParen)) collect(match_[o - 1], o, o);
+        }
+    }
+
+    // May the name at `i` be a declaration's, other than a template's?
+    // Again too many is the safe side.
+    bool declares_something_else(std::size_t i) const {
+        const Node* prev = before(i);
+        const Node* next = at(i + 1);
+        if (!prev) return false;
+        if (is_class_key(prev) || is_kw(prev, KeywordId::Typename)
+            || is_kw(prev, KeywordId::Namespace) || is_kw(prev, KeywordId::Using))
+            return !is_punct(next, PunctuatorId::Less)
+                && !is_punct(next, PunctuatorId::ScopeResolution);
+        if (!next) return false;
+        if (next->kind == NodeKind::TokenPunct) {
+            switch (next->punct_id) {
+                case PunctuatorId::Assign: case PunctuatorId::Semicolon:
+                case PunctuatorId::Comma: case PunctuatorId::RightParen:
+                case PunctuatorId::LeftParen: case PunctuatorId::LeftBrace:
+                case PunctuatorId::RightBrace: case PunctuatorId::LeftBracket:
+                case PunctuatorId::RightBracket: case PunctuatorId::Colon:
+                case PunctuatorId::Greater: case PunctuatorId::RightShift:
+                    break;
+                default:
+                    return false;
+            }
+        } else if (!(is_id(next) && next->text == "__attribute__")
+                   && !(is_kw(next, KeywordId::Asm))) {
+            return false;
+        }
+        const bool calls = is_punct(next, PunctuatorId::LeftParen)
+            || is_punct(next, PunctuatorId::LeftBrace);
+        if (is_id(prev)) return true;
+        if (is_type_keyword(prev) || is_kw(prev, KeywordId::Const)
+            || is_kw(prev, KeywordId::Volatile)) return true;
+        if (prev->kind != NodeKind::TokenPunct) return false;
+        switch (prev->punct_id) {
+            case PunctuatorId::Greater: case PunctuatorId::RightShift:
+            case PunctuatorId::Star: case PunctuatorId::Amp:
+            case PunctuatorId::LogicalAnd: case PunctuatorId::Ellipsis:
+            case PunctuatorId::RightParen: case PunctuatorId::RightBracket:
+                return true;
+            case PunctuatorId::Comma:
+                return !stands_in_argument_list(i);
+            case PunctuatorId::LeftParen: case PunctuatorId::LeftBracket:
+            case PunctuatorId::LeftBrace: case PunctuatorId::RightBrace:
+                return !calls;
+            default:
+                return false;
+        }
+    }
+
+    // `int a, b;` declares `b`, `X<a, b>` does not: no declarator list
+    // reaches a `>` before an initializer or its end.
+    bool stands_in_argument_list(std::size_t i) const {
+        int depth = 0;
+        for (std::size_t k = i + 1; k < n_; ++k) {
+            const Node* x = at(k);
+            if (is_id(x) || is_type_keyword(x) || is_kw(x, KeywordId::Const)) continue;
+            if (match_[k] != kNone) {
+                if (!is_open_bracket(k) || is_punct(x, PunctuatorId::LeftBrace)) return false;
+                k = match_[k];
+                continue;
+            }
+            if (is_punct(x, PunctuatorId::Less)) ++depth;
+            else if (is_punct(x, PunctuatorId::Greater)) --depth;
+            else if (is_punct(x, PunctuatorId::RightShift)) depth -= 2;
+            else if (!is_punct(x, PunctuatorId::Comma) && !is_punct(x, PunctuatorId::Star)
+                     && !is_punct(x, PunctuatorId::Amp) && !is_punct(x, PunctuatorId::LogicalAnd)
+                     && !is_punct(x, PunctuatorId::ScopeResolution)
+                     && !is_punct(x, PunctuatorId::Ellipsis)) return false;
+            if (depth < 0) return true;
+        }
+        return false;
+    }
+
+    // ---- a name declared both ways -----------------------------------
+
+    // Is the name at `i`, a member of `others_`, surely declared there as
+    // something with block scope (`T x = 1;`, `const T& x)`, `auto [x, y]`)?
+    bool surely_declares(std::size_t i) const {
+        const Node* prev = before(i);
+        if (is_punct(at(i + 1), PunctuatorId::Greater)
+            || is_punct(at(i + 1), PunctuatorId::RightShift)) return false;
+        if (is_id(prev) || is_type_keyword(prev)) return true;
+        const bool in_parens = open_[i] != kNone
+            && is_punct(at(open_[i]), PunctuatorId::LeftParen);
+        std::size_t k = i;
+        while (is_punct(before(k), PunctuatorId::Amp) || is_punct(before(k), PunctuatorId::Star)
+               || is_punct(before(k), PunctuatorId::LogicalAnd)
+               || is_kw(before(k), KeywordId::Const)) --k;
+        if (k == i) return false;
+        if (is_type_keyword(before(k))) return true;
+        // `const T& x`
+        return is_id(before(k)) && is_kw(before(k, 2), KeywordId::Const) && !in_parens;
+    }
+
+    enum class BraceKind {
+        Function,    // the body after `name ( … )`
+        Statement,   // a compound statement, a lambda's body, a braced list
+        Other,       // of a class, an enumeration, a namespace, or not known
+    };
+    struct Brace {
+        BraceKind kind = BraceKind::Other;
+        std::size_t group = kNone;   // the parentheses in front of it
+    };
+
+    Brace brace_at(std::size_t o) const {
+        std::size_t head = o;
+        while (head > 0 && (is_kw(at(head - 1), KeywordId::Const)
+                            || is_kw(at(head - 1), KeywordId::Noexcept)
+                            || is_kw(at(head - 1), KeywordId::Mutable))) --head;
+        Brace b;
+        if (is_punct(before(head), PunctuatorId::RightParen)) {
+            b.group = match_[head - 1];
+            const Node* intro = before(b.group);
+            if (is_kw(intro, KeywordId::If) || is_kw(intro, KeywordId::For)
+                || is_kw(intro, KeywordId::While) || is_kw(intro, KeywordId::Switch)
+                || is_kw(intro, KeywordId::Constexpr) || is_kw(intro, KeywordId::Catch)
+                || is_punct(intro, PunctuatorId::RightBracket)) {   // a lambda
+                b.kind = BraceKind::Statement;
+            } else if ((is_id(intro) && !is_intrinsic(intro))
+                       || is_kw(before(b.group, 2), KeywordId::Operator)
+                       || is_kw(before(b.group, 3), KeywordId::Operator)) {
+                b.kind = BraceKind::Function;
+            }
+            return b;
+        }
+        const Node* intro = before(o);
+        if (is_punct(intro, PunctuatorId::Semicolon)
+            || is_punct(intro, PunctuatorId::LeftBrace)
+            || is_punct(intro, PunctuatorId::RightBrace)
+            || is_kw(intro, KeywordId::Else) || is_kw(intro, KeywordId::Do)
+            || is_kw(intro, KeywordId::Try)
+            || is_punct(intro, PunctuatorId::Colon)
+            || (is_punct(intro, PunctuatorId::RightBracket)      // not `[[a]] {`
+                && !is_punct(before(o, 2), PunctuatorId::RightBracket))
+            // the braces of an initializer list
+            || is_punct(intro, PunctuatorId::Assign)
+            || is_punct(intro, PunctuatorId::Comma)
+            || is_punct(intro, PunctuatorId::LeftParen)
+            || is_kw(intro, KeywordId::Return)) b.kind = BraceKind::Statement;
+        return b;
+    }
+
+    // Where can a name find the declaration at `d`? A parameter in its
+    // function or template, a local variable in the rest of its block, anything else
+    // from its scope's start to the end of the file: a class is a base, a
+    // namespace is nominated by a using-directive. Too far is the safe side.
+    Declared reach_of(std::size_t d) const {
+        if (template_parameters_.count(d)) return {d, d, end_of_declaration(d + 1)};
+        std::size_t o = open_[d];
+        while (o != kNone && is_punct(at(o), PunctuatorId::LeftBracket)) o = open_[o];  // auto [x, y]
+        if (o == kNone) return {d, d, n_};
+        if (is_punct(at(o), PunctuatorId::LeftBrace)) {
+            if (brace_at(o).kind == BraceKind::Other) return {d, o, n_};
+            return {d, d, match_[o]};
+        }
+        // `int (*x)[2]`, `int (x)`: a declarator in parentheses, declared
+        // where those stand.
+        std::size_t k = d;
+        while (is_punct(before(k), PunctuatorId::Amp) || is_punct(before(k), PunctuatorId::Star)
+               || is_punct(before(k), PunctuatorId::LogicalAnd)
+               || is_kw(before(k), KeywordId::Const)) --k;
+        if (k == 0 || k - 1 == o || is_punct(before(k), PunctuatorId::ScopeResolution)) {
+            Declared outer = reach_of(o);
+            outer.at = d;
+            return outer;
+        }
+        return {d, o, end_of_declaration(match_[o] + 1)};
+    }
+
+    // The end of the body or of the statement whose tokens go on at `k`.
+    std::size_t end_of_declaration(std::size_t k) const {
+        for (; k < n_; ++k) {
+            const Node* x = at(k);
+            if (is_punct(x, PunctuatorId::Semicolon)) {
+                if (!is_kw(at(k + 1), KeywordId::Else)) break;
+            } else if (match_[k] != kNone) {
+                if (!is_open_bracket(k)) break;
+                const std::size_t open = k;
+                k = match_[k];
+                if (!is_punct(x, PunctuatorId::LeftBrace) || is_requires_body(open)) continue;
+                // `: a{1} {`, `} else {`, `} catch (`
+                const Node* next = at(k + 1);
+                if (next && !is_kw(next, KeywordId::Else) && !is_kw(next, KeywordId::Catch)
+                    && (next->kind != NodeKind::TokenPunct
+                        || is_punct(next, PunctuatorId::Semicolon)
+                        || is_punct(next, PunctuatorId::RightBrace))) break;
+            }
+        }
+        return k;
+    }
+
+    // `requires { … }`, `requires (T x) { … }`
+    bool is_requires_body(std::size_t brace) const {
+        if (is_punct(before(brace), PunctuatorId::RightParen)) brace = match_[brace - 1];
+        return is_kw(before(brace), KeywordId::Requires);
+    }
+
+    // Is a variable of this name declared in a block around `i`, or as a
+    // parameter of the function `i` stands in, before it? Walks out through
+    // the compound statements of one function body only: past those stand
+    // classes with bases and namespaces with using-directives.
+    bool hidden_by_local(std::size_t i) const {
+        const auto it = others_.find(at(i)->text);
+        if (it == others_.end()) return false;
+        const auto declared_in = [&](std::size_t bracket, bool block) {
+            auto d = std::lower_bound(it->second.begin(), it->second.end(), bracket,
+                                      [](const Declared& e, std::size_t b) { return e.at < b; });
+            for (; d != it->second.end() && d->at < i; ++d) {
+                if (open_[d->at] != bracket) continue;
+                // Outside a block `int count(int);` may be one of several
+                // functions, a template among them.
+                if (surely_declares(d->at)
+                    && (block || !is_punct(at(d->at + 1), PunctuatorId::LeftParen))) return true;
+            }
+            return false;
+        };
+        for (std::size_t o = open_[i]; o != kNone; o = open_[o]) {
+            if (!is_punct(at(o), PunctuatorId::LeftBrace)) {
+                // `for (int x = 0; x < y; …)`
+                if (declared_in(o, false)) return true;
+                continue;
+            }
+            const Brace brace = brace_at(o);
+            const std::size_t group = brace.group;
+            const bool inside_function = brace.kind == BraceKind::Statement;
+            if (declared_in(o, brace.kind != BraceKind::Other)) return true;
+            if (group != kNone && declared_in(group, false)) return true;
+            if (!inside_function) return false;
+        }
+        return false;
+    }
+
+    // Is the name at `i` declared as something else than a template before
+    // it or in a class around it? A program that uses a template without its
+    // header, in a template nothing instantiates, may still declare a
+    // variable of that name further down.
+    bool something_else_declared(std::size_t i) const {
+        const auto it = others_.find(at(i)->text);
+        if (it == others_.end()) return false;
+        if (it->second.front().at < i) return true;
+        return something_else_found(i);
+    }
+
+    // The same of the declarations that lookup from `i` can find: a
+    // parameter `f` of another function hides no template `f`.
+    bool something_else_found(std::size_t i) const {
+        const auto it = others_.find(at(i)->text);
+        return it != others_.end()
+            && std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+                   return d.from <= i && i <= d.to;
+               });
+    }
+
+    // Does a declaration in a class, a namespace or the file start with the
+    // name at `i`? No expression stands there: `array<T, 2> a;` names a
+    // template, whether or not the file includes its header.
+    bool starts_member_declaration(std::size_t i) const {
+        const std::size_t o = open_[i];
+        if (o != kNone && !is_namespace_brace(o) && !is_class_brace(o)) return false;
+        const Node* prev = before(i);
+        if (!prev || o == i - 1) return true;
+        if (prev->kind == NodeKind::TokenKw)
+            return is_kw(prev, KeywordId::Static) || is_kw(prev, KeywordId::Const)
+                || is_kw(prev, KeywordId::Constexpr) || is_kw(prev, KeywordId::Inline)
+                || is_kw(prev, KeywordId::Mutable) || is_kw(prev, KeywordId::Friend);
+        return is_punct(prev, PunctuatorId::Semicolon)
+            || is_punct(prev, PunctuatorId::RightBrace)
+            || (is_punct(prev, PunctuatorId::Colon)
+                && (is_kw(before(i, 2), KeywordId::Public)
+                    || is_kw(before(i, 2), KeywordId::Private)
+                    || is_kw(before(i, 2), KeywordId::Protected)));
+    }
+
+    // Would the list that the `<` at `i` opens stand in front of a `::`?
+    bool qualifies(std::size_t i) const {
+        int depth = 1;
+        for (std::size_t k = i + 1; k < n_; ++k) {
+            const Node* x = at(k);
+            if (match_[k] != kNone) {
+                if (!is_open_bracket(k)) return false;
+                k = match_[k];
+                continue;
+            }
+            if (is_punct(x, PunctuatorId::Semicolon)) return false;
+            if (is_punct(x, PunctuatorId::Less)) ++depth;
+            else if (is_punct(x, PunctuatorId::Greater)) --depth;
+            else if (is_punct(x, PunctuatorId::RightShift)) depth -= 2;
+            if (depth <= 0) return is_punct(at(k + 1), PunctuatorId::ScopeResolution);
+        }
+        return false;
+    }
+
+    // ---- the roles -----------------------------------------------------
+
+    Role role_of_less(std::size_t i) const {
+        const Node* head = before(i);
+        const Node* left = before(i, 2);
+        if (!head || is_kw(left, KeywordId::Operator)) return Role::Unknown;
+        if (is_kw(head, KeywordId::Template) || is_kw(head, KeywordId::StaticCast)
+            || is_kw(head, KeywordId::DynamicCast) || is_kw(head, KeywordId::ConstCast)
+            || is_kw(head, KeywordId::ReinterpretCast)) return Role::Opener;
+        if (is_literal(head)) return Role::Operator;
+        if (is_id(head)) {
+            if (is_kw(left, KeywordId::Template)) return Role::Opener;
+            if (left && left->kind == NodeKind::TokenStringLit) return Role::Unknown;
+            const bool other = something_else_declared(i - 1);
+            // After `.` and `->` only a member counts: `s.size < 2`. Not so
+            // behind the `->` of a trailing return type, a deduction guide
+            // or a compound requirement: `auto f() -> X<2>`.
+            const Node* object = before(i, 3);
+            const bool member = is_punct(left, PunctuatorId::Dot)
+                || (is_punct(left, PunctuatorId::Arrow)
+                    && (is_id(object) || is_kw(object, KeywordId::This)));
+            const bool maybe_member = member || is_punct(left, PunctuatorId::Arrow);
+            const bool tmpl = (member ? member_templates_ : templates_).count(head->text) > 0;
+            // [basic.lookup.qual]: `d.Base<char>::f()` finds the class template.
+            if (member && !tmpl && templates_.count(head->text) && qualifies(i))
+                return Role::Unknown;
+            if (other && !tmpl)
+                return starts_member_declaration(i - 1) ? Role::Unknown : Role::Operator;
+            if (tmpl && !something_else_found(i - 1)) return Role::Opener;
+            if (tmpl && other && !maybe_member
+                && !is_punct(left, PunctuatorId::ScopeResolution)
+                && hidden_by_local(i - 1)) return Role::Operator;
+            return Role::Unknown;
+        }
+        if (head->kind != NodeKind::TokenPunct) return Role::Unknown;
+        switch (head->punct_id) {
+            case PunctuatorId::RightParen:
+            case PunctuatorId::RightBracket: {
+                // `operator()<`, `operator[]<`; `[]<class T>(T) {}`.
+                const std::size_t open = match_[i - 1];
+                const Node* callee = before(open);
+                if (is_kw(callee, KeywordId::Operator)) return Role::Unknown;
+                if (is_punct(head, PunctuatorId::RightParen)) return Role::Operator;
+                if (is_id(callee) || is_literal(callee)
+                    || is_punct(callee, PunctuatorId::RightParen)
+                    || is_punct(callee, PunctuatorId::RightBracket)
+                    || is_punct(callee, PunctuatorId::Ellipsis)) return Role::Operator;
+                return callee == nullptr || is_kw(callee, KeywordId::Return)
+                        || (callee->kind == NodeKind::TokenPunct
+                            && !is_punct(callee, PunctuatorId::RightBrace)
+                            && !is_punct(callee, PunctuatorId::Greater)
+                            && !is_punct(callee, PunctuatorId::RightShift))
+                    ? Role::Opener : Role::Unknown;
+            }
+            case PunctuatorId::Greater: case PunctuatorId::RightShift:
+                return head->is_pack ? Role::Operator : Role::Unknown;
+            case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+            case PunctuatorId::RightBrace: case PunctuatorId::Ellipsis:
+                return Role::Operator;
+            default:
+                return Role::Unknown;
+        }
+    }
+
+    // The `<`s of one bracket group that wait for a `>`.
+    struct Level {
+        std::vector<std::size_t> open;   // of roles Opener and Unknown
+        bool unsure = false;   // an undecided `<` may have taken a `>`
+    };
+
+    void assign_roles() {
+        std::vector<Level> levels(1);
+        for (std::size_t i = 0; i < n_; ++i) {
+            Node* x = at(i);
+            if (!x || x->kind != NodeKind::TokenPunct) continue;
+            Level& level = levels.back();
+            if (match_[i] != kNone) {
+                if (is_open_bracket(i)) levels.emplace_back();
+                else {
+                    levels.pop_back();
+                    if (is_punct(x, PunctuatorId::RightBrace) && ends_declaration(i))
+                        levels.back() = Level{};
+                }
+                continue;
+            }
+            switch (x->punct_id) {
+                case PunctuatorId::Semicolon:
+                    level = Level{};
+                    break;
+                case PunctuatorId::Less: {
+                    if (is_kw(before(i), KeywordId::Operator)) break;
+                    const Role r = role_of_less(i);
+                    if (r == Role::Operator) {
+                        x->punct_id = PunctuatorId::LessOperator;
+                        break;
+                    }
+                    if (r == Role::Opener) x->is_pack = true;
+                    level.open.push_back(i);
+                    break;
+                }
+                case PunctuatorId::Greater:
+                    if (!is_kw(before(i), KeywordId::Operator)) close(level, *x, 1);
+                    break;
+                case PunctuatorId::RightShift:
+                    if (!is_kw(before(i), KeywordId::Operator)) close(level, *x, 2);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    // [temp.names]/4: the first `>` that is not nested closes the list, and
+    // so does the first half of a `>>`.
+    void close(Level& level, Node& x, int halves) {
+        for (int k = 0; k < halves; ++k) {
+            if (level.open.empty()) {
+                if (level.unsure) return;
+                if (k == 1) x.int_value = rules::kSecondHalfCompares;
+                else x.punct_id = halves == 2 ? PunctuatorId::RightShiftOperator
+                                              : PunctuatorId::GreaterOperator;
+                return;
+            }
+            const bool opener = at(level.open.back())->is_pack;
+            const bool head = is_kw(before(level.open.back()), KeywordId::Template);
+            level.open.pop_back();
+            if (!opener) {
+                level.unsure = true;
+                return;
+            }
+            if (k == 0) {
+                x.is_pack = true;
+                if (head && halves == 1) x.int_value = rules::kClosesHead;
+            } else {
+                x.int_value = head ? rules::kSecondHalfClosesHead : rules::kSecondHalfCloses;
+            }
+        }
+    }
+
+    // `}` of a function or namespace body: what follows starts anew.
+    bool ends_declaration(std::size_t i) const {
+        const Node* next = at(i + 1);
+        if (!next || (next->kind != NodeKind::TokenKw && next->kind != NodeKind::TokenId
+                      && !is_punct(next, PunctuatorId::RightBrace))) return false;
+        for (std::size_t k = match_[i] + 1; k < i; ++k) {
+            if (is_open_bracket(k)) k = match_[k];
+            else if (is_punct(at(k), PunctuatorId::Semicolon)) return true;
+        }
+        return false;
+    }
+
+    const std::vector<NodePtr>& t_;
+    std::size_t n_;
+    std::vector<std::size_t> match_, open_;
+    std::unordered_set<std::string_view> templates_, member_templates_;
+    std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
+    std::unordered_map<std::string_view, std::vector<Declared>> others_;
+};
+
+}  // namespace
+
+void mark_angle_roles(const std::vector<NodePtr>& tokens) { Marker(tokens).run(); }
+
+}  // namespace angle

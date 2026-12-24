@@ -1,0 +1,38 @@
+// The names of std's templates as local variables, and the ways a template
+// can be declared.
+#include <vector>
+#include <algorithm>
+#include <string>
+#include <map>
+template<class... A> int sum(A... a) { return (a + ... + 0); }
+template<class T> requires (sizeof(T) > 1) struct Q { T v; };
+template<class T> auto fn(T t) -> decltype(t < 3) { return t < 3; }
+template<class T> int (*pick(T))(int) { return nullptr; }
+void both(auto a) { (void)a; }
+template<template<class> class TT, class U> struct H { TT<U> h; };
+template<bool... Bs> constexpr bool all = (Bs && ...);
+template<class T, int N = (sizeof(T) < 4 ? 1 : 2)> struct D { static constexpr int n = N; };
+template<class T, bool Y = sizeof(T) < 4> struct D2 { static constexpr bool y = Y; };
+template<class... A> bool less(A... a) { return (a < ... < 9); }
+int main() {
+    std::vector<std::vector<int>> v{{1, 2}, {3}};
+    int count = 0, min = 1, max = 5, size = 2;
+    if (count < min > (size > 4)) ; else return 50;
+    if (std::max(count, min) != 1) return 51;
+    if (std::max<int>(count, max) != 5) return 52;
+    bool two[] = {count < max, size > (min)};
+    if (sizeof two != 2 || !two[0] || !two[1]) return 53;
+    std::map<std::string, std::vector<int>> m; m["a"] = {1};
+    if (m.size() != 1 || v[0].size() < 1 || v.size() > 3) return 54;
+    Q<int> q{3}; H<Q, int> h{{4}};
+    if (q.v < h.h.v > (0)) ; else return 55;
+    if (!fn(1) || pick(1) || sum(1, 2) != 3 || !all<true, 1 < 2, (3 > 2)>) return 56;
+    both<int>(3);
+    if (D<char>::n != 1 || D<long>::n != 2 || !D2<char>::y || D2<long>::y) return 57;
+    if (less(1, 2)) return 58;
+    auto lt = []<class T>(T a, T b) { return a < b; };
+    if (!lt(1, 2)) return 59;
+    int arr[3] = {1, 2, 3};
+    if (arr[0] < arr[1] > (arr[2] > 4)) ; else return 60;
+    return 42;
+}

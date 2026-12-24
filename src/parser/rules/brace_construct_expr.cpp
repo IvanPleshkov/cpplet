@@ -230,6 +230,9 @@ public:
                     // folds it via binary-op on a later iteration.
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr:
+                    case PunctuatorId::LessOperator:
+                    case PunctuatorId::GreaterOperator:
+                    case PunctuatorId::RightShiftOperator:
                     case PunctuatorId::Less:
                     case PunctuatorId::LessEqual:
                     // `>=` and `<=>` ARE accepted (#763). They only

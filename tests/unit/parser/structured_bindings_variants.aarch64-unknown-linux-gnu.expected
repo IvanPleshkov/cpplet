@@ -16067,20 +16067,13 @@
                         (NameRef t)
                         (IntegerLit 0))
                       (BinaryOp ==
-                        (Ambiguous
-                          (CallExpr
-                            (TemplateId
-                              (NameRef make_unsigned_t)
-                              (TemplateArgList
-                                (NameRef T)))
-                            (ArgList
-                              (NameRef t)))
-                          (BinaryOp >
-                            (BinaryOp <
-                              (NameRef make_unsigned_t)
-                              (NameRef T))
-                            (ParenExpr
-                              (NameRef t))))
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef T)))
+                          (ArgList
+                            (NameRef t)))
                         (NameRef u))))
                   (ReturnStmt
                     (BinaryOp &&
@@ -16089,20 +16082,13 @@
                         (IntegerLit 0))
                       (BinaryOp ==
                         (NameRef t)
-                        (Ambiguous
-                          (CallExpr
-                            (TemplateId
-                              (NameRef make_unsigned_t)
-                              (TemplateArgList
-                                (NameRef U)))
-                            (ArgList
-                              (NameRef u)))
-                          (BinaryOp >
-                            (BinaryOp <
-                              (NameRef make_unsigned_t)
-                              (NameRef U))
-                            (ParenExpr
-                              (NameRef u)))))))))))))
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef U)))
+                          (ArgList
+                            (NameRef u))))))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -16173,20 +16159,13 @@
                         (NameRef t)
                         (IntegerLit 0))
                       (BinaryOp <
-                        (Ambiguous
-                          (CallExpr
-                            (TemplateId
-                              (NameRef make_unsigned_t)
-                              (TemplateArgList
-                                (NameRef T)))
-                            (ArgList
-                              (NameRef t)))
-                          (BinaryOp >
-                            (BinaryOp <
-                              (NameRef make_unsigned_t)
-                              (NameRef T))
-                            (ParenExpr
-                              (NameRef t))))
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef T)))
+                          (ArgList
+                            (NameRef t)))
                         (NameRef u))))
                   (ReturnStmt
                     (BinaryOp &&
@@ -16195,20 +16174,13 @@
                         (IntegerLit 0))
                       (BinaryOp <
                         (NameRef t)
-                        (Ambiguous
-                          (CallExpr
-                            (TemplateId
-                              (NameRef make_unsigned_t)
-                              (TemplateArgList
-                                (NameRef U)))
-                            (ArgList
-                              (NameRef u)))
-                          (BinaryOp >
-                            (BinaryOp <
-                              (NameRef make_unsigned_t)
-                              (NameRef U))
-                            (ParenExpr
-                              (NameRef u)))))))))))))
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef U)))
+                          (ArgList
+                            (NameRef u))))))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

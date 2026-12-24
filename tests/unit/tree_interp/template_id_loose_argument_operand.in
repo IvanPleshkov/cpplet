@@ -1,0 +1,48 @@
+// #3350: such a template-id as an operand: a cast, `sizeof`, `delete`, `throw`, `co_await`, a prefix or postfix operator
+#include <coroutine>
+#include <typeinfo>
+template<int N> int vt = N;
+template<int N> long long lt = N;
+template<int N> long f(int k) { return N * 10 + k; }
+template<int N> int* q() { return new int(N); }
+template<int N> struct B { int m = N; B(int k = 0) : m(N + k) {} static int st(int k) { return k + N; } static inline int sv[3] = {N, N + 1, N + 2}; using T = long; B operator()(int k) const { return B(k); } int operator[](int k) const { return m * k; } };
+struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; } std::suspend_never initial_suspend() { return {}; } std::suspend_always final_suspend() noexcept { return {}; } void return_value(int k) { v = k; } void unhandled_exception() {} }; std::coroutine_handle<promise_type> h; };
+template<int N> struct A { int k = N; bool await_ready() { return true; } void await_suspend(std::coroutine_handle<>) {} int await_resume() { return k; } };
+template<int N> A<N> aw(int k = 0) { return A<N>{N + k}; }
+T co() { int a = co_await aw<1 | 2>(1); a += co_await A<1 | 4>{}; a = a + co_await aw<true ? 6 : 7>() * 2; co_return a + vt<1 | 2>; }
+int more();
+int main() { if (int r = more()) return 90 + r;
+  const int k = 2;
+  if ((int)vt<1 | 2> != 3 || (long)f<1 | 2>(3) != 33 || (char)vt<k == 2> + 1 != 2 || (long)(vt<1 | 2>) != 3) return 50;
+  if (sizeof vt<1 | 2> != 4 || sizeof lt<1 | 2> != 8 || sizeof f<1 | 2>(3) != sizeof(long) || sizeof(f<1 | 2>(3)) != sizeof(long) || sizeof(lt<k == 2>) != 8 || sizeof(B<1 | 2>) != 4) return 51;
+  delete q<1 | 2>(); int* z = q<1 | 2>(); if (*z != 3) return 52; delete z;
+  try { throw f<1 | 2>(3); } catch (long e) { if (e != 33) return 53; }
+  try { throw 1 + f<1 | 2>(3) * 2; } catch (long e) { if (e != 67) return 53; }
+  try { throw k > 1 ? f<1 | 2>(3) : 4; } catch (long e) { if (e != 33) return 53; }
+  int** zz = new int*[1]{q<1 | 2>()}; delete zz[0]; delete[] zz; delete new B<1 | 2>;
+  if (-vt<1 | 2> != -3 || !vt<k == 3> != 1 || ~vt<k == 2> != -2 || *&vt<1 | 2> != 3 || -f<k == 2>(3) != -13) return 54;
+  auto* nb = new B<1 | 2>(4); auto* na = new B<1 | 2>[2]; if (nb->m != 7 || na[1].m != 3) return 55; delete nb; delete[] na;
+  if (typeid(B<1 | 2>) != typeid(B<3>) || noexcept(f<1 | 2>(3))) return 56;
+  if (B<1 | 2>::st(4) != 7 || B<1 | 2>::sv[1] != 4 || B<k == 2>::st(4) + 1 != 6 || B<1 | 2>::sv[2] * 2 != 10) return 57;
+  if (B<1 | 2>(4)(5).m != 8 || B<1 | 2>(4)[2] != 14 || B<1 | 2>()(5)(6).m != 9) return 58;
+  B<1 | 2>::T l = 5; typename B<k == 2>::T l2 = 6; const B<1 | 2>::T l3 = 7; if (l + l2 + l3 != 18) return 59;
+  B<1 | 2>::sv[0]++; ++B<1 | 2>::sv[0]; B<1 | 2>::sv[0] += 2; if (B<3>::sv[0] != 7) return 60;
+  vt<1 | 2>++; --vt<1 | 2>; vt<1 | 2> = 8; vt<1 | 2> <<= 1; if (vt<3> != 16) return 61; vt<3> = 3;
+  int i = 0; i = vt<1 | 2>, i++; i += i > 2 ? vt<1 | 4> : vt<2 | 4>; if (i != 9) return 62;
+  bool b = vt<1 | 2> > 2 && vt<k == 2> < 2 && vt<1 | 2> >= vt<k != 2> && vt<1 | 2> <= 3; if (!b) return 63;
+  if ((vt<1 | 2> << 1) != 6 || vt<1 | 4> >> 1 != 2 || (vt<1 | 2> ^ 1) != 2 || (vt<1 | 2> & 1) != 1 || (vt<k == 2> | 4) != 5 || vt<1 | 2> / 2 != 1 || vt<1 | 4> % 3 != 2) return 64;
+  T c = co(); if (c.h.promise().v != 24) return 65; c.h.destroy();
+  long (*fp)(int) = &f<1 | 2>, (*fq)(int) = f<k == 2>; if (fp(1) + fq(1) != 42) return 66;
+  if (static_cast<B<1 | 2>>(4).m != 7) return 67;
+  if (alignof(B<1 | 2>) != 4 || sizeof(B<1 | 2>[3]) != 12 || sizeof(B<1 | 2>*) != sizeof(void*)) return 68;
+  return 42;
+}
+struct S { template<int N> int g(int k) const { return N + k; } };
+using I = int; typedef long L;
+int more() {
+  int x = 5; const int k = 2;
+  if ((I)vt<1 | 2> != 3 || (L)f<1 | 2>(3) != 33 || (I)-vt<k == 2> != -1 || (L)*&vt<1 | 2> != 3 || (I)vt<k == 2> + (I)x != 6) return 1;
+  S s; if ((I)s.g<1 | 2>(3) != 6 || (I)s.template g<1 | 2>(3) != 6 || (I)B<1 | 2>::sv[1] != 4 || (I)B<k == 2>{4}.m != 5) return 3;
+  if ((x) - vt<1 | 2> != 2 || (x) * vt<1 | 2> != 15 || (x) + f<1 | 2>(0) != 35 || ((x) & vt<1 | 4>) != 5) return 2;
+  return 0;
+}

@@ -1,0 +1,19 @@
+// `V v(a + b, e);` at namespace scope: a slot that computes is no parameter
+struct V { int s; V(int p, int q = 0, int r = 0) : s(p * 100 + q * 10 + r) {} };
+struct U { int k; U operator*(int m) const { return {k * m}; } };
+int a = 1, b = 2, e = 3;
+V v1(a + b, e);
+V v2(a < b, e), v3(e, a < b ? 4 : 5);
+V v4(e, a - b, a);
+V v5(a << b, e % b);
+namespace N { V v6(e / b, a == b, a || b); }
+V f1(U, int = 3 + 4), f2(U u, U* = nullptr, int n = 1 + 2);   // functions
+V f1(U u, int n) { return V(u.k, n); }
+V f2(U u, U* p, int n) { return V(u.k, p != nullptr, n); }
+int main() {
+  if (v1.s != 330 || v2.s != 130 || v3.s != 340) return 50;
+  if (v4.s != 291 || v5.s != 410) return 51;
+  if (N::v6.s != 101) return 52;
+  if (f1(U{1}).s != 170 || f2(U{2}).s != 203) return 53;
+  return 42;
+}

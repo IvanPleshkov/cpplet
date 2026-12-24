@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -98,6 +99,9 @@ public:
         // `sizeof *p`, etc. Only allowed for `sizeof`, not `alignof`
         // per the standard. This rule runs after postfix/unary composition;
         // the early parenthesized rule must not claim a bare primary.
+        // `sizeof s.g<1 | 2>(3)`, `sizeof vt<1 | 2>`: the operand waits for
+        // a template-id.
+        if (unary_ && operand_goes_on(after)) return {};
         if (unary_ && k->keyword_id == KeywordId::Sizeof
             && is_expr_kind(wrap->kind)) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);

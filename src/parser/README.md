@@ -62,7 +62,9 @@ add a second one.
 | `rules/` | 104 `.cpp` files, one grammar rule family each, plus `all.h` (the `make_*_rule()` factory declarations) and `RULE_LOGIC.md` (the `*_logic::try_match` extraction contract). |
 | `spike_rules.cpp` | The registry: `build_rules()` lists every rule **in priority order**; `spike_rules()` returns the main-fixpoint subset. |
 | `skeleton.h` / `skeleton.cpp` / `skeleton_compose.cpp` / `skeleton_decls.cpp` / `skeleton_internal.h` | Phase 2. |
-| `angle_disambig.h` / `angle_disambig.cpp` | The **only** place that decides whether a `<` opens a template argument list or is a comparison (#318). Its header comment is a reference document (decision tables A–D). |
+| `angle_roles.h` / `angle_roles.cpp` | Runs before prefold: marks each `<` whose name the file declares only as a template, or only as something else ([temp.names]/3), and the `>` that closes it. What it marks is settled; the rest goes to `angle_disambig`. |
+| `pending_operand.h` | "Does this operand / declarator still wait for a marked list?" — asked by the operator, call, member and declarator rules. |
+| `angle_disambig.h` / `angle_disambig.cpp` | The **only** place that decides, for a `<` that `angle_roles` left undecided, whether it opens a template argument list or is a comparison (#318). Its header comment is a reference document (decision tables A–D). |
 
 Not in this directory but part of "parsing" in practice: the
 post-parse rescue pass `semantics::parser_rescue`

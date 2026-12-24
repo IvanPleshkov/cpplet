@@ -116,6 +116,10 @@ enum class PunctuatorId {
     CatEars,                                // ^^ (reflection operator)
     LeftSplice,                             // [: (splicer open)
     RightSplice,                            // :] (splicer close)
+
+    // Never made by the lexer: a `<` `>` `>>` the parser knows for an
+    // operator, no angle of a template-argument list (parser/angle_roles.h).
+    LessOperator, GreaterOperator, RightShiftOperator,
 };
 
 enum class LiteralPrefix {

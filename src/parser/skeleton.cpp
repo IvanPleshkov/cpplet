@@ -121,6 +121,7 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
 }
 
 bool apply_and_commit_at(const Rule& rule, Node& parent, std::size_t i) {
+    if (rules::continues_raw_template_id(parent, i)) return false;
     RuleResult r = rule.apply(parent, i);
     if (!r.replacement) return false;
     // Same commit routine the dispatcher runs (rule.h) — including the

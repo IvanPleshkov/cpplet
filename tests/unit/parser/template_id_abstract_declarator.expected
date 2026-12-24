@@ -126,17 +126,9 @@
         (NameRef z)))
     (Block
       (ReturnStmt
-        (Ambiguous
-          (CallExpr
-            (TemplateId
-              (NameRef x)
-              (TemplateArgList
-                (NameRef y)))
-            (ArgList
-              (NameRef z)))
-          (BinaryOp >
-            (BinaryOp <
-              (NameRef x)
-              (NameRef y))
-            (ParenExpr
-              (NameRef z))))))))
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef x)
+            (NameRef y))
+          (ParenExpr
+            (NameRef z)))))))

@@ -1,0 +1,35 @@
+// #3344 neighbours: the `<` behind the `->` of a trailing return type, a
+// deduction guide or a compound requirement follows a template name, though
+// a class has a member of the same name; behind the `->` of a member access
+// it compares, unless the list qualifies a member of a base.
+struct Ty { int box; int same; int cnt; int num; };
+struct Other { int Base; };
+template<class T, int N> struct box { T v[N]; constexpr int size() const { return N; } };
+template<class T, class... U> box(T, U...) -> box<T, 1 + sizeof...(U)>;
+template<class T, class U> concept same = __is_same(T, U);
+template<class T> concept C = requires(T t) { { t + 1 } -> same<int>; { t } noexcept -> same<T&>; };
+auto mk() -> box<int, 4> { return {}; }
+auto mk2() noexcept -> box<int, 5> { return {}; }
+struct M { int k; auto get() const -> box<int, 1 + 2> { return {}; } Ty* t; Ty* self() const { return t; } };
+template<class T> struct Base { int x = sizeof(T); int f(int a) { return a + 1; } };
+struct Derived : Base<char>, Base<int[4]> {};
+int main() {
+  box b{1, 2, 3};
+  if (b.size() != 3) return 50;
+  if (mk().size() != 4) return 51;
+  if (mk2().size() != 5) return 52;
+  auto l = [](int) -> box<int, 1 | 6> { return {}; };
+  if (l(0).size() != 7) return 53;
+  Ty t{1, 2, 3, 4}; M m{0, &t}; Ty* a[2] = {&t, &t};
+  if (m.get().size() != 3) return 54;
+  if (!(m.self()->box < 2 && m.self()->same > (1))) return 55;
+  if (!(a[1]->box < 2 && a[0]->num > (3))) return 56;
+  if (!(m.t->box < 2 && t.box > (0))) return 57;
+  if (!C<int> || C<char*>) return 58;
+  auto g = [&]() mutable -> box<int, 9> { return {}; };
+  if (g().size() != 9) return 59;
+  Derived d; Derived* pd = &d; Other o{1};
+  if (d.Base<char>::x != 1 || pd->Base<int[4]>::x != 4 * sizeof(int)) return 60;
+  if (d.Base<char>::f(3) != 4) return 61;
+  if (!(o.Base < 2 && o.Base > (0))) return 62;
+  return 42; }

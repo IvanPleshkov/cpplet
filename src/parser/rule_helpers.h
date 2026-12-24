@@ -1715,10 +1715,13 @@ inline int op_precedence(PunctuatorId p) {
         case PunctuatorId::Plus:
         case PunctuatorId::Minus:        return 60;
         case PunctuatorId::LeftShift:
+        case PunctuatorId::RightShiftOperator:
         case PunctuatorId::RightShift:   return 55;
         case PunctuatorId::Spaceship:    return 52;  // <=> sits between shifts and comparisons
         case PunctuatorId::Less:
         case PunctuatorId::Greater:
+        case PunctuatorId::LessOperator:
+        case PunctuatorId::GreaterOperator:
         case PunctuatorId::LessEqual:
         case PunctuatorId::GreaterEqual: return 50;
         case PunctuatorId::Equal:
@@ -1745,6 +1748,72 @@ inline int op_precedence(PunctuatorId p) {
         case PunctuatorId::RightShiftAssign: return 10;
         default:                         return 0;
     }
+}
+
+// The operator a token spells: `<` for both kinds of `<` token
+// (parser/angle_roles.h). An expression node carries this id.
+inline PunctuatorId spelled_punct(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::LessOperator:       return PunctuatorId::Less;
+        case PunctuatorId::GreaterOperator:    return PunctuatorId::Greater;
+        case PunctuatorId::RightShiftOperator: return PunctuatorId::RightShift;
+        default:                               return p;
+    }
+}
+
+// Is this `<` known to open a template-argument (or template-parameter)
+// list, this `>` / `>>` to close one? False means undecided.
+inline bool opens_list(const Node* n) {
+    return n && n->is_pack && is_punct(n, PunctuatorId::Less);
+}
+inline bool closes_list(const Node* n) {
+    return n && n->is_pack && (is_punct(n, PunctuatorId::Greater)
+                               || is_punct(n, PunctuatorId::RightShift));
+}
+
+// `Node::int_value` of a `>>` whose first half closes a list, and of the `>`
+// that ends a template-parameter-list.
+inline constexpr int kSecondHalfCloses = 1;
+inline constexpr int kSecondHalfCompares = 2;
+inline constexpr int kSecondHalfClosesHead = 3;
+inline constexpr int kClosesHead = 4;
+
+// The `>` that is left of a `>>` when its first half has closed a list.
+inline NodePtr second_half_of(const Node& shift) {
+    auto gt = std::make_unique<Node>();
+    gt->kind = NodeKind::TokenPunct;
+    gt->punct_id = shift.int_value == kSecondHalfCompares
+        ? PunctuatorId::GreaterOperator : PunctuatorId::Greater;
+    gt->is_pack = shift.int_value == kSecondHalfCloses
+        || shift.int_value == kSecondHalfClosesHead;
+    if (shift.int_value == kSecondHalfClosesHead) gt->int_value = kClosesHead;
+    gt->start_loc = shift.start_loc;
+    gt->end_loc = shift.end_loc;
+    return gt;
+}
+
+// Does the node at `i` go on a nested-name-specifier whose template-id still
+// waits for its arguments: `T` in `B<1 | 2>::T x;`? No rule may start there,
+// but those that make a node of one token.
+inline bool continues_raw_template_id_slow(const Node& p, std::size_t i) {
+    if (!is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) return false;
+    const NodeKind k = peek(p, i)->kind;
+    if (k == NodeKind::TokenId || k == NodeKind::TokenKw) return false;
+    const Node* angle = peek(p, i, -2);
+    return closes_list(angle) && angle->int_value != kClosesHead;
+}
+inline bool continues_raw_template_id(const Node& p, std::size_t i) {
+    if (i == 0) return false;
+    // Asked before every rule: the common answer first.
+    const Node* left = p.children[i - 1].get();
+    if (left && left->punct_id != PunctuatorId::ScopeResolution) return false;
+    return continues_raw_template_id_slow(p, i);
+}
+
+// Precedence of the binary operator `n` can be; 0 for an angle of a list.
+inline int infix_precedence(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenPunct || opens_list(n) || closes_list(n)) return 0;
+    return op_precedence(n->punct_id);
 }
 
 // Simple-assignment or any compound-assignment punctuator — the one
@@ -2468,6 +2537,9 @@ inline bool punct_pins_operator_call(PunctuatorId p) {
         case PunctuatorId::GreaterEqual:
         case PunctuatorId::Spaceship:
         case PunctuatorId::LeftShift:
+        case PunctuatorId::LessOperator:
+        case PunctuatorId::GreaterOperator:
+        case PunctuatorId::RightShiftOperator:
         case PunctuatorId::Question:
         case PunctuatorId::PlusAssign:
         case PunctuatorId::MinusAssign:
@@ -3362,6 +3434,7 @@ inline bool block_ends_statement(const Node& p, std::size_t b) {
 // Is the `>` at `at` surely the operator: does no `<` it could close stand
 // before it in the statement?
 inline bool greater_closes_nothing(const Node& p, std::size_t at) {
+    if (closes_list(p.children[at].get())) return false;
     int closers = 1;
     for (std::size_t k = at; k-- > 0;) {
         const Node* n = p.children[k].get();
@@ -3485,7 +3558,8 @@ inline bool comparison_by_operand_after_angle(const Node& p,
                                               std::size_t close) {
     if (!is_bare_operand(peek(p, close, 1))) return false;
     // `X<&vt<1>> x;`: a `>>` closes the outer list too.
-    if (!is_punct(p.children[close].get(), PunctuatorId::Greater)) return false;
+    if (!is_punct(p.children[close].get(), PunctuatorId::Greater)
+        || closes_list(p.children[close].get())) return false;
     if (head == 0 || head == static_cast<std::size_t>(-1)) return false;
     const Node* before = peek(p, head, -1);
     // An operand of a unary or arithmetic operator, `!x < y > z`, `9 - x < y
@@ -3706,6 +3780,8 @@ inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
             case PunctuatorId::Less: case PunctuatorId::LessEqual:
             case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
             case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+            case PunctuatorId::LessOperator: case PunctuatorId::GreaterOperator:
+            case PunctuatorId::RightShiftOperator:
             case PunctuatorId::Question:
                 return true;
             default:

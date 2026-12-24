@@ -1,0 +1,12 @@
+// #3371 neighbour: behind `a->b &&` the next operand is no declarator, so
+// its subscript and its call do not wait.
+struct D { bool is_consteval; };
+struct N { D* resolved_decl; N* children[2]; bool empty() const { return false; } int kind; };
+struct V { int addr; int cls; };
+bool f(const N& n) { return n.kind == 3 && !n.empty() && n.children[0] && n.children[0]->resolved_decl && n.children[0]->resolved_decl->is_consteval; }
+bool g(V* uc, int i, V* e) {
+  for (int k = i; k > 0; --k)
+    if (uc[i - 1].addr == e->addr
+     && uc[i - 1].cls == e->cls) return true;
+  return false; }
+int main() { D d{true}; N m{&d, {0,0}, 1}; N n{0, {&m, 0}, 3}; V v[2] = {{1,2},{3,4}}; return f(n) && g(v, 1, v) ? 42 : 50; }
