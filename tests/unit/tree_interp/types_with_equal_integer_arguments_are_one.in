@@ -1,0 +1,25 @@
+// [temp.type]/1: a deduced array bound, an argument behind an alias whose parameter type is a
+// parameter, and an element of `__make_integer_seq` are the literals written out.
+template<class T, unsigned long N> struct A { T e[N]; };
+template<class T, class U> struct sm { static constexpr bool v = false; };
+template<class T> struct sm<T, T> { static constexpr bool v = true; };
+template<class T, unsigned long N> A<T, N> f(T (&)[N]);
+template<class T, unsigned long N> const A<T, N>* g(T (&)[N]);
+template<class T, T... I> struct is {};
+template<unsigned long... I> using ixs = is<unsigned long, I...>;
+template<class T> using two = is<T, 1, 2>;
+template<unsigned long N> using mixs = __make_integer_seq<is, unsigned long, N>;
+template<class S> struct st { static int c; };
+template<class S> int st<S>::c = 0;
+int a[3];
+int main() {
+    if (!sm<decltype(f(a)), A<int, 3>>::v) return 50;
+    if (!sm<decltype(g(a)), const A<int, 3>*>::v) return 51;
+    if (!sm<two<unsigned long>, ixs<1, 2>>::v) return 52;
+    if (!sm<const two<unsigned long>, const ixs<1, 2>>::v) return 53;
+    if (!sm<mixs<2>, ixs<0, 1>>::v || !sm<const mixs<2>*, const ixs<0, 1>*>::v) return 54;
+    if (sm<mixs<2>, ixs<0, 1, 2>>::v || sm<decltype(f(a)), A<int, 2>>::v) return 55;
+    st<mixs<2>>::c = 7;
+    if (st<ixs<0, 1>>::c != 7 || st<ixs<0>>::c != 0) return 56;
+    return 42;
+}
