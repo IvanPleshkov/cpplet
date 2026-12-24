@@ -21171,6 +21171,10 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
         }
         // #1201 — a request root: only ask for what can be filed.
         if (request_key_is_dependent(mapping, pack_mapping)) return;
+        // The classes its requires-expressions name through `G<T>::` must be
+        // there when the lowering ranks the constructors.
+        if (const Node* head = template_head_constraint(*member); head && holds_requires_or_fold(*head))
+            (void)evaluate_constraint(*head, mapping, pack_mapping, st, scope);
         instantiate_on_demand(*member, mapping, pack_mapping, cls_decl,
                                st, registry, diagnostics);
         return;

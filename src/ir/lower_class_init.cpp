@@ -6211,8 +6211,9 @@ Function* Lowerer::prefer_ranked_ctor_template(
         || !best_constructor_if_template(*decl, args, st_, current_scope_, &reg_)) {
         return crowned;
     }
+    // The ranking has decided its constraints, a requires-expression included.
     Function* tf = try_instantiate_ctor_template(cls, args_holder, loc_src,
-                                                 CtorTemplateConstraints::RequireProven);
+                                                 CtorTemplateConstraints::Decide);
     return tf && (allow_explicit || !tf->is_explicit) ? tf : crowned;
 }
 

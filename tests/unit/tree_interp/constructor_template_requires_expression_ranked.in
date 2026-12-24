@@ -1,0 +1,57 @@
+// [over.match.viable]/3, [over.match.best]: a constructor template whose
+// requires-expression holds takes part like any other, so the exact `T&&` is
+// better than the conversion to `long double`; where it does not hold, or a
+// call in it is ambiguous, the template is no candidate.
+template <class T> T&& dv();
+template <class S, class T0> struct G { static T0 fun(T0); };
+struct O { static char fun(char); static double fun(double); };
+template <class S, int I, class... Ts> struct E;
+template <class S, int I> struct E<S, I> { static void fun(); };
+template <class S, int I, class T0, class... Ts>
+struct E<S, I, T0, Ts...> : E<S, I + 1, Ts...> {
+    using E<S, I + 1, Ts...>::fun;
+    static T0 fun(T0);
+};
+struct A {
+    int k;
+    template <class T> requires requires { G<T, double>::fun(dv<T>()); }
+    A(T&&) : k(1) {}
+    A(long double) : k(0) {}
+};
+struct B {
+    int k;
+    B(long double) : k(0) {}
+    template <class T> requires requires { O::fun(dv<T>()); }
+    B(T&&) : k(1) {}
+};
+template <class... Ts> struct V {
+    int k;
+    V(long double) : k(0) {}
+    template <class T> requires requires { E<T, 0, Ts...>::fun(dv<T>()); }
+    V(T&&) : k(1) {}
+};
+struct N {
+    int k;
+    template <class T> requires requires(T t) { t.none(); }
+    N(T&&) : k(1) {}
+    N(long double) : k(0) {}
+};
+int take(A a) { return a.k; }
+
+int main() {
+    A a(2.5);
+    if (a.k != 1) return 50;
+    if (A(2.5).k != 1 || A{2.5}.k != 1) return 51;
+    if (take(2.5) != 1) return 52;
+    B b(2.5);
+    if (b.k != 1) return 53;
+    B amb(7);
+    if (amb.k != 0) return 54;
+    V<int, double> v(2.5);
+    if (v.k != 1) return 55;
+    V<int*, char*> w(7L);
+    if (w.k != 0) return 56;
+    N n(2.5);
+    if (n.k != 0) return 57;
+    return 42;
+}
