@@ -2437,6 +2437,9 @@ private:
     };
     ExtendedTemps extended_temps_;   // of the statement being lowered
     void choose_extended_temps(const IrNode& out, const Node& vd, bool static_decl);
+    // `built` initialises an aggregate (`obj`, or the value it yields) from a
+    // parenthesised list: what the members bind ends with the full-expression.
+    static void keep_paren_bound_temps_short(const IrNode& built, const Variable* obj);
     void take_extended_temps(IrNode& decl, const Node& vd, std::string_view member,
                              std::size_t locals_before);
     // `__temps_<member>`; empty when the frame has no such group (the local

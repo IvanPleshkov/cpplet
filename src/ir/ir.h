@@ -1665,6 +1665,10 @@ struct Variable {
     // static / thread_local promotion carries it along with the object
     // instead of destroying it at the end of the initializer.
     bool lives_with_declaration = false;
+    // Bound to a reference member (or the array of a list member) by an
+    // aggregate initialised from a PARENTHESISED list, `A(S(1), S(2))`: no
+    // declaration extends it ([class.temporary]/6.10).
+    bool bound_in_parens = false;
     // A temporary materialised in a DISCARDED operand of a built-in comma
     // (`int& r = (S(), x);`): the reference cannot be bound to it, so it
     // is never one [class.temporary]/6 extends — a reference

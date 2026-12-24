@@ -81,7 +81,8 @@ static Variable* declared_object_of(const IrNode& node);
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
 static void extend_closure_reference_capture_temps(const IrNode& decl);
-static void mark_reference_member_temps(const IrNode& node, const Variable* obj);
+static void mark_reference_member_temps(const IrNode& node, const Variable* obj,
+                                        std::vector<Variable*>& marked);
 static const IrNode* initializer_of_declared_object(const IrNode& decl);
 static void collect_ref_bound_temps(const IrNode* e, std::vector<Variable*>& out);
 
@@ -103,8 +104,10 @@ void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool stat
         const Variable* obj = declared_object_of(out);
         if (obj && callable_select::is_initializer_list_type(obj->type) && out.kind == IrKind::Block)
             for (const auto& c : out.children)
-                if (c && c->kind == IrKind::VarDecl && c->var_ref && c->var_ref->lives_with_declaration)
-                    mark_reference_member_temps(out, c->var_ref);
+                if (c && c->kind == IrKind::VarDecl && c->var_ref && c->var_ref->lives_with_declaration) {
+                    std::vector<Variable*> marked;
+                    mark_reference_member_temps(out, c->var_ref, marked);
+                }
         return;
     }
     if (block_locals_.empty()) return;
@@ -4670,7 +4673,7 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
     }
     for (Variable* v : frame) {
         if (!v || !v->is_temp || v->lives_with_declaration) continue;
-        if (std::find(bound.begin(), bound.end(), v) != bound.end()) continue;
+        if (!v->bound_in_parens && std::find(bound.begin(), bound.end(), v) != bound.end()) continue;
         v->discarded_operand_temp = true;
     }
     return true;
@@ -4688,10 +4691,10 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
 // (`collect_ref_bound_temps`) get `lives_with_declaration`, so the
 // full-expression frame hands them to the enclosing scope instead of
 // destroying them at the end of the declaration (a static local's
-// promotion then carries them along, `wrap_static_local_once`). Not
-// extended, as in clang: a parenthesized aggregate initialization (C++20
-// [class.temporary]/6.10 ends those temporaries with the full-expression),
-// `A a = A{…}` (the initializer is a separate prvalue expression), a
+// promotion then carries them along, `wrap_static_local_once`). `A a =
+// A{…};` initialises `a` itself, so it extends them too, as in g++ (clang++
+// 18 ends them with the full-expression). Not extended: a parenthesised
+// aggregate initialization ([class.temporary]/6.10, `bound_in_parens`), a
 // new-expression and a mem-initializer (neither is a declaration
 // statement; the latter is ill-formed, [class.base.init]/11).
 static const IrNode* member_place_root(const IrNode* e) {
@@ -4760,7 +4763,8 @@ static void mark_reference_temps(const IrNode* init, const Variable* obj,
     std::vector<std::pair<const Variable*, const IrNode*>> writers;
     collect_temp_writers(*init, writers);
     for (Variable* v : bound) {
-        if (!v || v == obj || std::find(marked.begin(), marked.end(), v) != marked.end())
+        if (!v || v == obj || v->bound_in_parens
+            || std::find(marked.begin(), marked.end(), v) != marked.end())
             continue;
         for (const auto& [t, w] : writers) {
             if (t != v) continue;
@@ -4862,7 +4866,8 @@ static void mark_list_array(const IrNode* e, std::vector<Variable*>& marked) {
         const IrNode* list = member_place_root(a.children[0].get());
         const IrNode* array = member_place_root(a.children[1]->children[0].get());
         if (list && list->kind == IrKind::VarRef && list->var_ref == tail->var_ref && array
-            && array->kind == IrKind::VarRef && array->var_ref && array->var_ref->type
+            && array->kind == IrKind::VarRef && array->var_ref && !array->var_ref->bound_in_parens
+            && array->var_ref->type
             && array->var_ref->type->kind == TypeKind::Array) {
             // An element of the array may hold a list or a reference itself.
             for (const auto& el : e->children) {
@@ -4904,26 +4909,40 @@ static const IrNode* initializer_of_declared_object(const IrNode& decl) {
                ? vd->children.back().get() : nullptr;
 }
 
-static void mark_reference_member_temps(const IrNode& node, const Variable* obj) {
+static void mark_reference_member_temps(const IrNode& node, const Variable* obj,
+                                        std::vector<Variable*>& marked) {
     if (node.kind == IrKind::Block) {
         for (const auto& c : node.children)
-            if (c) mark_reference_member_temps(*c, obj);
+            if (c) mark_reference_member_temps(*c, obj, marked);
         return;
     }
     // The members after one with a destructor (`ladder_aggregate_init`).
     if (node.kind == IrKind::Try && !node.children.empty() && node.children[0]) {
-        mark_reference_member_temps(*node.children[0], obj);
+        mark_reference_member_temps(*node.children[0], obj, marked);
         return;
     }
     if (node.kind == IrKind::VarDecl && node.var_ref == obj && !node.children.empty()) {
-        std::vector<Variable*> marked;
-        mark_aggregate_element_temps(node.children.back().get(), obj, marked);
+        // `A a = A{…};` and `A a = c ? A{…} : A{…};` too: the prvalue is the
+        // object itself ([dcl.init.general]/16.6.1).
+        mark_value_temps(node.children.back().get(), obj, marked);
         return;
     }
     if (node.kind != IrKind::ExprStmt || node.children.empty() || !node.children[0])
         return;
-    std::vector<Variable*> marked;
     mark_member_assignment(*node.children[0], obj, marked);
+}
+
+// Contract in lower_internal.h.
+void Lowerer::keep_paren_bound_temps_short(const IrNode& built, const Variable* obj) {
+    std::vector<Variable*> before, marked;
+    collect_extended_temps(built, before);
+    if (obj) mark_reference_member_temps(built, obj, marked);
+    else mark_value_temps(&built, nullptr, marked);
+    for (Variable* v : marked) {
+        if (std::find(before.begin(), before.end(), v) != before.end()) continue;
+        v->lives_with_declaration = false;
+        v->bound_in_parens = true;
+    }
 }
 
 // The same for `a`, when it initialises an element of `obj`.
@@ -4944,16 +4963,12 @@ static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd) {
     if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3 || !vd.children.back())
         return;
-    // The object a coroutine's `const T& r = T{…};` is bound to is a local of
-    // its own (`split_reference_temporary`): what it binds, `r` extends.
-    const bool bound_by_reference = vd.children[1] && vd.children[1]->kind == NodeKind::NameRef
-                                    && vd.children[1]->text.substr(0, 6) == "__tmp_";
-    if (vd.children.back()->kind != NodeKind::InitList && !bound_by_reference) return;
     const Variable* obj = declared_object_of(decl);
     if (!obj || !obj->type || (obj->type->kind != TypeKind::Struct
                                && obj->type->kind != TypeKind::Array))
         return;
-    mark_reference_member_temps(decl, obj);
+    std::vector<Variable*> marked;
+    mark_reference_member_temps(decl, obj, marked);
 }
 
 // #2743 — a by-reference INIT-CAPTURE (`[&r = static_cast<const R&>(R(2))]`)
@@ -7035,7 +7050,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 }
                 return nullptr;
             }
-            return build_declared_aggregate_init(n, v_ptr, args_holder);
+            IrNodePtr built = build_declared_aggregate_init(n, v_ptr, args_holder);
+            if (built) keep_paren_bound_temps_short(*built, v_ptr);
+            return built;
         };
         // ArgList nested inside ParenGroup — `A a(8, 9)`.
         // #3156 — `X x({e})` that no constructor takes as it is: the

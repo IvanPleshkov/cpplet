@@ -3325,6 +3325,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             && built->kind == IrKind::Construct && !built->callee
             && built->class_ref)
             built->bool_value = true;
+        if (args.kind != NodeKind::InitList && !lone_element_is_object_of(args, cls_type))
+            keep_paren_bound_temps_short(*built, nullptr);
         return built;
     }
     // #865, real-site half — `lower_class_construct` builds a bare
@@ -3418,6 +3420,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // never-constructed local behind for the dtor pass to walk
             // — same order as the initializer_list route above, and
             // `FullExpr` is exactly that name+file+register sequence.
+            if (args.kind != NodeKind::InitList) keep_paren_bound_temps_short(*blk, tmp);
             commit_temp(std::move(var), SlotPolicy::FullExpr);
             auto eb = make_node(IrKind::ExprBlock, n);
             eb->type = cls_type;

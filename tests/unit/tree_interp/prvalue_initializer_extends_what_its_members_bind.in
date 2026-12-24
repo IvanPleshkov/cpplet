@@ -1,0 +1,79 @@
+// [dcl.init.general]/16.6.1: the prvalue `A{...}` that initialises `A a` is `a`
+// itself, so what its reference members bind lives as long as `a`
+// ([class.temporary]/6), and ends after it (/7). From a parenthesised list
+// `A(...)` a temporary ends with the full-expression (/6.10).
+// g++ 13 extends them as well but ends them before `a`; clang++ 18 ends
+// those of `A{...}` with the full-expression, and `a.r` dangles.
+#include <initializer_list>
+
+int log_[32];
+int n_ = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v + 100) {}
+    ~S() { log_[n_++] = v; v = -1; }
+};
+struct A { S s; S&& r; };
+struct R { const S& r; };
+struct L { std::initializer_list<S> l; };
+struct W { R r; int n; };
+struct P { A a; int n; };
+
+bool ended(std::initializer_list<int> want) {
+    bool same = n_ == static_cast<int>(want.size());
+    int k = 0;
+    for (int w : want) { same = same && k < n_ && log_[k] == w; ++k; }
+    n_ = 0;
+    return same;
+}
+
+template <class T> int in_template() { T t = T{S(5)}; return n_ == 0 ? t.r.v : -2; }
+
+R at_namespace_scope = R{S(41)};
+W nested_at_namespace_scope = W{R{S(42)}, 1};
+int one = 1;
+
+int main() {
+    { A a = A{S(1), S(2)}; if (n_ != 0 || a.r.v != 2) return 50; }
+    if (!ended({1, 2})) return 51;
+    { A a(A{S(1), S(2)}); if (n_ != 0 || a.r.v != 2) return 52; }
+    if (!ended({1, 2})) return 53;
+    { auto a = R(R{S(3)}); if (n_ != 0 || a.r.v != 3) return 54; }
+    if (!ended({3})) return 55;
+    { L l = L{{S(1), S(2)}}; if (n_ != 0 || l.l.begin()[1].v != 2) return 56; }
+    if (!ended({2, 1})) return 57;
+    { auto w = W{R{S(4)}, 2}; if (n_ != 0 || w.r.r.v != 4) return 58; }
+    if (!ended({4})) return 59;
+    { W w = {R{S(4)}, 2}; if (n_ != 0 || w.r.r.v != 4) return 60; }
+    if (!ended({4})) return 61;
+    { R r = one ? R{S(1)} : R{S(2)}; if (n_ != 0 || r.r.v != 1) return 62; }
+    if (!ended({1})) return 63;
+    { auto a = A{S(1), S(S(2).v + 1)}; if (n_ != 1 || a.r.v != 3) return 64; }
+    if (!ended({2, 1, 3})) return 65;
+    if (in_template<R>() != 5) return 66;
+    if (!ended({5})) return 67;
+    for (int i = 0; i < 2; ++i) { auto r = R{S(i)}; if (n_ != i || r.r.v != i) return 68; }
+    if (!ended({0, 1})) return 69;
+    if (auto r = R{S(3)}; n_ != 0 || r.r.v != 3) return 70;
+    if (!ended({3})) return 71;
+    for (int i = 0; i < 2; ++i) { static R r = R{S(77)}; if (n_ != 0 || r.r.v != 77) return 72; }
+    if (at_namespace_scope.r.v != 41 || nested_at_namespace_scope.r.r.v != 42) return 73;
+    try { auto r = R{S(6)}; if (r.r.v != 6) return 74; throw 1; } catch (int) {}
+    if (!ended({6})) return 75;
+
+    // Parentheses extend nothing, wherever they are.
+    { A a(S(1), S(2)); if (!ended({2})) return 76; }
+    if (!ended({1})) return 77;
+    { A a = A(S(1), S(2)); if (!ended({2})) return 78; }
+    if (!ended({1})) return 79;
+    { P p = {A(S(1), S(2)), 3}; if (!ended({2})) return 80; }
+    if (!ended({1})) return 81;
+    { const A& a = A(S(1), S(2)); if (!ended({2})) return 82; if (a.s.v != 1) return 83; }
+    if (!ended({1})) return 84;
+    { L l({S(1), S(2)}); if (!ended({2, 1})) return 85; }
+    { A a[2] = {A(S(1), S(2)), A{S(3), S(4)}}; if (!ended({2})) return 86; if (a[1].r.v != 4) return 87; }
+    if (!ended({3, 1, 4})) return 88;
+    { R* p = new R{S(1)}; if (!ended({1})) return 89; delete p; }
+    return n_ == 0 ? 42 : 90;
+}
