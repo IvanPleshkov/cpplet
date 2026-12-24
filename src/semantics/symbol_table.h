@@ -145,6 +145,11 @@ public:
     // scope or tracking is off. Called by `make_declaration` and by
     // every scope_builder site that folds a redeclaration into an
     // existing Declaration instead of making one.
+    // The classes with a base the scope builder could not name
+    // (`struct A : pick<true>::type`): `name_bases_of_instances` does, once the
+    // instance exists.
+    std::vector<Declaration*> classes_with_unnamed_base;
+
     const TuSet* note_tu_declares(Scope* s, std::string_view name,
                                   const Node* node);
     // `d` turned out TU-LOCAL after `make_declaration` noted it (a

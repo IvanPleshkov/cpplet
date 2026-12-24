@@ -2814,6 +2814,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                 decl->bases.push_back(bs.children.empty() || !bs.children[0]
                     || target_mentions_dependent(*bs.children[0], parent)
                     ? nullptr : class_named_by_alias(st, *bs.children[0], parent));
+                if (!decl->bases.back()) st.classes_with_unnamed_base.push_back(decl);
             };
             if (bs.children.empty()) { unnamed(); return; }
             const Node& name = *bs.children[0];
@@ -2900,6 +2901,9 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // primary, whose own slot is now null — the walk ends.
             if (base_decl == decl) base_decl = nullptr;
             decl->bases.push_back(base_decl);
+            if (base_decl && base_decl->ast_node   // still the alias
+                && ast_helpers::alias_target_of(*base_decl->ast_node))
+                st.classes_with_unnamed_base.push_back(decl);
         };
         if (c->kind == NodeKind::BaseSpec) {
             handle(*c);

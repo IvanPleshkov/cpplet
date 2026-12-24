@@ -1,0 +1,35 @@
+// #3048: a base written `pick<true>::type`, `cond<B, X, Y>::type` or through an alias
+// of one is the class it denotes: its member types, and what its members hide.
+template<class T> struct row { using type = T; T m; static int f(T) { return sizeof(T); } int g() { return m; } enum { K = sizeof(T) }; struct N { T n; }; };
+template<bool B> struct pick { using type = row<short>; };
+template<bool B, class X, class Y> struct cond { using type = X; };
+template<class X, class Y> struct cond<false, X, Y> { using type = Y; };
+struct Pl { using type = char; int h() { return 7; } };
+struct A : cond<false, int, row<long>>::type {};
+struct B : cond<true, Pl, row<long>>::type {};
+struct C : pick<true>::type { int g2() { return g() + 1; } type own; N nn; int k = K; };
+struct D : C {};
+template<class T> using Al = typename pick<sizeof(T) == 1>::type;
+struct E : Al<char> { type t; };
+namespace ns { struct F : pick<false>::type { using type = double; }; struct G : F { type z; }; }
+int type = 3;
+struct H : pick<true>::type { int r() { return sizeof(type); } };
+struct I : pick<true>::type, cond<false, Pl, Pl>::type {};
+int f(long) { return 100; }
+struct K : pick<true>::type { row<int> other; int a() { return row<char>::f(0) + sizeof(other); } };
+struct J : pick<true>::type { int c() { return f(1); } };
+int main() {
+  if (sizeof(A::type) != sizeof(long)) return 50;
+  if (sizeof(B::type) != 1 || B{}.h() != 7) return 51;
+  C c{}; c.m = 4; if (c.g2() != 5 || sizeof(c.own) != 2 || sizeof(C::type) != 2 || c.k != 2) return 52;
+  if (sizeof(D::type) != 2 || sizeof(D::N) != 2 || sizeof(c.nn.n) != 2) return 53;
+  if (sizeof(E::type) != 2 || sizeof(E) != 4) return 54;
+  if (sizeof(ns::F::type) != 8 || sizeof(ns::G::type) != 8 || sizeof(ns::G().z) != 8) return 55;
+  if (H{}.r() != 2) return 56;
+  if (I{}.h() != 7) return 57;
+  if (J{}.c() != 2) return 58;
+  if (A::f(1) != sizeof(long) || A::K != sizeof(long)) return 59;
+  if (K{}.a() != 5) return 61;
+  D::type s = 7; if (s != 7) return 60;
+  return 42;
+}

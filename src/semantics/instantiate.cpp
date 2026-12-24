@@ -1,3 +1,4 @@
+#include "overload.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
@@ -13483,6 +13484,69 @@ static void drop_discarded_arms(Instance& inst, SymbolTable& st) {
     semantics::evaluate_if_constexpr_literal_conditions(*inst.tree, st);
 }
 
+namespace {
+// The names in the body of `cls` bound to a declaration around the class that a
+// member of a base hides ([basic.lookup.unqual]): the next marking binds them.
+void unpin_names_hidden_by_bases(Node& n, const Declaration& cls) {
+    if (n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess) {
+        if (!n.children.empty() && n.children[0] && !n.is_global_qualified)
+            unpin_names_hidden_by_bases(*n.children[0], cls);
+        for (std::size_t i = 1; i < n.children.size(); ++i)
+            if (n.children[i] && n.children[i]->kind != NodeKind::NameRef)
+                unpin_names_hidden_by_bases(*n.children[i], cls);
+        return;
+    }
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && !n.is_global_qualified) {
+        const Scope* around = cls.introduced_scope->parent;
+        while (around && around != n.resolved_decl->owning_scope) around = around->parent;
+        std::vector<Declaration*> members;
+        bool ambiguous = false;
+        if (around) collect_class_base_members(&cls, n.text, members, ambiguous);
+        if (!members.empty()) n.resolved_decl = nullptr;
+    }
+    for (const auto& c : n.children)
+        if (c) unpin_names_hidden_by_bases(*c, cls);
+}
+
+// #3048 — `struct A : pick<true>::type {}` for `using type = row<short>`: the
+// base is the instance `row<short>`, which no scope walk can name before it exists.
+void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry) {
+    auto& waiting = st.classes_with_unnamed_base;
+    const auto named = [&](Declaration* cls) {
+        if (cls->template_decl_node || !cls->ast_node || !cls->introduced_scope
+            || scope_inside_template(cls->owning_scope)) return true;
+        std::vector<const Node*> specs;
+        for (const auto& c : cls->ast_node->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec) specs.push_back(c.get());
+            if (c->kind != NodeKind::BaseSpecList) continue;
+            for (const auto& bs : c->children)
+                if (bs && bs->kind == NodeKind::BaseSpec) specs.push_back(bs.get());
+        }
+        if (specs.size() != cls->bases.size()) return true;
+        bool all = true, some = false;
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            const Declaration* now = cls->bases[i];
+            if (now && !(now->ast_node && ast_helpers::alias_target_of(*now->ast_node))) continue;
+            const Declaration* inst = specs[i]->children.empty() || !specs[i]->children[0]
+                ? nullptr : class_instance_for_type(*specs[i]->children[0], st,
+                                                    cls->owning_scope, &registry);
+            if (inst && inst != cls && !inst->template_decl_node && inst->introduced_scope) {
+                cls->bases[i] = const_cast<Declaration*>(inst);
+                some = true;
+            } else {
+                all = false;
+            }
+        }
+        if (some)
+            for (const auto& c : cls->ast_node->children)
+                if (c && c->kind == NodeKind::ClassBody) unpin_names_hidden_by_bases(*c, *cls);
+        return all;
+    };
+    waiting.erase(std::remove_if(waiting.begin(), waiting.end(), named), waiting.end());
+}
+}  // namespace
+
 int instantiate_all(SymbolTable& st,
                     InstanceRegistry& registry,
                     Diagnostics& diagnostics,
@@ -13893,6 +13957,7 @@ int instantiate_all(SymbolTable& st,
         g_deferred_pointee_ids = saved_deferred;
     }
 
+    name_bases_of_instances(st, registry);
     return created;
 }
 
