@@ -1,0 +1,56 @@
+// Temporaries are destroyed in the reverse order of the completion of their
+// construction ([class.temporary]): a class temporary is complete after the
+// parameters its constructor was given, those made by a conversion included, so it
+// is destroyed before them: `C{1, 2}` of `C(L, L)` ends before the two `L`s.
+char trace[256];
+int at = 0;
+void note(char what, int v) {   // `v` has one digit
+    trace[at++] = what;
+    trace[at++] = static_cast<char>('0' + v);
+    trace[at] = 0;
+}
+bool saw(const char* expected) {
+    int i = 0;
+    while (trace[i] && trace[i] == expected[i]) ++i;
+    const bool same = !trace[i] && !expected[i];
+    at = 0;
+    trace[0] = 0;
+    return same;
+}
+
+struct L {
+    int v;
+    L(int x) : v(x) { note('+', v); }
+    L(const L& o) : v(o.v) { note('c', v); }
+    ~L() { note('-', v); }
+};
+struct V {   // (g++ makes the parameters from right to left behind a `(`)
+    int n;
+    V(L x, L y = L(3)) : n(x.v * 10 + y.v) { note('V', x.v); }
+    ~V() { note('~', n % 10); }
+};
+struct Ref {
+    int n;
+    Ref(const L& x) : n(x.v) { note('R', n); }
+    ~Ref() { note('~', n); }
+};
+
+int by_value(V v) { note('f', v.n % 10); return v.n; }
+int by_reference(const V& v) { note('g', v.n % 10); return v.n; }
+
+int main() {
+    if (int n = V{1, 2}.n; n != 12 || !saw("+1+2V1~2-2-1")) return 50;
+    if (int n = V{1}.n; n != 13 || !saw("+1+3V1~3-3-1")) return 51;
+    if (int n = Ref{4}.n; n != 4 || !saw("+4R4~4-4")) return 52;
+    if (int n = by_value(V{1, 2}); n != 12 || !saw("+1+2V1f2~2-2-1")) return 53;
+    if (int n = by_value({1, 2}); n != 12 || !saw("+1+2V1f2~2-2-1")) return 54;
+    if (int n = by_reference({3, 4}); n != 34 || !saw("+3+4V3g4~4-4-3")) return 55;
+    if (int n = V{1, 2}.n + V{3, 4}.n; n != 46 || !saw("+1+2V1+3+4V3~4-4-3~2-2-1")) return 56;
+    { const V& kept = V{1, 2}; if (kept.n != 12 || !saw("+1+2V1-2-1")) return 57; }
+    if (!saw("~2")) return 58;
+    { V v = V{5, 6}; if (v.n != 56 || !saw("+5+6V5-6-5")) return 59; }
+    if (!saw("~6")) return 60;
+    auto made = [] { return V{7, 8}; };
+    if (int n = made().n; n != 78 || !saw("+7+8V7-8-7~8")) return 61;
+    return 42;
+}

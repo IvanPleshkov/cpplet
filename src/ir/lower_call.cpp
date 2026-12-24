@@ -3020,6 +3020,13 @@ IrNodePtr Lowerer::emit_ctor_prvalue(const Node& n, TypePtr cls_type,
     // Allocator()` with "use of uninitialised
     // reference" while `std::string s("x")` ran.
     append_ctor_default_args(*cn, *ctor, arg_irs.size());
+    // The object is complete after the temporaries of its arguments: it is
+    // destroyed before them ([class.temporary]).
+    if (!block_locals_.empty()) {
+        auto& frame = block_locals_.back();
+        const auto at = std::find(frame.begin(), frame.end(), tmp);
+        if (at != frame.end()) std::rotate(at, at + 1, frame.end());
+    }
     return cn;
 }
 
