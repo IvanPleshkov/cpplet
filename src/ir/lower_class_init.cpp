@@ -7691,6 +7691,13 @@ Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
                     && all([&](std::size_t i) { return e->fields[i].type; })
                 ? ElemConv::Yes : ElemConv::Unknown;
         }
+        // `{1, 2}` to a class with a constructor of `initializer_list<int>`.
+        for (const ListCtor& l : list_constructors(e)) {
+            IlFields f;
+            if (!l.fn->is_explicit && resolve_il_fields(l.list, f)
+                && all([&](std::size_t) { return f.elem_type; }))
+                return ElemConv::Yes;
+        }
         for (const Function* m : e->methods) {
             if (!m || !m->is_constructor || m->owning_class != e || m->is_explicit
                 || !callable_select::ctor_accepts_arity(*m, items.size())
@@ -10496,7 +10503,16 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // leaves out is zero ([dcl.init.aggr]/5.2), not what that gives.
             TypePtr leaf = arr_elem_type;
             while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
-            if (own_nsdmi && leaf && leaf->kind != TypeKind::Struct
+            const auto plain = [&](const auto& plain, const TypePtr& t) -> bool {
+                if (t->kind == TypeKind::Array) return plain(plain, t->array.elem);
+                if (t->kind != TypeKind::Struct) return t->kind != TypeKind::Reference;
+                const Class* k = t->class_def;
+                return k && k->is_aggregate() && !member_ctor_owns_nsdmi(k)
+                    && !class_needs_destruction(k)
+                    && std::all_of(k->fields.begin(), k->fields.end(),
+                                   [&](const Field& f) { return plain(plain, f.type); });
+            };
+            if (own_nsdmi && leaf && plain(plain, leaf)
                 && (leaf != arr_elem_type || value_ast->children.size() < arr_len)) {
                 auto zero = make_node(IrKind::Construct, *value_ast);
                 zero->type = field_type;
