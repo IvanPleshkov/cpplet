@@ -21264,7 +21264,8 @@ namespace w73_over_over {
 // reference (and cv on the pointer itself) and alias spellings.
 const Node* target_function_type(const Node* t, SymbolTable& st,
                                  const Scope* scope,
-                                 const InstanceRegistry* registry) {
+                                 const InstanceRegistry* registry,
+                                 bool* of_member = nullptr) {
     for (int guard = 0; t && guard < 8; ++guard) {
         const Node* peeled = peel_type_alias_chain(t, st, scope, registry);
         if (peeled) t = peeled;
@@ -21276,6 +21277,13 @@ const Node* target_function_type(const Node* t, SymbolTable& st,
             && !t->children.empty() && t->children[0]) {
             t = t->children[0].get();
             continue;
+        }
+        // A pointer to a member FUNCTION, for the caller that asks.
+        if (of_member && t->kind == NodeKind::MemberPointerType
+            && !t->children.empty() && t->children[0]
+            && t->children[0]->kind == NodeKind::FunctionType) {
+            *of_member = true;
+            return t->children[0].get();
         }
         return nullptr;
     }
@@ -21717,10 +21725,12 @@ const Declaration* select_by_target_core(SymbolTable& st,
     // NAMES the overload set visible at the point of use ([over.over]/1:
     // "the set of functions named"): a callee namespace's own set of
     // the same name is not the argument's set.
+    bool member_target = false;
     const Node* ft = target_function_type(&target_type, st, target_scope,
-                                          registry);
+                                          registry, &member_target);
     if (!ft && name_scope != target_scope) {
-        ft = target_function_type(&target_type, st, name_scope, registry);
+        ft = target_function_type(&target_type, st, name_scope, registry,
+                                  &member_target);
     }
     if (!ft) return nullptr;
     // The name, the explicit arguments, the set.
@@ -21730,17 +21740,11 @@ const Declaration* select_by_target_core(SymbolTable& st,
         if (x->children.empty() || !x->children[0]) return nullptr;
         name = x->children[0].get();
     }
-    LookupRequest req;
-    if (name->kind == NodeKind::NameRef) {
-        req.path = {name->text};
-    } else if (name->kind == NodeKind::QualifiedName) {
-        for (const auto& c : name->children) {
-            if (!c || c->kind != NodeKind::NameRef) return nullptr;
-            req.path.push_back(c->text);
-        }
-    } else {
+    if (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName)
         return nullptr;
-    }
+    LookupRequest req;
+    req.path = callee_path(*name, st);
+    if (req.path.empty()) return nullptr;
     req.from_scope =
         const_cast<Scope*>(name_scope ? name_scope : &st.root());
     req.kind = LookupKind::Ordinary;
@@ -21755,11 +21759,20 @@ const Declaration* select_by_target_core(SymbolTable& st,
             return nullptr;
         }
         if (d->is_specialization) continue;
+        // [over.over]/3 — a non-static member function matches a target of
+        // pointer-to-member-function type, any other one a pointer or a
+        // reference to function.
+        if (member_target
+            != (d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+                && !d->is_static_member))
+            continue;
         if (std::find(cands.begin(), cands.end(), d) != cands.end()) continue;
         if (d->template_decl_node) any_template = true;
         cands.push_back(d);
     }
     if (cands.empty()) return nullptr;
+    // A set of ordinary member functions is the lowering's (#690).
+    if (member_target && !any_template) return nullptr;
     // A lone non-template with no explicit arguments already decays
     // ([conv.func]); a non-template set is the IR's #690 route. Only a
     // set this phase must DEDUCE into is ours — plus a mixed set, where
@@ -21952,17 +21965,11 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
         return false;
     }
     const Node* name = x->children[0].get();
-    LookupRequest req;
-    if (name->kind == NodeKind::NameRef) {
-        req.path = {name->text};
-    } else if (name->kind == NodeKind::QualifiedName) {
-        for (const auto& c : name->children) {
-            if (!c || c->kind != NodeKind::NameRef) return false;
-            req.path.push_back(c->text);
-        }
-    } else {
+    if (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName)
         return false;
-    }
+    LookupRequest req;
+    req.path = callee_path(*name, st);
+    if (req.path.empty()) return false;
     req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
@@ -21986,6 +21993,17 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
     }
     if (changed) ++resolve_overloads_change_count;
     return changed;
+}
+
+// `auto`, `auto*`, `const auto&`, …: a declared type to deduce.
+bool declares_placeholder_type(const Node& type) {
+    const Node* t = &type;
+    while ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::PointerType
+            || t->kind == NodeKind::ReferenceType)
+           && !t->children.empty() && t->children[0])
+        t = t->children[0].get();
+    return t->kind == NodeKind::ConstrainedAutoType
+        || (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Auto);
 }
 
 // The clauses of a braced list that initialises an array, nested lists of
@@ -22562,6 +22580,21 @@ void walk(SymbolTable& st,
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     }
 
+    // `&f<int>`, wherever it stands (an operand of `decltype`, a returned
+    // expression): the specialisation it identifies ([temp.arg.explicit]/4).
+    if (node.kind == NodeKind::UnaryOp && node.punct_id == PunctuatorId::Amp
+        && node.children.size() == 1 && node.children[0]
+        && node.children[0]->kind == NodeKind::TemplateId) {
+        pin_single_specialization(st, registry, diagnostics, node, here,
+                                  /*allow_empty_pack=*/false);
+    }
+    // `auto p = &f<int>;` / `auto p = f<int>;` have no other target.
+    if (node.kind == NodeKind::VarDecl && node.children.size() >= 3
+        && node.children[0] && node.children[2]
+        && declares_placeholder_type(*node.children[0])) {
+        pin_single_specialization(st, registry, diagnostics, *node.children[2],
+                                  here, /*allow_empty_pack=*/true);
+    }
     // w73 — an argument template-id that identifies ONE specialisation
     // has that specialisation's type before the call is ranked.
     if (node.kind == NodeKind::CallExpr && node.children.size() >= 2

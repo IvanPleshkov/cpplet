@@ -4667,6 +4667,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             return nullptr;
         };
+        // `decltype(&f<int>)` before `f` is resolved: a later pass answers.
+        const auto unidentified = [](const Node& t) {
+            if (t.kind != NodeKind::DecltypeExpr || t.children.empty() || !t.children[0])
+                return false;
+            const Node* e = t.children[0].get();
+            while ((e->kind == NodeKind::ParenExpr
+                    || (e->kind == NodeKind::UnaryOp && e->punct_id == PunctuatorId::Amp))
+                   && e->children.size() == 1 && e->children[0])
+                e = e->children[0].get();
+            if (e->kind != NodeKind::TemplateId || e->resolved_decl || e->children.empty()
+                || !e->children[0])
+                return false;
+            const Node& head = *e->children[0];
+            return !head.resolved_decl
+                && (head.kind != NodeKind::QualifiedName || head.children.empty()
+                    || !head.children.back() || !head.children.back()->resolved_decl);
+        };
+        if (unidentified(*args.children[0]) || unidentified(*args.children[1])) return nullptr;
         NodePtr la = resolve_decltype(*args.children[0]);
         NodePtr ra = resolve_decltype(*args.children[1]);
         const Node* lhs = la ? la.get() : args.children[0].get();

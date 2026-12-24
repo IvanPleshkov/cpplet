@@ -1,0 +1,61 @@
+// `&f<int>`, `X<T>::f<int>`: a template-id that identifies one function is that function
+// ([temp.arg.explicit]/4), whatever names it: `auto`, `decltype`, a returned expression,
+// a member of a class template, static or not, beside other overloads (#2005).
+template <class T> struct Sized {
+  template <class U> int add(U u) { return u + (int)sizeof(T); }
+  template <class U> int read(U u) const { return u - (int)sizeof(T); }
+  template <class U> static U shared(U u) { return u * 2; }
+};
+struct Plain {
+  template <class T> int over(T) { return 1; }
+  int over(char) { return 2; }
+  static int over(long) { return 3; }
+  template <int N> int number() { return N; }
+};
+template <class R, class C, class... A> R call(R (C::*p)(A...), C& c, A... a) { return (c.*p)(a...); }
+template <class R, class C, class A> R call_const(R (C::*p)(A) const, const C& c, A a) { return (c.*p)(a); }
+template <class F> int apply(F f) { return f(21); }
+int take(int (Plain::*p)(int), Plain& c) { return (c.*p)(0); }
+template <class T> T next(T t) { return t + 1; }
+int next(int, int) { return 0; }
+template <class T, class... A> int count(T, A...) { return 1 + sizeof...(A); }
+auto returned() { return &next<int>; }
+template <class T> int inside(T t) {
+  Sized<T> s;
+  auto p = &Sized<T>::template add<int>;
+  auto& r = next<T>;
+  return (s.*p)(t) + r(t);
+}
+
+int main() {
+  Sized<int> s;
+  if (call(&Sized<int>::add<int>, s, 38) != 42) return 50;
+  if (call_const(&Sized<int>::read<int>, s, 46) != 42) return 51;
+  auto member = &Sized<char>::add<int>;
+  Sized<char> c;
+  if ((c.*member)(41) != 42) return 52;
+  auto shared = &Sized<char>::shared<int>;
+  auto decayed = Sized<char>::shared<long>;
+  if (shared(21) != 42 || decayed(21) != 42 || sizeof(decayed(1)) != sizeof(long)) return 53;
+  if (apply(&Sized<int>::shared<int>) != 42 || apply(Sized<int>::shared<int>) != 42) return 54;
+
+  Plain p;
+  auto number = &Plain::number<42>;
+  auto over = &Plain::over<int>;
+  if ((p.*number)() != 42 || (p.*over)(0) != 1) return 55;
+  int (Plain::*to_int)(int) = &Plain::over;
+  int (Plain::*to_char)(char) = &Plain::over;
+  int (*to_long)(long) = &Plain::over;
+  if ((p.*to_int)(0) != 1 || (p.*to_char)(0) != 2 || to_long(0) != 3) return 56;
+  if (take(&Plain::over, p) != 1 || take(&Plain::over<int>, p) != 1) return 57;
+  if (!__is_same(decltype(&Plain::over<int>), int (Plain::*)(int))) return 58;
+
+  auto address = &next<int>;
+  auto function = next<long>;
+  if (address(41) != 42 || function(41) != 42 || returned()(41) != 42) return 59;
+  auto alone = &count<int>;
+  int (*three)(int, int, int) = &count<int>;
+  if (alone(0) != 1 || three(0, 0, 0) != 3) return 60;
+  if (inside(10) != 25) return 61;
+  return 42;
+}

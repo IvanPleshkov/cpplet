@@ -6328,6 +6328,36 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (hd && hd->kind == DeclKind::Concept) {
                     return make_builtin(KeywordId::Bool, expr);
                 }
+                // A function template-id no pass has identified yet has no
+                // type: read as the type `f<int>` it gave `auto p = &f<int>;`
+                // a pointer to it, for good (#2005).
+                const auto function_template = [](const Declaration* t) {
+                    if (!t || !t->template_decl_node) return false;
+                    const Node* w = template_wrapped_decl(*t->template_decl_node);
+                    return w && (w->kind == NodeKind::FuncDef || w->kind == NodeKind::FuncDecl);
+                };
+                if (function_template(hd)) return nullptr;
+                // `Tm<int>::tg<int>` where nothing names the member yet: an
+                // expression all the same, for a type wears `typename` or is
+                // resolved.
+                if (!hd && head.kind == NodeKind::QualifiedName && !expr.is_dependent
+                    && std::any_of(head.children.begin(), head.children.end(),
+                                   [](const NodePtr& c) {
+                                       return c && c->kind == NodeKind::TemplateId;
+                                   }))
+                    return nullptr;
+                // An overload set is left unpinned on the head.
+                if (!hd && scope && !head.is_dependent
+                    && (head.kind == NodeKind::NameRef || head.kind == NodeKind::QualifiedName)) {
+                    LookupRequest req;
+                    if (head.kind == NodeKind::NameRef) req.path = {head.text};
+                    else for (const auto& c : head.children) if (c) req.path.push_back(c->text);
+                    req.from_scope = const_cast<Scope*>(scope);
+                    req.kind = LookupKind::Ordinary;
+                    req.tu = head.tu_index;
+                    for (const Declaration* c : lookup_declared_before(st, req, head.tu_order).candidates)
+                        if (function_template(c)) return nullptr;
+                }
             }
             // A TemplateId is already a type-shape node; deep-copy
             // so the caller's `owned_storage` retains lifetime.
@@ -6676,6 +6706,17 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // MemberPointerType and lowered to a Placeholder.
                 const Declaration* member =
                     addressed_member_decl(*expr.children[0]);
+                // `&f<int>` before `f` is resolved: an operand of `&` is no
+                // type, and which function it names is not known yet.
+                if (const Node& operand = *expr.children[0];
+                    operand.kind == NodeKind::TemplateId && !operand.resolved_decl
+                    && !operand.children.empty() && operand.children[0]) {
+                    const Node& head = *operand.children[0];
+                    if (!head.resolved_decl
+                        && (head.kind != NodeKind::QualifiedName || head.children.empty()
+                            || !head.children.back() || !head.children.back()->resolved_decl))
+                        return nullptr;
+                }
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
                 // L7 (#1776) — an UNPINNED `&x` whose operand's class
                 // declares a unary member `operator&` is not provably
