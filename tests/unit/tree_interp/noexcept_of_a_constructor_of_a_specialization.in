@@ -1,0 +1,60 @@
+// [except.spec]/6, [expr.unary.noexcept]/3: `noexcept(C<int>(1))` asks the
+// constructor that the argument selects, as `noexcept(D(1))` does, whether
+// C<int> has been needed before or not; so does `D{1}`.
+#include <initializer_list>
+template <class T> T&& dv() noexcept;
+struct Other { Other(int); Other(Other&&) noexcept(false); };
+struct Quiet { Quiet(int) noexcept {} Quiet(int, int) {} Quiet(const Quiet&) {} Quiet(Quiet&&) noexcept {} };
+struct Listed { Listed(int) noexcept {} Listed(std::initializer_list<int>) {} };
+using IL = std::initializer_list<int>;
+struct Listed2 { Listed2(int) noexcept {} Listed2(IL) {} };
+template <int N> struct Iq { static constexpr int m = N; };
+namespace k {
+template <class> struct Other { Other() noexcept {} Other(int) noexcept {} Other(const Other&) {} Other(Other&&) noexcept {} };
+bool a = noexcept(Other<int>(1));
+const bool b = noexcept(Other<char>(1));
+struct M { bool m = noexcept(Other<short>(1)); static inline bool s = noexcept(Other<long>(1)); };
+}
+template <class T> struct Q { Q(int) noexcept {} Q(const Q&) {} Q(Q&&) noexcept {} };     // quiet
+template <class T> struct L { L(int) {} L(const L&) noexcept {} L(L&&) noexcept {} };     // loud
+template <class T> struct P { P(T) noexcept {} P(const char*) {} P(T, long) {} };
+constexpr bool q = noexcept(Q<int>(1)), l = noexcept(L<int>(1));
+static_assert(q && !l && noexcept(Q<int>(1)) && !noexcept(L<int>(1)));
+int arr[noexcept(Q<int>(1)) + 1];
+enum En { E0 = noexcept(Q<char>(1)) + 5 };
+template <class T, bool B = noexcept(Q<T>(1))> struct Df { static constexpr int k = B; };
+template <class T> int branch() { if constexpr (noexcept(L<T>(1))) return 1; else return 2; }
+template <class T> concept Cn = noexcept(Q<T>(1));
+void nf() noexcept(noexcept(Q<int>(1))) {}
+void ng() noexcept(noexcept(L<int>(1))) {}
+void nh() noexcept(noexcept(nf()) && noexcept(Q<int>(2))) {}
+template <class T> void nt(T) noexcept(noexcept(Q<T>(1))) {}
+template <class T> struct U { void f() noexcept(noexcept(Q<T>(1))) {} void g() noexcept(noexcept(L<T>(1))) {} };
+template <class T> struct Copy { Copy(T); Copy(const Copy&) noexcept; Copy(Copy&&) noexcept(false); };
+template <class T> int copied() { return noexcept(Copy(dv<Copy<T>&>())) * 2 + noexcept(Copy(dv<Copy<T>>())); }
+int sw(int x) { switch (x) { case noexcept(Q<int>(1)): return 5; default: return 6; } }
+int dflt(bool z = noexcept(Q<long>(1))) { return z; }
+
+int main() {
+    int i = 0;
+    if (!k::a || !k::b) return 50;
+    if (!k::M().m || !k::M::s) return 51;
+    if (!q || l) return 52;
+    if (sizeof(arr) != 2 * sizeof(int) || E0 != 6) return 53;
+    if (Iq<noexcept(Q<int>(1))>::m != 1 || Df<int>::k != 1 || !Cn<int>) return 54;
+    if (branch<int>() != 2) return 55;
+    if (!noexcept(nf()) || noexcept(ng()) || !noexcept(nh())) return 56;
+    U<int> u;
+    if (!noexcept(nt(1)) || !noexcept(u.f()) || noexcept(u.g())) return 57;
+    if (sw(1) != 5 || dflt() != 1) return 58;
+    if (!noexcept(Q<int>(i)) || noexcept(Q<int>(dv<Q<int>&>())) || !noexcept(Q<int>(dv<Q<int>>()))) return 59;
+    if (noexcept(L<int>(i)) || !noexcept(L<int>(dv<L<int>&>())) || !noexcept(L<int>(dv<L<int>>()))) return 60;
+    if (!noexcept(P<int>(1)) || noexcept(P<int>("a")) || noexcept(P<int>(1, 2)) || !noexcept(P<char>('a'))) return 61;
+    if (!noexcept(Quiet{1}) || noexcept(Quiet{1, 2}) || noexcept(Quiet{dv<Quiet&>()}) || !noexcept(Quiet{dv<Quiet>()})) return 62;
+    if (noexcept(Listed{1}) || !noexcept(Listed(1)) || noexcept(Listed2{1}) || !noexcept(Listed2(1))) return 63;
+    if (!noexcept(Q<int>{1}) || noexcept(L<int>{1}) || !noexcept(P<int>{1}) || noexcept(P<int>{1, 2L})) return 64;
+    // The specialization is the one of the argument.
+    if (!noexcept(Copy(dv<Copy<int>&>())) || !noexcept(Copy(dv<const Copy<int>&>())) || noexcept(Copy(dv<Copy<int>>()))) return 65;
+    if (copied<int>() != 2 || copied<char>() != 2) return 66;
+    return 42;
+}

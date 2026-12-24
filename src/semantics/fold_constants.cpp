@@ -4381,10 +4381,15 @@ bool holds_noexcept_expr(const Node& n);
 
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const Scope* call_scope, SymbolTable& st,
-                                    const NoexceptIndex& index, bool settle) {
+                                    const NoexceptIndex& index, bool settle, bool* later = nullptr) {
     // The scope that gives the function's parameters their substituted types.
     const Scope* in = d.scope;
     NodePtr condition = substituted_condition(d, call, call_scope, st, nullptr, &in);
+    if (!condition && settle && later && !d.class_params && !d.template_params) {
+        const Node* const spec = exception_spec_of(*d.fn);
+        if (spec && !spec->children.empty() && spec->children[0] && holds_noexcept_expr(*spec->children[0]))
+            condition = deep_copy(*spec->children[0]);
+    }
     if (!condition) return std::nullopt;
     // #2899 — a member of a specialisation the substitution produced
     // (`sizeof(typename W<long>::type)`) is read through the primary's
@@ -4407,6 +4412,10 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
         holder->children.push_back(std::move(condition));
         fold_noexcept_operator_rec(*holder, index, &st, in, settle, nullptr);
         condition = std::move(holder->children[0]);
+        if (settle && later && holds_noexcept_expr(*condition)) {   // `Throws::Later`
+            *later = true;
+            return std::nullopt;
+        }
     }
     return evaluate_exception_condition(*condition, st, in);
 }
@@ -4505,6 +4514,68 @@ bool arity_admits(const Node& fn, std::size_t nargs) {
         if (p->children.size() < 3) ++required;
     }
     return nargs >= required && nargs <= total;
+}
+
+// Is the first parameter of the constructor `d` of `cls` plainly no
+// initializer_list: of a builtin type or `cls` itself, a pointer, or the
+// parameter `T` of a class template written with builtin arguments only?
+bool first_parameter_is_no_list(const IndexedDecl& d, std::string_view cls, const Node* written) {
+    const auto params = std::find_if(d.fn->children.begin(), d.fn->children.end(), [](const NodePtr& c) {
+        return c && c->kind == NodeKind::ParamList; });
+    if (params == d.fn->children.end()) return false;
+    if ((*params)->children.empty()) return true;
+    const Node* p = (*params)->children[0].get();
+    if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()) return false;
+    const Node* t = p->children[0].get();
+    while (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType) && !t->children.empty())
+        t = t->children[0].get();
+    if (!t) return false;
+    const bool of_class = t->kind == NodeKind::NameRef && d.class_params
+        && std::any_of(d.class_params->children.begin(), d.class_params->children.end(), [&](const NodePtr& c) {
+               return c && ast_helpers::template_param_name(*c) == t->text; });
+    if (of_class && written && std::all_of(written->children.begin(), written->children.end(), [](const NodePtr& a) {
+            return a && a->kind == NodeKind::BuiltinType; })) return true;
+    return (t->kind == NodeKind::BuiltinType && !ast_helpers::is_auto_builtin(*t))
+        || t->kind == NodeKind::PointerType || callee_name(*t) == cls;
+}
+
+// `T{a, b}` selects as `T(a, b)` does where `T` has constructors and none can
+// take the list as an initializer_list ([over.match.list]/1): the list as
+// arguments then, else null.
+NodePtr list_as_arguments(const Node& callee, const Node& list, const NoexceptIndex& index, SymbolTable& st,
+                          const Scope* scope) {
+    if (list.kind != NodeKind::InitList || list.children.empty()
+        || std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& a) {
+               return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList
+                   || a->kind == NodeKind::DesignatedInit; })) return nullptr;
+    const std::string_view name = callee_name(callee);
+    const auto* const named_so = index.lookup(name);
+    const Declaration* const cls = named_so ? class_named_by(callee, st, scope) : nullptr;
+    bool constructors = false;
+    for (const IndexedDecl& d : cls ? *named_so : std::vector<IndexedDecl>{}) {
+        if (!index.may_belong_to(d, *cls, name)) continue;
+        if (!first_parameter_is_no_list(d, name, callee_template_args(callee))) return nullptr;
+        constructors = true;
+    }
+    if (!constructors) return nullptr;
+    NodePtr out = deep_copy(list);
+    out->kind = NodeKind::ArgList;
+    return out;
+}
+
+// `C(x)` for a class template `C` and an `x` of type `C<int>` makes another
+// `C<int>` ([over.match.class.deduct]/1, the copy deduction candidate): that
+// type, else null.
+NodePtr specialization_copied(const Node& callee, const Node& args, SymbolTable& st, const Scope* scope) {
+    if (args.kind != NodeKind::ArgList || args.children.size() != 1 || !args.children[0]
+        || args.children[0]->kind == NodeKind::PackExpansion || callee_template_args(callee)) return nullptr;
+    const Declaration* const cls = class_named_by(callee, st, scope);
+    if (!cls || !cls->is_template) return nullptr;
+    NodePtr type = infer_unevaluated_type(*args.children[0], st, scope);
+    while (type && (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::QualifiedType)
+           && !type->children.empty()) type = std::move(type->children.back());
+    return type && type->kind == NodeKind::TemplateId && class_named_by(*type, st, scope) == cls ? std::move(type)
+                                                                                                 : nullptr;
 }
 
 // The verdict of one call through the index. `st` is null before scopes
@@ -4736,14 +4807,18 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     // `T(x)`: the constructor that the arguments select. That of `T()` may be implicit, or
     // defaulted on its first declaration: what the constructors of the bases and members and
     // the initializers do ([except.spec]/7).
+    bool waits = false;   // for the instance of a class template
     if (call.children.size() == 2 && call.children[1]
         && (callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
             || callee.kind == NodeKind::TemplateId)) {
         if (!st && call.children[1]->children.empty() && index.names_class_without_specification(name))
             return Throws::Undecided;
-        bool waits = false;
+        const NodePtr in_parens = st ? list_as_arguments(callee, *call.children[1], index, *st, scope) : nullptr;
+        const NodePtr deduced = st ? specialization_copied(callee, *call.children[1], *st, scope) : nullptr;
         const std::optional<bool> nothrow = st
-            ? construction_nothrow(callee, *call.children[1], *st, scope, &waits) : std::nullopt;
+            ? construction_nothrow(deduced ? *deduced : callee, in_parens ? *in_parens : *call.children[1], *st, scope,
+                                   &waits)
+            : std::nullopt;
         if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
         if (waits && !settle) return Throws::Undecided;
         const auto* const constructors = waits ? index.lookup(name) : nullptr;
@@ -4833,6 +4908,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         if (disagree && by_name) {
             if (!st) return Throws::Undecided;
             selected = pick_unevaluated_callee(*st, call, const_cast<Scope*>(scope)).decl;
+            if (!selected && waits) return Throws::Later;
         }
     }
     if (selected && selected->ast_node
@@ -4875,9 +4951,10 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 return Throws::Yes;
             case SpecState::Undecided: {
                 std::optional<bool> v;
-                if (st) v = decide_for_call(d, call, scope, *st, index, settle);
+                bool later = false;
+                if (st) v = decide_for_call(d, call, scope, *st, index, settle, &later);
                 if (!v) {
-                    out = Throws::Undecided;
+                    out = merge(out, later ? Throws::Later : Throws::Undecided);
                 } else if (!*v) {
                     return Throws::Yes;
                 }
