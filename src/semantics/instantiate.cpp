@@ -7579,7 +7579,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     }
     // The same for the ids and members inside the arguments: `at<ra<U>>`
     // with `ra` another alias template (#1751).
-    if (sub.tree && !allow_partial) reduce_nested_aliases(*sub.tree, st, depth);
+    if (sub.tree && !allow_partial && args_are_concrete(tid)) reduce_nested_aliases(*sub.tree, st, depth);
     // Commit only on a FULLY reduced shape: a `decay<int>::type`
     // residue would key the registry under a third spelling
     // distinct from `decay_t<int>` and from the underlying class
