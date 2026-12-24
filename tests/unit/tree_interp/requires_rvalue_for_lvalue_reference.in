@@ -1,0 +1,44 @@
+// [dcl.init.ref]/5: an lvalue reference to a type that is not const binds to no
+// rvalue, so `f(dv<int>())` with `void f(int&)` or `void f(T&)` is no requirement met.
+template<class T> struct X { T t; };
+struct S { int v; };
+struct Der : S {};
+struct ToRef { int k; operator int&() const; operator S&() const; };
+enum En { ea };
+using CI = const int;
+namespace n {
+template<class T> T&& dv() noexcept;
+template<class T> T by_value();
+void i(int&); void ci(const int&); void ali(CI&); void ri(int&&); void vi(volatile int&);
+void s(S&); void cs(const S&); void p(int*&); void e(En&); void x(X<int>&);
+template<class T> void t(T&) {}
+template<class T> void ct(const T&) {}
+template<class T> void rt(T&&) {}
+template<class T> void xt(X<T>&) {}
+template<class T> void cxt(const X<T>&) {}
+template<class T> void two(T&, T&) {}
+#define ASK(F) template<class T> concept F##_ = requires { F(n::dv<T>()); };
+ASK(i) ASK(ci) ASK(ali) ASK(ri) ASK(vi) ASK(s) ASK(cs) ASK(p) ASK(e) ASK(x) ASK(t) ASK(ct) ASK(rt) ASK(xt) ASK(cxt)
+template<class T, class U> concept both = requires { two(n::dv<T>(), n::dv<U>()); };
+template<class T> concept value_t = requires { t(by_value<T>()); };
+template<class T> concept value_i = requires { i(by_value<T>()); };
+}
+struct Mem { void f(int&); void g(const int&); template<class T> void h(T&) {} };
+template<class T> concept mf = requires(Mem m) { m.f(n::dv<T>()); };
+template<class T> concept mg = requires(Mem m) { m.g(n::dv<T>()); };
+int main() {
+    if (n::i_<int> || !n::i_<int&> || n::i_<const int&> || n::i_<short&>) return 50;
+    if (!n::ci_<int> || !n::ci_<int&> || !n::ci_<short> || !n::ali_<int> || !n::ali_<const int&>) return 51;
+    if (!n::ri_<int> || n::ri_<int&> || n::vi_<int> || !n::vi_<int&>) return 52;
+    if (n::s_<S> || !n::s_<S&> || n::s_<Der> || !n::s_<Der&> || !n::cs_<S> || !n::cs_<Der>) return 53;
+    if (!n::i_<ToRef> || !n::s_<ToRef> || !n::i_<ToRef&>) return 54;
+    if (n::p_<int*> || !n::p_<int*&> || n::e_<En> || !n::e_<En&> || n::x_<X<int>> || !n::x_<X<int>&>) return 55;
+    if (n::t_<int> || !n::t_<int&> || !n::t_<const int&> || n::t_<S> || !n::t_<S&> || !n::t_<const S>) return 56;
+    if (n::t_<X<int>> || n::t_<int*> || !n::t_<int* const&> || n::t_<En> || !n::t_<X<int>&>) return 57;
+    if (!n::ct_<int> || !n::ct_<S> || !n::rt_<int> || !n::rt_<S&>) return 58;
+    if (n::xt_<X<int>> || !n::xt_<X<int>&> || n::xt_<const X<int>> || !n::cxt_<X<int>>) return 59;
+    if (n::both<int, int> || n::both<int&, int> || !n::both<int&, int&> || n::both<S, S> || !n::both<S&, S&>) return 60;
+    if (n::value_t<int> || n::value_t<S> || !n::value_t<int&> || n::value_i<int> || !n::value_i<int&>) return 61;
+    if (mf<int> || !mf<int&> || !mg<int> || mf<const int&>) return 62;
+    return 42;
+}

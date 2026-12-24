@@ -1,0 +1,43 @@
+// [temp.deduct.general]/8: a template whose signature names no type for the deduced
+// arguments is no candidate, so a requirement that calls only it is not satisfied.
+template<bool B, class T = void> struct ei {};
+template<class T> struct ei<true, T> { using type = T; };
+template<bool B, class T = void> using ei_t = typename ei<B, T>::type;
+template<class T> constexpr bool movable = __is_constructible(T, T&&);
+struct NM { NM() = default; NM(const NM&) = delete; NM& operator=(const NM&) = delete; };
+struct M { int v; using type = int; int go() { return v; } };
+namespace n {
+template<class T> T&& dv() noexcept;
+template<class T> struct isw;
+template<class T> ei_t<movable<T>> ret(T&, T&) {}
+template<class T> typename ei<movable<T>>::type longer(T&) {}
+template<class T> void par(T&, ei_t<movable<T>, int> = 0) {}
+template<class T, class = ei_t<movable<T>>> void def(T&) {}
+template<class T, ei_t<movable<T>, int> = 0> void non(T&) {}
+template<class T> typename T::type mem(T&) { return {}; }
+template<class T> auto tra(T& t) -> decltype(t.go()) { return t.go(); }
+template<class T> ei_t<movable<T>> sp(T&, T&) {}
+template<class T, int N> ei_t<isw<T>::value> sp(T(&)[N], T(&)[N]) {}
+#define ASK(F) template<class T> concept F##_ = requires { F(dv<T&>()); };
+ASK(longer) ASK(par) ASK(def) ASK(non) ASK(mem) ASK(tra)
+template<class T> concept ret_ = requires { ret(dv<T&>(), dv<T&>()); };
+template<class T> concept sp_ = requires { sp(dv<T&>(), dv<T&>()); };
+template<class T> struct isw { static constexpr bool value = sp_<T>; };
+struct Obj {
+    template<class T> ei_t<movable<T>> operator()(T&) const {}
+};
+inline constexpr Obj obj{};
+template<class T> concept obj_ = requires { obj(dv<T&>()); };
+}
+int main() {
+    if (!n::ret_<int> || n::ret_<NM> || !n::ret_<M>) return 50;
+    if (!n::longer_<int> || n::longer_<NM>) return 51;
+    if (!n::par_<int> || n::par_<NM>) return 52;
+    if (!n::def_<int> || n::def_<NM>) return 53;
+    if (!n::non_<int> || n::non_<NM>) return 54;
+    if (!n::mem_<M> || n::mem_<NM> || n::mem_<int>) return 55;
+    if (!n::tra_<M> || n::tra_<NM> || n::tra_<int>) return 56;
+    if (!n::sp_<int> || n::sp_<NM> || !n::sp_<int[2]> || n::sp_<NM[2]> || !n::sp_<int[2][3]> || n::sp_<NM[2][3]>) return 57;
+    if (!n::obj_<int> || n::obj_<NM>) return 58;
+    return 42;
+}
