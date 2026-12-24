@@ -4597,7 +4597,8 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         for (const IndexedDecl& d : *decls) {
             if (nargs && !arity_admits(*d.fn, *nargs)) continue;
             const SpecState state = spec_state(*d.fn);
-            if (first && *first != state) disagree = true;
+            // Two conditions are the same only in name.
+            if (first && (*first != state || state == SpecState::Undecided)) disagree = true;
             first = state;
         }
         const bool by_name = callee.kind == NodeKind::MemberAccess

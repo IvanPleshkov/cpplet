@@ -1,0 +1,29 @@
+// [expr.unary.noexcept], [except.spec]: `noexcept(f(a))` asks the specification of the
+// function the call selects, also when each candidate has a condition of its own.
+template<class T> constexpr bool nt = true;
+template<class T> constexpr bool big = sizeof(T) > 1;
+struct S { int v; };
+template<class T> void f(T&) noexcept(nt<T>) {}
+template<class T> void f(T*) noexcept(nt<T>) {}
+template<class T> void g(T&, T&) noexcept(big<T>) {}
+template<class T, int N> void g(T(&)[N], T(&)[N]) noexcept(!big<T>) {}
+void h(int*) noexcept(big<int>) {}
+void h(S) noexcept(!big<int>) {}
+template<class T> T&& dv() noexcept;
+namespace m {
+struct Q {};
+template<class T> void k(T&, int) noexcept(big<T>) {}
+void k(Q&, long) noexcept(!nt<Q>) {}
+}
+template<class T> constexpr int ask = noexcept(g(dv<T&>(), dv<T&>()));
+int main() {
+    int a = 0; char c = 0; int* p = &a; int arr[2] = {}; char carr[2] = {};
+    m::Q q; S s{1};
+    if (!noexcept(f(a)) || !noexcept(f(p)) || !noexcept(f(s))) return 50;
+    if (!noexcept(g(a, a)) || noexcept(g(c, c))) return 51;
+    if (noexcept(g(arr, arr)) || !noexcept(g(carr, carr))) return 52;
+    if (!noexcept(h(p)) || noexcept(h(s))) return 53;
+    if (noexcept(k(q, 1L)) || noexcept(k(q, 1))) return 54;
+    if (ask<int> != 1 || ask<char> != 0 || ask<int[2]> != 0 || ask<char[3]> != 1) return 55;
+    return 42;
+}
