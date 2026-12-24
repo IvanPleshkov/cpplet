@@ -1,0 +1,44 @@
+// A list as the one argument of a class (`V({1})`), and the choice between list
+// constructors by lists as elements ([over.match.list]/1, [over.ics.list]/6-/10,
+// [over.ics.rank]/3).
+#include <initializer_list>
+struct C0 { };
+struct C1 { int a; };
+struct C2 { C2() {} };
+struct C3 { C3(int) {} };
+struct U { int n; U(std::initializer_list<C3> l) : n(10 + (int)l.size()) {} };
+struct U1 { int n; U1(std::initializer_list<int> l) : n(10 + (int)l.size()) {} };
+struct V1 { int n; V1(std::initializer_list<C0>) : n(1) {} V1(std::initializer_list<int*>) : n(2) {} };
+struct V2 { int n; V2(std::initializer_list<C1>) : n(1) {} V2(std::initializer_list<int>) : n(2) {} };
+struct V3 { int n; V3(std::initializer_list<C2>) : n(1) {} V3(std::initializer_list<long>) : n(2) {} };
+struct V4 { int n; V4(std::initializer_list<int>) : n(1) {} V4(std::initializer_list<C1>, int = 0) : n(2) {} };
+struct M1 { V1 m; };
+struct M2 { V2 m; };
+int f(V1 v) { return v.n; }
+int g(U v) { return v.n; }
+
+int main() {
+    { U x = U({1}); if (x.n != 11) return 50; }
+    { U x({1}); if (x.n != 11) return 51; }
+    { auto x = U({1}); if (x.n != 11) return 52; }
+    if (U({1}).n != 11) return 53;
+    if (g(U({1})) != 11) return 54;
+    { U x = U({1, 2}); if (x.n != 12) return 55; }
+    { U1 x = U1({5}); if (x.n != 11) return 56; }
+    { V1 v{{}}; if (v.n != 2) return 57; }
+    { V1 v = {{}}; if (v.n != 2) return 58; }
+    { V1 v({{}}); if (v.n != 2) return 59; }
+    { M1 x = {{{}}}; if (x.m.n != 2) return 60; }
+    { M1 x = {.m = {{}}}; if (x.m.n != 2) return 61; }
+    { M1 x{{{}, {}}}; if (x.m.n != 2) return 62; }
+    { V2 v{{}}; if (v.n != 2) return 63; }
+    { V2 v{{1}}; if (v.n != 2) return 64; }
+    { M2 x{{{1}}}; if (x.m.n != 2) return 65; }
+    { V3 v{{}}; if (v.n != 2) return 66; }
+    { V3 v{{1}, {}}; if (v.n != 2) return 67; }
+    { V4 v{{}}; if (v.n != 1) return 68; }
+    if (f({{}}) != 2) return 69;
+    if (V1{{}}.n != 2) return 70;
+    { V1* p = new V1{{}}; if (p->n != 2) return 71; delete p; }
+    return 42;
+}

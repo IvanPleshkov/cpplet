@@ -613,6 +613,16 @@ bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
            != nullptr;
 }
 
+static bool is_list_constructor(const Function* m) {
+    if (!m || !m->is_constructor || m->params.size() < 2 || !m->params[1]) return false;
+    TypePtr p = m->params[1]->type;
+    if (p && p->kind == TypeKind::Reference) p = p->pointee;
+    return callable_select::is_initializer_list_type(p);
+}
+static bool has_list_constructor(const Class* c) {
+    return std::any_of(c->methods.begin(), c->methods.end(), is_list_constructor);
+}
+
 bool class_has_declared_ctor(const Class* c) {
     return c && c->aggregate_verdict
                     == static_cast<signed char>(
@@ -636,7 +646,8 @@ bool class_has_declared_ctor(const Class* c) {
 // EMPTY list is value-initialisation ([dcl.init.list]/3.4), which the
 // decomposition expresses correctly, and a list carrying a NESTED
 // brace element is the #1051 untyped debt — no selector can score an
-// element with no type, so blaming the program there would be wrong.
+// element with no type, so blaming the program there would be wrong
+// (of a class without an `initializer_list` constructor).
 // A DESIGNATED element is deliberately NOT exempt: it is ill-formed on
 // a non-aggregate, and every route already skips its ctor probe for
 // that spelling ([dcl.init.aggr]/3), so it reaches the refusal exactly
@@ -654,15 +665,9 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
     // does not matter; nor does it for a class with a list constructor, which
     // was asked before.
     if (live == 0 || !nested) return live > 0;
-    for (const Function* m : cls->methods) {
-        if (!m || !m->is_constructor || m->owning_class != cls || m->params.size() < 2
-            || !m->params[1] || !m->params[1]->type) continue;
-        TypePtr p = m->params[1]->type;
-        if (p->kind == TypeKind::Reference) p = p->pointee;
-        if (callable_select::is_initializer_list_type(p)) return true;
-    }
-    return ctors_accepting(cls, live).empty()
-        && !callable_select::class_declares_ctor_template(cls);
+    return has_list_constructor(cls)
+        || (ctors_accepting(cls, live).empty()
+            && !callable_select::class_declares_ctor_template(cls));
 }
 
 // The refusal both decomposition routes (the prvalue builder
@@ -714,19 +719,15 @@ bool direct_init_reaches_conversion_fn(const Class* cls, const Node& holder) {
 // already rejects at compile time for the VarDecl spelling (#882
 // step 4); here it simply declines and leaves the existing path alone.
 // See declaration in lower_internal.h.
-Function* sole_ctor_for_arity(Class* c, std::size_t argc) {
+Function* sole_ctor_for_arity(Class* c, const Node& args, std::size_t argc) {
     if (!c || c->aggregate_verdict <= 1) return nullptr;
     std::vector<Function*> cands = ctors_accepting(c, argc);
     if (cands.size() != 1) return nullptr;
-    // A list that is not empty may be the argument of an initializer_list
-    // constructor, which comes first ([over.match.list]/1.1); `{}` runs the
-    // default constructor ([dcl.init.list]/3.5).
-    if (argc > 0) for (const Function* m : c->methods) {
-        if (!m || !m->is_constructor || m->params.size() < 2 || !m->params[1]) continue;
-        TypePtr p = m->params[1]->type;
-        if (p && p->kind == TypeKind::Reference) p = p->pointee;
-        if (callable_select::is_initializer_list_type(p)) return nullptr;
-    }
+    // A list that is not empty may itself be the argument of an
+    // initializer_list constructor, which comes first ([over.match.list]/1.1);
+    // `{}` runs the default constructor ([dcl.init.list]/3.5), and in `V({1})`
+    // the list is an argument like any other.
+    if (argc > 0 && args.kind == NodeKind::InitList && has_list_constructor(c)) return nullptr;
     Function* ctor = cands.front();
     if (!ctor) return nullptr;
     if (ctor->ast_back) {
@@ -1509,7 +1510,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             ++live;
         }
         if (!designated) {
-            if (Function* ctor = sole_ctor_for_arity(cls, live)) {
+            if (Function* ctor = sole_ctor_for_arity(cls, init_list, live)) {
                 if (auto call = build_forced_ctor_construct(
                         init_list, cls, cls_type, ctor)) {
                     trace_aggregate_gate("value", cls,
@@ -2397,14 +2398,23 @@ Lowerer::ListCtor Lowerer::best_list_ctor(const std::vector<ListCtor>& ctors, co
     // Bands of `second_standard_conversion_rank`, a user-defined conversion
     // below them; -1: not known.
     constexpr int kUserDefined = 0;
-    const auto rank_to = [&](const TypePtr& e, const Node& elem, TypePtr a) {
+    const auto rank_to = [&](const auto& rank_to, const TypePtr& e, const Node& elem, TypePtr a) -> int {
         const auto arith = [](const TypePtr& t) {
             return !t->enum_of && !t->member_of
                 && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
                     || t->kind == TypeKind::Bool);
         };
-        if (elem.kind == NodeKind::InitList)
-            return e->kind == TypeKind::Struct ? kUserDefined : -1;
+        // [over.ics.list]/8, /10: a class takes a list by a user-defined
+        // conversion; a scalar takes `{}` as it is, `{x}` like `x`.
+        if (elem.kind == NodeKind::InitList) {
+            if (e->kind == TypeKind::Struct) return kUserDefined;
+            if (e->kind == TypeKind::Array || elem.children.size() > 1) return -1;
+            if (elem.children.empty()) return kScalarConvExact;
+            if (!elem.children[0] || elem.children[0]->kind == NodeKind::InitList) return -1;
+            FullExprFrame probe(*this, FrameKind::Speculative);   // dropped
+            const IrNodePtr x = lower_expr(*elem.children[0]);
+            return rank_to(rank_to, e, *elem.children[0], x ? x->type : nullptr);
+        }
         while (a && a->kind == TypeKind::Reference) a = a->pointee;
         if (!a) return -1;
         if (a == e) return kScalarConvExact;
@@ -2427,7 +2437,7 @@ Lowerer::ListCtor Lowerer::best_list_ctor(const std::vector<ListCtor>& ctors, co
         std::size_t k = 0;
         for (const auto& el : args.children) {
             if (!el) continue;
-            const int r = rank_to(f.elem_type, *el, k < arg_types.size() ? arg_types[k] : nullptr);
+            const int r = rank_to(rank_to, f.elem_type, *el, k < arg_types.size() ? arg_types[k] : nullptr);
             ++k;
             if (r < 0) return {};
             worst = std::min(worst, r);
@@ -7418,6 +7428,16 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                                                     arg_irs[0].get(), loc_src,
                                                     InitCategory::AsWritten);
         }
+    }
+    // `V({…})`: a list constructor takes the list by the worst conversion of
+    // an element ([over.ics.list]/6), a constructor of a class parameter by a
+    // user-defined one at best. The picker above does not rank the elements.
+    if (args_holder.kind != NodeKind::InitList && holder_args.size() == 1
+        && holder_args[0]->kind == NodeKind::InitList
+        && (!out.ctor || is_list_constructor(out.ctor))) {
+        Class* list_cls = nullptr;
+        if (Function* best = select_il_ctor(cls, *holder_args[0], /*arg_types=*/nullptr, list_cls))
+            out.ctor = best;
     }
     // #544 — last resort: a ctor whose class-typed parameter the
     // argument only reaches through that class's own converting ctor

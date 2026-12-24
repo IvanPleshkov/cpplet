@@ -336,12 +336,12 @@ bool class_needs_ctor_call(Class* c, std::size_t argc);
 // "is this list non-empty" question.
 std::vector<Function*> ctors_accepting(const Class* c, std::size_t argc);
 
-// #882 — the ONE constructor a brace list of `argc` elements must run
+// #882 — the ONE constructor a list `args` of `argc` elements must run
 // when type-based resolution could not pick one: a stamped
 // NON-AGGREGATE with exactly one arity-fitting ctor that has a body.
 // Null whenever the answer is not forced. See the definition comment
 // in lower_class_init.cpp for why each leg is required.
-Function* sole_ctor_for_arity(Class* c, std::size_t argc);
+Function* sole_ctor_for_arity(Class* c, const Node& args, std::size_t argc);
 
 // #1271 — [dcl.init.aggr]/1 leg 1: the class has a user-declared (or
 // inherited) constructor, so it is NOT an aggregate and a brace list
@@ -1811,10 +1811,13 @@ private:
     // initialises it). Neither has a value of its own before the pick
     // (`lower_expr` answers null / a Placeholder). One predicate for
     // every route: var-decl, prvalue `T(…)`, `new T(…)`, namespace scope.
-    // A designated list is one more.
+    // A list of one designator and a list of one list are two more.
     static bool is_deferred_brace_arg(const Node& c) {
         return c.kind == NodeKind::InitList
-            && (c.children.size() != 1 || (c.children[0] && c.children[0]->kind == NodeKind::DesignatedInit));
+            && (c.children.size() != 1
+                || (c.children[0]
+                    && (c.children[0]->kind == NodeKind::DesignatedInit
+                        || c.children[0]->kind == NodeKind::InitList)));
     }
     void build_deferred_brace_args(std::vector<IrNodePtr>& arg_irs,
                                    const std::vector<const Node*>& arg_asts,
