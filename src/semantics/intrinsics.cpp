@@ -5426,6 +5426,61 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 return make_bool_lit(*bound, call);
             }
         }
+        // `int[2](1, 2)`: an array is an aggregate, so each argument copy-initializes
+        // one element and the others are initialized from `{}` ([dcl.init.general]/16.5).
+        // No array initializes another, and `T[]` is no complete object type.
+        const Node* array = peel_type_alias_global(target.get());
+        while (array && array->kind == NodeKind::QualifiedType && !array->children.empty())
+            array = peel_type_alias_global(array->children[0].get());
+        if (array && array->kind == NodeKind::ArrayType
+            && !array->children.empty() && array->children[0]) {
+            const Node* bound = array->children.size() > 1 ? array->children[1].get() : nullptr;
+            if (!bound) return make_bool_lit(false, call);
+            if (bound->kind != NodeKind::IntegerLit) return nullptr;
+            const std::size_t length = static_cast<std::size_t>(bound->int_value);
+            if (ctor_args.size() > length) return make_bool_lit(false, call);
+            const Node& element = *array->children[0];
+            const auto holds = [&](std::string_view trait, const Node& a,
+                                   const Node* b) -> std::optional<bool> {
+                Node probe;
+                probe.kind = NodeKind::CallExpr;
+                probe.start_loc = call.start_loc;
+                probe.end_loc = call.end_loc;
+                auto head = std::make_unique<Node>();
+                head->kind = NodeKind::NameRef;
+                head->text = trait;
+                auto list = std::make_unique<Node>();
+                list->kind = NodeKind::ArgList;
+                list->children.push_back(deep_copy(a));
+                if (b) list->children.push_back(deep_copy(*b));
+                probe.children.push_back(std::move(head));
+                probe.children.push_back(std::move(list));
+                const NodePtr v = try_fold_intrinsic_call(
+                    probe, st, file_name, enclosing_function_name, registry,
+                    diagnostics, enclosing_class, local_aliases, enclosing_scope);
+                if (!v || v->kind != NodeKind::BoolLit) return std::nullopt;
+                return v->keyword_id == KeywordId::True;
+            };
+            if (ctor_args.empty()) {
+                const auto each = holds(name, element, nullptr);
+                return each ? make_bool_lit(*each, call) : nullptr;
+            }
+            bool known = true;
+            for (const Node* a : ctor_args) {
+                const auto converts = holds(nothrow ? "__is_nothrow_convertible"
+                                                    : "__is_convertible_to", *a, &element);
+                const auto trivially = trivial && converts.value_or(true)
+                    ? holds("__is_trivially_constructible", element, a) : converts;
+                if (converts == false || trivially == false) return make_bool_lit(false, call);
+                known = known && converts && trivially;
+            }
+            if (ctor_args.size() < length) {
+                const auto rest = holds("__is_constructible", element, nullptr);
+                if (rest == false) return make_bool_lit(false, call);
+                known = known && rest;
+            }
+            return known ? make_bool_lit(true, call) : nullptr;
+        }
         bool undecided = false;
         const bool value = can_construct_type(*target, ctor_args, st,
             enclosing_scope, trivial, nothrow, false, &undecided);

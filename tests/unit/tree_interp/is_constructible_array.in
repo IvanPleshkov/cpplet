@@ -1,0 +1,22 @@
+// [meta.unary.prop]: `is_constructible<int[2], int, int>` asks for `int[2](1, 2)`, which
+// initializes the elements one by one ([dcl.init.general]/16.5); no array initializes another.
+struct NM { NM() = default; NM(const NM&) = delete; };
+struct Ex { explicit Ex(int); };
+struct Im { Im(int) noexcept; };
+struct Th { Th(int); };
+using A2 = int[2];
+using A23 = int[2][3];
+template<class T, class... A> constexpr int ask = __is_constructible(T, A...)
+    + 2 * __is_nothrow_constructible(T, A...) + 4 * __is_trivially_constructible(T, A...);
+template<class T> constexpr bool move = __is_constructible(T, T&&);
+template<class T> constexpr bool copy = __is_constructible(T, const T&);
+int main() {
+    if (move<A2> || copy<A2> || move<A23> || move<NM[2]> || copy<char[4]>) return 50;
+    if (ask<A2, int> != 7 || ask<A2, int, int> != 7 || ask<A2, int, int, int> != 0) return 51;
+    if (ask<A2, A2&> != 0 || ask<A23, int> != 0 || ask<A23, A2&> != 0 || ask<A2, int*> != 0) return 52;
+    if (ask<int[], int> != 0 || ask<int[], A2&> != 0) return 53;
+    if (ask<Ex[2], int> != 0 || ask<Im[2], int> != 0 || ask<Im[2], int, int> != 3 || ask<Th[1], int> != 1) return 54;
+    if (ask<Im[1], Im> != 7 || ask<NM[2], NM> != 0 || ask<int*[2], A2&> != 7 || ask<const A2, double> != 7) return 55;
+    if (ask<A2> != 7 || ask<Im[2]> != 0 || ask<A2&, A2&> != 7 || ask<A2&&, A2> != 7) return 56;
+    return 42;
+}

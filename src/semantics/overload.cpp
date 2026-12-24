@@ -23229,7 +23229,7 @@ const Declaration* probe_resolve_class_decl(const Node& name_node,
 }
 
 // True if `ctor` is "trivial enough" for the trivially-constructible
-// answer: compiler-generated (defaulted) or empty user-written body.
+// answer: compiler-generated or defaulted where it is first declared.
 // cpplet doesn't model "trivial" precisely; this gives a reasonable
 // approximation that's monotone (a hand-written ctor body always
 // reports non-trivial).
@@ -23244,10 +23244,9 @@ bool ctor_looks_trivial(const Declaration& decl) {
         return false;
     }
     if (d.kind == NodeKind::CtorDecl) {
-        // CtorDecl can be `T() = default;` (`is_defaulted = true`)
-        // which is trivial, or `T();` declaration-only which we treat
-        // as trivial too (no observed body).
-        return true;
+        // `T() = default;`; a constructor declared without it is
+        // user-provided ([dcl.fct.def.default]/5).
+        return d.is_defaulted;
     }
     if (d.kind == NodeKind::FuncDef) return false;
     return true;
