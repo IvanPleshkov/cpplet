@@ -1,0 +1,58 @@
+// #1945: `It::value_type` where `It` is `decltype(v.begin())`, a class nested in
+// an instance.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct O {
+    struct iterator { using value_type = T; using pointer = T*; T& operator*(); };
+    iterator begin() { return {}; }
+    iterator b;
+};
+O<long> go;
+using D1 = decltype(go.b);
+using D2 = decltype(go.begin());
+using D3 = decltype(O<long>{}.begin());
+using D4 = decltype(go);
+namespace ns { using D5 = decltype(go.begin()); }
+
+template<class T> T& lv();
+template<class R> using it_t = decltype(lv<R&>().begin());
+template<class R> using value_t = typename it_t<R>::value_type;
+template<class V> struct F {
+    struct iterator { using value_type = value_t<V>; };
+    iterator begin() { return {}; }
+};
+template<class T> int size() { return sizeof(T); }
+template<class T> struct Box { static int count; };
+template<class T> int Box<T>::count = 0;
+template<class T> constexpr bool q() {
+    using I = decltype(O<T>{}.begin());
+    return __is_same(typename I::value_type, T);
+}
+template<class R> struct Sum {
+    using V = typename decltype(lv<R&>().begin())::value_type;
+    V total{};
+};
+
+int main() {
+    if (!__is_same(D1::value_type, long)) return 50;
+    if (!__is_same(D2::value_type, long)) return 51;
+    if (!__is_same(D3::value_type, long)) return 52;
+    if (!__is_same(D4::iterator::value_type, long)) return 53;
+    if (!__is_same(ns::D5::value_type, long)) return 54;
+    if (!__is_same(decltype(go.b)::pointer, long*)) return 55;
+    if (!same<D2::value_type, long>::v || !same<D1::pointer, long*>::v) return 56;
+    O<char> o;
+    using I = decltype(o.begin());
+    if (!__is_same(I::value_type, char) || !same<I::pointer, char*>::v) return 57;
+    if (__is_same(I::value_type, long) || same<I::value_type, long>::v) return 58;
+    Box<I::value_type>::count = 5;
+    if (Box<char>::count != 5) return 59;
+    F<O<short>> f;
+    using FI = decltype(f.begin());
+    if (!__is_same(FI::value_type, short) || !same<FI::value_type, short>::v) return 60;
+    if (size<I::value_type>() != 1 || size<value_t<O<char>>>() != 1) return 61;
+    if (!q<int>() || !q<char*>()) return 62;
+    Sum<O<short>> s;
+    if (sizeof(s.total) != 2) return 63;
+    return 42;
+}

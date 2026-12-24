@@ -510,6 +510,9 @@ bool holds_unanswered_member_decltype(
     // this walk visits where they are written.
     if (t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName) {
         const Declaration* d = type_node_decl(&t);
+        std::size_t k = 0;
+        if (!d && t.kind == NodeKind::QualifiedName)   // `ns::It::value_type` (#1945)
+            d = declaration_past_namespaces(t, st, k);
         if (d && !d->is_template && d->ast_node && seen.insert(d).second) {
             const Node& an = *d->ast_node;
             const Node* target = nullptr;

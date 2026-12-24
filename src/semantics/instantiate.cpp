@@ -2600,6 +2600,117 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     return named;
 }
 
+}  // namespace
+
+const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& st,
+                                               std::size_t& k) {
+    // Only the first component is pinned: the later ones are looked up from there.
+    Scope* const start = qname.is_global_qualified ? &st.root()
+        : !qname.children.empty() && qname.children[0] && qname.children[0]->resolved_decl
+            ? qname.children[0]->resolved_decl->owning_scope : nullptr;
+    LookupRequest req;
+    req.tu = qname.tu_index;
+    req.from_scope = start;
+    req.kind = LookupKind::Ordinary;
+    const Declaration* named = nullptr;
+    for (k = 0; k + 1 < qname.children.size(); ++k) {
+        const Node* c = qname.children[k].get();
+        if (!c) return nullptr;
+        if (c->kind != NodeKind::NameRef) break;
+        named = c->resolved_decl;
+        req.path.push_back(c->text);
+        if (!named && k > 0 && start) {
+            const LookupResult res = lookup(st, req);
+            if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+            named = res.candidates[0];
+        }
+        if (!named || named->kind != DeclKind::Namespace) break;
+    }
+    return named;
+}
+
+namespace {
+// The class nested in an instance that `n` is pinned to, a name of the instance's
+// own tree: its members are concrete as written.
+const Declaration* class_in_instance(const Node& n) {
+    const Declaration* d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl || d->is_template
+        || d->template_decl_node || d->specialization_of || !d->owning_scope
+        || d->owning_scope->kind != ScopeKind::Class) return nullptr;
+    for (const Scope* s = d->owning_scope; s; s = s->parent)
+        if (s->kind != ScopeKind::Class && s->kind != ScopeKind::Namespace
+            && s->kind != ScopeKind::Global) return nullptr;
+    return d;
+}
+
+// `path`, whose first component is pinned to the class `cls` of an instance.
+NodePtr reduce_member_of_class_in_instance(const Node& path, const Declaration& cls,
+                                           SymbolTable& st) {
+    NodePtr first = std::make_unique<Node>();
+    first->kind = NodeKind::QualifiedName;
+    first->start_loc = path.start_loc;
+    first->end_loc = path.end_loc;
+    first->tu_index = path.tu_index;
+    first->children.push_back(deep_copy(*path.children[0]));
+    first->children.push_back(deep_copy(*path.children[1]));
+    if (path.children[1]->kind != NodeKind::NameRef) return nullptr;
+    NodePtr named = reduce_member_in_class_body(*first, *path.children[1], &cls,
+                                                /*plain_body=*/true, SubstitutionMap{},
+                                                SubstitutionPackMap{}, st);
+    if (!named || path.children.size() == 2) return named;
+    NodePtr rest = deep_copy(path);
+    rest->children.erase(rest->children.begin());
+    rest->children[0] = std::move(named);
+    const Declaration* next = class_in_instance(*rest->children[0]);
+    return next ? reduce_member_of_class_in_instance(*rest, *next, st)
+                : try_reduce_qname_member(*rest, st);
+}
+
+// #1945 — `decltype(v.begin())::value_type`, or `It::value_type` for `using It =
+// decltype(…);`: the path with the class the `decltype` denotes in front. Null
+// when no `decltype` is there, or it has no answer yet.
+NodePtr member_of_decltype_class(const Node& qname, SymbolTable& st) {
+    std::size_t k = 0;
+    const Declaration* const named = declaration_past_namespaces(qname, st, k);
+    if (k + 1 >= qname.children.size() || !qname.children[k]) return nullptr;
+    const Node* type = qname.children[k].get();
+    const Scope* at = nullptr;                      // where the operand is written
+    for (int hop = 0; hop < 32 && type->kind == NodeKind::NameRef; ++hop) {
+        const Declaration* d = hop == 0 ? named : type->resolved_decl;
+        const Node* target = d && !d->is_template && !d->is_dependent && d->ast_node
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!target) return nullptr;
+        type = target;
+        at = d->owning_scope;
+    }
+    if (type->kind != NodeKind::DecltypeExpr) return nullptr;
+    NodePtr answer = infer_decltype_type(*type, st, at, st.instance_registry());
+    if (!answer || decltype_answer_not_yet_a_value(*type, answer.get())
+        || has_dependent(*answer)) return nullptr;
+    const Node* cls = ast_helpers::peel_cv(answer.get());
+    if (!cls || (cls->kind != NodeKind::TemplateId && cls->kind != NodeKind::QualifiedName
+                 && cls->kind != NodeKind::NameRef)) return nullptr;
+    NodePtr path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = qname.start_loc;
+    path->end_loc = qname.end_loc;
+    path->tu_index = qname.tu_index;
+    if (cls->kind == NodeKind::QualifiedName) {
+        path->is_global_qualified = cls->is_global_qualified;
+        for (const auto& c : cls->children) {
+            if (!c) return nullptr;
+            path->children.push_back(deep_copy(*c));
+        }
+    } else {
+        path->children.push_back(deep_copy(*cls));
+    }
+    for (std::size_t i = k + 1; i < qname.children.size(); ++i) {
+        if (!qname.children[i]) return nullptr;
+        path->children.push_back(deep_copy(*qname.children[i]));
+    }
+    return path;
+}
+
 NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     struct Level {
         Level() { ++g_member_chain; }
@@ -2608,6 +2719,11 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     if (g_member_chain > kMaxMemberChain) return nullptr;
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
+    if (const NodePtr read = member_of_decltype_class(qname, st)) {
+        const Declaration* cls = class_in_instance(*read->children[0]);
+        if (NodePtr r = cls ? reduce_member_of_class_in_instance(*read, *cls, st)
+                            : try_reduce_qname_member(*read, st)) return r;
+    }
     // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
     // has (canonical_name.h `MemberExpansionGuard`). Both routes back
     // here close at this line: the tail recursion at the bottom of
@@ -3140,6 +3256,17 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             || member_alias_template_of_class_template(*head_p, st))) {
         reduced_head = try_reduce_alias_template_id(*head_p, st);
         if (!reduced_head) return nullptr;
+        // #1945 — `typename iterator_t<R>::value_type`: the alias is a `decltype`.
+        if (reduced_head->kind == NodeKind::DecltypeExpr && nested_path.empty()) {
+            NodePtr joined = std::make_unique<Node>();
+            joined->kind = NodeKind::QualifiedName;
+            joined->start_loc = qname.start_loc;
+            joined->end_loc = qname.end_loc;
+            joined->tu_index = qname.tu_index;
+            joined->children.push_back(std::move(reduced_head));
+            joined->children.push_back(deep_copy(leaf));
+            return try_reduce_qname_member(*joined, st);
+        }
         head_p = reduced_head.get();
     }
     if (!head_p) return nullptr;

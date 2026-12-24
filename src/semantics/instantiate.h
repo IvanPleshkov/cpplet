@@ -301,6 +301,12 @@ NodePtr member_alias_type_as_written(const Node& qname, SymbolTable& st);
 // Pure read of `st`; doesn't mutate `tid`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 
+// What the first component of `ns::m::It::value_type` that is no namespace names,
+// and its index `k`: the resolver pins the first component only. Null when that
+// component is no name, or not one declaration.
+const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& st,
+                                               std::size_t& k);
+
 // #2172 — the same reduction, null when ANY specialisation pick on the
 // way was UNDECIDED (specialize.h `SpecMatch::undecided`: no
 // specialisation matched only because a non-type argument is not a
