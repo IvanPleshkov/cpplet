@@ -1,0 +1,61 @@
+// [dcl.init.aggr]/3.1, [class.union.anon]/1: a designator may name a member of
+// an anonymous union, in the list of the enclosing aggregate or in the union's
+// own (`{.c = 'x'}`), which makes it the active member; [over.ics.list]/2: a
+// designated list is an argument for a parameter of an aggregate with those
+// members, a constructor's too; and a list for an element of an array may be
+// designated, wherever the array is.
+struct S { int v; S(int x) : v(x) {} S(const S&) = delete; ~S() {} };
+struct G { int k; union { int i; float f; }; struct In { int q; } in; int z = 4; };
+struct N { int k; struct { int p; union { char c; long l; }; }; };
+struct U { S a; union { int i; char c; long l; }; S b = 7; };
+struct E { union { int i; char c; }; };
+struct A { int v; int w = 3; };
+struct B { int via; B(const A& a) : via(a.v * 10 + a.w) {} };
+struct B2 { int via; B2(A a, int k) : via(a.v * 10 + k) {} };
+template <class T> struct Tm { union { T a; char b; }; T c; };
+struct Cl {
+    G m[2] = {{.k = 1, .f = 2.5f}, {.i = 3, .in = {.q = 5}}};
+    static inline G s[1] = {{.in = {.q = 6}, .z = 7}};
+};
+A ga[3] = {{.w = 9}, {.v = 1, .w = 7}, {1, 2}};
+constexpr A ca[2] = {{.w = 9}, {.v = 4}};
+static_assert(ca[0].v == 0 && ca[0].w == 9 && ca[1].v == 4 && ca[1].w == 3);
+U gu{S(1), {.c = 'x'}};
+U gua[2] = {{S(1), {.c = 'y'}, S(8)}, {S(2), {3}}};
+int take(const G& g) { return g.k * 100 + g.i * 10 + g.z; }
+
+int main() {
+    if (ga[0].v != 0 || ga[0].w != 9 || ga[1].v != 1 || ga[1].w != 7 || ga[2].w != 2) return 50;
+    if (gu.c != 'x' || gu.b.v != 7 || gua[0].c != 'y' || gua[0].b.v != 8 || gua[1].i != 3) return 51;
+    { G g{.k = 1, .f = 1.5f}; if (g.k != 1 || g.f != 1.5f || g.in.q != 0 || g.z != 4) return 52; }
+    { G g = {.i = 6, .in = {8}}; if (g.k != 0 || g.i != 6 || g.in.q != 8) return 53; }
+    { G g = G{.f = 6.5f, .z = 5}; if (g.f != 6.5f || g.z != 5) return 54; }
+    { G* g = new G{.k = 2, .f = 6.5f}; if (g->k != 2 || g->f != 6.5f) return 55; delete g; }
+    if (take({.k = 1, .i = 2, .z = 3}) != 123) return 56;
+    { N n{.k = 1, .c = 'q'}; if (n.k != 1 || n.p != 0 || n.c != 'q') return 57; }
+    { E e{.c = 'z'}; E h{{.c = 'w'}}; if (e.c != 'z' || h.c != 'w') return 58; }
+    { U u{S(1), {.l = 1L << 20}}; if (u.l != 1L << 20 || u.b.v != 7) return 59; }
+    { U* u = new U{S(1), {.c = 'x'}, S(2)}; if (u->c != 'x' || u->b.v != 2) return 60; delete u; }
+    { const U& u = U{S(1), {.c = 'x'}, S(2)}; if (u.c != 'x' || u.b.v != 2) return 61; }
+    { auto l = []() -> U { return {S(1), {.c = 'x'}, S(2)}; }; if (l().c != 'x') return 62; }
+    { U u[2] = {{S(1), {.c = 'x'}, S(2)}, {S(3), {5}}}; if (u[0].c != 'x' || u[1].i != 5 || u[1].b.v != 7) return 63; }
+    { B b{{.v = 6}}; if (b.via != 63) return 64; }
+    { B b({.v = 6, .w = 1}); if (b.via != 61) return 65; }
+    { B b = {{.v = 6}}; if (b.via != 63) return 66; }
+    { B* b = new B{{.v = 6}}; if (b->via != 63) return 67; delete b; }
+    { B* b = new B({.w = 6}); if (b->via != 6) return 68; delete b; }
+    if (B{{.v = 6}}.via != 63 || B({.v = 5}).via != 53) return 69;
+    if (B2{{.v = 6}, 4}.via != 64 || B2({.v = 5}, 1).via != 51) return 70;
+    { Tm<int> t{.b = 'x', .c = 3}; if (t.b != 'x' || t.c != 3) return 71; }
+    { Cl c; if (c.m[0].k != 1 || c.m[0].f != 2.5f || c.m[1].i != 3 || c.m[1].in.q != 5) return 72; }
+    if (Cl::s[0].in.q != 6 || Cl::s[0].z != 7) return 73;
+    { static A s[2] = {{.w = 5}, {.v = 5}}; if (s[0].v != 0 || s[0].w != 5 || s[1].v != 5 || s[1].w != 3) return 74; }
+    { constexpr G g{.k = 1, .i = 3}; static_assert(g.i == 3 && g.z == 4); }
+    // Braces left out in a member's list: one object is made, none copied.
+    { static int made, ended;
+      struct K { K() { ++made; } K(const K&) { made += 100; } ~K() { ++ended; } };
+      struct H { K k; }; struct R { int n; H h[2]; };
+      { R r{.h = {K()}}; R s[] = {{.n = 1, .h = {K(), K()}}}; if (made != 4 || ended != 0) return 75; }
+      if (made != 4 || ended != 4) return 76; }
+    return 42;
+}

@@ -55,34 +55,31 @@ const Declaration* resolve_class_type(const Node& type_node, Scope* from,
     return nullptr;
 }
 
-// 0-based index of the field named `name` in `class_decl`'s ClassBody,
-// walking VarDecl / FieldDecl / BitFieldDecl members in source order.
-// Returns SIZE_MAX when the name isn't a data member of the class.
-// Methods, nested types, AccessSpecs, etc. don't take an index slot.
-std::size_t field_index_of(const Declaration& class_decl,
-                             std::string_view name) {
-    if (!class_decl.ast_node) return SIZE_MAX;
-    const Node& cd = *class_decl.ast_node;
-    if (cd.kind != NodeKind::ClassDecl) return SIZE_MAX;
-    const Node* body = nullptr;
-    for (const auto& c : cd.children) {
-        if (c->kind == NodeKind::ClassBody) { body = c.get(); break; }
-    }
-    if (!body) return SIZE_MAX;
-    std::size_t idx = 0;
-    for (const auto& m : body->children) {
-        // #785 — a `mutable` / `alignas` member is wrapped; a static
-        // one takes no slot.
-        const Node* c = ast_helpers::nonstatic_data_member(m.get());
-        if (!c) continue;
-        if (c->children.size() < 2 || !c->children[1]) continue;
-        const Node& nm = *c->children[1];
-        if (nm.kind == NodeKind::NameRef && nm.text == name) {
-            return idx;
+// Does the `ClassBody` declare a data member `name`, one of an anonymous union
+// or struct in it included ([class.union.anon]/1: its members are named as if
+// they were the enclosing class's)?
+bool body_declares_field(const Node& body, std::string_view name) {
+    for (const auto& m : body.children) {
+        if (!m) continue;
+        if (ast_helpers::is_anonymous_member(*m)) {
+            for (const auto& c : m->children)
+                if (c && c->kind == NodeKind::ClassBody && body_declares_field(*c, name)) return true;
+            continue;
         }
-        ++idx;
+        // #785 — a `mutable` / `alignas` member is wrapped; a static one is
+        // no element.
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c || c->children.size() < 2 || !c->children[1]) continue;
+        if (c->children[1]->kind == NodeKind::NameRef && c->children[1]->text == name) return true;
     }
-    return SIZE_MAX;
+    return false;
+}
+
+bool declares_field(const Declaration& class_decl, std::string_view name) {
+    if (!class_decl.ast_node || class_decl.ast_node->kind != NodeKind::ClassDecl) return false;
+    for (const auto& c : class_decl.ast_node->children)
+        if (c && c->kind == NodeKind::ClassBody) return body_declares_field(*c, name);
+    return false;
 }
 
 void validate_init_list(const Node& init_list, const Node& target_type,
@@ -123,7 +120,7 @@ void validate_init_list(const Node& init_list, const Node& target_type,
         if (c->children.empty()) continue;
         const Node& nm = *c->children[0];
         if (nm.kind != NodeKind::NameRef) continue;
-        if (field_index_of(*class_decl, nm.text) == SIZE_MAX) {
+        if (!declares_field(*class_decl, nm.text)) {
             diag.error(loc_of(nm),
                 "no member named '" + std::string(nm.text)
                 + "' in '" + std::string(class_decl->name) + "'");

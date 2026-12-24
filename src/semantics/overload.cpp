@@ -10972,8 +10972,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
     }
     const Node* body = semantics::class_body_of(cls);
     if (!body || !cls->introduced_scope) return unknown;
+    const bool designated = std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& c) {
+        return c && c->kind == NodeKind::DesignatedInit;
+    });
     if (semantics::is_aggregate_class(cls)) {
-        if (!cls->bases.empty() || body->keyword_id == KeywordId::Union)
+        // (An anonymous union is an element `own_data_members` does not list.)
+        if (!cls->bases.empty() || body->keyword_id == KeywordId::Union
+            || std::any_of(body->children.begin(), body->children.end(),
+                           [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
             return unknown;
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
@@ -10985,18 +10991,30 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         const auto fields = semantics::own_data_members(cls, st);
         if (list.children.size() > fields.size()) return ListConversion{};
+        // The clause of each member: a designator names it ([over.ics.list]/2).
+        std::vector<const Node*> clause(fields.size());
+        for (std::size_t i = 0; i < list.children.size(); ++i) {
+            const Node* c = list.children[i].get();
+            if (!c || (c->kind == NodeKind::DesignatedInit) != designated) return unknown;
+            if (!designated) { clause[i] = c; continue; }
+            if (c->children.size() != 2 || c->children[0]->kind != NodeKind::NameRef) return unknown;
+            const auto at = std::find_if(fields.begin(), fields.end(), [&](const Declaration* f) {
+                return f->name == c->children[0]->text;
+            });
+            if (at == fields.end()) return ListConversion{};
+            clause[static_cast<std::size_t>(at - fields.begin())] = c->children[1].get();
+        }
         ListConversion result;
         result.rank = kRankUserConversion;
         for (std::size_t i = 0; i < fields.size(); ++i) {
             const Node* member = fields[i]->ast_node;
             if (!member || member->children.empty() || !member->children[0])
                 return unknown;
-            if (i >= list.children.size() && member->children.size() >= 3)
+            if (!clause[i] && member->children.size() >= 3)
                 continue; // default member initializer
             Node empty;
             empty.kind = NodeKind::InitList;
-            const Node* arg = i < list.children.size() ? list.children[i].get() : &empty;
-            if (!arg) return unknown;
+            const Node* arg = clause[i] ? clause[i] : &empty;
             const ListConversion next = element(*arg, *member->children[0],
                                                 fields[i]->owning_scope);
             if (!next.known || next.rank == kRankIncompat) return next;
@@ -11004,6 +11022,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
+    // A designated list converts to an aggregate alone ([over.ics.list]/2).
+    if (designated) return ListConversion{};
     bool complete = true;
     std::vector<const Declaration*> ctors =
         class_constructor_candidates(*cls, &st, 0, &complete);

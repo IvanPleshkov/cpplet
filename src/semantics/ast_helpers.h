@@ -292,6 +292,19 @@ inline const Node* nonstatic_data_member(const Node* member) {
     return nullptr;
 }
 
+// An anonymous union or struct in a class body: its members are named as the
+// enclosing class's ([class.union.anon]/1), and the parser gives one that
+// declares a member its own name.
+inline bool is_anonymous_member(const Node& m) {
+    if (m.kind != NodeKind::ClassDecl) return false;
+    bool body = false;
+    for (const auto& c : m.children) {
+        if (c && c->kind == NodeKind::NameRef) return false;
+        body = body || (c && c->kind == NodeKind::ClassBody);
+    }
+    return body;
+}
+
 // A member declared under one of these names is static with or without the
 // keyword ([class.free]/1).
 inline bool names_allocation_function(const Node* name) {

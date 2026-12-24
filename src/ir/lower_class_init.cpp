@@ -1367,6 +1367,21 @@ void Lowerer::apply_brace_elision(Node& list,
 void Lowerer::normalize_brace_elision(const Node& list, TypePtr target) {
     if (list.kind != NodeKind::InitList || list.children.empty() || !target)
         return;
+    // In a designated list no braces of its own are left out, only in the list
+    // of a member: `{.f = {K()}}` with `struct A { struct { K k; } f[2]; };`.
+    if (target->kind == TypeKind::Struct && target->class_def && list.children[0]
+        && list.children[0]->kind == NodeKind::DesignatedInit) {
+        const auto& fields = target->class_def->fields;
+        for (const auto& d : list.children) {
+            if (!d || d->children.size() != 2 || !d->children[0] || !d->children[1]) continue;
+            for (std::size_t i = fields.size(); i-- > 0;) // own members follow those of the bases
+                if (fields[i].name == d->children[0]->text) {
+                    normalize_brace_elision(*d->children[1], fields[i].type);
+                    break;
+                }
+        }
+        return;
+    }
     std::vector<ElisionGroup> plan;
     std::size_t pos = 0;
     bool needed = false;
@@ -1686,6 +1701,18 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         } else {
             slot = positional++;
             if (slot < own_types.size()) slot_type = own_types[slot];
+            // `{.f = 3}` for an anonymous union names the member to initialise.
+            const Node* named = slot < own_count && elem->kind == NodeKind::InitList
+                                        && elem->children.size() == 1
+                                    ? elem->children[0].get() : nullptr;
+            const std::size_t fi = named ? own_field_index[slot] : SIZE_MAX;
+            if (named && named->kind == NodeKind::DesignatedInit && named->children.size() == 2
+                && named->children[0]->kind == NodeKind::NameRef
+                && fi < cls->field_union_rep.size() && cls->field_union_rep[fi] >= 0) {
+                if (own_idx_by_name(named->children[0]->text, slot_type, named_field) != slot)
+                    return nullptr;
+                val_ast = named->children[1].get();
+            }
         }
         if (slot >= own_count) return nullptr;
         if (!val_ast) return nullptr;

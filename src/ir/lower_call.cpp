@@ -2879,7 +2879,7 @@ void Lowerer::build_deferred_brace_args(
             || arg_asts[i]->kind != NodeKind::InitList) {
             continue;
         }
-        if (arg_asts[i]->children.size() == 1) {
+        if (!is_deferred_brace_arg(*arg_asts[i])) {
             const std::size_t k = i + 1;
             // #3034 — an `initializer_list<E>` parameter takes a
             // one-element list as an initializer_list of ONE E

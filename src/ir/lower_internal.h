@@ -1779,8 +1779,10 @@ private:
     // initialises it). Neither has a value of its own before the pick
     // (`lower_expr` answers null / a Placeholder). One predicate for
     // every route: var-decl, prvalue `T(…)`, `new T(…)`, namespace scope.
+    // A designated list is one more.
     static bool is_deferred_brace_arg(const Node& c) {
-        return c.kind == NodeKind::InitList && c.children.size() != 1;
+        return c.kind == NodeKind::InitList
+            && (c.children.size() != 1 || (c.children[0] && c.children[0]->kind == NodeKind::DesignatedInit));
     }
     void build_deferred_brace_args(std::vector<IrNodePtr>& arg_irs,
                                    const std::vector<const Node*>& arg_asts,
