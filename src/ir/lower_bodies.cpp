@@ -644,6 +644,34 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         return true;
     };
 
+    // `: P{a, b}` and, where no constructor takes the arguments, `: P(a, b)`
+    // for an aggregate base ([class.base.init]/7, [dcl.init.general]/16.6.2.2):
+    // the elements are initialised one by one.
+    auto aggregate_base_init = [&](IrNode& into, Class* base, std::size_t slot,
+                                   const Node& list, const Node& src) -> bool {
+        if (list.children.empty() || !base->is_aggregate() || slot == SIZE_MAX) return false;
+        auto addr = build_base_addr(base, slot, src);
+        auto blv = make_node(IrKind::UnaryOp, src);
+        blv->un_op = UnOp::Deref;
+        blv->type = module_->types.struct_of(base);
+        blv->children.push_back(std::move(addr));
+        if (list.kind == NodeKind::InitList && emit_member_ctor_call(into, base, *blv, list))
+            return true;
+        // #3173 — a base subobject's storage takes the derived object's mode
+        // unchanged (`CtorOwned` while a constructor runs), so a
+        // constructor-owned base's initialisers are the list's to apply.
+        emit_zero_fill(into, clone_lvalue_ir(*blv, src), src, 1);   // omitted members
+        const std::size_t agg_first = into.children.size();
+        if (!emit_class_aggregate_assigns(into, base, *blv, list, nullptr, false,
+                                          /*storage_skips_nsdmi=*/true))
+            return false;
+        // C03 r2 — [except.ctor]/3: `D(int x) : P{T(1), T(x)}` whose `T(x)`
+        // throws destroys the base's `a` (the member form's ladder, over the
+        // base's lvalue).
+        ladder_aggregate_init(into, agg_first, nullptr, src, /*element_marks=*/false,
+                              blv.get());
+        return true;
+    };
     // D3 — `arg_asts` carries each argument's own AST node, the only
     // place `pass_arg` can read its value category from.
     auto collect_meminit_args = [&](const Node* mem_init,
@@ -1352,6 +1380,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 continue;
             }
             const Node* src = mi ? mi : &mem_init_list;
+            const Node* const written = mi && mi->children.size() >= 2
+                ? mi->children[1].get() : nullptr;
+            if (written && written->kind == NodeKind::InitList
+                && aggregate_base_init(*vb_block, vb, find_base_slot(vb), *written, *src))
+                continue;
             InitCtorPick vb_pick;
             Function* fc = pick_base_ctor(vb, mi, arg_types, arg_irs, *src,
                                           vb_pick);
@@ -1359,6 +1392,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 vb_block->children.push_back(ambiguous_base_init(vb, *src));
                 continue;
             }
+            // The base's copy, implicit and trivial, is a constructor too:
+            // it goes before the elements.
+            if (emit_trivial_base_copy(*vb_block, vb, fc, arg_irs, arg_types,
+                                       arg_asts, *src))
+                continue;
+            if (!fc && written && written->kind == NodeKind::ArgList
+                && aggregate_base_init(*vb_block, vb, find_base_slot(vb), *written, *src))
+                continue;
             if (fc) report_ambiguous_inherited_ctor_pick(*src, *fc, arg_irs.size());
             // #2300 T7d-3 — `: V()` VALUE-initialises the virtual base as
             // Phase 2 does a non-virtual one ([dcl.init]/9): with no
@@ -1379,9 +1420,6 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     emit_zero_fill(*vb_block, std::move(deref), *src, 1);
                 }
             }
-            if (emit_trivial_base_copy(*vb_block, vb, fc, arg_irs, arg_types,
-                                       arg_asts, *src))
-                continue;
             if (auto stmt = emit_base_ctor_call(
                     vb, fc, std::move(arg_irs), arg_asts, *src,
                     vb_pick.needs_conversion)) {
@@ -1429,35 +1467,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // constructor the list selects (a copy from one same-class
         // element), else the positional aggregate stores. It was DROPPED
         // (no constructor to call), and a reference member stayed unbound.
-        if (mem_init && mem_init->children.size() >= 2 && mem_init->children[1]
-            && mem_init->children[1]->kind == NodeKind::InitList
-            && !mem_init->children[1]->children.empty() && base->is_aggregate()
-            && base_stamp_slot != SIZE_MAX) {
-            auto addr = build_base_addr(base, base_stamp_slot, *src_for_call);
-            auto blv = make_node(IrKind::UnaryOp, *src_for_call);
-            blv->un_op = UnOp::Deref;
-            blv->type = module_->types.struct_of(base);
-            blv->children.push_back(std::move(addr));
-            if (emit_member_ctor_call(*block, base, *blv, *mem_init->children[1]))
-                continue;
-            // #3173 — a base subobject's storage takes the derived
-            // object's mode unchanged (`CtorOwned` while a constructor
-            // runs), so a constructor-owned base's initialisers are the
-            // list's to apply.
-            const std::size_t agg_first = block->children.size();
-            if (emit_class_aggregate_assigns(*block, base, *blv,
-                                             *mem_init->children[1], nullptr,
-                                             false,
-                                             /*storage_skips_nsdmi=*/true)) {
-                // C03 r2 — [except.ctor]/3: `D(int x) : P{T(1), T(x)}`
-                // whose `T(x)` throws destroys the base's `a` (the
-                // member form's ladder, over the base's lvalue).
-                ladder_aggregate_init(*block, agg_first, nullptr,
-                                      *src_for_call, /*element_marks=*/false,
-                                      blv.get());
-                continue;
-            }
-        }
+        const Node* const written = mem_init && mem_init->children.size() >= 2
+            ? mem_init->children[1].get() : nullptr;
+        if (written && written->kind == NodeKind::InitList
+            && aggregate_base_init(*block, base, base_stamp_slot, *written, *src_for_call))
+            continue;
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
         }
@@ -1470,6 +1484,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 ambiguous_base_init(base, *src_for_call));
             continue;
         }
+        if (emit_trivial_base_copy(*block, base, base_ctor, arg_irs, arg_types,
+                                   arg_asts, *src_for_call))
+            continue;
+        if (!base_ctor && written && written->kind == NodeKind::ArgList
+            && aggregate_base_init(*block, base, base_stamp_slot, *written, *src_for_call))
+            continue;
         if (base_ctor) report_ambiguous_inherited_ctor_pick(*src_for_call, *base_ctor,
                                                             arg_irs.size());
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
@@ -1500,9 +1520,6 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 emit_zero_fill(*block, std::move(deref), *src_for_call, 1);
             }
         }
-        if (emit_trivial_base_copy(*block, base, base_ctor, arg_irs, arg_types,
-                                   arg_asts, *src_for_call))
-            continue;
         if (auto stmt = emit_base_ctor_call(
                 base, base_ctor, std::move(arg_irs), arg_asts,
                 *src_for_call, base_pick.needs_conversion)) {

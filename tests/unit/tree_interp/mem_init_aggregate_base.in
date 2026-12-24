@@ -1,0 +1,75 @@
+// `: P(a, b)` for an aggregate base initialises its elements
+// ([dcl.init.general]/16.6.2.2), and so does `: P{a, b}`; an omitted element
+// takes its default member initializer or is value-initialised.
+int live = 0;
+struct T {
+    int v;
+    T(int x) : v(x) {
+        if (x < 0) throw x;
+        ++live;
+    }
+    T(const T& o) : v(o.v) { ++live; }
+    ~T() { --live; }
+};
+struct P { T a, b; };
+struct Q { int a; int b = 7; long c; };
+struct R { int& r; int k; };
+struct Arr { int x[2]; int y; };
+struct N { Q q; int z; };
+
+struct E : P { E(int x) : P(T(1), T(x)) {} };
+struct F : Q {
+    F() : Q(1) {}
+    F(int x) : Q(x, 2) {}
+    F(int x, int y) : Q(x, y, x + y) {}
+    F(char) : Q{1} {}
+};
+struct G : virtual Q {
+    G() : Q(3, 4, 5) {}
+    G(int x) : Q{x} {}
+};
+struct H : G { H() : Q(8, 9), G(1) {} };
+struct Copy : Q { Copy(const Q& q) : Q(q) {} };
+struct Ref : R { Ref(int& i) : R(i, 6) {} };
+struct Nested : N { Nested() : N({1, 2, 3}, 4) {} };
+struct Array : Arr { Array() : Arr({1, 2}, 3) {} };
+template <class B> struct Wrap : B {
+    template <class... A> Wrap(A... a) : B(a...) {}
+};
+
+int main() {
+    {
+        E e(5);
+        if (e.a.v != 1 || e.b.v != 5 || live != 2) return 50;
+    }
+    if (live != 0) return 51;
+    try {
+        E e(-1);
+        return 52;
+    } catch (int) {
+    }
+    if (live != 0) return 53;
+    F f, f5(5), f6(5, 6), fb('x');
+    if (f.a != 1 || f.b != 7 || f.c != 0) return 54;
+    if (f5.a != 5 || f5.b != 2 || f5.c != 0) return 55;
+    if (f6.c != 11) return 56;
+    if (fb.a != 1 || fb.b != 7 || fb.c != 0) return 57;
+    G g, g9(9);
+    if (g.a != 3 || g.c != 5) return 58;
+    if (g9.a != 9 || g9.b != 7 || g9.c != 0) return 59;
+    H h;
+    if (h.a != 8 || h.b != 9) return 60;
+    Copy c(f);
+    if (c.a != 1 || c.b != 7) return 61;
+    int n = 1;
+    Ref r(n);
+    r.r = 4;
+    if (n != 4 || r.k != 6) return 62;
+    Nested nn;
+    if (nn.q.c != 3 || nn.z != 4) return 63;
+    Array aa;
+    if (aa.x[1] != 2 || aa.y != 3) return 64;
+    Wrap<Q> w(1, 2, 3L), w1(1);
+    if (w.a != 1 || w.c != 3 || w1.b != 7) return 65;
+    return 42;
+}
