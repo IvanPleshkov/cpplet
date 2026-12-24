@@ -1611,8 +1611,31 @@ bool rehome_class_member_names(
         }
         return 0;
     };
+    // The injected-class-name of a template's class (`using Self = MC*;`) is the
+    // class the head names, `MC<long>`; the name of the template where a
+    // template is wanted (`Other<MC>`, [temp.local]/1).
+    const Declaration* const of = cls.specialization_of ? cls.specialization_of : &cls;
+    auto is_injected_name = [&](const Node& nr, const Node& p, std::size_t i,
+                                const Node* owner) {
+        if (plain || nr.kind != NodeKind::NameRef || nr.text != of->name
+            || !own_names.count(nr.text) || (p.kind == NodeKind::TemplateId && i == 0))
+            return false;
+        if (const Declaration* pin = nr.resolved_decl;
+            pin && pin != of && pin != &cls && pin->specialization_of != of) return false;
+        if (p.kind != NodeKind::TemplateArgList || !owner) return true;
+        const Node* head = owner->children[0].get();
+        const Declaration* t = head ? head->resolved_decl : nullptr;
+        if (!t && head && head->kind == NodeKind::QualifiedName && !head->children.empty()
+            && head->children.back()) t = head->children.back()->resolved_decl;
+        const Node* params = t && t->template_decl_node && !t->template_decl_node->children.empty()
+            ? t->template_decl_node->children[0].get() : nullptr;
+        if (!params || params->children.empty()) return false;
+        const Node* param = params->children[std::min(i, params->children.size() - 1)].get();
+        return param && param->kind == NodeKind::TemplateTypeParam;
+    };
     bool ok = true;
-    std::function<void(Node&)> walk = [&](Node& p) {
+    std::function<void(Node&, const Node*)> walk_in = [&](Node& p, const Node* owner) {
+        auto walk = [&](Node& c) { walk_in(c, &p); };
         for (std::size_t i = 0; i < p.children.size() && ok; ++i) {
             Node* c = p.children[i].get();
             if (!c) continue;
@@ -1639,7 +1662,8 @@ bool rehome_class_member_names(
                 walk(*c);
                 continue;
             }
-            const int v = verdict(*c);
+            const bool injected = is_injected_name(*c, p, i, owner);
+            const int v = injected ? 1 : verdict(*c);
             if (v < 0) {
                 ok = false;
                 return;
@@ -1662,6 +1686,7 @@ bool rehome_class_member_names(
                     }
                     front.push_back(deep_copy(*qname.children[h]));
                 }
+                if (injected) p.children.erase(p.children.begin());
                 p.children.insert(p.children.begin(),
                                   std::make_move_iterator(front.begin()),
                                   std::make_move_iterator(front.end()));
@@ -1670,6 +1695,14 @@ bool rehome_class_member_names(
                 return;
             }
             NodePtr q = qualify(std::move(p.children[i]), was_pinned);
+            if (q && injected) {
+                q->children.pop_back();
+                q->resolved_decl = nullptr;
+                if (q->children.size() == 1 && !q->is_global_qualified) {
+                    NodePtr head = std::move(q->children[0]);
+                    q = std::move(head);
+                }
+            }
             if (!q) {
                 ok = false;
                 return;
@@ -1683,7 +1716,7 @@ bool rehome_class_member_names(
     Node holder;
     holder.kind = NodeKind::TemplateArgList;
     holder.children.push_back(std::move(root));
-    walk(holder);
+    walk_in(holder, nullptr);
     root = std::move(holder.children[0]);
     return ok;
 }

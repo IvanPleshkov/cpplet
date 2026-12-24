@@ -1,0 +1,39 @@
+// #3150: a member alias of a class template whose target names the class itself, or is
+// a `decltype` of an overloaded static member.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<template<class> class> struct TT {};
+template<class> struct Bx {};
+template<class T> struct Ov {
+    static T f(int); static char f(double);
+    using A = decltype(f(1)); using B = decltype(f(1.5));
+};
+template<class T> struct MC {
+    T k(); T d;
+    using Self = MC; using P = MC*; using W = MC<T>*; using F = MC(*)(const MC&);
+    using Tmpl = TT<MC>; using Arg = Bx<MC>; using Other = Bx<MC<char>>;
+};
+template<class T> struct D : MC<T> { using Me = D; };
+template<class T, int N = 3> struct Arr { using self = Arr; T a[N]; };
+template<> struct Arr<char, 1> { using self = Arr; };
+namespace ns { template<class T> struct MC { using P = MC*; }; }
+template<class T> struct Cnt { static int n; };
+template<class T> int Cnt<T>::n = 0;
+template<class T> int size() { return sizeof(T); }
+int main() {
+    if (!same<Ov<long>::A, long>::v || !same<Ov<long>::B, char>::v) return 50;
+    if (!same<MC<long>::Self, MC<long>>::v || same<MC<long>::Self, MC<int>>::v) return 52;
+    if (!same<MC<long>::P, MC<long>*>::v || !same<MC<long>::P, MC<long>::W>::v) return 53;
+    if (!same<MC<long>::F, MC<long>(*)(const MC<long>&)>::v) return 54;
+    if (!same<MC<long>::Tmpl, TT<MC>>::v) return 55;
+    if (!same<MC<long>::Arg, Bx<MC<long>>>::v || !same<MC<long>::Other, Bx<MC<char>>>::v) return 56;
+    if (!same<D<int>::Me, D<int>>::v || !same<D<int>::Self, MC<int>>::v) return 57;
+    if (!same<Arr<int>::self, Arr<int, 3>>::v || !same<Arr<char, 1>::self, Arr<char, 1>>::v) return 58;
+    if (!same<ns::MC<int>::P, ns::MC<int>*>::v || same<ns::MC<int>::P, MC<int>*>::v) return 60;
+    Cnt<MC<long>::P>::n = 4;
+    if (Cnt<MC<long>*>::n != 4) return 61;
+    if (size<Arr<short>::self>() != 6) return 62;
+    if (!__is_same(MC<long>::P, MC<long>*)) return 63;
+    Arr<int> a{}; if (sizeof(a) != 12) return 59;
+    return 42;
+}
