@@ -1,0 +1,87 @@
+// The access checks of a requires-expression belong to where it is written; those of a concept
+// to where the concept is named (g++ and clang++ agree on every check). An answer may not differ
+// between two places for one atomic constraint ([temp.constr.atomic]/3): each place has its own `I`.
+template<class T> T&& dv() noexcept;
+template<class T, int I> concept Has = requires(T t) { t.n; t.m(); T::s(); I + 1; };
+template<class T, int I> concept Again = Has<T, I>;
+template<class T> constexpr bool has = requires(T t) { t.n; };
+template<class T> constexpr bool named = Has<T, 1>;
+template<class T> requires Has<T, 2> constexpr int clause(int) { return 1; }
+template<class T> constexpr int clause(long) { return 0; }
+template<class T> auto friendly(int) -> decltype(void(dv<T&>().n), 1);
+
+class D {
+    int n = 0; void m() {} static void s() {}
+    friend class Fr;
+    template<class T> friend auto friendly(int) -> decltype(void(dv<T&>().n), 1);
+public:
+    D() {}
+    static bool concept_() { return Has<D, 3> && Again<D, 4>; }     // named in a member of D
+    static bool variable() { return has<D> || named<D>; }     // written outside D
+    static bool clause_() { return clause<D>(0) == 1; }
+    template<class T> static bool own() { return requires(T t) { t.n; t.m(); T::s(); }; }
+    template<class T> static auto sig(int) -> decltype(void(dv<T&>().n), 1) { return 1; }
+    template<class T> static int sig(...) { return 0; }
+    struct In { static bool nested() { return Has<D, 5>; } };
+};
+class Fr { public: static bool concept_() { return Has<D, 6>; }
+    template<class T> static bool own() { return requires(T t) { t.n; }; } };
+template<class T> auto friendly(int) -> decltype(void(dv<T&>().n), 1) { return 1; }
+template<class T> int friendly(...) { return 0; }
+struct Out { static bool concept_() { return Has<D, 7>; }
+    template<class T> static bool own() { return requires(T t) { t.n; }; } };
+
+struct B { protected: int n = 0; void m() {} static void s() {} };
+struct E : B {
+    static bool self() { return Has<E, 8>; }
+    template<class T> static bool object() { return requires(T t) { t.n; }; }   // [class.protected]
+    template<class T> static bool stat() { return requires { T::s(); }; }
+};
+
+template<class Z> class Tp {
+    int n = 0;
+public:
+    template<class T> static bool own() { return requires(T t) { t.n; }; }
+};
+
+// The instances of a template of a namespace are its friends too.
+namespace ns {
+template<class T, class A = int> struct Vec { };
+template<class A> struct Vec<bool, A> {
+    class Ref {
+        friend class Vec;
+        int n;
+        Ref(int i) : n(i) { }
+        int get() { return n; }
+    public:
+        int twice() { return 2 * n; }
+    };
+    Ref front() { return Ref(3); }
+    int member() { return front().get(); }
+    template<class U> int more(U u) { return Ref(4).get() + u; }
+    static constexpr bool ok = requires(Ref r) { r.get(); };
+};
+}
+
+int main() {
+    if (Has<D, 9> || has<D> || clause<D>(0) != 0) return 50;
+    if (!D::concept_()) return 51;
+    if (D::variable()) return 52;
+    if (D::clause_()) return 53;
+    if (!D::own<D>()) return 54;
+    if (D::sig<D>(0) != 1) return 55;
+    if (!D::In::nested()) return 56;
+    if (!Fr::concept_() || !Fr::own<D>()) return 57;
+    if (friendly<D>(0) != 1) return 58;
+    if (Out::concept_() || Out::own<D>()) return 59;
+    if (!E::self()) return 60;
+    if (E::object<B>()) return 61;
+    if (!E::object<E>()) return 62;
+    if (!E::stat<B>()) return 63;
+    if (!Tp<int>::own<Tp<int>>()) return 64;
+    if (Tp<int>::own<Tp<char>>()) return 65;
+    ns::Vec<bool> v;
+    if (v.member() != 3 || v.more(1) != 5 || v.front().twice() != 6) return 66;
+    if (!ns::Vec<bool>::ok) return 67;
+    return 42;
+}

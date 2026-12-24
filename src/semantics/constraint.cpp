@@ -994,6 +994,32 @@ std::string satisfaction_key(const Declaration& cd, const SubstitutionMap& mappi
     return key;
 }
 
+bool scope_is_a_concepts(const Scope* scope) {
+    const Node* n = scope ? scope->ast_node : nullptr;
+    return n && n->kind == NodeKind::TemplateDecl
+        && std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
+               return c && c->kind == NodeKind::ConceptDecl;
+           });
+}
+// The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
+// template's body keeps the scopes of the template.
+const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
+    const auto innermost_class = [](const Scope* s) {
+        while (s && s->kind != ScopeKind::Class) s = s->parent;
+        return s && s->owning_decl ? s : nullptr;
+    };
+    const Scope* const from = innermost_class(written);
+    const Scope* const to = innermost_class(scope);
+    return from && to && from != to && !to->owning_decl->is_template
+            && declared_class_name(*from->owning_decl) == declared_class_name(*to->owning_decl) ? to : written;
+}
+// Where the concept being evaluated is named: in the declaration whose
+// constraints or signature are asked for, else in the expression at `scope`.
+const Scope* concept_use_scope(const Scope* scope, const Scope* definition) {
+    const Scope* const use = current_substitution_scope() ? current_substitution_scope() : scope;
+    return use && !scope_is_a_concepts(use) ? use : definition;
+}
+
 ConstraintResult eval_concept_id(const Node& tid,
                                    const SubstitutionMap& mapping,
                                    const SubstitutionPackMap& pack_mapping,
@@ -1027,6 +1053,9 @@ ConstraintResult eval_concept_id(const Node& tid,
     const long cuts = g_cut_evaluations;
     const std::size_t instances = satisfaction_cache().instances;
     ++depth;
+    const Scope* const written = tid.requires_definition_scope;
+    const SubstitutionContext written_in(written && !scope_is_a_concepts(written)
+        ? scope_in_instance(written, scope) : nullptr);
     const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
     --depth;
     SatisfactionCache& cache = satisfaction_cache();
@@ -1246,6 +1275,81 @@ bool compound_operand_known_throwing(const Node& expr) {
 // compound requirement's trailing `-> Concept` clause runs the
 // expression's inferred type through that concept — see
 // `check_compound_result_type` and `synthesise_req_param_scope`.
+// The scope with the members of the class or class template `d`.
+const Scope* members_scope(const Declaration* d) {
+    const Scope* body = d && d->kind == DeclKind::Type ? d->introduced_scope : nullptr;
+    if (body && body->kind == ScopeKind::TemplateParams) {
+        const auto child = std::find_if(body->children.begin(), body->children.end(),
+            [](const Scope* c) { return c && c->kind == ScopeKind::Class; });
+        body = child == body->children.end() ? nullptr : *child;
+    }
+    return body && body->kind == ScopeKind::Class && d->ast_node
+        && d->ast_node->kind == NodeKind::ClassDecl ? body : nullptr;
+}
+
+// The same for one class; null for a template.
+const Scope* class_body(const Declaration* d) {
+    return d && !d->is_template && !d->template_decl_node ? members_scope(d) : nullptr;
+}
+
+// The class of an object or a qualifier of type `type`; the template itself, whose members
+// have the access of every instance's, while there is no instance.
+const Declaration* class_for_access(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType))
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    const Declaration* const d = t ? class_instance_for_type(*t, st, scope, st.instance_registry()) : nullptr;
+    return class_body(d) || (d && d->is_template && st.specializations_of(d).empty()
+                             && members_scope(d)) ? d : nullptr;
+}
+
+bool all_provably_inaccessible(const Declaration& naming, const Node& name, SymbolTable& st,
+                               const Scope* from, bool through_object) {
+    ClassMembers members = class_member_lookup(naming, name, st);
+    members.through_object = through_object;
+    return members.found && !members.unknown
+        && std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) {
+               return d && class_member_provably_inaccessible(naming, members, *d, from);
+           });
+}
+
+// `object.m`, `p->m`: no declaration of `m` may be used in `from`.
+bool member_access_provably_inaccessible(const Node& e, SymbolTable& st, const Scope* scope,
+                                         const Scope* from) {
+    if (!from || e.kind != NodeKind::MemberAccess || e.children.size() != 2 || !e.children[0]
+        || !e.children[1] || tree_has_dependent_name_ref(*e.children[0])) return false;
+    const Node* name = e.children[1].get();
+    if (name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+    if (!name || name->kind != NodeKind::NameRef || name->text.empty()) return false;
+    UnevaluatedOperandScope unevaluated(scope);
+    const NodePtr type = infer_operand_type(*e.children[0], st, scope, st.instance_registry());
+    const Node* object = type.get();
+    if (object && e.punct_id == PunctuatorId::Arrow) {
+        if (object->kind == NodeKind::ReferenceType)
+            object = object->children.empty() ? nullptr : object->children[0].get();
+        object = ast_helpers::peel_cv(peel_type_alias_chain(object, st, scope, st.instance_registry()));
+        object = object && object->kind == NodeKind::PointerType && !object->children.empty()
+            ? object->children[0].get() : nullptr;
+    }
+    const Declaration* const cls = object ? class_for_access(*object, st, scope) : nullptr;
+    return cls && all_provably_inaccessible(*cls, *name, st, from, /*through_object=*/true);
+}
+
+// `::A::m` with its head bound to the global `A`: the resolver reads the head as a plain
+// name. Null when `name` starts with no `::`; `known` is false when there is no one such `A`.
+NodePtr bound_to_global_scope(const Node& name, SymbolTable& st, bool& known) {
+    const Node* const head = name.kind == NodeKind::QualifiedName && !name.children.empty()
+        ? name.children[0].get() : nullptr;
+    if (!head || !(name.is_global_qualified || head->is_global_qualified)) return nullptr;
+    const auto* const found = head->kind == NodeKind::NameRef ? st.root().find_direct(head->text) : nullptr;
+    known = found && found->size() == 1;
+    if (!known) return nullptr;
+    NodePtr bound = deep_copy(name);
+    bound->is_global_qualified = bound->children[0]->is_global_qualified = false;
+    bound->children[0]->resolved_decl = found->front();
+    return bound;
+}
+
 // Does `name`, `A::B::m`, name a member of the class before the last `::`, looked for in
 // that class (an instance, through aliases) and its bases? With `type`, one that is a type
 // and accessible from `from` ([expr.prim.req.type], [temp.deduct.general]/8). Undecided
@@ -1270,12 +1374,10 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
     const std::size_t n = name.children.size();
     if (name.kind != NodeKind::QualifiedName || n < 2 || tree_has_dependent_name_ref(name))
         return Named::Undecided;
-    const auto class_body = [](const Declaration* d) -> const Scope* {
-        const Scope* body = d && d->kind == DeclKind::Type && !d->is_template
-                && !d->template_decl_node ? d->introduced_scope : nullptr;
-        return body && body->kind == ScopeKind::Class && d->ast_node
-            && d->ast_node->kind == NodeKind::ClassDecl ? body : nullptr;
-    };
+    bool known = true;
+    if (const NodePtr bound = bound_to_global_scope(name, st, known))
+        return member_is_named(*bound, type, st, scope, from, member_type);
+    if (!known) return Named::Undecided;
     Named answer = Named::Undecided;
     const Declaration* member = nullptr;   // what the components before name
     for (std::size_t i = 1; i < n; ++i) {
@@ -1328,28 +1430,9 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
             leaf = leaf->children[0].get();
         if (!leaf || leaf->kind != NodeKind::NameRef || leaf->text.empty()
             || leaf->text == cls->name) return Named::Undecided;
-        // Class member lookup: a name in a class hides its bases'.
-        std::vector<const Declaration*> level{cls};
-        const std::vector<Declaration*>* hit = nullptr;
-        bool unknown = false;
-        for (int depth = 0; !hit && !level.empty() && depth < 32; ++depth) {
-            std::vector<const Declaration*> next;
-            for (const Declaration* c : level) {
-                const Scope* const members = class_body(c);
-                if (!members) { unknown = true; continue; }
-                const auto* found = members->find_direct(
-                    conversion_function_member_key(members, *leaf, st.target_info()));
-                if (found && !found->empty()) { hit = found; break; }
-                if (c->ast_node)
-                    for (const auto& b : c->ast_node->children)
-                        if (b && b->kind == NodeKind::BaseSpecList
-                            && b->children.size() != c->bases.size()) unknown = true;
-                for (const Declaration* b : concrete_member_bases(c, st, registry))
-                    next.push_back(b);
-            }
-            level = std::move(next);
-        }
-        if (!hit) return unknown ? Named::Undecided : Named::No;
+        const ClassMembers members = class_member_lookup(*cls, *leaf, st);
+        const std::vector<Declaration*>* const hit = members.found;
+        if (!hit) return members.unknown ? Named::Undecided : Named::No;
         const bool must_be_type = type || i + 1 < n;
         answer = Named::Yes;
         const Declaration* found = nullptr;
@@ -1365,9 +1448,11 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
                 });
             return functions_or_data ? Named::No : Named::Undecided;
         }
-        if (from && selected_conversion_provably_inaccessible(*found, from)) return Named::No;
-        if (last->kind == NodeKind::TemplateId && !found->is_template
-            && !found->template_decl_node) return Named::No;
+        if (class_member_provably_inaccessible(*cls, members, *found, from)) return Named::No;
+        if (last->kind == NodeKind::TemplateId
+            && std::none_of(hit->begin(), hit->end(), [](const Declaration* d) {
+                   return d && (d->is_template || d->template_decl_node);
+               })) return Named::No;
         member = found;
     }
     return answer;
@@ -1429,6 +1514,11 @@ ConstraintResult eval_requires_expr(const Node& re,
     // checks belong to. Null for a synthetic requirement
     // (`expression_well_formed`): no access verdict is then given.
     const Scope* definition_scope = re.requires_definition_scope;
+    // Its access checks belong there too, but those of a concept belong to the
+    // declaration or expression that names the concept, as g++ and clang read
+    // [temp.constr.atomic]/3: `C<D>` may use a private member in a member of `D`.
+    const Scope* const access_scope = definition_scope && scope_is_a_concepts(definition_scope)
+        ? concept_use_scope(scope, definition_scope) : scope_in_instance(definition_scope, scope);
 
     // Recursive helper: peel through `QualifiedType` (cv) and
     // `ReferenceType` so a `T&&` receiver lands on the underlying
@@ -1655,8 +1745,8 @@ ConstraintResult eval_requires_expr(const Node& re,
              || e.kind == NodeKind::BinaryOp || e.kind == NodeKind::SubscriptExpr)
             && request_parameter_classes(e, /*nested=*/false)) req_undecided = true;
         if (const_builtin_mutation_target(e, st, eval_scope)
-            || assignment_provably_deleted(e, st, eval_scope, definition_scope)
-            || expression_provably_selects_deleted(e, st, eval_scope, definition_scope)
+            || assignment_provably_deleted(e, st, eval_scope, access_scope)
+            || expression_provably_selects_deleted(e, st, eval_scope, access_scope)
             || compound_assignment_provably_ambiguous(e, st, eval_scope)) return false;
         // [expr.sizeof]/1, [expr.alignof]/1: no incomplete type.
         if ((e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType)
@@ -1969,20 +2059,6 @@ ConstraintResult eval_requires_expr(const Node& re,
             && (call_provably_has_no_viable_candidate(
                     st, e, const_cast<Scope*>(eval_scope), definition_scope)
                 || object_call_provably_ill_formed(st, e, eval_scope))) {
-            return false;
-        }
-        // #2240 — a qualified name of a member function that is provably
-        // private, judged from the requirement's DEFINITION context:
-        // access checking is part of substitution, so the requirement is
-        // unsatisfied ([temp.deduct.general]/8, [expr.prim.req]).
-        if (definition_scope
-            && ((e.kind == NodeKind::CallExpr && !e.children.empty())
-                || (e.kind == NodeKind::UnaryOp
-                    && e.punct_id == PunctuatorId::Amp
-                    && e.children.size() == 1))
-            && e.children[0]
-            && qualified_member_provably_private(st, *e.children[0],
-                                                 definition_scope)) {
             return false;
         }
         if (e.kind == NodeKind::CallExpr
@@ -3199,6 +3275,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (e.kind == NodeKind::QualifiedName
             && member_is_named(e, /*type=*/false, st, eval_scope, nullptr) == Named::No)
             return false;
+        if (qualified_name_provably_inaccessible(e, st, eval_scope, access_scope)
+            || member_access_provably_inaccessible(e, st, eval_scope, access_scope)) return false;
         if (e.kind == NodeKind::QualifiedName && e.children.size() == 2
             && e.children[0] && e.children[1]
             && e.children[1]->kind == NodeKind::NameRef
@@ -3364,7 +3442,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // dependent / template-id receiver whose scope we
                 // can't yet introspect.
                 const Named named = member_is_named(*sub.tree, /*type=*/true, st, eval_scope,
-                                                    definition_scope);
+                                                    access_scope);
                 if (named == Named::No) return {false, next};
                 if (named == Named::Waiting) req_undecided = true;
                 if (named == Named::Undecided
@@ -4125,6 +4203,95 @@ bool fold_atom_verdict(const Node& expr,
 
 }  // namespace
 
+ClassMembers class_member_lookup(const Declaration& cls, const Node& name, SymbolTable& st) {
+    ClassMembers out;
+    struct Reached { const Declaration* cls; bool by_public_bases; };
+    std::vector<Reached> level{{&cls, true}};
+    for (int depth = 0; !out.found && !level.empty() && depth < 32; ++depth) {
+        std::vector<Reached> next;
+        for (const auto& [c, open] : level) {
+            const Scope* const members = c == &cls ? members_scope(c) : class_body(c);
+            if (!members) { out.unknown = true; continue; }
+            const auto* found = members->find_direct(
+                conversion_function_member_key(members, name, st.target_info()));
+            if (found && !found->empty()) {
+                if (out.found && out.holder != c) continue;
+                out.behind_private_base = !open && (!out.found || out.behind_private_base);
+                out.found = found;
+                out.holder = c;
+                continue;
+            }
+            if (c->ast_node)
+                for (const auto& b : c->ast_node->children)
+                    if (b && b->kind == NodeKind::BaseSpecList
+                        && b->children.size() != c->bases.size()) out.unknown = true;
+            const auto bases = concrete_member_bases(c, st, st.instance_registry());
+            const auto facts = semantics::base_specifier_facts(c);
+            for (std::size_t i = 0; i < bases.size(); ++i)
+                next.push_back({bases[i], open && (i >= facts.size() || facts[i].is_public)});
+        }
+        level = std::move(next);
+    }
+    return out;
+}
+
+bool class_member_provably_inaccessible(const Declaration& naming, const ClassMembers& members,
+                                        const Declaration& d, const Scope* from) {
+    // The answer belongs to the place that asks; it is not kept for the concept.
+    if (d.access != Declaration::Access::Public || members.behind_private_base) note_cut_evaluation();
+    return from && members.holder
+        && (member_provably_inaccessible(naming, *members.holder, d, from, members.through_object)
+            || (members.behind_private_base && context_is_unprivileged(naming, from)));
+}
+
+bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
+                                          const Scope* from) {
+    if (!from) return false;
+    if (name.kind == NodeKind::TemplateId)
+        return !name.children.empty() && name.children[0]
+            && qualified_name_provably_inaccessible(*name.children[0], st, scope, from);
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2
+        || tree_has_dependent_name_ref(name)) return false;
+    bool known = true;
+    if (const NodePtr bound = bound_to_global_scope(name, st, known))
+        return qualified_name_provably_inaccessible(*bound, st, scope, from);
+    if (!known) return false;
+    const Declaration* before = nullptr;   // the namespace or class the components so far name
+    for (std::size_t i = 1; i < name.children.size(); ++i) {
+        NodePtr owned;
+        const Node* prefix = name.children[0].get();
+        if (i > 1) {
+            owned = std::make_unique<Node>();
+            owned->kind = NodeKind::QualifiedName;
+            for (std::size_t k = 0; k < i; ++k) owned->children.push_back(deep_copy(*name.children[k]));
+            Node& last = *owned->children.back();
+            if (before && !last.resolved_decl && last.kind == NodeKind::NameRef) {
+                const auto* const found = before->kind != DeclKind::Namespace
+                    ? class_member_lookup(*before, last, st).found
+                    : before->introduced_scope ? before->introduced_scope->find_direct(last.text) : nullptr;
+                if (found && found->size() == 1) last.resolved_decl = found->front();
+            }
+            owned->resolved_decl = last.resolved_decl;
+            prefix = owned.get();
+        }
+        if (!prefix) return false;
+        if (prefix->resolved_decl && prefix->resolved_decl->kind == DeclKind::Namespace) {
+            before = prefix->resolved_decl;
+            continue;
+        }
+        const Declaration* const cls = class_for_access(*prefix, st, scope);
+        if (!cls) return false;
+        const Node* leaf = name.children[i].get();
+        if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty())
+            leaf = leaf->children[0].get();
+        // `S::S` names the constructor or the class itself.
+        if (leaf && leaf->kind == NodeKind::NameRef && !leaf->text.empty() && leaf->text != cls->name
+            && all_provably_inaccessible(*cls, *leaf, st, from, /*through_object=*/false)) return true;
+        before = cls;
+    }
+    return false;
+}
+
 bool expression_well_formed(const Node& expr, SymbolTable& st,
                              const Scope* scope, const Node* param_list,
                              const Scope* access_scope) {
@@ -4245,6 +4412,7 @@ bool evaluate_concept_id_to_bool(const Node& tid,
                                   bool& out) {
     const Declaration* cd = resolve_concept_id_decl(tid, st, scope);
     if (!cd) return false;
+    const SubstitutionContext written_in(scope);
     // Pin the resolved concept on the head so the `lookup_concept`
     // call inside `eval_concept_id` takes its fast path — without the
     // pin a qualified head resolves to nothing there and the whole

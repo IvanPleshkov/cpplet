@@ -2864,6 +2864,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
         ~DepthGuard() { --g_spec_viability_depth; }
     } guard;
     const Scope* scope = spec.owning_scope;
+    const SubstitutionContext written_in(st.scope_for(spec.template_decl_node));
     AssociatedConstraints constraint = spec_associated_constraints(spec);
     if (constraint) {
         ConstraintResult cr = evaluate_associated_constraints(

@@ -2966,12 +2966,21 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             visit(st, *member, class_scope);
             if (current_access != Declaration::Access::Unspecified
                 && registration_target) {
+                // An unscoped enumeration's enumerators are members too.
+                const auto declares_enumerator = [&](const Declaration& d) {
+                    return d.kind == DeclKind::Enumerator
+                        && registration_target->kind == NodeKind::EnumDecl
+                        && std::any_of(registration_target->children.begin(),
+                                       registration_target->children.end(),
+                                       [&](const NodePtr& c) { return c.get() == d.ast_node; });
+                };
                 for (auto& [_, decls] : class_scope->by_name) {
                     for (Declaration* d : decls) {
                         // #2237 — a member TEMPLATE registers its
                         // Declaration on the wrapped FuncDef/ClassDecl;
                         // the TemplateDecl is the class-body member.
                         if (d->ast_node == registration_target
+                            || declares_enumerator(*d)
                             || (d->template_decl_node
                                 && d->template_decl_node
                                        == registration_target)) {
@@ -7538,7 +7547,7 @@ NodePtr infer_structured_binding_type(const Declaration& d, SymbolTable& st,
     return std::move(types[index]);
 }
 
-// #2240 — stamp each RequiresExpr with the nearest enclosing bound scope
+// #2240 — stamp each RequiresExpr and template-id with the nearest enclosing bound scope
 // (`NodePayload::requires_definition_scope`). No scope binding changes.
 static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
                                             Scope* current) {
@@ -7573,7 +7582,9 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
             }
         }
     }
-    if (n.kind == NodeKind::RequiresExpr && current) {
+    // A template-id too: a concept's access checks belong to where the
+    // concept-id is written.
+    if ((n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::TemplateId) && current) {
         const_cast<Node&>(n).requires_definition_scope = current;
     }
     for (const auto& c : n.children) {

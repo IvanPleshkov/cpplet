@@ -2,7 +2,8 @@
 // substitution: a private member named from OUTSIDE its class makes the
 // requirement false / the candidate non-viable, and the same name inside
 // the class (a member template's requires-clause, a member's trailing
-// return) is accessible. The context is where the requirement is WRITTEN.
+// return) is accessible. The context is where the requirement is WRITTEN;
+// that of a concept's requirement is where the concept is NAMED.
 class C {
     static int p(int) { return 1; }
 public:
@@ -15,10 +16,11 @@ public:
     static int inside();
 };
 template<class T> concept CanP = requires(T t) { C::p(t); };
+template<class T> concept Named = requires { T::p(1); };
 template<class T> constexpr bool can_outside = requires(T t) { C::p(t); };
 template<class T> auto out(T t, int) -> decltype(C::p(t), 0) { return 52; }
 template<class T> int out(T, long) { return 42; }
-int C::inside() { return CanP<int> ? 53 : 42; }   // concept checked where DEFINED
+int C::inside() { return Named<C> ? 42 : 53; }   // g++ and clang++ agree
 int main() {
     if (C::f(1) != 42) return 60;
     if (C::test(1, 0) != 42) return 61;

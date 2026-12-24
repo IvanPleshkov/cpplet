@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string_view>
+
+struct Declaration;
 struct Node;
 struct Scope;
 class SymbolTable;
@@ -51,20 +54,21 @@ class Diagnostics;
 // but a diagnostic implies a genuinely ill-formed program.
 void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root);
 
-// #2240 — true when `name` (`C::f`, `C<int>::f<…>`, …) provably names a
-// member function every declaration of which is a PRIVATE member of a
-// friendless class, and `from` — the requirement's DEFINITION scope —
-// lies outside that class. The constraint evaluator reads it as an
-// unsatisfied requirement: access checking is part of substitution
-// ([temp.deduct.general]/8). False = accessible or unknown.
-bool qualified_member_provably_private(SymbolTable& st, const Node& name,
-                                       const Scope* from);
+// The name a class is declared with: `W` for `n::W<int>`, the key that names an instance.
+std::string_view declared_class_name(const Declaration& cls);
 
 // Late/on-use access proofs for selected members and member-pointer receivers.
 // An unknown or potentially privileged context gives no verdict.
-struct Declaration;
 bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
     const Declaration& member, const Scope* from);
+// The same for a member that lookup in the class `naming` finds in `holder`, that class or a
+// base of it ([class.access.base]/5); the base path itself is not judged. `through_object`:
+// it is named as `object.m` ([class.protected]).
+bool member_provably_inaccessible(const Declaration& naming, const Declaration& holder,
+                                  const Declaration& member, const Scope* from,
+                                  bool through_object = false);
+// `from` is in no member and no friend of `cls`, of its bases or of a class derived from it.
+bool context_is_unprivileged(const Declaration& cls, const Scope* from);
 bool base_access_provably_invalid(const Declaration* derived,
     const Declaration* base, const Scope* from);
 

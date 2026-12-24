@@ -855,48 +855,127 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root) {
     ck.walk(root, &st.root());
 }
 
-bool qualified_member_provably_private(SymbolTable& st, const Node& name,
-                                       const Scope* from) {
-    QualifiedFunctionTarget t;
-    if (!private_qualified_target(st, name, from, /*allow_template_id=*/true,
-                                  t, /*use_pins=*/true)) {
-        return false;
+std::string_view declared_class_name(const Declaration& cls) {
+    const std::string_view key = (cls.specialization_of ? *cls.specialization_of : cls).name;
+    std::size_t from = 0, to = key.size();
+    int depth = 0;
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        if (key[i] == '<' && depth++ == 0) to = i;
+        else if (key[i] == '>') --depth;
+        else if (key[i] == ':' && depth == 0) from = i + 1, to = key.size();
     }
-    // A class with a friend of any shape is left to the validator, whose
-    // context knows the enclosing function (`judgeable_against`).
-    if (class_has_any_friend(*t.cls->ast_node)) return false;
-    // The context must lie outside the class: no scope on its chain (nor
-    // on a closure's `lambda_enclosing` edge) is the class's own.
-    std::function<bool(const Scope*)> inside = [&](const Scope* sc) -> bool {
-        for (; sc; sc = sc->parent) {
-            if (sc == t.members || sc == t.cls->introduced_scope) return true;
-            if (sc->lambda_enclosing && inside(sc->lambda_enclosing)) return true;
-        }
-        return false;
-    };
-    return !inside(from);
+    return key.substr(from, to - from);
 }
 
 namespace {
 // The late reader also sees member/closure bodies. Until their complete
 // friendship and protected-object relation is known, they are not judged.
+// One class, or a class template and an instance of it: the scope a template's member was
+// written in may be the template's own.
+bool may_be_one_class(const Declaration& a, const Declaration& b) {
+    return &a == &b || ((a.is_template || b.is_template) && declared_class_name(a) == declared_class_name(b));
+}
 bool known_unrelated_context(const Declaration* context, const Declaration* cls, int depth = 0) {
-    if (!context || context == cls || depth > 16) return false;
+    if (!context || depth > 16 || may_be_one_class(*context, *cls)) return false;
     for (const Declaration* base : context->bases)
         if (!known_unrelated_context(base, cls, depth + 1)) return false;
     return true;
 }
-bool unprivileged_context(const Declaration* cls, const Scope* from, int depth = 0) {
+// Adds the names of what a template head or a function scope declares, `C` and `f` for the
+// definition of `C::f`; false when unreadable. A concept, a variable or an alias is never a friend.
+bool names_a_friend_declaration_needs(const Node* n, std::vector<std::string_view>& out) {
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    while (n && n->kind == NodeKind::DeclModifierList)
+        n = n->children.empty() ? nullptr : n->children.back().get();
+    if (!n) return false;
+    if (n->kind == NodeKind::ConceptDecl || n->kind == NodeKind::VarDecl
+        || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::RequiresExpr) return true;
+    const Node* name = nullptr;
+    if (n->kind == NodeKind::FuncDef || n->kind == NodeKind::FuncDecl) {
+        for (std::size_t i = 1; i < n->children.size() && !name; ++i)
+            if (n->children[i] && n->children[i]->kind == NodeKind::ParamList) name = n->children[i - 1].get();
+    } else if (n->kind == NodeKind::ClassDecl && !n->children.empty()) {
+        name = n->children[0].get();
+    }
+    const std::function<bool(const Node*)> add = [&](const Node* part) {
+        if (part && part->kind == NodeKind::TemplateId && !part->children.empty()) part = part->children[0].get();
+        if (!part) return false;
+        if (part->kind == NodeKind::QualifiedName)
+            return std::all_of(part->children.begin(), part->children.end(),
+                               [&](const NodePtr& c) { return add(c.get()); });
+        if (part->kind != NodeKind::NameRef || part->text.empty()) return false;
+        out.push_back(part->text);
+        return true;
+    };
+    return add(name);
+}
+bool mentions_name(const Node& n, std::string_view name) {
+    return (n.kind == NodeKind::NameRef && n.text == name)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && mentions_name(*c, name); });
+}
+// May a friend declaration of `cls` name `from`, or what it is written in?
+bool may_be_a_friend(const Node& cls, const Scope* from) {
+    if (!class_has_any_friend(cls)) return false;
+    std::vector<std::string_view> names;
+    for (const Scope* s = from; s; s = s->parent) {
+        if (s->lambda_enclosing) return true;
+        switch (s->kind) {
+        case ScopeKind::Global: case ScopeKind::Namespace: case ScopeKind::Block:
+            continue;
+        case ScopeKind::TemplateParams: case ScopeKind::Function: {
+            if (!names_a_friend_declaration_needs(s->ast_node, names)) return true;
+            continue;
+        }
+        case ScopeKind::Class:
+            if (!s->owning_decl || s->owning_decl->name.empty()) return true;
+            names.push_back(declared_class_name(*s->owning_decl));
+            continue;
+        default:
+            return true;
+        }
+    }
+    for (const auto& body : cls.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : body->children) {
+            if (!member) continue;
+            if (member->kind == NodeKind::TokenKw && member->keyword_id == KeywordId::Friend) return true;
+            const Node* d = member->kind == NodeKind::TemplateDecl ? child_at(*member, 1) : member.get();
+            if (!d || d->kind != NodeKind::DeclModifierList
+                || std::none_of(d->children.begin(), d->children.end(), [](const NodePtr& c) {
+                       return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend;
+                   })) continue;
+            for (std::string_view name : names)
+                if (mentions_name(*member, name)) return true;
+        }
+    }
+    return false;
+}
+// `from` is in no member (nor in a nested class) and no friend of `cls`.
+bool outside_class(const Declaration& cls, const Scope* from, int depth = 0) {
+    if (!cls.ast_node || depth > 16 || may_be_a_friend(*cls.ast_node, from)) return false;
+    for (const Scope* s = from; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class && (!s->owning_decl || may_be_one_class(*s->owning_decl, cls)))
+            return false;
+        if (s->lambda_enclosing && !outside_class(cls, s->lambda_enclosing, depth + 1)) return false;
+    }
+    return true;
+}
+// With `strict` a class derived from `cls` has no access: a protected non-static member is
+// used through an object of the deriving class ([class.protected]/1).
+bool unprivileged_context(const Declaration* cls, const Scope* from, int depth = 0,
+                          bool strict = false) {
     if (!cls || !cls->ast_node || depth > 16
-        || class_has_any_friend(*cls->ast_node)) return false;
+        || may_be_a_friend(*cls->ast_node, from)) return false;
     for (const Scope* s = from; s; s = s->parent) {
         if (s->kind == ScopeKind::Class
-            && !known_unrelated_context(s->owning_decl, cls)) return false;
+            && !(strict ? s->owning_decl && !may_be_one_class(*s->owning_decl, *cls)
+                        : known_unrelated_context(s->owning_decl, cls))) return false;
         if (s->lambda_enclosing
-            && !unprivileged_context(cls, s->lambda_enclosing, depth + 1)) return false;
+            && !unprivileged_context(cls, s->lambda_enclosing, depth + 1, strict)) return false;
     }
     for (const Declaration* base : cls->bases)
-        if (!unprivileged_context(base, from, depth + 1)) return false;
+        if (!unprivileged_context(base, from, depth + 1, strict)) return false;
     return true;
 }
 }  // namespace
@@ -926,20 +1005,35 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
         && type->kind == NodeKind::PointerType) type = child_at(*type, 0);
     const Declaration* receiver = type
         ? class_decl_for_type(*type, st, from, st.instance_registry()) : nullptr;
-    if (!receiver || !unprivileged_context(receiver, from)) return false;
     // A protected static can be accessed by a friend of a derived class,
     // even through a base object; that class need not appear in this scope.
     if (member.is_static_member && member.access == Declaration::Access::Protected)
         return false;
-    Declaration::Access level = member.access;
-    if (member.owning_scope->owning_decl != receiver) {
-        if (receiver->ast_node) {
-            auto imported = using_declaration_access(*receiver->ast_node, member.name);
-            if (imported != Declaration::Access::Unspecified) level = imported;
-        }
+    return receiver && member_provably_inaccessible(*receiver, *receiver, member, from);
+}
+
+bool member_provably_inaccessible(const Declaration& naming, const Declaration& holder,
+                                  const Declaration& member, const Scope* from,
+                                  bool through_object) {
+    if (!from || !member.owning_scope) return false;
+    // An instance of a member template has the access of the template.
+    Declaration::Access level = member.access == Declaration::Access::Unspecified && member.specialization_of
+        ? member.specialization_of->access : member.access;
+    const Declaration* const owner = member.owning_scope->owning_decl;
+    if (owner != &holder && holder.ast_node) {
+        const auto imported = using_declaration_access(*holder.ast_node, member.name);
+        if (imported != Declaration::Access::Unspecified) level = imported;
     }
-    return level == Declaration::Access::Private
-        || level == Declaration::Access::Protected;
+    // A class derived from it has no more right to a private member than any other code.
+    if (level == Declaration::Access::Private)
+        return outside_class(holder, from) && (!owner || outside_class(*owner, from));
+    const bool strict = through_object && !member.is_static_member
+        && (member.kind == DeclKind::Function || member.kind == DeclKind::Variable);
+    return level == Declaration::Access::Protected && unprivileged_context(&naming, from, 0, strict);
+}
+
+bool context_is_unprivileged(const Declaration& cls, const Scope* from) {
+    return from && unprivileged_context(&cls, from);
 }
 
 namespace {
@@ -957,7 +1051,7 @@ namespace {
 bool ctor_context_unprivileged(const Declaration* cls, const Scope* from,
                                int depth = 0) {
     if (!cls || !cls->ast_node || depth > 16
-        || class_has_any_friend(*cls->ast_node)) return false;
+        || may_be_a_friend(*cls->ast_node, from)) return false;
     for (const Scope* s = from; s; s = s->parent) {
         if (s->kind == ScopeKind::Class
             && (!s->owning_decl || s->owning_decl == cls

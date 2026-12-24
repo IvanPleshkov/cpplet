@@ -1597,9 +1597,10 @@ struct NodePayload {
     // variable is declared as, which `decltype(x)` in the body names.
     enum class CapturedAs : std::uint8_t { None, Object, LvalueRef, RvalueRef };
     CapturedAs captured_as = CapturedAs::None;
-    // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
-    // build_scopes) — the context its requirements' access checks belong
-    // to. A payload field, so every substituted copy keeps it.
+    // #2240: on a RequiresExpr or a TemplateId, the scope it is WRITTEN in
+    // (stamped by build_scopes) — the context access checks belong to: of the
+    // requirements, and of the concept a template-id names. A payload field,
+    // so every substituted copy keeps it.
     const Scope* requires_definition_scope = nullptr;
     // #2356: a namespace-function overload set has no unique declaration
     // pin. Preserve its ordinary lookup context when the expression is

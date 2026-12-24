@@ -107,6 +107,19 @@
 // node with cv at each level, the named leaves by DECLARATION identity.
 // It only ever CONFIRMS: what it cannot prove keeps the answer the
 // named-shape spelling gave (false for every other shape).
+// `SubstitutionContext`'s scope, null outside every one.
+static thread_local const Scope* g_substitution_scope = nullptr;
+SubstitutionContext::SubstitutionContext(const Scope* written_in) : saved_(g_substitution_scope) {
+    if (written_in) g_substitution_scope = written_in;
+}
+SubstitutionContext::~SubstitutionContext() { g_substitution_scope = saved_; }
+const Scope* current_substitution_scope() { return g_substitution_scope; }
+// The scope the declaration of `d` is written in, that of its template head for a template.
+static const Scope* written_scope(const Declaration& d, SymbolTable& st) {
+    const Scope* const head = d.template_decl_node ? st.scope_for(d.template_decl_node) : nullptr;
+    return head ? head : d.owning_scope;
+}
+
 namespace {
 
 constexpr unsigned kStructCvConst = 1u;
@@ -2511,6 +2524,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                     || function_template_signature_prunes(*d->template_decl_node,
                         mapping, packs, st, scope)) continue;
                 if (d->associated_constraints()) {
+                    const SubstitutionContext written_in(written_scope(*d, st));
                     const auto cr = evaluate_associated_constraints(d->associated_constraints(), mapping, packs, st, scope);
                     if (cr.undecided && undecided) *undecided = true;
                     if (!cr.satisfied) continue;
@@ -7078,13 +7092,6 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
 // #2138 — armed (depth counter) only while `used_template_default_prunes`
 // probes a USED default template argument; see leg 1 below.
 static thread_local int g_type_trait_default_probe = 0;
-// #3085 — the DEFINITION context of the template whose used default
-// `used_template_default_prunes` is probing (its template-parameter
-// scope): an unqualified call in a `decltype` default is looked up from
-// there ([temp.dep.candidate]), and without it the call oracle decides
-// qualified calls only.
-static thread_local const Scope* g_default_definition_scope = nullptr;
-
 // Does `d` (a class template primary or specialisation) derive from
 // anything? Read from both the semantic `bases` list and the class's own
 // AST, because the former is not filled for every specialisation. A
@@ -7898,8 +7905,12 @@ bool signature_type_prunes(const Node& t,
                     substitute(*t.children[0], mapping, pack_mapping, st.target_info());
                 if (cls.ok && cls.tree && class_constraints_fail(*cls.tree, st, scope)) return true;
             }
-            return qualified_member_provably_missing(t, mapping, pack_mapping,
-                                                     st, scope, param_list);
+            if (qualified_member_provably_missing(t, mapping, pack_mapping,
+                                                  st, scope, param_list)) return true;
+            if (!g_substitution_scope) return false;
+            const SubstitutionResult name = substitute(t, mapping, pack_mapping, st.target_info());
+            return name.ok && name.tree
+                && qualified_name_provably_inaccessible(*name.tree, st, scope, g_substitution_scope);
         }
         case NodeKind::PointerType:
         case NodeKind::ReferenceType:
@@ -7936,7 +7947,7 @@ bool signature_type_prunes(const Node& t,
                 *sub.tree, st, scope,
                 (param_list && subbed_params.ok) ? subbed_params.tree.get()
                                                   : nullptr,
-                g_default_definition_scope);
+                g_substitution_scope);
         }
         case NodeKind::TemplateId: {
             // The alias-template spelling: `std::enable_if_t<P, int>`
@@ -7972,18 +7983,15 @@ bool signature_type_prunes(const Node& t,
                 }
             }
             if (!sub.ok) return false;
+            if (qualified_name_provably_inaccessible(*sub.tree, st, scope, g_substitution_scope)) return true;
             const Scope* alias_scope = nullptr;
             NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope, &alias_scope);
             if (!unfolded) return class_constraints_fail(*sub.tree, st, scope);
             // The alias body may itself be a wrapped type or another
             // alias; recurse with an empty mapping (all substituted).
-            const Scope* const saved_definition_scope = g_default_definition_scope;
-            if (alias_scope) g_default_definition_scope = alias_scope;
-            const bool prunes = signature_type_prunes(*unfolded, SubstitutionMap{},
-                                                      SubstitutionPackMap{}, st, scope,
-                                                      param_list);
-            g_default_definition_scope = saved_definition_scope;
-            return prunes;
+            const SubstitutionContext written_in(alias_scope);
+            return signature_type_prunes(*unfolded, SubstitutionMap{}, SubstitutionPackMap{}, st,
+                                         scope, param_list);
         }
         default:
             return false;
@@ -8140,11 +8148,9 @@ bool used_template_default_prunes(const Node& template_decl,
             continue;
         }
         ++g_type_trait_default_probe;
-        const Scope* saved_definition_scope = g_default_definition_scope;
-        g_default_definition_scope = st.scope_for(&template_decl);
+        const SubstitutionContext written_in(st.scope_for(&template_decl));
         const bool prunes = signature_type_prunes(
             *sd.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope, pl);
-        g_default_definition_scope = saved_definition_scope;
         --g_type_trait_default_probe;
         if (prunes) return true;
     }
@@ -8674,6 +8680,7 @@ int rank_template_candidate(const Declaration& cand,
         break;
     }
 
+    const SubstitutionContext written_in(written_scope(cand, st));
     // C++20 concepts: if the candidate has a constraint expression,
     // evaluate it against the deduced mapping. The evaluator
     // substitutes per-atom, so a failing sub-expression inside a
@@ -8874,7 +8881,7 @@ int rank_template_candidate(const Declaration& cand,
                                      subbed_params.ok
                                          ? subbed_params.tree.get()
                                          : nullptr,
-                                     cand.owning_scope)) {
+                                     g_substitution_scope)) {
             return signature_fails();
         }
     }
@@ -9761,6 +9768,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 continue;
             if (d->associated_constraints()
                 && !associated_constraints_dependent(d->associated_constraints())) {
+                const SubstitutionContext written_in(written_scope(*d, st));
                 ConstraintResult cr =
                     evaluate_associated_constraints(d->associated_constraints(), {}, {}, st,
                                         scope);
@@ -13051,6 +13059,7 @@ bool constraints_proven_unsatisfied(const Declaration& d, SymbolTable& st,
     const AssociatedConstraints ac = d.associated_constraints();
     if (!ac) return false;
     if (associated_constraints_dependent(ac)) return false;
+    const SubstitutionContext written_in(written_scope(d, st));
     const ConstraintResult cr =
         evaluate_associated_constraints(ac, {}, {}, st, scope);
     return !cr.undecided && !cr.satisfied;
@@ -19311,6 +19320,7 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
                     maybe = true;
                     continue;
                 }
+                const SubstitutionContext written_in(written_scope(*d, st));
                 const ConstraintResult cr = evaluate_associated_constraints(
                     d->associated_constraints(), {}, {}, st, rs);
                 if (cr.undecided) { maybe = true; continue; }
@@ -23932,6 +23942,7 @@ bool probe_construct(const Node& target_type,
                     // suppresses the implicit ones. An undecided
                     // constraint keeps it, as before.
                     if (ctor->associated_constraints()) {
+                        const SubstitutionContext written_in(written_scope(*ctor, st));
                         const ConstraintResult cr = evaluate_associated_constraints(
                             ctor->associated_constraints(), {}, {}, st, scope);
                         if (!cr.satisfied && !cr.undecided) continue;
@@ -24485,6 +24496,7 @@ bool probe_construct(const Node& target_type,
     std::vector<const Declaration*> converting;
     for (const Declaration* ctor : *ctors) {
         if (!ctor || ctor->is_compiler_builtin) continue;
+        const SubstitutionContext written_in(written_scope(*ctor, st));
         if (ctor->associated_constraints()
             && !evaluate_associated_constraints(ctor->associated_constraints(), {}, {}, st, scope).satisfied)
             continue;
@@ -24789,6 +24801,7 @@ bool probe_assign(const Node& target_type,
         // alternative that is not assignable ([variant.assign]/5,10).
         // An undecided constraint keeps it, as before.
         if (op.associated_constraints()) {
+            const SubstitutionContext written_in(written_scope(op, st));
             const ConstraintResult cr = evaluate_associated_constraints(
                 op.associated_constraints(), {}, {}, st, scope);
             if (!cr.satisfied && !cr.undecided) return false;
@@ -26762,9 +26775,18 @@ bool decl_is_deleted(const Declaration* d) {
 
 // Selecting `d` makes the expression ill-formed: it is deleted or, asked from `access_from`
 // (null: access is not judged), a private or protected member ([temp.deduct.general]/8).
-bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from) {
-    return decl_is_deleted(d)
-        || (d && access_from && selected_conversion_provably_inaccessible(*d, access_from));
+// `naming` is the class the member is looked up in, null when unknown.
+bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from,
+                             const Declaration* naming, SymbolTable& st) {
+    if (decl_is_deleted(d)) return true;
+    if (!d || !access_from) return false;
+    if (!naming) return selected_conversion_provably_inaccessible(*d, access_from);
+    Node name;
+    name.kind = NodeKind::NameRef;
+    name.text = d->name;
+    ClassMembers members = class_member_lookup(*naming, name, st);
+    members.through_object = true;
+    return members.found && class_member_provably_inaccessible(*naming, members, *d, access_from);
 }
 
 // #2786 — a NON-deleted candidate the explicit arguments provably cannot
@@ -27539,7 +27561,7 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         // Its template, which is in the set too, answers for an instance.
         if (instance_beside_its_template(d, m.raw)) continue;
-        if (deleted_or_inaccessible(d, access_from)) { any_deleted = true; continue; }
+        if (deleted_or_inaccessible(d, access_from, m.cls, st)) { any_deleted = true; continue; }
         if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
                                         scope)
             && !candidate_substitution_fails(st, d, m.args, scope)
@@ -27793,8 +27815,9 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         std::vector<NodePtr> explicit_types;
         if (!typed(explicit_args, explicit_types)) return false;
         const bool args_read = operator_args_fully_read(st, operands, scope);
+        const Declaration* const object_class = class_instance_for_type(*types[0], st, scope, registry);
         for (const Declaration* d : cands.members) {
-            if (deleted_or_inaccessible(d, access_from)) { any_deleted = true; continue; }
+            if (deleted_or_inaccessible(d, access_from, object_class, st)) { any_deleted = true; continue; }
             if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
                                                cands.members, scope)
                 && operator_candidate_may_be_viable(st, d, true, operands, args_read,
@@ -28864,6 +28887,7 @@ bool function_template_signature_prunes(const Node& template_decl,
                       && wrapped->children[2]
                       && wrapped->children[2]->kind == NodeKind::ParamList)
                          ? wrapped->children[2].get() : nullptr;
+    const SubstitutionContext written_in(st.scope_for(&template_decl));
     const Node& tps = *template_decl.children[0];
     for (const auto& tp : tps.children) {
         if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
@@ -29444,6 +29468,7 @@ bool user_conversion_exists(const Node& from_type,
                         }
                     }
                     if (!complete || request_key_is_dependent(mapping, packs)) continue;
+                    const SubstitutionContext written_in(written_scope(*d, st));
                     if (d->associated_constraints() && !evaluate_associated_constraints(d->associated_constraints(), mapping, packs, st, d->owning_scope).satisfied)
                         continue;
                     auto sub = substitute(*result, mapping, packs, st.target_info());
@@ -29907,7 +29932,7 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    return selected && deleted_or_inaccessible(selected, access_from);
+    return selected && deleted_or_inaccessible(selected, access_from, nullptr, st);
 }
 
 // `noexcept(noexcept(T()))` of an instance no fold has reached yet: a step that

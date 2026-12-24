@@ -1,0 +1,34 @@
+// [temp.deduct.general]/8, [temp.spec.partial.match]/2: a call no function takes removes the
+// candidate from the type of a parameter, of a non-type template parameter and from an argument
+// of a partial specialisation too, looked up where the template is written (#2844).
+template<class T> T&& dv() noexcept;
+template<class...> using void_t = void;
+struct G { int g(int); };
+namespace lib {
+int gf(int);
+template<class T> int param(int, decltype(gf(*(T*)0)) = 0) { return 1; }
+template<class T> int param(...) { return 0; }
+template<class T, decltype(gf(dv<T>())) = 0> int nttp(int) { return 1; }
+template<class T> int nttp(...) { return 0; }
+template<class T, class = void> struct spec { static constexpr int v = 0; };
+template<class T> struct spec<T, decltype((void)gf(*(T*)0))> { static constexpr int v = 1; };
+template<class T, class = void> struct vt { static constexpr int v = 0; };
+template<class T> struct vt<T, void_t<decltype(gf(dv<T>()))>> { static constexpr int v = 1; };
+template<class T, class = void> struct member { static constexpr int v = 0; };
+template<class T> struct member<T, decltype((void)G().g(*(T*)0))> { static constexpr int v = 1; };
+}
+namespace user { struct A {}; int gf(A); struct Hid { friend int gf(Hid) { return 1; } }; struct No {}; }
+int gf(double*);                                  // not seen from `lib`
+template<class T> int sum() {
+    return lib::param<T>(0) + lib::nttp<T>(0) * 2 + lib::spec<T>::v * 4 + lib::vt<T>::v * 8;
+}
+int main() {
+    if (sum<int>() != 15) return 50;
+    if (sum<char>() != 15) return 51;
+    if (sum<double*>() != 0) return 52;
+    if (sum<user::A>() != 15) return 53;          // argument-dependent lookup
+    if (sum<user::Hid>() != 15) return 54;
+    if (sum<user::No>() != 0) return 55;
+    if (lib::member<int>::v != 1 || lib::member<double*>::v != 0) return 56;
+    return 42;
+}

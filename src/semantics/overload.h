@@ -792,6 +792,23 @@ bool can_assign_type(const Node& target_type,
 bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
                                       std::string& out, const target::TargetInfo& ti);
 
+// While one is alive, the types these oracles probe are part of the
+// declaration of a template written in the scope `written_in` (null: as
+// before): an unqualified call is looked up from there ([temp.dep.candidate]),
+// and access is checked there, as part of the substitution
+// ([temp.deduct.general]/8). Without one neither is judged.
+class SubstitutionContext {
+public:
+    explicit SubstitutionContext(const Scope* written_in);
+    ~SubstitutionContext();
+    SubstitutionContext(const SubstitutionContext&) = delete;
+    SubstitutionContext& operator=(const SubstitutionContext&) = delete;
+
+private:
+    const Scope* saved_;
+};
+const Scope* current_substitution_scope();
+
 // #2150 — `signature_type_prunes` on a type with nothing left to
 // substitute: true when it is provably ill-formed (one-sided).
 bool type_provably_ill_formed(const Node& type, SymbolTable& st,

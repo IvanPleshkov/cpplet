@@ -1,0 +1,106 @@
+// [temp.deduct.general]/8: access is checked as part of the substitution, so a private or
+// protected member makes a requirement false and removes a candidate, wherever the name is
+// written (#3297).
+template<class T> T&& dv() noexcept;
+template<class...> using void_t = void;
+
+#define MEMBERS                                                              \
+    int n = 0; static int sn; void m() {} static void s() {}                 \
+    template<class U> void tm(U) {} using ty = int; enum En { q };           \
+    struct Nest {}; template<class U> struct TN {};
+
+class Priv { MEMBERS };
+struct Prot { protected: MEMBERS };
+struct Open { MEMBERS };
+template<class Z> class PrivT { MEMBERS };
+struct PrivBase : private Open {};
+struct PrivTplBase : private Prot {};
+struct Deep : PrivBase {};
+struct Uses : private Open { using Open::n; using Open::m; using Open::s; };
+class Friendly { friend struct Other; friend bool operator==(const Friendly&, const Friendly&) { return true; } MEMBERS };
+
+template<class T> concept N = requires(T t) { t.n; };
+template<class T> concept PN = requires(T* p) { p->n = 1; };
+template<class T> concept Addr = requires { &T::n; };
+template<class T> concept SN = requires { T::sn; };
+template<class T> concept M = requires(T& t) { t.m(); };
+template<class T> concept S = requires { T::s(); };
+template<class T> concept TM = requires(T t) { t.tm(1); };
+template<class T> concept TME = requires(T t) { t.template tm<int>(1); };
+template<class T> concept Ty = requires { typename T::ty; };
+template<class T> concept Q = requires { T::q; };
+template<class T> concept Nst = requires { typename T::Nest; };
+template<class T> concept TN = requires { typename T::template TN<int>; };
+template<class T> constexpr int all = N<T> + PN<T> + Addr<T> + SN<T> + M<T> + S<T> + TM<T> + TME<T>
+                                    + Ty<T> + Q<T> + Nst<T> + TN<T>;
+
+// The same in the other positions of a declaration.
+template<class T> auto trail(int) -> decltype(void(dv<T&>().n), 1) { return 1; }
+template<class T> int trail(...) { return 0; }
+template<class T> int param(int, decltype(void(dv<T&>().m()), 1) = 0) { return 1; }
+template<class T> int param(...) { return 0; }
+template<class T, decltype(void(T::s()), 1) = 0> int nttp(int) { return 1; }
+template<class T> int nttp(...) { return 0; }
+template<class T, class = decltype(dv<T&>().n)> int dflt(int) { return 1; }
+template<class T> int dflt(...) { return 0; }
+template<class T> int ptype(int, typename T::ty = 0) { return 1; }
+template<class T> int ptype(...) { return 0; }
+template<class T> typename T::ty rtype(int) { return 1; }
+template<class T> int rtype(...) { return 0; }
+template<class T> int ttype(int, typename T::template TN<int>* = 0) { return 1; }
+template<class T> int ttype(...) { return 0; }
+template<class T, class = void> struct spec { static constexpr int v = 0; };
+template<class T> struct spec<T, decltype(void(dv<T&>().n))> { static constexpr int v = 1; };
+template<class T, class = void> struct vt { static constexpr int v = 0; };
+template<class T> struct vt<T, void_t<decltype(dv<T&>().m()), typename T::Nest>> { static constexpr int v = 1; };
+template<class T> int positions() {
+    return trail<T>(0) + param<T>(0) + nttp<T>(0) + dflt<T>(0) + ptype<T>(0) + rtype<T>(0) + ttype<T>(0)
+         + spec<T>::v + vt<T>::v;
+}
+
+// Every component of a qualified name, and a head after `::`.
+struct Outer {
+    struct Op { static void p() {} using ty = int; };
+    class In { static void p() {} using ty = int; public: static void q() {} };
+    using X = Outer;
+private:
+    struct Pr { static void p() {} using ty = int; };
+    using Y = Outer;
+};
+struct Hid { static void p() {} };
+template<class T> int components() {
+    return requires { T::Op::p(); typename T::Op::ty; T::In::q(); T::X::Op::p(); typename T::X::X::Op::ty; } ? 0
+         : 100;
+}
+template<class T> int hidden() {
+    return requires { T::In::p(); } + requires { typename T::In::ty; } + requires { T::Pr::p(); }
+         + requires { typename T::Pr::ty; } + requires { T::Y::Op::p(); } + requires { typename T::X::Pr::ty; }
+         + requires { T::X::In::p(); };
+}
+namespace inner { class Hid { static void p() {} };
+    template<class T> bool global() { return requires { ::Hid::p(); T(); }; }
+    template<class T> bool local() { return requires { T::p(); }; }
+    bool own() { return local<Hid>(); } }
+
+int main() {
+    if (all<Open> != 12) return 50;
+    if (all<Priv> != 0) return 51;
+    if (all<Prot> != 0) return 52;
+    if (all<PrivT<int>> != 0) return 53;
+    if (all<PrivBase> != 0) return 54;
+    if (all<PrivTplBase> != 0) return 55;
+    if (all<Deep> != 0) return 56;
+    if (all<Friendly> != 0) return 57;
+    if (!N<Uses> || !M<Uses> || !S<Uses>) return 58;          // `using` makes them public again
+    if (SN<Uses> || Ty<Uses> || TM<Uses>) return 59;
+    if (positions<Open>() != 9) return 60;
+    if (positions<Priv>() != 0) return 61;
+    if (positions<Prot>() != 0) return 62;
+    if (positions<PrivT<int>>() != 0) return 63;
+    if (positions<PrivBase>() != 0) return 64;
+    if (positions<Friendly>() != 0) return 65;
+    if (components<Outer>() != 0) return 66;
+    if (hidden<Outer>() != 0) return 67;
+    if (!inner::global<int>() || inner::own()) return 68;
+    return 42;
+}

@@ -177,6 +177,23 @@ const Declaration* resolve_class_decl_for_concept(const Node& base,
                                                     SymbolTable& st,
                                                     const Scope* eval_scope);
 
+// Class member lookup of `name` in one class: a name in a class hides its bases'.
+struct ClassMembers {
+    const std::vector<Declaration*>* found = nullptr;   // null: nothing
+    const Declaration* holder = nullptr;                // the class that has them
+    bool behind_private_base = false;                   // no path of public bases to it
+    bool unknown = false;                               // a base could not be read
+    bool through_object = false;                        // named as `object.m`
+};
+ClassMembers class_member_lookup(const Declaration& cls, const Node& name, SymbolTable& st);
+// Access as part of the substitution ([temp.deduct.general]/8), asked for a name written in
+// `from` (null: not judged): nothing `naming::d` / `object.d` may use, or, for the qualified
+// name `name`, no declaration of a component that may be used. One-sided.
+bool class_member_provably_inaccessible(const Declaration& naming, const ClassMembers& members,
+                                        const Declaration& d, const Scope* from);
+bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
+                                          const Scope* from);
+
 // `access_scope` (#2240): the DEFINITION context of the probed
 // expression, when the caller knows it — its access checks are then part
 // of the verdict, as substitution's are. Null: access is not judged.
