@@ -708,6 +708,37 @@ public:
             }
             return false;
         }();
+        // `return typename X<T>::e{};`, `1 + typename X<T>::I(2)`, `new
+        // typename X<T>::e` ([expr.type.conv], [expr.new]): where an operand
+        // stands, a typename-specifier makes a value. At the start of a
+        // statement only `e{…}` and `e()` do, `typename X<T>::I (x);`
+        // declares.
+        const bool in_expression = [&] {
+            if (t->kind != NodeKind::QualifiedName) return false;
+            const Node* left = peek(p, i, -1);
+            const Node* next = peek(p, i, 2);
+            if (is_kw(left, KeywordId::New))
+                return !is_punct(next, PunctuatorId::ScopeResolution)
+                    && !is_punct(next, PunctuatorId::Less);
+            if (!next || (next->kind != NodeKind::ParenGroup && next->kind != NodeKind::ParenExpr
+                          && next->kind != NodeKind::Block && next->kind != NodeKind::InitList))
+                return false;
+            if (keyword_takes_expression_operand(left)
+                || is_punct(left, PunctuatorId::Assign)
+                || is_punct(left, PunctuatorId::Question)
+                || is_punct(left, PunctuatorId::LogicalNot)
+                || is_punct(left, PunctuatorId::Tilde)) return true;
+            if (is_punct(left, PunctuatorId::Colon)) return p.kind == NodeKind::Block
+                && is_punct(peek(p, i, 3), PunctuatorId::Semicolon);
+            if (left && left->kind == NodeKind::TokenPunct
+                && !is_punct(left, PunctuatorId::Less) && !is_punct(left, PunctuatorId::Comma)
+                && infix_precedence(left) > 0) return true;
+            const bool starts_statement = p.kind == NodeKind::Block
+                && (!left || is_punct(left, PunctuatorId::Semicolon) || is_stmt_kind(left->kind));
+            return starts_statement
+                && (next->kind == NodeKind::Block || next->kind == NodeKind::InitList
+                    || (next->kind == NodeKind::ParenGroup && next->children.empty()));
+        }();
         // #2778 — after the `<` or a `,` of a lambda's template-parameter-
         // list the keyword is the type-parameter KEY (`[]<typename T =
         // long(char)>`), or names the type of a non-type parameter, which
@@ -724,6 +755,7 @@ public:
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && !in_template_param_default
+            && !in_expression
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
             && !in_block_var_decl
@@ -740,7 +772,7 @@ public:
             && !in_named_cast_type) {
             return {};
         }
-        if (i > 0 && !in_block_var_decl) {
+        if (i > 0 && !in_block_var_decl && !in_expression) {
             const Node* prev = peek(p, i, -1);
             // Allow only when prev is a separator that introduces a
             // new arg slot, OR a cv-qualifier token that prefixes a

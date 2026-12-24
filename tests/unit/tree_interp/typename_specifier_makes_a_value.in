@@ -1,0 +1,43 @@
+// `typename X<T>::e{}` is a functional cast ([expr.type.conv]) wherever an
+// operand stands, not only in parentheses.
+template<class T> struct X {
+    struct e { int v; e() : v(3) {} e(int a) : v(a) {} };
+    typedef int I;
+};
+template<class T> int f1() { return typename X<T>::e{}.v; }
+template<class T> int f2() { return typename X<T>::e(3).v; }
+template<class T> int f3() { return typename X<T>::I(3); }
+template<class T> int f4() { auto z = typename X<T>::e{}; return z.v; }
+template<class T> int f5() { throw typename X<T>::I(3); }
+template<class T> int f6() { throw typename X<T>::I{3}; }
+template<class T> int f7() { int q = 1; q = typename X<T>::I(3); return q; }
+template<class T> int f8() { return 1 + typename X<T>::I(2); }
+template<class T> int f9() { auto* p = new typename X<T>::e{}; return p->v; }
+template<class T> int f10() { return (typename X<T>::I)3; }
+template<class T> int f11() { typename X<T>::e{}; return 3; }
+template<class T> int f12() { typename X<T>::e(); return 3; }
+template<class T> int f13() { return true ? typename X<T>::I(3) : typename X<T>::I(4); }
+template<class T> int f14() { if (typename X<T>::I(1)) return 3; return 0; }
+template<class T> int f15() { return typename X<T>::e{3}.v; }
+template<class T> int f16() { return !typename X<T>::I(0) + 2; }
+template<class T> int g1() { typename X<T>::e a{}; typename X<T>::I (b) = 3; typename X<T>::I c(3); return a.v + b + c; }
+int main() {
+    if (f1<int>() != 3) return 50;
+    if (f2<int>() != 3) return 51;
+    if (f3<int>() != 3) return 52;
+    if (f4<int>() != 3) return 53;
+    try { f5<int>(); return 54; } catch (int x) { if (x != 3) return 54; }
+    try { f6<int>(); return 55; } catch (int x) { if (x != 3) return 55; }
+    if (f7<int>() != 3) return 56;
+    if (f8<int>() != 3) return 57;
+    if (f9<int>() != 3) return 58;
+    if (f10<int>() != 3) return 59;
+    if (f11<int>() != 3) return 60;
+    if (f12<int>() != 3) return 61;
+    if (f13<int>() != 3) return 62;
+    if (f14<int>() != 3) return 63;
+    if (f15<int>() != 3) return 64;
+    if (f16<int>() != 3) return 65;
+    if (g1<int>() != 9) return 70;
+    return 42;
+}
