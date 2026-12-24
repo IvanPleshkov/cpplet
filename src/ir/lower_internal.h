@@ -2494,8 +2494,8 @@ private:
     // class boundary — into a class element, or into an array member of
     // a class other than the sole-array-member shape the routes already
     // elide — and changes nothing when any part is undecidable (a
-    // designator, an untyped clause, a subaggregate with bases or a
-    // union, excess clauses), leaving today's lowering in charge.
+    // designator, an untyped clause, a subaggregate with virtual bases
+    // or a union, excess clauses), leaving today's lowering in charge.
     void normalize_brace_elision(const Node& list, TypePtr target);
     // The extent of `T a[] = {…}` with brace elision: the number of
     // elements the list's clauses fill (#2383). 0 when undecidable.

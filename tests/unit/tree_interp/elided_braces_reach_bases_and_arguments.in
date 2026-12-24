@@ -1,0 +1,70 @@
+// Brace elision ([dcl.init.aggr]/14, /15) into a base subobject, below an array
+// element, and in the conversion of a list to a parameter ([over.ics.list]/8).
+#include <initializer_list>
+struct Q { int a, b; };
+struct A0 { Q f0; int k; int f2[3]; };
+struct A1 : A0 { };
+struct A2 : A1 { int g; };
+struct A3 : A0 { int g; };
+struct W { A0 a; };
+struct W2 : W { int g; };
+
+template <class T> bool is(const T& v, int g) {
+    return v.f0.a == 1 && v.f0.b == 2 && v.k == 3 && v.f2[0] == 48 && v.f2[1] == 0 && v.g == g;
+}
+struct G { int m[2][2]; };
+struct K { int v; K(int x = 7) : v(x) {} };
+struct B0 { Q f0; K f1; int f2[3]; };
+struct B1 : B0 { };
+struct B2 : B1 { double d[2]; B0 e; };
+
+struct P0 { int x; };
+struct P1 { P0 p; };
+struct R0 { int x, y; };
+struct R1 { R0 r; int h; };
+int f(...) { return 0; }
+int f(P1 a) { return 1 + a.p.x; }
+int h(R1 a) { return a.r.x * 100 + a.r.y * 10 + a.h; }
+int h(int, int, int) { return 9; }
+int l(std::initializer_list<R1> l) { return l.begin()->h; }
+struct C { P1 a; C(P1 x) : a(x) {} C(int) { a.p.x = 9; } };
+struct AR { int e[2]; };
+struct AS { AR a; int z; };
+int m(AS s) { return s.a.e[0] * 100 + s.a.e[1] * 10 + s.z; }
+
+int main() {
+    { A3 v = {Q{1, 2}, 3, {48}, 5}; if (!is(v, 5)) return 50; }
+    { A2 v = {Q{1, 2}, 3, {48}, 5}; if (!is(v, 5)) return 51; }
+    { A2 v[1] = {{Q{1, 2}, 3, {48}, 5}}; if (!is(v[0], 5)) return 52; }
+    { A3 v[2] = {{Q{1, 2}, 3, {48}, 5}, {{{1, 2}, 3, {48}}, 6}}; if (!is(v[0], 5) || !is(v[1], 6)) return 53; }
+    { A2 v = {1, 2, 3, 48, 0, 0, 5}; if (!is(v, 5)) return 55; }
+    { A2 v[1] = {{1, 2, 3, 48, 0, 0, 5}}; if (!is(v[0], 5)) return 56; }
+    { static A3 v = {Q{1, 2}, 3, {48}, 5}; if (!is(v, 5)) return 57; }
+    if (!is(A3{Q{1, 2}, 3, {48}, 5}, 5)) return 58;
+    { A2 v[1] = {{{{Q{1, 2}, 3, {48}}}, 5}}; if (!is(v[0], 5)) return 59; }
+    { W2 v = {Q{1, 2}, 3, {48}, 5}; if (v.a.f0.b != 2 || v.a.f2[0] != 48 || v.a.f2[1] != 0 || v.g != 5) return 60; }
+    { static B2 v[3] = {B2{{}, {13.0, 63.0}, {}}, {Q{}, {}, {48}}};
+      if (v[1].f2[0] != 48 || v[1].f2[1] != 0) return 61;
+      if (v[0].d[1] != 63.0 || v[1].d[0] != 0) return 62;
+      if (v[1].f1.v != 7 || v[2].f1.v != 7 || v[2].e.f1.v != 7) return 63; }
+
+    { G v{{1, 2, 3, 4}}; if (v.m[1][0] != 3 || v.m[1][1] != 4) return 64; }
+    { G v = {{{1, 2}, 3}}; if (v.m[0][1] != 2 || v.m[1][0] != 3 || v.m[1][1] != 0) return 65; }
+    { G v[2] = {{1, 2, {3, 4}}, {5}}; if (v[0].m[1][0] != 3 || v[1].m[0][0] != 5) return 66; }
+
+    if (f({1}) != 2) return 70;
+    if (f(P1{1}) != 2) return 71;
+    if (h({1, 2, 3}) != 123) return 72;
+    if (h({{1, 2}, 3}) != 123) return 73;
+    if (l({{1, 2, 3}}) != 3) return 74;
+    if (l({{{1, 2}, 3}}) != 3) return 75;
+    { C c{{2}}; if (c.a.p.x != 9) return 76; }
+    if (m({1, 2, 3}) != 123) return 77;
+    if (m({{1, 2}, 3}) != 123) return 78;
+    { P1 v[]{{1}, {2}}; if (sizeof(v) / sizeof(v[0]) != 2 || v[1].p.x != 2) return 79; }
+    { P1 v[]{{.p = {5}}, {.p = {}}}; if (v[0].p.x != 5 || v[1].p.x != 0) return 80; }
+    { P1 v[]{{{5}}, {1}}; if (v[0].p.x != 5 || v[1].p.x != 1) return 81; }
+    { P1 v[]{{{}}, {1}}; if (v[0].p.x != 0 || v[1].p.x != 1) return 82; }
+    { R1 v[] = {{1, 2, 3}, {4}}; if (v[0].h != 3 || v[1].r.x != 4 || v[1].h != 0) return 83; }
+    return 42;
+}

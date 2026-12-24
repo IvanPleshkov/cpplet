@@ -11625,57 +11625,57 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
-    if (t->kind == NodeKind::ArrayType) {
-        // [dcl.init.aggr]: consume clauses at each array dimension. Explicit
-        // braces end that subarray; unbraced clauses continue through it.
-        auto consume = [&](auto&& self, const Node& array, const Node& clauses,
-                           std::size_t& pos) -> ListConversion {
-            if (array.children.empty() || !array.children[0]) return unknown;
-            const Node* elem = list_type_core(array.children[0].get(), st, target_scope, registry);
-            if (!elem) return unknown;
-            std::optional<std::int64_t> extent;
-            if (array.children.size() > 1 && array.children[1]) {
-                extent = semantics::nttp_value(*array.children[1], st.target_info());
-                if (!extent || *extent < 0) return unknown;
-            }
-            ListConversion result;
-            result.rank = kRankExact;
-            std::size_t count = 0;
-            while (pos < clauses.children.size() && (!extent || count < static_cast<std::size_t>(*extent))) {
-                const Node* arg = clauses.children[pos].get();
-                if (!arg || arg->kind == NodeKind::PackExpansion || arg->kind == NodeKind::DesignatedInit)
-                    return unknown;
-                // String initialization and class-aggregate appertainment have
-                // separate rules; an unmodelled clause never proves excess.
-                if (arg->kind == NodeKind::StringLit) return unknown;
-                ListConversion next;
-                if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList) {
-                    const std::size_t before = pos;
-                    next = self(self, *elem, clauses, pos);
-                    if (pos == before) return unknown;
-                } else {
-                    const Declaration* ec = class_of(*elem, target_scope);
-                    if (ec && semantics::is_aggregate_class(ec) && arg->kind != NodeKind::InitList) {
-                        NodePtr source = infer_operand_type(*arg, st, scope, registry);
-                        if (!source || class_of(*source, scope) != ec) return unknown;
-                    }
-                    ++pos;
-                    next = element(*arg, *array.children[0], target_scope);
+    // [dcl.init.aggr]: consume clauses at each array dimension. Explicit
+    // braces end that subarray; unbraced clauses continue through it.
+    auto consume = [&](auto&& self, const Node& array, const Scope* array_scope, const Node& clauses,
+                       std::size_t& pos) -> ListConversion {
+        if (array.children.empty() || !array.children[0]) return unknown;
+        const Node* elem = list_type_core(array.children[0].get(), st, array_scope, registry);
+        if (!elem) return unknown;
+        std::optional<std::int64_t> extent;
+        if (array.children.size() > 1 && array.children[1]) {
+            extent = semantics::nttp_value(*array.children[1], st.target_info());
+            if (!extent || *extent < 0) return unknown;
+        }
+        ListConversion result;
+        result.rank = kRankExact;
+        std::size_t count = 0;
+        while (pos < clauses.children.size() && (!extent || count < static_cast<std::size_t>(*extent))) {
+            const Node* arg = clauses.children[pos].get();
+            if (!arg || arg->kind == NodeKind::PackExpansion || arg->kind == NodeKind::DesignatedInit)
+                return unknown;
+            // String initialization and class-aggregate appertainment have
+            // separate rules; an unmodelled clause never proves excess.
+            if (arg->kind == NodeKind::StringLit) return unknown;
+            ListConversion next;
+            if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList) {
+                const std::size_t before = pos;
+                next = self(self, *elem, array_scope, clauses, pos);
+                if (pos == before) return unknown;
+            } else {
+                const Declaration* ec = class_of(*elem, array_scope);
+                if (ec && semantics::is_aggregate_class(ec) && arg->kind != NodeKind::InitList) {
+                    NodePtr source = infer_operand_type(*arg, st, scope, registry);
+                    if (!source || class_of(*source, scope) != ec) return unknown;
                 }
-                if (!next.known || next.rank == kRankIncompat || next.error) return next;
-                result.rank = std::max(result.rank, next.rank);
-                ++count;
+                ++pos;
+                next = element(*arg, *array.children[0], array_scope);
             }
-            if (extent && count < static_cast<std::size_t>(*extent)) {
-                Node empty;
-                empty.kind = NodeKind::InitList;
-                const ListConversion tail = element(empty, *array.children[0], target_scope);
-                if (!tail.known || tail.rank == kRankIncompat || tail.error) return tail;
-            }
-            return result;
-        };
+            if (!next.known || next.rank == kRankIncompat || next.error) return next;
+            result.rank = std::max(result.rank, next.rank);
+            ++count;
+        }
+        if (extent && count < static_cast<std::size_t>(*extent)) {
+            Node empty;
+            empty.kind = NodeKind::InitList;
+            const ListConversion tail = element(empty, *array.children[0], array_scope);
+            if (!tail.known || tail.rank == kRankIncompat || tail.error) return tail;
+        }
+        return result;
+    };
+    if (t->kind == NodeKind::ArrayType) {
         std::size_t consumed = 0;
-        ListConversion result = consume(consume, *t, list, consumed);
+        ListConversion result = consume(consume, *t, target_scope, list, consumed);
         if (result.known && result.rank != kRankIncompat && !result.error && consumed < list.children.size()) {
             result.rank = kRankIncompat;
             result.error = "too many initializers for array";
@@ -11725,13 +11725,58 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 return element(*list.children[0], *t, target_scope);
         }
         const auto fields = semantics::own_data_members(cls, st);
+        if (!designated) {
+            // [dcl.init.aggr]/14: a clause that cannot initialise a member that
+            // is an aggregate begins the members of that one:
+            // `struct A1 { A0 a; }; A1{1}`.
+            const auto members = [&](auto&& self, const std::vector<const Declaration*>& of, std::size_t& pos) -> ListConversion {
+                ListConversion result;
+                result.rank = kRankUserConversion;
+                for (const Declaration* f : of) {
+                    const Node* member = f->ast_node;
+                    if (!member || member->children.empty() || !member->children[0]) return unknown;
+                    const Node* arg = pos < list.children.size() ? list.children[pos].get() : nullptr;
+                    if (pos < list.children.size() && (!arg || arg->kind == NodeKind::DesignatedInit || arg->kind == NodeKind::PackExpansion))
+                        return unknown;
+                    if (!arg && member->children.size() >= 3) continue;   // default member initializer
+                    Node empty;
+                    empty.kind = NodeKind::InitList;
+                    const Node& type = *member->children[0];
+                    const Node* core = arg && arg->kind != NodeKind::InitList && arg->kind != NodeKind::StringLit
+                        ? list_type_core(&type, st, f->owning_scope, registry) : nullptr;
+                    ListConversion next;
+                    if (core && core->kind == NodeKind::ArrayType) {
+                        next = consume(consume, *core, f->owning_scope, list, pos);
+                    } else {
+                        next = element(arg ? *arg : empty, type, f->owning_scope);
+                        const Declaration* mc = core && next.known && next.rank == kRankIncompat
+                            ? class_decl_for_type(*core, st, f->owning_scope, registry) : nullptr;
+                        if (mc && semantics::is_aggregate_class(mc)) {
+                            const Node* inner = semantics::class_body_of(mc);
+                            if (!inner || !mc->bases.empty() || inner->keyword_id == KeywordId::Union
+                                || std::any_of(inner->children.begin(), inner->children.end(),
+                                               [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
+                                return unknown;
+                            next = self(self, semantics::own_data_members(mc, st), pos);
+                        } else if (arg) {
+                            ++pos;
+                        }
+                    }
+                    if (!next.known || next.rank == kRankIncompat) return next;
+                    if (next.error) result.error = next.error;
+                }
+                return result;
+            };
+            std::size_t consumed = 0;
+            const ListConversion result = members(members, fields, consumed);
+            return result.known && consumed < list.children.size() ? ListConversion{} : result;
+        }
         if (list.children.size() > fields.size()) return ListConversion{};
         // The clause of each member: a designator names it ([over.ics.list]/2).
         std::vector<const Node*> clause(fields.size());
         for (std::size_t i = 0; i < list.children.size(); ++i) {
             const Node* c = list.children[i].get();
-            if (!c || (c->kind == NodeKind::DesignatedInit) != designated) return unknown;
-            if (!designated) { clause[i] = c; continue; }
+            if (!c || c->kind != NodeKind::DesignatedInit) return unknown;
             if (c->children.size() != 2 || c->children[0]->kind != NodeKind::NameRef) return unknown;
             const auto at = std::find_if(fields.begin(), fields.end(), [&](const Declaration* f) {
                 return f->name == c->children[0]->text;

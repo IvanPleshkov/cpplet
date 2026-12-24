@@ -1166,16 +1166,19 @@ IrNodePtr Lowerer::list_whole_object_value(IrNodePtr elem, Class* cls,
 }
 
 // #2383 — the ELEMENT types of an aggregate class `c` brace elision can
-// walk ([dcl.init.aggr]/2: its members in declaration order), or false
-// when this normaliser does not model the class: not a stamped
-// aggregate, a base subobject (its elements come first, and eliding
-// into one is #677's own leg), a union member group, no element at all.
+// walk ([dcl.init.aggr]/2: its direct bases, then its members in declaration
+// order), or false when this normaliser does not model the class: not a
+// stamped aggregate, a virtual base, a union member group, no element at all.
 bool Lowerer::elision_class_elements(Class* c, std::vector<TypePtr>& out) {
     out.clear();
     if (!c || !c->is_aggregate() || !c->virtual_subobjects.empty())
         return false;
+    const auto is_base = [&](std::size_t i) { return i < c->field_origin.size() && c->field_origin[i] != c; };
+    for (std::size_t i = 0; i < c->fields.size(); ++i)
+        if (is_base(i)) out.push_back(c->fields[i].type);
+    if (std::find(out.begin(), out.end(), nullptr) != out.end()) return false;
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
-        if (i < c->field_origin.size() && c->field_origin[i] != c) return false;
+        if (is_base(i)) continue;
         if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
             return false;
         if (c->is_element_gap(i)) continue;
@@ -1336,6 +1339,15 @@ bool Lowerer::plan_brace_elision(const Node& list, std::size_t& pos,
             elide = a == ElideAnswer::Yes;
         }
         if (!elide) {
+            // The braces were elided for an object that no element takes: the
+            // routes diagnose the list as it is written.
+            const auto type = elision_clause_type_.find(NodeKey{c});
+            if (!whole_list && e && e->kind != TypeKind::Struct && e->kind != TypeKind::Reference
+                && type != elision_clause_type_.end() && type->second->kind == TypeKind::Struct
+                && type->second->class_def
+                && !callable_select::class_declares_conversion_template(type->second->class_def)
+                && callable_select::conversion_functions_in_hierarchy(type->second->class_def).empty())
+                return false;
             out.push_back(ElisionGroup{pos, false, {}});
             ++pos;
             continue;
@@ -1358,6 +1370,8 @@ bool Lowerer::plan_brace_elision(const Node& list, std::size_t& pos,
                 || inner->kind == TypeKind::Array
                 || inner->kind == TypeKind::Struct)
                 needed = true;
+        } else if (depth > 0) {
+            needed = true;   // `struct T { int m[2][2]; }; T v{{1, 2, 3, 4}};`
         }
         out.push_back(std::move(g));
     }

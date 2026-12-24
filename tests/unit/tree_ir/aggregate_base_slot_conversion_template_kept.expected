@@ -13,6 +13,7 @@
     (Returns (Int int))
     (Local d (Struct D))
     (Local __tmp_0 (Struct C))
+    (Local __tmp_1 (Struct C))
     (Body
       (Block
         (Block
@@ -27,7 +28,7 @@
             (ExprStmt
               (Call ~C
                 (UnaryOp AddrOf
-                  (VarRef __tmp_0))))))
+                  (VarRef __tmp_1))))))
         (Return
           (Ternary
             (BinaryOp Eq
