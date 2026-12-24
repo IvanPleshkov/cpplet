@@ -50,6 +50,16 @@ struct ConstraintResult {
     bool undecided = false;
 };
 
+// The scope an expression of a function's declaration is read in: the function
+// parameters `atom` names, with their types substituted, inside `scope`. A name
+// without a pin is looked for in `function`, the function's own scope.
+const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& packs, SymbolTable& st,
+                                     const Scope* scope, const Scope* function = nullptr);
+// Pins `n`'s names of the function parameters declared in `params`, such a scope,
+// to those declarations: the function's own has the template's type.
+void pin_parameters(Node& n, const Scope& params);
+
 // Evaluate a constraint expression against a candidate's template-
 // argument mapping. The walker substitutes lazily — atoms that
 // matter get substituted in isolation, so a single failing

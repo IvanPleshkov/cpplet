@@ -28343,11 +28343,16 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     NodePtr substituted;
     if ((mapping && !mapping->empty()) || (packs && !packs->empty())) {
         static const SubstitutionPackMap no_packs;
+        const Scope* const outer = scope;
+        scope = parameter_scope_of_atom(*spec->children[0], mapping ? *mapping : SubstitutionMap{},
+                                        packs ? *packs : no_packs, st, scope,
+                                        st.scope_for(&function));
         SubstitutionResult sub = substitute(*spec->children[0],
             mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
             st.target_info());
         if (sub.ok && sub.tree) {
             substituted = std::move(sub.tree);
+            if (scope != outer) pin_parameters(*substituted, *scope);
             // A member of a specialisation the substitution produced
             // (`sizeof(typename W<long>::type)`, `U = typename
             // W<T>::type`) is read through the primary's body, as a

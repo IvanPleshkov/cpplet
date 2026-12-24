@@ -3245,20 +3245,31 @@ void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
     n.children[0] = std::move(type);
 }
 
+}  // namespace
+
 // The scope an atom's operands are read in: the function parameters that `atom` names
 // (`requires (sizeof(x + 1L) == 8)`), with their substituted types, inside `scope`.
 // `substitute` drops the pin of such a name.
 const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& packs, SymbolTable& st,
-                                     const Scope* scope) {
+                                     const Scope* scope, const Scope* function) {
     Scope* params = nullptr;
     std::unordered_set<const Declaration*> seen;
     std::function<void(const Node&)> visit = [&](const Node& n) {
         const Declaration* d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+        NodePtr pinned;
+        // An exception specification's names have no pins.
+        if (n.kind == NodeKind::NameRef && !d && function) {
+            if (const auto* hit = function->find_direct(n.text); hit && hit->size() == 1) {
+                d = hit->front();
+                pinned = deep_copy(n);
+                pinned->resolved_decl = const_cast<Declaration*>(d);
+            }
+        }
         if (d && d->kind == DeclKind::Variable && d->ast_node
             && d->ast_node->kind == NodeKind::ParamDecl && !d->ast_node->is_pack
             && seen.insert(d).second) {
-            const NodePtr type = infer_type(n, st, nullptr);
+            const NodePtr type = infer_type(pinned ? *pinned : n, st, nullptr);
             SubstitutionResult sub = type ? substitute(*type, mapping, packs, st.target_info())
                                           : SubstitutionResult{};
             if (sub.ok && sub.tree) {
@@ -3274,6 +3285,18 @@ const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& ma
     visit(atom);
     return params ? params : scope;
 }
+
+void pin_parameters(Node& n, const Scope& params) {
+    if (n.kind == NodeKind::NameRef) {
+        const auto* const hit = params.find_direct(n.text);
+        if (hit && (!n.resolved_decl || n.resolved_decl->ast_node == hit->front()->ast_node))
+            n.resolved_decl = hit->front();
+    }
+    for (const auto& c : n.children)
+        if (c) pin_parameters(*c, params);
+}
+
+namespace {
 
 // An intrinsic call that is an OPERAND of an integral constant
 // expression atom (`__variant_fun_index(T, Ts...) < sizeof...(Ts)`,

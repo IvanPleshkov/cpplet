@@ -4062,7 +4062,7 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
 // and the flag set (#2944).
 NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
                               const Scope* call_scope, SymbolTable& st,
-                              bool* ill_formed = nullptr) {
+                              bool* ill_formed = nullptr, const Scope** parameters = nullptr) {
     const Node* spec = exception_spec_of(*d.fn);
     if (!spec || spec->children.empty() || !spec->children[0]) return nullptr;
     if (!d.class_params && !d.template_params) return nullptr;
@@ -4096,12 +4096,17 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
             }
         }
     }
+    if (parameters)
+        *parameters = parameter_scope_of_atom(*spec->children[0], mapping, packs, st, d.scope,
+                                              st.scope_for(d.fn));
     SubstitutionResult sub = substitute(*spec->children[0], mapping, packs, st.target_info());
     if (!sub.tree) return nullptr;
     if (!sub.ok) {
         if (!ill_formed) return nullptr;
         *ill_formed = true;
     }
+    if (parameters && *parameters && *parameters != d.scope)
+        pin_parameters(*sub.tree, **parameters);
     return std::move(sub.tree);
 }
 
@@ -4115,7 +4120,9 @@ bool holds_noexcept_expr(const Node& n);
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const Scope* call_scope, SymbolTable& st,
                                     const NoexceptIndex& index, bool settle) {
-    NodePtr condition = substituted_condition(d, call, call_scope, st);
+    // The scope that gives the function's parameters their substituted types.
+    const Scope* in = d.scope;
+    NodePtr condition = substituted_condition(d, call, call_scope, st, nullptr, &in);
     if (!condition) return std::nullopt;
     // #2899 — a member of a specialisation the substitution produced
     // (`sizeof(typename W<long>::type)`) is read through the primary's
@@ -4136,10 +4143,10 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
         } nest;
         auto holder = std::make_unique<Node>();
         holder->children.push_back(std::move(condition));
-        fold_noexcept_operator_rec(*holder, index, &st, d.scope, settle, nullptr);
+        fold_noexcept_operator_rec(*holder, index, &st, in, settle, nullptr);
         condition = std::move(holder->children[0]);
     }
-    return evaluate_exception_condition(*condition, st, d.scope);
+    return evaluate_exception_condition(*condition, st, in);
 }
 
 // What evaluating an operand may do, as far as the index can tell.
@@ -4369,6 +4376,20 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             case SpecState::Throwing: return Throws::Yes;
             case SpecState::Undecided: return settle ? Throws::No : Throws::Undecided;
         }
+    }
+    // `[](int u) noexcept(C) { … }(1)`: the lambda spells it.
+    if (callee.kind == NodeKind::LambdaExpr) {
+        const Node* const spec = exception_spec_of(callee);
+        switch (spec_state(callee)) {
+            case SpecState::Nothrow: return Throws::No;
+            case SpecState::Throwing: return Throws::Yes;
+            case SpecState::Undecided: break;
+        }
+        if (!st) return Throws::Undecided;
+        const std::optional<bool> value = spec && !spec->children.empty() && spec->children[0]
+            ? evaluate_instance_exception_condition(*spec->children[0], *st, scope) : std::nullopt;
+        if (value) return *value ? Throws::No : Throws::Yes;
+        if (!settle) return Throws::Undecided;
     }
     // The closure `l` of `l(2)`: the condition of its call operator, with the
     // arguments of a template substituted.
@@ -4979,10 +5000,22 @@ const Node* exception_spec_of(const Node& fn) {
     return exception_spec_child(const_cast<Node&>(fn));
 }
 
+// `sizeof(u)` with `template <class T> int f(T u)`: no name in it is dependent.
+static bool names_parameter_of_dependent_type(const Node& n) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    const Node* const p = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    if (p && !d->synthesized_type && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0]
+        && tree_has_dependent_name_ref(*p->children[0])) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+        return c && names_parameter_of_dependent_type(*c);
+    });
+}
+
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope) {
-    if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
+    if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)
+        || names_parameter_of_dependent_type(condition)) {
         return std::nullopt;
     }
     if (NodePtr folded = try_fold_constant(condition, st.target_info())) {

@@ -1,0 +1,27 @@
+// The condition of a function template's exception specification names a
+// parameter: it has the type of the call's specialisation.
+template <class T> int f(T u) noexcept(sizeof(u) == 4) { return 1; }
+template <class T> int g(T u) noexcept(noexcept(u.h())) { return 1; }
+struct A { void h() noexcept; };
+struct B { void h(); };
+
+template <class T> int generic(T t) {
+  auto l = [](auto u) noexcept(sizeof(u) == 4) { return 1; };
+  return noexcept(l(t)) ? 1 : 2;
+}
+// A lambda called where it is written.
+template <class T> int immediate(T) {
+  return noexcept([](int u) noexcept(sizeof(T) == 4) { return u; }(1)) ? 1 : 2;
+}
+
+int main() {
+  if (!noexcept(f(1)) || noexcept(f(1LL))) return 50;
+  if (!noexcept(g(A())) || noexcept(g(B()))) return 51;
+  auto l = [](auto u) noexcept(sizeof(u) == 4) { return 1; };
+  if (!noexcept(l(1)) || noexcept(l(1LL))) return 52;
+  if (generic(1) != 1 || generic(1LL) != 2) return 53;
+  if (immediate(1) != 1 || immediate(1LL) != 2) return 54;
+  if (!noexcept([](int u) noexcept { return u; }(1))) return 55;
+  if (noexcept([](int u) { return u; }(1))) return 56;
+  return 42;
+}
