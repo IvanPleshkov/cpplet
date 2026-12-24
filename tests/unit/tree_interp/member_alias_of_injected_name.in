@@ -1,0 +1,40 @@
+// `using type = ic;` in `template<int N> struct ic` is the class `ic<5>` for
+// `ic<5>::type` (std::integral_constant is written this way): as a variable's
+// type, as a base, and through the specialisation the arguments pick.
+template<int N> struct ic {
+    static constexpr int value = N;
+    using type = ic;
+    int z = N;
+};
+template<class T> struct node {
+    using type = node*;
+    T v;
+};
+template<class T> struct pick { using type = pick; static int id() { return 1; } int a = 1; };
+template<class T> struct pick<T*> { using type = pick; static int id() { return 2; } long a = 7; };
+
+int value = 9;
+ic<5>::type o;
+struct A : ic<6>::type {
+    static int w() { return value; }
+    int q() { return value + z; }
+};
+struct P : pick<char*>::type {};
+
+int main() {
+    if (o.z != 5) return 50;
+    if (sizeof(ic<5>::type) != sizeof(int)) return 51;
+    if (A::w() != 6) return 52;        // the base's, not ::value
+    if (A().q() != 12) return 53;
+    if (A::value != 6) return 54;
+    node<int> n{3};
+    node<int>::type p = &n;
+    if (p->v != 3) return 55;
+    if (pick<int>::type::id() != 1) return 56;
+    if (pick<int*>::type::id() != 2) return 57;
+    if (P::id() != 2) return 58;
+    if (P().a != 7) return 59;
+    ic<7>::type l;
+    if (l.z != 7) return 60;
+    return 42;
+}

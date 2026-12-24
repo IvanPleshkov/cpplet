@@ -5451,6 +5451,18 @@ bool mentions_pending_ctad_decltype(const Node& n) {
     return false;
 }
 
+// `cls` in `n` with no argument list after it: the injected-class-name.
+bool names_class_without_arguments(const Node& n, std::string_view cls) {
+    if (n.kind == NodeKind::NameRef) return n.text == cls;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* c = n.children[i].get();
+        if (!c || (i == 0 && n.kind == NodeKind::TemplateId && c->kind == NodeKind::NameRef)
+            || (i > 0 && n.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)) continue;
+        if (names_class_without_arguments(*c, cls)) return true;
+    }
+    return false;
+}
+
 NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
                                   const TargetMaps& maps,
                                   std::string_view member = "type") {
@@ -5541,6 +5553,23 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     if (!cd) return nullptr;
     const Node* target = extract_type_alias_target(*cd, member);
     if (!target) return nullptr;
+    // `using type = integral_constant;` names the class of the head.
+    const Node* own = cd->children.empty() ? nullptr : cd->children[0].get();
+    if (own && own->kind == NodeKind::TemplateId && !own->children.empty())
+        own = own->children[0].get();   // a specialisation, `pick<T*>`
+    if (maps.st && own && own->kind == NodeKind::NameRef
+        && names_class_without_arguments(*target, own->text)) {
+        Node named;
+        named.kind = NodeKind::QualifiedName;
+        auto leaf = std::make_unique<Node>();
+        leaf->kind = NodeKind::NameRef;
+        leaf->text = member;
+        named.start_loc = leaf->start_loc = loc_from.start_loc;
+        named.end_loc = leaf->end_loc = loc_from.end_loc;
+        named.children.push_back(deep_copy(head));
+        named.children.push_back(std::move(leaf));
+        return reduce_member_alias_for_key(named, *maps.st);
+    }
     SubstitutionMap mapping;
     // #736 — a VARIADIC partial specialisation (`Id<L<Ts...>>`) binds
     // `Ts` in the spec's PACK mapping; substituting the alias target
