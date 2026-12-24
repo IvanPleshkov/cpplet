@@ -190,6 +190,10 @@ const Declaration* lookup_name_decl(const Node& name_ref,
                                      SymbolTable& st,
                                      const Scope* scope) {
     if (name_ref.kind != NodeKind::NameRef) return nullptr;
+    // The object `v<int>` of a variable template: no lookup from here finds a
+    // name spelled so, `n::v<int>` lost its qualifier with the fold.
+    if (name_ref.resolved_decl && name_ref.resolved_decl->kind == DeclKind::Variable
+        && !name_ref.text.empty() && name_ref.text.back() == '>') return name_ref.resolved_decl;
     LookupRequest req;
     req.path = {name_ref.text};
     req.from_scope = const_cast<Scope*>(scope);

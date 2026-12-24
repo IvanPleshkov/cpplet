@@ -13113,6 +13113,58 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
     remember();
 }
 
+std::vector<const Node*> revive_pattern_closures(SymbolTable& st,
+                                                 const InstanceRegistry& registry,
+                                                 std::size_t from) {
+    std::vector<const Node*> revived;
+    std::unordered_map<std::string_view, Declaration*> dead;
+    std::function<bool(const Node&)> has_lambda = [&](const Node& n) {
+        return n.kind == NodeKind::LambdaExpr
+            || std::any_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return c && has_lambda(*c); });
+    };
+    if (std::any_of(registry.entries().begin() + std::min(from, registry.entries().size()),
+                    registry.entries().end(), [&](const auto& inst) {
+                        return inst && !inst->pruned && inst->tree && has_lambda(*inst->tree);
+                    })) {
+        for (const auto& d : st.all_decls()) {
+            if (d && d->superseded_pattern_closure && d->ast_node
+                && is_closure_class_decl(*d->ast_node)) dead.emplace(d->name, d.get());
+        }
+    }
+    if (dead.empty()) return revived;
+    std::function<void(const Node&)> scan = [&](const Node& n) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        if (n.kind == NodeKind::LambdaExpr) {
+            // The body runs as the closure's `operator()`.
+            if (!n.children.empty() && n.children[0]) scan(*n.children[0]);
+            const auto it = n.text.empty() ? dead.end() : dead.find(n.text);
+            if (it == dead.end()) return;
+            Declaration* d = it->second;
+            dead.erase(it);
+            d->superseded_pattern_closure = false;
+            revived.push_back(d->ast_node);
+            scan(*d->ast_node);
+            return;
+        }
+        for (const auto& c : n.children) {
+            if (c) scan(*c);
+        }
+    };
+    // An instance keyed on a closure revived here is lowered too.
+    std::size_t before;
+    do {
+        before = revived.size();
+        for (std::size_t i = from; i < registry.entries().size(); ++i) {
+            const auto& inst = registry.entries()[i];
+            if (inst && !inst->pruned && inst->tree && !instance_belongs_to_closure(*inst, dead))
+                scan(*inst->tree);
+        }
+    } while (revived.size() != before);
+    if (!revived.empty()) ++g_superseded_closure_generation;
+    return revived;
+}
+
 void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
                                       const InstanceRegistry& registry) {
     // Idempotent — every lowering (`lower_to_ir`, `lower_to_ir#2`)

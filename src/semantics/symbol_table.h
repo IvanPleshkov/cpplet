@@ -441,9 +441,11 @@ public:
     // `C&` is no proof of a non-const referent.
     std::unordered_set<const Node*> deduced_returns;
 
-    // The names of the variable templates a specialisation of which is used as
-    // an object somewhere (`&v<int>`, `const int& r = v<int>;`).
-    std::unordered_set<std::string_view> addressed_variable_templates;
+    // The variable templates a specialisation of which is used as an object
+    // somewhere (`&v<int>`, `const int& r = v<int>;`): their TemplateDecls, and
+    // the names of those declared in a class or named by a head not looked up.
+    std::unordered_set<const Node*> addressed_variable_templates;
+    std::unordered_set<std::string_view> addressed_variable_template_names;
 
     // #3128 — the names of the variable templates declared in classes, and
     // how many reads of one through an object the resolver has re-spelled.

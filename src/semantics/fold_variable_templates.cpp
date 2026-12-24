@@ -6008,6 +6008,63 @@ bool defines_member_outside(const Node& tdecl) {
         && vd->children[1]->kind == NodeKind::QualifiedName;
 }
 
+const Node* pinned_var_template_of(const Node& tid);
+
+// A type that is no template's specialisation, or an expression of literals,
+// names (of such a variable template's specialisation too) and built-in
+// operators.
+bool needs_no_resolution(const Node& n, int depth = 0) {
+    if (n.kind == NodeKind::TemplateId) {
+        const Node* td = depth < 16 ? pinned_var_template_of(n) : nullptr;
+        const Node* vd = td && td->children.size() > 1 ? td->children[1].get() : nullptr;
+        if (!vd || vd->kind != NodeKind::VarDecl || n.children.size() < 2) return false;
+        const auto simple = [&](const NodePtr& c) {
+            return !c || needs_no_resolution(*c, depth + 1);
+        };
+        return simple(n.children[1]) && simple(vd->children[0])
+            && (vd->children.size() < 3 || simple(vd->children[2]));
+    }
+    if (n.resolved_decl && n.resolved_decl->is_template) return false;
+    switch (n.kind) {
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName:
+        break;
+    case NodeKind::BuiltinType:
+    case NodeKind::PointerType:
+    case NodeKind::QualifiedType:
+    case NodeKind::ArrayType:
+    case NodeKind::IntegerLit:
+    case NodeKind::FloatLit:
+    case NodeKind::CharLit:
+    case NodeKind::StringLit:
+    case NodeKind::BoolLit:
+    case NodeKind::NullPtrLit:
+    case NodeKind::SizeofExpr:
+    case NodeKind::SizeofType:
+    case NodeKind::ParenExpr:
+    case NodeKind::UnaryOp:
+    case NodeKind::BinaryOp:
+    case NodeKind::TernaryExpr:
+    case NodeKind::CastExpr:
+    case NodeKind::TemplateArgList:
+    case NodeKind::ArgList:
+    case NodeKind::InitList:
+        break;
+    case NodeKind::CallExpr: {   // `T(40)`, `Tracked(1)`
+        const Node* callee = n.children.empty() ? nullptr : n.children[0].get();
+        if (!callee
+            || (callee->kind != NodeKind::BuiltinType
+                && !(callee->resolved_decl && callee->resolved_decl->kind == DeclKind::Type)))
+            return false;
+        break;
+    }
+    default:
+        return false;
+    }
+    return std::all_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return !c || needs_no_resolution(*c, depth); });
+}
+
 // #2791 — the one object of the specialisation `tid` (concrete
 // arguments) of the object-naming variable template `primary_tdecl`,
 // declared at namespace scope next to the primary under the name
@@ -6100,7 +6157,11 @@ const Declaration* declare_var_template_object(
     }
     // Lowering has collected the globals already: an object nobody is told
     // of would never be emitted. The caller keeps the value fold.
-    if (st->var_template_objects_closed() && !st->late_object_sink()) return nullptr;
+    // The same for one whose initialiser needs a pass that is over (a call to
+    // resolve, a constructor to pick, an instance to make).
+    if (st->var_template_objects_closed()
+        && (!st->late_object_sink() || !needs_no_resolution(*type)
+            || (init && !needs_no_resolution(*init)))) return nullptr;
     const std::string_view interned = st->intern(name);
     auto vd = std::make_unique<Node>();
     vd->kind = NodeKind::VarDecl;
@@ -6158,8 +6219,6 @@ const Declaration* declare_var_template_object(
 // with template parameters substituted. Returns null when the fold
 // doesn't apply (unknown name, dependent args with specs pending,
 // substitution failure).
-const Node* pinned_var_template_of(const Node& tid);
-
 // Is `c`, a part of `n`, used as the variable it names: the operand of `&` or
 // what a reference is bound to?
 bool takes_address_of(const Node& n, const Node& c) {
@@ -6167,6 +6226,20 @@ bool takes_address_of(const Node& n, const Node& c) {
     if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp) return true;
     return n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[2].get() == &c
         && n.children[0] && n.children[0]->kind == NodeKind::ReferenceType;
+}
+
+// The variable template of a namespace that `tid` names; null for one of a class
+// (an instance has its own) and for a head not looked up yet.
+const Node* namespace_var_template_of(const Node& tid, const SymbolTable& st) {
+    const Node* td = pinned_var_template_of(tid);
+    const Declaration* d = td ? st.primary_for_template_decl(td) : nullptr;
+    return d && d->owning_scope && d->owning_scope->kind != ScopeKind::Class ? td : nullptr;
+}
+
+bool is_addressed_template(const Node& tid, const SymbolTable& st) {
+    if (const Node* td = namespace_var_template_of(tid, st);
+        td && st.addressed_variable_templates.count(td)) return true;
+    return st.addressed_variable_template_names.count(template_id_name(tid)) != 0;
 }
 
 // Is it, or may it be: an argument of a call, the object of a member access and
@@ -6178,7 +6251,7 @@ bool use_needs_object(const Node& n, const Node& c, const SymbolTable* st) {
     return c.kind == NodeKind::TemplateId && st
         && (n.kind == NodeKind::ArgList || n.kind == NodeKind::ReturnStmt
             || (n.kind == NodeKind::MemberAccess && n.children[0].get() == &c))
-        && st->addressed_variable_templates.count(template_id_name(c)) != 0;
+        && is_addressed_template(c, *st);
 }
 
 void note_addressed_templates(const Node& n, SymbolTable& st, bool returns_reference = false) {
@@ -6191,7 +6264,10 @@ void note_addressed_templates(const Node& n, SymbolTable& st, bool returns_refer
         if (takes_address_of(n, *c)
             || (returns_reference && n.kind == NodeKind::ReturnStmt
                 && c->kind == NodeKind::TemplateId)) {
-            st.addressed_variable_templates.insert(template_id_name(*c));
+            if (const Node* td = namespace_var_template_of(*c, st))
+                st.addressed_variable_templates.insert(td);
+            else
+                st.addressed_variable_template_names.insert(template_id_name(*c));
         }
         note_addressed_templates(*c, st, returns_reference);
     }

@@ -434,6 +434,13 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
 // to a fixpoint. A null `root` stamps the instance half only.
 void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
                                      const InstanceRegistry& registry);
+// A template first instantiated while lowering runs (registry entries `from`
+// on) had no instance when `mark_superseded_pattern_closures` looked: a lambda
+// of it that needs no closure per instance is built with the pattern's, which
+// is live after all. Returns the ClassDecls of the closures brought back.
+std::vector<const Node*> revive_pattern_closures(SymbolTable& st,
+                                                 const InstanceRegistry& registry,
+                                                 std::size_t from);
 // #2568 — the dead set above, remembered between the stamps of ONE
 // lowering (the lowerer re-stamps after every late drain). The set is
 // `{d : d->superseded_pattern_closure}` over `st.all_decls()`, which is

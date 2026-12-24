@@ -1,0 +1,50 @@
+// The address of one variable template says nothing of a namesake in another
+// namespace; an object first named while lowering runs keeps the value of its
+// initialiser; `typename O::B` is the `B` that `O` declares, not its base.
+namespace a { template <class T> int v = 1; }
+namespace b { template <class T> constexpr int v = 4; struct P { int x; }; template <class T> constexpr P s{sizeof(T)}; }
+namespace c { template <class T> int s = 3; template <class T> constexpr int w = 5; }
+template <class T> constexpr int size(const T& t) { return sizeof(t); }
+template <class T, class U> int sum(T t, const U& u) { return t + u; }
+int* p = &a::v<int>;
+int* q = &c::s<int>;
+static_assert(b::s<int>.x == 4);
+
+template <class T> int forty() { return 40 + sizeof(T); }
+template <class T> struct Lim { static constexpr T top() { return 42; } };
+template <class T> int by_lambda = [] { return 40 + 2; }();
+template <class T> int by_call = forty<T>();
+template <class T> T by_member = Lim<T>::top();
+template <class T> bool flag = [] { return true; }();
+struct L { template <class T> operator T() const { return by_lambda<T>; } };
+struct C { template <class T> operator T() const { return by_call<T>; } };
+struct M { template <class T> operator T() const { return by_member<T>; } };
+struct F { template <class T> operator T() const { return flag<T> ? 42 : 50; } };
+
+template <class T> struct B { static constexpr int k = 1; int n = 1; };
+template <class T> struct Own : B<T> {
+    struct B { int k = 77; };
+    int f() { typename Own::B b; return b.k; }
+};
+template <class T> struct Mid : B<T> { struct B { int k = 42; }; };
+template <class T> struct Low : Mid<T> { int f() { typename Low::B b; return b.k; } };
+template <class T> struct Alias : B<T> { using B = T; int f() { typename Alias::B b = 42; return b; } };
+template <class T> struct Plain : B<T> { int f() { typename Plain::B b; return b.n; } };
+
+int main() {
+    if (size(b::v<int>) != 4) return 50;
+    if (sum(b::v<int>, 1) != 5) return 51;
+    { const int* r = &c::w<char>; if (*r != 5) return 52; }
+    if (size(c::w<int>) != 4) return 53;
+    if (*p != 1 || *q != 3) return 54;
+    short l = L{}, k = C{}, m = M{}, f = F{};
+    if (l != 42) return 55;
+    if (k != 42) return 56;
+    if (m != 42) return 57;
+    if (f != 42) return 58;
+    if (Own<int>{}.f() != 77) return 59;
+    if (Low<int>{}.f() != 42) return 60;
+    if (Alias<int>{}.f() != 42) return 61;
+    if (Plain<int>{}.f() != 1) return 62;
+    return 42;
+}

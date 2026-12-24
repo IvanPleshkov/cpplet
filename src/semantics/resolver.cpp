@@ -631,7 +631,14 @@ NodePtr class_injected_name(const Node& cls_type, std::string_view name,
                             const SymbolTable& st, int depth) {
     const Declaration* cls = pinned_class(cls_type);
     if (!cls || depth > 16) return nullptr;
-    if (const auto* hit = cls->introduced_scope->find_direct(name); hit && !hit->empty()) {
+    const Scope* members = cls->introduced_scope;
+    if (members->kind == ScopeKind::TemplateParams) {
+        const auto body = std::find_if(members->children.begin(), members->children.end(),
+            [](const Scope* s) { return s && s->kind == ScopeKind::Class; });
+        if (body == members->children.end()) return nullptr;
+        members = *body;
+    }
+    if (const auto* hit = members->find_direct(name); hit && !hit->empty()) {
         // `using X = B;` in `B`.
         const Declaration* d = depth > 0 && hit->size() == 1 ? hit->front() : nullptr;
         const Node* target = d && d->ast_node && !d->is_template
