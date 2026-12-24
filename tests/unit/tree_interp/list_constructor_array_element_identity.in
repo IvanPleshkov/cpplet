@@ -1,0 +1,53 @@
+// [dcl.init.aggr]/4.2, [dcl.init.list]/6: an element `{…}` of an array is the
+// object its list constructor made, not an image of it, and is destroyed once;
+// the array behind the list ends with the initializer. In a namespace-scope, a
+// static, a member and an automatic array, and one of `new`.
+#include <cstdio>
+#include <initializer_list>
+int live_s = 0, made = 0, gone = 0;
+struct S { int v; S(int x) : v(x) { ++live_s; } S(const S& o) : v(o.v) { ++live_s; } ~S() { --live_s; } };
+struct Base { virtual int id() const { return 0; } virtual ~Base() {} };
+struct T : Base {
+    const T* self; int sum = 0;
+    T(std::initializer_list<S> l) : self(this) { ++made; for (const S& s : l) sum += s.v; }
+    T(const T& o) : Base(o), self(this), sum(o.sum) { ++made; }
+    ~T() { ++gone; }
+    int id() const override { return self == this ? sum : -1; }
+};
+int id(const Base& b) { return b.id(); }
+struct Last { ~Last() { std::putchar(made == gone && live_s == 0 ? 'y' : 'n'); std::putchar('\n'); } };
+inline Last last;   // destroyed after every array below
+T g[2] = {{1, 2}, {3}};
+struct Sm { static T a[2]; static inline T b[1] = {{8, 9}}; };
+T Sm::a[2] = {{4}, {5, 6}};
+struct M { T a[2] = {{1, 2}, {3, 4}}; };
+struct C { T a[2]; C() : a{{5}, {6, 7}} {} };
+int main() {
+    if (live_s != 0) return 50;
+    if (id(g[0]) != 3 || id(g[1]) != 3) return 51;
+    if (id(Sm::a[0]) != 4 || id(Sm::a[1]) != 11 || id(Sm::b[0]) != 17) return 52;
+    const int before = made - gone;
+    if (before != 5) return 53;
+    {
+        T a[2] = {{1}, {2, 3}};
+        if (id(a[0]) != 1 || id(a[1]) != 5 || live_s != 0) return 54;
+        T d[2][1] = {{{1, 1}}, {{2, 2}}};
+        if (id(d[0][0]) != 2 || id(d[1][0]) != 4 || made - gone != before + 4) return 55;
+    }
+    if (made - gone != before) return 56;
+    {
+        M m; C c; M n{};
+        if (id(m.a[0]) != 3 || id(m.a[1]) != 7 || id(n.a[1]) != 7) return 57;
+        if (id(c.a[0]) != 5 || id(c.a[1]) != 13 || live_s != 0) return 58;
+        if (made - gone != before + 6) return 59;
+    }
+    if (made - gone != before) return 60;
+    T* p = new T[2]{{1, 2}, {4}};
+    if (id(p[0]) != 3 || id(p[1]) != 4 || live_s != 0) return 61;
+    delete[] p;
+    if (made - gone != before) return 62;
+    static T s[2] = {{7}, {8, 1}};
+    if (id(s[0]) != 7 || id(s[1]) != 9 || live_s != 0) return 63;
+    if (made - gone != before + 2) return 64;
+    return 42;
+}
