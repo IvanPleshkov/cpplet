@@ -463,6 +463,7 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
     if (c->aggregate_verdict
         != static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
         return empty_list_runs_ctor(c);
+    if (empty_list_builds_elements(c)) return true;
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
         if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
@@ -472,7 +473,27 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
     return false;
 }
 
+bool Lowerer::empty_list_builds_elements(const Class* c, int depth) {
+    if (!c || !c->is_aggregate() || depth > 32) return false;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        // (A base is an element as well.)
+        if (i >= c->field_origin.size()) continue;
+        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
+        if (i < c->field_init_ast.size() && c->field_init_ast[i]) continue;
+        TypePtr t = c->fields[i].type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        Class* k = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+        if (!k) continue;
+        Class* il_cls = nullptr;
+        if (k->is_aggregate() ? empty_list_builds_elements(k, depth + 1)
+                              : !has_default_ctor(k) && pick_il_constructor(k, il_cls))
+            return true;
+    }
+    return false;
+}
+
 bool Lowerer::empty_list_runs_ctor(Class* c) {
+    if (empty_list_builds_elements(c)) return false;
     Class* il_cls = nullptr;
     return has_default_ctor(c) || pick_il_constructor(c, il_cls);
 }
@@ -524,6 +545,7 @@ IrNodePtr Lowerer::build_omitted_element(TypePtr t, const Node& site) {
 // See declaration in lower_internal.h.
 bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
     if (!c) return false;
+    if (init_list.children.empty() && empty_list_builds_elements(c)) return false;
     if (class_needs_ctor_call(c, init_list.children.size())) return true;
     // [over.match.list]/1 phase 1 — an `initializer_list` ctor is
     // considered before the arity question is asked at all.
@@ -1790,7 +1812,20 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
     }
     if (cursor < elems.size()) return nullptr;   // too many elements
     // `X{}` value-initialises every element; the legacy path already
-    // builds that (empty `Construct`, all slots defaulted).
+    // builds that (empty `Construct`, all slots defaulted), but for an element
+    // that runs an `initializer_list` constructor.
+    if (empty_list_builds_elements(cls)) {
+        vals.resize(slots.size());
+        for (std::size_t s = 0; s < slots.size(); ++s) {
+            TypePtr t = cls->fields[slots[s]].type;
+            if (vals[s] || (slots[s] < cls->field_init_ast.size() && cls->field_init_ast[slots[s]])
+                || !omitted_element_needs_init(t))
+                continue;
+            vals[s] = build_omitted_element(t, init_list);
+            if (!vals[s]) return nullptr;
+        }
+        while (!vals.empty() && !vals.back()) vals.pop_back();
+    }
     if (vals.empty()) return nullptr;
 
     auto out = make_node(IrKind::Construct, init_list);
@@ -2148,6 +2183,8 @@ bool Lowerer::il_elems_convertible(const Node& args,
             // shape `lower_expr` already unwraps; anything wider is not
             // something the backing-array emitter can place.
             if (elem.children.size() == 1 && arith(e)) continue;
+            // `{{}}`: one element, zero ([dcl.init.list]/3.11).
+            if (elem.children.empty()) continue;
             return false;
         }
         // No usable type for this element — `lower_expr` could not
@@ -9154,6 +9191,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     for (const auto& c : init_list.children) {
         if (c && c->kind == NodeKind::DesignatedInit) return false;
     }
+    // `{}` on an aggregate whose implicit default constructor leaves an element
+    // alone: element by element.
+    if (init_list.children.empty() && empty_list_builds_elements(member_cls))
+        return emit_class_aggregate_assigns(block, member_cls, member_lvalue, init_list);
     // #932, [over.match.list]/1 phase 1 — a ctor taking
     // `initializer_list<E>` is considered BEFORE the rest of the
     // overload set, so it has to be tried before the arity-ranked
@@ -10265,8 +10306,14 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     // hands the omitted element the SAME empty list and the same
     // route rather than inventing a second construction path.
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
-        if (fi < cls->field_origin.size()
-            && cls->field_origin[fi] != cls) continue;
+        // (A base the clauses do not reach is one of them, where the implicit
+        // default constructor does not deal with it.)
+        if (fi < cls->field_origin.size() && cls->field_origin[fi] != cls) {
+            const auto slot = std::find(positional_slots.begin(), positional_slots.end(), fi);
+            if (slot == positional_slots.end() || static_cast<std::size_t>(slot - positional_slots.begin()) < pos
+                || !empty_list_builds_elements(cls))
+                continue;
+        }
         if (cls->is_union_shadow_slot(fi)) continue;
         if (fi < supplied.size() && supplied[fi]) continue;
         // A default member initialiser wins over value-initialisation
@@ -10276,8 +10323,13 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             continue;
         }
         TypePtr ft = cls->fields[fi].type;
-        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) continue;
-        if (!empty_list_runs_ctor(ft->class_def)) continue;
+        TypePtr innermost = ft;
+        while (innermost && innermost->kind == TypeKind::Array) innermost = innermost->array.elem;
+        if (!innermost || innermost->kind != TypeKind::Struct || !innermost->class_def) continue;
+        const bool by_elements = ft->kind == TypeKind::Array
+            ? empty_list_runs_ctor(innermost->class_def) || empty_list_builds_elements(innermost->class_def)
+            : empty_list_builds_elements(innermost->class_def);
+        if (!by_elements && (ft->kind == TypeKind::Array || !empty_list_runs_ctor(ft->class_def))) continue;
 
         auto empty_list = std::make_unique<Node>();
         empty_list->kind = NodeKind::InitList;
@@ -10290,6 +10342,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         fa->field_index = static_cast<std::uint32_t>(fi);
         fa->type = ft;
         fa->children.push_back(clone_lvalue_ir(base_lvalue, synth));
+        if (by_elements) {
+            emit_array_assigns(block, synth, std::move(fa), ft, synth);
+            continue;
+        }
         if (!emit_member_ctor_call(block, ft->class_def, *fa, synth,
                                    /*check_access=*/true)) {   // #2956
             return false;

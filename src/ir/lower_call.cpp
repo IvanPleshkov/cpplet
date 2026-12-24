@@ -2202,7 +2202,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             // An aggregate with such a member: its elements are built one by one.
             if (args_n.kind == NodeKind::InitList && cls->is_aggregate()
-                && !class_needs_ctor_call(cls, 0) && omitted_element_needs_init(pointee)) {
+                && (empty_list_builds_elements(cls) || !class_needs_ctor_call(cls, 0))
+                && omitted_element_needs_init(pointee)) {
                 if (auto agg = own_new_init(
                         build_class_init_prvalue(n, args_n, pointee, /*allow_il_ctor=*/false),
                         pointee, n)) {
@@ -2861,7 +2862,9 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             break;
         }
     }
-    if (!has_designated) {
+    if (!has_designated
+        && !(args.kind == NodeKind::InitList && args.children.empty()
+             && empty_list_builds_elements(cls_type->class_def))) {
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
         // D3 — `pass_arg` reads each argument's VALUE CATEGORY off its

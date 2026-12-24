@@ -5405,7 +5405,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         innermost = innermost->array.elem;
     if (j < n && innermost && innermost->kind == TypeKind::Struct
         && innermost->class_def
-        && empty_list_runs_ctor(innermost->class_def)) {
+        && (empty_list_runs_ctor(innermost->class_def) || empty_list_builds_elements(innermost->class_def))) {
         for (; j < n; ++j) {
             if (elem->kind == TypeKind::Array) {
                 const Node& empty = synth_empty_init_list(src);
@@ -5413,7 +5413,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 out->children.push_back(build_array_value(empty, none, elem, src));
                 continue;
             }
-            auto ctor = class_needs_ctor_call(elem->class_def, 0)
+            auto ctor = class_needs_ctor_call(elem->class_def, 0) && !empty_list_builds_elements(elem->class_def)
                 ? own_constructed_element(
                       build_global_ctor_construct(src, elem, {}), elem, src)
                 : build_omitted_element(elem, src);
@@ -5619,10 +5619,12 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     // An aggregate has no constructor to run, but where the storage build
     // skips its default member initialisers (`array_storage_skips_nsdmi_`)
     // each element is initialised from `{}` like a written clause
-    // ([dcl.init.aggr]/5.2).
+    // ([dcl.init.aggr]/5.2). So is one with an element that no default
+    // constructor of the aggregate initialises (`empty_list_builds_elements`).
     const bool by_ctor = empty_list_runs_ctor(innermost->class_def);
     if (!by_ctor
-        && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned))
+        && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned)
+        && !empty_list_builds_elements(innermost->class_def))
         return false;
     const Node& empty_init = synth_empty_init_list(src);
     // (#696) The local this element chain belongs to, so each emitted
@@ -6378,13 +6380,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     return block;
                 }
             }
-            if (auto block = build_class_ctor_call_block(
-                    n, v_ptr, *n.children[2])) {
+            const bool by_elements = empty_list_builds_elements(v_ptr->type->class_def);
+            if (auto block = by_elements ? nullptr
+                                         : build_class_ctor_call_block(n, v_ptr, *n.children[2])) {
                 register_with_frame(v_ptr);
                 return block;
             }
             // An aggregate with a member such a list runs a constructor of.
-            if (!class_needs_ctor_call(v_ptr->type->class_def, 0)
+            if ((by_elements || !class_needs_ctor_call(v_ptr->type->class_def, 0))
                 && v_ptr->type->class_def->is_aggregate()
                 && omitted_element_needs_init(v_ptr->type)) {
                 if (auto block = build_declared_aggregate_init(n, v_ptr, *n.children[2])) {

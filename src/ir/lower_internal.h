@@ -2815,6 +2815,11 @@ private:
     // Does `C{}` of a non-aggregate call a constructor: the default one or,
     // without one, the `initializer_list` one ([over.match.list]/1)?
     bool empty_list_runs_ctor(Class* c);
+    // An aggregate with an element whose empty list runs an `initializer_list`
+    // constructor for want of a default one. The implicit default constructor of
+    // the aggregate is deleted and leaves that element alone: `C{}` goes element
+    // by element.
+    bool empty_list_builds_elements(const Class* c, int depth = 0);
     // A default constructor ([class.default.ctor]/1) a call can run; one made
     // from a constructor template counts (`template<class... A> V(A...)`).
     bool has_default_ctor(Class* c);

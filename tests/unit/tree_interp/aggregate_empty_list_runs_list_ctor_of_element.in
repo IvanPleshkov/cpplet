@@ -1,0 +1,57 @@
+// `H h{}` of an aggregate initialises every element from `{}`
+// ([dcl.init.aggr]/5.2), and a class element without a default constructor runs
+// its `initializer_list` constructor on an empty list ([over.match.list]/1).
+// The implicit default constructor of `H` is deleted then, and running it left
+// the element alone. Also `V e{{}}`: a list of one element, zero. The output is
+// clang++'s; g++ rejects `new H{}` and `D e{{1}}`.
+#include <cstdio>
+#include <initializer_list>
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct V {
+    int a;
+    template <class T> V(T) : a(1) {}
+    V(std::initializer_list<int> l) : a(5 + (int)l.size()) { out('v', a); }
+    ~V() { out('~', a); }
+};
+struct W { int a; W(double) : a(1) {} W(std::initializer_list<int> l) : a(5 + (int)l.size()) { out('w', a); } };
+struct H { int k; V v; int j = 4; };
+struct G { H h[2]; int z; };
+struct A { int k; W w; };
+struct D : A, V { int q; W r; };
+struct C { H h; A a[2]; C() : h{}, a{} {} };
+struct N { H h{}; int q; };
+template <class T> struct P { T t; int n; };
+struct X { int a; template <class... A> explicit X(A... x) : a((int)sizeof...(x)) {} X(std::initializer_list<int> l) : a(5 + (int)l.size()) {} };
+struct Y { int a; Y() : a(1) {} Y(std::initializer_list<int*> l) : a(5 + (int)l.size()) {} };
+H gh{};
+A ga[2]{};
+X gx{{}};
+H mk() { return {}; }
+int tk(H h) { return h.v.a; }
+int st() { static H s{}; static A t[2] = {}; return s.v.a + t[1].w.a; }
+int main() {
+    out('\n', 0);
+    if (gh.v.a != 5 || gh.j != 4 || ga[1].w.a != 5 || gx.a != 6) return 50;
+    { H h{}; H i = {}; if (h.v.a != 5 || i.v.a != 5 || i.k != 0) return 51; }
+    out('\n', 1);
+    { H* p = new H{}; if (p->v.a != 5) return 52; delete p; if (H{}.v.a != 5) return 53; }
+    out('\n', 2);
+    { H h[2]{}; A a[3]{{1}}; if (h[1].v.a != 5 || a[2].w.a != 5) return 54; }
+    out('\n', 3);
+    { G g{}; G h[2]{}; if (g.h[1].v.a != 5 || h[1].h[1].j != 4) return 55; }
+    out('\n', 4);
+    { D d{}; D e{{1}}; if (d.w.a != 5 || d.a != 5 || e.r.a != 5 || e.k != 1) return 56; }
+    out('\n', 5);
+    { C c; N n{}; if (c.h.v.a != 5 || c.a[1].w.a != 5 || n.h.v.a != 5) return 57; }
+    out('\n', 6);
+    { P<V> p{}; P<A> q[2]{}; if (p.t.a != 5 || q[1].t.w.a != 5) return 58; }
+    out('\n', 7);
+    if (mk().v.a != 5 || tk({}) != 5 || st() + st() != 20) return 59;
+    out('\n', 8);
+    X x{{}}, y{{}, {}}, z{{}, 3, {1}};
+    X* p = new X{{}};
+    Y w{{}}, u{};
+    if (x.a != 6 || y.a != 7 || z.a != 8 || p->a != 6 || X{{}}.a != 6 || w.a != 6 || u.a != 1) return 60;
+    delete p;
+    return 42;
+}

@@ -4798,6 +4798,9 @@ void Lowerer::lower_global_initializers() {
                         break;
                 }
             }
+            if (init && init->kind == NodeKind::InitList && init->children.empty()
+                && empty_list_builds_elements(gv->type->class_def))
+                try_ctor = false;
             if (try_ctor) {
                 if (auto out = build_global_ctor_construct(
                         init ? *init : vd, gv->type, args, init_ctx)) {
@@ -8817,6 +8820,9 @@ void Lowerer::lower_member_initializers() {
             // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
             // question about the LIST and the CLASS, never about where
             // the lowering stands (`select_il_ctor`, lower_internal.h).
+            if (!ir && field_cls && ast->kind == NodeKind::InitList && ast->children.empty()
+                && empty_list_builds_elements(field_cls))
+                ir = build_omitted_element(field_t, *ast);
             if (!ir && field_cls && ast->kind == NodeKind::InitList) {
                 bool designated = false;
                 for (const auto& c : ast->children) {
