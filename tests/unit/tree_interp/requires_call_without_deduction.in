@@ -1,0 +1,49 @@
+// A call in a requirement is ill-formed when no candidate can be deduced or when two are
+// equally good ([temp.deduct.call], [over.match.best]/3).
+template <class T> T dv();
+template <class, class> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> concept Is = Same<A, B>;
+
+namespace y {
+struct P { template <class U> friend void swap(U&); };
+struct Q : P { };
+template <class...> struct Pack { };
+template <class> void swap(Pack<>);               // nothing deduces the parameter
+}
+namespace f {
+struct A { };
+template <class T> struct Fn { };
+template <class R, class... As> void go(Fn<R(As...)>&);
+template <class T> void ptr(Fn<T*>);
+template <class... As> void ints(Fn<int(As...)>&);
+}
+namespace v {
+struct P { }; struct Q : P { }; struct R : Q { };
+void one(P); void one(const P&);                  // one conversion, two functions
+void three(P); void three(const P&); void three(const Q&);
+void two(P, int); void two(const P&, int);
+}
+template <class T> concept Swaps = requires { swap(dv<T>()); };
+template <class T> concept SwapsToInt = requires { { swap(dv<T>()) } -> Is<int>; };
+template <class T> concept Goes = requires { go(dv<T>()); };
+template <class T> concept GoesOn = requires { go(dv<T>()).m; };
+template <class T> concept Ptr = requires { ptr(dv<T>()); };
+template <class T> concept Ints = requires { ints(dv<T>()); };
+template <class T> concept One = requires { one(dv<T>()); };
+template <class T> concept Three = requires { three(dv<T>()); };
+template <class T> concept Two = requires { two(dv<T>(), 1); };
+
+int main() {
+    if (Swaps<y::Q> || !Swaps<y::Q&> || SwapsToInt<y::Q>) return 50;
+    if (!Goes<f::Fn<int(char)>&> || !Goes<f::Fn<void()>&>) return 51;
+    if (Goes<f::Fn<int>&> || Goes<f::Fn<int*>&> || Goes<f::Fn<f::A>&>) return 52;
+    if (Goes<const f::Fn<int(char)>&> || Goes<f::Fn<int(char)>>) return 53;
+    if (Goes<const f::A (&)[2]> || GoesOn<const f::A (&)[2]>) return 54;
+    if (!Ptr<f::Fn<int*>> || Ptr<f::Fn<int>> || Ptr<f::Fn<f::A>>) return 55;
+    if (!Ints<f::Fn<int(char)>&> || Ints<f::Fn<char(char)>&>) return 56;
+    if (One<v::P> || One<v::Q&> || One<const v::Q&>) return 57;
+    if (Three<v::P&> || !Three<v::Q> || !Three<v::R&>) return 58;
+    if (Two<v::P> || Two<v::Q&>) return 59;
+    return 42;
+}

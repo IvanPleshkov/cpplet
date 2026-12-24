@@ -27639,6 +27639,9 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope);
+bool value_ties_with_reference(SymbolTable& st, const std::vector<const Declaration*>& functions,
+                               const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
+                               const Scope* scope, const std::function<bool(const Declaration*)>& refused);
 struct DeducedTypeView;
 refbind::Category known_argument_category(const Node& arg, const Node& type,
                                           const DeducedTypeView& view, SymbolTable& st,
@@ -28225,6 +28228,12 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                    : nullptr;
         if (t && (t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType)) return true;
     }
+    if (!throwing && !object_call && !explicit_template_args_of(callee)
+        && (!unqualified || callee.is_adl_suppressed
+            || adl_set_complete(callee, arg_types, args_v.size(), st.target_info()))
+        && value_ties_with_reference(st, cc.functions, args_v, arg_types, scope, [&](const Declaration* d) {
+               return deduction_fails(d)
+                   || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope); })) return true;
     if (winner && !barred(winner) && !has_rival(winner)
         && !deduction_fails(winner)
         && !candidate_provably_not_viable(st, winner, args_v, arg_types,
@@ -28579,6 +28588,51 @@ bool deduces_a_parameter(const Declaration& d, const Node& t) {
     }
 }
 
+// A type parameter of the function template `d` that has no default and that no parameter of the
+// function names is never deduced: `template<class> void f(int)` takes no call `f(1)`.
+bool leaves_a_parameter_undeduced(const Declaration& d) {
+    if (!d.is_template || !d.template_decl_node || d.template_decl_node->children.empty()
+        || !d.template_decl_node->children[0] || !d.ast_node) return false;
+    const auto& parts = d.ast_node->children;
+    const auto list = std::find_if(parts.begin(), parts.end(),
+                                   [](const NodePtr& c) { return c && c->kind == NodeKind::ParamList; });
+    if (list == parts.end()) return false;
+    const auto& params = d.template_decl_node->children[0]->children;
+    return std::any_of(params.begin(), params.end(), [&](const NodePtr& p) {
+        if (!p || p->kind != NodeKind::TemplateTypeParam || p->is_pack || p->children.size() > 1) return false;
+        if (p->children.empty()) return true;
+        if (!p->children[0] || p->children[0]->kind != NodeKind::NameRef) return false;
+        const std::function<bool(const Node&)> names = [&](const Node& n) {
+            return n.text == p->children[0]->text
+                || (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto)
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names(*c); });
+        };
+        return !names(**list);
+    });
+}
+
+// The template argument `a`, written in `scope`, provably does not have the form `p` that a
+// parameter of the function template `d` spells: `R()` for `int`, `T*` for a class.
+bool argument_form_differs(const Declaration& d, const Node& p, const Node& a, SymbolTable& st, const Scope* scope) {
+    const Node* const given = ast_helpers::peel_cv(peel_type_alias_chain(&a, st, scope, st.instance_registry()));
+    if (!given || tree_has_dependent_name_ref(*given)) return false;
+    const auto composite = [](const Node& n) {
+        return n.kind == NodeKind::PointerType || n.kind == NodeKind::ReferenceType
+            || n.kind == NodeKind::FunctionType || n.kind == NodeKind::ArrayType;
+    };
+    const bool plain = given->kind == NodeKind::BuiltinType && given->keyword_id != KeywordId::Auto
+        && given->keyword_id != KeywordId::Decltype;
+    if (p.kind == NodeKind::BuiltinType)
+        return composite(*given) || (plain && p.keyword_id != given->keyword_id && !types_equal(p, *given));
+    if (!composite(p)) return false;
+    if (given->kind != p.kind) {
+        const Declaration* const named = class_decl_for_type(*given, st, scope, st.instance_registry());
+        return composite(*given) || plain || (named && named->kind == DeclKind::Type && named->ast_node);
+    }
+    if (p.children.empty() || !p.children[0] || given->children.empty() || !given->children[0]) return false;
+    return argument_form_differs(d, *p.children[0], *given->children[0], st, scope);
+}
+
 // The class template `Box` of a parameter `Box<T>`, `Box<T>&` or `const Box<T>&` of the
 // function template `d` that deduces a parameter there; else null.
 const Declaration* deduced_class_template(const Declaration& d, const RefCvShape& p) {
@@ -28735,6 +28789,7 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope) {
     if (!d.is_template) return false;
+    if (leaves_a_parameter_undeduced(d)) return true;
     const auto is_type_parameter = [&](std::string_view name) { return is_type_parameter_of(d, name); };
     struct Deduced { std::string_view name; DeducedTypeView type; bool cv_known; };
     std::vector<Deduced> deduced;
@@ -28746,7 +28801,14 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
         if (const Declaration* const primary = deduced_class_template(d, p)) {
             const DeducedTypeView view = view_deduced_type(*arg_types[i], st, scope);
             const Node* given = view.core;
-            if (!given) continue;
+            if (!given) {
+                // An array is no class, nor is the pointer it decays to.
+                const Node* const named = peel_type_alias_chain(peel_ref_cv(*arg_types[i]).core, st, scope,
+                                                                st.instance_registry());
+                const Node* const core = named ? peel_ref_cv(*named).core : nullptr;
+                if (core && (core->kind == NodeKind::ArrayType || core->kind == NodeKind::FunctionType)) return true;
+                continue;
+            }
             if (to_non_const_lvalue
                 && is_rvalue(known_argument_category(*args[i], *arg_types[i], view, st, scope))) return true;
             if (given->kind == NodeKind::BuiltinType || given->kind == NodeKind::PointerType) return true;
@@ -28754,6 +28816,24 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             if (cls && cls->kind == DeclKind::Type && cls->ast_node
                 && (cls->ast_node->kind == NodeKind::EnumDecl
                     || class_provably_no_specialization_of(*cls, primary->name, st))) return true;
+            const auto is_primary = [&](const Node& head) { return head.resolved_decl == primary; };
+            if (given->kind != NodeKind::TemplateId || given->children.size() != 2 || !given->children[0]
+                || !given->children[1] || !is_primary(*given->children[0])) continue;
+            // `Box<T>&` drops no `const` ([temp.deduct.call]/4).
+            if (to_non_const_lvalue && view.is_const) return true;
+            // A base of the class may still have the form.
+            if (cls && cls->introduced_scope && semantics::class_body_of(cls)) {
+                const auto bases = concrete_member_bases(cls, st, st.instance_registry());
+                if (!verdict_bases_known(*cls, &bases) || !bases.empty()) continue;
+            } else if (semantics::class_body_of(primary)) {
+                continue;
+            }
+            const auto& written = p.core->children[1]->children;
+            const auto& own = given->children[1]->children;
+            for (std::size_t k = 0; k < written.size() && k < own.size(); ++k) {
+                if (!written[k] || !own[k] || written[k]->kind == NodeKind::PackExpansion) break;
+                if (argument_form_differs(d, *written[k], *own[k], st, scope)) return true;
+            }
             continue;
         }
         if (!p.core || p.core->kind != NodeKind::NameRef || p.other_wrapper
@@ -28792,6 +28872,63 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             }
         }
         deduced.push_back({p.core->text, type, cv_known});
+    }
+    return false;
+}
+
+// `f(P)` beside `f(const P&)`: for one argument to both the conversions are the same
+// ([over.ics.rank]/3), so neither function is the best. True when two functions of the set
+// differ in nothing else, both take the arguments and every other one is refused.
+bool value_ties_with_reference(SymbolTable& st, const std::vector<const Declaration*>& functions,
+                               const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
+                               const Scope* scope, const std::function<bool(const Declaration*)>& refused) {
+    if (functions.size() < 2 || args.empty()) return false;
+    std::vector<const Declaration*> plain;
+    for (const Declaration* d : functions)
+        if (d && !d->is_template && plain_signature(*d) && param_count(*d) == static_cast<int>(args.size()))
+            plain.push_back(d);
+    if (plain.size() < 2) return false;
+    const auto takes = [&](const Node& p, const Declaration& d, std::size_t i) {
+        const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
+        if (!a.core || a.is_volatile
+            || conversion_rank(*arg_types[i], p, st, scope, d.owning_scope, true, refbind::Category::LValue)
+                == kRankIncompat) return false;
+        if (p.kind != NodeKind::ReferenceType) return true;
+        const refbind::Category category = known_argument_category(*args[i], *arg_types[i], a, st, scope);
+        const unsigned cv = top_cv_quals(p);
+        if ((cv & kCvVolatile) || (a.is_const && !(cv & kCvConst))) return false;
+        return p.punct_id == PunctuatorId::LogicalAnd ? is_rvalue(category)
+            : (cv & kCvConst) || category == refbind::Category::LValue;
+    };
+    for (std::size_t x = 0; x < plain.size(); ++x) {
+        for (std::size_t y = x + 1; y < plain.size(); ++y) {
+            bool one_reference = false, same = true;
+            for (std::size_t i = 0; same && i < args.size(); ++i) {
+                const Node* const p = param_type_at(*plain[x], static_cast<int>(i));
+                const Node* const q = param_type_at(*plain[y], static_cast<int>(i));
+                same = p && q && arg_types[i] && !tree_has_dependent_name_ref(*p) && !tree_has_dependent_name_ref(*q);
+                if (!same) break;
+                if ((p->kind == NodeKind::ReferenceType) == (q->kind == NodeKind::ReferenceType)) {
+                    std::string sp, sq;
+                    same = canonical::spell(*p, sp, st.target_info()) && canonical::spell(*q, sq, st.target_info())
+                        && !sp.empty() && sp == sq && takes(*p, *plain[x], i) && takes(*q, *plain[y], i);
+                    continue;
+                }
+                const Declaration* const from = class_decl_for_type(strip_cv_ref(*arg_types[i]), st, scope,
+                                                                    st.instance_registry());
+                const Declaration* const a = class_decl_for_type(strip_cv_ref(*p), st, plain[x]->owning_scope,
+                                                                 st.instance_registry());
+                const Declaration* const b = class_decl_for_type(strip_cv_ref(*q), st, plain[y]->owning_scope,
+                                                                 st.instance_registry());
+                same = a && a == b && a->kind == DeclKind::Type && !a->is_template && from
+                    && (from == a || is_derived_from(from, a))
+                    && takes(*p, *plain[x], i) && takes(*q, *plain[y], i);
+                one_reference = true;
+            }
+            if (!same || !one_reference) continue;
+            if (std::all_of(functions.begin(), functions.end(), [&](const Declaration* d) {
+                    return d == plain[x] || d == plain[y] || refused(d); })) return true;
+        }
     }
     return false;
 }
@@ -28962,7 +29099,7 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
     }
     // RV-G c6_usable_ifc — a class argument no converting constructor of
     // the parameter's class can take (`L` for `const std::string&`).
-    if (!d || d->kind != DeclKind::Function || d->is_template || !d->ast_node
+    if (!d || d->kind != DeclKind::Function || !d->ast_node
         || decl_has_c_ellipsis(*d) || verdict_has_pack_param(*d)
         || ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
         return false;
