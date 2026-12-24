@@ -1,0 +1,24 @@
+// #3257 #3222 - the name of a class, and of each of its bases, is declared in it
+// ([class.pre]/2): a member of a base with no instance yet does not hide it, and
+// a constructor of the base is no value of that name.
+namespace n1 { template <class T> struct TB { using X = long; using Y = char; static int Z() { return 7; } }; }
+template <class T> struct X : n1::TB<int> { int h = 3; X* p = nullptr; int f() { X* s = this; return s->h; } };
+template <class T> struct X<T*> : n1::TB<T> { int h = 4; X* p = nullptr; int f() { X* s = this; return s->h; } };
+struct Y : n1::TB<int> { int h = 5; Y* p = nullptr; Y* g(); struct In { int q(Y& y) { return y.h; } }; };
+Y* Y::g() { Y* s = this; return s; }
+struct Z : n1::TB<int> { int h = 6; Z() {} Z(int a) : h(a) {} int f() { return Z(9).h; } };
+namespace n2 { template <class T> struct B { T v; B(T a = 1) : v(a) {} }; struct M : B<int> { M() : B(5) {} int f() { return B(8).v + v; } }; struct N : M { int f() { return B(2).v; } }; }
+int B = 77;
+struct Q : n2::B<int> { int f() { B b(6); return b.v; } };
+template <class T> struct W : n2::B<T> { using P = typename W::B; int f() { P b(T(6)); return int(b.v); } };
+int main() {
+    if (X<int>{}.f() != 3) return 50;
+    if (X<int*>{}.f() != 4) return 51;
+    Y y; if (y.g()->h != 5 || Y::In{}.q(y) != 5) return 52;
+    if (Z{}.f() != 9) return 53;
+    if (n2::M{}.f() != 13) return 54;
+    if (n2::N{}.f() != 2) return 55;
+    if (Q{}.f() != 6) return 56;
+    if (W<int>{}.f() != 6) return 57;
+    return 42;
+}

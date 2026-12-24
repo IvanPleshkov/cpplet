@@ -1760,8 +1760,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                         return;
                     }
                 }
-                if (!d->is_dependent
-                    && !((d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator)
+                if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
+                    && using_declaration_hides(here, *d, node.text)) {
+                    // A member of the dependent scope the declaration names.
+                    node.is_dependent = true;
+                } else if (!d->is_dependent
+                    && !((d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator
+                          || (of_namespace && !wrong_scope_for_this_name))
                          && uninstantiated_base_may_hide(st, here, *d, node.text))) {
                     node.resolved_decl = d;
                 }

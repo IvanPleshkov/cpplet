@@ -937,24 +937,18 @@ bool is_name_node(const Node* n) {
 
 bool target_mentions_dependent(const Node& n, const Scope* from);
 
-// Does a using-declaration in the body of `cls` name a VALUE `name` of a
-// scope it spells: `using T::S;`, `using Ts::S...;`? Without `typename` a
-// member of a dependent scope is no type ([temp.res.general]/5). `using T::T;`
-// names constructors and introduces no name ([class.qual]/2). A list
-// `using T::a, T::b;` is still loose tokens, like `using typename T::S;`.
-bool using_names_value(const Declaration& cls, std::string_view name) {
-    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return false;
+}  // namespace
+
+// Without `typename` a member of a dependent scope is no type
+// ([temp.res.general]/5). `using T::T;` names constructors and introduces no
+// name ([class.qual]/2). A list `using T::a, T::b;` is still loose tokens, like
+// `using typename T::S;`.
+const Node* using_declaration_of_value(const Declaration& cls, std::string_view name) {
+    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return nullptr;
     auto names = [&](const Node* n) {
-        if (n && n->kind == NodeKind::PackExpansion && !n->children.empty()) {
+        if (n && n->kind == NodeKind::PackExpansion && !n->children.empty())
             n = n->children[0].get();
-        }
-        if (n && n->kind == NodeKind::UsingDecl
-            && n->keyword_id != KeywordId::Enum && !n->children.empty()) {
-            n = n->children[0].get();
-        }
-        if (!n || n->kind != NodeKind::QualifiedName || n->children.size() < 2) {
-            return false;
-        }
+        if (!n || n->kind != NodeKind::QualifiedName || n->children.size() < 2) return false;
         const Node* leaf = n->children.back().get();
         const Node* scope = n->children[n->children.size() - 2].get();
         if (scope && scope->kind == NodeKind::TemplateId
@@ -972,15 +966,22 @@ bool using_names_value(const Declaration& cls, std::string_view name) {
                 in_list = m->keyword_id == KeywordId::Using;
             } else if (m->kind == NodeKind::TokenPunct) {
                 if (m->punct_id != PunctuatorId::Comma) in_list = false;
-            } else if ((in_list || m->kind == NodeKind::UsingDecl
-                        || m->kind == NodeKind::PackExpansion)
-                       && names(m.get())) {
-                return true;
+            } else if (in_list || m->kind == NodeKind::UsingDecl
+                       || m->kind == NodeKind::PackExpansion) {
+                const Node* target = m.get();
+                const Node* used = target->kind == NodeKind::PackExpansion
+                    && !target->children.empty() ? target->children[0].get() : target;
+                if (used && used->kind == NodeKind::UsingDecl
+                    && used->keyword_id != KeywordId::Enum && !used->children.empty())
+                    target = used->children[0].get();
+                if (names(target)) return target;
             }
         }
     }
-    return false;
+    return nullptr;
 }
+
+namespace {
 
 // May the class `cls` have a member `name` that no scope holds while
 // `build_scopes` runs? A using-declaration can name one, and so can a base
@@ -992,7 +993,7 @@ bool using_names_value(const Declaration& cls, std::string_view name) {
 bool may_have_unknown_member(SymbolTable& st, const Declaration& cls,
                              std::string_view name, bool instantiated,
                              int depth = 0) {
-    if (depth > 16 || using_names_value(cls, name)) return true;
+    if (depth > 16 || using_declaration_of_value(cls, name)) return true;
     if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl) return false;
     // `Declaration::bases` has one slot per BaseSpec, null = unknown.
     std::size_t slot = 0;
@@ -2561,6 +2562,72 @@ Declaration* peel_alias_base(SymbolTable& st, Declaration* base) {
     return base;
 }
 
+// #3222 — the class, not a template of one, that a base specifier written in
+// `at` names through an alias: `Id<B>` for `template <class T> using Id = T;`,
+// `E<int>::type` for a class template `E` that has no specialization. Null when
+// that is not certain.
+Declaration* class_named_by_alias(SymbolTable& st, const Node& written, Scope* at,
+                                  int depth = 0) {
+    if (depth > 8) return nullptr;
+    const Node* n = &written;
+    while (n->kind == NodeKind::QualifiedType && !n->children.empty()) n = n->children[0].get();
+    auto type_of = [&](const Node& name, Scope* from) -> Declaration* {
+        LookupRequest req;
+        if (name.kind == NodeKind::NameRef) {
+            if (name.resolved_decl) return const_cast<Declaration*>(name.resolved_decl);
+            req.path = {name.text};
+        } else if (name.kind == NodeKind::QualifiedName) {
+            for (const auto& part : name.children) {
+                if (!part || part->kind != NodeKind::NameRef) return nullptr;
+                req.path.push_back(part->text);
+            }
+        }
+        if (req.path.empty()) return nullptr;
+        req.from_scope = from;
+        apply_global_qualifier(st, name, req);
+        const LookupResult res = lookup(st, req);
+        if (res.is_ambiguous) return nullptr;
+        Declaration* type = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (d->kind != DeclKind::Type) continue;
+            if (type) return nullptr;
+            type = const_cast<Declaration*>(d);
+        }
+        return type;
+    };
+    // `target` of the template `of` for the instance `id`.
+    auto through = [&](const Declaration& of, const Node& target, const Node& id) {
+        NodePtr instance = deep_copy(id);
+        pin_type_names(st, *instance, at);
+        const NodePtr type = type_in_instance(target, *instance, of, st.target_info());
+        return type ? class_named_by_alias(st, *type, of.introduced_scope, depth + 1) : nullptr;
+    };
+    if (n->kind == NodeKind::TemplateId && !n->children.empty() && n->children[0]) {
+        const Declaration* of = type_of(*n->children[0], at);
+        if (!of || !of->template_decl_node || !of->ast_node) return nullptr;
+        const Node* target = ast_helpers::alias_target_of(*of->ast_node);
+        return target ? through(*of, *target, *n) : nullptr;
+    }
+    if (n->kind == NodeKind::QualifiedName && n->children.size() == 2 && n->children[0]
+        && n->children[0]->kind == NodeKind::TemplateId && n->children[0]->children[0]
+        && n->children[1] && n->children[1]->kind == NodeKind::NameRef) {
+        const Declaration* of = type_of(*n->children[0]->children[0], at);
+        Scope* body = of && of->template_decl_node
+            ? scope_pred::class_body_of_template_params(of->introduced_scope) : nullptr;
+        const auto* own = body ? body->find_direct(n->children[1]->text) : nullptr;
+        if (!own || own->size() != 1 || own->front()->kind != DeclKind::Type
+            || own->front()->template_decl_node || !own->front()->ast_node
+            || !st.specializations_of(of).empty()) return nullptr;
+        const Node* target = ast_helpers::alias_target_of(*own->front()->ast_node);
+        return target ? through(*of, *target, *n->children[0]) : nullptr;
+    }
+    Declaration* d = type_of(*n, at);
+    if (!d || d->template_decl_node || !d->ast_node) return nullptr;
+    if (const Node* target = ast_helpers::alias_target_of(*d->ast_node))
+        return class_named_by_alias(st, *target, d->owning_scope, depth + 1);
+    return d->ast_node->kind == NodeKind::ClassDecl && d->introduced_scope ? d : nullptr;
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -2743,7 +2810,11 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // zips the two (member lookup's virtual flags, reflection's
             // access / virtual bits) keeps them. A reader treats a null
             // slot as UNKNOWN, never as absent.
-            auto unnamed = [&] { decl->bases.push_back(nullptr); };
+            auto unnamed = [&] {
+                decl->bases.push_back(bs.children.empty() || !bs.children[0]
+                    || target_mentions_dependent(*bs.children[0], parent)
+                    ? nullptr : class_named_by_alias(st, *bs.children[0], parent));
+            };
             if (bs.children.empty()) { unnamed(); return; }
             const Node& name = *bs.children[0];
             std::vector<std::string_view> path;
@@ -2806,6 +2877,11 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // resolves to the alias, which no base walk can step
             // through; record the class it names instead.
             base_decl = peel_alias_base(st, base_decl);
+            if (base_decl && base_decl->ast_node
+                && ast_helpers::alias_target_of(*base_decl->ast_node)
+                && !target_mentions_dependent(name, parent)) {
+                if (Declaration* d = class_named_by_alias(st, name, parent)) base_decl = d;
+            }
             // #1625 — a class TEMPLATE whose base names ANOTHER
             // specialisation of the SAME template (`template<long A,
             // long B> struct G : G<B, A % B> {}` + a terminating

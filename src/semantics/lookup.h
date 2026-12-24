@@ -189,6 +189,11 @@ void collect_class_base_members(const Declaration* cls,
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
                                               std::string_view name);
 
+// #3222 — does `using T::name;` in a class around `from`, inside the scope of
+// `found`, bring a value that hides `found`? In no scope while `T` is dependent.
+bool using_declaration_hides(const Scope* from, const Declaration& found,
+                             std::string_view name);
+
 // Lookup of `name` from `from` found the namespace member `found`. May a base
 // class of a class between the two hide it with a member that no scope holds
 // yet, the base being a specialization that is not instantiated?

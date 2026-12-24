@@ -2432,14 +2432,33 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
     return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown);
 }
 
+bool using_declaration_hides(const Scope* from, const Declaration& found,
+                             std::string_view name) {
+    for (const Scope* s = from; s && s != found.owning_scope;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if (s->kind == ScopeKind::Class && s->owning_decl
+            && using_declaration_of_value(*s->owning_decl, name)) return true;
+    return false;
+}
+
 bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
                                   const Declaration& found, std::string_view name) {
+    // The members a type or a function template of a base has are read elsewhere;
+    // those names keep their declaration unless a value is proved to hide it.
+    const bool any = found.kind == DeclKind::Variable || found.kind == DeclKind::Enumerator;
     for (const Scope* s = from; s && s != found.owning_scope;
          s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        if (s->owning_decl->name == name) return false;   // the injected-class-name
         bool unknown = false;
-        if (member_lookup::uninstantiated_base_member(st, s->owning_decl, name, 0, unknown)
-            || unknown) return true;
+        const Declaration* d =
+            member_lookup::uninstantiated_base_member(st, s->owning_decl, name, 0, unknown);
+        // Found under the name of the base itself, a constructor stands for its
+        // injected-class-name.
+        const bool type = d && (d->kind == DeclKind::Type
+                                || (d->owning_scope && d->owning_scope->owning_decl
+                                    && d->owning_scope->owning_decl->name == name));
+        if (any ? d || unknown : d && !type) return true;
     }
     return false;
 }
@@ -2479,7 +2498,15 @@ NodePtr type_in_instance(const Node& type, const Node& derived, const Declaratio
             || args[i]->kind == NodeKind::PackExpansion) return nullptr;
         mapping[name->text] = args[i].get();
     }
-    SubstitutionResult r = substitute(type, mapping, ti);
+    // Before `mark_dependent_names` no name of the template carries the mark.
+    NodePtr pattern = deep_copy(type);
+    auto mark = [&](auto&& self, Node& n) -> void {
+        if (n.kind == NodeKind::NameRef && mapping.count(n.text)) n.is_dependent = true;
+        for (auto& c : n.children)
+            if (c) self(self, *c);
+    };
+    mark(mark, *pattern);
+    SubstitutionResult r = substitute(*pattern, mapping, ti);
     return r.ok ? std::move(r.tree) : nullptr;
 }
 

@@ -8,6 +8,7 @@
 #include "semantics/lookup.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
@@ -451,6 +452,27 @@ const Declaration* class_member_decl(const Scope* cls,
     return cands.empty() ? nullptr : cands.front();
 }
 
+// #3222 — a member no scope holds yet: `using T::S;` in the template `cls`.
+// What it names is a value, an object member or a static one, so the closure
+// reaches it through `__this`.
+bool using_brings_member(const Scope* cls, std::string_view name) {
+    return cls && cls->owning_decl && !cls->find_direct(name)
+        && using_declaration_of_value(*cls->owning_decl, name) != nullptr;
+}
+
+// Is the member function of `cls` around `from` a static one?
+bool in_static_member_function(const Scope* from, const Scope* cls) {
+    const Node* fn = nullptr;
+    for (const Scope* s = from; s && s != cls; s = s->parent)
+        if (s->kind == ScopeKind::Function && s->ast_node
+            && s->ast_node->kind != NodeKind::LambdaExpr) fn = s->ast_node;
+    if (!fn || !cls) return false;
+    for (const auto& [name, decls] : cls->by_name)
+        for (const Declaration* d : decls)
+            if (d->ast_node == fn) return d->is_static_member;
+    return false;
+}
+
 // Does `cls` declare `name` as an ENUMERATOR — `struct S { enum { N =
 // 4 }; };` or a scoped/named enum's constant? An enumerator is
 // inherently object-free (it isn't even a Variable, so
@@ -594,7 +616,8 @@ struct BodyRewriter {
             && class_member_is_all_static(outer_class_scope, name)) {
             return false;
         }
-        return class_member_decl(outer_class_scope, name) != nullptr;
+        return class_member_decl(outer_class_scope, name)
+            || using_brings_member(outer_class_scope, name);
     }
 
     // Build the expression for "the outer object". For `[this]`
@@ -819,6 +842,8 @@ struct StaticMemberQualifier {
     const std::unordered_set<std::string_view>* shadowed = nullptr;
     // Same per-reference set `BodyRewriter` uses (#870 r3).
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
+    // In a static member function: what `using T::h;` brings needs no object.
+    bool in_static_member = false;
 
     bool is_hidden(const Node& ref) const {
         return (shadowed_refs && shadowed_refs->count(&ref))
@@ -925,6 +950,20 @@ struct StaticMemberQualifier {
             && !node->is_global_qualified
             && is_outer_static(*node)) {
             node = make_qualified(*node);
+            return;
+        }
+        if (in_static_member && node->kind == NodeKind::NameRef && !node->is_global_qualified
+            && !is_hidden(*node) && using_brings_member(outer_class_scope, node->text)) {
+            // `T::h`, as the using-declaration spells it: the class has no such
+            // member of its own.
+            const Node* used = using_declaration_of_value(*outer_class_scope->owning_decl,
+                                                          node->text);
+            if (used && used->kind == NodeKind::QualifiedName) {
+                NodePtr named = deep_copy(*used);
+                named->start_loc = node->start_loc;
+                named->end_loc = node->end_loc;
+                node = std::move(named);
+            }
             return;
         }
         for (auto& c : node->children) rewrite(c);
@@ -1512,7 +1551,9 @@ void expand_default_captures(Node& le, Node& classbody,
         // it through `__this` would deref a null field in a static
         // member function.
         const Declaration* mem = class_member_decl(user_class, nm);
-        if (mem && !mem->is_static_member) needs_this = true;
+        if (mem ? !mem->is_static_member
+                : using_brings_member(user_class, nm)
+                    && !in_static_member_function(enclosing, user_class)) needs_this = true;
     }
     if (!needs_this && !has_this_cap && user_class
         && body_uses_this(*body)) {
@@ -2258,6 +2299,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         if (build_class_path(outer_class_scope, class_path)) {
             StaticMemberQualifier sq{outer_class_scope, &class_path,
                                      &shadowed, &shadowed_refs};
+            sq.in_static_member = in_static_member_function(site_scope, outer_class_scope);
             sq.rewrite(body);
         }
     }

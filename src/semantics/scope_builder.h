@@ -81,6 +81,12 @@ void add_object_cv(NodePtr& t, bool add_const, bool add_volatile);
 struct Declaration;
 bool structured_binding_declares_reference(const Declaration& d);
 
+// What a using-declaration in the body of `cls` names as the VALUE `name` of a
+// scope it spells: `T::S` for `using T::S;`, the pack expansion for
+// `using Ts::S...;`. The member is in no scope while `T` is dependent. Null when
+// there is none.
+const Node* using_declaration_of_value(const Declaration& cls, std::string_view name);
+
 // #2586 — the per-binding type of member-wise / array structured binding
 // `d` as it can be inferred NOW, from its initializer's type: a copy of
 // `synthesized_type` once `resolve_auto_types` has stored it, otherwise

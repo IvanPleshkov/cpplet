@@ -1,0 +1,79 @@
+// #3222 - a base written as `Id<B>` or `E<int>::type` is the class it denotes,
+// and `using T::S;` brings a member: both hide a type, a variable or a function
+// of the namespace.
+struct S { int z = 0; S() {} S(int) {} };
+int v = 1, w = 2, e = 3;
+int h(int) { return 0; }
+struct Ty { int k = 1; };
+struct B {
+    int g = 0;
+    int v = 40;
+    static constexpr int w = 50;
+    enum { e = 60 };
+    struct Ty { int k = 5; };
+    void S(int k) { g += k; }
+    static int h(int k) { return k + 1; }
+    int o(int) { return 1; }
+    int o(char) { return 2; }
+};
+template <class T> using Id = T;
+template <class T> using Id2 = Id<T>;
+template <class T> struct E { using type = B; using same = T; typedef Id<T> alias; };
+namespace n {
+struct B { int v = 7; };
+template <class T> struct In { using type = T; };
+}
+struct D1 : E<int>::type {
+    int y = 7;
+    int r() { S(y); return g; }
+    int f() { return v + w + e + h(1) + Ty{}.k; }
+    int l() { return [&] { S(y); return v + w + g; }(); }
+};
+struct D2 : Id<B> {
+    int y = 7;
+    int r() { S(y); return g; }
+    int f() { return v + w + e + h(1) + Ty{}.k; }
+    int l() { return [&] { S(y); return v + w + g; }(); }
+};
+struct D3 : Id2<B> { int f() { return v + Ty{}.k; } };
+struct D4 : E<B>::same { int f() { return v + Ty{}.k; } };
+struct D5 : E<B>::alias { int f() { return v + Ty{}.k; } };
+struct D6 : n::In<B>::type { int f() { return v; } };
+struct D7 : n::In<n::B>::type { int f() { return v; } };
+using I = Id<B>;
+struct D8 : I { int f() { return v + Ty{}.k; } };
+template <class T> struct D9 : Id<B> { int f() { return v + Ty{}.k; } };
+template <class T> struct D10 : Id<T> { int f() { return v + Ty{}.k; } };
+template <class T> struct U : T {
+    using T::S; using T::v; using T::w; using T::e; using T::h; using T::o;
+    int fn(int c) { [&] { S(c); }(); [=, this] { S(c); }(); [this](int k) { S(k); }(c); S(c); return this->g; }
+    int fv() { return [&] { return v; }() + v; }
+    int fset() { [&] { v = 9; }(); return this->T::v; }
+    int fw() { return [&] { return w; }() + w; }
+    int fe() { return [&] { return e; }() + e; }
+    int fh() { return [&] { return h(4); }() + h(4); }
+    int fo() { return [&] { return o(1) * 10 + o('a'); }(); }
+    int nest(int c) { [&] { [&] { S(c); }(); }(); return this->g; }
+    int hid() { return [&] { int v = 3; return v; }(); }
+    int par() { return [&](int v) { return v; }(8); }
+    static int sw() { return [&] { return w; }(); }
+    static int sh() { return [&] { return h(6); }(); }
+    static int se() { return [] { return e; }(); }
+};
+int main() {
+    if (D1{}.r() != 7 || D2{}.r() != 7) return 50;
+    if (D1{}.f() != 157 || D2{}.f() != 157) return 51;
+    if (D1{}.l() != 97 || D2{}.l() != 97) return 52;
+    if (D3{}.f() != 45 || D4{}.f() != 45 || D5{}.f() != 45) return 53;
+    if (D6{}.f() != 40 || D7{}.f() != 7 || D8{}.f() != 45) return 54;
+    if (D9<int>{}.f() != 45) return 55;
+    if (D10<B>{}.f() != 2) return 56;
+    if (U<B>{}.fn(7) != 28) return 57;
+    if (U<B>{}.fv() != 80 || U<B>{}.fset() != 9) return 58;
+    if (U<B>{}.fw() != 100 || U<B>{}.fe() != 120) return 59;
+    if (U<B>{}.fh() != 10 || U<B>{}.fo() != 12) return 60;
+    if (U<B>{}.nest(7) != 7) return 61;
+    if (U<B>{}.hid() != 3 || U<B>{}.par() != 8) return 62;
+    if (U<B>::sw() != 50 || U<B>::sh() != 7 || U<B>::se() != 60) return 63;
+    return 42;
+}
