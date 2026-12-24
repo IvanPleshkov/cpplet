@@ -1,0 +1,36 @@
+// [over.ics.rank]/3.2.1: binding `int* const&` to an `int*` is the identity, binding
+// `const int* const&` a qualification conversion.
+int r1(const int* const&) { return 1; }
+int r1(int* const&) { return 2; }
+int r2(int* const&) { return 2; }
+int r2(const int* const&) { return 1; }
+int r4(const int* const&) { return 1; }
+int r4(int*&&) { return 2; }
+int r5(const int* const&) { return 1; }
+template<class T> int r5(T const&) { return 2; }
+struct B { int b; }; struct D : B { int d; };
+int r6(const B* const&) { return 1; }
+int r6(B* const&) { return 2; }
+int r7(const int* const* const&) { return 1; }
+int r7(int* const* const&) { return 2; }
+int r8(volatile int* const&) { return 1; }
+int r8(int* const&) { return 2; }
+struct V { int m(const int* const&) { return 1; } int m(int* const&) { return 2; } };
+int main() {
+  int x = 0; int* p = &x; const int* cp = p; int* const kp = p; B b{}; B* bp = &b; const B* cbp = bp; int** pp = &p;
+  if (r1(p) != 2) return 50;
+  if (r2(p) != 2) return 51;
+  if (r1(&x) != 2) return 52;
+  if (r1(cp) != 1) return 53;
+  if (r1(kp) != 2) return 54;
+  if (r4(&x) != 2) return 55;
+  if (r4(p) != 1) return 56;
+  if (r5(p) != 2) return 57;
+  if (r5(cp) != 1) return 58;
+  if (r6(bp) != 2) return 59;
+  if (r6(cbp) != 1) return 60;
+  if (r7(pp) != 2) return 61;
+  if (r8(p) != 2) return 62;
+  V v; if (v.m(p) != 2 || v.m(cp) != 1) return 63;
+  return 42;
+}

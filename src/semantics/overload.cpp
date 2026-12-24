@@ -9768,7 +9768,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     const std::size_t object_offset = object ? 1 : 0;
     std::vector<std::vector<char>> identity_refs(survivors.size());
     std::vector<std::vector<unsigned>> reference_quals(survivors.size());
-    // 0 unknown, 1 value parameter, 2 reference, 3 temporary binding.
+    // 0 unknown, 1 value parameter, 2 reference, 3 temporary binding,
+    // 4 reference to a pointer that differs in the pointee's cv.
     std::vector<std::vector<int>> parameter_bindings(survivors.size());
     std::vector<std::vector<int>> binds(survivors.size());
     bool reference_comparison_refined = false;
@@ -9906,6 +9907,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                           || same_canonical_type(*a, *b, st.target_info()))) {
                 identity_refs[k][i + object_offset] = 1;
                 reference_quals[k][i + object_offset] = top_cv_quals(*pt->children[0]);
+            } else if (a && b && a->kind == NodeKind::PointerType && b->kind == NodeKind::PointerType
+                       && classify_reference_binding(at, *pt->children[0], st, scope,
+                                                     c.decl->owning_scope) == RefBinding::Compatible) {
+                // `const int* const&` bound to an `int*`: a qualification
+                // conversion, where `int* const&` is the identity.
+                parameter_bindings[k][i + object_offset] = 4;
             }
         }
     }
@@ -10307,8 +10314,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         } else {
             const int ap = parameter_bindings[a].empty() ? 0 : parameter_bindings[a][pos];
             const int bp = parameter_bindings[b].empty() ? 0 : parameter_bindings[b][pos];
-            if (ax && (bp == 1 || bp == 3)) x = kRankExact;
-            if (bx && (ap == 1 || ap == 3)) y = kRankExact;
+            if (ax && (bp == 1 || bp == 3 || bp == 4)) x = kRankExact;
+            if (bx && (ap == 1 || ap == 3 || ap == 4)) y = kRankExact;
         }
         const int normalized_order = x == y ? 0 : (x < y ? -1 : 1);
         if (normalized_order != old_order) reference_comparison_refined = true;
