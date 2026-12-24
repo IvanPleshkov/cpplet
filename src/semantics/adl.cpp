@@ -9,6 +9,7 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace {
@@ -209,6 +210,17 @@ void collect_from_type(const Node& t,
                 add_class_unique(owner->owning_decl);
             }
         }
+        // `Box<int>` has the friends of `Box<int>`, not those of `Box<Box<int>>`.
+        const Declaration* exact = nullptr;
+        if (!alias_target && d->is_template && t.kind == NodeKind::TemplateId) {
+            const Declaration* const c = class_decl_for_type(t, st, call_scope, st.instance_registry());
+            const auto& instances = st.instances_of(d);
+            if (c && !c->hidden_friends.empty()
+                && std::find(instances.begin(), instances.end(), c) != instances.end()) {
+                exact = c;
+                add_class_unique(c);
+            }
+        }
         if (!seen_decls.insert(d).second) continue;
         // Aliases name the target's associated entities; the alias's own
         // namespace/class does not participate ([basic.lookup.argdep]).
@@ -233,8 +245,9 @@ void collect_from_type(const Node& t,
         // arbitrary tie-break wins. Falls back to the primary's
         // own hidden_friends when no instance has any (matches
         // the pre-CB-211 behaviour for non-template classes).
-        bool any_instance_friends = false;
+        bool any_instance_friends = exact != nullptr;
         for (Declaration* inst : st.instances_of(d)) {
+            if (exact) break;
             if (!inst) continue;
             if (!seen_decls.insert(inst).second) continue;
             if (!inst->hidden_friends.empty()) {

@@ -1,0 +1,48 @@
+// `Tw<T>&` takes no class that is no `Tw` and derives from none ([temp.deduct.call]/4); a
+// class derived from a `Tw` converts to its base, which is worse than a `T&` of the class
+// itself ([over.ics.rank]/4). A friend of `Fr<Fr<int>>` is no candidate for `Fr<int>`
+// ([basic.lookup.argdep]/3), so its constraint does not ask about itself.
+namespace pill {
+template<class T> void exchange(T&, T&) = delete;
+template<class T> concept has = requires(T& a, T& b) { exchange(a, b); };
+}
+template<class T> concept is_int = __is_same(T, int);
+struct exchange_fn {
+    template<class T> requires pill::has<T> constexpr int operator()(T& a, T& b) const { return 1 + exchange(a, b); }
+    template<class T> requires (!pill::has<T>) && is_int<T> constexpr int operator()(T&, T&) const { return 0; }
+};
+inline constexpr exchange_fn exchange_values{};
+template<class T> concept exchangeable = requires(T& a, T& b) { exchange_values(a, b); };
+
+namespace ns {
+template<class T> struct Tw { T t; };
+template<class T> int exchange(Tw<T>&, Tw<T>&) { return 10; }
+struct Plain { int a; };
+struct Derived : Tw<int> {};
+struct Deeper : Derived {};
+template<class T> struct Other { T o; };
+template<> struct Tw<char> { int t; };
+enum class E { a };
+using Named = Tw<long>;
+}
+template<class T> struct Fr {
+    T v;
+    friend constexpr int exchange(Fr&, Fr&) requires exchangeable<T> { return 20; }
+};
+struct No {};
+template<class T> struct Box { T v; };
+
+int main() {
+    if (!exchangeable<ns::Tw<int>> || !exchangeable<ns::Tw<char>> || !exchangeable<ns::Named>) return 50;
+    if (exchangeable<ns::Plain> || exchangeable<ns::Other<int>> || exchangeable<ns::E>) return 51;
+    if (exchangeable<ns::Derived> || exchangeable<ns::Deeper>) return 52;
+    if (exchangeable<ns::Tw<int>*> || !exchangeable<int>) return 53;
+    ns::Tw<int> t{1}, u{2};
+    if (exchange_values(t, u) != 11) return 54;
+    if (!exchangeable<Fr<int>> || !exchangeable<Fr<Fr<int>>> || !exchangeable<Fr<Fr<Fr<int>>>>) return 55;
+    if (exchangeable<No> || exchangeable<Fr<No>> || exchangeable<Fr<Fr<No>>> || exchangeable<Fr<Box<int>>>) return 56;
+    Fr<Fr<int>> a{{1}}, b{{2}};
+    if (exchange_values(a, b) != 21 || exchange_values(a.v, b.v) != 21) return 57;
+    if (!exchangeable<Fr<ns::Tw<int>>> || exchangeable<Fr<ns::Plain>>) return 58;
+    return 42;
+}

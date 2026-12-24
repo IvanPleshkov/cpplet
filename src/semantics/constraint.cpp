@@ -927,7 +927,13 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope)) {
         return {false, &tid};
     }
-    return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
+    // A concept whose satisfaction depends on itself has no value.
+    static thread_local int depth = 0;
+    if (depth >= 200) return {true, nullptr, true};
+    ++depth;
+    const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
+    --depth;
+    return result;
 }
 
 bool is_type_shaped(NodeKind k) {
