@@ -2108,6 +2108,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     st->children.push_back(std::move(asg));
                     block->children.push_back(std::move(st));
                 }
+                // So is one in an element that is an aggregate, as in the list of one
+                // object (`emit_value_init_store` below).
+                else if (leaf && leaf->class_def && leaf->class_def->is_aggregate()
+                         && args_n.kind == NodeKind::InitList && covered != 0)
+                    emit_zero_fill(*block, build_field_lvalue(), *c);
             }
             const std::size_t elems_first = block->children.size();
             for (std::size_t k = 0; k < covered; ++k) {

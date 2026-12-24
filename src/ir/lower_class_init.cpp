@@ -10317,7 +10317,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
              && string_lit_for_array_init(*elision_only,
                                           elision_field_type))
             || elision_only->kind == NodeKind::DesignatedInit);
-    if (own_field_count == 1
+    // (A base is an element before the array.)
+    if (own_field_count == 1 && base_slot_count == 0
         && elision_field_type
         && elision_field_type->kind == TypeKind::Array
         && init_list.children.size() >= 1

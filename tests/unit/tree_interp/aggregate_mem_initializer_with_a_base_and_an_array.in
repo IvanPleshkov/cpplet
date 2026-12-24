@@ -1,0 +1,46 @@
+// [dcl.init.aggr]/2: a base is an element before the only member, an array; what a list
+// leaves out in an element of a member array is initialised (/5).
+struct S { int s; };
+struct Empty { };
+struct A : S { int f[2]; };
+struct B : Empty { int f[2]; };
+struct K { int b = 0; int c = 4; };
+struct R { K f0[2]; short f1; int f2; };
+struct Q { R a; int z; };
+
+struct U { A v; U() : v{1, 2} { } };
+struct V { A v; V() : v{1, 2, 3} { } };
+struct W { B v; W() : v{{}, {1, 2}} { } };
+struct X : B { X() : B{{}, 2, 3} { } };
+struct Y { Q u[2]; Y() : u{{}, {{{}, 25}}} { } };
+struct Z { R u[2]; Z() : u{{{{1}}, 3}, {{}, 25}} { } };
+int n;
+struct Count { int b = 0; int c = ++n; };
+struct T { Count f0[2]; short f1; int f2; };
+struct O { T u[2]; O() : u{{{{1, 2}}, 3}} { } };
+
+int main() {
+    U u;
+    if (u.v.s != 1 || u.v.f[0] != 2 || u.v.f[1] != 0) return 50;
+    V v;
+    if (v.v.s != 1 || v.v.f[0] != 2 || v.v.f[1] != 3) return 51;
+    W w;
+    if (w.v.f[0] != 1 || w.v.f[1] != 2) return 52;
+    X x;
+    if (x.f[0] != 2 || x.f[1] != 3) return 53;
+    A a{1, 2};
+    if (a.s != 1 || a.f[0] != 2 || a.f[1] != 0) return 54;
+    A b[2] = {{1, 2}, {4, 5, 6}};
+    if (b[0].f[0] != 2 || b[1].s != 4 || b[1].f[1] != 6) return 55;
+    Y y;
+    if (y.u[1].z != 0 || y.u[1].a.f2 != 0 || y.u[1].a.f1 != 25) return 56;
+    if (y.u[1].a.f0[1].b != 0 || y.u[1].a.f0[1].c != 4 || y.u[0].a.f0[1].c != 4) return 57;
+    if (y.u[0].z != 0) return 58;
+    Z z;
+    if (z.u[0].f0[0].b != 1 || z.u[0].f0[0].c != 4 || z.u[0].f0[1].c != 4) return 59;
+    if (z.u[0].f2 != 0 || z.u[1].f1 != 25 || z.u[1].f0[1].c != 4) return 60;
+    O o;
+    if (n != 3 || o.u[0].f0[0].c != 2 || o.u[0].f0[1].c != 1 || o.u[1].f0[1].c != 3) return 61;
+    if (o.u[1].f2 != 0) return 62;
+    return 42;
+}
