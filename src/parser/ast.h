@@ -1580,8 +1580,7 @@ struct NodePayload {
     // examining the caller's dependent bases.
     bool unqualified_lookup_bound_at_definition = false;
     // A literal in the place of a non-type template parameter: `N` with N = 0
-    // is no null pointer constant ([conv.ptr]/1). A QualifiedName and its parts
-    // that came with a template argument: access to them is not asked again.
+    // is no null pointer constant ([conv.ptr]/1).
     bool replaces_template_param = false;
     bool call_proven_unviable = false;
     // …by a check that judges more than "the ranker refused every candidate"

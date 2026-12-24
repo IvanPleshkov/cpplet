@@ -262,16 +262,6 @@ bool is_function_body_slot(NodeKind parent_kind, NodeKind child_kind) {
     }
 }
 
-// Marks the qualified names of a template argument: who wrote them has access to what they
-// name, the template need not ([temp.deduct.general]/8 is about the names of the template).
-void mark_names_of_argument(Node& n) {
-    if (n.kind == NodeKind::QualifiedName) {
-        n.replaces_template_param = true;
-        for (NodePtr& c : n.children) if (c && c->kind != NodeKind::IntegerLit) c->replaces_template_param = true;
-    }
-    for (NodePtr& c : n.children) if (c) mark_names_of_argument(*c);
-}
-
 // The copy of a template argument that takes a parameter's place. The
 // parameter was WRITTEN there, so the argument is not one appended from
 // a default (`is_default_filled_arg` is a fact about a slot of the list
@@ -280,7 +270,6 @@ void mark_names_of_argument(Node& n) {
 // template-ids and stay.
 NodePtr written_copy(const Node& argument) {
     NodePtr copy = deep_copy(argument);
-    if (copy) mark_names_of_argument(*copy);
     if (copy) copy->is_default_filled_arg = false;
     if (copy && copy->kind == NodeKind::IntegerLit) copy->replaces_template_param = true;
     return copy;

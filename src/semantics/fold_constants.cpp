@@ -5597,6 +5597,12 @@ void stamp_exception_specs(Node& root, SymbolTable& st) {
 }
 
 namespace {
+// The integer types whose values an IntegerLit carries exactly.
+bool is_int_or_wider(IntKind k) {
+    return k == IntKind::Int || k == IntKind::UInt || k == IntKind::Long
+        || k == IntKind::ULong || k == IntKind::LongLong || k == IntKind::ULongLong;
+}
+
 // #2204 — parameter-aware normalization is also needed before a trait
 // specialization pick, not only before instance registration. An argument
 // such as the constexpr name `v` in `K<v>` has the same fixed-type value
@@ -5680,6 +5686,16 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
                 args.children[i] = std::move(folded);
                 continue;
             }
+        }
+        // `A<int, 3u>` is `A<int, 3>` ([temp.type]/1): the literal has the type
+        // of the parameter. A value that the type cannot hold is no argument.
+        const std::optional<IntKind> k = int_kind_of(*t);
+        if (a.kind == NodeKind::IntegerLit && a.ud_suffix.empty() && k && is_int_or_wider(*k)) {
+            if (integer_literal_kind_of(a, ti) == k) continue;
+            NodePtr typed = deep_copy(a);
+            if (stamp_literal_as_type(*typed, *t, ti) && typed->int_value == a.int_value)
+                args.children[i] = std::move(typed);
+            continue;
         }
         if (t->keyword_id == KeywordId::Bool) {
             if (a.kind == NodeKind::IntegerLit && a.ud_suffix.empty()
