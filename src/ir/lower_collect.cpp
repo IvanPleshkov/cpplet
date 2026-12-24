@@ -5675,6 +5675,9 @@ bool selected_special_inaccessible(SymbolTable& st, const Class* c,
 // one carries its verdict (#1337 `implicitly_deleted`, #1392
 // `implicit_copy_assign_deleted`).
 Lowerer::AssignRhsCategory Lowerer::assign_rhs_category(const Node& rhs_ast) {
+    // `a = {1, 2}`: the source is a temporary made from the list
+    // ([expr.assign]/8).
+    if (rhs_ast.kind == NodeKind::InitList) return AssignRhsCategory::Rvalue;
     return rhs_category_with_cv(!value_category::is_lvalue_expr_shape(rhs_ast),
                                 rhs_ast);
 }

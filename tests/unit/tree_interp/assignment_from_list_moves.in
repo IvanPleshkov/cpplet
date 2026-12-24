@@ -1,0 +1,67 @@
+// [expr.assign]/8, [over.ics.list]: in `a = {1, 2}` the operand of `operator=` is
+// a temporary made from the list, so the move assignment operator is chosen, and
+// a class that cannot be copied can be assigned. The operators print "ma" (move)
+// or "ca" (copy). Checks 50-70; 42 = all passed. clang++ and g++ agree.
+#include <cstdio>
+#include <initializer_list>
+#include <vector>
+#include <string>
+#include <memory>
+#include <optional>
+#include <map>
+#include <utility>
+#include <tuple>
+struct C { int v; C(int a = 0) : v(a) {} C(const C& o) : v(o.v) { std::fputs("cc ", stdout); } C(C&& o) : v(o.v) { std::fputs("mc ", stdout); }
+  C& operator=(const C& o) { v = o.v; std::fputs("ca ", stdout); return *this; } C& operator=(C&& o) { v = o.v; std::fputs("ma ", stdout); return *this; } };
+struct A { C c; int k = 1; };
+struct D { C c; D(int a, int b) : c(a + b) {} };
+struct E { C c[2]; };
+struct F : C { int z; };
+struct G { int v; G() = default; G(int a, int b) : v(a + b) {} G(std::initializer_list<int> l) : v(100 + (int)l.size()) {} };
+C& pick(C& a) { return a; }
+struct L { int k = 0; L& operator=(std::initializer_list<int> l) { k = (int)l.size(); return *this; } L& operator=(const L&) { k = -1; return *this; } L& operator=(L&&) { k = -2; return *this; } };
+struct K { int k = 0; K& operator=(int v) { k = v; return *this; } };
+struct Q { int v = 1; Q() = default; Q(int a) : v(a) {} Q(const Q&) = default; Q& operator=(const Q& o) { v = o.v + 100; return *this; } };
+struct ByValue { int v = 0; ByValue& operator=(ByValue o) { v = o.v + 1; return *this; } };
+template<class T> struct Own {
+    T* p; Own(T* q = nullptr) : p(q) {}
+    Own(Own&& o) : p(o.p) { o.p = nullptr; }
+    Own& operator=(Own&& o) { p = o.p; o.p = nullptr; return *this; }
+};
+struct Holder { Own<int> own; const int* also = nullptr; int c = 3; };
+
+int operators() {
+    A a; a = {C(5)}; a = {}; a = {C(6), 7};
+    D d(1, 1); d = {2, 3};
+    E e; e = {1, 2}; e = {{C(3)}};
+    F f; f = {{4}, 5};
+    C c; c = {5}; c = 6; c = {}; pick(c) = {7};
+    G g; g = {1, 2};
+    A arr[2]; arr[1] = {C(8)}; A* p = &arr[0]; *p = {C(9)}; (*p).c = {3}; p->c = {4};
+    std::fputs("\n", stdout);
+    return a.c.v + a.k + d.c.v + e.c[0].v + e.c[1].v + f.v + f.z + c.v + g.v + arr[1].c.v + p->c.v;
+}
+
+int main() {
+    if (operators() != 6 + 7 + 5 + 3 + 0 + 4 + 5 + 7 + 102 + 8 + 4) return 50;
+    int n = 40;
+    Holder h; h = {Own<int>(&n), &n};
+    if (*h.own.p != 40 || h.also != &n || h.c != 3) return 51;
+    L l; l = {1, 2, 3}; if (l.k != 3) return 52;
+    l = {}; if (l.k != -2 && l.k != 0) return 53;
+    K k; k = {5}; if (k.k != 5) return 54;
+    Q q; q = {5}; if (q.v != 105) return 55;
+    ByValue v; v = {5}; if (v.v != 6) return 56;
+    std::vector<int> a; a = {1, 2, 3}; if (a.size() != 3) return 57; a = {}; if (!a.empty()) return 58;
+    std::string s; s = {'a', 'b'}; if (s != "ab") return 59; s = {"xyz"}; if (s.size() != 3) return 60;
+    std::unique_ptr<int> p(new int(3)); p = {}; if (p) return 61;
+    std::pair<int, std::string> pr; pr = {4, "four"}; if (pr.first != 4 || pr.second != "four") return 62;
+    std::vector<std::pair<int, std::string>> vp(2); vp[1] = {5, "five"}; if (vp[1].second != "five") return 63;
+    std::optional<int> o; o = {7}; if (*o != 7) return 64; o = {}; if (o) return 65;
+    std::map<int, std::vector<int>> m; m[1] = {1, 2}; if (m[1].size() != 2) return 66;
+    std::tuple<int, int> t; t = {1, 2}; if (std::get<1>(t) != 2) return 67;
+    std::pair<std::unique_ptr<int>, int> pu; pu = {std::make_unique<int>(9), 2}; if (*pu.first != 9) return 68;
+    int i; i = {4}; double d; d = {}; if (i != 4 || d != 0) return 69;
+    std::vector<std::vector<int>> vv; vv = {{1}, {2, 3}}; if (vv[1][1] != 3) return 70;
+    return 42;
+}
