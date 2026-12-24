@@ -784,8 +784,12 @@ struct TargetMaps {
     // and met again it taints the enclosing evaluation the same way.
     enum class Settled { InProgress, Undecided, Primary, Cut, Untrusted };
     // What the values in a specialisation's own arguments are, by
-    // `pick_fingerprint`; null while being computed and where it is a guess.
-    mutable std::unordered_map<std::string, NodePtr> pattern_values;
+    // `pick_fingerprint`; no list while being computed and where it is a guess.
+    struct PatternValues {
+        ArgumentValuesAnswer answer = ArgumentValuesAnswer::Guess;
+        NodePtr list;
+    };
+    mutable std::unordered_map<std::string, PatternValues> pattern_values;
     mutable std::unordered_map<std::string, Settled> settled_picks;
     // #2058 (round 3, G2) — every CUT counted (a slot whose fold the
     // depth bound or the retry cap stopped, a pick answered past the
@@ -2096,19 +2100,20 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     }
     const long undecided_type_picks = undecided_alias_pick_count();
     const ArgumentValues values = [&](Node& list, const Node& params) {
+        using Answer = ArgumentValuesAnswer;
         std::vector<const Node*> asked;
         for (const auto& c : list.children) asked.push_back(c.get());
         const std::string key = pick_fingerprint(primary_tdecl, asked);
         const auto known = maps.pattern_values.find(key);
         if (known != maps.pattern_values.end()) {
-            if (!known->second) return false;   // its own value, or a guess
+            if (!known->second.list) return known->second.answer;
             for (std::size_t i = 0; i < list.children.size(); ++i)
-                list.children[i] = deep_copy(*known->second->children[i]);
-            return true;
+                list.children[i] = deep_copy(*known->second.list->children[i]);
+            return Answer::Computed;
         }
         const int depth = maps.cur_inline_depth;
-        if (depth + 1 >= kMaxInlineDepth) return false;
-        maps.pattern_values[key] = nullptr;
+        if (depth + 1 >= kMaxInlineDepth) return Answer::Guess;
+        maps.pattern_values[key].answer = Answer::InProgress;
         const long untrusted = maps.untrusted_reads, cuts = maps.cut_picks;
         const long bounds = maps.bound_cuts, guesses = maps.guessed_primary_picks;
         const std::size_t size = list.children.size();
@@ -2120,9 +2125,12 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         maps.cut_picks = cuts;
         maps.bound_cuts = bounds;
         maps.guessed_primary_picks = guesses;
-        if (guess || list.children.size() != size) return false;
-        maps.pattern_values[key] = deep_copy(list);
-        return true;
+        auto& entry = maps.pattern_values[key];
+        entry.answer = Answer::Guess;
+        if (guess || list.children.size() != size) return Answer::Guess;
+        entry.answer = Answer::Computed;
+        entry.list = deep_copy(list);
+        return Answer::Computed;
     };
     const ArgumentValuesScope reads_values(values);
     spec_match =
@@ -2372,6 +2380,14 @@ const Declaration* template_of_named_class(const Node& tid, SymbolTable& st) {
     if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) return nullptr;
     const Node* leaf = head.children.back().get();
     const Node* qualifier = head.children[head.children.size() - 2].get();
+    // `Ot<int>::In::vt`, a flat path: the class is all in front of `vt`.
+    NodePtr path;
+    if (head.children.size() > 2) {
+        path = deep_copy(head);
+        path->children.pop_back();
+        path->resolved_decl = path->children.back() ? path->children.back()->resolved_decl : nullptr;
+        qualifier = path.get();
+    }
     if (!leaf || leaf->kind != NodeKind::NameRef || !qualifier
         || any_dependent_name_ref(*qualifier)
         || !st.member_variable_template_names.count(leaf->text)) return nullptr;
@@ -2402,6 +2418,13 @@ const Declaration* template_of_named_class(const Node& tid, SymbolTable& st) {
 }
 
 namespace {
+
+// The class around the class `s` is of.
+const Scope* class_scope_outside(const Scope* s) {
+    s = s->parent;
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    return s && s->kind == ScopeKind::Class ? s : nullptr;
+}
 
 // Pick the variable template a use site actually names. A qualified
 // spelling (`b::V`) beats the first-wins bare-name map when it names
@@ -2456,13 +2479,23 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     const Node* qualifier = head && head->kind == NodeKind::QualifiedName
             && head->children.size() >= 2
         ? head->children[head->children.size() - 2].get() : nullptr;
-    const Declaration* cls = qualifier && maps.st && qualifier->kind == NodeKind::TemplateId
-        ? pinned_template_decl(*qualifier) : nullptr;
+    // `C<int>::In::vt<2>` has classes in between.
+    std::size_t at = head && head->kind == NodeKind::QualifiedName && maps.st ? head->children.size() : 0;
+    const Declaration* cls = nullptr;
+    while (at > 1 && !cls) {
+        const Node* c = head->children[--at - 1].get();
+        cls = c && c->kind == NodeKind::TemplateId ? pinned_template_decl(*c) : nullptr;
+        if (!cls && (!c || c->kind != NodeKind::NameRef)) break;
+    }
     if (auto ait = maps.collected->var_templates_all.find(nm);
         cls && ait != maps.collected->var_templates_all.end() && ait->second.size() > 1) {
         for (const Node* td : ait->second) {
             const Declaration* d = maps.st->primary_for_template_decl(td);
             const Scope* home = d ? d->owning_scope : nullptr;
+            for (std::size_t k = head->children.size() - 2; k >= at && home; --k) {
+                home = home->owning_decl && home->owning_decl->name == head->children[k]->text
+                    ? class_scope_outside(home) : nullptr;
+            }
             if (home && home->kind == ScopeKind::Class && home->owning_decl
                 && home->owning_decl->template_decl_node == cls->template_decl_node) return td;
         }

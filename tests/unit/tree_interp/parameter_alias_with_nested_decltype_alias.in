@@ -1,0 +1,18 @@
+// An alias template whose target mentions another one, itself a member of a
+// `decltype`: a parameter of that type takes its argument.
+template <class T> T mk();
+template <class T> struct It { using dt = long; T* p; };
+template <class T> struct Vc { T d[2]{}; It<T> begin() { return {d}; } };
+template <class A, class B> struct Pr {};
+template <class R> using a1 = typename decltype(mk<R>().begin())::dt;
+template <class R> using b3 = int (*)(int, a1<R>);
+template <class R> int g3(R&, b3<R> x) { return x(1, 2); }
+int fn(int a, long b) { return a + b; }
+template <class R, class D = a1<R>> using b4 = Pr<R, D>;
+template <class R> int g4(R&, b4<R>) { return 4; }
+int main() {
+    Vc<int> v;
+    if (g3(v, fn) != 3) return 50;
+    if (g4(v, Pr<Vc<int>, long>{}) != 4) return 51;
+    return 42;
+}

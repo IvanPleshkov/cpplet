@@ -1,0 +1,13 @@
+// `Ot<int>::In::vt<2>` is the `vt` of the class `In`, whatever other member
+// classes have one of that name.
+template <class T> struct Ot {
+    template <class U> struct Im { template <int N> static constexpr int vt = N * sizeof(T) + sizeof(U) * 100; };
+    struct In { template <int N> static constexpr int vt = N * sizeof(T) + 1; };
+    struct Ix { template <int N> static constexpr int vt = N * sizeof(T) + 2; };
+};
+int main() {
+    if (Ot<int>::In::vt<2> != 9) return 50;
+    if (Ot<char>::Ix::vt<2> != 4) return 51;
+    if (Ot<short>::Ix::vt<1> != 4) return 52;
+    return 42;
+}

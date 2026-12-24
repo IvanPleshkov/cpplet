@@ -30,6 +30,40 @@ template <class T> struct en<true, T> { using type = T; };
 template <class T, class E = void> struct Sf { static constexpr int v = 1; };
 template <class X> struct Sf<X, typename en<Tr<X>::p>::type> { static constexpr int v = 2; };
 
+// The same for arguments that carry a value, and for values of other types.
+enum class Pol { lazy, eager };
+template <Pol P> struct Tag { static constexpr Pol p = P; };
+template <int N> struct Ti { static constexpr int n = N; };
+template <class T> struct Ot { struct In {}; };
+int g;
+template <class T> struct Et {
+    static constexpr int i = 3;
+    static constexpr const int* p = &i;
+    static constexpr double d = 1.5;
+    static constexpr int n = sizeof(T);
+    using tag = Tag<Pol::eager>;
+    using size = Ti<sizeof(T)>;
+    using next = Ti<n + 1>;
+    using in = typename Ot<T>::In;
+};
+template <class T, class P = typename Et<T>::tag> struct Bt { static constexpr int v = 1; };
+template <class X> struct Bt<X*> { static constexpr int v = 2; };
+template <class T, class P = typename Et<T>::size> struct Bs { static constexpr int v = 1; };
+template <class X> struct Bs<X*> { static constexpr int v = 2; };
+template <class T, class P = typename Et<T>::next> struct Bn { static constexpr int v = 1; };
+template <class X> struct Bn<X*> { static constexpr int v = 2; };
+template <class T, class P = typename Et<T>::in> struct Bi { static constexpr int v = 1; };
+template <class X> struct Bi<X*> { static constexpr int v = 2; };
+template <class T, Pol P = Et<T>::tag::p> struct Be { static constexpr int v = 1; };
+template <class X> struct Be<X*> { static constexpr int v = 2; };
+template <class T, const int* P = Et<T>::p> struct Bp { static constexpr int v = 1; };
+template <class X> struct Bp<X*> { static constexpr int v = 2; };
+template <class T, double D = Et<T>::d> struct Bd { static constexpr int v = 1; };
+template <class X> struct Bd<X*> { static constexpr int v = 2; };
+// A value that needs the specialisation being picked: the primary has it.
+template <class T, int N = 0> struct R5 { static constexpr int v = 5; };
+template <class T> struct R5<T, R5<T, 1>::v> { static constexpr int v = 6; };
+
 int main() {
     if (Box<int*>{}.go() != 20 || Box<int*, B>{}.go() != 20) return 50;
     if (Box<int*, A>{}.go() != 1 || Box<int>{}.go() != 1) return 51;
@@ -39,5 +73,13 @@ int main() {
     if (Dt<int*>::v != 2 || Dt<int*, long>::v != 1) return 55;
     if (var<int*> != 2 || var<int*, false> != 1) return 56;
     if (Sf<int*>::v != 2 || Sf<int>::v != 1 || Sf<int*, int>::v != 1) return 57;
+    if (Bt<int*>::v != 2 || Bt<int*, Tag<Pol::eager>>::v != 2 || Bt<int*, Tag<Pol::lazy>>::v != 1) return 58;
+    if (Bs<int*>::v != 2 || Bs<int*, Ti<sizeof(int*)>>::v != 2 || Bs<int*, Ti<77>>::v != 1) return 59;
+    if (Bn<int*>::v != 2 || Bn<int*, Ti<sizeof(int*) + 1>>::v != 2 || Bn<int*, Ti<sizeof(int*)>>::v != 1) return 60;
+    if (Bi<int*>::v != 2 || Bi<int*, Ot<int*>::In>::v != 2 || Bi<int*, Ot<int>::In>::v != 1) return 61;
+    if (Be<int*, Pol::eager>::v != 2 || Be<int*, Pol::lazy>::v != 1) return 62;
+    if (Bp<int*, &g>::v != 1) return 63;
+    if (Bd<int*, 1.5>::v != 2 || Bd<int*, 2.5>::v != 1) return 64;
+    if (R5<int, 5>::v != 6 || R5<int, 6>::v != 5) return 65;
     return 42;
 }

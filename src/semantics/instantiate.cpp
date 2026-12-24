@@ -7475,6 +7475,13 @@ void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
 
 namespace {
 
+bool names_member_of_decltype(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::DecltypeExpr) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_member_of_decltype(*c); });
+}
+
 void reduce_nested_aliases(Node& n, SymbolTable& st, int depth) {
     for (auto& c : n.children) {
         if (!c || c->kind == NodeKind::DecltypeExpr) continue;
@@ -7483,7 +7490,7 @@ void reduce_nested_aliases(Node& n, SymbolTable& st, int depth) {
             : c->kind == NodeKind::TemplateId
                 ? try_reduce_alias_template_id_impl(*c, st, depth + 1, false) : nullptr;
         // `ir<R>::dt` with `ir` a `decltype`: `decltype(…)::dt` has no reader.
-        if (r && !(n.kind == NodeKind::QualifiedName && r->kind == NodeKind::DecltypeExpr)) c = std::move(r);
+        if (r && !names_member_of_decltype(*r) && !(n.kind == NodeKind::QualifiedName && r->kind == NodeKind::DecltypeExpr)) c = std::move(r);
     }
 }
 
