@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -599,13 +600,12 @@ ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTabl
 bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTable& st,
                                  const Scope* scope, const Scope* param_scope);
 
-// [over.ics.user]: is the argument `arg` known to convert to the class of the
-// parameter declared `param`, or a reference to one, by exactly one of the
-// class's own converting constructors, a template included? Whether the
-// reference then binds is `reference_param_binding`'s question. False also
-// where nothing is known.
-bool converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
-                                  const Scope* scope, const Scope* param_scope);
+// [over.ics.user]: does the argument `arg` convert to the class of the parameter
+// declared `param`, or a reference to one, by exactly one of the class's own
+// converting constructors, a template included? Whether the reference then binds
+// is `reference_param_binding`'s question. No value: not known, or several do.
+std::optional<bool> converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
+                                                 const Scope* scope, const Scope* param_scope);
 
 // [conv.qual]/3 alone: do the cv-qualifiers of the pointer (pointer to
 // member, array) types `arg_type` and `param_type` rule a conversion out,

@@ -1,0 +1,38 @@
+// [over.best.ics], [over.ics.user]: a constructor whose class parameter no converting constructor
+// makes from the argument is not viable - `C1(long&&)` does not take an lvalue - and neither is
+// the copy constructor, which a class with a virtual base always has as a function.
+int k; long vl = 5; const int ci = 4;
+struct V0 {}; struct FromInt { int v; FromInt(int x) : v(x) {} };
+struct A : virtual V0 { int n; A(FromInt&& c) : n(c.v) {} A(long&&) : n(90) {} } ga{vl};
+struct B { int n; B(FromInt&& c) : n(c.v) {} B(long&) : n(6) {} B(const B&) : n(91) {} };
+struct RvLong { RvLong(long&&) {} }; struct Long { Long(long) {} };
+struct C { int n; C(RvLong&&) : n(1) {} C(Long) : n(2) {} };
+struct LvInt { LvInt(int&) {} }; struct CInt { CInt(const int&) {} };
+struct D { int n; D(const LvInt&) : n(1) {} D(CInt) : n(2) {} };
+struct E : virtual V0 { int n; E(FromInt, int) : n(7) {} E(long&&, int) : n(92) {} };
+struct F : A { F() : A(vl) {} F(int) : A{vl} {} };
+struct G { A a; G() : a(vl) {} G(int) : a{vl} {} };
+struct Expl { explicit Expl(int) {} }; struct H { int n; H(Expl) : n(93) {} H(...) : n(8) {} };
+struct Del { Del(int) = delete; Del(const char*) {} }; struct I { int n; I(const Del&) : n(3) {} I(int, int = 0) : n(4) {} };
+template <class T> struct Only { template <class U> requires (sizeof(U) == 1) Only(U) {} };
+struct J { int n; J(Only<int>) : n(1) {} J(Long) : n(2) {} };
+
+int main() {
+    if (ga.n != 5) return 50;
+    A a{vl}; if (a.n != 5) return 51;
+    A b(vl); if (b.n != 5) return 52;
+    A* p = new A(vl); if (p->n != 5) return 53;
+    delete p;
+    if (A(7L).n != 90) return 54;
+    B c(5L); if (c.n != 5) return 55;
+    B d(vl); if (d.n != 6) return 56;
+    C e(vl); if (e.n != 2) return 57;
+    D f{ci}; if (f.n != 2) return 58;
+    E g(vl, 1); if (g.n != 7) return 59;
+    F h, h1(1); if (h.n != 5 || h1.n != 5) return 60;
+    G i, i1(1); if (i.a.n != 5 || i1.a.n != 5) return 61;
+    H j(1); if (j.n != 8) return 62;
+    I l("x"), l1(1); if (l.n != 3 || l1.n != 4) return 63;
+    J m(2); if (m.n != 2) return 64;
+    return 42;
+}

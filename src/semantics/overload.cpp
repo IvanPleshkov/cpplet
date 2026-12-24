@@ -18296,15 +18296,20 @@ bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTabl
 }
 
 // See overload.h.
-bool converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
-                                  const Scope* scope, const Scope* param_scope) {
-    if (tree_has_dependent_name_ref(arg) || tree_has_dependent_name_ref(param)) return false;
+std::optional<bool> converting_constructor_takes(const Node& arg, const Node& param, SymbolTable& st,
+                                                 const Scope* scope, const Scope* param_scope) {
+    if (tree_has_dependent_name_ref(arg) || tree_has_dependent_name_ref(param)) return std::nullopt;
     const Node* target = &param;
     if (target->kind == NodeKind::ReferenceType && !target->children.empty() && target->children[0])
         target = target->children[0].get();
     const ListConversion c = copy_class_conversion(arg, *ast_helpers::peel_cv(target), st, scope,
                                                    param_scope, st.instance_registry());
-    return c.known && c.rank == kRankUserConversion && !c.error;
+    if (!c.known || c.error || (c.rank != kRankUserConversion && c.rank != kRankIncompat))
+        return std::nullopt;
+    if (c.rank == kRankUserConversion) return true;
+    // Nothing is refused for an argument whose type is not read.
+    const NodePtr type = infer_operand_type(arg, st, scope, st.instance_registry());
+    return type && !tree_has_dependent_name_ref(*type) ? std::optional<bool>(false) : std::nullopt;
 }
 
 // See overload.h.

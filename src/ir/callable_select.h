@@ -496,9 +496,10 @@ struct BindingVeto {
     // Is user parameter `arg_idx` of constructor `ctor` a class, or a
     // reference to one, that a converting constructor of its own, a template
     // included, makes from argument `arg_idx` ([over.ics.user])? The scorer
-    // sees the constructors that have a `Function` only.
-    virtual bool class_converts_from(const Function&, std::size_t) const {
-        return false;
+    // sees the constructors that have a `Function` only, and not whether a
+    // reference of theirs binds. `Refuses`: none is known to.
+    virtual BindingAnswer class_converts_from(const Function&, std::size_t) const {
+        return BindingAnswer::Unknown;
     }
     // The one of the constructors `tied` of `cls` that overload resolution
     // on the declarations selects, or null. The IR types have no cv, so two

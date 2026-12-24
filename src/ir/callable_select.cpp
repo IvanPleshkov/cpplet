@@ -3148,9 +3148,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                       + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)
                 : ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
                                    is_null_arg, is_const_arg);
-            if (s < 0 && allow_udc && veto && takes_class_from_non_class(*m, i, arg_types[i])
-                && veto->class_converts_from(*m, i)) {
-                s = 0;
+            if (allow_udc && veto && takes_class_from_non_class(*m, i, arg_types[i])) {
+                const BindingAnswer made = veto->class_converts_from(*m, i);
+                if (made == BindingAnswer::Refuses) s = -1;
+                else if (made == BindingAnswer::Binds && s < 0) s = 0;
             }
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5

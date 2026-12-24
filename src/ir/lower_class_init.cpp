@@ -6553,14 +6553,19 @@ int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
 }
 
 // Contract in callable_select.h.
-bool SemanticBindingVeto::class_converts_from(const Function& ctor, std::size_t i) const {
+callable_select::BindingAnswer SemanticBindingVeto::class_converts_from(const Function& ctor,
+                                                                       std::size_t i) const {
+    using callable_select::BindingAnswer;
     if (!st || i >= args.size() || !args[i] || i + 1 >= ctor.params.size()
         || !ctor.params[i + 1] || !ctor.owning_class || !ctor.owning_class->ast_back) {
-        return false;
+        return BindingAnswer::Unknown;
     }
     const Node* const pt = parameter_type(ctor, *ctor.params[i + 1]);
-    return pt && converting_constructor_takes(*args[i], *pt, *st, scope,
-                                              st->scope_for(ctor.owning_class->ast_back));
+    const std::optional<bool> takes = pt
+        ? converting_constructor_takes(*args[i], *pt, *st, scope,
+                                       st->scope_for(ctor.owning_class->ast_back))
+        : std::nullopt;
+    return !takes ? BindingAnswer::Unknown : *takes ? BindingAnswer::Binds : BindingAnswer::Refuses;
 }
 
 // Contract in callable_select.h. Only for a call with an argument of a class

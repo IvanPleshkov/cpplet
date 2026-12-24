@@ -859,7 +859,8 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
         return arg_idx < args.size() && args[arg_idx]
             && !ast_helpers::is_zero_literal(*args[arg_idx]);
     }
-    bool class_converts_from(const Function& ctor, std::size_t arg_idx) const override;
+    callable_select::BindingAnswer class_converts_from(const Function& ctor,
+                                                       std::size_t arg_idx) const override;
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
