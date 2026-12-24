@@ -1875,6 +1875,153 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
     return class_nothrow_destructible(cls, st, depth, KeywordId::Public, nothrow);
 }
 
+bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, int depth,
+                             bool constant, bool variant, const Declaration* user, bool* waits);
+
+// Has an object of class `cls` provably no initialization without arguments? Its default
+// constructor is missing ([class.default.ctor]/1), ambiguous, deleted, inaccessible, or,
+// implicit or defaulted on its first declaration, deleted by a subobject it cannot initialize
+// (/2). The object is a base (`is_base`) or a member of `user`, or stands alone (null).
+// `constant`: a const object, which a class without a user-provided default constructor
+// initializes only when it leaves no member without a value ([dcl.init.general]/8). `waits` is
+// set where the answer false may change: a specialization is not materialized yet.
+bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth, bool constant,
+                              const Declaration* user, bool is_base, bool* waits) {
+    const Node* const body = class_body_of(cls);
+    if (!body || depth > 32 || cls->is_template || cls->template_decl_node) return false;
+    const Scope* scope = cls->introduced_scope;
+    if (scope && scope->kind == ScopeKind::TemplateParams)
+        for (const Scope* child : scope->children)
+            if (child && child->kind == ScopeKind::Class) { scope = child; break; }
+    const auto leaf = [](std::string_view name) {   // `H` of the instance `n::H<n::A>`
+        name = name.substr(0, name.find('<'));
+        const std::size_t at = name.rfind("::");
+        return at == std::string_view::npos ? name : name.substr(at + 2);
+    };
+    bool declared = false, befriends = false, plain_choice = false;
+    const Node* chosen = nullptr;
+    KeywordId access = default_member_access(*body), chosen_access = access;
+    for (const auto& child : body->children) {
+        if (!child) continue;
+        if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
+        const Node* const modified = child->kind == NodeKind::TemplateDecl && !child->children.empty()
+            ? child->children.back().get() : child.get();
+        if (user && modified && modified->kind == NodeKind::DeclModifierList
+            && std::any_of(modified->children.begin(), modified->children.end(), [](const NodePtr& k) {
+                   return k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Friend;
+               })) {
+            const Node* const who = modified->children.back().get();
+            const bool function = who && (who->kind == NodeKind::FuncDecl || who->kind == NodeKind::FuncDef);
+            const std::string_view name = who && who->kind == NodeKind::ClassDecl && !who->children.empty()
+                    && who->children[0] && who->children[0]->kind == NodeKind::NameRef
+                ? std::string_view(who->children[0]->text) : std::string_view();
+            // A friend spelled in another way may be `user`.
+            befriends = befriends || (!function && (name.empty() || name == leaf(user->name)));
+        }
+        const Node* const fn = peel_member(child.get());
+        if (!fn) continue;
+        const bool pattern = fn->kind == NodeKind::TemplateDecl;
+        const Node* const plain = pattern ? template_wrapped_decl(*fn) : fn;
+        if (!plain || !is_ctor_node(*plain)) continue;
+        declared = true;
+        bool needs_argument = false, viable = true, simple = !pattern;
+        for (const auto& c : plain->children) {
+            if (c && c->kind == NodeKind::ParamList)
+                simple = simple && std::none_of(c->children.begin(), c->children.end(), [](const NodePtr& p) {
+                    return p && p->kind != NodeKind::ParamDecl;
+                });
+            if (c && c->kind == NodeKind::ParamList)
+                needs_argument = std::any_of(c->children.begin(), c->children.end(), [](const NodePtr& p) {
+                    return p && p->kind == NodeKind::ParamDecl && !p->is_pack && p->children.size() < 3
+                        && !(p->children.size() == 1 && p->children[0]
+                             && p->children[0]->kind == NodeKind::BuiltinType
+                             && p->children[0]->keyword_id == KeywordId::Void);
+                });
+            if (c && c->kind == NodeKind::RequiresClause && !needs_argument) {
+                if (pattern || c->children.empty() || !c->children[0]) return false;
+                const ConstraintResult holds = evaluate_constraint(*c->children[0], {}, {}, st, scope);
+                if (holds.undecided) {
+                    if (waits) *waits = true;
+                    return false;
+                }
+                viable = holds.satisfied;
+                simple = false;
+            }
+        }
+        if (needs_argument || !viable) continue;
+        // Two that take no argument are ambiguous, unless one is a template or constrained.
+        if (chosen && plain_choice && simple) return true;
+        if (pattern || chosen) return false;
+        plain_choice = simple;
+        chosen = plain;
+        chosen_access = access;
+    }
+    if (declared && !chosen) return true;
+    if (chosen) {
+        if (chosen->is_deleted) return true;
+        if (!befriends && (chosen_access == KeywordId::Private
+                           || (chosen_access == KeywordId::Protected && !is_base))) return true;
+        if (!chosen->is_defaulted) return false;
+    }
+    for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
+        if (!base || base == cls) continue;
+        if (waits && base->template_decl_node) *waits = true;
+        if (class_lacks_default_init(base, st, depth + 1, constant, cls, /*is_base=*/true, waits)) return true;
+    }
+    const std::function<bool(const Node&, bool)> members_lack = [&](const Node& in, bool is_union) {
+        std::vector<DataMember> members;
+        collect_data_members(in, members);
+        const auto has_initializer = [](const Node& field) {
+            const std::size_t at = field.kind == NodeKind::BitFieldDecl ? 3 : 2;
+            return field.children.size() > at && field.children[at];
+        };
+        // At most one variant member has an initializer, and then no other is initialized.
+        if (is_union && std::any_of(members.begin(), members.end(),
+                                    [&](const DataMember& m) { return m.decl && has_initializer(*m.decl); }))
+            return false;
+        for (const DataMember& m : members)
+            if (m.decl && !m.decl->children.empty() && m.decl->children[0] && !has_initializer(*m.decl)
+                && type_lacks_default_init(*m.decl->children[0], st, scope, depth + 1, constant, is_union, cls,
+                                           waits)) return true;
+        for (const auto& child : in.children) {
+            const Node* const n = child ? peel_member(child.get()) : nullptr;
+            if (n && n->kind == NodeKind::ClassDecl && !n->children.empty() && n->children[0]
+                && n->children[0]->kind == NodeKind::ClassBody
+                && members_lack(*n->children[0], n->keyword_id == KeywordId::Union)) return true;
+        }
+        return false;
+    };
+    return members_lack(*body, cls->ast_node->keyword_id == KeywordId::Union);
+}
+
+// The same for a subobject or object of any type. `variant`: a member of a union, whose
+// default constructor must be trivial.
+bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, int depth,
+                             bool constant, bool variant, const Declaration* user, bool* waits) {
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (!t || t->children.empty() || !t->children[0]) break;
+        if (t->kind == NodeKind::QualifiedType) constant = constant || t->keyword_id == KeywordId::Const;
+        else if (t->kind != NodeKind::ArrayType) break;
+        t = t->children[0].get();
+    }
+    if (!t) return false;
+    switch (t->kind) {
+    case NodeKind::ReferenceType: return true;
+    case NodeKind::PointerType: case NodeKind::MemberPointerType: return constant && !variant;
+    case NodeKind::BuiltinType:
+        return constant && !variant && t->keyword_id != KeywordId::Auto;
+    default: break;
+    }
+    if (classify(*t, st, const_cast<Scope*>(scope)).kind == ClassFlavour::Enum) return constant && !variant;
+    const Declaration* const cls = class_instance_for_type(*t, st, scope, st.instance_registry());
+    if (waits && names_template_specialization(*t) && (!cls || cls->template_decl_node)) *waits = true;
+    if (!cls || cls->is_dependent || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) return false;
+    return class_lacks_default_init(cls, st, depth, constant, user, /*is_base=*/false, waits)
+        || (variant && default_ctor_trivial(*t, st, scope) == false);
+}
+
 // Collect the whole transitive base list (with repeats) so
 // [class.prop]/3.5 — "at most one base class subobject of any given
 // type" — can reject a non-virtual diamond.
@@ -2480,6 +2627,11 @@ QualConv qualification_convertible(const Node* from, const Node* to,
 enum class Invocable { No, Yes, Undecided };
 
 }  // namespace
+
+std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,
+                                        bool nothrow) {
+    return type_nothrow_destructible(type, st, scope, 0, false, nothrow);
+}
 
 bool base_provably_ambiguous(const Declaration* derived,
                               const Declaration* base) {
@@ -5497,12 +5649,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (constructor == false) return make_bool_lit(false, call);
         }
+        if (!undecided && value && ctor_args.empty()) {
+            bool waits = false;
+            if (type_lacks_default_init(*target, st, enclosing_scope, 0, false, false, nullptr, &waits))
+                return make_bool_lit(false, call);
+            if (waits && !t_final_fold) return nullptr;
+        }
         // The variable `T t(args...);` is destroyed too ([meta.unary.prop]/9).
-        if (!undecided && value && nothrow) {
+        if (!undecided && value) {
             const std::optional<bool> destroys =
-                type_nothrow_destructible(*target, st, enclosing_scope, 0, false);
+                type_nothrow_destructible(*target, st, enclosing_scope, 0, false, nothrow);
             if (destroys == false) return make_bool_lit(false, call);
-            if (!destroys && !t_final_fold) return nullptr;
+            if (!destroys && nothrow && !t_final_fold) return nullptr;
         }
         return undecided ? nullptr : make_bool_lit(value, call);
     }

@@ -14,6 +14,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -3877,6 +3878,8 @@ struct IndexedDecl {
     bool in_class = false;
 };
 
+bool arity_admits(const Node& fn, std::size_t nargs);
+
 class NoexceptIndex {
 public:
     NoexceptIndex(const Node& root, SymbolTable* st) : st_(st) {
@@ -3898,6 +3901,11 @@ public:
     // Does some indexed variable carry this name?
     bool names_variable(std::string_view name) const {
         return variable_names_.count(std::string(name)) != 0;
+    }
+
+    // Is this the name of a class whose default constructor is implicit or defaulted?
+    bool names_class_without_specification(std::string_view name) const {
+        return implicit_default_.count(std::string(name)) != 0;
     }
 
     // Every destructor of a class spelled `class_name`, or null.
@@ -3961,6 +3969,20 @@ private:
             if (const Scope* s = st_->scope_for(&n)) scope = s;
         }
         const Node* template_params = template_decl ? template_decl->children[0].get() : nullptr;
+        if (n.kind == NodeKind::ClassDecl && n.children.size() >= 2 && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            for (const auto& body : n.children) {
+                if (!body || body->kind != NodeKind::ClassBody) continue;
+                const bool written = std::any_of(body->children.begin(), body->children.end(), [](const NodePtr& m) {
+                    const Node* fn = m.get();
+                    while (fn && (fn->kind == NodeKind::DeclModifierList || fn->kind == NodeKind::TemplateDecl))
+                        fn = fn->children.empty() ? nullptr : fn->children.back().get();
+                    return fn && (fn->kind == NodeKind::CtorDecl || fn->kind == NodeKind::CtorDef)
+                        && !fn->is_defaulted && arity_admits(*fn, 0);
+                });
+                if (!written) implicit_default_.insert(std::string(n.children[0]->text));
+            }
+        }
         if (is_named_function_decl(n.kind)) {
             std::string_view name = declared_name(n);
             if (!name.empty()) {
@@ -4111,6 +4133,7 @@ private:
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_destructor_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
     std::unordered_set<std::string> variable_names_;
+    std::unordered_set<std::string> implicit_default_;
     std::unordered_set<std::string> function_alias_names_;   // #3026
 };
 
@@ -4306,7 +4329,8 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
 }
 
 // What evaluating an operand may do, as far as the index can tell.
-enum class Throws { No, Yes, Undecided };
+// `Later`: the instance of a class template says, which a later fold will find.
+enum class Throws { No, Yes, Undecided, Later };
 
 // The function type a call through an object of declared type `t` goes
 // through: `t` itself, or the function type a pointer or reference to
@@ -4353,6 +4377,7 @@ const Declaration* call_operator_of(const Node& callee, SymbolTable& st, const S
 
 Throws merge(Throws a, Throws b) {
     if (a == Throws::Yes || b == Throws::Yes) return Throws::Yes;
+    if (a == Throws::Later || b == Throws::Later) return Throws::Later;
     if (a == Throws::Undecided || b == Throws::Undecided) return Throws::Undecided;
     return Throws::No;
 }
@@ -4617,7 +4642,33 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             }
         }
     }
+    if (callee.kind == NodeKind::MemberAccess && callee.is_destructor_name) {
+        if (!st) return Throws::Undecided;
+        const NodePtr type = destroyed_type(callee, *st, scope);
+        const std::optional<bool> nothrow = type ? destructor_callable(*type, *st, scope, true) : std::nullopt;
+        if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
+        return settle ? Throws::No : Throws::Undecided;
+    }
     if (name.empty()) return Throws::No;
+    // `T(x)`: the constructor that the arguments select. That of `T()` may be implicit, or
+    // defaulted on its first declaration: what the constructors of the bases and members and
+    // the initializers do ([except.spec]/7).
+    if (call.children.size() == 2 && call.children[1]
+        && (callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
+            || callee.kind == NodeKind::TemplateId)) {
+        if (!st && call.children[1]->children.empty() && index.names_class_without_specification(name))
+            return Throws::Undecided;
+        bool waits = false;
+        const std::optional<bool> nothrow = st
+            ? construction_nothrow(callee, *call.children[1], *st, scope, &waits) : std::nullopt;
+        if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
+        if (waits && !settle) return Throws::Undecided;
+        const auto* const constructors = waits ? index.lookup(name) : nullptr;
+        if (constructors && call.children[1]->children.empty()
+            && std::any_of(constructors->begin(), constructors->end(), [](const IndexedDecl& d) {
+                   return d.fn->is_defaulted && !exception_spec_of(*d.fn) && !d.fn->is_noexcept
+                       && arity_admits(*d.fn, 0); })) return Throws::Later;
+    }
     const auto* indexed = index.lookup(name);
     if (!indexed) return Throws::No;
     // #2872 — `std::invoke(…)` names a namespace member, so a class's
@@ -4857,6 +4908,25 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
     return out;
 }
 
+// Does `n` hold an operator or a cast that calls a function if an operand is of class type?
+bool calls_by_type(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+    case NodeKind::DecltypeExpr:
+        return false;
+    case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::SubscriptExpr:
+    case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr:
+        if (std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+                return c && (c->kind == NodeKind::NameRef || c->kind == NodeKind::QualifiedName
+                             || c->kind == NodeKind::CallExpr || c->kind == NodeKind::MemberAccess
+                             || c->kind == NodeKind::TemplateId); })) return true;
+        break;
+    default:
+        break;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && calls_by_type(*c); });
+}
+
 // The value of `noexcept(operand)`, or nullopt while it waits on an
 // undecided specification. `settle` turns that wait into `false`: the
 // answer a condition nobody could evaluate has always given (it reads
@@ -4866,7 +4936,15 @@ std::optional<bool> noexcept_value(const Node& noexcept_expr,
                                    const NoexceptIndex& index,
                                    SymbolTable* st, const Scope* scope, bool settle) {
     if (noexcept_expr.children.empty() || !noexcept_expr.children[0]) return true;
-    const Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, scope, settle);
+    Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, scope, settle);
+    // An operator, a conversion or a constructor may be a function: the types say which.
+    if (t == Throws::No && !st && calls_by_type(*noexcept_expr.children[0])) t = Throws::Undecided;
+    if (t == Throws::No && st) {
+        const Scope* const at = st->scope_for(noexcept_expr.children[0].get());
+        if (expression_proven_throwing(*noexcept_expr.children[0], *st, at ? at : scope, at ? at : scope))
+            t = Throws::Yes;
+    }
+    if (t == Throws::Later) return std::nullopt;
     if (t == Throws::Undecided) {
         if (!settle) return std::nullopt;
         return false;
@@ -5233,6 +5311,10 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     const NoexceptIndex index(*root, &st);
     fold_noexcept_operator_rec(*holder, index, &st, scope, settle, nullptr);
     return evaluate_exception_condition(*holder->children[0], st, scope);
+}
+
+bool new_expression_may_throw(const Node& expr, SymbolTable& st, const Scope* scope) {
+    return expr.kind == NodeKind::NewExpr && new_may_throw(expr, &st, scope) == Throws::Yes;
 }
 
 bool value_initialization_known_throwing(const Node& operand, SymbolTable& st) {

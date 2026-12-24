@@ -1748,6 +1748,21 @@ ConstraintResult eval_requires_expr(const Node& re,
     well_formed = [&](const Node& e) -> bool {
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
         if (e.kind == NodeKind::TemplateId && class_constraints_fail(e, st, eval_scope)) return false;
+        // `t.~T()` calls the destructor of a class, and none for a scalar ([expr.prim.id.dtor]).
+        if (e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0]
+            && e.children[0]->is_destructor_name && !e.children[0]->children.empty()
+            && e.children[0]->children[0]) {
+            if (!well_formed(*e.children[0]->children[0])) return false;
+            const NodePtr type = destroyed_type(*e.children[0], st, eval_scope);
+            if (!type) return true;
+            if (type->kind == NodeKind::ArrayType || type->kind == NodeKind::FunctionType) return false;
+            const std::optional<bool> callable = semantics::destructor_callable(*type, st, eval_scope, false);
+            if (!callable) req_undecided = true;
+            // From inside a class a destructor that is not public may be accessible.
+            bool in_class = false;
+            for (const Scope* c = access_scope; c && !in_class; c = c->parent) in_class = c->kind == ScopeKind::Class;
+            return callable != false || in_class;
+        }
         if ((e.kind == NodeKind::CallExpr || e.kind == NodeKind::QualifiedName)
             && !e.children.empty() && e.children[0]
             && (e.children[0]->kind == NodeKind::TemplateId
@@ -3597,7 +3612,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // its reading of members and initialisers are not
                 // trusted here.
                 if (sub_e.ok && sub_e.tree
-                    && semantics::value_initialization_known_throwing(*sub_e.tree, st)) {
+                    && (semantics::value_initialization_known_throwing(*sub_e.tree, st)
+                        || expression_proven_throwing(*sub_e.tree, st, eval_scope, definition_scope))) {
                     return {false, body.children[k].get()};
                 }
                 ++k;

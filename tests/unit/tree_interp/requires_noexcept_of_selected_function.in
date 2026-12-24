@@ -1,0 +1,45 @@
+// A compound requirement `{ e } noexcept` asks the function that overload resolution selects,
+// the conversions of its arguments and the constructor and destructor that `e` runs
+// ([expr.prim.req.compound]/1, [expr.unary.noexcept]).
+template <class T> T dv() noexcept;
+struct Plain { int x; };
+struct Copies { Copies(); Copies(int); Copies(const Copies&); };
+struct Quiet { operator int() const noexcept { return 1; } };
+struct Loud { operator int() const { return 1; } };
+struct Dtor { ~Dtor() noexcept(false); };
+struct Call { int operator()(int) const noexcept; int operator()(char*) const; };
+
+template <class T> void by_ref(const T&) noexcept;
+template <class T> void by_ref(T&);
+void by_value(Copies) noexcept;
+void takes_int(int) noexcept;
+void takes_int(char*);
+
+template <class T> concept CallsConst = requires { { by_ref(dv<const T&>()) } noexcept; };
+template <class T> concept CallsMutable = requires { { by_ref(dv<T&>()) } noexcept; };
+template <class T> concept Copied = requires { { by_value(dv<const T&>()) } noexcept; };
+template <class T> concept Converted = requires { { takes_int(dv<T>()) } noexcept; };
+template <class T> concept Cast = requires { { static_cast<int>(dv<T>()) } noexcept; };
+template <class T> concept Made = requires { { T() } noexcept; };
+template <class T> concept Copy = requires { { T(dv<const T&>()) } noexcept; };
+template <class T> concept Called = requires(const Call& c) { { c(dv<T>()) } noexcept; };
+template <class T> concept Destroyed = requires(T& t) { { t.~T() } noexcept; };
+template <class T> concept Destroys = requires(T& t) { t.~T(); };
+
+int main() {
+    if (!CallsConst<Copies>) return 50;
+    if (CallsMutable<Copies>) return 51;
+    if (Copied<Copies>) return 52;
+    if (!Converted<int> || !Converted<Quiet>) return 53;
+    if (Converted<Loud> || Converted<char*>) return 54;
+    if (!Cast<Quiet> || Cast<Loud>) return 55;
+    if (!Made<Plain> || Made<Copies>) return 56;
+    if (!Copy<Plain> || Copy<Copies>) return 57;
+    if (!Called<int> || Called<char*>) return 58;
+    if (!Destroyed<Plain> || Destroyed<Dtor>) return 59;
+    if (!Destroys<Plain> || !Destroys<Dtor> || !Destroys<int>) return 60;
+    // The operator of noexcept agrees.
+    if (!noexcept(by_ref(dv<const Copies&>())) || noexcept(by_ref(dv<Copies&>()))) return 61;
+    if (noexcept(Dtor())) return 62;
+    return 42;
+}

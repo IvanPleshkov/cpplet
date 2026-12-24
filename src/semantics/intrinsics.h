@@ -146,6 +146,11 @@ std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
 // Is this the last fold of the pipeline? What it cannot read stays unread.
 bool in_final_fold();
 
+// Is the destructor of `type` accessible from everywhere and not deleted ([class.dtor]), and,
+// with `nothrow`, known not to throw? True for a scalar; null where the class is not known yet.
+std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,
+                                        bool nothrow);
+
 // Shared public, unambiguous derived-to-base conversion proof.
 bool derived_to_base_convertible(const Declaration* derived,
                                  const Declaration* base);

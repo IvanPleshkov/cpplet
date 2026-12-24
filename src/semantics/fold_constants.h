@@ -526,6 +526,9 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
 // "satisfied".
 bool value_initialization_known_throwing(const Node& operand, SymbolTable& st);
 
+// Does the new-expression `expr` call an allocation function that may throw ([expr.new]/10)?
+bool new_expression_may_throw(const Node& expr, SymbolTable& st, const Scope* scope);
+
 // Walks the AST and drops the dead branch of every `if constexpr`
 // whose condition folds to a literal. The IfStmt (marked at parse
 // time with `keyword_id == Constexpr`) is replaced in its parent's

@@ -438,7 +438,29 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
                                            const Scope* definition_scope = nullptr,
-                                           bool* waits = nullptr);
+                                           bool* waits = nullptr, bool throwing = false);
+
+// The type of the object that `x.~T` or `p->~T` destroys, null when it is not known.
+NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope* scope);
+
+// Is the unevaluated `expr` provably potentially-throwing ([except.spec]/6): does it hold a
+// throw-expression, or a call, an operator or an initialization that selects a function which
+// may throw? The parameters are those of `call_provably_has_no_viable_candidate`, which with
+// `throwing` answers whether the best viable function is deleted, may throw, or does not exist.
+bool expression_proven_throwing(const Node& expr, SymbolTable& st, const Scope* scope,
+                                const Scope* definition_scope);
+
+// Does the initialization of an object of the class `type` from the expressions of `list`, with
+// the destruction of the object, call no function that may throw? Null for any other type and
+// where it is not known; `waits` as below.
+std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
+                                         const Scope* scope, bool* waits);
+
+// Does `T()` for a class whose default constructor is implicit or defaulted on its first
+// declaration call no function that is known to throw? Null for any other type, and, with
+// `waits` set, while a part of the class is not known yet.
+std::optional<bool> default_construction_nothrow(const Node& type, SymbolTable& st, const Scope* scope,
+                                                 bool* waits);
 
 // #2790 — `e(args)` where `e` is an EXPRESSION of object type (a
 // variable, a cast, a temporary — not a function name) whose type can
@@ -662,7 +684,7 @@ ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_t
 // ill-formed. Unknown implicit special-member competition stays unjudged.
 bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
-                                 const Scope* access_from = nullptr);
+                                 const Scope* access_from = nullptr, bool throwing = false);
 
 // #2786 — `expr` (not its subexpressions) provably selects a DELETED
 // function, so it is ill-formed ([dcl.fct.def.delete]/2) and every
@@ -677,8 +699,9 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 // operands. `=` is decided by `assignment_provably_deleted`. False = well-formed or unknown.
 // With `access_from`, the scope the requirement is written in, a member not accessible
 // from there counts as a deleted one, comparisons included.
-bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st,
-                                         const Scope* scope, const Scope* access_from = nullptr);
+// With `throwing`, so does one that may throw.
+bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
+                                         const Scope* access_from = nullptr, bool throwing = false);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it

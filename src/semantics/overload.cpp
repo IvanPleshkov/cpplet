@@ -1515,6 +1515,16 @@ int param_count_min(const Declaration& decl) {
     return static_cast<int>(params.size()) - trailing_defaults;
 }
 
+// The number of arguments without which `ctor` cannot be called: a parameter pack takes none.
+std::size_t ctor_needs_arguments(const Declaration& ctor) {
+    const Node* const list = ctor.ast_node && ctor.ast_node->children.size() >= 2 ? ctor.ast_node->children[1].get()
+                                                                                  : nullptr;
+    if (!list || list->kind != NodeKind::ParamList) return 0;
+    return static_cast<std::size_t>(std::count_if(list->children.begin(), list->children.end(), [](const NodePtr& p) {
+        return p && p->kind == NodeKind::ParamDecl && !p->is_pack && p->children.size() < 3;
+    }));
+}
+
 // A candidate callable with exactly ONE argument: it has a first
 // parameter and every later parameter carries a default argument —
 // the arity half of a converting constructor ([class.conv.ctor]) and
@@ -20361,6 +20371,10 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
     return EnumOperatorReading::Builtin;
 }
 
+static std::optional<bool> initialization_nothrow(const Node& to, const Scope* to_scope,
+                                                  const std::vector<const Node*>& values, SymbolTable& st,
+                                                  const Scope* scope, bool copy_init);
+
 namespace {
 
 // Is `base`, a class or an instance of a class template, an accessible and
@@ -24465,8 +24479,9 @@ bool probe_assign(const Node& target_type, const Node& source_type, SymbolTable&
 bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
                            SymbolTable& st, bool* undecided);
 
-bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unproven,
-                              bool* undecided);
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided);
+const Node* member_initializer(const Node& field);
+bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits);
 
 // #2955 — a copy / move constructor or assignment operator defaulted on
 // its first declaration WITHOUT a noexcept-specifier: its exception
@@ -25282,7 +25297,7 @@ bool probe_construct(const Node& target_type,
             }
         }
         if (arg_types.empty())
-            return !require_nothrow || implicit_default_nothrow(cls_decl, st, /*unproven=*/true, undecided);
+            return !require_nothrow || implicit_default_nothrow(cls_decl, st, undecided);
         // #2057 — parenthesized aggregate initialization has one
         // argument per direct element, without brace elision. Reuse the
         // shared field walk and conversion ranking for plain aggregates.
@@ -25349,7 +25364,12 @@ bool probe_construct(const Node& target_type,
             const Node& ft = *field->children[0];
             const std::size_t a = nb + i;
             if (a >= arg_types.size()) {
-                if (field->children.size() >= 3) continue; // NSDMI
+                if (member_initializer(*field)) {
+                    bool waits = false;
+                    if (require_nothrow && member_initializer_throws(*fields[i], st, &waits)) return false;
+                    if (waits && undecided && !semantics::in_final_fold()) *undecided = true;
+                    continue;
+                }
                 if (probe_ref_shape(ft).is_ref) return false;
                 if (!probe_construct(ft, {}, st, fields[i]->owning_scope,
                                      require_trivial, require_nothrow, false))
@@ -25400,6 +25420,13 @@ bool probe_construct(const Node& target_type,
                                         /*copy_init=*/true, nullptr, undecided))
                     return false;
             }
+            // The constructor or the conversion function that makes the element may throw.
+            bool unread = false;
+            if (require_nothrow
+                && probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
+                && !unread
+                && !probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, true, true, nullptr, &unread)
+                && !unread) return false;
         }
         return true;
     }
@@ -25431,9 +25458,15 @@ bool probe_construct(const Node& target_type,
             if (!ctor->ast_node || ctor_param_count(*ctor) == 0) continue;
             const Node* p0 = ctor_param_type_at(*ctor, 0);
             const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
-            if (!d0 || !probe_ref_shape(*p0).is_ref) return false;
-            if (probe_leaf_name(*d0) != cls_decl->name
-                && probe_resolve_class_decl(*d0, st, scope) != cls_decl) return false;
+            if (d0 && probe_ref_shape(*p0).is_ref
+                && (probe_leaf_name(*d0) == cls_decl->name
+                    || probe_resolve_class_decl(*d0, st, scope) == cls_decl)) continue;
+            // Another constructor is a candidate only if it can take the argument.
+            bool waits = false;
+            if (!d0 || arg_types.size() != 1
+                || (ctor_needs_arguments(*ctor) <= 1
+                        && (can_construct_type(*p0, {arg_types[0]}, st, ctor->owning_scope, false, false,
+                                               /*copy_init=*/true, &waits) || waits))) return false;
         }
         const Declaration* conversion = nullptr;
         NodePtr result;
@@ -25632,7 +25665,7 @@ bool probe_construct(const Node& target_type,
                 bool ctor_undecided = false;
                 if (ok && require_nothrow && !ctor->is_deleted
                     && !(ctor_param_count(*ctor) == 0 && defaulted_without_exception_spec(*ctor->ast_node)
-                             ? implicit_default_nothrow(cls_decl, st, /*unproven=*/false, &ctor_undecided)
+                             ? implicit_default_nothrow(cls_decl, st, &ctor_undecided)
                              : function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope,
                                                    &ctor_undecided))) {
                     ok = false;
@@ -25674,9 +25707,7 @@ bool probe_construct(const Node& target_type,
     std::vector<const Declaration*> candidates;
     for (const Declaration* ctor : converting) {
         if (copy_init && ctor->is_explicit) continue;
-        // Whether the argument's conversion throws is not read here.
-        if ((copy_init || require_nothrow)
-            && !(decl_has_c_ellipsis(*ctor) && ctor_param_count(*ctor) == 0)) continue;
+        if (copy_init && !(decl_has_c_ellipsis(*ctor) && ctor_param_count(*ctor) == 0)) continue;
         // The class's own copy / move constructor was asked above.
         const Node* p0 = ctor_param_type_at(*ctor, 0);
         const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
@@ -25698,9 +25729,19 @@ bool probe_construct(const Node& target_type,
                                 st.instance_registry(), &probe);
     if (probe.undecided && undecided) *undecided = true;
     const Declaration* winner = pick.concrete;
-    return winner && !probe.ambiguous && !winner->is_deleted && !probe_inaccessible(*winner)
-        && (!require_nothrow || function_is_nothrow(*winner->ast_node, st,
-                                                    winner->owning_scope, undecided));
+    if (!winner || probe.ambiguous || winner->is_deleted || probe_inaccessible(*winner)) return false;
+    if (!require_nothrow) return true;
+    if (!function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided)) return false;
+    // The conversions of the arguments run too.
+    for (std::size_t i = 0; i < arg_types.size() && i < ctor_param_count(*winner); ++i) {
+        const Node* const p = ctor_param_type_at(*winner, i);
+        bool waits = false;
+        const bool nothrow = p && can_construct_type(*p, {arg_types[i]}, st, winner->owning_scope, false, true,
+                                                     /*copy_init=*/true, &waits);
+        if (waits && undecided) *undecided = true;
+        if (!nothrow) return false;
+    }
+    return true;
 }
 
 bool probe_assign(const Node& target_type,
@@ -26461,12 +26502,40 @@ std::vector<const Declaration*> default_initialized_members(const Declaration* c
     return out;
 }
 
+const Node* member_initializer(const Node& field) {
+    const std::size_t at = field.kind == NodeKind::BitFieldDecl ? 3 : 2;
+    return field.children.size() > at ? field.children[at].get() : nullptr;
+}
+
+// Does the default member initializer of `member` provably call a function that may throw? The
+// constructor or the conversion that takes the value is part of it.
+bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits) {
+    const Node* const init = member_initializer(*member.ast_node);
+    if (!init) return false;
+    const bool list = init->kind == NodeKind::InitList;
+    std::vector<const Node*> values;
+    if (list) for (const auto& c : init->children) values.push_back(c.get());
+    else values.push_back(init);
+    for (const Node* value : values) {
+        if (!value) return false;
+        if (initializer_proven_nothrow(*value, st, member.owning_scope, waits)) continue;
+        Node question;
+        question.kind = NodeKind::NoexceptExpr;
+        question.start_loc = value->start_loc;
+        question.end_loc = value->end_loc;
+        question.children.push_back(deep_copy(*value));
+        if (semantics::evaluate_instance_exception_condition(question, st, member.owning_scope) == false) return true;
+    }
+    const Node& type = *member.ast_node->children[0];
+    return type.kind != NodeKind::ArrayType
+        && initialization_nothrow(type, member.owning_scope, values, st, member.owning_scope, !list) == false;
+}
+
 // The implicit default constructor of `cls`, or one defaulted on its first
 // declaration, throws exactly when the constructor of a base or member or the
-// initializer of a member may ([except.spec]/7). `unproven` is the answer where
-// a part cannot be read.
-bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unproven,
-                              bool* undecided) {
+// initializer of a member may ([except.spec]/7). False is a proof: a part that
+// cannot be read counts as one that does not throw.
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided) {
     if (!cls) return false;
     static thread_local int depth = 0;
     if (depth >= 16) {
@@ -26480,7 +26549,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
     } guard(depth);
     // What cannot be read yet is asked again; the last fold answers.
     const auto unread = [&] {
-        if (semantics::in_final_fold()) return unproven;
+        if (semantics::in_final_fold()) return true;
         if (undecided) *undecided = true;
         return false;
     };
@@ -26495,7 +26564,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         const Node* core = ast_helpers::peel_cv(t);
         // A reference or a const scalar needs an initializer ([class.default.ctor]/2).
         if (core && (core->kind == NodeKind::ReferenceType
-                     || (core != t && core->kind == NodeKind::BuiltinType))) return unproven;
+                     || (core != t && core->kind == NodeKind::BuiltinType))) return true;
         // A specialisation without an instance says nothing yet.
         const Node* named = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, st.instance_registry()));
         if (named && (named->kind == NodeKind::TemplateId || qualified_name_has_template_id(*named))
@@ -26504,26 +26573,29 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         bool waits = false;
         if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
         if (waits) return unread();
-        return unproven && !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
-    };
-    const auto throws = [&](const Node& value, const Scope* scope) {
-        Node question;
-        question.kind = NodeKind::NoexceptExpr;
-        question.start_loc = value.start_loc;
-        question.end_loc = value.end_loc;
-        question.children.push_back(deep_copy(value));
-        const auto no = semantics::evaluate_instance_exception_condition(question, st, scope);
-        if (no == false) return true;
-        // Nothing seen that throws is no proof: an operator or a conversion may be a function.
-        bool waits = false;
-        if (initializer_proven_nothrow(value, st, scope, &waits)) return false;
-        return waits ? !unread() : !unproven;
+        return !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
     };
     // `Declaration::bases` holds the template of a base that is a specialisation.
     const auto bases = concrete_member_bases(cls, st, st.instance_registry());
     if (!verdict_bases_known(*cls, &bases) && !unread()) return false;
     for (const Declaration* base : bases) {
         if (!base || base->template_decl_node) continue;
+        // The derived class may call a protected constructor, which no trait may.
+        const Declaration* own = nullptr;
+        bool one = true;
+        for (const Declaration* c : class_constructor_candidates(*base, &st)) {
+            if (!c || !c->ast_node || ctor_needs_arguments(*c) > 0) continue;
+            one = one && !own && !c->is_template && !c->associated_constraints();
+            own = c;
+        }
+        if (one && own && own->access == Declaration::Access::Protected && !own->is_deleted) {
+            bool waits = false;
+            const bool nothrow = defaulted_without_exception_spec(*own->ast_node)
+                ? implicit_default_nothrow(base, st, &waits)
+                : function_is_nothrow(*own->ast_node, st, own->owning_scope, &waits);
+            if (waits ? !unread() : !nothrow) return false;
+            continue;
+        }
         Node name;
         name.kind = NodeKind::NameRef;
         name.text = base->name;
@@ -26533,25 +26605,13 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
     for (const Declaration* member : default_initialized_members(cls)) {
         const Node* field = member ? member->ast_node : nullptr;
         if (!field || field->children.empty() || !field->children[0]) continue;
-        const std::size_t at = field->kind == NodeKind::BitFieldDecl ? 3 : 2;
-        const Node* init = field->children.size() > at ? field->children[at].get() : nullptr;
-        const bool list = init && init->kind == NodeKind::InitList;
-        if (!init || (list && init->children.empty())) {
+        const Node* const init = member_initializer(*field);
+        if (!init || (init->kind == NodeKind::InitList && init->children.empty())) {
             if (!constructs(*field->children[0], member->owning_scope)) return false;
             continue;
         }
-        if (list) {
-            for (const auto& c : init->children)
-                if (!c || throws(*c, member->owning_scope)) return false;
-        } else if (throws(*init, member->owning_scope)) {
-            return false;
-        }
-        // The constructor or conversion that takes the value is not read here.
-        const Node* element = field->children[0].get();
-        while (element->kind == NodeKind::ArrayType && !element->children.empty() && element->children[0])
-            element = element->children[0].get();
-        if (!unproven && !enum_decl_of_type_node(element, true, st, member->owning_scope)
-            && class_decl_for_type(*element, st, member->owning_scope, st.instance_registry())) return false;
+        bool waits = false;
+        if (member_initializer_throws(*member, st, &waits) || (waits && !unread())) return false;
     }
     return true;
 }
@@ -27565,7 +27625,8 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
                           MemberCallSet& out);
 bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                                     const Scope* scope, bool& any_deleted,
-                                    bool ranker_proof, const Scope* access_from = nullptr);
+                                    bool ranker_proof, const Scope* access_from = nullptr,
+                                    bool throwing = false);
 bool member_call_provably_ambiguous(const MemberCallSet& m,
                                     SymbolTable& st, const Scope* scope);
 bool args_may_be_bit_fields(const std::vector<const Node*>& args,
@@ -27814,6 +27875,18 @@ bool names_no_declaration(const Node& head, SymbolTable& st, const Scope* scope,
 }
 }  // namespace
 
+// Is `d` declared so that it may throw? `picked`: the arguments of its template. A function
+// defaulted on its first declaration has an implicit specification, which is not read here.
+static bool declared_throwing(const Declaration& d, SymbolTable& st, const PickResult* picked) {
+    const Node* const fn = d.ast_node && d.ast_node->kind == NodeKind::TemplateDecl
+        ? template_wrapped_decl(*d.ast_node) : d.ast_node;
+    if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return false;
+    bool undecided = false;
+    return !function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
+                                picked ? &picked->template_pack_mapping : nullptr)
+        && !undecided;
+}
+
 // #2150 — the DECIDED half of "this call has no type": the call
 // `Q::f(args)` names a COMPLETE candidate set and every candidate in it
 // is provably not viable. A requires-expression's simple / type
@@ -27839,7 +27912,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
                                            const Scope* definition_scope,
-                                           bool* waits) {
+                                           bool* waits, bool throwing) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2
         || !call.children[0] || !call.children[1]) {
         return false;
@@ -27859,6 +27932,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         }
         bool any_deleted = false;
         const char* verdict = nullptr;
+        if (throwing) return false;   // `expression_provably_selects_deleted` reads it
         if (member_call_candidates_refused(m, st, scope, any_deleted,
                                            /*ranker_proof=*/false)) {
             if (any_deleted) return false;   // #2786's answer, not this one
@@ -28002,6 +28076,11 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                 nullptr, &probe, object_known ? &object : nullptr);
     const Declaration* winner =
         pick.template_decl ? pick.template_decl : pick.concrete;
+    // The functions whose choice gives the answer: the deleted ones, and those that may throw.
+    const auto barred = [&](const Declaration* d) {
+        return d->is_deleted
+            || (throwing && declared_throwing(*d, st, d == pick.template_decl ? &pick : nullptr));
+    };
     // The ranker's own argument types; one untyped / dependent → unknown.
     std::vector<NodePtr> arg_types;
     if (probe.arg_types.size() == args_v.size()) {
@@ -28146,7 +28225,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                    : nullptr;
         if (t && (t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType)) return true;
     }
-    if (winner && !winner->is_deleted && !has_rival(winner)
+    if (winner && !barred(winner) && !has_rival(winner)
         && !deduction_fails(winner)
         && !candidate_provably_not_viable(st, winner, args_v, arg_types,
                                           cc.res.candidates, scope)) {
@@ -28193,7 +28272,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         }
         return false;
     };
-    if (!probe.undecided && (winner ? winner->is_deleted : !declared_twice() && !ties_conversions())
+    if (!probe.undecided && (winner ? barred(winner) : !declared_twice() && !ties_conversions())
         && !object_call && !explicit_template_args_of(callee)
         && ranker_models_the_call(cc.functions, args_v, arg_types, st, scope, [&](const Declaration* d) {
                return d != winner && d->kind == DeclKind::Function && d->ast_node
@@ -28260,7 +28339,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     }
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
-        if (d->is_deleted) continue;            // viable or not: ill-formed
+        if (barred(d)) continue;                // viable or not: the answer
         if (has_rival(d)) continue;             // not viable or ambiguous
         if (instance_beside_its_template(d, cc.functions)) continue;
         if (candidate_substitution_fails(st, d, args_v, scope,
@@ -28275,7 +28354,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                 return b != d && has_rival(b) && deduces_one_class(st, *b, args_v, arg_types, scope)
                     && takes_worse_where_identity(st, *b, *d, args_v, arg_types, scope);
             })) continue;
-        if (winner && winner->is_deleted && !probe.ambiguous && !probe.undecided
+        if (winner && barred(winner) && !probe.ambiguous && !probe.undecided
             && (takes_worse_where_identity(st, *winner, *d, args_v, arg_types, scope)
                 || (d->is_template
                     && takes_each_argument_as_it_is(st, *winner, args_v, arg_types, scope)))) continue;
@@ -29120,7 +29199,7 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
 // object. False is silence, never "viable".
 bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                                     const Scope* scope, bool& any_deleted,
-                                    bool ranker_proof, const Scope* access_from) {
+                                    bool ranker_proof, const Scope* access_from, bool throwing) {
     any_deleted = false;
     const bool args_read =
         ranker_proof && operator_args_fully_read(st, m.args, scope);
@@ -29128,7 +29207,8 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         // Its template, which is in the set too, answers for an instance.
         if (instance_beside_its_template(d, m.raw)) continue;
-        if (deleted_or_inaccessible(d, access_from, m.cls, st)) { any_deleted = true; continue; }
+        if (deleted_or_inaccessible(d, access_from, m.cls, st)
+            || (throwing && declared_throwing(*d, st, nullptr))) { any_deleted = true; continue; }
         if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
                                         scope)
             && !candidate_substitution_fails(st, d, m.args, scope)
@@ -29239,8 +29319,8 @@ static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* sco
 }
 
 // #2786 — see overload.h.
-bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
-                                         const Scope* scope, const Scope* access_from) {
+bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const Scope* scope,
+                                         const Scope* access_from, bool throwing) {
     const InstanceRegistry* registry = st.instance_registry();
     auto typed = [&](const std::vector<const Node*>& args,
                      std::vector<NodePtr>& out) {
@@ -29265,7 +29345,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         bool any_deleted = false;
         return read_member_call_set(e, st, scope, m)
             && member_call_candidates_refused(m, st, scope, any_deleted,
-                                              /*ranker_proof=*/true, access_from)
+                                              /*ranker_proof=*/true, access_from, throwing)
             && any_deleted;
     }
     // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
@@ -29386,7 +29466,8 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         const bool args_read = operator_args_fully_read(st, operands, scope);
         const Declaration* const object_class = class_instance_for_type(*types[0], st, scope, registry);
         for (const Declaration* d : cands.members) {
-            if (deleted_or_inaccessible(d, access_from, object_class, st)) { any_deleted = true; continue; }
+            if (deleted_or_inaccessible(d, access_from, object_class, st)
+                || (throwing && declared_throwing(*d, st, nullptr))) { any_deleted = true; continue; }
             if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
                                                cands.members, scope)
                 && operator_candidate_may_be_viable(st, d, true, operands, args_read,
@@ -29394,7 +29475,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
                 return false;
         }
         for (const Declaration* d : cands.non_members) {
-            if (decl_is_deleted(d)) {
+            if (decl_is_deleted(d) || (throwing && d && declared_throwing(*d, st, nullptr))) {
                 any_deleted = true;
                 deleted_non_members.push_back(d);
                 continue;
@@ -29430,7 +29511,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
     const PickResult pick = pick_best(deleted_non_members, operands, st, scope,
                                       nullptr, nullptr, &probe);
     const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
-    return winner && decl_is_deleted(winner) && !probe.ambiguous && !probe.undecided;
+    return winner && !probe.ambiguous && !probe.undecided;
 }
 
 // c1_d — a call through a CLOSURE object whose every `operator()` is a
@@ -31492,7 +31573,7 @@ ImplicitAssignmentPick select_implicit_assignment(const Node& expr,
 }
 
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
-                                 const Scope* access_from) {
+                                 const Scope* access_from, bool throwing) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return false;
     static thread_local int depth = 0;
@@ -31513,11 +31594,229 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const auto implicit = selected || probe.undecided || probe.ambiguous
         ? pick_implicit_assignment(expr, selected, st, scope)
         : pick_implicit_assignment_among(expr, nullptr, st, scope);
-    if (implicit.kind != ImplicitAssignmentPick::None) return implicit.is_deleted;
+    if (implicit.kind != ImplicitAssignmentPick::None) return !throwing && implicit.is_deleted;
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    return selected && deleted_or_inaccessible(selected, access_from, nullptr, st);
+    return selected && (deleted_or_inaccessible(selected, access_from, nullptr, st)
+                        || (throwing && implicit.known && declared_throwing(*selected, st, nullptr)));
+}
+
+// Does the initialization of a `to` from `values` call no function that may throw? Null when it is
+// not known, or ill-formed: a constant may be converted where its type is not. `to_scope` is
+// where `to` is written.
+static std::optional<bool> initialization_nothrow(const Node& to, const Scope* to_scope,
+                                                  const std::vector<const Node*>& values, SymbolTable& st,
+                                                  const Scope* scope, bool copy_init) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    NodePtr target = deep_copy(to);
+    // The peel reads through `const X&`, whose reference is what counts here.
+    const bool name = to.kind == NodeKind::NameRef || to.kind == NodeKind::QualifiedName || to.kind == NodeKind::TemplateId;
+    if (const Node* const named = name ? peel_type_alias_chain(&to, st, to_scope, registry) : nullptr)
+        target = deep_copy(*named);
+    if (tree_has_dependent_name_ref(*target)) return std::nullopt;
+    std::vector<NodePtr> owned;
+    std::vector<const Node*> types;
+    for (const Node* v : values) {
+        NodePtr type = v->kind == NodeKind::InitList ? nullptr : infer_operand_type(*v, st, scope, registry);
+        if (!type || tree_has_dependent_name_ref(*type) || type_contains_auto_anchor(*type)) return std::nullopt;
+        const refbind::Category category = arg_category(*v, type.get(), st, scope);
+        if (type->kind != NodeKind::ReferenceType) {
+            if (category == refbind::Category::Unknown) return std::nullopt;
+            // A prvalue of the class is the object itself ([dcl.init.general]/16.6.1).
+            const Declaration* const made = class_instance_for_type(strip_cv_ref(*type), st, scope, registry);
+            if (values.size() == 1 && category == refbind::Category::PRValue && made
+                && made == class_instance_for_type(strip_cv_ref(*target), st, to_scope, registry)) return true;
+            if (category == refbind::Category::LValue) {
+                auto ref = std::make_unique<Node>();
+                ref->kind = NodeKind::ReferenceType;
+                ref->punct_id = PunctuatorId::Amp;
+                ref->children.push_back(std::move(type));
+                type = std::move(ref);
+            }
+        }
+        types.push_back(type.get());
+        owned.push_back(std::move(type));
+    }
+    if (values.size() == 1 && names_scalar_type(target.get(), st, to_scope, /*enums=*/true)
+        && names_scalar_type(types[0], st, scope, /*enums=*/true)) return true;
+    bool undecided = false;
+    if (!can_construct_type(*target, types, st, to_scope, false, false, copy_init, &undecided) || undecided)
+        return std::nullopt;
+    const bool nothrow = can_construct_type(*target, types, st, to_scope, false, true, copy_init, &undecided);
+    return undecided ? std::nullopt : std::optional<bool>(nothrow);
+}
+
+// Do the arguments of the call `e` provably reach the parameters of the function it selects
+// through a conversion or a copy that may throw?
+static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
+    const Declaration* const d = pick_unevaluated_callee(st, e, const_cast<Scope*>(scope)).decl;
+    if (!d || d->is_template || !d->ast_node || d->kind != DeclKind::Function
+        || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+    const auto& args = e.children[1]->children;
+    for (std::size_t i = 0; i < args.size() && static_cast<int>(i) < param_count(*d); ++i) {
+        const Node* const p = param_type_at(*d, static_cast<int>(i));
+        if (!p || !args[i] || tree_has_dependent_name_ref(*p)) return false;
+        if (initialization_nothrow(*p, d->owning_scope, {args[i].get()}, st, scope, true) == false) return true;
+    }
+    return false;
+}
+
+// Does the built-in operator `e` provably convert an operand of class type by a function that
+// may throw? Only for a class all of whose conversion functions may.
+static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
+    const bool condition = e.kind == NodeKind::TernaryExpr;
+    if (!condition && e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp && e.kind != NodeKind::SubscriptExpr)
+        return false;
+    if (!condition && (e.punct_id == PunctuatorId::Assign || e.kind == NodeKind::SubscriptExpr
+                       || (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp))) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::vector<const Node*> operands;
+    for (std::size_t i = 0; i < (condition ? 1 : e.children.size()); ++i) operands.push_back(e.children[i].get());
+    if (!condition) {
+        const OperatorCandidates set = operator_candidates(
+            st, operands, scope, "operator" + std::string(punct_spelling(e.punct_id)), registry);
+        if (!set.complete || set.any_viable) return false;
+    }
+    for (const Node* o : operands) {
+        const NodePtr type = o ? infer_operand_type(*o, st, scope, registry) : nullptr;
+        if (!type || tree_has_dependent_name_ref(*type)
+            || !class_instance_for_type(strip_cv_ref(*type), st, scope, registry)) continue;
+        // The conversions of an object that is not called: no class declares this operator.
+        const auto conversions = pick_call_operator_of_type(*type, {}, st, scope, "operator()").conversions;
+        if (!conversions.empty() && std::none_of(conversions.begin(), conversions.end(), [](const auto& c) {
+                return c.nothrow || c.is_template; })) return true;
+    }
+    return false;
+}
+
+std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
+                                         const Scope* scope, bool* waits) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    const Node* const named = ast_helpers::peel_cv(peel_type_alias_chain(&type, st, scope, registry));
+    const Declaration* const cls = named ? class_instance_for_type(*named, st, scope, registry) : nullptr;
+    if (!cls || cls->is_template || cls->template_decl_node || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) {
+        if (!cls && named) (void)default_construction_nothrow(*named, st, scope, waits);
+        return std::nullopt;
+    }
+    if (std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& a) {
+            return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return std::nullopt;
+    // The object is a temporary, which is destroyed too.
+    if (semantics::destructor_callable(*named, st, scope, /*nothrow=*/true) == false) return false;
+    const std::size_t given = list.children.size();
+    if (given == 0) {
+        const std::optional<bool> nothrow = default_construction_nothrow(*named, st, scope, waits);
+        if (nothrow) return nothrow;
+    } else if (list.kind == NodeKind::InitList) {
+        return std::nullopt;   // An aggregate, or an initializer list.
+    } else {
+        std::vector<const Node*> values;
+        for (const NodePtr& a : list.children) values.push_back(a.get());
+        const std::optional<bool> nothrow = initialization_nothrow(*named, scope, values, st, scope, false);
+        if (nothrow) return nothrow;
+        if (given == 1) {
+            // The implicit copy and move constructors take an object of the class.
+            const NodePtr from = infer_operand_type(*list.children[0], st, scope, registry);
+            if (!from || !names_scalar_type(from.get(), st, scope, /*enums=*/true)) return std::nullopt;
+        }
+    }
+    bool any = false, any_plain = false, plain_throws = true, throws = true;
+    for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+        if (!c || !c->ast_node || c->is_compiler_builtin) return std::nullopt;
+        if (ctor_needs_arguments(*c) > given
+            || (given > ctor_param_count(*c) && !decl_has_c_ellipsis(*c) && !param_list_has_pack(*c))) continue;
+        const bool may = declared_throwing(*c, st, nullptr);
+        any = true;
+        throws = throws && may;
+        if (!c->is_template && !c->associated_constraints()) {
+            any_plain = true;
+            plain_throws = plain_throws && may;
+        }
+    }
+    // Without arguments no template is better than a function that is none.
+    return (given == 0 && any_plain ? plain_throws : any && throws) ? std::optional<bool>(false) : std::nullopt;
+}
+
+NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope* scope) {
+    NodePtr type = infer_operand_type(*destructor_name.children[0], st, scope, st.instance_registry());
+    if (type) reduce_inferred_alias_ids(type, st);
+    if (!type || tree_has_dependent_name_ref(*type)) return nullptr;
+    const auto object = [&](const Node& t) {
+        const Node* const named = peel_type_alias_chain(peel_ref_cv(t).core, st, scope, st.instance_registry());
+        return named ? peel_ref_cv(*named).core : nullptr;
+    };
+    const Node* t = object(*type);
+    if (t && destructor_name.punct_id == PunctuatorId::Arrow)
+        t = t->kind == NodeKind::PointerType && !t->children.empty() ? object(*t->children[0]) : nullptr;
+    return t ? deep_copy(*t) : nullptr;
+}
+
+bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
+                                const Scope* definition_scope) {
+    switch (e.kind) {
+    case NodeKind::ThrowExpr:
+        return true;
+    case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+    case NodeKind::DecltypeExpr: case NodeKind::RequiresExpr: case NodeKind::TemplateArgList:
+        return false;
+    default:
+        break;
+    }
+    if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[0] && e.children[1]) {
+        const Node& callee = *ast_helpers::peel_parens(e.children[0].get());
+        if (callee.is_destructor_name && !callee.children.empty() && callee.children[0]) {
+            const NodePtr type = destroyed_type(callee, st, scope);
+            return (type && semantics::destructor_callable(*type, st, scope, true) == false)
+                || expression_proven_throwing(*callee.children[0], st, scope, definition_scope);
+        }
+        const bool names = callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
+            || callee.kind == NodeKind::TemplateId;
+        if (names && construction_nothrow(callee, *e.children[1], st, scope, nullptr) == false) return true;
+        if (names && call_provably_has_no_viable_candidate(st, e, const_cast<Scope*>(scope), definition_scope,
+                                                           nullptr, /*throwing=*/true)) return true;
+        if ((names || callee.kind == NodeKind::MemberAccess) && e.children[1]->kind == NodeKind::ArgList
+            && arguments_proven_throwing(e, st, scope)) return true;
+    }
+    // `int(x)`, `(int)x`, `static_cast<int>(x)`.
+    const Node* const converted = e.children.size() != 2 || !e.children[0] || !e.children[1] ? nullptr
+        : e.kind == NodeKind::CastExpr
+              || (e.kind == NodeKind::NamedCast && e.keyword_id == KeywordId::StaticCast) ? e.children[1].get()
+        : e.kind == NodeKind::CallExpr && e.children[0]->kind == NodeKind::BuiltinType
+              && e.children[1]->children.size() == 1 ? e.children[1]->children[0].get() : nullptr;
+    if (converted && initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false) == false) return true;
+    if (operands_proven_throwing(e, st, scope)) return true;
+    if (semantics::new_expression_may_throw(e, st, scope)
+        || assignment_provably_deleted(e, st, scope, nullptr, /*throwing=*/true)
+        || expression_provably_selects_deleted(e, st, scope, nullptr, /*throwing=*/true)) return true;
+    return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+        return c && expression_proven_throwing(*c, st, scope, definition_scope);
+    });
+}
+
+std::optional<bool> default_construction_nothrow(const Node& type, SymbolTable& st, const Scope* scope,
+                                                 bool* waits) {
+    const Declaration* const cls = class_instance_for_type(type, st, scope, st.instance_registry());
+    const Node* const named = peel_type_alias_chain(&type, st, scope, st.instance_registry());
+    if (!cls && named && named->kind == NodeKind::TemplateId && !semantics::in_final_fold()) {
+        request_class_instance(*named, st);
+        if (waits) *waits = true;
+    }
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->template_decl_node || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return std::nullopt;
+    bool declared = false, defaulted = false;
+    for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+        if (!c || !c->ast_node) return std::nullopt;
+        declared = true;
+        if (ctor_needs_arguments(*c) > 0) continue;
+        if (!defaulted_without_exception_spec(*c->ast_node)) return std::nullopt;
+        defaulted = true;
+    }
+    if (declared && !defaulted) return std::nullopt;
+    bool undecided = false;
+    const bool nothrow = implicit_default_nothrow(cls, st, &undecided);
+    if (undecided && waits) *waits = true;
+    return undecided ? std::nullopt : std::optional<bool>(nothrow);
 }
 
 // `noexcept(noexcept(T()))` of an instance no fold has reached yet: a step that
@@ -31792,6 +32091,8 @@ static std::optional<bool> probe_construct_reference(
         if ((cv2 & ~cv1) != 0) return false;
         if (rref && src_lvalue) return false;
     }
+    // Bound to the object itself: no constructor is asked (/5.1.1, /5.3.1).
+    if (rel == Rel::Compatible && (c1 || c2)) return true;
     return std::nullopt;
 }
 

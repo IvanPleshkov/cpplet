@@ -1,0 +1,52 @@
+// `T()` is ill-formed when the default constructor is missing, ambiguous, deleted or not
+// accessible, or when a member or a base has none ([class.default.ctor]/2); it may throw when
+// the constructor or the initializer of a part may ([except.spec]/7).
+int thrower();
+struct Deleted { Deleted() = delete; };
+struct Needs { Needs(int); };
+class Private { Private(); };
+class Friendly { Friendly(); friend struct UsesFriendly; };
+struct UsesFriendly { Friendly f; };
+struct Loud { Loud(); };
+struct Quiet { Quiet() noexcept; };
+struct NoEnd { ~NoEnd() = delete; };
+struct Converts { operator int() const; };
+struct ConvertsQuietly { operator int() const noexcept; };
+struct Ambiguous { Ambiguous(int = 0); Ambiguous(char = 0); };
+
+template <class T> struct Member { T m; };
+template <class T> struct Base : T { };
+template <class T> struct Array { T m[2]; };
+struct Reference { int& r; };
+struct Constant { const int c; };
+struct Initialized { int& r = *new int; const int c = 1; Needs n{1}; };
+struct Defaulted { Defaulted() = default; Loud l; };
+struct QuietPart { QuietPart() = default; Quiet q; int i = 3; };
+struct CallsInitializer { int i = thrower(); };
+struct ConvertsInitializer { int i = Converts(); };
+struct QuietInitializer { int i = ConvertsQuietly(); };
+struct Op { int m; };
+struct InUnion { InUnion() = default; union { int m = Op{}.m; }; };
+struct Pair { int a; int b = thrower(); };
+
+#define CAN(...) __is_constructible(__VA_ARGS__)
+#define QUIET(...) __is_nothrow_constructible(__VA_ARGS__)
+
+int main() {
+    if (CAN(Deleted) || CAN(Needs) || CAN(Private) || CAN(Ambiguous) || CAN(NoEnd)) return 50;
+    if (CAN(Member<Deleted>) || CAN(Member<Needs>) || CAN(Member<Private>)) return 51;
+    if (CAN(Base<Deleted>) || CAN(Array<Needs>) || CAN(Deleted[2])) return 52;
+    if (CAN(Reference) || CAN(Constant)) return 53;
+    if (!CAN(UsesFriendly) || !CAN(Initialized)) return 54;
+    if (!CAN(Defaulted) || QUIET(Defaulted)) return 55;
+    if (!QUIET(QuietPart) || !QUIET(Member<Quiet>) || QUIET(Base<Loud>)) return 56;
+    if (QUIET(CallsInitializer) || QUIET(ConvertsInitializer) || !QUIET(QuietInitializer)) return 57;
+    if (!QUIET(InUnion)) return 58;
+    // Parenthesized initialization of an aggregate runs the same functions.
+    if (!QUIET(Op, int) || !QUIET(Op, ConvertsQuietly)) return 59;
+    if (!CAN(Op, Converts) || QUIET(Op, Converts)) return 60;
+    if (!QUIET(Pair, int, int) || !CAN(Pair, int) || QUIET(Pair, int)) return 61;
+    // noexcept asks the same question.
+    if (noexcept(Defaulted()) || !noexcept(QuietPart())) return 62;
+    return 42;
+}
