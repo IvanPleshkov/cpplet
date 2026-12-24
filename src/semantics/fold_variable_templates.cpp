@@ -783,6 +783,9 @@ struct TargetMaps {
     // head it could not read (`untrusted_reads`); answered like `Cut`,
     // and met again it taints the enclosing evaluation the same way.
     enum class Settled { InProgress, Undecided, Primary, Cut, Untrusted };
+    // What the values in a specialisation's own arguments are, by
+    // `pick_fingerprint`; null while being computed and where it is a guess.
+    mutable std::unordered_map<std::string, NodePtr> pattern_values;
     mutable std::unordered_map<std::string, Settled> settled_picks;
     // #2058 (round 3, G2) — every CUT counted (a slot whose fold the
     // depth bound or the retry cap stopped, a pick answered past the
@@ -1989,6 +1992,8 @@ std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
     return out;
 }
 
+NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st);
+
 // `enclosing` (optional): the class a member template is named through, in
 // which its patterns are read (#3262). A pick that waits for the arguments
 // of that class is undecided.
@@ -2041,6 +2046,18 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             values_exposed = true;
         }
         const Node& written = *primary_tdecl.children[0];
+        // The same behind a member alias: `S<int>::type`, a `K<R<int>::n>`.
+        for (std::size_t i = 0; i < requested.size() && i < written.children.size(); ++i) {
+            const Node*& r = requested[i];
+            if (!r || !written.children[i]
+                || written.children[i]->kind != NodeKind::TemplateTypeParam
+                || any_dependent_name_ref(*r)) continue;
+            NodePtr type = type_naming_nttp_to_evaluate(*r, *maps.st);
+            if (!type) continue;
+            r = type.get();
+            pad_storage.push_back(std::move(type));
+            values_exposed = true;
+        }
         for (std::size_t i = 0; i < requested.size(); ++i) {
             const Node*& r = requested[i];
             if (!r || !names_member_template_head(*r) || any_dependent_name_ref(*r)) continue;
@@ -2078,6 +2095,36 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         }
     }
     const long undecided_type_picks = undecided_alias_pick_count();
+    const ArgumentValues values = [&](Node& list, const Node& params) {
+        std::vector<const Node*> asked;
+        for (const auto& c : list.children) asked.push_back(c.get());
+        const std::string key = pick_fingerprint(primary_tdecl, asked);
+        const auto known = maps.pattern_values.find(key);
+        if (known != maps.pattern_values.end()) {
+            if (!known->second) return false;   // its own value, or a guess
+            for (std::size_t i = 0; i < list.children.size(); ++i)
+                list.children[i] = deep_copy(*known->second->children[i]);
+            return true;
+        }
+        const int depth = maps.cur_inline_depth;
+        if (depth + 1 >= kMaxInlineDepth) return false;
+        maps.pattern_values[key] = nullptr;
+        const long untrusted = maps.untrusted_reads, cuts = maps.cut_picks;
+        const long bounds = maps.bound_cuts, guesses = maps.guessed_primary_picks;
+        const std::size_t size = list.children.size();
+        evaluate_arg_copies(maps, list, &params, depth,
+                            [](const std::vector<const Node*>&) { return false; });
+        // A guess in here is this question's, not the pick's.
+        const bool guess = maps.untrusted_reads != untrusted || maps.cut_picks != cuts;
+        maps.untrusted_reads = untrusted;
+        maps.cut_picks = cuts;
+        maps.bound_cuts = bounds;
+        maps.guessed_primary_picks = guesses;
+        if (guess || list.children.size() != size) return false;
+        maps.pattern_values[key] = deep_copy(list);
+        return true;
+    };
+    const ArgumentValuesScope reads_values(values);
     spec_match =
         select_specialization(*maps.st, *primary, requested, enclosing);
     if (spec_match.needs_enclosing) {
@@ -7735,11 +7782,33 @@ bool nested_nttp_arg_wants_evaluation(const Node& arg,
     }
     return false;
 }
+
+// The type `arg` names through a member alias, where that type is one
+// `nested_nttp_arg_wants_evaluation` asks for; null otherwise.
+NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st) {
+    NodePtr type;
+    if (arg.kind == NodeKind::QualifiedName) {
+        type = member_alias_type_as_written(arg, st);
+    } else if (arg.kind == NodeKind::TemplateId) {
+        type = try_reduce_alias_template_id(arg, st);
+    } else {
+        // `S<int>::type*`, `const S<int>::type&`
+        if (arg.kind != NodeKind::PointerType && arg.kind != NodeKind::ReferenceType
+            && arg.kind != NodeKind::QualifiedType && arg.kind != NodeKind::ArrayType) return nullptr;
+        if (arg.children.empty() || !arg.children[0]) return nullptr;
+        NodePtr inner = type_naming_nttp_to_evaluate(*arg.children[0], st);
+        if (!inner) return nullptr;
+        type = deep_copy(arg);
+        type->children[0] = std::move(inner);
+        return type;
+    }
+    return type && nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0) ? std::move(type) : nullptr;
+}
 }  // namespace
 
 bool pick_specialization_evaluating_args(
         SymbolTable& st, const Declaration& primary,
-        const std::vector<const Node*>& requested, SpecMatch& out,
+        const std::vector<const Node*>& requested_args, SpecMatch& out,
         bool* undecided, const EnclosingInstance* enclosing) {
     if (undecided) *undecided = false;
     const Node* tdecl = primary.template_decl_node;
@@ -7750,8 +7819,20 @@ bool pick_specialization_evaluating_args(
     }
     const Node& params = *tdecl->children[0];
     bool wants = false;
-    for (std::size_t i = 0; i < requested.size() && !wants; ++i) {
+    std::vector<const Node*> requested = requested_args;
+    std::vector<NodePtr> reduced;
+    for (std::size_t i = 0; i < requested.size(); ++i) {
         if (!requested[i]) return false;
+        // The same behind a member alias: `S<int>::type`, a `K<R<int>::n>`.
+        const Node* const param = i < params.children.size() ? params.children[i].get() : nullptr;
+        if (param && param->kind == NodeKind::TemplateTypeParam) {
+            if (NodePtr r = type_naming_nttp_to_evaluate(*requested[i], st)) {
+                requested[i] = r.get();
+                reduced.push_back(std::move(r));
+                wants = true;
+            }
+        }
+        if (wants) continue;
         wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info());
         // #2848 — or one level down, inside a type argument.
         if (!wants && i < params.children.size() && params.children[i]

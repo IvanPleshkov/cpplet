@@ -1,0 +1,21 @@
+// `S<int>::type` is `K<R<int>::value>`, a `K<4>`: a specialisation picked by
+// that argument reads the value behind the member alias.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <int N> struct K {};
+template <class A> struct R { static constexpr int value = sizeof(A); };
+template <class A> struct Via { static constexpr int value = R<A>::value; };
+template <class T> struct S { using type = K<R<T>::value>; };
+template <class T> struct S2 { using type = K<Via<T>::value>; };
+template <class T> struct Is4 { static constexpr int v = 0; };
+template <> struct Is4<K<4>> { static constexpr int v = 1; };
+template <> struct Is4<K<4>*> { static constexpr int v = 2; };
+
+int main() {
+    if (!same<S<int>::type, K<4>>::v) return 50;
+    if (!same<S2<int>::type, K<4>>::v) return 51;
+    if (same<S<char>::type, K<4>>::v) return 52;
+    if (Is4<S<int>::type>::v != 1 || Is4<S<char>::type>::v != 0) return 53;
+    if (Is4<S2<int>::type*>::v != 2) return 54;
+    return 42;
+}

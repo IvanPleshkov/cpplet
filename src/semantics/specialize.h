@@ -2,6 +2,7 @@
 
 #include "semantics/substitute.h"
 
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <unordered_set>
@@ -109,6 +110,20 @@ struct SpecMatch {
 // reads its value alone: a `decltype` inside such an argument (the operand
 // of a requires-expression) decides nothing by its type.
 bool binds_non_type_parameter(const Node* template_decl, std::size_t index);
+
+// How the values in a TemplateArgList for `params` are computed while a pass
+// that evaluates for itself is picking (`evaluate_nttp_args_for_key_in` is off
+// inside one). True when the list was evaluated and nothing in it was a guess.
+using ArgumentValues = std::function<bool(Node& list, const Node& params)>;
+class ArgumentValuesScope {
+public:
+    explicit ArgumentValuesScope(const ArgumentValues& f);
+    ~ArgumentValuesScope();
+    ArgumentValuesScope(const ArgumentValuesScope&) = delete;
+    ArgumentValuesScope& operator=(const ArgumentValuesScope&) = delete;
+private:
+    const ArgumentValues* saved_;
+};
 
 // Specialisation selection — given a primary template Declaration
 // and the args the user wrote (or the synthesised canonical args

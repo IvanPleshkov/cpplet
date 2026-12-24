@@ -7482,7 +7482,8 @@ void reduce_nested_aliases(Node& n, SymbolTable& st, int depth) {
         NodePtr r = c->kind == NodeKind::QualifiedName ? try_reduce_qname_member(*c, st)
             : c->kind == NodeKind::TemplateId
                 ? try_reduce_alias_template_id_impl(*c, st, depth + 1, false) : nullptr;
-        if (r) c = std::move(r);
+        // `ir<R>::dt` with `ir` a `decltype`: `decltype(…)::dt` has no reader.
+        if (r && !(n.kind == NodeKind::QualifiedName && r->kind == NodeKind::DecltypeExpr)) c = std::move(r);
     }
 }
 
@@ -7647,6 +7648,8 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
 }
 
 long undecided_alias_pick_count() { return g_undecided_alias_picks; }
+UndecidedAliasPicksApart::UndecidedAliasPicksApart() : before_(g_undecided_alias_picks) {}
+UndecidedAliasPicksApart::~UndecidedAliasPicksApart() { g_undecided_alias_picks = before_; }
 
 NodePtr try_reduce_alias_template_id_decided(const Node& tid,
                                              SymbolTable& st) {
@@ -7803,6 +7806,12 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st) {
     // reduce, `decay<int>::type` included in the refusal.
     if (!rep || !tree_is_fully_reduced(*rep, &st)) return nullptr;
     return rep;
+}
+
+NodePtr member_alias_type_as_written(const Node& qname, SymbolTable& st) {
+    canonical::ReductionInProgress reducing;
+    if (qname.kind != NodeKind::QualifiedName || !args_are_concrete(qname)) return nullptr;
+    return try_reduce_qname_member(qname, st);
 }
 
 void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
@@ -10163,6 +10172,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             auto fn = std::make_unique<Node>();
             fn->kind = NodeKind::NameRef;
             fn->text = e.name;
+            fn->int_value = e.star_this ? 1 : 0;   // as `build_capture_field`
             fn->start_loc = le.start_loc;
             fn->end_loc = le.end_loc;
             vd->children.push_back(std::move(fn));

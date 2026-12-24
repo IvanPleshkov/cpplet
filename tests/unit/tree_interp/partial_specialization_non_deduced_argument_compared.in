@@ -1,0 +1,43 @@
+// [temp.deduct.type]/2, /5: an argument of a partial specialisation that
+// deduces nothing - `typename Tr<X*>::pol`, `Tr<X*>::p`, `decltype(X*{})` -
+// written there or taken from the default of the primary, is compared with the
+// argument asked for once `X` is known. It matched anything.
+struct A { static int f() { return 1; } };
+struct B { static int f() { return 2; } };
+template <class T> struct Tr { using pol = A; static constexpr bool p = false; static constexpr int n = 1; };
+template <class T> struct Tr<T*> { using pol = B; static constexpr bool p = true; static constexpr int n = 2; };
+
+template <class T, class P = typename Tr<T>::pol> struct Box { int go() { return P::f(); } };
+template <class X> struct Box<X*> { int go() { return 20; } };
+
+template <class T, class P = typename Tr<T>::pol> struct Written { int go() { return P::f(); } };
+template <class X> struct Written<X*, typename Tr<X*>::pol> { int go() { return 20; } };
+
+template <class T, bool P = Tr<T>::p> struct Flag { static constexpr int v = 1; };
+template <class X> struct Flag<X*> { static constexpr int v = 2; };
+
+template <class T, int N = Tr<T>::n + 1> struct Sum { static constexpr int v = 1; };
+template <class X> struct Sum<X*> { static constexpr int v = 2; };
+
+template <class T, class R = decltype(T{})> struct Dt { static constexpr int v = 1; };
+template <class X> struct Dt<X*> { static constexpr int v = 2; };
+
+template <class T, bool P = Tr<T>::p> constexpr int var = 1;
+template <class X> constexpr int var<X*> = 2;
+
+template <bool, class T = void> struct en {};
+template <class T> struct en<true, T> { using type = T; };
+template <class T, class E = void> struct Sf { static constexpr int v = 1; };
+template <class X> struct Sf<X, typename en<Tr<X>::p>::type> { static constexpr int v = 2; };
+
+int main() {
+    if (Box<int*>{}.go() != 20 || Box<int*, B>{}.go() != 20) return 50;
+    if (Box<int*, A>{}.go() != 1 || Box<int>{}.go() != 1) return 51;
+    if (Written<int*>{}.go() != 20 || Written<int*, A>{}.go() != 1) return 52;
+    if (Flag<int*>::v != 2 || Flag<int*, true>::v != 2 || Flag<int*, false>::v != 1) return 53;
+    if (Sum<int*>::v != 2 || Sum<int*, 3>::v != 2 || Sum<int*, 2>::v != 1) return 54;
+    if (Dt<int*>::v != 2 || Dt<int*, long>::v != 1) return 55;
+    if (var<int*> != 2 || var<int*, false> != 1) return 56;
+    if (Sf<int*>::v != 2 || Sf<int>::v != 1 || Sf<int*, int>::v != 1) return 57;
+    return 42;
+}

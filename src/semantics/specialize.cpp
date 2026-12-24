@@ -1049,6 +1049,11 @@ std::vector<const Node*> ordering_patterns(
     return args;
 }
 
+bool is_value_expression(const Node& n) {
+    return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+        || n.kind == NodeKind::TernaryExpr;
+}
+
 bool try_match_spec_list(SymbolTable& st,
                          const Declaration& spec,
                          const std::vector<const Node*>& args,
@@ -2234,6 +2239,9 @@ bool try_match_spec_list(SymbolTable& st,
             if (match_once(pattern, *raw)) return true;
         }
         if (match_once(pattern, arg)) return true;
+        // `Tr<X*>::n + 1` deduces nothing; `non_deduced_argument_differs`
+        // compares its value.
+        if (is_value_expression(pattern) && mentions_any_name(pattern, spec_tp)) return true;
         if (value_decided) return false;   // #2058 — see `value_decided`
         if (g_dbg_spec) {
             std::fprintf(stderr, "spec-match: direct miss pattern kind=%d arg kind=%d\n",
@@ -3783,6 +3791,112 @@ bool never_the_same_type(const Node& a, const Node& b, SymbolTable& st) {
         && never_the_same_type(*x->children[0], *y->children[0], st);
 }
 
+thread_local const ArgumentValues* g_argument_values = nullptr;
+
+// Does the pattern hold a template parameter only where deduction does not
+// read it ([temp.deduct.type]/5): in front of `::`, in a `decltype`, in an
+// expression, in an argument of an alias template?
+bool pattern_is_non_deduced(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName) return true;
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Declaration* d = pinned_decl(*n.children[0]);
+        return d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl;
+    }
+    if (n.kind == NodeKind::PointerType || n.kind == NodeKind::ReferenceType
+        || n.kind == NodeKind::QualifiedType || n.kind == NodeKind::ArrayType) {
+        return !n.children.empty() && n.children[0] && pattern_is_non_deduced(*n.children[0]);
+    }
+    return n.kind == NodeKind::DecltypeExpr;
+}
+
+// [temp.deduct.type]/2: an argument of the specialisation that deduces
+// nothing, written or a default of the primary, names one type (value) once
+// the parameters are known, and it is the one asked for: `Box<X*, typename
+// Tr<X*>::pol>` is no match for `Box<int*, A>` where `Tr<int*>::pol` is `B`.
+// True only where both are known and differ.
+bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
+                                  const Declaration& spec,
+                                  const std::vector<const Node*>& requested,
+                                  const SpecMatch& m) {
+    if (!spec.template_decl_node) return false;
+    const UndecidedAliasPicksApart apart;
+    const target::TargetInfo& ti = st.target_info();
+    std::vector<NodePtr> storage;
+    const std::vector<const Node*> args =
+        completed_spec_args(primary, spec, requested.size(), storage, ti);
+    const auto own = spec_type_params(spec);
+    // The arguments with the parameters bound and every value computed.
+    const auto evaluated = [&](const Node& has, std::size_t at) -> NodePtr {
+        Node id;
+        id.kind = NodeKind::TemplateId;
+        id.children.push_back(node_at(NodeKind::NameRef, has));
+        id.children[0]->text = primary.name;
+        id.children[0]->resolved_decl = &primary;
+        id.children.push_back(node_at(NodeKind::TemplateArgList, has));
+        auto& list = id.children[1]->children;
+        for (std::size_t k = 0; k < requested.size(); ++k) {
+            if (!requested[k]) return nullptr;
+            list.push_back(deep_copy(k == at ? has : *requested[k]));
+        }
+        if (!g_argument_values) {
+            semantics::evaluate_nttp_args_for_key_in(id, st);
+        } else if (!(*g_argument_values)(*id.children[1], *primary.template_decl_node->children[0])) {
+            return nullptr;
+        }
+        return list.size() == requested.size() ? std::move(list[at]) : nullptr;
+    };
+    for (std::size_t i = 0; i < args.size() && i < requested.size(); ++i) {
+        if (!args[i] || args[i]->kind == NodeKind::PackExpansion) break;
+        if (!requested[i] || !mentions_any_name(*args[i], own)) continue;
+        const bool expression = is_value_expression(*args[i]);
+        if (tree_has_dependent_name_ref(*requested[i])) {
+            if (expression) return true;
+            continue;
+        }
+        const bool value = binds_non_type_parameter(primary.template_decl_node, i);
+        if (value ? args[i]->kind == NodeKind::NameRef : !pattern_is_non_deduced(*args[i])) continue;
+        const SubstitutionResult sub = substitute(*args[i], m.spec_mapping, m.spec_pack_mapping, ti);
+        if (!sub.ok || !sub.tree) {
+            if (expression) return true;
+            continue;
+        }
+        if (value) {
+            // The same expression, or two values.
+            if (types_equal(*sub.tree, *requested[i])) continue;
+            const auto literal = [](const Node* n) -> std::optional<long long> {
+                if (n && n->kind == NodeKind::BoolLit) return n->keyword_id == KeywordId::True;
+                if (n && (n->kind == NodeKind::IntegerLit || n->kind == NodeKind::CharLit)) return n->int_value;
+                return std::nullopt;
+            };
+            const NodePtr has = evaluated(*sub.tree, i);
+            const std::optional<long long> is = literal(has.get());
+            const std::optional<long long> asked = literal(requested[i]);
+            if (is && asked ? *is != *asked : expression) return true;
+            continue;
+        }
+        const BoundArgument wants = bound_argument(*requested[i], st);
+        if (wants.key.empty()) continue;
+        const auto differs = [&](const Node& t) {
+            NodePtr filled = fill_defaulted_args(t, ti);
+            const BoundArgument has = bound_argument(filled ? *filled : t, st);
+            if (has.key.empty()) return std::optional<bool>();
+            if (has.key == wants.key) return std::optional<bool>(false);
+            // `EI<false>::type` names nothing: no type to compare.
+            if (ast_helpers::peel_cv(has.type.get())->kind == NodeKind::QualifiedName)
+                return std::optional<bool>();
+            if ((has.settled && wants.settled) || never_the_same_type(*has.type, *wants.type, st))
+                return std::optional<bool>(true);
+            return std::optional<bool>();
+        };
+        std::optional<bool> answer = differs(*sub.tree);
+        if (!answer) {
+            if (const NodePtr has = evaluated(*sub.tree, i)) answer = differs(*has);
+        }
+        if (answer && *answer) return true;
+    }
+    return false;
+}
+
 enum class BoundMatch {
     NotBound,   // the pattern as written decides, as for any other class
     Match,
@@ -3932,6 +4046,11 @@ BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
 
 }  // namespace
 
+ArgumentValuesScope::ArgumentValuesScope(const ArgumentValues& f) : saved_(g_argument_values) {
+    g_argument_values = &f;
+}
+ArgumentValuesScope::~ArgumentValuesScope() { g_argument_values = saved_; }
+
 bool binds_non_type_parameter(const Node* template_decl, std::size_t index) {
     if (!template_decl || template_decl->kind != NodeKind::TemplateDecl
         || template_decl->children.empty() || !template_decl->children[0]
@@ -4040,7 +4159,8 @@ SpecMatch select_specialization(SymbolTable& st,
         }
         if ((bound == BoundMatch::Match
              || try_match_spec(st, primary, *spec, requested_args, cand.match))
-            && matched_spec_is_viable(st, *spec, requested_args, cand.match, &undecided)) {
+            && matched_spec_is_viable(st, *spec, requested_args, cand.match, &undecided)
+            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
                 || strict_wildcard_accept_count() != wildcards_before;

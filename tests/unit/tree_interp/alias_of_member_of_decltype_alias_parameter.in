@@ -1,0 +1,15 @@
+// `dr<R>`, a member type of what another alias template names by `decltype`,
+// as the type of a function parameter: the call had no candidate.
+template <class T> T&& dv() noexcept;
+struct It { using dt = long; };
+struct Vc { It begin() { return {}; } };
+template <class R> using ir = decltype(dv<R&>().begin());
+template <class R> using dr = typename ir<R>::dt;
+template <class R> long tr(R&, dr<R> n) { return n - 1; }
+template <class R> dr<R> rt(R&) { return 7; }
+int main() {
+    Vc v;
+    if (tr(v, 5) != 4) return 50;
+    if (rt(v) != 7) return 51;
+    return 42;
+}

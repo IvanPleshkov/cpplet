@@ -277,6 +277,10 @@ bool spell_template_argument_for_key(const Node& arg, const Node* param,
 // keeps it alive for the run and no longer.
 NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st);
 
+// The same type with the values in it still to compute (`S<int>::type` is
+// `K<R<int>::n>`): no key, for a reader that evaluates them.
+NodePtr member_alias_type_as_written(const Node& qname, SymbolTable& st);
+
 // CB-212: reduce an alias-template TemplateId
 // (`remove_cvref_t<vector<int>>`) to its underlying type by
 // substituting the alias body and chain-reducing typename-member
@@ -315,6 +319,16 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
 // reads it before and after a walk it does not drive itself (the
 // environment's alias reductions — overload.cpp `same_type_by_structure`).
 long undecided_alias_pick_count();
+// A question asked inside a pick whose guesses are not the pick's.
+class UndecidedAliasPicksApart {
+public:
+    UndecidedAliasPicksApart();
+    ~UndecidedAliasPicksApart();
+    UndecidedAliasPicksApart(const UndecidedAliasPicksApart&) = delete;
+    UndecidedAliasPicksApart& operator=(const UndecidedAliasPicksApart&) = delete;
+private:
+    long before_;
+};
 
 // True when `tid` is a TemplateId whose head names an ALIAS TEMPLATE
 // (a `template<…> using X = …;`). Exported for #1846 (overload.cpp's
