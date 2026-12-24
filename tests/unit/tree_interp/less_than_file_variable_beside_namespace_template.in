@@ -1,0 +1,26 @@
+// A variable of the file and a template of the name in a namespace: outside of
+// that namespace the unqualified name is the variable.
+namespace q { template<class T> T max(T a) { return a; } template<class T> T count(T a) { return a; } template<class T> T size(T a) { return a; } namespace in { template<class T> T e2(T a) { return a; } } inline namespace v1 { template<class T> T w(T a) { return a; } } }
+namespace { template<class T> T un(T a) { return a; } } inline namespace v2 { template<class T> T iv(T a) { return a; } }
+constexpr int count = 3; int lo = 0, size = 3; enum { e1 = 1, e2 = 3 }; extern int w; int w = 3; static int max = 3;
+int y = 4, z = 2;
+struct S { int m() {
+    bool r[] = {count < y, z > (1)}; return sizeof r; } };
+namespace q { int g() { return count<int>(41); } int h() { return size<int>(1); } }
+int main() {
+   
+    bool r[] = {count < y, z > (1)};
+    if (sizeof r != 2) return 50;
+    bool r2[] = {size < y, z > (1)};
+    if (sizeof r2 != 2) return 51;
+    bool r3[] = {e2 < y, z > (1)};
+    if (sizeof r3 != 2) return 52;
+    bool r4[] = {w < y, z > (1)};
+    if (sizeof r4 != 2) return 53;
+    bool r5[] = {max < y, z > (1)};
+    if (sizeof r5 != 2) return 54;
+    if (S{}.m() != 2) return 55;
+    if (un<int>(1) + iv<int>(1) != 2) return 56; { using q::count;
+    if (count<int>(3) != 3) return 57; }
+    return q::g() + q::h();
+}

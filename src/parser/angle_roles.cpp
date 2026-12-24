@@ -117,8 +117,19 @@ private:
     // `name` may be a template's; `where` is a token of its declaration.
     void note_template(std::string_view name, std::size_t where) {
         templates_.insert(name);
-        const std::size_t o = open_[where];
+        std::size_t o = open_[where];
         if (o != kNone && !is_namespace_brace(o)) member_templates_.insert(name);
+        while (o != kNone && is_namespace_brace(o) && !is_named_namespace(o)) o = open_[o];
+        if (o == kNone) file_templates_.insert(name);
+    }
+
+    // `namespace n {`, not `inline namespace n {`, `namespace {`, `extern "C" {`:
+    // whose members the scope around it does not find.
+    bool is_named_namespace(std::size_t o) const {
+        std::size_t k = o;
+        while (is_id(before(k)) || is_punct(before(k), PunctuatorId::ScopeResolution)) --k;
+        return k < o && is_kw(before(k), KeywordId::Namespace)
+            && !is_kw(before(k, 2), KeywordId::Inline);
     }
 
     bool is_namespace_brace(std::size_t o) const {
@@ -380,7 +391,10 @@ private:
         while (is_punct(before(k), PunctuatorId::Amp) || is_punct(before(k), PunctuatorId::Star)
                || is_punct(before(k), PunctuatorId::LogicalAnd)
                || is_kw(before(k), KeywordId::Const) || is_kw(before(k), KeywordId::Volatile)
-               || is_kw(before(k), KeywordId::Constexpr)) --k;
+               || is_kw(before(k), KeywordId::Constexpr) || is_kw(before(k), KeywordId::Static)
+               || is_kw(before(k), KeywordId::Extern) || is_kw(before(k), KeywordId::Inline)
+               || is_kw(before(k), KeywordId::Constinit)
+               || is_kw(before(k), KeywordId::ThreadLocal)) --k;
         // `struct S { … } x{3};`
         if (is_punct(before(k), PunctuatorId::RightBrace)) return is_class_brace(match_[k - 1]);
         if (k == i) return false;
@@ -581,6 +595,28 @@ private:
         return false;
     }
 
+    // Is the unqualified name at `i` a variable of the file, and every
+    // template of the name a member of some namespace, `int count = 3;` beside
+    // `std::count`? A using-directive for that one would make it ambiguous.
+    bool names_variable_of_the_file(std::size_t i) const {
+        const std::string_view name = at(i)->text;
+        const auto it = others_.find(name);
+        if (it == others_.end() || file_templates_.count(name)
+            || member_templates_.count(name)) return false;
+        for (std::size_t o = open_[i]; o != kNone; o = open_[o]) {
+            if (is_namespace_brace(o)) return false;
+            if (names_again(o, i)) return false;
+        }
+        return std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+            if (d.at >= i) return false;
+            if (declared_inside_brackets(d.at, kNone)) return true;
+            return open_[d.at] == kNone
+                && (declares_in_list(d.at)
+                    || (surely_declares(d.at)
+                        && !is_punct(at(d.at + 1), PunctuatorId::LeftParen)));
+        });
+    }
+
     // Does a using-declaration in the block at `o` bring the name at `i`
     // back, `{ using ::f; f<int>(1); }`? It may name the template.
     bool names_again(std::size_t o, std::size_t i) const {
@@ -726,7 +762,8 @@ private:
             if (tmpl && !something_else_found(i - 1)) return Role::Opener;
             if (tmpl && other && !maybe_member
                 && !is_punct(left, PunctuatorId::ScopeResolution)
-                && hidden_by_local(i - 1)) return Role::Operator;
+                && (hidden_by_local(i - 1) || names_variable_of_the_file(i - 1)))
+                return Role::Operator;
             return Role::Unknown;
         }
         if (head->kind != NodeKind::TokenPunct) return Role::Unknown;
@@ -851,6 +888,8 @@ private:
     std::size_t n_;
     std::vector<std::size_t> match_, open_;
     std::unordered_set<std::string_view> templates_, member_templates_;
+    // Names of templates that the file's scope finds without a qualifier.
+    std::unordered_set<std::string_view> file_templates_;
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
     std::unordered_map<std::string_view, std::vector<Declared>> others_;
 };
