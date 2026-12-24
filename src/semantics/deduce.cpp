@@ -12401,36 +12401,6 @@ static const Node* strip_top_level_cv(const Node& arg, KeywordId kw,
     return nullptr;
 }
 
-// Does `n` name a template parameter that `mapping` has no argument for?
-bool names_undeduced_parameter(
-    const Node& n, const std::unordered_set<std::string_view>& type_param_names,
-    const SubstitutionMap& mapping) {
-    if (deducible_parameter_name(n, type_param_names) && !mapping.count(n.text)) return true;
-    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
-        return c && names_undeduced_parameter(*c, type_param_names, mapping);
-    });
-}
-
-// `T* const&` against an array or a function: a reference parameter leaves the
-// argument as it is, and no array is a `T*` ([temp.deduct.call]/2).
-bool reference_to_pointer_refuses(
-    const Node& reference, const Node& arg_in,
-    const std::unordered_set<std::string_view>& type_param_names,
-    const SubstitutionMap& mapping) {
-    const Node* p = reference.children[0].get();
-    while (p && p->kind == NodeKind::QualifiedType && !p->children.empty())
-        p = p->children[0].get();
-    if (!p || p->kind != NodeKind::PointerType || p->children.empty() || !p->children[0]
-        || is_non_deduced_context(*p->children[0], type_param_names)
-        || !names_undeduced_parameter(*p->children[0], type_param_names, mapping))
-        return false;
-    const Node* a = &arg_in;
-    while (a && (a->kind == NodeKind::ReferenceType || a->kind == NodeKind::QualifiedType)
-           && !a->children.empty())
-        a = unwrap_alias(a->children[0].get());
-    return a && (a->kind == NodeKind::ArrayType || a->kind == NodeKind::FunctionType);
-}
-
 // #3268 — see deduce.h `strict_wildcard_accept_count`.
 long g_strict_wildcard_accepts = 0;
 
@@ -12866,7 +12836,6 @@ bool deduce_pattern(const Node& pattern,
             }
             return types_equal(*it->second, *bound);
         }
-        if (reference_to_pointer_refuses(pattern, arg, type_param_names, mapping)) return false;
         // Plain lvalue reference (or non-deducible-T `&&`) against a
         // const arg. Two spec-mandated shapes ([temp.deduct.call]/3):
         //   - `T&` with a BARE deducible referent: the arg's const is
