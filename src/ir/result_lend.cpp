@@ -220,7 +220,8 @@ bool assign_builds_in_place(const IrNode& assign) {
         return false;
     TypePtr dt = assign.children[0]->type;
     while (dt && dt->kind == TypeKind::Reference) dt = dt->pointee;
-    if (!dt || dt->kind != TypeKind::Struct) return false;
+    // An array as a whole is only ever initialised by a store ([expr.assign]/2).
+    if (!dt || (dt->kind != TypeKind::Struct && dt->kind != TypeKind::Array)) return false;
     if (is_assignment_store(assign)) return false;
     if (!has_producer(assign.children[1].get(), dt)) return false;
     // A placement store lends its storage after evaluating the place

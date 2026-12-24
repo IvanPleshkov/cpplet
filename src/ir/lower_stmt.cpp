@@ -5973,7 +5973,8 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
                                        TypePtr arr_type,
                                        std::size_t first,
                                        const Node& src,
-                                       std::size_t linear_base) {
+                                       std::size_t linear_base,
+                                       bool default_init) {
     if (!arr_type || arr_type->kind != TypeKind::Array) return false;
     TypePtr elem = arr_type->array.elem;
     if (!elem) return false;
@@ -5994,7 +5995,10 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     // each element is initialised from `{}` like a written clause
     // ([dcl.init.aggr]/5.2). So is one whose empty list runs a constructor of a
     // member that no default constructor of the aggregate runs.
-    const bool by_ctor = empty_list_runs_ctor(innermost->class_def);
+    // Without an initializer it is the default constructor or nothing.
+    const bool by_ctor = default_init ? has_default_ctor(innermost->class_def)
+                                      : empty_list_runs_ctor(innermost->class_def);
+    if (!by_ctor && default_init) return false;
     if (!by_ctor
         && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned)
         && !empty_list_builds_elements(innermost->class_def))
@@ -6015,7 +6019,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         subscript->children.push_back(std::move(idx));
         if (elem->kind == TypeKind::Array) {
             any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
-                                            linear_base + k * stride);
+                                            linear_base + k * stride, default_init);
         } else if (!by_ctor) {
             emit_array_assigns(block, empty_init, std::move(subscript), elem, src);
             any = true;
@@ -6025,7 +6029,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
             SpanFrame element(*this, block, src);
             if (emit_member_ctor_call(block, elem->class_def,
                                       *subscript, empty_init,
-                                      /*check_access=*/true)) {   // #2956
+                                      /*check_access=*/true, default_init)) {   // #2956
                 any = true;
                 if (!block.children.empty() && block.children.back()) {
                     mark_ctor_progress(*block.children.back(), owner,
@@ -7222,7 +7226,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         auto base = make_node(IrKind::VarRef, n);
         base->var_ref = v_ptr;
         base->type = v_ptr->type;
-        if (emit_array_default_ctors(*block, *base, v_ptr->type, 0, n)) {
+        if (emit_array_default_ctors(*block, *base, v_ptr->type, 0, n, 0, /*default_init=*/true)) {
             // #787/#704 — every element gets a real ctor call below,
             // so the storage build must not initialise the elements
             // itself (the ctor prologue owns the NSDMIs).

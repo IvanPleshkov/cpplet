@@ -1,0 +1,96 @@
+// A default member initializer of an aggregate member may bind temporaries: to a
+// reference in it, to a list in it. They live until the constructor exits
+// ([class.temporary]/6, [class.base.init]/11), behind its body and, when it
+// throws, behind the members; an aggregate's own initialisation keeps them
+// longer, with the object. Each line is what g++ and clang++ both print.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x == 99) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() { put('d', v); }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+struct R { const S& r; };
+struct Rk { const S& r; int k = 3; };
+struct Sl { S s; IL l; };
+struct D1 { R m = {S(1)}; };
+struct D2 { R m = {S(1)}; S t = 5; };
+struct D3 { R m = {S(1)}; S t = 5; D3() = default; D3(int) { put('b'); } D3(char) : D3() { put('b'); } D3(long) : m{*new S(66)} {} template <class T> D3(T*) { put('b'); } };
+struct D4 : D2 { S u = 6; D4() { put('b'); } };
+struct D5 { R m = {S(1)}; S t = 5; D5(int k) { put('b'); if (k == 1) return; put('c'); if (k == 2) throw 7; } };
+struct D6 { R m = {S(1)}; S t = 99; D6() { put('b'); } };
+struct D7 { R m = {S(1)}; R n = {S(2)}; S t = 5; S w = val(S(3)); D7() { S loc(20); put('m', m.r.v + n.r.v); } };
+struct D8 { S t = 5; R m[2] = {{S(1)}, {S(2)}}; D8(int) : t(9) { put('m', m[0].r.v + m[1].r.v); } };
+struct D9 { R m = {S(1)}; S t; D9() try : t(99) { put('b'); } catch (int) { put('h'); } };
+struct E1 { D2 d; S x = 11; };
+struct E2 { struct { R m = {S(1)}; } i; S x = 11; E2() { put('b'); } };
+struct E3 { Rk m = {val(S(2)) ? S(1) : S(3)}; S t = 5; E3() { put('m', m.r.v + m.k); } };
+struct E4 { S a = 7; R b = {S(1)}; };
+struct E5 { Sl m = {S(6), {S(8), S(9)}}; E5() { for (auto& e : m.l) put('i', e.v); } };
+struct E6 { Sl m[2] = {{S(6), {S(8), S(9)}}, {S(3), {S(4)}}}; S t = 5; E6(int k = 0) { put('m', int(m[0].l.size())); if (k) throw k; } };
+template <class T> struct Tm { R m = {T(1)}; T t = val(T(4)); Tm() { put('m', m.r.v); } Tm(int) {} };
+struct V { virtual ~V() {} R m = {S(1)}; S t = 5; };
+struct W : V { R n = {S(2)}; W() { put('m', n.r.v); } };
+struct Vb : virtual V { R n = {S(2)}; Vb() { put('b'); } };
+struct K { int k = 3; R m = {S(k + 1)}; S t = m.r.v + 1; K() { put('b'); } };
+struct I { const int& r; };
+struct Il { std::initializer_list<int> l; int k; };
+struct N { I m = {7}; Il n = {{1, 2, 3}, 4}; int s = 0; N() { s = m.r; for (int i : n.l) s += i; put('s', s); } };
+struct Lz { R m = {S(1)}; int (*f)() = [] { return 8; }; S t = 5; };
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(D1 x); if (!is("c1 d1 |")) return 50;
+    TRY(D2 x); if (!is("c1 c5 d1 |d5 ")) return 51;
+    TRY(D3 x); if (!is("c1 c5 d1 |d5 ")) return 52;
+    TRY(D3 x(1)); if (!is("c1 c5 bd1 |d5 ")) return 53;
+    TRY(D3 x('a')); if (!is("c1 c5 d1 b|d5 ")) return 54;
+    TRY(D3 x(1L)); if (!is("c66 c5 |d5 ")) return 55;
+    TRY(D3 x("s")); if (!is("c1 c5 bd1 |d5 ")) return 56;
+    TRY(D4 x); if (!is("c1 c5 d1 c6 b|d6 d5 ")) return 57;
+    TRY(D5 x(1)); if (!is("c1 c5 bd1 |d5 ")) return 58;
+    TRY(D5 x(2)); if (!is("c1 c5 bcd5 d1 E7 ")) return 59;
+    TRY(D5 x(3)); if (!is("c1 c5 bcd1 |d5 ")) return 60;
+    TRY(D6 x); if (!is("c1 Td1 E99 ")) return 61;
+    TRY(D7 x); if (!is("c1 c2 c5 c3 c3 d3 c20 m3 d20 d2 d1 |d3 d5 ")) return 62;
+    TRY(D8 x(1)); if (!is("c9 c1 c2 m3 d2 d1 |d9 ")) return 63;
+    TRY(D9 x); if (!is("c1 Td1 hE99 ")) return 64;
+    TRY(E1 x); if (!is("c1 c5 d1 c11 |d11 d5 ")) return 65;
+    TRY(E2 x); if (!is("c1 d1 c11 b|d11 ")) return 66;
+    TRY(E3 x); if (!is("c2 c1 d2 c5 m4 d1 |d5 ")) return 67;
+    TRY(E4 x); if (!is("c7 c1 d1 |d7 ")) return 68;
+    TRY(E5 x); if (!is("c6 c8 c9 i8 i9 d9 d8 |d6 ")) return 69;
+    TRY(E6 x); if (!is("c6 c8 c9 c3 c4 c5 m2 d4 d9 d8 |d5 d3 d6 ")) return 70;
+    TRY(E6 x(4)); if (!is("c6 c8 c9 c3 c4 c5 m2 d5 d3 d6 d4 d9 d8 E4 ")) return 71;
+    TRY(Tm<S> x); if (!is("c1 c4 c4 d4 m1 d1 |d4 ")) return 72;
+    TRY(Tm<S> x(1)); if (!is("c1 c4 c4 d4 d1 |d4 ")) return 73;
+    TRY(V x); if (!is("c1 c5 d1 |d5 ")) return 74;
+    TRY(W x); if (!is("c1 c5 d1 c2 m2 d2 |d5 ")) return 75;
+    TRY(Vb x); if (!is("c1 c5 d1 c2 bd2 |d5 ")) return 76;
+    TRY(K x); if (!is("c4 c5 bd4 |d5 ")) return 77;
+    TRY(N x); if (!is("s13 |")) return 78;
+    TRY(Lz x; put('l', x.f())); if (!is("c1 c5 d1 l8 |d5 ")) return 79;
+    TRY(D2 x[2]); if (!is("c1 c5 d1 c1 c5 d1 |d5 d5 ")) return 80;
+    TRY(D2* x = new D2[2]; delete[] x); if (!is("c1 c5 d1 c1 c5 d1 d5 d5 |")) return 81;
+    TRY(D7 x[2]);
+    if (!is("c1 c2 c5 c3 c3 d3 c20 m3 d20 d2 d1 c1 c2 c5 c3 c3 d3 c20 m3 d20 d2 d1 |d3 d5 d3 d5 ")) return 82;
+    TRY(D2 x = D2()); if (!is("c1 c5 d1 |d5 ")) return 83;
+    TRY(E4* x = new E4; delete x); if (!is("c7 c1 d1 d7 |")) return 84;
+    TRY(E4* x = new E4[2]; delete[] x); if (!is("c7 c1 d1 c7 c1 d1 d7 d7 |")) return 85;
+    TRY(static D7 x); if (!is("c1 c2 c5 c3 c3 d3 c20 m3 d20 d2 d1 |")) return 86;
+    TRY(D2{}); if (!is("c1 c5 d5 d1 |")) return 87;
+    TRY(D1 x{}); if (!is("c1 |d1 ")) return 88;
+    TRY(D3 x{}); if (!is("c1 c5 d1 |d5 ")) return 89;
+    return 42;
+}

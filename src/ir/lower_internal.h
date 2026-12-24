@@ -1118,6 +1118,12 @@ public:
             lower_bodies();
             while (complete_pending_default_ctors()) lower_bodies();
         }
+        // [class.temporary]/6: the default member initializers whose
+        // temporaries live until the constructor exits.
+        while (lower_extending_initializers()) {
+            lower_bodies();
+            while (complete_pending_default_ctors()) lower_bodies();
+        }
         finish_unlowered_static_locals();      // #3152 — after the LAST
                                                // body drain: a static a
                                                // closure named whose
@@ -1149,6 +1155,7 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        end_temporaries_at_constructor_exit();
         // #810 — the positions the next check does not walk
         // (class_slot_check.cpp).
         record_unrelated_class_slots(
@@ -1690,6 +1697,20 @@ private:
     // constructing a Value of class type — see
     // `Interpreter::default_value` in tree_interp.cpp.
     void lower_member_initializers();
+    IrNodePtr default_member_initializer_value(Class* cls, std::size_t i, const Node& ast);
+    bool lower_extending_initializers();
+    void end_temporaries_at_constructor_exit();
+    std::vector<IrNodePtr> take_constructor_exit(Function& f, const std::vector<IrNodePtr>& stmts, std::size_t from, std::size_t to);
+    // (class, own member) whose default member initializer extends temporaries;
+    // the constructors already searched for one; what each destroys at its exit,
+    // by the statement that extended it.
+    std::set<std::pair<const Class*, std::size_t>> extending_initializers_;
+    std::unordered_set<const Function*> extended_constructors_;
+    struct ConstructorExit {
+        const IrNode* init = nullptr;
+        std::vector<IrNodePtr> ends;
+    };
+    std::unordered_map<Function*, std::vector<ConstructorExit>> constructor_exits_;
 
     // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
     // type `cls` into an `IrKind::Construct` node — children are the
@@ -2519,7 +2540,7 @@ private:
     // an explicit brace list covering the leading slots is not
     // overwritten. Recurses through nested array dimensions. Returns
     // true when at least one ctor call was emitted (#629).
-    bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src, std::size_t linear_base = 0);
+    bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src, std::size_t linear_base = 0, bool default_init = false);
 
     // An empty `InitList` the lowerer synthesises rather than reads
     // from the parse tree — the "value-initialise this slot" argument
@@ -3998,7 +4019,7 @@ private:
     // #2956 — so is an aggregate's member or element and a
     // default-initialised array element.
     bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list,
-                               bool check_access = false);
+                               bool check_access = false, bool default_init = false);
 
     // Structural deep-clone of an already-lowered lvalue chain
     // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own

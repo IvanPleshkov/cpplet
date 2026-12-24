@@ -1511,7 +1511,7 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
             // An array local is BUILT in the member like a class one: the
             // slot is the relocating read's (`relocated_by_read`), which
             // the constructing store lends the member (cps_interp
-            // `relocating_read_of_slot`) — so a constructor-established
+            // `KAssignLend`) — so a constructor-established
             // `this` of an element names the member (#2095 review F2).
             x->relocated_by_read = true;
             // An array local: its value, read whole — never decayed to a

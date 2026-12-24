@@ -6079,6 +6079,17 @@ void Lowerer::complete_synthesized_ctor_calls() {
     }
 }
 
+namespace {
+// [class.temporary]/6 with [class.base.init]/11: may the default member
+// initializer of a member of type `t` bind a temporary that lives until the
+// constructor exits? An aggregate with a reference or a list in it.
+bool may_extend_until_exit(TypePtr t) {
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    return t && t->kind == TypeKind::Struct && t->class_def && t->class_def->is_aggregate()
+        && type_may_hold_binding(t);
+}
+}  // namespace
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -6752,6 +6763,7 @@ void Lowerer::synthesize_implicit_constructors() {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             bool any_nsdmi = false;   // #3173
+            bool nsdmi_extends = false;
             TypePtr self_t = module_->types.struct_of(c);
             // #2300 T7d-2a — a dynamic class is copied / moved MEMBERWISE
             // ([class.copy.ctor]/14), never as one whole-object image:
@@ -7311,6 +7323,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     body->children.push_back(std::move(ni));
                     stamp_inits_slot(*body, i);
                     any_nsdmi = true;
+                    nsdmi_extends = nsdmi_extends || may_extend_until_exit(c->fields[i].type);
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;
@@ -7375,9 +7388,11 @@ void Lowerer::synthesize_implicit_constructors() {
             // whose initializer threw. When destroying the object runs
             // anything, the body stays, so the `NsdmiInit` statements
             // get the #764 ladder and the declaration the #696 guard,
-            // as a `= default` constructor's always did.
+            // as a `= default` constructor's always did. It stays too when
+            // an initializer may bind temporaries that live until the
+            // constructor exits (`lower_extending_initializers`).
             if (!any_call && !keep_trivial && !dynamic
-                && !(any_nsdmi && class_needs_destruction(c))) {
+                && !(any_nsdmi && (nsdmi_extends || class_needs_destruction(c)))) {
                 return nullptr;
             }
             return body;
@@ -8674,6 +8689,417 @@ bool ir_uses_var(const IrNode& n, const Variable* v) {
     return false;
 }
 
+namespace {
+// The block a constructor's own statements stand in: its body, or the body of
+// its function-try-block.
+IrNode& constructor_statements(Function& f) {
+    IrNode* b = f.body.get();
+    if (b->children.size() == 1 && b->children[0] && b->children[0]->kind == IrKind::Try
+        && !b->children[0]->children.empty() && b->children[0]->children[0]
+        && b->children[0]->children[0]->kind == IrKind::Block)
+        b = b->children[0]->children[0].get();
+    return *b;
+}
+}  // namespace
+
+// [class.temporary]/6: what the default member initializer of an aggregate
+// member binds to a reference, and the array of a list in it, live until the
+// constructor exits. The initializer is lowered in each constructor that
+// applies it, in place of its `NsdmiInit`: the temporaries are locals of the
+// constructor then. True when it lowered any.
+bool Lowerer::lower_extending_initializers() {
+    if (extending_initializers_.empty()) return false;
+    bool any = false;
+    for (std::size_t k = 0; k < module_->functions.size(); ++k) {
+        Function* f = module_->functions[k].get();
+        if (!f || !f->is_constructor || !f->body || f->body->kind != IrKind::Block || f->params.empty()
+            || !extended_constructors_.insert(f).second)
+            continue;
+        Variable* self = f->params.front().get();
+        std::vector<IrNodePtr*> found;
+        const auto walk = [&](auto&& again, IrNodePtr& n) -> void {
+            if (!n) return;
+            if (n->kind == IrKind::NsdmiInit && n->var_ref == self
+                && extending_initializers_.count({n->class_ref, n->field_index}) != 0
+                && n->class_ref->nsdmi_ctor_owned)
+                found.push_back(&n);
+            for (auto& c : n->children) again(again, c);
+        };
+        walk(walk, f->body);
+        for (IrNodePtr* at : found) {
+            any = true;
+            Class* c = (*at)->class_ref;
+            const std::size_t slot = (*at)->field_index;
+            const Node& src = *c->field_init_ast[slot];
+            Scope* saved_scope = current_scope_;
+            Function* saved_fn = current_fn_;
+            Class* saved_cls = current_class_;
+            Variable* saved_this = this_var_;
+            current_fn_ = f;
+            current_class_ = c;
+            this_var_ = self;
+            current_scope_ = c->ast_back ? st_.scope_for(c->ast_back) : nullptr;
+            {
+                UnitScope unit(*this, UnitKey::nsdmi(c, static_cast<int>(slot)), /*edge=*/true);
+                FullExprFrame frame(*this, FrameKind::FullExpr);
+                IrNodePtr value = default_member_initializer_value(c, slot, src);
+                auto object = make_node(IrKind::UnaryOp, src);
+                object->un_op = UnOp::Deref;
+                object->type = module_->types.struct_of(c);
+                auto ref = make_node(IrKind::VarRef, src);
+                ref->var_ref = self;
+                ref->type = self->type;
+                object->children.push_back(to_rvalue(std::move(ref)));
+                auto member = make_node(IrKind::FieldAccess, src);
+                member->class_ref = c;
+                member->field_index = static_cast<std::uint32_t>(slot);
+                member->type = c->fields[slot].type;
+                member->children.push_back(std::move(object));
+                const std::vector<Variable*> bound = extend_aggregate_init_reference_temps(*value);
+                auto assign = make_node(IrKind::Assign, src);
+                assign->type = member->type;
+                assign->children.push_back(std::move(member));
+                assign->children.push_back(std::move(value));
+                IrNodePtr stmt = make_node(IrKind::ExprStmt, src);
+                stmt->children.push_back(std::move(assign));
+                std::vector<Variable*> kept;
+                for (auto it = block_locals_.back().rbegin(); it != block_locals_.back().rend(); ++it)
+                    if (std::find(bound.begin(), bound.end(), *it) != bound.end()) kept.push_back(*it);
+                IrNode* roots[1] = {stmt.get()};
+                std::vector<IrNodePtr> ends = emit_frame_temp_dtors(kept, roots, roots + 1, src);
+                stmt = frame.close_around(std::move(stmt), src);
+                stmt->ctor_inits_slot = (*at)->ctor_inits_slot;
+                *at = std::move(stmt);
+                if (!ends.empty()) constructor_exits_[f].push_back({at->get(), std::move(ends)});
+            }
+            current_scope_ = saved_scope;
+            current_fn_ = saved_fn;
+            current_class_ = saved_cls;
+            this_var_ = saved_this;
+        }
+    }
+    return any;
+}
+
+// Is `stmt` the one store that builds member `slot` of `*this` as a whole?
+static bool stores_whole_member(const IrNode& stmt, const Class* cls, std::size_t slot) {
+    if (stmt.kind == IrKind::Block)
+        return std::any_of(stmt.children.begin(), stmt.children.end(), [&](const IrNodePtr& c) {
+            return c && stores_whole_member(*c, cls, slot);
+        });
+    if (stmt.kind != IrKind::ExprStmt || stmt.children.empty() || !stmt.children[0]
+        || stmt.children[0]->kind != IrKind::Assign || stmt.children[0]->children.empty())
+        return false;
+    const IrNode* to = stmt.children[0]->children[0].get();
+    return to && to->kind == IrKind::FieldAccess && to->class_ref == cls && to->field_index == slot;
+}
+
+// The end of the temporaries that the initialisers in statements [from, to) of
+// a constructor extended, the last initialiser's first.
+std::vector<IrNodePtr> Lowerer::take_constructor_exit(Function& f, const std::vector<IrNodePtr>& stmts,
+                                                      std::size_t from, std::size_t to) {
+    std::vector<IrNodePtr> out;
+    const auto it = constructor_exits_.find(&f);
+    if (it == constructor_exits_.end()) return out;
+    const auto within = [](auto&& self, const IrNode& n, const IrNode* want) -> bool {
+        if (&n == want) return true;
+        return std::any_of(n.children.begin(), n.children.end(),
+                           [&](const IrNodePtr& c) { return c && self(self, *c, want); });
+    };
+    for (std::size_t j = std::min(to, stmts.size()); j-- > from;)
+        for (auto e = it->second.rbegin(); e != it->second.rend(); ++e) {
+            if (!stmts[j] || e->ends.empty() || !within(within, *stmts[j], e->init)) continue;
+            out.insert(out.end(), std::make_move_iterator(e->ends.begin()), std::make_move_iterator(e->ends.end()));
+            e->ends.clear();
+        }
+    return out;
+}
+
+// A constructor that has no ladder (`wrap_ctors_for_subobject_unwind` places
+// them between the members): no member of it is destroyed when it throws.
+void Lowerer::end_temporaries_at_constructor_exit() {
+    for (auto& entry : constructor_exits_) {
+        IrNode& at = constructor_statements(*entry.first);
+        std::vector<IrNodePtr> ends = take_constructor_exit(*entry.first, at.children, 0, at.children.size());
+        if (ends.empty()) continue;
+        auto inner = make_node(IrKind::Block, *entry.first->owning_class->ast_back);
+        inner->children = std::move(at.children);
+        inner->cleanup = std::move(at.cleanup);
+        at.children.clear();
+        at.children.push_back(std::move(inner));
+        at.cleanup = std::move(ends);
+    }
+    constructor_exits_.clear();
+}
+
+// The value of the default member initializer `ast` of member `i` of `cls`,
+// lowered where the caller stands: `current_scope_`, `this_var_` and the frame
+// its temporaries join are the caller's.
+IrNodePtr Lowerer::default_member_initializer_value(Class* cls, std::size_t i, const Node& ast) {
+    IrNodePtr ir;
+    // Class-typed multi-element brace-init for a member —
+    // `struct C { Point p = {7, 13}; };`. The AST init is
+    // an InitList against the field's class type; build an
+    // `IrKind::Construct` so the interp materialises a
+    // ValueList shape directly (the field's slot in
+    // `default_value`'s ValueList walks into the Construct
+    // op).
+    TypePtr field_t = cls->fields[i].type;
+    // #1205 — the SEVENTH route into the one
+    // [dcl.init.string] leg: a default member initializer on
+    // a character array (`struct N { char d[4] = "abc"; };`).
+    // The generic lowering below stored the `StringConst`
+    // POINTER into the array slot the interpreter fills from
+    // `field_init_ir`, so `N n{}; n.d[1]` trapped ("Subscript
+    // base isn't an array value"). Value form, like the
+    // namespace-scope route.
+    if (const Node* nsdmi_str =
+            string_lit_for_array_init(ast, field_t)) {
+        ir = build_string_lit_array_value(*nsdmi_str, field_t);
+    }
+    Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
+                          ? field_t->class_def : nullptr;
+    // #1243 — [over.match.list]/1 phase 1 for a DEFAULT MEMBER
+    // INITIALIZER spelled with a brace list.
+    // (`std::vector<int> v_{7};`,
+    // `std::vector<const D*> reg_ = {nullptr};`). The
+    // local-variable route (lower_call.cpp's four #853 sites)
+    // and the namespace-scope route (#929, `lower_global_
+    // initializers`) both give an `initializer_list` ctor first
+    // refusal; this route had NO phase 1 at all, so the brace
+    // list was handed on as a POSITIONAL argument list and the
+    // arity-matched ctor won — `v_{7}` ran `vector(size_type)`
+    // (a silent seven-element vector), `reg_{nullptr}` ran a
+    // ctor whose argument is a raw pointer image and left a
+    // NON-struct value in the member slot, which trapped in
+    // `~vector` (the `scopes` rung's mechanism 8, symbol_
+    // table.h:188). Same selector, same builders as the two
+    // routes that were right: `select_il_ctor` (#860/#932 owns
+    // the spelling gate, the ctor shape and the element
+    // viability) then a builder.
+    //
+    // #1251 — the BUILDER is the block-scope one
+    // (`build_il_ctor_construct_expr` -> the #853 sites'
+    // `build_il_call_arg_block`), NOT `build_global_il_ctor_
+    // construct`. An NSDMI is not a namespace-scope object:
+    // this IR is re-evaluated for EVERY object, in a fresh env
+    // with the receiver bound (`Class::field_init_this`), so
+    // the backing array belongs INSIDE the expression. As a
+    // hidden module-static global it was evaluated once at
+    // global-init time and receiver-blind: `v_{a_, 2}` (an
+    // element naming a sibling member) trapped "use of unbound
+    // variable" on `__minit_this_`, and `v_{f()}` called `f`
+    // ONCE for every object of the class. The global builder
+    // stays for namespace-scope objects only.
+    //
+    // Moving the BUILDER is only half of it: the SELECTOR used
+    // to refuse phase 1 outright when there is no enclosing
+    // `current_fn_` unless the caller passed `at_global_scope`,
+    // so borrowing the block-scope builder here handed the
+    // nested-element route (`emit_il_backing_elem` ->
+    // `list_init_needs_call` / `emit_member_ctor_call`) a "no
+    // il ctor" answer and `v_{{1, 2}, {3}}`'s inner list became
+    // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
+    // question about the LIST and the CLASS, never about where
+    // the lowering stands (`select_il_ctor`, lower_internal.h).
+    // The array ends with the initializer here; the object of a
+    // list lives with its own (`lower_omitted_elements_in_place`).
+    // In a class with constructors it lives until the constructor exits
+    // (`lower_extending_initializers`).
+    if (!ir && cls->is_aggregate()) ir = lower_list_element(ast, field_t);
+    if (field_cls && ast.kind == NodeKind::InitList && ast.children.empty()
+        && empty_list_builds_elements(field_cls))
+        ir = build_omitted_element(field_t, ast);
+    if (!ir && field_cls && ast.kind == NodeKind::InitList) {
+        bool designated = false;
+        for (const auto& c : ast.children) {
+            if (c && c->kind == NodeKind::DesignatedInit) {
+                designated = true;
+                break;
+            }
+        }
+        Class* il_cls = nullptr;
+        Function* il_ctor =
+            designated ? nullptr
+                       : select_il_ctor(field_cls, ast,
+                                        /*arg_types=*/nullptr,
+                                        il_cls);
+        if (il_ctor && il_cls && il_ctor->body) {
+            ir = build_il_ctor_construct_expr(field_t, ast,
+                                              il_ctor, il_cls);
+        }
+        // #1251 — NOT extended to a member whose OWN type is
+        // `std::initializer_list<E>` (`struct M {
+        // std::initializer_list<int> il_{1, 2, 3}; };`). The
+        // block-scope builder can build it, but the program is
+        // ILL-FORMED: [dcl.init.list]/6 gives the backing array
+        // the lifetime of the mem-initializer's full-expression,
+        // so the member dangles from the moment the constructor
+        // finishes, and clang and gcc both reject it ("backing
+        // array … is a temporary object whose lifetime would be
+        // shorter than the lifetime of the constructed object").
+        // Building it would trade today's loud refusal (the
+        // aggregate leg's Placeholder, since `initializer_list`
+        // has user-declared constructors) for a silent dangling
+        // member. The refusal stays.
+    }
+    // #1271 — half (a): [dcl.init.list]/3 for a DEFAULT MEMBER
+    // INITIALIZER spelled `U m_{3, 4}`. This leg is the
+    // AGGREGATE one (positional member-wise write), and it ran
+    // BEFORE anyone asked whether `field_cls` is an aggregate at
+    // all: a class with user-declared constructors is not
+    // ([dcl.init.aggr]/1 leg 1), and a brace list on it is
+    // constructor overload resolution. The only rescue inside
+    // the aggregate builder was #882's `sole_ctor_for_arity`,
+    // which re-forces a call only when EXACTLY ONE declared ctor
+    // fits the arity — two arity-2 ctors (`U(int, int)` /
+    // `U(double, double)`) defeated it and the elements were
+    // written into the fields positionally (`{3, 4}` instead of
+    // `U(3, 4)`'s `{30, 4}`). Declining here hands the list to
+    // the phase-2 leg below (`build_global_ctor_construct` ->
+    // `select_init_ctor`, the SAME selector the local-variable
+    // route runs), which ranks the candidates by conversion.
+    // Phase 1 (the `initializer_list` ctor) already ran above.
+    if (!ir && field_cls
+        && ast.kind == NodeKind::InitList
+        && ast.children.size() >= 2
+        && !class_has_declared_ctor(field_cls)) {
+        ir = lower_class_construct(ast, field_cls, field_t);
+    }
+    // #680 — a class-typed member whose default initializer
+    // needs a real CONSTRUCTOR CALL: `struct C { R a{1}; };`
+    // with `R(int)`. The aggregate path above can't express
+    // it (and never fires for a single-element list), and
+    // the generic fallback lowered `{1}` to the bare `1`,
+    // leaving an int in a struct-shaped slot — the interp
+    // then tripped "FieldAccess parent is not a struct
+    // value" on the first member read. Same `Construct`
+    // shape a namespace-scope `R g{1};` gets.
+    if (!ir && field_cls
+        && (ast.kind == NodeKind::InitList
+            || ast.kind == NodeKind::ParenExpr)) {
+        std::vector<const Node*> args;
+        for (const auto& a : ast.children) {
+            if (a) args.push_back(a.get());
+        }
+        ir = build_global_ctor_construct(ast, field_t, args);
+    }
+    // #1092 — the COPY-init NSDMI `struct H { V m = 5; };`.
+    // Only the braced and parenthesised forms above reached
+    // the ctor route, so this shape fell through to the
+    // generic `lower_expr` below and stored the bare `5` in a
+    // class-shaped slot — the same wrong-shape trap #680 fixed
+    // for `R a{1}`, just one initialiser form later. The whole
+    // initialiser is ONE argument here, and `ConvInit::Copy`
+    // keeps `explicit` ctors out of the candidate set
+    // ([over.match.copy]/1).
+    if (!ir && field_cls
+        && ast.kind != NodeKind::InitList
+        && ast.kind != NodeKind::ParenExpr
+        && ast.kind != NodeKind::ParenGroup) {
+        std::vector<const Node*> args{&ast};
+        ir = build_global_ctor_construct(ast, field_t, args,
+                                         ConvInit::Copy);
+    }
+    // …and when no ctor claims it, a ONE-element brace list
+    // for a class-typed member is still aggregate init:
+    // `struct P { int x; }; struct C { P p = {7}; };`. The
+    // `>= 2` branch above deliberately leaves the single
+    // element to the ctor probe (that is where `R a{1}`
+    // belongs); once that has passed, falling through to the
+    // generic `lower_expr` would store the bare `7` in a
+    // struct-shaped slot — the same wrong-shape trap.
+    if (!ir && field_cls && ast.kind == NodeKind::InitList) {
+        ir = lower_class_construct(ast, field_cls, field_t);
+    }
+    // CB-122: array-typed field with multi-element InitList
+    // default — `struct S { int arr[3] = {10, 20, 30}; };`.
+    // Build an `IrKind::Construct` whose `class_ref` is null
+    // and `type` is the array type; the interpreter's
+    // Construct case materialises the ValueList directly
+    // (mirrors the namespace-scope `constexpr int arr[3] =
+    // {1, 2, 3};` shape). Without this the field's
+    // default-init lowering falls through to
+    // `lower_expr(InitList)` which trips the multi-element
+    // brace-init placeholder.
+    // #2300 T7e stage 4 — a REFERENCE member's default member
+    // initializer binds the reference ([dcl.init.ref]: a glvalue
+    // of another IR type binds a converted temporary, one of the
+    // same type the object), exactly as the mem-init route does;
+    // the member's spelled type feeds only the bit-field refusal
+    // (`spelled_field_type`). The value
+    // route below stored the referent's VALUE into the
+    // reference slot, which the first read then followed as an
+    // address.
+    if (!ir && field_t && field_t->kind == TypeKind::Reference) {
+        ir = bind_reference_member(ast, field_t, spelled_field_type(cls, i));
+    }
+    if (!ir
+        && field_t
+        && field_t->kind == TypeKind::Array
+        && ast.kind == NodeKind::InitList) {
+        // #2719 — the namespace-scope array's value builder
+        // (`build_array_value`, lower_stmt.cpp): a nested
+        // braced list is lowered against the ELEMENT type — a
+        // sub-array's own clauses (`int d[2][2] = {{1, 2}, {3,
+        // 4}};`), a class element's aggregate or constructor
+        // initialisation (`P d[2] = {{1, 2}, {3, 4}};`) — with
+        // brace elision into a sub-array ([dcl.init.aggr]/16),
+        // every clause through the #924/#1046 ownership and
+        // conversion funnel (#1834 #1862 arithmetic included),
+        // and an unreached class element value-initialised by
+        // its default constructor ([dcl.init.aggr]/5). This
+        // leg used to lower each clause with no target type,
+        // so a nested list became the "multi-element
+        // brace-init" Placeholder that trapped when the object
+        // was built.
+        std::size_t clause_pos = 0;
+        ir = build_array_value(ast, clause_pos, field_t, ast);
+    }
+    if (!ir) {
+        // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
+        // `bool b{7};` as an NSDMI: the member's implicit
+        // arithmetic conversion.
+        // (`P b = A{1};` with `A::operator P()`: first, as at a
+        // declared object.)
+        IrNodePtr e = convert_class_to_class(lower_expr(ast), field_t, ast);
+        if (e && field_cls && xvalue_of_temporary(*e))
+            e = own_aggregate_element(std::move(e), field_t, ast);
+        e = to_rvalue(std::move(e));
+        // #1914 — a CLASS operand at a SCALAR member (`long m =
+        // S{};` with `operator T()`, `int f = Conv{8};`): the
+        // conversion function runs, as on every other scalar
+        // destination (#2159 / #2160). The value was stored RAW
+        // (silently wrong; reachable through `= T{…}` since the
+        // class-body brace-init folds, #1677). When no
+        // conversion applies, the class value never reaches the
+        // scalar slot — a HARD refusal instead.
+        auto is_class_t = [](const TypePtr& t) {
+            if (!t) return false;
+            const TypePtr& u = (t->kind == TypeKind::Reference)
+                                   ? t->pointee : t;
+            return u && u->kind == TypeKind::Struct;
+        };
+        if (e && e->kind != IrKind::Placeholder && field_t
+            && field_t->kind != TypeKind::Struct
+            && field_t->kind != TypeKind::Array
+            && is_class_t(e->type)) {
+            e = apply_user_conversion(
+                std::move(e), field_t, ast,
+                ast.kind == NodeKind::InitList ? ConvInit::Direct
+                                                : ConvInit::Copy,
+                &ast);
+            if (e && is_class_t(e->type)) {
+                e = hard_placeholder(ast,
+                    "default member initialiser: no conversion "
+                    "from a class operand to a scalar member");
+            }
+        }
+        ir = promote_integral_if_needed(field_t, std::move(e), ast);
+    }
+    return ir;
+}
+
 // Lower the AST nodes captured at flatten time for each Field's
 // default member initializer (`int x = 5;` / `int z{42};`) into
 // standalone IR. Runs after function bodies so the existing
@@ -8793,19 +9219,20 @@ void Lowerer::lower_member_initializers() {
                     // global's: one static slot would be shared by every
                     // object of the class, and a construction nested in
                     // the constructor (recursion, reentrancy) would
-                    // overwrite the outer object's referent SILENTLY. Its
-                    // storage is still the evaluation's own, so reading it
-                    // after the initializer traps loudly (as before this
-                    // frame); per-construction storage living to the
-                    // constructor's exit, and the destructor there, are
-                    // not done.
+                    // overwrite the outer object's referent SILENTLY. The
+                    // constructors of the class lower such an initializer
+                    // again (`lower_extending_initializers`), with locals of
+                    // their own; here its storage is the evaluation's, so
+                    // reading it after the initializer traps loudly.
                     if (slot < c->field_init_ir.size() && c->field_init_ir[slot]
                         && c->field_init_ir[slot]->kind != IrKind::Placeholder) {
                         // One bound by the default member initializer of an
-                        // element the list leaves out ends here: nothing
-                        // destroys it at the constructor's exit.
+                        // element the list leaves out ends here: no
+                        // constructor's exit follows.
                         const Variable* lost = nullptr;
-                        for (Variable* v : extend_aggregate_init_reference_temps(*c->field_init_ir[slot])) {
+                        const std::vector<Variable*> bound = extend_aggregate_init_reference_temps(*c->field_init_ir[slot]);
+                        if (!bound.empty()) lw.extending_initializers_.insert({c, slot});
+                        for (Variable* v : bound) {
                             if (lw.omitted_element_temps_.count(v)) {
                                 v->lives_with_declaration = false;
                                 continue;
@@ -8818,7 +9245,7 @@ void Lowerer::lower_member_initializers() {
                                 lost = v;
                         }
                         // The elements of a list are destroyed there as well
-                        // ([dcl.init.list]/6), which nothing does: refused.
+                        // ([dcl.init.list]/6): refused where no constructor is.
                         if (lost)
                             c->field_init_ir[slot] = lw.hard_placeholder(
                                 src, "default member initializer: the array of an initializer_list "
@@ -8848,266 +9275,9 @@ void Lowerer::lower_member_initializers() {
                     c->field_init_cleanup[slot] = std::move(blk);
                 }
             } nsdmi_init_frame{*this, cls.get(), i, *ast};
-            IrNodePtr ir;
-            // Class-typed multi-element brace-init for a member —
-            // `struct C { Point p = {7, 13}; };`. The AST init is
-            // an InitList against the field's class type; build an
-            // `IrKind::Construct` so the interp materialises a
-            // ValueList shape directly (the field's slot in
-            // `default_value`'s ValueList walks into the Construct
-            // op).
             TypePtr field_t = cls->fields[i].type;
-            // #1205 — the SEVENTH route into the one
-            // [dcl.init.string] leg: a default member initializer on
-            // a character array (`struct N { char d[4] = "abc"; };`).
-            // The generic lowering below stored the `StringConst`
-            // POINTER into the array slot the interpreter fills from
-            // `field_init_ir`, so `N n{}; n.d[1]` trapped ("Subscript
-            // base isn't an array value"). Value form, like the
-            // namespace-scope route.
-            if (const Node* nsdmi_str =
-                    string_lit_for_array_init(*ast, field_t)) {
-                ir = build_string_lit_array_value(*nsdmi_str, field_t);
-            }
-            Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
-                                  ? field_t->class_def : nullptr;
-            // #1243 — [over.match.list]/1 phase 1 for a DEFAULT MEMBER
-            // INITIALIZER spelled with a brace list.
-            // (`std::vector<int> v_{7};`,
-            // `std::vector<const D*> reg_ = {nullptr};`). The
-            // local-variable route (lower_call.cpp's four #853 sites)
-            // and the namespace-scope route (#929, `lower_global_
-            // initializers`) both give an `initializer_list` ctor first
-            // refusal; this route had NO phase 1 at all, so the brace
-            // list was handed on as a POSITIONAL argument list and the
-            // arity-matched ctor won — `v_{7}` ran `vector(size_type)`
-            // (a silent seven-element vector), `reg_{nullptr}` ran a
-            // ctor whose argument is a raw pointer image and left a
-            // NON-struct value in the member slot, which trapped in
-            // `~vector` (the `scopes` rung's mechanism 8, symbol_
-            // table.h:188). Same selector, same builders as the two
-            // routes that were right: `select_il_ctor` (#860/#932 owns
-            // the spelling gate, the ctor shape and the element
-            // viability) then a builder.
-            //
-            // #1251 — the BUILDER is the block-scope one
-            // (`build_il_ctor_construct_expr` -> the #853 sites'
-            // `build_il_call_arg_block`), NOT `build_global_il_ctor_
-            // construct`. An NSDMI is not a namespace-scope object:
-            // this IR is re-evaluated for EVERY object, in a fresh env
-            // with the receiver bound (`Class::field_init_this`), so
-            // the backing array belongs INSIDE the expression. As a
-            // hidden module-static global it was evaluated once at
-            // global-init time and receiver-blind: `v_{a_, 2}` (an
-            // element naming a sibling member) trapped "use of unbound
-            // variable" on `__minit_this_`, and `v_{f()}` called `f`
-            // ONCE for every object of the class. The global builder
-            // stays for namespace-scope objects only.
-            //
-            // Moving the BUILDER is only half of it: the SELECTOR used
-            // to refuse phase 1 outright when there is no enclosing
-            // `current_fn_` unless the caller passed `at_global_scope`,
-            // so borrowing the block-scope builder here handed the
-            // nested-element route (`emit_il_backing_elem` ->
-            // `list_init_needs_call` / `emit_member_ctor_call`) a "no
-            // il ctor" answer and `v_{{1, 2}, {3}}`'s inner list became
-            // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
-            // question about the LIST and the CLASS, never about where
-            // the lowering stands (`select_il_ctor`, lower_internal.h).
-            // The array ends with the initializer here; the object of a
-            // list lives with its own (`lower_omitted_elements_in_place`).
-            // In a class with constructors it dangles, and is refused below.
-            if (!ir && cls->is_aggregate()) ir = lower_list_element(*ast, field_t);
-            if (field_cls && ast->kind == NodeKind::InitList && ast->children.empty()
-                && !empty_list_extends_temps(field_cls) && empty_list_builds_elements(field_cls))
-                ir = build_omitted_element(field_t, *ast);
-            if (!ir && field_cls && ast->kind == NodeKind::InitList) {
-                bool designated = false;
-                for (const auto& c : ast->children) {
-                    if (c && c->kind == NodeKind::DesignatedInit) {
-                        designated = true;
-                        break;
-                    }
-                }
-                Class* il_cls = nullptr;
-                Function* il_ctor =
-                    designated ? nullptr
-                               : select_il_ctor(field_cls, *ast,
-                                                /*arg_types=*/nullptr,
-                                                il_cls);
-                if (il_ctor && il_cls && il_ctor->body) {
-                    ir = build_il_ctor_construct_expr(field_t, *ast,
-                                                      il_ctor, il_cls);
-                }
-                // #1251 — NOT extended to a member whose OWN type is
-                // `std::initializer_list<E>` (`struct M {
-                // std::initializer_list<int> il_{1, 2, 3}; };`). The
-                // block-scope builder can build it, but the program is
-                // ILL-FORMED: [dcl.init.list]/6 gives the backing array
-                // the lifetime of the mem-initializer's full-expression,
-                // so the member dangles from the moment the constructor
-                // finishes, and clang and gcc both reject it ("backing
-                // array … is a temporary object whose lifetime would be
-                // shorter than the lifetime of the constructed object").
-                // Building it would trade today's loud refusal (the
-                // aggregate leg's Placeholder, since `initializer_list`
-                // has user-declared constructors) for a silent dangling
-                // member. The refusal stays.
-            }
-            // #1271 — half (a): [dcl.init.list]/3 for a DEFAULT MEMBER
-            // INITIALIZER spelled `U m_{3, 4}`. This leg is the
-            // AGGREGATE one (positional member-wise write), and it ran
-            // BEFORE anyone asked whether `field_cls` is an aggregate at
-            // all: a class with user-declared constructors is not
-            // ([dcl.init.aggr]/1 leg 1), and a brace list on it is
-            // constructor overload resolution. The only rescue inside
-            // the aggregate builder was #882's `sole_ctor_for_arity`,
-            // which re-forces a call only when EXACTLY ONE declared ctor
-            // fits the arity — two arity-2 ctors (`U(int, int)` /
-            // `U(double, double)`) defeated it and the elements were
-            // written into the fields positionally (`{3, 4}` instead of
-            // `U(3, 4)`'s `{30, 4}`). Declining here hands the list to
-            // the phase-2 leg below (`build_global_ctor_construct` ->
-            // `select_init_ctor`, the SAME selector the local-variable
-            // route runs), which ranks the candidates by conversion.
-            // Phase 1 (the `initializer_list` ctor) already ran above.
-            if (!ir && field_cls
-                && ast->kind == NodeKind::InitList
-                && ast->children.size() >= 2
-                && !class_has_declared_ctor(field_cls)) {
-                ir = lower_class_construct(*ast, field_cls, field_t);
-            }
-            // #680 — a class-typed member whose default initializer
-            // needs a real CONSTRUCTOR CALL: `struct C { R a{1}; };`
-            // with `R(int)`. The aggregate path above can't express
-            // it (and never fires for a single-element list), and
-            // the generic fallback lowered `{1}` to the bare `1`,
-            // leaving an int in a struct-shaped slot — the interp
-            // then tripped "FieldAccess parent is not a struct
-            // value" on the first member read. Same `Construct`
-            // shape a namespace-scope `R g{1};` gets.
-            if (!ir && field_cls
-                && (ast->kind == NodeKind::InitList
-                    || ast->kind == NodeKind::ParenExpr)) {
-                std::vector<const Node*> args;
-                for (const auto& a : ast->children) {
-                    if (a) args.push_back(a.get());
-                }
-                ir = build_global_ctor_construct(*ast, field_t, args);
-            }
-            // #1092 — the COPY-init NSDMI `struct H { V m = 5; };`.
-            // Only the braced and parenthesised forms above reached
-            // the ctor route, so this shape fell through to the
-            // generic `lower_expr` below and stored the bare `5` in a
-            // class-shaped slot — the same wrong-shape trap #680 fixed
-            // for `R a{1}`, just one initialiser form later. The whole
-            // initialiser is ONE argument here, and `ConvInit::Copy`
-            // keeps `explicit` ctors out of the candidate set
-            // ([over.match.copy]/1).
-            if (!ir && field_cls
-                && ast->kind != NodeKind::InitList
-                && ast->kind != NodeKind::ParenExpr
-                && ast->kind != NodeKind::ParenGroup) {
-                std::vector<const Node*> args{ast};
-                ir = build_global_ctor_construct(*ast, field_t, args,
-                                                 ConvInit::Copy);
-            }
-            // …and when no ctor claims it, a ONE-element brace list
-            // for a class-typed member is still aggregate init:
-            // `struct P { int x; }; struct C { P p = {7}; };`. The
-            // `>= 2` branch above deliberately leaves the single
-            // element to the ctor probe (that is where `R a{1}`
-            // belongs); once that has passed, falling through to the
-            // generic `lower_expr` would store the bare `7` in a
-            // struct-shaped slot — the same wrong-shape trap.
-            if (!ir && field_cls && ast->kind == NodeKind::InitList) {
-                ir = lower_class_construct(*ast, field_cls, field_t);
-            }
-            // CB-122: array-typed field with multi-element InitList
-            // default — `struct S { int arr[3] = {10, 20, 30}; };`.
-            // Build an `IrKind::Construct` whose `class_ref` is null
-            // and `type` is the array type; the interpreter's
-            // Construct case materialises the ValueList directly
-            // (mirrors the namespace-scope `constexpr int arr[3] =
-            // {1, 2, 3};` shape). Without this the field's
-            // default-init lowering falls through to
-            // `lower_expr(InitList)` which trips the multi-element
-            // brace-init placeholder.
-            // #2300 T7e stage 4 — a REFERENCE member's default member
-            // initializer binds the reference ([dcl.init.ref]: a glvalue
-            // of another IR type binds a converted temporary, one of the
-            // same type the object), exactly as the mem-init route does;
-            // the member's spelled type feeds only the bit-field refusal
-            // (`spelled_field_type`). The value
-            // route below stored the referent's VALUE into the
-            // reference slot, which the first read then followed as an
-            // address.
-            if (!ir && field_t && field_t->kind == TypeKind::Reference) {
-                ir = bind_reference_member(*ast, field_t, spelled_field_type(cls.get(), i));
-            }
-            if (!ir
-                && field_t
-                && field_t->kind == TypeKind::Array
-                && ast->kind == NodeKind::InitList) {
-                // #2719 — the namespace-scope array's value builder
-                // (`build_array_value`, lower_stmt.cpp): a nested
-                // braced list is lowered against the ELEMENT type — a
-                // sub-array's own clauses (`int d[2][2] = {{1, 2}, {3,
-                // 4}};`), a class element's aggregate or constructor
-                // initialisation (`P d[2] = {{1, 2}, {3, 4}};`) — with
-                // brace elision into a sub-array ([dcl.init.aggr]/16),
-                // every clause through the #924/#1046 ownership and
-                // conversion funnel (#1834 #1862 arithmetic included),
-                // and an unreached class element value-initialised by
-                // its default constructor ([dcl.init.aggr]/5). This
-                // leg used to lower each clause with no target type,
-                // so a nested list became the "multi-element
-                // brace-init" Placeholder that trapped when the object
-                // was built.
-                std::size_t clause_pos = 0;
-                ir = build_array_value(*ast, clause_pos, field_t, *ast);
-            }
-            if (!ir) {
-                // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
-                // `bool b{7};` as an NSDMI: the member's implicit
-                // arithmetic conversion.
-                // (`P b = A{1};` with `A::operator P()`: first, as at a
-                // declared object.)
-                IrNodePtr e = convert_class_to_class(lower_expr(*ast), field_t, *ast);
-                if (e && field_cls && xvalue_of_temporary(*e))
-                    e = own_aggregate_element(std::move(e), field_t, *ast);
-                e = to_rvalue(std::move(e));
-                // #1914 — a CLASS operand at a SCALAR member (`long m =
-                // S{};` with `operator T()`, `int f = Conv{8};`): the
-                // conversion function runs, as on every other scalar
-                // destination (#2159 / #2160). The value was stored RAW
-                // (silently wrong; reachable through `= T{…}` since the
-                // class-body brace-init folds, #1677). When no
-                // conversion applies, the class value never reaches the
-                // scalar slot — a HARD refusal instead.
-                auto is_class_t = [](const TypePtr& t) {
-                    if (!t) return false;
-                    const TypePtr& u = (t->kind == TypeKind::Reference)
-                                           ? t->pointee : t;
-                    return u && u->kind == TypeKind::Struct;
-                };
-                if (e && e->kind != IrKind::Placeholder && field_t
-                    && field_t->kind != TypeKind::Struct
-                    && field_t->kind != TypeKind::Array
-                    && is_class_t(e->type)) {
-                    e = apply_user_conversion(
-                        std::move(e), field_t, *ast,
-                        ast->kind == NodeKind::InitList ? ConvInit::Direct
-                                                        : ConvInit::Copy,
-                        ast);
-                    if (e && is_class_t(e->type)) {
-                        e = hard_placeholder(*ast,
-                            "default member initialiser: no conversion "
-                            "from a class operand to a scalar member");
-                    }
-                }
-                ir = promote_integral_if_needed(field_t, std::move(e), *ast);
-            }
+            Class* field_cls = (field_t && field_t->kind == TypeKind::Struct) ? field_t->class_def : nullptr;
+            IrNodePtr ir = default_member_initializer_value(cls.get(), i, *ast);
             current_scope_ = saved;
             current_fn_ = saved_fn;
             current_class_ = saved_cls;
@@ -9867,7 +10037,8 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                     continue;
                 }
                 if (elems.empty() && target->children[found]
-                    && target->children[found]->kind == IrKind::NsdmiInit) {
+                    && (target->children[found]->kind == IrKind::NsdmiInit
+                        || stores_whole_member(*target->children[found], cls, subs[k].slot))) {
                     // #3173 — a default member initializer builds the
                     // whole array in ONE statement, so it is constructed
                     // just after it, like a class member: a later
@@ -9945,6 +10116,12 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
             }
             level_cleanup[lvl].push_back(std::move(cl));
         }
+        // What a member's initializer extended ends behind that member and
+        // before the members initialised earlier.
+        for (std::size_t li = 0; li < nlevels; ++li)
+            for (IrNodePtr& end : take_constructor_exit(*fn, stmts, li == 0 ? 0 : levels[li - 1].first,
+                                                        li + 1 == nlevels ? stmts.size() : levels[li].first))
+                level_cleanup[li].push_back(std::move(end));
 
         // Assemble innermost-out.
         auto inner = make_node(IrKind::Block, *src);
