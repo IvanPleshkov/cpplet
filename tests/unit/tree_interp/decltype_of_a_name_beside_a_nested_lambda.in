@@ -1,0 +1,58 @@
+// `decltype((x))` is an lvalue of `x` in the lambda (or function) that declares it and
+// of the const copy in a `[=]` lambda inside it, whichever of the two is asked first
+// ([expr.prim.id.unqual]/3).
+template <class A, class B> constexpr int Same = 0;
+template <class A> constexpr int Same<A, A> = 1;
+
+template <class T> int nested_first(T t) {
+    return [] {
+        int x = 5;
+        int r = 0;
+        auto l = [=]() { return Same<decltype((x)), const int&>; };
+        r += l() * 10;
+        r += Same<decltype((x)), const int&>;
+        return r + 2 * Same<decltype((x)), int&>;
+    }();
+}
+int own_first() {
+    int x = 5;
+    int r = Same<decltype((x)), const int&> + 2 * Same<decltype((x)), int&>;
+    auto l = [=]() { return Same<decltype((x)), const int&> + 2 * Same<decltype((x)), int&>; };
+    return r * 10 + l();
+}
+template <class T> int mutable_and_not(T x) {
+    auto a = [=]() mutable { return Same<decltype((x)), T&>; };
+    auto b = [=]() { return Same<decltype((x)), T&>; };
+    return a() * 10 + b();
+}
+
+// The parameter of a `[=]` lambda is its own, not a copy.
+template <class T> struct C3 {
+    int g() {
+        int v1 = 7;
+        return [v1]() {
+            return [=](auto a) -> int {
+                int r = Same<decltype((a)), const int&> * 20;
+                r += [v1] { return v1; }();
+                return r;
+            }(1);
+        }();
+    }
+    int h() {
+        int v1 = 7;
+        return [=](auto a, int b) -> int {
+            int own = Same<decltype((a)), int&> + Same<decltype((b)), int&>;
+            int in = [=] { return Same<decltype((a)), const int&> + Same<decltype((b)), const int&>; }();
+            return v1 * 100 + own * 10 + in;
+        }(1, 2);
+    }
+};
+
+int main() {
+    if (nested_first(2L) != 12) return 50;
+    if (own_first() != 21) return 51;
+    if (mutable_and_not(3) != 10) return 52;
+    if (C3<int>().g() != 7) return 53;
+    if (C3<int>().h() != 722) return 54;
+    return 42;
+}

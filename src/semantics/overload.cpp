@@ -366,6 +366,10 @@ private:
                 k.put(n.float_ext_sig_hi());
             }
         }
+        // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
+        if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::ParenExpr)
+            k.put(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope)));
         k.put(0x28);   // '('
         for (const auto& c : n.children) {
             if (!c) {

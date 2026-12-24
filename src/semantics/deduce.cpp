@@ -4329,10 +4329,14 @@ enum class WouldCopy { No, Const, Mutable };
 static WouldCopy would_copy(const Declaration& v, const Scope* from) {
     for (const Scope* s = from; s && s != v.owning_scope; s = s->parent) {
         if (s->kind == ScopeKind::Class) break;
+        const auto* const own = s->find_direct(v.name);
         if (!s->ast_node || s->ast_node->kind != NodeKind::LambdaExpr) {
-            if (s->find_direct(v.name)) break;
+            if (own) break;
             continue;
         }
+        // Its parameter: `v` is the one of a copy of this lambda.
+        if (own && !own->empty() && own->front() && own->front()->ast_node
+            && own->front()->ast_node->kind != NodeKind::Capture) break;
         for (const auto& list : s->ast_node->children)
             if (list && list->kind == NodeKind::CaptureList && list->punct_id == PunctuatorId::Assign)
                 return lambda_call_operator_is_const(*s->ast_node) ? WouldCopy::Const : WouldCopy::Mutable;
