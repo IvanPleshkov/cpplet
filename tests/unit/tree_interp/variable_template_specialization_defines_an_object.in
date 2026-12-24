@@ -1,0 +1,79 @@
+// [temp.expl.spec]/1, [temp.explicit]/10: an explicit specialisation and an
+// explicit instantiation definition of a variable template define a variable,
+// whether or not the program names it, and it stands where it is written.
+int trace[64];
+int n = 0;
+int note(int x) { trace[n++] = x; return x; }
+
+struct L {
+    int v;
+    L(int x) : v(note(x)) { }
+    L(const L& o) : v(note(o.v + 100)) { }
+};
+
+template <class T> L vt{1};
+L before{2};
+template <> L vt<int>{3};               // nothing names it
+L between{4};
+template <> L vt<char>{5};              // main does
+int late = note(vt<char>.v + 1);        // 6
+
+template <class T> int number = 0;
+template <> int number<int> = note(7);
+
+namespace N {
+int from_n(int x) { return note(x); }
+template <class T> L q{1};
+namespace M { template <class T> int w = 1; }
+template <> L q<int>{8};
+}
+template <> L N::q<char>{N::from_n(9)};     // 9 9
+template <> int N::M::w<int> = N::from_n(10);
+namespace N { template <> int M::w<char> = from_n(11); }
+
+struct S {
+    template <class T> static L m;
+};
+template <class T> L S::m{1};
+template <> L S::m<int>;                // a declaration
+L last{12};
+template <> L S::m<int>{13};
+
+template <int K, class T = int> L two{1};
+template <> L two<2 + 1>{14};
+
+template <class T> const L constant{1};
+template <> const L constant<int>{15};
+
+template <class T> int row[2] = {1, 2};
+template <> int row<int>[3] = {note(16), note(17), note(18)};
+
+int ordered = n;
+
+template <class T> int size = note(int(sizeof(T)) + 20);
+template int size<char>;                // 21
+template <class T> int unused = note(99);
+extern template int unused<int>;
+
+int main() {
+    const int want[] = {2, 3, 4, 5, 6, 7, 8, 9, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+    if (ordered < 18) return 50;
+    int at = 0;
+    for (int i = 0; i < n; ++i)                  // the instantiations are unordered
+        if (trace[i] != 21 && (at >= 18 || trace[i] != want[at++])) return 51 + at;
+    if (at != 18) return 70;
+    if (n != 19 || size<char> != 21) return 71;
+
+    // The uses name these objects.
+    if (vt<int>.v != 3 || vt<char>.v != 5 || &vt<int> == &vt<char>) return 72;
+    number<int> = 70;
+    if (number<int> != 70) return 73;
+    if (N::q<int>.v != 8 || N::q<char>.v != 9 || N::M::w<int> != 10 || N::M::w<char> != 11) return 74;
+    if (S::m<int>.v != 13 || two<3>.v != 14 || two<3, int>.v != 14) return 75;
+    if (constant<int>.v != 15 || &constant<int> != &constant<int>) return 76;
+    if (row<int>[2] != 18 || sizeof(row<int>) != 3 * sizeof(int)) return 77;
+    if (n != 19) return 78;
+    L copy = constant<int>;                      // of the object
+    if (n != 20 || copy.v != 115) return 79;
+    return 42;
+}

@@ -5405,6 +5405,29 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            // And for a static member: `template <> L S::m<int>;` only
+            // declares it ([temp.expl.spec]/14), with an initializer it is the
+            // definition.
+            if (dk == DeclKind::Variable && primary && primary->owning_scope
+                && primary->owning_scope->kind == ScopeKind::Class) {
+                const auto defines = [](const Node* n) {
+                    while (n && n->kind == NodeKind::DeclModifierList && !n->children.empty())
+                        n = n->children.back().get();
+                    return n && n->kind == NodeKind::VarDecl && n->children.size() >= 3;
+                };
+                for (Declaration* prior : st.specializations_of(primary)) {
+                    if (!prior || prior->kind != DeclKind::Variable || !prior->ast_node
+                        || !prior->template_decl_node
+                        || !class_specializations_declare_same_entity(
+                               st, *prior->template_decl_node, prior->specialization_args, td,
+                               spec_args)) continue;
+                    if (!defines(&wrapped)) return;
+                    if (defines(prior->ast_node)) continue;
+                    spec = prior;
+                    spec->ast_node = &wrapped;
+                    break;
+                }
+            }
             // Retain deduction's omitted tail in the source-owned list,
             // so later specialization matching sees f<int>, not f<>.
             if (spec_args && completed_function_args) {

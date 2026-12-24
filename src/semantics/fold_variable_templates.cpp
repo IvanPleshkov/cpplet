@@ -6063,6 +6063,22 @@ bool is_array_through_aliases(const Node* t) {
     return false;
 }
 
+bool is_class_through_aliases(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        const Node* head = t && t->kind == NodeKind::TemplateId && !t->children.empty()
+            ? t->children[0].get() : t;
+        if (head && !head->resolved_decl && head->kind == NodeKind::QualifiedName
+            && !head->children.empty()) head = head->children.back().get();
+        const Declaration* const d = head ? head->resolved_decl : nullptr;
+        const Node* def = d ? d->ast_node : nullptr;
+        if (def && def->kind == NodeKind::TemplateDecl) def = class_decl_from_template(*def);
+        if (!def || def->kind == NodeKind::ClassDecl) return def != nullptr;
+        t = !d->is_template ? ast_helpers::alias_target_of(*def) : nullptr;
+    }
+    return false;
+}
+
 bool var_template_names_object(const Node* wrapper, const Node* type) {
     if (is_array_through_aliases(type)) return true;
     if (!type || has_constexpr_modifier(wrapper)) return false;
@@ -6072,7 +6088,9 @@ bool var_template_names_object(const Node* wrapper, const Node* type) {
         t = t->children[0].get();
     }
     if (!t || t->kind == NodeKind::ReferenceType) return false;
-    return !type_is_const_through_aliases(type);
+    // A constant of class type is no constant expression ([expr.const]): one
+    // object, constructed once.
+    return !type_is_const_through_aliases(type) || is_class_through_aliases(type);
 }
 
 // The primary's own answer, read before any argument is known: an
@@ -6088,7 +6106,7 @@ bool primary_names_object(const Node& primary_tdecl) {
     // A dependent declared type (`T v;`) is decided per use, after
     // substitution; here only `const` WRITTEN on it settles it.
     if (type->kind == NodeKind::QualifiedType
-        && type->keyword_id == KeywordId::Const) {
+        && type->keyword_id == KeywordId::Const && !is_class_through_aliases(type)) {
         return false;
     }
     if (type->is_dependent) return !has_constexpr_modifier(&primary_tdecl);
@@ -6235,6 +6253,26 @@ bool needs_no_resolution(const Node& n, int depth = 0) {
                        [&](const NodePtr& c) { return !c || needs_no_resolution(*c, depth); });
 }
 
+// Is `tdecl` a member of the class of `scope` as opposed to `template <> L S::m<int>{8};`?
+bool is_declared_in_class(const Scope& scope, const Node& tdecl) {
+    const Node* cls = scope.owning_decl ? scope.owning_decl->ast_node : nullptr;
+    if (cls && cls->kind == NodeKind::TemplateDecl) cls = class_decl_from_template(*cls);
+    if (!cls) return true;
+    for (const auto& body : cls->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children)
+            if (m.get() == &tdecl) return true;
+    }
+    return false;
+}
+
+// `template <> …`
+bool is_explicit_specialization(const Node* tdecl) {
+    return tdecl && tdecl->kind == NodeKind::TemplateDecl && !tdecl->children.empty()
+        && tdecl->children[0] && tdecl->children[0]->kind == NodeKind::TemplateParamList
+        && tdecl->children[0]->children.empty();
+}
+
 // #2791 — the one object of the specialisation `tid` (concrete
 // arguments) of the object-naming variable template `primary_tdecl`,
 // declared at namespace scope next to the primary under the name
@@ -6245,9 +6283,10 @@ bool needs_no_resolution(const Node& n, int depth = 0) {
 // `drain_var_template_objects` can insert it. Null: not declarable
 // (a class-scope member template, an argument the speller refuses) —
 // the caller keeps the fold.
+// `spec_tdecl`: the TemplateDecl of the specialisation picked, if any.
 const Declaration* declare_var_template_object(
         const Node& tid, const Node& primary_tdecl, const Node& body_vd,
-        const Node* wrapper, NodePtr type, NodePtr init,
+        const Node* wrapper, const Node* spec_tdecl, NodePtr type, NodePtr init,
         const TargetMaps& maps, const std::string& use_ns) {
     SymbolTable* st = maps.st;
     if (!st || !type) return nullptr;
@@ -6350,10 +6389,19 @@ const Declaration* declare_var_template_object(
     Declaration* d = st->make_declaration(interned, DeclKind::Variable,
                                           scope, vd.get());
     d->location = vd->start_loc;
+    // An explicit specialisation is defined where it is written, in the order
+    // of the variables around it, and `inline` only when it says so.
+    const bool written_out = is_explicit_specialization(spec_tdecl)
+        && (owner.empty() || !is_declared_in_class(*primary->owning_scope, *spec_tdecl));
+    if (written_out) {
+        anchor = spec_tdecl;
+        vd->tu_index = spec_tdecl->tu_index;
+        vd->tu_order = spec_tdecl->tu_order;
+    }
     // A templated variable's initialisation is unordered
     // ([basic.start.dynamic]/1): the first-read route of an `inline`
     // variable, which is also what makes every TU's `vt<int>` one.
-    d->is_inline = true;
+    d->is_inline = !written_out || has_modifier(spec_tdecl, KeywordId::Inline);
     vd->children[1]->resolved_decl = d;
     // Its initialiser may use other variable templates; declared first,
     // so a cycle (`a<T> = b<T>`, `b<T> = a<T>`) finds this object.
@@ -6374,7 +6422,7 @@ const Declaration* declare_var_template_object(
         kw->end_loc = vd->start_loc;
         mods->children.push_back(std::move(kw));
     };
-    add_kw(KeywordId::Inline);
+    if (d->is_inline) add_kw(KeywordId::Inline);
     if (has_thread_local_modifier(wrapper)) add_kw(KeywordId::ThreadLocal);
     mods->children.push_back(std::move(vd));
     const Node& declaration = *mods;
@@ -6755,7 +6803,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
             }
             if (has_constexpr_modifier(wrapper)) add_object_const(ty_sub.tree);
             const Declaration* d = declare_var_template_object(
-                *use_tid, *primary_tdecl, *body_vd, wrapper,
+                *use_tid, *primary_tdecl, *body_vd, wrapper, used_spec ? written_as : nullptr,
                 std::move(ty_sub.tree), std::move(obj_init), maps, use_ns);
             if (d) {
                 auto ref = std::make_unique<Node>();
@@ -7809,6 +7857,54 @@ NodePtr step_with_defaults_of_path(const std::vector<PathStep>& path, std::size_
     return full;
 }
 
+// An explicit specialisation of a variable template ([temp.expl.spec]/1) and an
+// explicit instantiation definition ([temp.explicit]/10) define the variable
+// whether or not the program names it: its constructor and its destructor run.
+void declare_defined_specializations(const Node& container, const TargetMaps& maps,
+                                     const std::string& ns) {
+    const Node* before = nullptr;
+    const Node* before_that = nullptr;
+    // The objects go into the tree later (`drain_var_template_objects`).
+    for (const auto& c : container.children) {
+        if (!c) continue;
+        const Node* const previous = before;
+        const Node* const second = before_that;
+        before_that = before;
+        before = c.get();
+        if (c->kind == NodeKind::NamespaceDecl) {
+            std::string inner = ns;
+            if (!c->children.empty() && c->children[0] && c->children[0]->kind == NodeKind::NameRef)
+                inner += std::string(c->children[0]->text) + "::";
+            for (const auto& body : c->children)
+                if (body && body->kind == NodeKind::NamespaceBody)
+                    declare_defined_specializations(*body, maps, inner);
+            continue;
+        }
+        const bool specialised = is_explicit_specialization(c.get());
+        const bool instantiated = !specialised && previous && previous->kind == NodeKind::TokenKw
+            && previous->keyword_id == KeywordId::Template
+            && !(second && second->kind == NodeKind::TokenKw
+                 && second->keyword_id == KeywordId::Extern);
+        if (!specialised && !instantiated) continue;
+        const Node* const vd = var_decl_from_spec_node(*c);
+        if (!vd || vd->children.size() < 2 || !vd->children[0] || !vd->children[1]
+            || vd->children[1]->kind != NodeKind::TemplateId) continue;
+        const Node* const primary_tdecl =
+            pick_var_template(*vd->children[1], template_id_name(*vd->children[1]), maps, ns);
+        const Declaration* const primary =
+            primary_tdecl ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
+        if (!primary || !primary->owning_scope) continue;
+        // Of a static member, `template <> L S::m<int>;` is a declaration
+        // ([temp.expl.spec]/14). An instance has its own members.
+        if (primary->owning_scope->kind == ScopeKind::Class
+            && ((specialised && !var_decl_init(*vd)) || is_member_of_class_pattern(*primary)))
+            continue;
+        if (!var_template_names_object(specialised ? c.get() : primary_tdecl,
+                                       vd->children[0].get())) continue;
+        (void)try_inline_var_template(*vd->children[1], maps, ns);
+    }
+}
+
 }  // namespace
 
 MemberConstant member_constant_of_instance(const Node& expr,
@@ -7887,6 +7983,8 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // parameter's type does.
     normalize_fixed_nttp_args_in(root, st->target_info());
     rewrite(root, maps);
+    if (st && root.kind == NodeKind::Root && !collected->var_templates.empty())
+        declare_defined_specializations(root, maps, std::string());
     // #2791 — only into a TU: a constraint's one-expression wrapper
     // (constraint.cpp) is a temporary the objects would be lost with.
     drain_var_template_objects(root, *st);
@@ -8343,8 +8441,9 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
 // Find the namespace-scope container (Root / NamespaceBody) holding
 // `anchor` — directly or under a modifier list — and its index there:
 // the containers `collect_globals` walks.
+// `ns`: the NamespaceDecl of that body, null for the root.
 bool find_anchor_slot(Node& container, const Node* anchor, Node*& out,
-                      std::size_t& index) {
+                      std::size_t& index, const Node*& ns) {
     for (std::size_t i = 0; i < container.children.size(); ++i) {
         Node* c = container.children[i].get();
         if (!c) continue;
@@ -8361,7 +8460,8 @@ bool find_anchor_slot(Node& container, const Node* anchor, Node*& out,
         if (c->kind != NodeKind::NamespaceDecl) continue;
         for (const auto& cc : c->children) {
             if (cc && cc->kind == NodeKind::NamespaceBody
-                && find_anchor_slot(*cc, anchor, out, index)) {
+                && find_anchor_slot(*cc, anchor, out, index, ns)) {
+                if (out == cc.get()) ns = c;
                 return true;
             }
         }
@@ -8385,19 +8485,54 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
     rewrite_object_var_templates(body, maps);
 }
 
+// `template <> L N::vt<int>{43};` at global scope defines a member of `N`: the
+// declaration `decl` of it goes into a part of `N` opened at that place.
+// `ns`: the NamespaceDecl around the place, null at global scope.
+static NodePtr in_own_namespace(NodePtr decl, const Node* ns, SymbolTable& st) {
+    const Node* vd = decl.get();
+    while (vd && vd->kind == NodeKind::DeclModifierList) vd = vd->children.back().get();
+    const Declaration* const d = vd && vd->children.size() >= 2 && vd->children[1]
+        ? vd->children[1]->resolved_decl : nullptr;
+    const Scope* const here = ns ? st.scope_for(ns) : nullptr;
+    for (Scope* s = d ? d->owning_scope : nullptr;
+         s && s != here && s->kind == ScopeKind::Namespace && s->ast_node; s = s->parent) {
+        auto part = std::make_unique<Node>();
+        part->kind = NodeKind::NamespaceDecl;
+        auto body = std::make_unique<Node>();
+        body->kind = NodeKind::NamespaceBody;
+        for (Node* n : {part.get(), body.get()}) {
+            n->start_loc = decl->start_loc;
+            n->end_loc = decl->end_loc;
+            n->tu_index = decl->tu_index;
+            n->tu_order = decl->tu_order;
+        }
+        body->children.push_back(std::move(decl));
+        if (!s->is_unnamed_namespace) part->children.push_back(deep_copy(*s->ast_node->children[0]));
+        part->children.push_back(std::move(body));
+        st.bind_node_scope(part.get(), s);
+        decl = std::move(part);
+    }
+    return decl;
+}
+
 void drain_var_template_objects(Node& root, SymbolTable& st) {
     if (root.kind != NodeKind::Root) return;
     auto& pending = st.pending_var_template_objects();
     while (!pending.empty()) {
         auto batch = std::move(pending);
         pending.clear();
-        for (auto& p : batch) {
+        // Each goes right behind its anchor: the last first, and those of one
+        // template stand in the order of their declaration.
+        for (auto it = batch.rbegin(); it != batch.rend(); ++it) {
+            auto& p = *it;
             Node* container = nullptr;
+            const Node* ns = nullptr;
             std::size_t index = 0;
-            if (!find_anchor_slot(root, p.anchor, container, index)) {
+            if (!find_anchor_slot(root, p.anchor, container, index, ns)) {
                 root.children.push_back(std::move(p.var_decl));
                 continue;
             }
+            p.var_decl = in_own_namespace(std::move(p.var_decl), ns, st);
             container->children.insert(
                 container->children.begin()
                     + static_cast<std::ptrdiff_t>(index + 1),
