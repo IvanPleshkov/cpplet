@@ -13,6 +13,7 @@
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/overload.h"
 #include "semantics/instantiate.h"
+#include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
@@ -704,7 +705,21 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
            && inner->children[0]) inner = inner->children[0].get();
     if (ctx.st) {
         const bool implicit = inner->kind == NodeKind::NameRef;
-        const Declaration* field = implicit ? inner->resolved_decl
+        const Declaration* named = implicit ? inner->resolved_decl : nullptr;
+        // Asked before the names of a body are resolved: `auto& [a, b] = m;`
+        // in a const member function (#2783).
+        if (implicit && !named && ctx.scope && !inner->is_dependent) {
+            LookupRequest req;
+            req.path.push_back(inner->text);
+            req.from_scope = const_cast<Scope*>(ctx.scope);
+            req.kind = LookupKind::Ordinary;
+            const LookupResult found = lookup(*ctx.st, req);
+            if (!found.is_ambiguous && found.candidates.size() == 1
+                && found.candidates[0]
+                && found.candidates[0]->kind == DeclKind::Variable)
+                named = found.candidates[0];
+        }
+        const Declaration* field = implicit ? named
             : inner->kind == NodeKind::MemberAccess
                 ? member_access_field_decl(*inner, *ctx.st, ctx.scope, ctx.registry)
                 : nullptr;

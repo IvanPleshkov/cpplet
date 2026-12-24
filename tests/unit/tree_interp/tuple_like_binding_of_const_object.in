@@ -1,0 +1,36 @@
+// A tuple-like structured binding asks `tuple_size` of the initialiser's type with its cv:
+// only `tuple_size<M>` exists, so a const `M` is taken apart member by member; a member
+// named in a const member function is const too (#2783).
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct M {
+  int x, y;
+  template <std::size_t I> int get() const { return 20 + I; }
+};
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+}
+struct W {
+  M m;
+  int by_name() const { auto& [a, b] = m; return a * 10 + b; }
+  int by_this() const { auto& [a, b] = this->m; return a * 10 + b; }
+  int copy() const { auto [a, b] = m; return a * 100 + b; }
+  int forwarding() const { auto&& [a, b] = m; return a * 10 + b; }
+  int plain() { auto& [a, b] = m; return a * 100 + b; }
+  int const_ref() { const auto& [a, b] = m; return a * 10 + b; }
+};
+
+int main() {
+  const M cm{1, 2};
+  auto& [a, b] = cm;
+  if (a != 1 || b != 2) return 50;
+  W w{{1, 2}};
+  if (w.by_name() != 12 || w.by_this() != 12) return 51;
+  if (w.copy() != 2021 || w.plain() != 2021) return 52;
+  if (w.forwarding() != 12 || w.const_ref() != 12) return 53;
+  return 42;
+}
