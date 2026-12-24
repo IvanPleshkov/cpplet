@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "ir/object_init.h"
 #include "ir/callable_select.h"
 #include "semantics/default_args.h"
 #include "semantics/aggregate.h"
@@ -816,6 +817,27 @@ IrNodePtr Lowerer::lower_default_element(Class* cls, std::size_t fi, const IrNod
 }
 
 // Contract in lower_internal.h.
+void Lowerer::order_temps_by_element(std::size_t before, const std::vector<IrNodePtr>& values) {
+    if (registered_temps() < before + 2) return;
+    std::unordered_map<const Variable*, std::size_t> element_of;
+    for (std::size_t s = 0; s < values.size(); ++s)
+        if (values[s])
+            for (const auto& [v, rank] : ir::objects_made_in(*values[s])) element_of.emplace(v, s);
+    std::vector<Variable*>& temps = block_locals_.back();
+    std::vector<std::size_t> places;
+    std::vector<Variable*> ordered;
+    for (std::size_t i = before; i < temps.size(); ++i) {
+        if (!element_of.count(temps[i])) continue;
+        places.push_back(i);
+        ordered.push_back(temps[i]);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [&](const Variable* a, const Variable* b) {
+        return element_of.at(a) < element_of.at(b);
+    });
+    for (std::size_t i = 0; i < places.size(); ++i) temps[places[i]] = ordered[i];
+}
+
+// Contract in lower_internal.h.
 void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std::size_t>& fields,
                                               std::vector<IrNodePtr>& values) {
     const auto omitted = [&](std::size_t s) {
@@ -1495,6 +1517,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
     // #2383 — a brace-elided list reads as the braced one it means.
+    const std::size_t temps_before = registered_temps();
     normalize_brace_elision(init_list, cls_type ? cls_type
                                                 : module_->types.struct_of(cls));
     // [dcl.init.list]/3.2 — a single non-designated element of the
@@ -1836,6 +1859,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         if (!arg_irs[s]) return nullptr;
     }
     lower_omitted_elements_in_place(cls, own_field_index, arg_irs);
+    order_temps_by_element(temps_before, arg_irs);
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = cls;
     out->type = cls_type;
@@ -1902,6 +1926,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                                                      Class* cls,
                                                      TypePtr cls_type) {
     if (!cls || !cls->virtual_subobjects.empty()) return nullptr;
+    const std::size_t temps_before = registered_temps();
     std::vector<std::size_t> slots;          // base slots, then own slots
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
@@ -2073,6 +2098,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         if (!vals[s]) return nullptr;
     }
     lower_omitted_elements_in_place(cls, slots, vals);
+    order_temps_by_element(temps_before, vals);
     while (!vals.empty() && !vals.back()) vals.pop_back();
     if (vals.empty()) return nullptr;
 

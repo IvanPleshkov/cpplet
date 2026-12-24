@@ -1,0 +1,52 @@
+// [dcl.init.aggr]/6: the elements of an aggregate are initialised in the order
+// of the members, those the list leaves out too, and the temporaries they bind
+// end in the reverse of it ([class.temporary]/7).
+#include <initializer_list>
+
+int log_[32];
+int n_ = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { log_[n_++] = x; }
+    ~S() { log_[n_++] = -v; }
+};
+struct A { std::initializer_list<S> l = {11}; };
+struct C { const S& r = 12; A a; };
+struct D { const S& r = 12; const S& q; };
+struct F { const S& r = 12; const S& q = 13; int n; };
+struct G { A a; const S& r = 12; A b; };
+struct H : A { const S& r = 12; A b; };
+
+int use(const C&) { return 0; }
+
+bool was(std::initializer_list<int> want) {
+    bool same = n_ == static_cast<int>(want.size());
+    int k = 0;
+    for (int w : want) { same = same && log_[k] == w; ++k; }
+    n_ = 0;
+    return same;
+}
+
+int main() {
+    { C a = {}; }
+    if (!was({12, 11, -11, -12})) return 50;
+    { C a = {13}; }
+    if (!was({13, 11, -11, -13})) return 51;
+    { D a = {.q = S(13)}; }
+    if (!was({12, 13, -13, -12})) return 52;
+    { F a = {.q = S(15)}; }
+    if (!was({12, 15, -15, -12})) return 53;
+    { G a = {}; }
+    if (!was({11, 12, 11, -11, -12, -11})) return 54;
+    { H a = {}; }
+    if (!was({11, 12, 11, -11, -12, -11})) return 55;
+    use(C{});
+    if (!was({12, 11, -11, -12})) return 56;
+    { const C& a = C{}; }
+    if (!was({12, 11, -11, -12})) return 57;
+    { C a[2] = {{}, {}}; }
+    if (!was({12, 11, 12, 11, -11, -12, -11, -12})) return 58;
+    { C* p = new C{}; delete p; }
+    if (!was({12, 11, -11, -12})) return 59;
+    return 42;
+}

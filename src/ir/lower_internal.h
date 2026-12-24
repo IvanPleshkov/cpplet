@@ -3191,6 +3191,12 @@ private:
     // temporary is extended, or one of the initializers names a sibling.
     void lower_omitted_elements_in_place(Class* cls, const std::vector<std::size_t>& fields,
                                          std::vector<IrNodePtr>& values);
+    // The elements of a list are lowered in several passes (those a clause
+    // names, those left out), and evaluated in the order of `values`. Gives
+    // the temporaries registered since `before` (`registered_temps`) that
+    // order: their ends are its reverse.
+    std::size_t registered_temps() const { return block_locals_.empty() ? 0 : block_locals_.back().size(); }
+    void order_temps_by_element(std::size_t before, const std::vector<IrNodePtr>& values);
 
     IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list, Function* ctor, Class* il_cls);
 
