@@ -569,6 +569,58 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     return true;
 }
 
+// `template<> struct S<sz<char>()>`: the parser folds `f()` and `f<A>(n)` in an
+// argument as a function type. A name that denotes functions only starts no
+// type-id, so there is one reading, the call ([temp.arg]/2).
+bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
+    Node* ft = &arg;
+    if (ft->kind == NodeKind::PackExpansion && ft->children.size() == 1 && ft->children[0])
+        ft = ft->children[0].get();
+    if (ft->kind != NodeKind::FunctionType || ft->children.size() != 2 || ft->is_noexcept
+        || !ft->children[0] || !ft->children[1]
+        || ft->children[1]->kind != NodeKind::ParamList) return false;
+    Node& params = *ft->children[1];
+    for (const auto& p : params.children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() != 1
+            || !p->children[0]
+            || (p->children[0]->kind != NodeKind::NameRef
+                && p->children[0]->kind != NodeKind::QualifiedName)) return false;
+    }
+    // Only the last component may be a template-id: a class template before it
+    // can have a specialisation that declares a type of this name.
+    const Node& head = *ft->children[0];
+    std::vector<std::string_view> path;
+    auto add = [&](const Node& n, bool last) {
+        const Node* name = &n;
+        if (last && name->kind == NodeKind::TemplateId && !name->children.empty()
+            && name->children[0]) name = name->children[0].get();
+        const auto part = path_of(*name);
+        path.insert(path.end(), part.begin(), part.end());
+        return !part.empty();
+    };
+    if (head.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i < head.children.size(); ++i)
+            if (!head.children[i] || !add(*head.children[i], i + 1 == head.children.size()))
+                return false;
+    } else if ((head.kind != NodeKind::NameRef && head.kind != NodeKind::TemplateId)
+               || !add(head, true)) {
+        return false;
+    }
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = head.tu_index;
+    apply_global_qualifier(st, head, req);
+    const LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous || !res.is_function_only()) return false;
+    ft->kind = NodeKind::CallExpr;
+    params.kind = NodeKind::ArgList;
+    for (auto& p : params.children) p = NodePtr(std::move(p->children[0]));
+    return true;
+}
+
 // Evaluating `e` does nothing: a name, or a member of one.
 bool names_only(const Node& e) {
     switch (e.kind) {
@@ -1438,6 +1490,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {
             if (c) try_functional_cast_template_arg(*c, here, st);
+            if (c) try_call_template_arg(*c, here, st);
             if (c) try_functype_template_arg(*c, here, st);
             if (c) try_array_type_template_arg(*c, here, st);
             if (c) try_subscript_template_arg(*c, here, st);

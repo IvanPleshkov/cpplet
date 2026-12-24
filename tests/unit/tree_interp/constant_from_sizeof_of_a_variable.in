@@ -1,0 +1,36 @@
+// #2853 — `constexpr int k = sizeof(x);` is a constant whatever `x` is: the
+// operand is not evaluated ([expr.sizeof]/1). No call of a function template
+// with `k` here: it made the constant known by another way.
+template <int N> struct A { int v = N; };
+
+template <class T> int in_template(T x) {
+    constexpr int k = sizeof(x);
+    A<k> a;
+    return a.v;
+}
+
+int main() {
+    int x = 5;
+    constexpr int k = sizeof(x);
+    A<k> a;
+    if (a.v != 4) return 50;
+    constexpr int n = sizeof x;
+    A<n + 1> b;
+    if (b.v != 5) return 51;
+    using T = decltype(x);
+    constexpr int al = alignof(decltype(x)) + sizeof(T);
+    A<al> c;
+    if (c.v != 8) return 52;
+    short xs[] = {1, 2, 3};
+    constexpr int count = sizeof(xs) / sizeof(xs[0]);
+    A<count> d;
+    if (d.v != 3) return 53;
+    {
+        char x = 0;
+        constexpr int k = sizeof(x);
+        A<k> inner;
+        if (inner.v != 1) return 54;
+    }
+    if (in_template(1) != 4 || in_template('c') != 1) return 55;
+    return 42;
+}

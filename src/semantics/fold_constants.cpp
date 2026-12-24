@@ -1572,6 +1572,9 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
            && value->children[0]) value = value->children[0].get();
     EvalCtx fresh(*ctx.ti);
     fresh.leg = ctx.leg;
+    // `constexpr int k = sizeof(C);`, `constexpr int k = sz<char>();`
+    fresh.sizeof_query = ctx.sizeof_query;
+    fresh.selected_definition = ctx.selected_definition;
     const FoldedValue v = eval(*value, depth + 1, fresh);
     if (type.keyword_id == KeywordId::Bool) {
         if (v.kind == FoldedValue::Bool) return v;
@@ -2459,16 +2462,18 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // the VALUE question as the cast leg does (`EnumLeg::Any`
             // only — the key leg keeps it as written, like `(E)1`):
             // `ebox<E(1)>` is `ebox<E::b>`.
-            // `E{1}` as well ([dcl.init.list]/3.8).
+            // `E{1}` as well ([dcl.init.list]/3.8); `E()` and `E{}` are 0.
             if (ctx.leg == EnumLeg::Any
                 && (args.kind == NodeKind::ArgList || args.kind == NodeKind::InitList)
-                && args.children.size() == 1 && args.children[0]
-                && args.children[0]->kind != NodeKind::PackExpansion) {
+                && (args.children.empty()
+                    || (args.children.size() == 1 && args.children[0]
+                        && args.children[0]->kind != NodeKind::PackExpansion))) {
                 if (const Node* ed = enum_decl_of_type(callee)) {
                     NodePtr storage;
                     if (const Node* ut = enum_underlying_type(*ed, storage, ti)) {
                         return cast_to_builtin(
-                            ti, ut, eval(*args.children[0], depth, ctx));
+                            ti, ut, args.children.empty() ? int_of(ti, 0, IntKind::Int)
+                                                          : eval(*args.children[0], depth, ctx));
                     }
                     return {};
                 }
@@ -2820,15 +2825,19 @@ NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope)
     return fold_to_literal(expr, ctx);
 }
 
-std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti,
-                                       const SizeofQuery& sizeof_query) {
-    EvalCtx ctx(ti);
+static std::optional<std::int64_t> value_for_parameter(const Node& arg, EvalCtx ctx) {
     ctx.leg = EnumLeg::Any;
-    ctx.sizeof_query = &sizeof_query;
     const FoldedValue v = eval(arg, 0, ctx);
     if (v.kind == FoldedValue::Int) return v.int_val;
     if (v.kind == FoldedValue::Bool) return v.bool_val ? 1 : 0;
     return std::nullopt;
+}
+
+std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti,
+                                       const SizeofQuery& sizeof_query) {
+    EvalCtx ctx(ti);
+    ctx.sizeof_query = &sizeof_query;
+    return value_for_parameter(arg, ctx);
 }
 
 void fold_array_bounds(Node& type, const target::TargetInfo& ti) {
@@ -3010,6 +3019,31 @@ bool is_template_arg_literal(const Node& arg) {
 }
 
 namespace {
+// `P(sz<char>())` and `(P)sizeof(C)` as `P(1)` and `(P)4`: a cast to an
+// enumeration stays a cast, and its operand becomes the value that needs the
+// layout or a call, which a key does not ask for. Null when the cast has a
+// value as written or none at all.
+NodePtr enumeration_cast_of_value(const Node& arg, const EvalCtx& ctx) {
+    const Node* cast = &arg;
+    while (cast->kind == NodeKind::ParenExpr && cast->children.size() == 1 && cast->children[0])
+        cast = cast->children[0].get();
+    const auto type = nttp_literal_type(*cast, *ctx.ti);
+    if (!type || type->category != 4
+        || (cast->kind != NodeKind::CastExpr && cast->kind != NodeKind::NamedCast
+            && cast->kind != NodeKind::CallExpr)
+        || nttp_value(*cast, *ctx.ti)) return nullptr;
+    const auto value = value_for_parameter(*cast, ctx);
+    if (!value) return nullptr;
+    NodePtr out = deep_copy(*cast);
+    NodePtr* operand = &out->children[1];
+    if (cast->kind == NodeKind::CallExpr) {
+        if ((*operand)->children.size() != 1) return nullptr;
+        operand = &(*operand)->children[0];
+    }
+    *operand = make_int_lit(*ctx.ti, *value, **operand);
+    return out;
+}
+
 // wave d20 F13 — a constexpr variable of ENUMERATION type initialised
 // by an enumerator (through other such variables): the enumerator, as a
 // copy of the initializer that names it, or null. `constexpr Col g2 =
@@ -3019,8 +3053,8 @@ namespace {
 // the argument used to stay the NAME `g2`: a key of its own (a decoy
 // beside `Z<int, 1>`) and no `Z<T, green>` partial specialisation.
 // `c ? E::a : E::b` is the arm a constant `c` takes.
-NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
-                                 const SizeofQuery* sizeof_query) {
+NodePtr enum_variable_enumerator(const Node& arg, const EvalCtx& ctx) {
+    const target::TargetInfo& ti = *ctx.ti;
     const Node* cur = &arg;
     for (int hop = 0; hop < 8 && cur; ++hop) {
         while (cur->kind == NodeKind::ParenExpr && cur->children.size() == 1
@@ -3028,8 +3062,6 @@ NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
             cur = cur->children[0].get();
         }
         if (cur->kind == NodeKind::TernaryExpr && cur->children.size() == 3 && cur->children[0]) {
-            EvalCtx ctx(ti);
-            ctx.sizeof_query = sizeof_query;
             const FoldedValue c = eval(*cur->children[0], 0, ctx);
             if (c.kind != FoldedValue::Int && c.kind != FoldedValue::Bool) return nullptr;
             const bool yes = c.kind == FoldedValue::Bool ? c.bool_val : c.int_val != 0;
@@ -3040,6 +3072,7 @@ NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
         if (hop > 0 && cur->children.size() == 2 && cur->children[1]
             && (cur->kind == NodeKind::CastExpr || cur->kind == NodeKind::NamedCast
                 || cur->kind == NodeKind::CallExpr)) {
+            if (NodePtr cast = enumeration_cast_of_value(*cur, ctx)) return cast;
             const Node* operand = cur->children[1].get();
             if (cur->kind == NodeKind::CallExpr)
                 operand = operand->children.size() == 1 ? operand->children[0].get() : nullptr;
@@ -3093,18 +3126,40 @@ NodePtr enum_variable_enumerator(const Node& arg, const target::TargetInfo& ti,
     return nullptr;
 }
 
+// The integral type a call returns, read from the function it runs; none where
+// that is not known.
+std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
+    const Node* call = &expr;
+    while (call->kind == NodeKind::ParenExpr && call->children.size() == 1 && call->children[0])
+        call = call->children[0].get();
+    if (call->kind != NodeKind::CallExpr || call->children.empty() || !call->children[0])
+        return std::nullopt;
+    SelectedDefinition def;
+    if (ctx.selected_definition) def = (*ctx.selected_definition)(*call, ctx.call_scope);
+    const Declaration* f = def.function ? def.function : call->children[0]->resolved_decl;
+    const Node* tree = def.tree ? def.tree.get()
+        : f && f->kind == DeclKind::Function && !f->is_template ? f->ast_node : nullptr;
+    if (!tree || tree->kind != NodeKind::FuncDef || tree->children.empty() || !tree->children[0])
+        return std::nullopt;
+    const Node* result = nttp_param_builtin(*tree->children[0]);
+    return result ? int_kind_of(*result) : std::nullopt;
+}
+
 NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
                             const SizeofQuery* sizeof_query,
                             const SelectedDefinitionQuery* selected_definition = nullptr) {
     if (is_template_arg_literal(arg)) return nullptr;
     NodePtr folded;
+    EvalCtx ctx(ti);
+    ctx.sizeof_query = sizeof_query;
+    ctx.selected_definition = selected_definition;
     if (sizeof_query) {
-        EvalCtx ctx(ti);
-        ctx.sizeof_query = sizeof_query;
-        ctx.selected_definition = selected_definition;
         const FoldedValue v = eval(arg, 0, ctx);
         if (v.kind == FoldedValue::Int) folded = make_int_lit(ti, v.int_val, arg, v.ity);
         else if (v.kind == FoldedValue::Bool) folded = make_bool_lit(v.bool_val, arg);
+        if (!folded) {
+            if (NodePtr cast = enumeration_cast_of_value(arg, ctx)) return cast;
+        }
     } else {
         folded = try_fold_constant(arg, ti);
     }
@@ -3120,7 +3175,7 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
             bare = bare->children[0].get();
         if (bare->kind != NodeKind::NameRef && bare->kind != NodeKind::QualifiedName)
             folded = fold_floating_constant(arg, ti);
-        if (!folded) folded = enum_variable_enumerator(*bare, ti, sizeof_query);
+        if (!folded) folded = enum_variable_enumerator(*bare, ctx);
     }
     // #2266: folding a short/character cast must preserve its actual
     // type, not the promoted evaluation type. Placeholder NTTPs keep
@@ -3129,6 +3184,8 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
         if (const auto type = nttp_literal_type(arg, ti);
             type && type->category == 3) {
             stamp_int_literal_kind(*folded, static_cast<IntKind>(type->detail));
+        } else if (const auto kind = type ? std::nullopt : call_result_kind(arg, ctx)) {
+            stamp_int_literal_kind(*folded, *kind);
         }
     }
     return folded;
@@ -3137,6 +3194,22 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
 
 NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
     return fold_template_arg_q(arg, ti, nullptr);
+}
+
+NodePtr fold_template_arg(const Node& arg, SymbolTable& st) {
+    if (is_template_arg_literal(arg) || tree_has_dependent_name_ref(arg)) return nullptr;
+    const SizeofQuery sizes = [&st](const Node& query) {
+        return ast_sizeof_query(query, st, nullptr);
+    };
+    const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* from) {
+        return constexpr_definition_of_call(st, call, from);
+    };
+    return fold_template_arg_q(arg, st.target_info(), &sizes, &calls);
+}
+
+bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti) {
+    const auto type = nttp_literal_type(arg, ti);
+    return type && type->category == 4 && nttp_value(arg, ti);
 }
 
 // #2698 — see fold_constants.h.

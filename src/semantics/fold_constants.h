@@ -87,6 +87,9 @@ using SelectedDefinitionQuery =
 std::optional<std::int64_t> nttp_value(const Node& arg,
                                        const target::TargetInfo& ti,
                                        const SizeofQuery& sizeof_query = {});
+// `P(2)`, `(P)2`, `P::c`: a value of an enumeration as it stands. The folder
+// keeps it as written (`fold_template_arg` is null for it).
+bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti);
 
 // The array bounds of the type an alias expands to, as values: `int[L - 1]` of
 // `template <int L> using A = int[L - 1]` is `int[5]` for `A<6>`, the type a partial
@@ -153,6 +156,9 @@ void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti);
 // whatever the parameter's declared type — a named, pre-existing hole
 // (`fw<'a' + 1>`, `fw<(char)97>` for `template<char C>`).
 NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti);
+// The same with the layout of classes and calls of constexpr function templates:
+// `sizeof(C) == 4`, `P(sz<char>())` as `P(1)`. Null for a dependent expression.
+NodePtr fold_template_arg(const Node& arg, SymbolTable& st);
 
 // #2698 — [temp.arg.nontype]/3: the argument at position `index` of a
 // list headed by the template parameter list `params` sits in a

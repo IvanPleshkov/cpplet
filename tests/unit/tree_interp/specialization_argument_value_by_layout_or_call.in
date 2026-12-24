@@ -1,0 +1,81 @@
+// A non-type argument is the value it has, on the side of the specialisation
+// and on the side of the use ([temp.type]/1, [temp.arg.nontype]/2): `sizeof` of
+// a class, a call of a constexpr function template, a constant initialised by
+// one of them, and a cast to an enumeration around any of these.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+
+struct C { int a = 1; };
+enum struct P { a, b, c };
+enum Q { q0, q1, q4 = 4 };
+template <class T> constexpr int sz() { return sizeof(T); }
+constexpr int k1 = sizeof(C) == 4;
+constexpr int k2 = sz<char>();
+constexpr P kp = P(sz<char>());
+constexpr P kq = P::b;
+
+template <unsigned N, class T> struct S2 { using t = long; };
+template <class T> struct S2<int(sizeof(C) == 4), T*> { using t = char; };
+
+template <P> struct S0;
+template <> struct S0<P(noexcept(1))> { using t = int; };
+
+template <P N> struct Ep { using t = long; static constexpr int v = 1; };
+template <> struct Ep<static_cast<P>(sz<char>())> { using t = char; static constexpr int v = 2; };
+
+template <class T, Q N> struct Eq { using t = long; };
+template <class T> struct Eq<T, Q(sizeof(C))> { using t = T; };
+template <class T> using EqT = typename Eq<T, Q(sz<C>())>::t;
+
+template <int N> struct I { using t = long; static constexpr int v = 1; };
+template <> struct I<k1> { using t = char; static constexpr int v = 2; };
+template <> struct I<sz<C>()> { using t = short; static constexpr int v = 3; };   // no function type
+
+template <P N> constexpr int V = 1;
+template <> constexpr int V<P(sizeof(C) / 4)> = 2;
+
+template <P N> int fn() { return 1; }
+template <> int fn<P(k2)>() { return 2; }
+
+// `auto`: the type counts too ([temp.type]/1.2).
+constexpr char letter() { return 'a'; }
+template <auto V> struct Au { static constexpr int v = 0; };
+template <> struct Au<letter()> { static constexpr int v = 1; };
+template <> struct Au<sizeof(C)> { static constexpr int v = 2; };
+template <> struct Au<P(sz<char>())> { static constexpr int v = 3; };
+template <> struct Au<sz<C>()> { static constexpr int v = 4; };
+
+template <class T> bool inside() {
+    return Same<EqT<T>, T> && Same<typename Eq<T, q1>::t, long>
+        && Same<typename Ep<P(sz<T>())>::t, char>;
+}
+
+int main() {
+    // The value stands in the specialisation.
+    if (!Same<S2<-1 + 2, int*>::t, char>) return 50;
+    if (!Same<S2<2, int*>::t, long>) return 51;
+    if (!Same<S2<1, int>::t, long>) return 52;
+    if (Ep<P::b>::v != 2 || Ep<P::c>::v != 1) return 53;
+    if (V<P::b> != 2 || V<P(2)> != 1) return 54;
+    if (fn<P::b>() != 2 || fn<P::c>() != 1) return 55;
+    // In the use.
+    if (!Same<S0<P(sz<char>())>::t, int>) return 56;
+    if (!Same<Ep<P(sz<char>())>::t, char>) return 57;
+    if (!Same<Ep<(P)(sizeof(C) / 4)>::t, char>) return 58;
+    if (Ep<P(sz<char>())>::v != 2) return 59;
+    if (!Same<Ep<P(sz<char>())>, Ep<P::b>>) return 60;
+    // A value no specialisation has: the primary.
+    if (!Same<Ep<P(2)>::t, long>) return 61;
+    if (!Same<Ep<P(sz<char>() + 1)>::t, long>) return 62;
+    // A constant.
+    if (!Same<I<1>::t, char> || !Same<I<k2>::t, char> || I<k2>::v != 2) return 63;
+    if (!Same<I<k1 + 1>::t, long>) return 64;
+    if (!Same<Ep<P(k1)>::t, char> || !Same<Ep<kp>::t, char> || !Same<Ep<kq>::t, char>) return 65;
+    if (I<4>::v != 3 || !Same<I<sizeof(C)>::t, short> || I<3>::v != 1) return 67;
+    if (Au<'a'>::v != 1 || Au<letter()>::v != 1 || Au<97>::v != 0) return 68;
+    if (Au<sizeof(int)>::v != 2 || Au<4>::v != 4 || Au<4LL>::v != 0) return 69;
+    if (Au<P::b>::v != 3 || Au<1>::v != 0) return 70;
+    // In a function template.
+    if (!inside<char>()) return 66;
+    return 42;
+}

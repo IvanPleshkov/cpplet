@@ -1426,7 +1426,8 @@ bool try_match_spec_list(SymbolTable& st,
             default:
                 break;
         }
-        return semantics::try_fold_constant(c, fold_ti) != nullptr;
+        return semantics::try_fold_constant(c, fold_ti) != nullptr
+            || semantics::is_enumeration_value(c, fold_ti);
     };
     args_have_values = [&](const Node& n) -> bool {
         for (const auto& c : n.children) {
@@ -1591,9 +1592,33 @@ bool try_match_spec_list(SymbolTable& st,
                                     ? requested_args[tj] : nullptr),
                             st.target_info())
                       : semantics::NttpIdentity::Structural;
+        // The pattern stands as written, `S<int(sizeof(C) == 4), T*>`: the
+        // fold of template arguments comes after the first pick.
+        const auto& ti = st.target_info();
+        auto value = [&](const Node& n) {
+            auto v = canonical::enumeration_nttp_value(n, ti);
+            if (!v) {
+                if (const NodePtr folded = semantics::fold_template_arg(n, st))
+                    v = semantics::nttp_value(*folded, ti);
+            }
+            return v;
+        };
+        auto literal_type = [&](const Node& n) {
+            auto type = semantics::nttp_literal_type(n, ti);
+            const Node* bare = &n;
+            while (bare->kind == NodeKind::ParenExpr && bare->children.size() == 1
+                   && bare->children[0]) bare = bare->children[0].get();
+            if (!type && (bare->kind == NodeKind::SizeofExpr || bare->kind == NodeKind::SizeofType
+                          || bare->kind == NodeKind::BinaryOp || bare->kind == NodeKind::UnaryOp
+                          || bare->kind == NodeKind::CallExpr)) {
+                if (const NodePtr folded = semantics::fold_template_arg(n, st))
+                    type = semantics::nttp_literal_type(*folded, ti);
+            }
+            return type;
+        };
         if (ident == semantics::NttpIdentity::Value) {
-            if (const auto pv = canonical::enumeration_nttp_value(pattern, st.target_info())) {
-                if (const auto av = canonical::enumeration_nttp_value(arg, st.target_info())) {
+            if (const auto pv = value(pattern)) {
+                if (const auto av = value(arg)) {
                     value_decided = true;
                     return *pv == *av;
                 }
@@ -1603,13 +1628,13 @@ bool try_match_spec_list(SymbolTable& st,
                        == semantics::NttpIdentity::TypedValue
                    && semantics::nttp_identity_of_argument(*cur_param, arg)
                        == semantics::NttpIdentity::TypedValue) {
-            const auto pt = semantics::nttp_literal_type(pattern, st.target_info());
-            const auto at = semantics::nttp_literal_type(arg, st.target_info());
+            const auto pt = literal_type(pattern);
+            const auto at = pt ? literal_type(arg) : std::nullopt;
             if (pt && at) {
                 value_decided = true;
                 if (!(*pt == *at)) return false;
-                const auto pv = semantics::nttp_value(pattern, st.target_info());
-                const auto av = semantics::nttp_value(arg, st.target_info());
+                const auto pv = value(pattern);
+                const auto av = value(arg);
                 if (pv && av) return *pv == *av;
                 value_decided = false;
             }

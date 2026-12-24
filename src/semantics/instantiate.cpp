@@ -6037,7 +6037,7 @@ bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
         default:
             return false;
     }
-    if (!args_are_concrete(a)) return false;
+    if (!args_are_concrete(a) || semantics::is_enumeration_value(a, ti)) return false;
     return semantics::fold_template_arg(a, ti) == nullptr;
 }
 
