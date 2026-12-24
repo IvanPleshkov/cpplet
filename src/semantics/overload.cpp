@@ -25888,6 +25888,9 @@ const Declaration* written_namespace_enum(const Node& t) {
     return d;
 }
 
+bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
+                                      const Scope* scope);
+
 bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
                                 const Node& arg, SymbolTable& st,
                                 const Scope* scope) {
@@ -25943,6 +25946,26 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
         && builtin_is_arithmetic(*p.core)
         && p.core->keyword_id != KeywordId::Bool) {
         return true;
+    }
+    // A reference to an array (`T (&)[N]`, `const int (&)[3]`) binds to an
+    // array alone: no conversion yields one but a class's conversion function
+    // ([dcl.init.ref]/5, [conv.array] goes the other way), and the pattern
+    // deduces from no other type ([temp.deduct.call]/4).
+    if (p.is_ref && p.core->kind == NodeKind::ArrayType) {
+        // An expression of other kinds may be typed as its decayed array
+        // (`"abc"`, `b ? "abc" : "abd"`, a call of `auto& f() { return "abc"; }`).
+        const Node* x = &arg;
+        while (x->kind == NodeKind::ParenExpr && !x->children.empty() && x->children[0]) {
+            x = x->children[0].get();
+        }
+        const bool pointer_known = x->kind == NodeKind::NameRef
+            || x->kind == NodeKind::MemberAccess || x->kind == NodeKind::UnaryOp
+            || x->kind == NodeKind::NamedCast;
+        return (a.core->kind == NodeKind::PointerType && pointer_known)
+            || a.core->kind == NodeKind::MemberPointerType
+            || a.core->kind == NodeKind::FunctionType
+            || builtin_is_arithmetic(*a.core) || written_namespace_enum(*a.core)
+            || type_reaches_no_builtin_operator(st, *a.core, scope);
     }
     return false;
 }
@@ -26156,6 +26179,15 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<NodePtr>& arg_types,
                                 const std::vector<const Declaration*>& raw,
                                 const Scope* scope);
+bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
+                              const std::vector<const Node*>& args,
+                              const std::vector<NodePtr>& arg_types, const Scope* scope);
+bool plain_signature(const Declaration& d);
+bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
+                                   const std::vector<const Node*>& args,
+                                   const std::vector<NodePtr>& arg_types,
+                                   const std::vector<const Declaration*>& raw,
+                                   const Scope* scope);
 }  // namespace
 
 // #2150 — the DECIDED half of "this call has no type": the call
@@ -26235,7 +26267,17 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         && head->kind != NodeKind::NameRef) {
         return false;
     }
+    // A parameter of the requires-expression, or of one around it, is no
+    // name of the definition scope: `requires(const F& f, T& t) { f(t); }`.
+    bool names_requires_parameter = false;
+    for (const Scope* s = scope;
+         head->kind == NodeKind::NameRef && s && s->ast_node
+         && s->ast_node->kind == NodeKind::RequiresExpr && !names_requires_parameter;
+         s = s->parent) {
+        names_requires_parameter = s->find_direct(head->text) != nullptr;
+    }
     const bool unqualified = head->kind == NodeKind::NameRef
+        && !names_requires_parameter
         && !is_global_qualified_name(*call.children[0]);
     if (unqualified && !definition_scope) return false;
     NodePtr stamped;
@@ -26313,14 +26355,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
                                 nullptr, &probe, object_known ? &object : nullptr);
-    // A winner decides nothing here unless it is DELETED: the proof
-    // below then still has to show every non-deleted candidate is not
-    // viable (the best viable function, whatever the ranker thinks,
-    // is then a deleted one — ill-formed, [over.match.best]/2 +
-    // [dcl.fct.def.delete]/2).
     const Declaration* winner =
         pick.template_decl ? pick.template_decl : pick.concrete;
-    if (winner && !winner->is_deleted) return false;
     // The ranker's own argument types; one untyped / dependent → unknown.
     std::vector<NodePtr> arg_types;
     if (probe.arg_types.size() == args_v.size()) {
@@ -26332,6 +26368,43 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     }
     for (const NodePtr& t : arg_types) {
         if (!t || tree_has_dependent_name_ref(*t)) return false;
+    }
+    // A winner decides nothing here unless it is DELETED: the proof
+    // below then still has to show every non-deleted candidate is not
+    // viable (the best viable function, whatever the ranker thinks,
+    // is then a deleted one — ill-formed, [over.match.best]/2 +
+    // [dcl.fct.def.delete]/2). Nor does one the ranker keeps at a finite
+    // penalty although a position provably cannot be reached (`int*` for
+    // `int (&)[3]`).
+    const auto deduction_fails = [&](const Declaration* d) {
+        return !explicit_template_args_of(callee)
+            && deduction_provably_fails(st, *d, args_v, arg_types, scope);
+    };
+    // The other candidates of a pair neither of which can be the best:
+    // functions of two scopes with one signature (a template's return type
+    // is read, as it may refuse the template arguments).
+    const auto same_return_type = [&](const Declaration& a, const Declaration& b) {
+        const Node* ra = value_category::decl_return_slot(a);
+        const Node* rb = value_category::decl_return_slot(b);
+        return !a.is_template
+            || (ra && rb && ((ra->kind == NodeKind::BuiltinType && rb->kind == NodeKind::BuiltinType)
+                             || types_equal_modulo_tparams(*ra, *rb, tparam_index_map(&a),
+                                                           tparam_index_map(&b))));
+    };
+    const auto has_rival = [&](const Declaration* d) {
+        return d && cc.functions.size() > 1 && plain_signature(*d)
+            && std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* x) {
+                   return x && x != d && x->ast_node != d->ast_node
+                       && x->owning_scope != d->owning_scope && plain_signature(*x)
+                       && function_param_lists_equal(d, x, &st.target_info())
+                       && same_return_type(*d, *x);
+               });
+    };
+    if (winner && !winner->is_deleted && !has_rival(winner)
+        && !deduction_fails(winner)
+        && !candidate_provably_not_viable(st, winner, args_v, arg_types,
+                                          cc.res.candidates, scope)) {
+        return false;
     }
     // #2790 — the ADL half of an unqualified call: no argument type that
     // could still bring in an associated namespace's overload.
@@ -26381,7 +26454,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             }
             return true;
         }
-        if (probe.ambiguous) return false;
+        if (probe.ambiguous
+            && std::none_of(cc.functions.begin(), cc.functions.end(), has_rival)) return false;
     }
     // The verdicts an evaluated call gets (#1518, #892): the sole function
     // named is constrained out, or cannot take the arguments with its
@@ -26399,6 +26473,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (d->is_deleted) continue;            // viable or not: ill-formed
+        if (has_rival(d)) continue;             // not viable or ambiguous
         if (instance_beside_its_template(d, cc.functions)) continue;
         if (candidate_constraints_false(st, d, args_v, scope,
                                         explicit_template_args_of(callee))) continue;
@@ -26407,8 +26482,9 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
             return false;
         }
-        if (!candidate_refused_by_proof(st, d, args_v, arg_types,
-                                        cc.res.candidates, scope)) {
+        if (!deduction_fails(d)
+            && !candidate_refused_by_proof(st, d, args_v, arg_types,
+                                           cc.res.candidates, scope)) {
             return false;
         }
     }
@@ -26462,6 +26538,134 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
         if (!pt || !args[i] || !arg_types[i]) return false;
         if (param_provably_unreachable(*pt, *arg_types[i], *args[i], st, scope))
             return true;
+    }
+    return false;
+}
+
+// The parameter list alone says when the namespace-scope function `d` is viable and how it
+// ranks: no constraint, no default template argument, no pack.
+bool plain_signature(const Declaration& d) {
+    if (d.kind != DeclKind::Function || !d.ast_node || !d.owning_scope
+        || (d.owning_scope->kind != ScopeKind::Namespace
+            && d.owning_scope->kind != ScopeKind::Global)
+        || d.has_c_language_linkage || d.associated_constraints() || decl_has_c_ellipsis(d) || param_list_has_pack(d)) {
+        return false;
+    }
+    if (!d.is_template) return true;
+    if (!d.template_decl_node || d.template_decl_node->children.empty()
+        || !d.template_decl_node->children[0]) return false;
+    const auto& params = d.template_decl_node->children[0]->children;
+    return std::all_of(params.begin(), params.end(), [](const NodePtr& p) {
+        return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack
+            && p->children.size() == 1 && p->children[0]
+            && p->children[0]->kind == NodeKind::NameRef;
+    });
+}
+
+// The deduced type `t`, its alias names followed: `core` is what the name stands
+// for with `const` / `volatile` read off on the way, null when that is not known.
+struct DeducedTypeView {
+    const Node* core = nullptr;
+    bool is_const = false;
+    bool is_volatile = false;
+};
+DeducedTypeView view_deduced_type(const Node& t, SymbolTable& st, const Scope* scope) {
+    DeducedTypeView view;
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node* v = &t;
+    for (int hops = 0; v && hops < 32; ++hops) {
+        if (v->kind == NodeKind::ReferenceType || v->kind == NodeKind::QualifiedType) {
+            if (v->kind == NodeKind::QualifiedType) {
+                (v->keyword_id == KeywordId::Const ? view.is_const : view.is_volatile) = true;
+            }
+            v = v->children.empty() ? nullptr : v->children[0].get();
+            continue;
+        }
+        if (v->kind != NodeKind::NameRef && v->kind != NodeKind::QualifiedName
+            && v->kind != NodeKind::TemplateId) break;
+        const Node* next = peel_type_alias_chain(v, st, scope, registry);
+        if (next && next != v) {
+            v = next;
+            continue;
+        }
+        const Declaration* d = v->resolved_decl ? v->resolved_decl
+            : class_decl_for_type(*v, st, scope, registry);
+        if (!d || d->kind != DeclKind::Type || !d->ast_node
+            || (d->ast_node->kind != NodeKind::ClassDecl
+                && d->ast_node->kind != NodeKind::EnumDecl)) return view;
+        break;
+    }
+    if (v && ((v->kind == NodeKind::BuiltinType && v->keyword_id != KeywordId::Auto
+               && v->keyword_id != KeywordId::Decltype && v->keyword_id != KeywordId::Nullptr)
+              || v->kind == NodeKind::PointerType || v->kind == NodeKind::NameRef
+              || v->kind == NodeKind::QualifiedName || v->kind == NodeKind::TemplateId)) {
+        view.core = v;
+    }
+    return view;
+}
+
+// A function template whose parameters are its own type parameters, bare or behind `&` /
+// `const &` (`template<class T> void f(T&, T&)`), refuses the call when two arguments deduce
+// different types ([temp.deduct.type]/2), or when a `T&` meets an rvalue of a type that is
+// not const ([dcl.init.ref]/5). Every other pattern is unknown.
+bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
+                              const std::vector<const Node*>& args,
+                              const std::vector<NodePtr>& arg_types, const Scope* scope) {
+    if (!d.is_template || !d.template_decl_node || d.template_decl_node->children.empty()
+        || !d.template_decl_node->children[0]) return false;
+    const auto is_type_parameter = [&](std::string_view name) {
+        const auto& params = d.template_decl_node->children[0]->children;
+        return std::any_of(params.begin(), params.end(), [&](const NodePtr& p) {
+            return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack
+                && !p->children.empty() && p->children[0]
+                && p->children[0]->kind == NodeKind::NameRef && p->children[0]->text == name;
+        });
+    };
+    struct Deduced { std::string_view name; DeducedTypeView type; bool cv_known; };
+    std::vector<Deduced> deduced;
+    for (std::size_t i = 0; i < args.size() && i < arg_types.size(); ++i) {
+        const Node* pt = param_type_at(d, static_cast<int>(i));
+        if (!pt || !args[i] || !arg_types[i]) return false;
+        const RefCvShape p = peel_ref_cv(*pt);
+        if (!p.core || p.core->kind != NodeKind::NameRef || p.other_wrapper
+            || !is_type_parameter(p.core->text) || (p.is_rvalue_ref && !p.is_const)) continue;
+        DeducedTypeView type = view_deduced_type(*arg_types[i], st, scope);
+        if (!type.core) continue;
+        // Only a name and a cast are typed with their cv for certain.
+        const Node* e = args[i];
+        while (e->kind == NodeKind::ParenExpr && !e->children.empty() && e->children[0]) {
+            e = e->children[0].get();
+        }
+        const bool cv_known = e->kind == NodeKind::NameRef || e->kind == NodeKind::NamedCast;
+        if (p.is_ref && !p.is_rvalue_ref && !p.is_const && cv_known && !type.is_const) {
+            const refbind::Category category =
+                argument_value_category(*args[i], arg_types[i].get(), st, scope);
+            if (category == refbind::Category::XValue
+                || category == refbind::Category::PRValue) return true;
+        }
+        if (!p.is_ref) type.is_const = type.is_volatile = false;
+        if (p.is_const) type.is_const = false;
+        for (const Deduced& other : deduced) {
+            if (other.name != p.core->text) continue;
+            const Node &a = *other.type.core, &b = *type.core;
+            const auto named = [](const Node& n) {
+                return n.kind != NodeKind::BuiltinType && n.kind != NodeKind::PointerType;
+            };
+            if (cv_known && other.cv_known
+                && (other.type.is_const != type.is_const
+                    || other.type.is_volatile != type.is_volatile)) return true;
+            if (named(a) && named(b)) {
+                if (provably_different_canonical_type(a, b, st.target_info())) return true;
+            } else if (named(a) || named(b) || a.kind != b.kind) {
+                return true;
+            } else if (a.kind == NodeKind::BuiltinType) {
+                std::string sa, sb;
+                if (canonical::spell(a, sa, st.target_info())
+                    && canonical::spell(b, sb, st.target_info())
+                    && !sa.empty() && !sb.empty() && sa != sb) return true;
+            }
+        }
+        deduced.push_back({p.core->text, type, cv_known});
     }
     return false;
 }

@@ -1,0 +1,21 @@
+// A requirement `f(t)` on a function object with one constrained template
+// `operator()` is judged by that constraint, not by a member `t.f()`
+// ([over.call.object], [temp.constr.decl]).
+template<class T, class U> concept same = __is_same(T, U);
+struct Any { template<class T> requires true void operator()(T&) const {} };
+struct Int { template<class T> requires same<T, int> void operator()(T&) const {} };
+struct Size { template<class T> requires (sizeof(T) == 4) int operator()(T&) const { return 1; } };
+struct Late { template<class T> int operator()(T) const requires (sizeof(T) == 4) { return 1; } };
+inline constexpr Any any{}; inline constexpr Int as_int{}; inline constexpr Size size{}; inline constexpr Late late{};
+struct Two { void size() {} long v; }; struct Four { int v; };
+template<class T> concept A = requires(T& t) { any(t); };
+template<class T> concept I = requires(T& t) { as_int(t); };
+template<class T> concept S = requires(T& t) { size(t); };
+template<class T> concept L = requires(T& t) { late(t); };
+int main() {
+    if (!A<int> || !A<Four> || !A<int[3]>) return 50;
+    if (!I<int> || I<long> || I<Four>) return 51;
+    if (!S<int> || !S<Four> || S<long long> || S<Two> || S<char[3]>) return 52;
+    if (!L<int> || !L<Four> || L<long long> || L<Two>) return 53;
+    return 42;
+}

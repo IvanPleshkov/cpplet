@@ -1371,9 +1371,9 @@ ConstraintResult eval_requires_expr(const Node& re,
         return d->is_static_member || d->is_const_method
             || ast_helpers::has_explicit_object_parameter(fn);
     };
-    // A call operator that takes any argument of its parameter's type: no
-    // `requires`, no `decltype` or defaulted template parameter that could
-    // refuse one. An object with such an operator is no customization point
+    // A call operator that takes any argument of its parameter's type, or
+    // says by `requires` which it refuses: no `decltype` or defaulted
+    // template parameter that could refuse one. An object with such an operator is no customization point
     // over the member of its own name, `ranges::begin` over `x.begin()`.
     // Nor is a pointer to a function.
     auto has_plain_call_operator = [&](const Node& object) -> bool {
@@ -1398,6 +1398,16 @@ ConstraintResult eval_requires_expr(const Node& re,
                 || std::any_of(t.children.begin(), t.children.end(),
                                [&](const NodePtr& c) { return c && computes(*c); });
         };
+        const std::string_view own_name = trailing_name(object);
+        const std::function<bool(const Node&, int)> names_itself = [&](const Node& t, int depth) {
+            if (depth > 16) return true;
+            if (t.kind == NodeKind::NameRef && t.text == own_name) return true;
+            const Declaration* used = t.resolved_decl;
+            if (used && used->kind == DeclKind::Concept && used->ast_node
+                && names_itself(*used->ast_node, depth + 1)) return true;
+            return std::any_of(t.children.begin(), t.children.end(),
+                               [&](const NodePtr& c) { return c && names_itself(*c, depth); });
+        };
         return std::any_of(operators->begin(), operators->end(), [&](const Declaration* d) {
             const Node* fn = d->ast_node;
             if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
@@ -1406,14 +1416,19 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (!d->is_template) return true;
             const Node* params = d->template_decl_node && !d->template_decl_node->children.empty()
                 ? d->template_decl_node->children[0].get() : nullptr;
-            if (!params || d->associated_constraints() || computes(*fn->children[0])) return false;
+            if (!params) return false;
+            // The overload ranker reads the constraints, unless they ask for
+            // a member or a function of the object's own name.
+            if (const AssociatedConstraints c = d->associated_constraints())
+                return !(c.head && names_itself(*c.head, 0)) && !(c.trailing && names_itself(*c.trailing, 0));
+            if (computes(*fn->children[0])) return false;
             for (const auto& c : fn->children)
                 if (c && c->kind == NodeKind::DecltypeExpr) return false;
             for (const auto& p : params->children)
                 if (!p || ast_helpers::template_param_default(*p)) return false;
             // The overload for arrays stands beside the others.
             const Node& list = *fn->children[2];
-            const Node* param = list.children.size() == 1 && list.children[0]
+            const Node* param = !list.children.empty() && list.children[0]
                     && !list.children[0]->children.empty() ? list.children[0]->children[0].get() : nullptr;
             const Node* base = param ? peel_ref_cv(param) : nullptr;
             return base && base->kind != NodeKind::ArrayType;

@@ -1,0 +1,42 @@
+// A requirement `f(t)` where every `f` takes a reference to an array is false
+// for a pointer, a number or a class that converts to no array
+// ([dcl.init.ref]/5, [temp.deduct.call]/4).
+template<class T> T&& dv();
+struct F { template<class T, unsigned long N> constexpr int operator()(T (&)[N]) const { return N; } };
+struct G { constexpr int operator()(const char (&)[4]) const { return 4; } };
+struct GI { constexpr int operator()(int (&)[3]) const { return 3; } };
+namespace o {
+inline constexpr F f{}; inline constexpr G g{}; inline constexpr GI gi{};
+template<class T, unsigned long N> int h(T (&)[N]) { return N; }
+}
+template<class T> concept C = requires(T&& t) { o::f(static_cast<T&&>(t)); };
+template<class T> concept H = requires(T&& t) { o::h(static_cast<T&&>(t)); };
+template<class T> concept L = requires { o::f("abc"); o::g("abc"); o::h("abc"); };
+struct S { int a[3]; static int b[2]; char c[2][4]; int* p; };
+struct D : S {};
+template<class T> concept M = requires(T& t, const T& u, T* p) {
+    o::f(t.a); o::f(u.a); o::f(p->a); o::f(T::b); o::f(t.c); o::f(t.c[0]); o::h((t.a)); };
+template<class T> concept MP = requires(T& t) { o::f(t.p); };
+template<class T> concept MQ = requires(T& t) { o::f(*t); };
+template<class T> concept R = requires(T t) { o::f(t()); };
+template<class T> concept Q = requires(T& t, bool b) { o::f(b ? t : t); };
+template<class T> concept V = requires { o::f(dv<T>()); };
+template<class T> concept I = requires(T&& t) { o::gi(static_cast<T&&>(t)); };
+using A3 = int[3];
+struct Ca { operator A3&() const; };
+enum E { e }; enum class Ec { e }; struct Em {}; union U { int i; };
+int main() {
+    if (!C<int(&)[3]> || !C<const int(&)[3]> || !C<int(&)[2][3]>) return 50;
+    if (C<int&> || C<int*&> || C<int*> || C<Em&> || C<Em> || C<E> || C<Ec> || C<U&>
+        || C<int S::*> || C<double>) return 51;
+    if (!H<int(&)[3]> || H<int&> || H<int*&> || H<Em&>) return 52;
+    if (!L<int>) return 53;
+    if (!M<S> || !M<D>) return 54;
+    if (MP<S>) return 55;
+    if (!MQ<int(*)[3]> || MQ<int*>) return 56;
+    if (!R<int(&(*)())[3]>) return 57;
+    if (!Q<int[3]>) return 58;
+    if (!V<int(&)[3]> || !V<A3&> || V<int*>) return 59;
+    if (!I<Ca> || !I<Ca&> || !I<int(&)[3]> || I<int*> || I<Em> || I<int> || I<E>) return 60;
+    return 42;
+}

@@ -1,0 +1,49 @@
+// A requirement is false for a call that is ambiguous between two namespaces
+// ([over.match.best]/2) and for one whose arguments deduce different types or
+// give an rvalue to `T&` ([temp.deduct.type]/2, [dcl.init.ref]/5).
+namespace s {
+struct A {};
+template<class X, class Y> void g(X, Y) {}
+void k(A) {}
+template<class X> void n(X&) {}
+template<class X> requires (sizeof(X) == 1) void q(X) {}
+template<class X> void r(X) {}
+template<class X> void sw(X&, X&) {}
+void v(A) {}
+}
+namespace h {
+template<class X, class Y> void g(X, Y) = delete;
+void k(s::A) {}
+template<class X> void n(const X&) = delete;
+template<class X> void q(X) = delete;
+template<class X> void r(X*) = delete;
+template<class X> void sw(X&, X&) = delete;
+using s::v;
+template<class X> concept G = requires(X x) { g(x, 1); };
+template<class X> concept K = requires(X x) { k(x); };
+template<class X> concept N = requires(X x) { n(x); };
+template<class X> concept Q = requires(X x) { q(x); };
+template<class X> concept R = requires(X x) { r(x); };
+template<class X> concept V = requires(X x) { v(x); };
+template<class X, class Y> concept Sw = requires(X& x, Y& y) { sw(x, y); };
+}
+struct Fr { friend void sw(Fr&, Fr&) {} };
+struct F1 { template<class T> void operator()(T&, T&) const {} };
+struct F2 { template<class T> requires (sizeof(T) > 0) void operator()(T&, T&) const {} };
+inline constexpr F1 f1{}; inline constexpr F2 f2{};
+template<class T, class U> concept C1 = requires(T&& t, U&& u) { f1(static_cast<T&&>(t), static_cast<U&&>(u)); };
+template<class T, class U> concept C2 = requires(T&& t, U&& u) { f2(static_cast<T&&>(t), static_cast<U&&>(u)); };
+// The callee may be a parameter of the requires-expression.
+struct Pick { void operator()(int&) const {} };
+template<class F, class T> concept P = requires(const F& f, T& t) { f(t); };
+int main() {
+    if (h::G<s::A> || h::K<s::A> || h::Sw<s::A, s::A>) return 50;
+    if (!h::N<s::A> || !h::Q<s::A> || !h::R<s::A> || !h::V<s::A>) return 51;
+    if (!h::Sw<Fr, Fr> || h::Sw<Fr, s::A> || h::Sw<int, int>) return 52;
+    if (!C1<int&, int&> || C1<int&, long&> || C1<int, int> || C1<int&, const int&>) return 53;
+    if (!C1<const int, const int> || !C1<const int&, const int&>) return 54;
+    if (!C2<int&, int&> || C2<int&, long&> || C2<int, int>) return 55;
+    if (!C1<s::A&, s::A&> || C1<s::A&, Fr&> || C1<int&, s::A&>) return 56;
+    if (!P<Pick, int> || P<Pick, s::A> || P<Pick, const int>) return 57;
+    return 42;
+}
