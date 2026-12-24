@@ -7921,7 +7921,7 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         if (hd && hd->kind == DeclKind::Concept && !has_dependent(n)
             && !tree_has_dependent_name_ref(n)) {
             bool satisfied = false;
-            (void)evaluate_concept_id_to_bool(n, st, nullptr, satisfied);
+            (void)evaluate_concept_id_to_bool(n, st, &st.root(), satisfied);
             return;
         }
     }

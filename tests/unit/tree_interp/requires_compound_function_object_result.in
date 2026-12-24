@@ -1,0 +1,26 @@
+// `{ f(t) } -> C` reads the return type of the `operator()` or of the member
+// template that the call selects ([expr.prim.req.compound]/1.3), also when `f`
+// is a parameter of the requires-expression.
+template<class T, class U> concept same = __is_same(T, U);
+struct Fn { template<class T> int operator()(T&, int = 1) const { return 1; } };
+struct Mem { template<class T> int k(T&) const { return 1; } template<class T> T* p(T&) const { return nullptr; } };
+struct Over { auto operator()(int) const { return 1L; } template<class T> auto operator()(T*) const { return 1; } };
+struct Cv { int operator()(int); long operator()(int) const; };
+inline constexpr Fn fn{}; inline constexpr Mem mem{};
+int free_fn(int);
+template<class T> concept A = requires(T& t) { { fn(t) } -> same<int>; };
+template<class T> concept K = requires(T& t) { { mem.k(t) } -> same<int>; };
+template<class T> concept P = requires(T& t, const Mem& m) { { m.p(t) } -> same<T*>; };
+template<class F, class T, class R> concept B = requires(F& f, T t) { { f(t) } -> same<R>; };
+template<class F, class T, class R> concept N = requires(F f, T t) { requires requires { { f(t) } -> same<R>; }; };
+int main() {
+    if (!A<int> || !A<Fn> || !A<const int>) return 50;
+    if (!K<int> || !K<Fn>) return 51;
+    if (!P<int> || !P<const int>) return 52;
+    if (!B<Fn, int, int> || B<Fn, int, long>) return 53;
+    if (!B<Over, int, long> || !B<Over, int*, int> || B<Over, int, int>) return 54;
+    if (!B<Cv, int, int> || !B<const Cv, int, long> || B<Cv, Fn, int>) return 55;
+    if (!B<int(*)(int), int, int> || !B<decltype(free_fn), int, int> || B<int, int, int>) return 56;
+    if (!N<Fn, int, int> || N<Fn, int, long> || !N<int(*)(int), int, int>) return 57;
+    return 42;
+}

@@ -8208,11 +8208,21 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // answered as that member call — the MemberAccess arm, the
             // one member ranker (`pick_unevaluated_among`). A receiver
             // of non-class type has no `operator()` and answers null.
+            // So is the call through a parameter of a requires-expression,
+            // which has no Declaration of its own either.
+            const auto names_requires_parameter = [&](const Node& n) {
+                for (const Scope* s = scope; n.kind == NodeKind::NameRef && !n.resolved_decl && s
+                     && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent) {
+                    if (s->find_direct(n.text)) return true;
+                }
+                return false;
+            };
             if (t_unevaluated_operand && expr.kind == NodeKind::CallExpr
                 && !expr.resolved_decl && expr.children.size() >= 2
                 && expr.children[0] && expr.children[1]
                 && expr.children[1]->kind == NodeKind::ArgList
-                && (expr.children[0]->kind == NodeKind::CallExpr
+                && (names_requires_parameter(*expr.children[0])
+                    || expr.children[0]->kind == NodeKind::CallExpr
                     || expr.children[0]->kind == NodeKind::ParenExpr
                     || expr.children[0]->kind == NodeKind::SubscriptExpr
                     || expr.children[0]->kind == NodeKind::UnaryOp)) {
@@ -11079,13 +11089,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (call_args) {
                     // w118 r4 — the synthesised operator member call
                     // (`t_operator_member_call`) ranks a lone member
-                    // too, and a non-viable set answers nothing.
+                    // too, and a non-viable set answers nothing. A lone
+                    // member template is no guess: it is ranked as well.
                     const bool operator_call =
                         t_operator_member_call
                         && t_operator_member_call == call_args;
                     UnevaluatedPick up = pick_unevaluated_among(
                         *hit, expr, recv_is_const, *call_args, st, scope,
-                        operator_call ? 1 : 2);
+                        operator_call || n_concrete == 0 ? 1 : 2);
                     if (operator_call && !up.decl) return nullptr;
                     if (up.decl) {
                         if (up.owned_return) {
