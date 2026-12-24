@@ -1,0 +1,103 @@
+// The initializer of an init-capture can name a capture of the lambda around it, whose
+// type is a template parameter of the function around both; the new variable has the
+// type of that capture ([expr.prim.lambda.capture]/6).
+
+template <class T> int copied(T v) {
+    auto f = [v](auto a) {
+        auto g = [v, x = v](auto b) {
+            auto h = [=](auto z) { return int(sizeof(x)) * 100 + x + z; };
+            return h(b);
+        };
+        return g(a);
+    };
+    return f(1);
+}
+
+template <class T> int by_reference(T v) {
+    auto f = [&v](auto a) {
+        auto g = [&v, &x = v](auto b) {
+            auto h = [&](auto z) { x += z; return x; };
+            return h(b);
+        };
+        return g(a);
+    };
+    f(5);
+    return int(v) * 10 + int(sizeof(v));
+}
+
+template <class T> int computed(T v) {
+    auto f = [v](auto a) {
+        auto g = [v, x = v + 1](auto b) {
+            auto h = [=](auto z) { return int(sizeof(x)) * 100 + int(x) + z; };
+            return h(b);
+        };
+        return g(a);
+    };
+    return f(1);
+}
+
+template <class T> int address(T v) {
+    auto f = [v](auto a) {
+        auto g = [v, x = &v](auto b) {
+            auto h = [=](auto z) { return *x + int(sizeof(*x)) * 100 + z; };
+            return h(b);
+        };
+        return g(a);
+    };
+    return f(1);
+}
+
+template <class T> int swapped(T v) {
+    auto f = [v](auto a) {
+        auto g = [v, x = v](auto b) {
+            auto h = [v = x, x = v](auto z) { return int(sizeof(x)) * 100 + x + v + z; };
+            return h(b);
+        };
+        return g(a);
+    };
+    return f(1);
+}
+
+template <class T> int called_twice(T v) {
+    auto f = [v](auto a) {
+        auto g = [v, x = v](auto b) {
+            auto h = [=](auto z) { return int(sizeof(x)) * 10 + x + int(sizeof(z)); };
+            return h(b) + h('a');
+        };
+        return g(a) + g(2LL);
+    };
+    return f(1) + f('b');
+}
+
+template <class T> struct Holder {
+    T m;
+    int run() {
+        T v = m;
+        auto f = [v](auto a) {
+            auto g = [v, x = v](int b) {
+                auto h = [=]<class Z>(Z z) { return int(sizeof(x)) * 100 + x + z; };
+                return h(b);
+            };
+            return g(a);
+        };
+        return f(1);
+    }
+};
+
+int main() {
+    if (copied(3) != 404) return 50;
+    if (copied(short(4)) != 205) return 51;
+    if (by_reference(3) != 84) return 52;
+    if (by_reference(short(4)) != 92) return 53;
+    if (computed(3) != 405) return 54;
+    if (computed(short(4)) != 406) return 55;
+    if (computed(5LL) != 807) return 56;
+    if (address(3) != 404) return 57;
+    if (address(short(4)) != 205) return 58;
+    if (swapped(3) != 407) return 59;
+    if (swapped(short(4)) != 209) return 60;
+    if (called_twice(3) != 369) return 61;
+    if (Holder<int>{3}.run() != 404) return 62;
+    if (Holder<short>{4}.run() != 205) return 63;
+    return 42;
+}

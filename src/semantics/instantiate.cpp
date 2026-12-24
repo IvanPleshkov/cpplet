@@ -9685,6 +9685,25 @@ void repin_copied_body(SymbolTable& st, const Node& orig_body,
         if (op_fd.children[i]) repin(*op_fd.children[i], st.scope_for(&op_fd));
 }
 
+// Is there a name in this type that nothing binds, or a template parameter?
+bool names_template_parameter(const Node& type) {
+    if (type.kind == NodeKind::NameRef
+        && (!type.resolved_decl || type.resolved_decl->kind == DeclKind::TemplateParam)) return true;
+    return std::any_of(type.children.begin(), type.children.end(), [](const NodePtr& c) {
+        return c && names_template_parameter(*c); });
+}
+
+// The member `name` of the closure whose operator() has a lambda written at `from`.
+const Node* member_of_enclosing_closure(const Scope* from, std::string_view name) {
+    while (from && from->kind != ScopeKind::Class) from = from->parent;
+    if (!from || !from->ast_node || !is_closure_class_decl(*from->ast_node)) return nullptr;
+    const auto* const found = from->find_direct(name);
+    const Declaration* const d = found && found->size() == 1 ? found->front() : nullptr;
+    const Node* const field = d ? d->ast_node : nullptr;
+    return field && field->kind == NodeKind::VarDecl && !field->children.empty()
+        && field->children[0] && !names_template_parameter(*field->children[0]) ? field : nullptr;
+}
+
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                               int& fresh_id,
                               bool sig_needs_instance = false) {
@@ -10535,6 +10554,17 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             src_type = primary_field_type(e.name);
             if (!src_type) return false;
             src_is_entity_type = false;
+            // That type can name the `T` of the function around a lambda around
+            // this one, whose closure has the capture as a member.
+            const Node* const outer = names_template_parameter(*src_type)
+                ? member_of_enclosing_closure(class_scope->lambda_enclosing, e.name) : nullptr;
+            if (outer) {
+                lambda_entity_type = ast_helpers::captured_entity_type(*outer);
+                if (!lambda_entity_type) lambda_entity_type = deep_copy(*outer->children[0]);
+                src_type = lambda_entity_type.get();
+                src_is_entity_type = true;
+                src_automatic = true;
+            }
         } else {
             src_automatic = src_decl_real
                 && !src_decl_real->is_static_local;
