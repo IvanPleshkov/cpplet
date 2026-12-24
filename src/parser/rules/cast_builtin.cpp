@@ -57,6 +57,9 @@ bool is_decorated_named_type_spec(const Node& n) {
         // cast stayed `[ParenGroup{type}, operand]` and the statement
         // around it never folded.
         if (c->kind == NodeKind::FunctionType) continue;
+        // Nor is the array under a declarator, `(P (*)[2])p`, `(P (&)[2])a`:
+        // `P[2]` alone may be a subscript, and `(*)` / `(&)` is none.
+        if (c->kind == NodeKind::ArrayType) continue;
         if (!is_type_spec_leaf(*c)) return false;
     }
     return true;
