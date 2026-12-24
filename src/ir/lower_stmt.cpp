@@ -5843,18 +5843,33 @@ void Lowerer::emit_array_assigns(IrNode& block,
                                        *lhs_prefix, elem_ast,
                                        /*check_access=*/true)) {
                 stamp_slot_progress(*lhs_prefix);
-            } else if (!elem_ast.children.empty()) {
-                auto refused = make_node(IrKind::ExprStmt, elem_ast);
-                refused->children.push_back(placeholder(
-                    elem_ast, "array element: no constructor takes the list"));
-                block.children.push_back(std::move(refused));
+                return;
+            }
+            // `{x}` with an `x` of the element class and a copy constructor that has no
+            // body to call ([class.copy.ctor]/11): the object is stored as a plain `x` is.
+            const Node* only = elem_ast.children.size() == 1 ? elem_ast.children[0].get() : nullptr;
+            if (only && only->kind != NodeKind::DesignatedInit && !is_deferred_brace_arg(*only)) {
+                IrNodePtr x = lower_expr(*only);
+                TypePtr xt = x ? x->type : nullptr;
+                if (xt && xt->kind == TypeKind::Reference) xt = xt->pointee;
+                if (xt && xt->kind == TypeKind::Struct && xt->class_def == elem_type->class_def)
+                    rhs = own_converted_aggregate_element(std::move(x), elem_type, *only);
+            }
+            if (!rhs) {
+                if (!elem_ast.children.empty()) {
+                    auto refused = make_node(IrKind::ExprStmt, elem_ast);
+                    refused->children.push_back(placeholder(
+                        elem_ast, "array element: no constructor takes the list"));
+                    block.children.push_back(std::move(refused));
+                }
+                return;
             }
         } else {
             emit_class_aggregate_assigns(block, elem_type->class_def,
                                           *lhs_prefix, elem_ast, nullptr,
                                           false, array_storage_skips_nsdmi_);
+            return;
         }
-        return;
     }
     // #705 — an explicit element spelled as a construction of the
     // element class (`R arr[3] = {R(1), R(2), R(3)};`) initialises

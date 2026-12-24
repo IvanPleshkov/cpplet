@@ -1,0 +1,31 @@
+// [dcl.init.list]/3.7, [over.match.list] — an array element `{x}` with an `x` of the element
+// class is a copy of `x`. The class is trivially copyable, so there is no constructor to call;
+// a constructor template, a list constructor or an explicit constructor beside it changes nothing.
+#include <initializer_list>
+struct T { int x; int y; T() : x(8), y(9) {} template<class X> T(X&& a) : x(sizeof(X)), y(6) {} };
+struct E { int x; int y; explicit E(int a = 1, int b = 2) : x(a), y(b) {} };
+struct D : T { int z = 1; };
+T src() { T t; t.x = 3; t.y = 7; return t; }
+T& obj() { static T o = src(); return o; }
+const T& cobj() { return obj(); }
+int main() {
+  T a[2] = {{static_cast<T&&>(obj())}, {static_cast<T&&>(obj())}};
+  if (a[0].x != 3 || a[0].y != 7 || a[1].x != 3 || a[1].y != 7) return 50;
+  T b[2] = {{cobj()}, {src()}};
+  if (b[0].x != 3 || b[1].y != 7) return 51;
+  T c[2][1] = {{{static_cast<T&&>(obj())}}, {{cobj()}}};
+  if (c[0][0].x != 3 || c[1][0].y != 7) return 52;
+  T l[2] = {{obj()}, {5}};                       // `T&` and `int`: the template takes both
+  if (l[0].x != 8 || l[0].y != 6 || l[1].x != 4 || l[1].y != 6) return 53;
+  E e0(4, 5);
+  E e[2] = {{e0}, {static_cast<E&&>(e0)}};
+  if (e[0].x != 4 || e[0].y != 5 || e[1].x != 4 || e[1].y != 5) return 54;
+  T* p = new T[1]{{static_cast<T&&>(obj())}};
+  if (p[0].x != 3 || p[0].y != 7) return 55;
+  delete[] p;
+  struct H { T m[2]; H() : m{{static_cast<T&&>(obj())}, {cobj()}} {} } h;
+  if (h.m[0].x != 3 || h.m[1].y != 7) return 56;
+  static T s[1] = {{static_cast<T&&>(obj())}};
+  if (s[0].x != 3 || s[0].y != 7) return 57;
+  return 42;
+}
