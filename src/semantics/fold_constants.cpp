@@ -3876,14 +3876,45 @@ struct IndexedDecl {
     // Declared in a class body: never what `N::f(…)` calls for a
     // namespace `N`.
     bool in_class = false;
+    // That class.
+    const Node* owner = nullptr;
 };
 
 bool arity_admits(const Node& fn, std::size_t nargs);
 
+// The scope a class is declared in; its own template head is none.
+const Scope* home_scope(const Scope* s) {
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    return s;
+}
+
 class NoexceptIndex {
 public:
     NoexceptIndex(const Node& root, SymbolTable* st) : st_(st) {
-        scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {}, false);
+        scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {}, nullptr);
+    }
+
+    // Every class defined under `name`, with the scope it is declared in
+    // (null before scopes exist); a specialisation is not among them.
+    const std::vector<std::pair<const Node*, const Scope*>>* classes(std::string_view name) const {
+        auto it = classes_.find(std::string(name));
+        return it == classes_.end() ? nullptr : &it->second;
+    }
+
+    // Can `d`, a constructor or a destructor found by the class's name alone,
+    // be one of `cls`? `struct D { D(int); };` is not what `D(1)` constructs in
+    // a namespace with a `D` of its own.
+    bool may_belong_to(const IndexedDecl& d, const Declaration& cls, std::string_view name) const {
+        const Scope* const home = home_scope(cls.owning_scope);
+        const auto* defined = classes(name);
+        if (!home || !defined) return true;
+        const auto in = [&](const Scope* s) { return s == home; };
+        // Only a class the index holds can be told from another one.
+        if (std::none_of(defined->begin(), defined->end(), [&](const auto& c) { return in(c.second); }))
+            return true;
+        if (!d.owner) return defined->size() == 1;
+        const auto it = homes_.find(d.owner);
+        return it == homes_.end() || in(it->second);
     }
 
     // Every declaration indexed under `name`, or null when unknown.
@@ -3964,7 +3995,8 @@ private:
     }
 
     void scan(const Node& n, const Scope* scope, const Node* template_decl,
-              const Node* class_params, std::string_view class_name, bool in_class) {
+              const Node* class_params, std::string_view class_name, const Node* owner) {
+        const Scope* const outer = scope;
         if (st_) {
             if (const Scope* s = st_->scope_for(&n)) scope = s;
         }
@@ -3988,7 +4020,7 @@ private:
             if (!name.empty()) {
                 by_name_[std::string(name)].push_back(
                     {&n, scope, template_params, template_decl, class_params, class_name,
-                     in_class});
+                     owner != nullptr, owner});
             }
         }
         // A destructor, keyed apart by its CLASS's name (its first
@@ -4000,7 +4032,8 @@ private:
             && !n.children.empty() && n.children[0]
             && n.children[0]->kind == NodeKind::NameRef) {
             by_destructor_[std::string(n.children[0]->text)].push_back(
-                {&n, scope, template_params, template_decl, class_params, class_name});
+                {&n, scope, template_params, template_decl, class_params, class_name,
+                 owner != nullptr, owner});
         }
         // `auto l = [...](...) noexcept(c) {...};` — a call `l()` runs
         // the closure's call operator, whose exception specification is
@@ -4068,7 +4101,10 @@ private:
         // `template<class T> struct C { … }`: its members' conditions
         // are decided per specialisation named at a call.
         if (n.kind == NodeKind::ClassDecl) {
-            in_class = true;
+            owner = &n;
+            homes_[&n] = home_scope(outer);
+            if (n.children.size() >= 2 && n.children[0] && n.children[0]->kind == NodeKind::NameRef)
+                classes_[std::string(n.children[0]->text)].push_back({&n, home_scope(outer)});
             class_params = template_params;
             class_name = {};
             if (class_params && !n.children.empty() && n.children[0]
@@ -4077,7 +4113,7 @@ private:
             }
         }
         for (const auto& c : n.children) {
-            if (c) scan(*c, scope, template_for_children, class_params, class_name, in_class);
+            if (c) scan(*c, scope, template_for_children, class_params, class_name, owner);
         }
     }
 
@@ -4131,6 +4167,8 @@ private:
     SymbolTable* st_ = nullptr;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_name_;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_destructor_;
+    std::unordered_map<std::string, std::vector<std::pair<const Node*, const Scope*>>> classes_;
+    std::unordered_map<const Node*, const Scope*> homes_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
     std::unordered_set<std::string> variable_names_;
     std::unordered_set<std::string> implicit_default_;
@@ -4161,6 +4199,51 @@ std::string_view callee_name(const Node& callee) {
         default:
             return {};
     }
+}
+
+// The class a type name or the callee of `C(…)`, `N::C<int>{…}` is pinned to
+// or finds from `scope`; null for anything else, an alias included.
+const Declaration* class_named_by(const Node& name, SymbolTable& st, const Scope* scope) {
+    const Node* n = &name;
+    bool qualified = false;
+    while (n && n->kind != NodeKind::NameRef) {
+        if (n->children.empty()) return nullptr;
+        if (n->kind == NodeKind::QualifiedName) {
+            qualified = true;
+            n = n->children.back().get();
+        } else if (n->kind == NodeKind::TemplateId || n->kind == NodeKind::ParenExpr) {
+            n = n->children[0].get();
+        } else {
+            return nullptr;
+        }
+    }
+    if (!n) return nullptr;
+    const Declaration* d = n->resolved_decl;
+    if (!d && !qualified && scope) {
+        LookupRequest req;
+        req.path = {n->text};
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult res = ::lookup(st, req);
+        if (!res.is_ambiguous && res.candidates.size() == 1) d = res.candidates.front();
+    }
+    return d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+        ? d : nullptr;
+}
+
+// Before scopes exist nothing says which of several classes called `name` is
+// meant: does `throwing`, asked of the members of each, tell them apart?
+template <class F>
+bool classes_disagree(const NoexceptIndex& index, std::string_view name,
+                      const std::vector<IndexedDecl>& members, const F& throwing) {
+    const auto* defined = index.classes(name);
+    if (!defined || defined->size() < 2) return false;
+    std::size_t with = 0;
+    for (const auto& c : *defined)
+        with += std::any_of(members.begin(), members.end(), [&](const IndexedDecl& d) {
+            return d.owner == c.first && throwing(d);
+        });
+    return with != 0 && with != defined->size();
 }
 
 // The explicit template-argument list of a call's callee, `f<A, B>(…)`.
@@ -4699,6 +4782,13 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             if (member && other) return Throws::Undecided;
         }
     }
+    if (const Declaration* cls = st ? class_named_by(callee, *st, scope) : nullptr) {
+        std::vector<IndexedDecl> own;
+        for (const IndexedDecl& d : *decls)
+            if (index.may_belong_to(d, *cls, name)) own.push_back(d);
+        non_members = std::move(own);
+        decls = &non_members;
+    }
     std::optional<std::size_t> nargs = call_arg_count(call);
     // #3166 — empty braces value-initialise through a default
     // constructor when the class has one ([dcl.init.list]/3.5): `T{}`
@@ -4721,6 +4811,9 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             if (!d.template_params && arity_admits(*d.fn, 0)) zero_arg_non_template = true;
         }
     }
+    if (!st && classes_disagree(index, name, *decls, [&](const IndexedDecl& d) {
+            return (!nargs || arity_admits(*d.fn, *nargs)) && spec_state(*d.fn) != SpecState::Nothrow;
+        })) return Throws::Undecided;
     // Candidates that disagree: the specification is that of the function the
     // call selects (`x.go()` never calls another class's `go`).
     const Declaration* selected = nullptr;
@@ -4826,19 +4919,27 @@ Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& ind
         const std::optional<bool> nothrow = destructor_callable(*type, *st, scope, /*nothrow=*/true);
         if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
     }
-    std::vector<std::string_view> classes;
-    if (index.destructors(name)) classes.push_back(name);
+    // With what names the class, and where.
+    struct Destroyed { std::string_view name; const Node* written; const Scope* scope; };
+    std::vector<Destroyed> classes;
+    if (index.destructors(name)) classes.push_back({name, call.children[0].get(), scope});
     if (const auto* decls = index.lookup(name)) {
         const std::optional<std::size_t> nargs = call_arg_count(call);
         for (const IndexedDecl& d : *decls) {
             if (nargs && !arity_admits(*d.fn, *nargs)) continue;
             const std::string_view r = returned_class_name(*d.fn);
-            if (!r.empty() && index.destructors(r)) classes.push_back(r);
+            if (!r.empty() && index.destructors(r)) classes.push_back({r, d.fn->children[0].get(), d.scope});
         }
     }
     Throws out = Throws::No;
-    for (std::string_view cls : classes) {
-        for (const IndexedDecl& d : *index.destructors(cls)) {
+    for (const Destroyed& c : classes) {
+        const std::vector<IndexedDecl>& all = *index.destructors(c.name);
+        const Node* written = c.written;
+        while (written && written->kind == NodeKind::QualifiedType && !written->children.empty())
+            written = written->children.back().get();
+        const Declaration* cls = st && written ? class_named_by(*written, *st, c.scope) : nullptr;
+        for (const IndexedDecl& d : all) {
+            if (cls && !index.may_belong_to(d, *cls, c.name)) continue;
             const Node* spec = exception_spec_of(*d.fn);
             if (!spec || d.fn->is_noexcept || spec->keyword_id == KeywordId::True) continue;
             if (spec->keyword_id == KeywordId::False && st) return Throws::Yes;

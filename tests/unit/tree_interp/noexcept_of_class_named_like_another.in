@@ -1,0 +1,30 @@
+// [expr.unary.noexcept], [basic.lookup.unqual]: `noexcept(D(1))` asks the constructor
+// and the destructor of the `D` that is found, not of another class of that name.
+template <class T> T dv() noexcept;
+struct D { D(int); long long x; };
+struct E { ~E() noexcept(false); };
+struct F { F(int) noexcept; };
+namespace plain { struct D { D(int) noexcept {} }; struct F { F(int) {} };
+  bool a() { return noexcept(D(1)); } bool b() { return noexcept(F(1)); } bool c() { return noexcept(::D(1)); }
+  bool d() { return noexcept(::F(1)); } bool e() { return noexcept(plain::D(1)); } }
+namespace tmpl { template <class T> struct D { D() noexcept {} D(const D&) noexcept {} };
+  template <class T> struct F { F(T) {} };
+  bool a() { return noexcept(D(dv<D<int>&>())); } bool b() { return noexcept(F<int>(1)); }
+  bool c() { return noexcept(D<int>()); } bool d() { return noexcept(D(dv<D<int>>())); } }
+namespace none { struct D {}; struct E {}; E mk() noexcept; ::E mk2() noexcept;
+  bool a() { return noexcept(D()); } bool b() { return noexcept(E()) && noexcept(E{}) && noexcept(mk()); }
+  bool c() { return noexcept(::E()); } bool d() { return noexcept(mk2()); } }
+struct Outer { struct D { D(int) noexcept {} }; static bool a() { return noexcept(D(1)); } };
+struct Later { Later(int); };
+Later::Later(int) {}
+namespace out { struct Later { Later(int) noexcept; }; bool a() { return noexcept(Later(1)); } Later::Later(int) noexcept {} }
+int main() {
+  if (!plain::a() || plain::b() || plain::c() || !plain::d() || !plain::e()) return 50;
+  if (!tmpl::a() || tmpl::b() || !tmpl::c() || !tmpl::d()) return 51;
+  if (!none::a() || !none::b() || none::c() || none::d()) return 52;
+  if (!Outer::a()) return 53;
+  if (!out::a() || noexcept(Later(1))) return 54;
+  { struct D { D(int) noexcept {} }; if (!noexcept(D(1))) return 55; }
+  if (noexcept(D(1))) return 56;
+  return 42;
+}
