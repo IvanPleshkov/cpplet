@@ -3796,16 +3796,19 @@ bool Lowerer::array_element_needs_dtor_call(TypePtr arr_type) {
 }
 
 // #787 — does this array's innermost element class apply its own
-// default member initialisers through its constructors? Same question
-// `Class::nsdmi_ctor_owned` answers for a scalar slot, asked through
-// however many array dimensions. An aggregate element type answers no
-// (it has no ctor to own anything), which is what keeps the brace-init
-// path's eager fill for `A a[2] = {{1}}`.
+// default member initialisers, or those of its members, through its
+// constructors? Same question `Class::nsdmi_ctor_owned` answers for a
+// scalar slot, asked through however many array dimensions. An aggregate
+// element type has the eager pass fill what a brace list leaves out
+// (`A a[2] = {{1}}`) unless a constructor of its own applies it.
 bool Lowerer::array_elem_nsdmi_ctor_owned(TypePtr arr_type) {
     TypePtr elem = arr_type;
     while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
-    return elem && elem->kind == TypeKind::Struct && elem->class_def
-        && elem->class_def->nsdmi_ctor_owned;
+    const Class* k = elem && elem->kind == TypeKind::Struct ? elem->class_def : nullptr;
+    return k
+        && (k->nsdmi_ctor_owned
+            || (k->aggregate_verdict > static_cast<signed char>(semantics::AggregateVerdict::Aggregate)
+                && member_ctor_owns_nsdmi(k)));
 }
 
 // Number of innermost elements an array type covers, i.e. the length

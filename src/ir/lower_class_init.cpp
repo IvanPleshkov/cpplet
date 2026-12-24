@@ -10472,6 +10472,22 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             const bool elem_skips =
                 storage_skips_nsdmi
                 && (own_nsdmi ? cls->nsdmi_ctor_owned : cls->array_field_owned_by_ctor(fa->field_index));
+            // The clause replaces the member's own initializer: a number it
+            // leaves out is zero ([dcl.init.aggr]/5.2), not what that gives.
+            TypePtr leaf = arr_elem_type;
+            while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+            if (own_nsdmi && leaf && leaf->kind != TypeKind::Struct
+                && (leaf != arr_elem_type || value_ast->children.size() < arr_len)) {
+                auto zero = make_node(IrKind::Construct, *value_ast);
+                zero->type = field_type;
+                auto asg = make_node(IrKind::Assign, *value_ast);
+                asg->type = field_type;
+                asg->children.push_back(clone_lvalue_ir(*fa, *value_ast));
+                asg->children.push_back(std::move(zero));
+                auto st = make_node(IrKind::ExprStmt, *value_ast);
+                st->children.push_back(std::move(asg));
+                block.children.push_back(std::move(st));
+            }
             struct SkipScope {
                 bool& flag;
                 const bool saved;

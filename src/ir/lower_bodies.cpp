@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 
 #include "ir/callable_select.h"
+#include "ir/object_init.h"
 
 // Body-lowering driver and the per-body setup utilities.
 //
@@ -387,6 +388,26 @@ void Lowerer::lower_bodies() {
         job.fn->body = std::move(body);
     }
     bodies_lowered_upto_ = pending_bodies_.size();
+}
+
+// Does the storage build of an object of `c` whose constructor runs apply a
+// default member initializer in member `i` (`object_init::member_default`, asked
+// before the initializers are lowered)?
+static bool storage_applies_initializer(const Class* c, std::size_t i, NsdmiMode mode = NsdmiMode::CtorOwned) {
+    if (i < c->field_init_ast.size() && c->field_init_ast[i])
+        return mode == NsdmiMode::Eager || !c->nsdmi_ctor_owned;
+    TypePtr leaf = c->fields[i].type;
+    while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+    if (!leaf || leaf->kind != TypeKind::Struct || !leaf->class_def) return false;
+    const Class* k = leaf->class_def;
+    const bool own = i < c->field_origin.size() && c->field_origin[i] == c;
+    if (k->needs_initializer) mode = NsdmiMode::CtorOwned;
+    else if (own && (!member_ctor_owns_nsdmi(k)
+                     || (leaf != c->fields[i].type && !c->array_field_owned_by_ctor(i))))
+        mode = NsdmiMode::Eager;
+    for (std::size_t j = 0; j < k->fields.size(); ++j)
+        if (storage_applies_initializer(k, j, mode)) return true;
+    return false;
 }
 
 // Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`
@@ -1935,6 +1956,41 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             !member_own_nsdmi
             && !(member_storage_skips_nsdmi && field_cls
                  && field_cls->nsdmi_ctor_owned);
+        // The list of an aggregate member is lowered like a default initializer
+        // `= {…}`, one value built in place, where no storage build applied a
+        // default initializer anywhere in the member.
+        TypePtr member_leaf = field_type;
+        while (member_leaf && member_leaf->kind == TypeKind::Array) member_leaf = member_leaf->array.elem;
+        if (args_n.kind == NodeKind::InitList && !storage_applies_initializer(cls, fi) && member_leaf
+            && member_leaf->kind == TypeKind::Struct && member_leaf->class_def
+            && member_leaf->class_def->is_aggregate() && !type_may_hold_binding(field_type)) {
+            FullExprFrame tried(*this, FrameKind::Speculative);
+            IrNodePtr value = default_member_initializer_value(cls, fi, args_n);
+            if (value && value->kind != IrKind::Placeholder) {
+                tried.commit();
+                auto self = make_node(IrKind::VarRef, *c);
+                self->var_ref = this_param;
+                self->type = this_param->type;
+                auto object = make_node(IrKind::UnaryOp, *c);
+                object->un_op = UnOp::Deref;
+                object->type = module_->types.struct_of(cls);
+                object->children.push_back(std::move(self));
+                auto member = make_node(IrKind::FieldAccess, *c);
+                member->class_ref = cls;
+                member->field_index = field_idx;
+                member->type = field_type;
+                member->children.push_back(std::move(object));
+                auto store = make_node(IrKind::Assign, *c);
+                store->type = field_type;
+                store->children.push_back(std::move(member));
+                store->children.push_back(std::move(value));
+                auto stmt = make_node(IrKind::ExprStmt, *c);
+                stmt->children.push_back(std::move(store));
+                block->children.push_back(std::move(stmt));
+                continue;
+            }
+            tried.drop();
+        }
         bool value_inits_elements = false;   // `: a()` of an array of class objects
         if (args_n.children.empty()) {
             TypePtr leaf = field_type;

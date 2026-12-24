@@ -1,0 +1,61 @@
+// A clause replaces the default member initializer of an array member: the
+// numbers it leaves out are zero ([dcl.init.aggr]/5.2), wherever the list stands.
+struct A0 { int f[2] = {5, 7}; int g[2][2] = {{1, 2}, {3, 4}}; int k = 6; };
+struct A1 { A0 a; };
+struct A2 { A0 a[2]; };
+struct K { int v; K(int x = 3) : v(x) {} };
+struct B0 { K f[2] = {5}; K k = 6; };
+struct Z1 { A0 v; Z1() : v{{}} {} };
+struct Z2 { A0 v; Z2() : v{{1}, {{8}}, {}} {} };
+struct Z3 { A1 v; Z3() : v{{{}}} {} };
+struct Z4 { A2 v; Z4() : v{{{{}}}} {} };
+struct Z5 { A0 v[2]; Z5() : v{{{1}, {8}}} {} };
+struct Z6 { B0 v; Z6() : v{{}, {}} {} };
+struct Z7 { A0 v = {{}, {{8}}}; };
+struct Z8 { A0 v = {{9, 9}, {}}; Z8() : v{{1}} {} };
+struct Z9 { B0 v = {{9}, {}}; Z9() : v{} {} };
+struct ZA { B0 v = {{9}, {}}; ZA() : v{{8}} {} };
+struct P { int x, y; };
+struct Q { P p[2]; int z; };
+struct ZB { P r[3]; Q q; ZB(int k) : r{{k}, {4, 5}}, q{{{1, k}}} {} ZB() : r{}, q{} {} };
+// An initializer that runs code runs only where no clause replaces it.
+int ran;
+struct G { int id = ++ran; int k = 5; };
+struct H { G g; H() {} H(int) : g{40} {} H(int, int) : g{.k = 9} {} };
+struct I { G v[2]; I() : v{{1}, {2, 3}} {} I(int) : v{{1}} {} };
+struct J : G { J() : G{7} {} J(int) {} };
+
+bool is(const A0& a, int f0, int f1, int g00, int g01, int g11, int k) {
+    return a.f[0] == f0 && a.f[1] == f1 && a.g[0][0] == g00 && a.g[0][1] == g01 && a.g[1][1] == g11 && a.k == k;
+}
+
+int main() {
+    { Z1 z; if (!is(z.v, 0, 0, 1, 2, 4, 6)) return 50; }
+    { Z2 z; if (!is(z.v, 1, 0, 8, 0, 0, 0)) return 51; }
+    { Z3 z; if (!is(z.v.a, 0, 0, 1, 2, 4, 6)) return 52; }
+    { Z4 z; if (!is(z.v.a[0], 0, 0, 1, 2, 4, 6)) return 53; }
+    { Z4 z; if (!is(z.v.a[1], 5, 7, 1, 2, 4, 6)) return 54; }
+    { Z5 z; if (!is(z.v[0], 1, 0, 8, 0, 0, 6)) return 55; }
+    { Z5 z; if (!is(z.v[1], 5, 7, 1, 2, 4, 6)) return 56; }
+    { Z6 z; if (z.v.f[0].v != 3 || z.v.f[1].v != 3 || z.v.k.v != 3) return 57; }
+    { Z7 z; if (!is(z.v, 0, 0, 8, 0, 0, 6)) return 58; }
+    { Z8 z; if (!is(z.v, 1, 0, 1, 2, 4, 6)) return 59; }
+    { Z9 z; if (z.v.f[0].v != 5 || z.v.f[1].v != 3 || z.v.k.v != 6) return 70; }
+    { ZA z; if (z.v.f[0].v != 8 || z.v.f[1].v != 3 || z.v.k.v != 6) return 71; }
+    { ZB z(7); if (z.r[0].x != 7 || z.r[0].y != 0 || z.r[1].y != 5 || z.r[2].x != 0 || z.r[2].y != 0) return 72; }
+    { ZB z(7); if (z.q.p[0].y != 7 || z.q.p[1].x != 0 || z.q.p[1].y != 0 || z.q.z != 0) return 73; }
+    { ZB z; if (z.r[2].y != 0 || z.q.p[1].y != 0 || z.q.z != 0) return 74; }
+    { A0 v{{1}, {{8}}}; if (!is(v, 1, 0, 8, 0, 0, 6)) return 60; }
+    { A0* p = new A0{{1}}; if (!is(*p, 1, 0, 1, 2, 4, 6)) return 61; delete p; }
+    { static A0 v{{}, {{8}}}; if (!is(v, 0, 0, 8, 0, 0, 6)) return 62; }
+    { A0 v{.g = {{8}}}; if (!is(v, 5, 7, 8, 0, 0, 6)) return 63; }
+    { H h; if (h.g.id != 1 || h.g.k != 5 || ran != 1) return 75; }
+    { H h(1); if (h.g.id != 40 || h.g.k != 5 || ran != 1) return 76; }
+    { H h(1, 2); if (h.g.id != 2 || h.g.k != 9 || ran != 2) return 77; }
+    { I i; if (i.v[0].id != 1 || i.v[1].k != 3 || ran != 2) return 78; }
+    { I i(1); if (i.v[0].k != 5 || i.v[1].id != 3 || ran != 3) return 79; }
+    { J j; if (j.id != 7 || j.k != 5 || ran != 3) return 80; }
+    { J j(1); if (j.id != 4 || ran != 4) return 81; }
+    { G a[2] = {{8}}; if (a[0].id != 8 || a[1].id != 5 || ran != 5) return 82; }
+    return 42;
+}

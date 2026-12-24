@@ -1,0 +1,62 @@
+// A list in a mem-initializer builds an aggregate member as a declaration does:
+// the elements and the temporaries of their clauses in the same order, whatever
+// throws ([class.base.init]/7, [except.ctor]/3), and the parts it leaves out from
+// their initializers or from `{}`. Each line is what g++ and clang++ both print.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x == 99) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() { put('d', v); }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+struct M { S a; int n; S b; };
+struct D { S a = 1; int n = 2; S b = 3; };
+struct E { S x = 4; D m = {S(5), 6}; S y = 7; };
+struct A1 { S p; M m; S q; A1(int k) : p(11), m{12, val(S(13)), k}, q(14) {}
+            A1(int k, int l) : p(11), m{val(S(21)) + 1, 3, S(k)}, q(l) { if (l == 15) throw 2; } };
+struct A2 { M m[2]; S q; A2(int k, int l) : m{{k, 1, 2}, {16, val(S(17)), l}}, q(18) {} };
+struct A3 { M m; A3(M&& o) : m{static_cast<M&&>(o)} {} A3(const M& o) : m{o} {} };
+struct B1 { S p; D m = {8, 9, 10}; S q; B1(int k) : p(11), m{12, val(S(13)), k}, q(14) {}
+            B1(int k, int l) : p(11), m{k}, q(l) { if (l == 15) throw 2; } };
+struct B2 { D m[2] = {{8}, {9}}; S q; B2(int k, int l) : m{{k}, {16, 17, l}}, q(18) {} };
+struct B3 { E m = {1}; S q; B3(int k) : m{20, {k}}, q(19) {} B3() : m{}, q(99) {} };
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(A1 v(33)); if (!is("c11 c12 c13 c33 d13 c14 |d14 d33 d12 d11 ")) return 50;
+    TRY(A1 v(99)); if (!is("c11 c12 c13 Td13 d12 d11 E99 ")) return 51;
+    TRY(A1 v(33, 34)); if (!is("c11 c21 c22 c33 d21 c34 |d34 d33 d22 d11 ")) return 52;
+    TRY(A1 v(33, 99)); if (!is("c11 c21 c22 c33 d21 Td33 d22 d11 E99 ")) return 53;
+    TRY(A1 v(99, 34)); if (!is("c11 c21 c22 Td22 d21 d11 E99 ")) return 54;
+    TRY(A1 v(33, 15)); if (!is("c11 c21 c22 c33 d21 c15 d15 d33 d22 d11 E2 ")) return 55;
+    TRY(A2 v(40, 41)); if (!is("c40 c2 c16 c17 c41 d17 c18 |d18 d41 d16 d2 d40 ")) return 56;
+    TRY(A2 v(40, 99)); if (!is("c40 c2 c16 c17 Td17 d16 d2 d40 E99 ")) return 57;
+    TRY(A2 v(99, 41)); if (!is("TE99 ")) return 58;
+    TRY(A3 v(M{60, 1, 2})); if (!is("c60 c2 p70 p12 d2 d60 |d12 d70 ")) return 59;
+    TRY(M a{70, 1, 2}; A3 v(a)); if (!is("c70 c2 p80 p12 |d12 d80 d2 d70 ")) return 60;
+    TRY(auto* v = new A2(40, 99)); if (!is("c40 c2 c16 c17 Td17 d16 d2 d40 E99 ")) return 61;
+    TRY(B1 v(33)); if (!is("c11 c12 c13 c33 d13 c14 |d14 d33 d12 d11 ")) return 62;
+    TRY(B1 v(99)); if (!is("c11 c12 c13 Td13 d12 d11 E99 ")) return 63;
+    TRY(B1 v(33, 34)); if (!is("c11 c33 c3 c34 |d34 d3 d33 d11 ")) return 64;
+    TRY(B1 v(33, 99)); if (!is("c11 c33 c3 Td3 d33 d11 E99 ")) return 65;
+    TRY(B1 v(99, 34)); if (!is("c11 Td11 E99 ")) return 66;
+    TRY(B1 v(33, 15)); if (!is("c11 c33 c3 c15 d15 d3 d33 d11 E2 ")) return 67;
+    TRY(B2 v(40, 41)); if (!is("c40 c3 c16 c41 c18 |d18 d41 d16 d3 d40 ")) return 68;
+    TRY(B2 v(40, 99)); if (!is("c40 c3 c16 Td16 d3 d40 E99 ")) return 69;
+    TRY(B2 v(99, 41)); if (!is("TE99 ")) return 70;
+    TRY(B3 v(50)); if (!is("c20 c50 c3 c7 c19 |d19 d7 d3 d50 d20 ")) return 71;
+    TRY(B3 v(99)); if (!is("c20 Td20 E99 ")) return 72;
+    TRY(B3 v); if (!is("c4 c5 c3 c7 Td7 d3 d5 d4 E99 ")) return 73;
+    return 42;
+}

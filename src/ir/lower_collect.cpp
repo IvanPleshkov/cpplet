@@ -6088,6 +6088,27 @@ bool may_extend_until_exit(TypePtr t) {
     return t && t->kind == TypeKind::Struct && t->class_def && t->class_def->is_aggregate()
         && type_may_hold_binding(t);
 }
+
+// Does the initializer run code: a call, `new`, `throw`, a store? One that a
+// clause of a mem-initializer replaces must not run then ([dcl.init.aggr]/5),
+// so it belongs to a constructor, never to the storage build.
+bool initializer_runs_code(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::CallExpr: case NodeKind::NewExpr: case NodeKind::DeleteExpr:
+        case NodeKind::ThrowExpr: case NodeKind::PostfixUnaryOp:
+            return true;
+        case NodeKind::UnaryOp:
+            if (n.punct_id == PunctuatorId::PlusPlus || n.punct_id == PunctuatorId::MinusMinus) return true;
+            break;
+        case NodeKind::LambdaExpr:
+            return false;
+        default:
+            break;
+    }
+    for (const auto& c : n.children)
+        if (c && initializer_runs_code(*c)) return true;
+    return false;
+}
 }  // namespace
 
 void Lowerer::synthesize_implicit_constructors() {
@@ -6763,7 +6784,7 @@ void Lowerer::synthesize_implicit_constructors() {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             bool any_nsdmi = false;   // #3173
-            bool nsdmi_extends = false;
+            bool nsdmi_keeps = false;
             TypePtr self_t = module_->types.struct_of(c);
             // #2300 T7d-2a — a dynamic class is copied / moved MEMBERWISE
             // ([class.copy.ctor]/14), never as one whole-object image:
@@ -7323,7 +7344,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     body->children.push_back(std::move(ni));
                     stamp_inits_slot(*body, i);
                     any_nsdmi = true;
-                    nsdmi_extends = nsdmi_extends || may_extend_until_exit(c->fields[i].type);
+                    nsdmi_keeps = nsdmi_keeps || may_extend_until_exit(c->fields[i].type)
+                        || initializer_runs_code(*c->field_init_ast[i]);
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;
@@ -7390,9 +7412,10 @@ void Lowerer::synthesize_implicit_constructors() {
             // get the #764 ladder and the declaration the #696 guard,
             // as a `= default` constructor's always did. It stays too when
             // an initializer may bind temporaries that live until the
-            // constructor exits (`lower_extending_initializers`).
+            // constructor exits (`lower_extending_initializers`), and when
+            // one runs code.
             if (!any_call && !keep_trivial && !dynamic
-                && !(any_nsdmi && (nsdmi_extends || class_needs_destruction(c)))) {
+                && !(any_nsdmi && (nsdmi_keeps || class_needs_destruction(c)))) {
                 return nullptr;
             }
             return body;
@@ -8962,9 +8985,10 @@ IrNodePtr Lowerer::default_member_initializer_value(Class* cls, std::size_t i, c
     // `select_init_ctor`, the SAME selector the local-variable
     // route runs), which ranks the candidates by conversion.
     // Phase 1 (the `initializer_list` ctor) already ran above.
+    // `{{…}}` of an aggregate: the inner list is for its first element.
     if (!ir && field_cls
         && ast.kind == NodeKind::InitList
-        && ast.children.size() >= 2
+        && (ast.children.size() >= 2 || list_is_aggregate_elements(field_cls, ast))
         && !class_has_declared_ctor(field_cls)) {
         ir = lower_class_construct(ast, field_cls, field_t);
     }
