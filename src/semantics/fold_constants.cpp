@@ -211,6 +211,9 @@ FoldedValue float_comparison(const target::TargetInfo& ti, const Node& expr, int
 // null when the name is anything else. ONE definition — the AST fold
 // below and `lower_for_fold` must agree on what "a constant object" is.
 const Node* constant_var_initializer(const Node& name);
+const Node* auto_constant_initializer(const Node& name);
+bool integral_as_written(const Node& init, const EvalCtx& ctx);
+std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx);
 
 // #1683 — the named constant `std::<category>::<name>` as a FoldedValue
 // Ordering, read from its defining declaration's initializer (`less{-1}`
@@ -1590,6 +1593,17 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
     return {};
 }
 
+// The same for an object declared `auto`: the type is the initializer's.
+FoldedValue read_promoted(const Node& init, int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth) return {};
+    EvalCtx fresh(*ctx.ti);
+    fresh.leg = ctx.leg;
+    fresh.sizeof_query = ctx.sizeof_query;
+    fresh.selected_definition = ctx.selected_definition;
+    const FoldedValue v = eval(init, depth + 1, fresh);
+    return v.kind == FoldedValue::Int ? int_of(*ctx.ti, v.int_val, promoted_int_kind(v.ity, *ctx.ti)) : v;
+}
+
 // #2945 — a constexpr function's frame (EvalCtx::params): the slot a
 // name denotes — the declaration it is pinned to, or (unpinned) the
 // latest one spelled like it, a body's innermost declaration of the
@@ -2351,6 +2365,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return fold_enumerator(ti, *ed, depth, ctx.leg);
             }
             const Node* type = integral_object_type(expr);
+            if (const Node* init = type ? nullptr : auto_constant_initializer(expr))
+                return integral_as_written(*init, ctx) ? read_promoted(*init, depth, ctx) : FoldedValue{};
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
             if (const Declaration* d = constant_name_decl(expr);
@@ -3002,6 +3018,11 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
                 return NttpLiteralType{4, 0, d->enum_type_decl};
             }
             const Node* t = integral_object_type(arg);
+            if (const Node* init = t ? nullptr : auto_constant_initializer(arg)) {
+                const auto type = nttp_literal_type(*init, ti);
+                const auto returned = type ? std::nullopt : call_result_kind(*init, EvalCtx(ti));
+                return returned ? typed(*returned) : type && type->category == 3 ? type : std::nullopt;
+            }
             if (!t) return std::nullopt;
             const std::optional<IntKind> k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
@@ -3126,11 +3147,12 @@ NodePtr enum_variable_enumerator(const Node& arg, const EvalCtx& ctx) {
                && ty->children.size() == 1) {
             ty = ty->children[0].get();
         }
-        if (!ty || (ty->kind != NodeKind::NameRef
+        const bool deduced = ty && ast_helpers::is_auto_builtin(*ty);
+        if (!ty || (!deduced && ty->kind != NodeKind::NameRef
                     && ty->kind != NodeKind::QualifiedName)) {
             return nullptr;
         }
-        if (!enumeration_type_decl_named(*ty)) return nullptr;
+        if (!deduced && !enumeration_type_decl_named(*ty)) return nullptr;
         cur = d->ast_node->children[2].get();
     }
     return nullptr;
@@ -3142,6 +3164,7 @@ std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
     const Node* call = &expr;
     while (call->kind == NodeKind::ParenExpr && call->children.size() == 1 && call->children[0])
         call = call->children[0].get();
+    if (const Node* init = auto_constant_initializer(*call)) call = init;
     if (call->kind != NodeKind::CallExpr || call->children.empty() || !call->children[0])
         return std::nullopt;
     SelectedDefinition def;
@@ -3153,6 +3176,22 @@ std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
         return std::nullopt;
     const Node* result = nttp_param_builtin(*tree->children[0]);
     return result ? int_kind_of(*result) : std::nullopt;
+}
+
+// Is the type of the initializer `init` of an `auto` object provably an integral
+// one, and no enumeration?
+bool integral_as_written(const Node& init, const EvalCtx& ctx) {
+    switch (init.kind) {
+        case NodeKind::UnaryOp:
+        case NodeKind::BinaryOp:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+            return true;   // `eval` has no value of another type for these
+        default: {
+            const auto type = nttp_literal_type(init, *ctx.ti);
+            return type ? type->category == 3 : call_result_kind(init, ctx).has_value();
+        }
+    }
 }
 
 NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
@@ -6747,6 +6786,27 @@ const Node* constant_var_initializer(const Node& name) {
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
     return var->children[2].get();
+}
+
+// The initializer of a constant declared `auto` and no more, whose type is that
+// of the initializer ([dcl.type.auto.deduct]); through other such constants and
+// parentheses. Null for a braced list, and where `name` is anything else.
+const Node* auto_constant_initializer(const Node& name) {
+    const Node* cur = &name;
+    const Node* found = nullptr;
+    for (int hop = 0; hop < kMaxNameFoldDepth; ++hop) {
+        while (cur->kind == NodeKind::ParenExpr && cur->children.size() == 1 && cur->children[0])
+            cur = cur->children[0].get();
+        if (hop > 0) found = cur;
+        if (cur->kind != NodeKind::NameRef && cur->kind != NodeKind::QualifiedName) return found;
+        const Node* const init = constant_var_initializer(*cur);
+        if (!init || init->kind == NodeKind::InitList) return found;
+        const Node* type = constant_name_decl(*cur)->ast_node->children[0].get();
+        while (type && type->kind == NodeKind::QualifiedType && !type->children.empty()) type = type->children[0].get();
+        if (!type || !ast_helpers::is_auto_builtin(*type)) return found;
+        cur = init;
+    }
+    return nullptr;
 }
 
 // #1840 — an operator expression pinned to an operator FUNCTION is a

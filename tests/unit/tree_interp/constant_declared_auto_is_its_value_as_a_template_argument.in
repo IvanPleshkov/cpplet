@@ -1,0 +1,54 @@
+// A constant declared `auto` has the type and the value of its initializer
+// ([dcl.type.auto.deduct]), so `Num<v>` in two instances of one function names two
+// specializations: `constexpr auto v = N;` with N = 1 and N = 2.
+template <int N> struct Num { static constexpr int m = N; static int count() { static int n = 0; return ++n; } };
+template <auto V> struct Any { static int count() { static int n = 0; return ++n; } static int size() { return sizeof(V); } };
+template <class A, class B> int same(A*, B*) { return 0; }
+template <class A> int same(A*, A*) { return 1; }
+enum E { A, B, C };
+enum class F : char { X, Y, Z };
+template <E V> struct OfE { static constexpr int m = V; };
+template <F V> struct OfF { static constexpr int m = static_cast<int>(V); };
+constexpr char letter() { return 'c'; }
+constexpr int plus1(int a) { return a + 1; }
+int id(int a) { return a; }
+
+template <int N> int captured() { constexpr auto v = N; return [v] { return id(Num<v>::m); }(); }
+template <int N> int by_copy() { const auto v = N; return [=] { return id(Num<v>::m) + v; }(); }
+template <class T> int size_of() { const auto v = sizeof(T); return [v] { return Num<v>::count(); }(); }
+template <int N> int through() { constexpr auto v = N + 1; constexpr auto w = (v); const auto x = w; return Num<x>::count() * 10 + Num<x>::m; }
+template <int N> int called() { constexpr auto v = plus1(N); return [v] { return id(Num<v>::m); }(); }
+template <E N> int enumerator() { constexpr auto v = N; return [v] { return id(OfE<v>::m); }(); }
+template <F N> int scoped() { constexpr auto v = N; return [v] { return id(OfF<v>::m); }(); }
+template <bool N> int boolean() { constexpr auto v = N; return [v] { return Num<v ? 5 : 6>::m; }(); }
+template <class T> struct Box { static constexpr auto n = sizeof(T); using type = Num<n>; static int m() { return Num<n>::m; } char a[n]; };
+template <class T> struct Two { static constexpr auto n = sizeof(T), k = n * 2; static int m() { return id(Num<k>::m); } };
+
+constexpr auto global = 'g';
+int main() {
+    if (captured<1>() != 1 || captured<2>() != 2) return 50;
+    if (by_copy<1>() != 2 || by_copy<2>() != 4) return 51;
+    if (size_of<char[31]>() != 1 || size_of<char[32]>() != 1 || size_of<char[31]>() != 2) return 52;
+    if (through<40>() != 51 || through<41>() != 52 || through<40>() != 61) return 53;
+    if (called<1>() != 2 || called<2>() != 3) return 54;
+    if (enumerator<A>() != 0 || enumerator<C>() != 2) return 55;
+    if (scoped<F::X>() != 0 || scoped<F::Z>() != 2) return 56;
+    if (boolean<true>() != 5 || boolean<false>() != 6) return 57;
+    // A static member of a class template.
+    if (Box<char>::m() != 1 || Box<char[3]>::m() != 3) return 58;
+    if (Box<char>::type::m != 1 || Box<char[3]>::type::m != 3 || sizeof(Box<char[3]>) != 3) return 59;
+    if (Two<char>::m() != 2 || Two<char[3]>::m() != 6) return 60;
+    // Its type is the initializer's.
+    constexpr auto c = 'c'; constexpr auto l = letter(); constexpr auto t = true; constexpr auto u = 3u; constexpr auto w = +c;
+    if (!same((Any<c>*)0, (Any<'c'>*)0) || same((Any<c>*)0, (Any<99>*)0)) return 61;
+    if (!same((Any<l>*)0, (Any<'c'>*)0) || same((Any<l>*)0, (Any<99>*)0)) return 62;
+    if (!same((Any<t>*)0, (Any<true>*)0) || same((Any<t>*)0, (Any<1>*)0)) return 63;
+    if (!same((Any<u>*)0, (Any<3u>*)0) || same((Any<u>*)0, (Any<3>*)0)) return 64;
+    if (!same((Any<w>*)0, (Any<99>*)0) || same((Any<w>*)0, (Any<'c'>*)0)) return 65;
+    if (Any<c>::count() != 1 || Any<l>::count() != 2 || Any<'c'>::count() != 3 || Any<w>::count() != 1) return 66;
+    if (Any<c>::size() != 1 || Any<global>::size() != 1 || Any<w>::size() != sizeof(int)) return 67;
+    constexpr auto e = B; constexpr auto f = F::Y;
+    if (!same((Any<e>*)0, (Any<B>*)0) || same((Any<e>*)0, (Any<1>*)0) || same((Any<e>*)0, (Any<C>*)0)) return 68;
+    if (!same((Any<f>*)0, (Any<F::Y>*)0) || same((Any<f>*)0, (Any<F::X>*)0)) return 69;
+    return 42;
+}
