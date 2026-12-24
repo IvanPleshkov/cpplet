@@ -1,0 +1,28 @@
+// [dcl.typedef]/1: an alias names the type it was declared for, so a constructor
+// whose parameter is an alias of `std::initializer_list<E>` is an initializer-list
+// constructor ([dcl.init.list]/2) and takes a list of any length.
+#include <initializer_list>
+struct S { int v; S(int x) : v(x) {} S(const S& o) : v(o.v) {} };
+using IL = std::initializer_list<S>;
+typedef std::initializer_list<int> ILI;
+template <class T> using ILT = std::initializer_list<T>;
+struct V { int n; V(IL l) : n((int)l.size()) {} };
+struct U { int n; U(ILI l) : n((int)l.size()) {} U(int, int) : n(-1) {} };
+struct X { using I = std::initializer_list<int>; int n; X(I l) : n((int)l.size()) {} };
+struct Z { int n; Z(ILT<int> l) : n((int)l.size()) {} };
+template <class T> struct W { using value_type = T; using I = std::initializer_list<value_type>; int n; W(I l) : n((int)l.size()) {} };
+int f(V v) { return v.n; }
+int main() {
+    V a{S(1), S(2)}; if (a.n != 2) return 50;
+    V b = {1, 2, 3}; if (b.n != 3) return 51;
+    U c{1, 2}; if (c.n != 2) return 52;
+    X d{1, 2, 3}; if (d.n != 3) return 53;
+    Z g{1, 2, 3, 4}; if (g.n != 4) return 55;
+    W<int> w{1, 2, 3}; if (w.n != 3) return 56;
+    if (f({1, 2, 3}) != 3) return 57;
+    if (V{1, 2}.n != 2) return 58;
+    V* p = new V{1, 2}; if (p->n != 2) return 59; delete p;
+    V h[2] = {{1, 2}, {1, 2, 3}}; if (h[0].n != 2 || h[1].n != 3) return 60;
+    V one{S(1)}; if (one.n != 1) return 61;
+    return 42;
+}

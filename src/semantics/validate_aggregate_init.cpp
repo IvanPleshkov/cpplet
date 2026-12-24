@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
@@ -80,17 +81,50 @@ const Node* param_list_of(const Node& ctor) {
     return nullptr;
 }
 
-// Does this parameter's subtree name `initializer_list`? Such a
-// constructor accepts a list of ANY length, so no arity window can rule
-// it out and the whole class is skipped. Cheap and deliberately loose:
-// it matches `std::initializer_list<T>`, a using-alias spelled
-// `initializer_list`, and anything else mentioning the name.
-bool mentions_initializer_list(const Node& n) {
-    if (n.kind == NodeKind::NameRef && n.text == "initializer_list") {
-        return true;
+// Can this parameter type be an `initializer_list`? Such a constructor
+// accepts a list of ANY length, so no arity window can rule it out and the
+// whole class is skipped. Deliberately loose: a type that mentions the name
+// anywhere counts, and so does one whose alias — of the class, of a namespace,
+// an alias template — does ([dcl.typedef]/1: an alias names the same type), or
+// whose qualifier is a template argument list nobody has instantiated yet.
+bool may_be_initializer_list(const Node& n, Scope* scope,
+                             const SymbolTable& st, int depth) {
+    if (depth > 32) return true;
+    std::vector<std::string_view> path;
+    if (n.kind == NodeKind::NameRef) {
+        if (n.text == "initializer_list") return true;
+        if (!n.text.empty()) path.push_back(n.text);
+    } else if (n.kind == NodeKind::QualifiedName) {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            const Node* head = c.get();
+            if (head->kind == NodeKind::TemplateId) {
+                if (c.get() != n.children.back().get()) return true;
+                head = head->children.empty() ? nullptr : head->children[0].get();
+            }
+            if (!head || head->kind != NodeKind::NameRef) continue;
+            if (head->text == "initializer_list") return true;
+            path.push_back(head->text);
+        }
+    }
+    if (!path.empty() && scope) {
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = scope;
+        req.kind = LookupKind::Ordinary;
+        const LookupResult res = lookup(st, req);
+        for (const Declaration* d : res.candidates) {
+            const Node* target = d->kind == DeclKind::Type && d->ast_node
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (target && may_be_initializer_list(*target, d->owning_scope, st, depth + 1))
+                return true;
+        }
     }
     for (const auto& c : n.children) {
-        if (c && mentions_initializer_list(*c)) return true;
+        if (!c) continue;
+        // The components of a qualified name were looked up together.
+        if (n.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef) continue;
+        if (may_be_initializer_list(*c, scope, st, depth)) return true;
     }
     return false;
 }
@@ -105,7 +139,8 @@ bool mentions_initializer_list(const Node& n) {
 //     any shape this pass does not model);
 //   - a pack parameter (`Args... args`) — any arity;
 //   - an `initializer_list` parameter — any list length.
-bool collect_ctor_windows(const Node& body, std::vector<ArityWindow>& out) {
+bool collect_ctor_windows(const Node& body, Scope* scope, const SymbolTable& st,
+                          std::vector<ArityWindow>& out) {
     for (const auto& c : body.children) {
         if (!c) continue;
         if (c->kind == NodeKind::UsingDecl
@@ -124,7 +159,8 @@ bool collect_ctor_windows(const Node& body, std::vector<ArityWindow>& out) {
             const Node* p = pl->children[i].get();
             if (!p || p->kind != NodeKind::ParamDecl) return false;
             if (p->is_pack) return false;
-            if (mentions_initializer_list(*p)) return false;
+            if (!p->children.empty() && p->children[0]
+                && may_be_initializer_list(*p->children[0], scope, st, 0)) return false;
             // Same default-argument test as overload.cpp's
             // `carry_default_args_forward` (#891): the parser always
             // gives a defaulted parameter the three-child shape
@@ -207,7 +243,9 @@ void check_construction(const Node& type_n, const Node& args, Scope* scope,
             break;
     }
     std::vector<ArityWindow> windows;
-    if (!collect_ctor_windows(*body, windows)) return;
+    Scope* class_scope = class_decl->introduced_scope
+        ? class_decl->introduced_scope : class_decl->owning_scope;
+    if (!collect_ctor_windows(*body, class_scope, st, windows)) return;
     if (windows.empty() && verdict == semantics::AggregateVerdict::DeclaredCtor) return;
     for (const ArityWindow& w : windows) {
         if (w.accepts(elems)) return;
