@@ -1,0 +1,52 @@
+// [concept.swappable]/2.1: the deleted `swap(T&, T&)` is the better function for a class
+// derived from the one whose `swap` ADL finds, so `ranges::swap` exchanges the whole object.
+#include <concepts>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+struct B { int v; friend void swap(B& a, B& b) { a.v = b.v = 9; } };
+struct D : B { int z; };
+struct F { int v; }; void swap(F& a, F& b) { a.v = b.v = 9; }
+struct G : F { int z; };
+template<class T> struct Cr { friend void swap(T& a, T& b) { a.v = b.v = 9; } };
+struct E : Cr<E> { int v; };
+template<class T> struct Bt { int v; friend void swap(Bt& a, Bt& b) { a.v = b.v = 9; } };
+struct E2 : Bt<int> {};
+namespace n {
+struct P { int v; }; void swap(const P&, const P&) {}
+struct Q { int v; Q(int k) : v(k) {} Q(P); }; void swap(Q, int) {}
+}
+struct Ve : std::vector<int> { int k = 0; };
+struct St : std::string { int k = 0; };
+struct Pa : std::pair<int, int> { int k = 0; };
+struct Tu : std::tuple<int, int> { int k = 0; };
+int main() {
+    B b1{1}, b2{2}; std::ranges::swap(b1, b2);
+    if (b1.v != 9 || b2.v != 9) return 50;
+    D a{{1}, 2}, b{{3}, 4}; std::ranges::swap(a, b);
+    if (a.v != 3 || a.z != 4 || b.v != 1 || b.z != 2) return 51;
+    G c{{1}, 2}, d{{3}, 4}; std::ranges::swap(c, d);
+    if (c.v != 3 || c.z != 4 || d.v != 1 || d.z != 2) return 52;
+    E e, f; e.v = 1; f.v = 2; std::ranges::swap(e, f);
+    if (e.v != 9) return 53;
+    E2 g, h; g.v = 1; h.v = 2; std::ranges::swap(g, h);
+    if (g.v != 2 || h.v != 1) return 54;
+    n::P p{1}, q{2}; std::ranges::swap(p, q);
+    if (p.v != 2 || q.v != 1) return 55;
+    n::Q r(3), s(4); std::ranges::swap(r, s);
+    if (r.v != 4 || s.v != 3) return 56;
+    D da[2] = {{{1}, 2}, {{3}, 4}}, db[2] = {{{5}, 6}, {{7}, 8}}; std::ranges::swap(da, db);
+    if (da[1].v != 7 || db[0].z != 2) return 57;
+    if (!std::swappable<D> || std::swappable<const D>) return 58;
+    // `std::swap` and the deleted function are ambiguous, the one for vectors is worse.
+    Ve va, vb; va.push_back(1); va.k = 1; vb.k = 2; std::ranges::swap(va, vb);
+    if (va.k != 2 || vb.k != 1 || va.size() != 0 || vb.size() != 1) return 59;
+    St sa, sb; sa.push_back('a'); sa.k = 1; sb.k = 2; std::ranges::swap(sa, sb);
+    if (sa.k != 2 || sb.k != 1 || sa.size() != 0 || sb.size() != 1) return 60;
+    Pa pa, pb; pa.first = 1; pa.k = 1; pb.k = 2; std::ranges::swap(pa, pb);
+    if (pa.k != 2 || pb.k != 1 || pa.first != 0 || pb.first != 1) return 61;
+    Tu ta, tb; std::get<0>(ta) = 1; ta.k = 1; tb.k = 2; std::ranges::swap(ta, tb);
+    if (ta.k != 2 || tb.k != 1 || std::get<0>(ta) != 0 || std::get<0>(tb) != 1) return 62;
+    return 42;
+}

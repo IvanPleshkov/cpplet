@@ -1,0 +1,52 @@
+// The deleted `template<class T> void sw(T&, T&)` takes every lvalue as it is and wins over
+// a function that takes a base of it, another class or `const X&` ([over.ics.rank]/3.2.6, /4).
+namespace x {
+template<class T> void sw(T&, T&) = delete;
+template<class T> concept H = requires(T& a, T& b) { sw(a, b); };
+template<class T> concept HC = requires(const T& a, const T& b) { sw(a, b); };
+}
+struct B { friend void sw(B&, B&) {} };
+struct D : B {};
+struct DD : D {};
+struct F {}; void sw(F&, F&) {}
+struct G : F {};
+struct GO : F {}; void sw(GO&, GO&) {}
+template<class T> struct Cr { friend void sw(T&, T&) {} };
+struct E : Cr<E> {};
+template<class T> struct Bt { friend void sw(Bt&, Bt&) {} };
+struct E2 : Bt<int> {};
+struct P {}; void sw(const P&, const P&) {}
+struct V {}; void sw(V, V) {}
+struct Q { Q(P); }; void sw(Q, Q) {}
+struct R { operator Q(); friend void sw(Q, Q); };
+struct M {}; void sw(M&, const M&) {}
+struct N {}; struct NN : N {}; void sw(NN&, N&) {}
+struct T1 { template<class T> friend void sw(Bt<T>&, T1&) {} };
+namespace y {
+template<class T> void sw(T&, T&) {}
+struct S { operator int() const { return 1; } int operator[](int) const { return 1; } }; template<class T> struct W {}; template<class T> void sw(W<T>&, W<T>&) {}
+template<class T> struct Fn; template<class R, class... A> struct Fn<R(A...)> {};
+template<class R, class... A> void sw(Fn<R(A...)>&, Fn<R(A...)>&) {}
+template<class... T> struct Tu {}; template<class... T> void sw(Tu<T...>&, Tu<T...>&) {}
+template<class T, unsigned long N> void sw(T (&)[N], T (&)[N]) {}
+}
+struct YS : y::S {}; struct YW : y::W<int> {}; struct YT : y::Tu<int, char> {};
+int main() {
+    if (!x::H<B>) return 50;
+    if (x::H<D> || x::H<DD>) return 51;
+    if (!x::H<F> || x::H<G>) return 52;
+    if (!x::H<GO>) return 53;
+    if (!x::H<E>) return 54;
+    if (!x::H<Bt<int>> || x::H<E2>) return 55;
+    if (x::H<P> || !x::HC<P>) return 56;
+    if (!x::H<V>) return 57;
+    if (x::H<R>) return 58;
+    if (x::H<M>) return 59;
+    if (x::H<NN> || x::H<N>) return 60;
+    if (x::H<int>) return 61;
+    if (x::H<T1>) return 62;
+    if (x::HC<B>) return 63;
+    if (x::H<YS> || x::H<YW> || x::H<y::S> || x::H<YT>) return 64;
+    if (!x::H<y::W<int>> || !x::H<y::Fn<int(char)>> || !x::H<y::Tu<int, char>> || !x::H<y::Tu<>>) return 65;
+    return 42;
+}

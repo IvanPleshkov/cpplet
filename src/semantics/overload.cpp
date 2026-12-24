@@ -26115,6 +26115,12 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
                 && canonical::spell(*pe.core, sp, st.target_info())
                 && canonical::spell(*ae.core, sa, st.target_info()) && sp != sa;
         }
+        // The pattern deduces from no class, whatever the class converts to.
+        if (tree_has_dependent_name_ref(*p.core)) {
+            const Declaration* const cls = class_decl_for_type(*a.core, st, scope, st.instance_registry());
+            if (cls && cls->kind == DeclKind::Type && cls->ast_node
+                && cls->ast_node->kind == NodeKind::ClassDecl) return true;
+        }
         return (a.core->kind == NodeKind::PointerType && pointer_known)
             || a.core->kind == NodeKind::MemberPointerType
             || a.core->kind == NodeKind::FunctionType
@@ -26336,9 +26342,11 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope);
-bool takes_a_base_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
+bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
                                  const std::vector<const Node*>& args,
                                  const std::vector<NodePtr>& arg_types, const Scope* scope);
+bool deduces_one_class(SymbolTable& st, const Declaration& d, const std::vector<const Node*>& args,
+                       const std::vector<NodePtr>& arg_types, const Scope* scope);
 bool takes_each_argument_as_it_is(SymbolTable& st, const Declaration& best,
                                   const std::vector<const Node*>& args,
                                   const std::vector<NodePtr>& arg_types, const Scope* scope);
@@ -26648,8 +26656,13 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
             return false;
         }
+        // Worse than a pair neither of which can be the best.
+        if (std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* b) {
+                return b != d && has_rival(b) && deduces_one_class(st, *b, args_v, arg_types, scope)
+                    && takes_worse_where_identity(st, *b, *d, args_v, arg_types, scope);
+            })) continue;
         if (winner && winner->is_deleted && !probe.ambiguous && !probe.undecided
-            && (takes_a_base_where_identity(st, *winner, *d, args_v, arg_types, scope)
+            && (takes_worse_where_identity(st, *winner, *d, args_v, arg_types, scope)
                 || (d->is_template
                     && takes_each_argument_as_it_is(st, *winner, args_v, arg_types, scope)))) continue;
         if (!deduction_fails(d)
@@ -26801,20 +26814,37 @@ bool class_provably_no_specialization_of(const Declaration& cls, std::string_vie
            });
 }
 
-// `name` is a type parameter of the function template `d`.
-bool is_type_parameter_of(const Declaration& d, std::string_view name) {
+// `name` is a type parameter of the function template `d`, or with `pack` a type pack.
+bool is_type_parameter_of(const Declaration& d, std::string_view name, bool pack = false) {
     if (!d.is_template || !d.template_decl_node || d.template_decl_node->children.empty()
         || !d.template_decl_node->children[0]) return false;
     const auto& params = d.template_decl_node->children[0]->children;
     return std::any_of(params.begin(), params.end(), [&](const NodePtr& p) {
-        return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack
+        return p && p->kind == NodeKind::TemplateTypeParam && p->is_pack == pack
             && !p->children.empty() && p->children[0]
             && p->children[0]->kind == NodeKind::NameRef && p->children[0]->text == name;
     });
 }
 
+// The type `t` in the signature of the function template `d` deduces one of its type
+// parameters: `T`, `Ts...`, `T*`, `R(Args...)` ([temp.deduct.type]/8).
+bool deduces_a_parameter(const Declaration& d, const Node& t) {
+    switch (t.kind) {
+    case NodeKind::NameRef:
+        return is_type_parameter_of(d, t.text) || is_type_parameter_of(d, t.text, /*pack=*/true);
+    case NodeKind::PackExpansion: case NodeKind::PointerType: case NodeKind::ReferenceType:
+    case NodeKind::QualifiedType: case NodeKind::FunctionType: case NodeKind::ParamList:
+        return std::any_of(t.children.begin(), t.children.end(),
+                           [&](const NodePtr& c) { return c && deduces_a_parameter(d, *c); });
+    case NodeKind::ParamDecl:
+        return !t.children.empty() && t.children[0] && deduces_a_parameter(d, *t.children[0]);
+    default:
+        return false;
+    }
+}
+
 // The class template `Box` of a parameter `Box<T>`, `Box<T>&` or `const Box<T>&` of the
-// function template `d` that deduces `T` there; else null.
+// function template `d` that deduces a parameter there; else null.
 const Declaration* deduced_class_template(const Declaration& d, const RefCvShape& p) {
     if (!p.core || p.core->kind != NodeKind::TemplateId || p.other_wrapper
         || p.core->children.size() != 2 || !p.core->children[0] || !p.core->children[1]) return nullptr;
@@ -26826,7 +26856,7 @@ const Declaration* deduced_class_template(const Declaration& d, const RefCvShape
     }
     const auto& written = p.core->children[1]->children;
     const bool deduces = std::any_of(written.begin(), written.end(), [&](const NodePtr& a) {
-        return a && a->kind == NodeKind::NameRef && is_type_parameter_of(d, a->text);
+        return a && deduces_a_parameter(d, *a);
     });
     return deduces && head->kind == NodeKind::NameRef && primary && primary->is_template
             && primary->kind == DeclKind::Type && primary->ast_node
@@ -26835,13 +26865,18 @@ const Declaration* deduced_class_template(const Declaration& d, const RefCvShape
 }
 
 // Every parameter of the template `best` is a bare `T&` or `T&&`, to which any argument it
-// takes converts by the identity, while the template `d` takes one of the arguments as a base
-// of it (`Tw<T>&` and a class derived from `Tw<int>`): `d` is the worse candidate
-// ([over.ics.rank]/4).
-bool takes_a_base_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
+// takes converts by the identity, while `d` takes one of the arguments as a base of it
+// (the template `Tw<T>&` and a class derived from `Tw<int>`), or, being no template, as
+// another type or as `const X&`: `d` is the worse candidate ([over.ics.rank]/3.2.6, /4).
+bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
                                  const std::vector<const Node*>& args,
                                  const std::vector<NodePtr>& arg_types, const Scope* scope) {
-    if (!best.is_template || !d.is_template) return false;
+    if (!best.is_template) return false;
+    const auto class_of = [&](const Node* type, const Scope* at) -> const Declaration* {
+        const Declaration* const c = type && !tree_has_dependent_name_ref(*type)
+            ? class_decl_for_type(*type, st, at, st.instance_registry()) : nullptr;
+        return c && c->kind == DeclKind::Type && !c->is_template ? c : nullptr;
+    };
     bool base = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* const bt = param_type_at(best, static_cast<int>(i));
@@ -26850,6 +26885,15 @@ bool takes_a_base_where_identity(SymbolTable& st, const Declaration& best, const
         const RefCvShape b = peel_ref_cv(*bt);
         if (!b.core || b.core->kind != NodeKind::NameRef || !b.is_ref || b.is_const || b.other_wrapper
             || !is_type_parameter_of(best, b.core->text)) return false;
+        if (!d.is_template) {
+            const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
+            const DeducedTypeView p = view_deduced_type(*dt, st, d.owning_scope);
+            const Declaration* const from = class_of(a.core, scope);
+            const Declaration* const to = class_of(p.core, d.owning_scope);
+            base |= from && to
+                && (from != to || (p.is_lvalue_ref && p.is_const && !a.is_const));
+            continue;
+        }
         const Declaration* const primary = deduced_class_template(d, peel_ref_cv(*dt));
         const Node* const given = view_deduced_type(*arg_types[i], st, scope).core;
         const Declaration* const cls = primary && given
@@ -26873,6 +26917,35 @@ refbind::Category known_argument_category(const Node& arg, const Node& type,
 
 bool is_rvalue(refbind::Category c) {
     return c == refbind::Category::XValue || c == refbind::Category::PRValue;
+}
+
+// `template<class T> void d(T&, T&)`, without constraints, called with lvalues of one class:
+// it provably is viable.
+bool deduces_one_class(SymbolTable& st, const Declaration& d, const std::vector<const Node*>& args,
+                       const std::vector<NodePtr>& arg_types, const Scope* scope) {
+    if (!d.is_template || d.associated_constraints() || !d.template_decl_node
+        || d.template_decl_node->children.empty() || !d.template_decl_node->children[0]
+        || d.template_decl_node->children[0]->children.size() != 1
+        || args.empty() || args.size() != arg_types.size()
+        || param_count(d) != static_cast<int>(args.size())) return false;
+    const Declaration* cls = nullptr;
+    bool is_const = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* const pt = param_type_at(d, static_cast<int>(i));
+        if (!pt || pt->kind != NodeKind::ReferenceType || pt->punct_id != PunctuatorId::Amp || !arg_types[i]) return false;
+        const RefCvShape p = peel_ref_cv(*pt);
+        if (!p.core || p.core->kind != NodeKind::NameRef || p.is_const || p.other_wrapper
+            || !is_type_parameter_of(d, p.core->text)) return false;
+        const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
+        const Declaration* const c = a.core && !tree_has_dependent_name_ref(*a.core)
+            ? class_decl_for_type(*a.core, st, scope, st.instance_registry()) : nullptr;
+        if (!c || c->is_template || a.is_volatile || (i > 0 && (c != cls || a.is_const != is_const))
+            || known_argument_category(*args[i], *arg_types[i], a, st, scope) != refbind::Category::LValue)
+            return false;
+        cls = c;
+        is_const = a.is_const;
+    }
+    return true;
 }
 
 // The function `best`, no template, takes every argument as it is: `S&` for an lvalue `S`.
