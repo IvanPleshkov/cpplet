@@ -4228,7 +4228,8 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         const std::vector<const Node*>& args, ConvInit init_ctx) {
     Class* cls = type ? type->class_def : nullptr;
     if (!cls) return nullptr;
-    // Designated init keeps aggregate semantics ([dcl.init.aggr]/3).
+    // Designated init keeps aggregate semantics ([dcl.init.aggr]/3), and so does `{{…}}`.
+    if (!args.empty() && list_is_aggregate_elements(cls, site)) return nullptr;
     for (const Node* a : args) {
         if (a && a->kind == NodeKind::DesignatedInit) return nullptr;
     }

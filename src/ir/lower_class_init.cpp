@@ -7274,7 +7274,9 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak,
         bool check_access) {
     InitCtorPick out;
-    if (!cls) return out;
+    // `{{…}}` of an aggregate is a clause for its first element ([dcl.init.list]/3.3), never
+    // an object of the class for its copy constructor.
+    if (!cls || list_is_aggregate_elements(cls, args_holder)) return out;
     // Type-aware picker: filters by arity AND scores each
     // candidate's param types against the lowered arg types,
     // so `H b(a)` with `H(int)` + `H(const H&)` ctors picks the

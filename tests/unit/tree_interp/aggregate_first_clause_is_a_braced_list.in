@@ -1,0 +1,72 @@
+// [dcl.init.list]/3.3, [dcl.init.aggr]/2: in `A v = {{…}}` of an aggregate the inner list is
+// for the first element, a base or a member. It is no object of the class for its copy constructor.
+struct K { int b; K(int a = 0) : b(a) { } K(const K& o) : b(o.b) { } };
+struct Row { int f0[2]; K f1; };
+struct Base { Row f0[3]; short f1; int f2; };
+struct Flag { bool f0 = true; };
+struct S { int s; };
+
+struct A : Base { Flag f3[2][2]; ~A() { } };
+struct B : Base { int t; };
+struct C : Base, S { int u[2]; ~C() { } };
+struct D { Base m; int u; ~D() { } };
+struct One { K k; short f1; };
+struct E : One { int t; ~E() { } };
+
+template <class T> bool good(const T& o) {
+    return o.f0[0].f0[1] == 0 && o.f0[2].f1.b == 0 && o.Base::f1 == 25 && o.f2 == 33;
+}
+
+A global = {{{}, 25, 33}};
+A direct{{{}, 25, 33}};
+A array[2] = {{{{}, 25, 33}}, {{{}, 1, 2}}};
+E one = {{{}, 25}};
+D member = {{{}, 25, 33}, 4};
+C two = {{{}, 25, 33}, {7}, {8}};
+
+const A& local_static() { static A v = {{{}, 25, 33}}; return v; }
+struct InMember { A v; InMember() : v{{{}, 25, 33}} { } };
+struct InBase : A { InBase() : A{{{}, 25, 33}} { } };
+struct InBoth { C v; InBoth() : v{{{}, 25, 33}, {7}, {8}} { } };
+struct InBases : C { InBases() : C{{{}, 25, 33}, {7}} { } };
+struct InDefault { A v = {{{}, 25, 33}}; };
+InDefault global_default;
+struct InArray { A v[2]; InArray() : v{{{{}, 25, 33}}, {{{}, 1, 2}}} { } };
+A made() { return {{{}, 25, 33}}; }
+bool taken(const A& v) { return good(v); }
+bool copied(B v) { return good(v) && v.t == 9; }
+
+int main() {
+    if (!good(global) || !global.f3[1][1].f0) return 50;
+    if (!good(direct)) return 51;
+    if (!good(array[0]) || array[1].Base::f1 != 1) return 52;
+    if (one.f1 != 25 || one.k.b != 0 || one.t != 0) return 53;
+    if (!good(static_cast<const Base&>(member.m)) || member.u != 4) return 54;
+    if (!good(two) || two.s != 7 || two.u[0] != 8 || two.u[1] != 0) return 55;
+    if (!good(local_static())) return 56;
+    InMember in_member;
+    if (!good(in_member.v) || !in_member.v.f3[1][1].f0) return 57;
+    InBase in_base;
+    if (!good(in_base) || !in_base.f3[0][1].f0) return 58;
+    InBoth in_both;
+    if (!good(in_both.v) || in_both.v.s != 7 || in_both.v.u[0] != 8) return 59;
+    InBases in_bases;
+    if (!good(in_bases) || in_bases.s != 7 || in_bases.u[1] != 0) return 60;
+    InDefault in_default;
+    if (!good(in_default.v) || !good(global_default.v)) return 61;
+    InArray in_array;
+    if (!good(in_array.v[0]) || in_array.v[1].f2 != 2) return 62;
+    if (!good(made())) return 63;
+    if (!taken({{{}, 25, 33}})) return 64;
+    if (!copied({{{}, 25, 33}, 9})) return 65;
+    A v = {{{}, 25, 33}};
+    if (!good(v)) return 66;
+    A* p = new A{{{}, 25, 33}};
+    const bool q = good(*p);
+    delete p;
+    if (!q) return 67;
+    if (!good(A{{{}, 25, 33}})) return 68;
+    B w{{{}, 25, 33}, 9};
+    if (!good(w) || w.t != 9) return 69;
+    return 42;
+}
