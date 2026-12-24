@@ -1,3 +1,4 @@
+#include "semantics/aggregate.h"
 #include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
 #include <algorithm>
@@ -238,6 +239,41 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
     return found;
 }
 
+// The member templates named `want` of a class body.
+static std::vector<const Node*> alloc_templates_of(const Class& cls, std::string_view want) {
+    std::vector<const Node*> out;
+    if (!cls.ast_back) return out;
+    for (const auto& c : cls.ast_back->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : c->children) {
+            const Node* t = m ? semantics::peel_member(m.get()) : nullptr;
+            const Node* w = t && t->kind == NodeKind::TemplateDecl
+                ? template_wrapped_decl(*t) : nullptr;
+            if (!w || (w->kind != NodeKind::FuncDef && w->kind != NodeKind::FuncDecl)
+                || w->children.size() < 2
+                || !ast_helpers::names_allocation_function(w->children[1].get())) continue;
+            const Node& name = *w->children[1];
+            const bool array = want.size() > 2 && want.substr(want.size() - 2) == "[]";
+            const bool is_array = name.punct_id == PunctuatorId::LeftBracket;
+            const bool is_new = name.keyword_id == KeywordId::New;
+            if (array == is_array && is_new == (want.substr(0, 12) == "operator new"))
+                out.push_back(t);
+        }
+    }
+    return out;
+}
+
+// Does the class, or the base its lookup goes on to, declare one?
+static bool class_has_alloc_template(const Class* cls, std::string_view want) {
+    if (!cls) return false;
+    if (!alloc_templates_of(*cls, want).empty()) return true;
+    for (const Function* m : cls->methods)
+        if (m && m->name == want && m->owning_class == cls) return false;
+    for (const Class* b : cls->bases)
+        if (class_has_alloc_template(b, want)) return true;
+    return false;
+}
+
 // Re-route a heap `New` node through the class's own `operator new`.
 // The built-in allocator stays in place for every class that declares
 // none (`find_class_alloc_fn` returns null and `out` comes back
@@ -287,6 +323,13 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     } else if (is_class && !global) {
         opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
             pointee->class_def, "operator new", extended_align, &opnew_aligned));
+        if (!opnew && class_has_alloc_template(pointee->class_def, "operator new")) {
+            std::vector<const Function*> fs;   // `template<class... A> operator new(size_t, A&&...)`
+            class_alloc_candidates(pointee->class_def, "operator new", {}, n, fs);
+            for (const Function* f : fs)
+                if (!opnew && f->is_template_instance && f->params.size() == 1)
+                    opnew = const_cast<Function*>(f);
+        }
         if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
         ir::class_alloc_overloads(pointee->class_def, "operator new", class_decls);
     }
@@ -396,10 +439,6 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     if (checked) place = checked_ref();
     auto guarded = [&](IrNodePtr built) -> IrNodePtr {
         if (!checked || !dealloc) return built;
-        auto body = make_node(IrKind::Block, n);
-        auto init_stmt = make_node(IrKind::ExprStmt, n);
-        init_stmt->children.push_back(std::move(built));
-        body->children.push_back(std::move(init_stmt));
         auto call = make_node(IrKind::Call, n);
         call->callee = const_cast<Function*>(dealloc);
         call->type = dealloc->return_type;
@@ -409,11 +448,12 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
                        : module_->types.pointer_to(module_->types.void_t());
         vp->children.push_back(checked_ref());
         call->children.push_back(std::move(vp));
-        for (std::size_t i = 0; forced && i < dealloc_extra.size(); ++i)
-            call->children.push_back(pass_arg(std::move(dealloc_extra[i].value),
-                                              dealloc->params[i + 1]->type,
-                                              *dealloc_extra[i].ast,
-                                              InitCategory::AsWritten, dealloc, i + 1));
+        for (std::size_t i = 0; forced && i < dealloc_extra.size(); ++i) {
+            IrNodePtr a = pass_arg(std::move(dealloc_extra[i].value), dealloc->params[i + 1]->type,
+                                   *dealloc_extra[i].ast, dealloc_extra[i].cat, dealloc, i + 1);
+            if (!a || a->kind == IrKind::Placeholder) return built;   // cannot be passed twice
+            call->children.push_back(std::move(a));
+        }
         if (dealloc_sized) {
             auto dsz = make_node(IrKind::IntConst, n);
             dsz->int_value = sizeof_of_type(pointee);
@@ -424,6 +464,10 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
         }
         if (dealloc_aligned)
             call->children.push_back(align_arg(*dealloc, call->children.size()));
+        auto body = make_node(IrKind::Block, n);
+        auto init_stmt = make_node(IrKind::ExprStmt, n);
+        init_stmt->children.push_back(std::move(built));
+        body->children.push_back(std::move(init_stmt));
         auto call_stmt = make_node(IrKind::ExprStmt, n);
         call_stmt->children.push_back(std::move(call));
         auto handler_body = make_node(IrKind::Block, n);
@@ -652,6 +696,9 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
     if (!elem) return nullptr;
     const std::string_view want = array ? "operator new[]" : "operator new";
+    if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n)
+        && class_has_alloc_template(elem->class_def, want))
+        return nullptr;   // deduced from the arguments (`lower_new_with_placement_args`)
     // `operator new(std::size_t, P)` whose `P` takes the argument's class:
     // the class itself (by value or by reference) or a base of it.
     const auto accepts = [&](const Function* f) {
@@ -725,15 +772,14 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     // placement deallocation function whose parameters after the first are
     // the allocation function's (`operator delete(void*, P)`), looked up
     // as the allocation function was, is called with the storage and the
-    // same argument; without one, none is called. The argument is
-    // evaluated again for it, so only a NAME (no side effect, the same
-    // object) is handed on; any other argument keeps no guard.
+    // same argument; without one, none is called. A name is read again for
+    // it, any other argument is kept (`keep_placement_arg`).
     const Node* bare = &arg_n;
     while (bare->kind == NodeKind::ParenExpr && bare->children.size() == 1
            && bare->children[0])
         bare = bare->children[0].get();
     const Function* pdel = nullptr;
-    if (bare->kind == NodeKind::NameRef || bare->kind == NodeKind::QualifiedName) {
+    {
         const auto matches = [&](const Function* f) {
             return f && f->params.size() == 2 && f->params[1] && f->params[1]->type
                 && af->params[1] && f->params[1]->type == af->params[1]->type;
@@ -752,32 +798,145 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
             }
         }
     }
-    IrNodePtr del_arg = pdel ? lower_expr(arg_n) : nullptr;
-    if (!del_arg) pdel = nullptr;
+    PlacementArg del_arg;
+    if (pdel) {
+        if (bare->kind == NodeKind::NameRef || bare->kind == NodeKind::QualifiedName)
+            del_arg = PlacementArg{lower_expr(arg_n), &arg_n};
+        else
+            del_arg = keep_placement_arg(arg_ir, *af->params[1], arg_n);
+    }
+    if (!del_arg.value) pdel = nullptr;
     std::vector<PlacementArg> args, del_args;
     args.push_back({std::move(arg_ir), &arg_n});
-    if (pdel) del_args.push_back({std::move(del_arg), &arg_n});
+    if (pdel) del_args.push_back(std::move(del_arg));
     return apply_class_operator_new(std::move(out), n, af, std::move(args),
                                     pdel, std::move(del_args));
 }
 
-// The value of a scalar new-placement argument, computed once: `value` keeps
-// it in a temporary, the result reads it there. Null for another argument.
-IrNodePtr Lowerer::keep_placement_arg(IrNodePtr& value, const Variable& param, const Node& arg) {
+// [expr.new]/12, /20 — the allocation (deallocation) functions named `want`
+// that the scope of `cls` declares, in the first class that declares any: the
+// ordinary ones, and the specialisation of each member template that the
+// arguments after the size (the pointer) deduce.
+void Lowerer::class_alloc_candidates(Class* cls, std::string_view want,
+                                     const std::vector<const Node*>& args, const Node& n,
+                                     std::vector<const Function*>& out) {
+    if (!cls) return;
+    for (const Function* m : cls->methods)
+        if (m && m->name == want && m->owning_class == cls && !m->is_template_instance)
+            out.push_back(m);
+    const std::vector<const Node*> templates = alloc_templates_of(*cls, want);
+    if (!templates.empty()) {
+        Node call;
+        call.kind = NodeKind::ArgList;
+        call.start_loc = n.start_loc;
+        call.end_loc = n.end_loc;
+        const auto node = [&](NodeKind kind) {
+            auto r = std::make_unique<Node>();
+            r->kind = kind;
+            r->start_loc = n.start_loc;
+            r->end_loc = n.end_loc;
+            return r;
+        };
+        NodePtr first = node(NodeKind::IntegerLit);   // the size, or `(void*)0`
+        if (want.substr(0, 12) != "operator new") {
+            NodePtr vd = node(NodeKind::BuiltinType);
+            vd->keyword_id = KeywordId::Void;
+            NodePtr ptr = node(NodeKind::PointerType);
+            ptr->children.push_back(std::move(vd));
+            NodePtr cast = node(NodeKind::CastExpr);
+            cast->children.push_back(std::move(ptr));
+            cast->children.push_back(std::move(first));
+            first = std::move(cast);
+        }
+        call.children.push_back(std::move(first));
+        for (const Node* a : args) call.children.push_back(deep_copy(*a));
+        const Scope* scope = current_scope_ ? current_scope_ : &st_.root();
+        const Scope* own = st_.scope_for(cls->ast_back);
+        for (const Node* t : templates) {
+            mark_dependent_names(st_, const_cast<Node&>(*t));
+            SubstitutionMap mapping;
+            SubstitutionPackMap packs;
+            std::vector<NodePtr> owned;
+            if (!deduce_template_args(*t, call, st_, scope, mapping, packs, owned)) continue;
+            if (const Node* c = template_head_constraint(*t))
+                if (!evaluate_constraint(*c, mapping, packs, st_, scope).satisfied) continue;
+            if (used_template_default_prunes(*t, mapping, packs, st_, scope)
+                || function_template_signature_prunes(*t, mapping, packs, st_, scope)) continue;
+            if (Function* f = instantiate_member_template_late(
+                    *t, mapping, packs, cls, own ? own->owning_decl : nullptr, n))
+                out.push_back(f);
+        }
+        return;
+    }
+    for (Class* b : cls->bases) {
+        if (!out.empty()) return;
+        class_alloc_candidates(b, want, args, n, out);
+    }
+}
+
+// A new-placement argument computed once: `value` keeps it — a value or an
+// object in a temporary, a glvalue by its address — and the result names it
+// again for the deallocation function ([expr.new]/28). Null for an argument it
+// cannot keep.
+Lowerer::PlacementArg Lowerer::keep_placement_arg(IrNodePtr& value, const Variable& param, const Node& arg) {
     const auto scalar = [](const TypePtr& t) {
         return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
                      || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer);
     };
-    if (!value || !scalar(param.type)) return nullptr;
+    if (!value || !param.type) return {};
     TypePtr t = value->type;
     while (t && t->kind == TypeKind::Reference) t = t->pointee;
-    if (!scalar(t)) return nullptr;
-    value = make_materialize(to_rvalue(std::move(value)), t, arg);
-    if (!value || value->kind != IrKind::Materialize || !value->var_ref) return nullptr;
-    auto kept = make_node(IrKind::VarRef, arg);
-    kept->var_ref = value->var_ref;
-    kept->type = t;
-    return to_rvalue(std::move(kept));
+    const bool object = t && t->kind == TypeKind::Struct && t->class_def;
+    if (!scalar(t) && !object) return {};
+    const auto read = [&](Variable* v, TypePtr vt) {
+        auto r = make_node(IrKind::VarRef, arg);
+        r->var_ref = v;
+        r->type = vt;
+        return r;
+    };
+    const bool by_value = scalar(param.type);
+    const bool address = value->kind == IrKind::UnaryOp && value->un_op == UnOp::AddrOf
+        && value->type->kind == TypeKind::Reference;   // `static_cast<T&&>(e)`
+    if (!by_value && (address || to_rvalue_wraps(*value) || is_glvalue_ternary(*value)
+                      || value->type->kind == TypeKind::Reference)) {
+        const TypePtr ptr = module_->types.pointer_to(t);
+        IrNodePtr addr = std::move(value);
+        if (address) {
+            addr->type = ptr;
+        } else {
+            auto of = make_node(IrKind::UnaryOp, arg);
+            of->un_op = UnOp::AddrOf;
+            of->type = ptr;
+            of->children.push_back(std::move(addr));
+            addr = std::move(of);
+        }
+        addr = make_materialize(std::move(addr), ptr, arg);
+        if (!addr || addr->kind != IrKind::Materialize || !addr->var_ref) return {};
+        const auto object_at = [&](IrNodePtr p) {
+            auto d = make_node(IrKind::UnaryOp, arg);
+            d->un_op = UnOp::Deref;
+            d->type = t;
+            d->children.push_back(std::move(p));
+            return d;
+        };
+        IrNodePtr kept = object_at(to_rvalue(read(addr->var_ref, ptr)));
+        value = object_at(to_rvalue(std::move(addr)));
+        return {std::move(kept), &arg};
+    }
+    if (by_value && object) return {};
+    IrNodePtr made = object ? materialize_if_class_prvalue(std::move(value), arg)
+                            : make_materialize(to_rvalue(std::move(value)), t, arg);
+    // The temporary's own name: the last step of a construction, or the slot.
+    const IrNode* slot = made.get();
+    while (slot && slot->kind == IrKind::ExprBlock && !slot->children.empty())
+        slot = slot->children.back().get();
+    value = std::move(made);
+    if (!slot || (slot->kind != IrKind::Materialize && slot->kind != IrKind::VarRef
+                  && slot->kind != IrKind::Construct) || !slot->var_ref) return {};
+    auto kept = read(slot->var_ref, t);
+    if (by_value) return {to_rvalue(std::move(kept)), &arg};
+    return {std::move(kept), &arg,
+            param.type->kind == TypeKind::Struct ? InitCategory::Rvalue : InitCategory::AsWritten};
 }
 
 // [expr.new]/19 — a new-placement whose arguments select an allocation
@@ -809,7 +968,7 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
     };
     std::vector<const Function*> named, candidates;
     if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
-        ir::class_alloc_overloads(elem->class_def, want, named);
+        class_alloc_candidates(elem->class_def, want, args, n, named);
     if (named.empty()) {
         for (const Function* f : module_->functions_named(nullptr, want)) named.push_back(f);
     }
@@ -845,6 +1004,9 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
             total = score < 0 ? -1 : total + score;
         }
         if (total < 0) continue;
+        // A function that is no template specialisation is the better one of
+        // two that fit alike ([over.match.best]/2.4).
+        total = 2 * total + (f->is_template_instance ? 0 : 1);
         if (total == best_score) tie = true;
         if (total > best_score) { best = f; best_score = total; tie = false; }
     }
@@ -894,7 +1056,7 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
     {
         std::vector<const Function*> dels;
         if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
-            ir::class_alloc_overloads(elem->class_def, "operator delete", dels);
+            class_alloc_candidates(elem->class_def, "operator delete", args, n, dels);
         if (dels.empty()) {
             for (const Function* f : module_->functions_named(nullptr, "operator delete"))
                 dels.push_back(f);
@@ -913,7 +1075,7 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
         if (repeatable(args[i])) {
             del_args.push_back({lower_expr(*args[i]), args[i]});
         } else {
-            del_args.push_back({keep_placement_arg(lowered[i].value, *best->params[i + 1], *args[i]), args[i]});
+            del_args.push_back(keep_placement_arg(lowered[i].value, *best->params[i + 1], *args[i]));
         }
         if (!del_args.back().value) { pdel = nullptr; del_args.clear(); }
     }

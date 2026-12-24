@@ -1,0 +1,38 @@
+// [expr.new]/28: when the constructor throws, the matching placement deallocation
+// function gets the arguments of the new-placement again, each evaluated once: an
+// object of class type, a temporary, a glvalue bound to a reference.
+#include <cstddef>
+#include <cstdlib>
+#include <utility>
+static int live, copies;
+struct Tag { int k; Tag(int x) : k(x) { ++live; } Tag(const Tag& o) : k(o.k) { ++live; ++copies; } ~Tag() { --live; } };
+static int newk, delk, evals, delid;
+static const Tag* newp; static const Tag* delp;
+struct R { R() { throw 1; } static void* operator new(std::size_t n, const Tag& t) { newk = t.k; newp = &t; return std::malloc(n); } static void operator delete(void* p, const Tag& t) { delk = t.k; delp = &t; std::free(p); } };
+struct V { V() { throw 1; } static void* operator new(std::size_t n, Tag t) { newk = t.k; return std::malloc(n); } static void operator delete(void* p, Tag t) { delk = t.k; std::free(p); } };
+struct I { I() { throw 1; } static void* operator new(std::size_t n, int& r) { newk = r++; return std::malloc(n); } static void operator delete(void* p, int& r) { delk = r; std::free(p); } };
+struct C { C() { throw 1; } static void* operator new(std::size_t n, const int& r, Tag&& t) { newk = r + t.k; return std::malloc(n); } static void operator delete(void* p, const int& r, Tag&& t) { delk = r + t.k; std::free(p); } };
+Tag mk(int k) { ++evals; return Tag(k); }
+static int gi = 7; int& gr() { ++evals; return gi; }
+static Tag gt(8); Tag& gtr() { ++evals; return gt; }
+template <class F> bool throws(F f) { newk = delk = -1; evals = 0; newp = delp = nullptr; try { f(); } catch (int) { return true; } return false; }
+int main() {
+    int l = live;
+    if (!throws([] { new (mk(3)) R; }) || newk != 3 || delk != 3 || evals != 1 || newp != delp) return 50;
+    if (live != l) return 51;
+    if (!throws([] { new (gtr()) R; }) || newk != 8 || delk != 8 || evals != 1 || newp != &gt || delp != &gt) return 52;
+    if (!throws([] { new (gt) R; }) || delp != &gt) return 53;
+    if (!throws([] { new (Tag(4)) R; }) || delk != 4 || live != l) return 54;
+    if (!throws([] { new (mk(5)) V; }) || newk != 5 || delk != 5 || evals != 1 || live != l) return 55;
+    if (!throws([] { new (gtr()) V; }) || newk != 8 || delk != 8 || evals != 1 || live != l) return 56;
+    if (!throws([] { new (gt) V; }) || newk != 8 || delk != 8 || live != l) return 57;
+    if (!throws([] { new (gr()) I; }) || newk != 7 || delk != 8 || evals != 1 || gi != 8) return 58;
+    if (!throws([] { new (2 + evals, mk(6)) C; }) || newk != 8 || delk != 8 || evals != 1 || live != l) return 59;
+    if (!throws([] { Tag t(9); new (1, std::move(t)) C; }) || newk != 10 || delk != 10 || live != l) return 60;
+    Tag arr[2] = {1, 2}; Tag* p = arr;
+    if (!throws([&] { new (*p++) R; }) || newk != 1 || delk != 1 || p != arr + 1) return 61;
+    int i = 0; Tag u(5); const bool yes = l == live - 3;
+    if (!throws([&] { new (yes ? u : gt) R; }) || newk != 5 || delp != &u) return 63;
+    if (!throws([&] { new (arr[i++]) V; }) || newk != 1 || delk != 1 || i != 1) return 62;
+    return 42;
+}

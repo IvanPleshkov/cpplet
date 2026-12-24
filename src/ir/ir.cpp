@@ -479,7 +479,8 @@ void class_alloc_overloads(const Class* cls, std::string_view want,
                            std::vector<const Function*>& out) {
     if (!cls) return;
     for (const Function* m : cls->methods)
-        if (m && m->name == want && m->owning_class == cls) out.push_back(m);
+        if (m && m->name == want && m->owning_class == cls && !m->is_template_instance)
+            out.push_back(m);
     for (const Class* b : cls->bases) {
         if (!out.empty()) return;
         class_alloc_overloads(b, want, out);

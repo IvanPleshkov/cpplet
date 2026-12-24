@@ -1,0 +1,54 @@
+// [expr.new]/12, /20: a member template `operator new` is a candidate with the
+// arguments of the new-placement (none for a plain `new U`), a function that is no
+// template specialisation is preferred, and the matching `operator delete` template
+// ([expr.new]/28) releases the storage when the constructor throws.
+#include <cstddef>
+#include <cstdlib>
+#include <utility>
+struct Arena { int used = 0, freed = 0; void* get(std::size_t n) { ++used; return std::malloc(n); } void put(void* p) { ++freed; std::free(p); } };
+static int plain, news, dels;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x < 0) throw x; }
+    template <class A> static void* operator new(std::size_t n, A& a) { return a.get(n); }
+    template <class A> static void operator delete(void* p, A& a) { a.put(p); }
+    static void* operator new(std::size_t n) { ++plain; return std::malloc(n); }
+    static void operator delete(void* p) { std::free(p); }
+};
+struct U {
+    int v;
+    U(int x = 3) : v(x) {}
+    template <class... A> static void* operator new(std::size_t n, A&&... a) { news += 1 + (int)sizeof...(A); (void)(0 + ... + a); return std::malloc(n); }
+    static void operator delete(void* p) { ++dels; std::free(p); }
+};
+struct D : U { D(int x) : U(x) {} };
+struct W {
+    int v;
+    W() : v(1) {}
+    static void* operator new(std::size_t n, int a) { news += 100 * a; return std::malloc(n); }
+    template <class A> static void* operator new(std::size_t n, A a) { news += 1000 * (int)a; return std::malloc(n); }
+    static void operator delete(void* p) { std::free(p); }
+};
+template <class X> struct G {
+    X v;
+    template <class A> static void* operator new(std::size_t n, A* a) { return a->get(n); }
+    static void operator delete(void* p) { std::free(p); }
+};
+int main() {
+    Arena a;
+    T* t = new (a) T(5); if (t->v != 5 || a.used != 1 || plain != 0) return 50;
+    T::operator delete(t);
+    T* s = new T(6); if (s->v != 6 || plain != 1) return 51;
+    delete s;
+    try { new (a) T(-1); return 52; } catch (int e) { if (e != -1) return 53; }
+    if (a.used != 2 || a.freed != 1) return 54;
+    U* u = new U; if (u->v != 3 || news != 1) return 55; delete u;
+    u = new (1, 2L) U(4); if (u->v != 4 || news != 4) return 56; delete u;
+    D* d = new (7) D(9); if (d->v != 9 || news != 6) return 57; delete d;
+    if (dels != 3) return 58;
+    news = 0;
+    W* w = new (2) W; if (news != 200) return 59; delete w;
+    w = new (3L) W; if (news != 3200) return 60; delete w;
+    G<int>* g = new (&a) G<int>{8}; if (g->v != 8 || a.used != 3) return 61; delete g;
+    return 42;
+}
