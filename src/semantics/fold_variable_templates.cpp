@@ -6528,9 +6528,11 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     const Node* init = var_decl_init(*body_vd);
     // A member variable template reads the parameters of its class.
     NodePtr init_in_class;
-    if (init && primary && !object_primary && !used_spec) {
+    const Node* const written_as = !used_spec ? primary_tdecl
+        : spec_match.spec ? spec_match.spec->template_decl_node : nullptr;
+    if (init && primary && !object_primary && written_as) {
         init_in_class = tree_in_enclosing_class(*init, *use_tid, *primary,
-                                                *primary_tdecl, *maps.st);
+                                                *written_as, *maps.st);
         if (init_in_class) init = init_in_class.get();
     }
     // #2791 — an object-naming template may have no initialiser

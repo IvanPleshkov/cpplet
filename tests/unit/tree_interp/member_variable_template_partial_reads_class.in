@@ -1,0 +1,19 @@
+// A partial specialisation of a member variable template reads the parameters
+// of its class, as the primary does.
+template <class T> struct B {
+    template <class U> static constexpr int vt = 1;
+    template <class U> static constexpr int vt<U*> = sizeof(T) + sizeof(U);
+    static constexpr int in = vt<char*>;
+};
+template <class T> struct X { static constexpr int a = B<T>::template vt<char*>; };
+struct D : B<double> {};
+
+int main() {
+    if (X<double>::a != 9) return 50;
+    if (X<short>::a != 3) return 51;
+    if (B<double>::vt<short*> != 10) return 52;
+    if (B<char>::vt<char> != 1) return 53;
+    if (B<short>::in != 3) return 54;
+    if (D::vt<char*> != 9) return 55;
+    return 42;
+}
