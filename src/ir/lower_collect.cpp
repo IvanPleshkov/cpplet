@@ -208,7 +208,8 @@ void Lowerer::collect_classes(const Node& n) {
             return;
         }
         case NodeKind::CtorDef:
-        case NodeKind::DtorDef: {
+        case NodeKind::DtorDef:
+        case NodeKind::OutOfLineDtorDef: {
             // CB-189(c) — templated-ctor instances also get
             // per-instance closure ClassDecls dropped into their
             // children by `synthesize_pack_capture_closures`. Walk
@@ -1824,6 +1825,10 @@ void Lowerer::collect_functions(const Node& n) {
         }
         case NodeKind::OutOfLineDtorDef:
             collect_out_of_line_destructor(n);
+            // The members of a class local to the body.
+            for (const auto& c : n.children) {
+                if (c) collect_functions(*c);
+            }
             return;
         // #1292 — mirror of the same list in `collect_classes`: a
         // local class nested in an `if` / loop / `switch` / `try`

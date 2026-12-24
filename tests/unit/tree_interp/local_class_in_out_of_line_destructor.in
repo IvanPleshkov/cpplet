@@ -1,0 +1,12 @@
+// A class local to a destructor defined outside its class.
+int g;
+template <class M> int byref(M& m) { return m.v; }
+struct S { int v; int pad; };
+struct C { ~C(); };
+C::~C() { struct S { int pad; int v; int get() const { return v; } S(int a) : pad(0), v(a) {} ~S() { g += 100; } };
+  { S s(7); g += byref(s) + s.get(); }
+  auto f = [](int k) { struct L { int a; int dbl() { return a * 2; } }; L l{k}; return l.dbl(); };
+  g += f(3); }
+namespace n { struct E { int k; explicit E(int a) : k(a) {} ~E(); }; }
+n::E::~E() { if (k) { struct Q { int z; int w() { return z + 1; } }; Q q{k}; g += q.w() * 1000; } }
+int main() { { C c; } if (g != 120) return 50; { n::E e(4); } if (g != 5120) return 51; S s{1, 2}; if (byref(s) != 1) return 52; return 42; }
