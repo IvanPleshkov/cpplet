@@ -957,9 +957,6 @@ Scope* synthesise_req_param_scope(const Node& re,
                                     const SubstitutionPackMap& pack_mapping,
                                     SymbolTable& st,
                                     const Scope* outer) {
-    if (re.children.size() < 2) return nullptr;  // no params
-    const Node& first = *re.children[0];
-
     Scope* synth = nullptr;
     auto get_synth = [&]() {
         if (!synth) {
@@ -968,6 +965,10 @@ Scope* synthesise_req_param_scope(const Node& re,
         }
         return synth;
     };
+    // The scope also tells a lookup where the requirement is written.
+    if (re.requires_definition_scope) get_synth();
+    if (re.children.size() < 2) return synth;  // no params
+    const Node& first = *re.children[0];
 
     // Helper — register a single (type, name) param. The type tree
     // is substituted through the outer mapping so dependent uses

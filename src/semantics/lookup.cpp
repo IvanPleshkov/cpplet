@@ -2912,6 +2912,31 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     }
     const auto* first = walk_chain(req.from_scope, req.path[0],
                                     first_ambiguous, scratch, tu);
+    // A requirement is evaluated where its concept is used, but a namespace
+    // it names (`ranges::swap(a, b)` in a concept of `std`) is the one its
+    // definition sees ([temp.res.general]/1). A type may stand for a template
+    // parameter, so a type found at the use is kept.
+    WalkScratch at_definition;
+    if (req.path.size() > 1 && req.from_scope->ast_node
+        && req.from_scope->ast_node->kind == NodeKind::RequiresExpr
+        && req.from_scope->ast_node->requires_definition_scope) {
+        const auto names_namespace = [](const std::vector<Declaration*>& found) {
+            return !found.empty() && std::all_of(found.begin(), found.end(), [](const Declaration* d) {
+                return d && d->kind == DeclKind::Namespace;
+            });
+        };
+        at_definition.qualifiers_only = true;
+        at_definition.definition_st = scratch.definition_st;
+        bool ambiguous = false;
+        const auto* written = !first || names_namespace(*first)
+            ? walk_chain(req.from_scope->ast_node->requires_definition_scope,
+                         req.path[0], ambiguous, at_definition, tu)
+            : nullptr;
+        if (written && !ambiguous && names_namespace(*written)) {
+            first = written;
+            first_ambiguous = false;
+        }
+    }
     if (!first) {
         if (scratch.excluded_dependent_base) {
             WalkScratch full;

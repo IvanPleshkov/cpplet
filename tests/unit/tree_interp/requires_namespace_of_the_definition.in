@@ -1,0 +1,21 @@
+// A namespace a concept names is looked up where the concept is written, not
+// where it is used ([temp.res.general]/1).
+namespace lib {
+namespace ops { struct F { template<class T> requires (sizeof(T) == 4) void operator()(T&) const {} }; inline constexpr F f{}; template<class T> struct box { using type = T; }; }
+template<class T> concept C = requires(T& t) { ops::f(t); };
+template<class T> concept N = requires { ops::f; };
+template<class T> concept B = requires { typename ops::box<T>::type; };
+}
+namespace user {
+namespace ops { inline constexpr int g = 0; }
+struct S { int x; }; struct L { long x[2]; };
+bool a() { return lib::C<S> && !lib::C<L> && lib::N<S> && lib::B<S>; }
+}
+namespace ops { struct F { void operator()(...) const {} }; inline constexpr F f{}; }
+struct L { long x[2]; };
+int main() {
+    if (!user::a()) return 50;
+    if (!lib::C<int> || lib::C<L>) return 51;
+    if (!lib::N<int> || !lib::B<int>) return 52;
+    return 42;
+}
