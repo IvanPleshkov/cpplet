@@ -6153,6 +6153,58 @@ void add_object_const(NodePtr& type) {
     *slot = std::move(q);
 }
 
+// Does `n` call, by its plain name, a member function of `cls`?
+bool calls_member_of(const Node& n, const Scope& cls) {
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        const Node* f = n.children[0].get();
+        if (f->kind == NodeKind::TemplateId && !f->children.empty() && f->children[0])
+            f = f->children[0].get();
+        if (f->kind == NodeKind::NameRef) {
+            if (const auto* found = cls.find_direct(f->text)) {
+                for (const Declaration* d : *found) {
+                    if (d && d->kind == DeclKind::Function) return true;
+                }
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && calls_member_of(*c, cls)) return true;
+    }
+    return false;
+}
+
+// The initialiser of the member variable template `primary`, with the
+// arguments of the use `tid` put in, as it reads outside the class: a member
+// function it calls is named through the class.
+NodePtr initialiser_outside_class(NodePtr init, const Node& tid,
+                                  const Declaration* primary,
+                                  const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& pack_map,
+                                  const TargetMaps& maps) {
+    const Scope* home = primary ? primary->owning_scope : nullptr;
+    const Declaration* cls = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
+    const Node* cd = cls ? cls->ast_node : nullptr;
+    if (!cd || cd->kind != NodeKind::ClassDecl || !calls_member_of(*init, *home))
+        return init;
+    const Node* head = tid.children[0].get();
+    NodePtr named;
+    if (head->kind == NodeKind::QualifiedName && head->children.size() == 2
+        && head->children[0]) {
+        named = deep_copy(*head->children[0]);
+    } else {
+        named = std::make_unique<Node>();
+        named->kind = NodeKind::NameRef;
+        named->text = cls->name;
+        named->resolved_decl = cls;
+        named->start_loc = tid.start_loc;
+        named->end_loc = tid.end_loc;
+    }
+    init = requalify_lifted_initializer(std::move(init), *cd, nullptr, *named, mapping,
+                                        pack_map, *maps.ti, maps.st);
+    pin_qualified_constant_calls(*init, *maps.st, home);
+    return init;
+}
+
 // `address`: such a use, of a constant as well (#2809).
 NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                                  const std::string& use_ns, bool address = false) {
@@ -6320,7 +6372,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                 SubstitutionResult init_sub =
                     substitute(*init, mapping, pack_map, *maps.ti);
                 if (!init_sub.ok || !init_sub.tree) return nullptr;
-                obj_init = std::move(init_sub.tree);
+                obj_init = initialiser_outside_class(std::move(init_sub.tree), *use_tid,
+                                                     primary, mapping, pack_map, maps);
             }
             if (has_constexpr_modifier(wrapper)) add_object_const(ty_sub.tree);
             const Declaration* d = declare_var_template_object(
@@ -6340,7 +6393,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!init) return nullptr;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
-    NodePtr replacement = std::move(sub.tree);
+    NodePtr replacement = initialiser_outside_class(
+        std::move(sub.tree), *use_tid, primary, mapping, pack_map, maps);
     // CB-197: for class-typed var templates initialised with an
     // empty brace `template<...> Type name{};` (the canonical "tag"
     // variable-template idiom — e.g. `std::in_place_type<T>`), the

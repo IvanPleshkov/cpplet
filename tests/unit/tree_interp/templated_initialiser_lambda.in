@@ -1,0 +1,77 @@
+// A variable template, or a static member of a class template, initialised
+// by a lambda or by calling one (#786): the parameters and the members of the
+// class are in reach of its body, and each specialisation has its own.
+template <class T> constexpr int size = [] { return (int)sizeof(T); }();
+template <int N> constexpr int sum = [] {
+    int s = 0;
+    for (int i = 0; i < N; ++i) s += i;
+    return s;
+}();
+template <class... T> constexpr int total = [] {
+    int s = 0;
+    ((s += sizeof(T)), ...);
+    return s;
+}();
+struct Table { int a[4]; };
+template <int N> constexpr Table table = [] {
+    Table t{};
+    for (int i = 0; i < 4; ++i) t.a[i] = i * N;
+    return t;
+}();
+template <class T> constexpr int spec = 1;
+template <class T> constexpr int spec<T*> = [] { return (int)sizeof(T) + 10; }();
+template <class T> constexpr int spec<T[]> = [] { return (int)sizeof(T) + 20; }();
+template <class T, int N> constexpr long picked = []() -> long {
+    if (N > 3) return sizeof(T);
+    return N;
+}();
+template <class T> constexpr int twice = [](T n) { return (int)n * 2; }(5);
+template <class T> int counted = [] { static int c = 0; return ++c + (int)sizeof(T); }();
+
+template <class T> struct H {
+    static constexpr int k = sizeof(T);
+    static constexpr int v = [] {
+        int s = 0;
+        for (int i = 0; i < k; ++i) s += k;
+        return s;
+    }();
+    static constexpr auto add = [](T x) { return x + (int)sizeof(T); };
+};
+struct M {
+    static constexpr int four() { return 4; }
+    template <class T> static constexpr int v = [] { return (int)sizeof(T); }();
+    template <class T> static constexpr int w = four() + sizeof(T);
+};
+
+template <class T> constexpr auto less3 = [](T x) { return x < 3; };
+template <class T> constexpr auto plus_size = [](auto x) { return x + (int)sizeof(T); };
+template <class T> inline auto running = [](T x) { static int n = 0; n += x; return n; };
+template <class T, class P> int count(const T* a, int n, P p) {
+    int c = 0;
+    for (int i = 0; i < n; ++i) c += p(a[i]);
+    return c;
+}
+
+static_assert(size<int> == 4 && sum<4> == 6 && total<int, char> == 5);
+static_assert(table<3>.a[2] == 6 && twice<int> == 10 && H<int>::v == 16);
+static_assert(H<int>::add(1) == 5);
+
+int main() {
+    int a[sum<4>];
+    int i = 3;
+    if (sizeof(a) != 24 || size<int> + 3 != 7 || size<char> != 1) return 50;
+    if (total<> != 0 || table<3>.a[i] != 9) return 51;
+    if (spec<int> != 1 || spec<int*> != 14 || spec<char[]> != 21) return 52;
+    if (picked<int, 1> != 1 || picked<int, 5> != 4) return 53;
+    counted<int> += 1;
+    if (counted<int> != 6 || counted<char> != 2) return 54;
+    if (H<short>::v != 4 || H<char>::add(1) != 2) return 55;
+    if (M::v<int> != 4 || M::w<int> != 8) return 56;
+    int b[] = {1, 2, 3, 4};
+    if (count(b, 4, less3<int>) != 2) return 57;
+    if (plus_size<int>(1) != 5 || plus_size<char>(1) != 2) return 58;
+    running<int>(3);
+    running<char>(1);
+    if (running<int>(4) != 7 || running<char>(1) != 2) return 59;
+    return 42;
+}

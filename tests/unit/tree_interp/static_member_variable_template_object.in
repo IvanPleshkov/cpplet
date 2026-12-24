@@ -1,0 +1,42 @@
+// A specialisation of a static member variable template is a variable of its
+// own, one for each class that declares it.
+struct H {
+    template <class U> static inline int b = 5;
+    template <class U> static constexpr U a[3] = {1, 2, 3};
+    static constexpr int four() { return 4; }
+    template <class U> static inline int v = four() + sizeof(U);
+    int next() { return ++b<short>; }
+};
+struct D : H {};
+struct A { template <class U> static inline int b = 1; };
+namespace n {
+int k = 3;
+struct A { template <class U> static inline int b = k; };
+}
+int k = 9;
+struct Counted { int n; Counted() : n(3) {} ~Counted() {} };
+struct O { struct I { template <class U> static inline Counted c{}; }; };
+
+int main() {
+    H::b<char> += 36;
+    H::b<int> = 1;
+    if (H::b<char> != 41 || H::b<int> != 1) return 50;
+    int i = 2;
+    if (H::a<int>[i] != 3) return 51;
+    H h;
+    h.next();
+    if (h.next() != 7 || H::b<short> != 7) return 52;
+    int& r = H::b<long>;
+    r = 42;
+    if (H::b<long> != 42 || &r != &H::b<long>) return 53;
+    h.b<long> = 43;
+    if (D::b<long> != 43) return 54;
+    A::b<int> += 10;
+    n::A::b<int> += 20;
+    if (A::b<int> != 11 || n::A::b<int> != 23) return 55;
+    H::v<int> += 34;
+    if (H::v<int> != 42) return 56;
+    O::I::c<int>.n += 39;
+    if (O::I::c<int>.n != 42) return 57;
+    return 42;
+}

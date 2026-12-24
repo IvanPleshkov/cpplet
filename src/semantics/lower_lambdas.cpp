@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 bool lambda_call_operator_is_const(const Node& lambda) {
@@ -1213,9 +1214,300 @@ void collect_alias_dependent_lambdas(Node& n, std::vector<Node*>& out) {
     }
 }
 
+// #786 — a templated variable initialised by an immediately invoked lambda
+// (`template<class T> constexpr int sz = [] { return sizeof(T); }();`, or
+// `static constexpr int sz = [] { … }();` in a class template). The one
+// closure `walk` builds is parked at namespace scope, where `T` and the
+// members of the class are out of reach. Such a lambda captures nothing
+// ([expr.prim.lambda.capture]/3: there is no block scope), so calling it is
+// calling a function with its parameters and its body: that function is
+// declared next to the variable, as a template over the variable's own
+// parameters, and the call names it.
+class TemplatedInitialiserLambdas {
+public:
+    explicit TemplatedInitialiserLambdas(SymbolTable& st) : st_(st) {}
+
+    void run(Node& root) { scope(root, "", /*in_class=*/false, false); }
+
+private:
+    SymbolTable& st_;
+    // How many functions a variable of this path has given already: the
+    // primary and the partial specialisations share a name. The name must
+    // not depend on the rest of the TU, two TUs may hold the same variable.
+    std::unordered_map<std::string, int> counts_;
+
+    static std::string_view name_of(const Node& decl, std::size_t slot) {
+        if (decl.children.size() <= slot || !decl.children[slot]) return {};
+        const Node* n = decl.children[slot].get();
+        if (n->kind == NodeKind::TemplateId && !n->children.empty()
+            && n->children[0]) {
+            n = n->children[0].get();
+        }
+        return n->kind == NodeKind::NameRef ? n->text : std::string_view{};
+    }
+
+    // The declarations of a namespace or class body.
+    void scope(Node& body, const std::string& path, bool in_class,
+               bool in_template) {
+        for (std::size_t i = 0; i < body.children.size(); ++i) {
+            if (!body.children[i]) continue;
+            std::vector<NodePtr> made;
+            declaration(*body.children[i], path, in_class, in_template,
+                        nullptr, made);
+            for (auto& f : made) {
+                body.children.insert(
+                    body.children.begin() + static_cast<std::ptrdiff_t>(i),
+                    std::move(f));
+                ++i;
+            }
+        }
+    }
+
+    void declaration(Node& d, const std::string& path, bool in_class,
+                     bool in_template, const Node* params,
+                     std::vector<NodePtr>& made) {
+        switch (d.kind) {
+        case NodeKind::NamespaceDecl:
+            for (auto& c : d.children) {
+                if (c && c->kind == NodeKind::NamespaceBody) {
+                    scope(*c, path + "::" + std::string(d.text)
+                                  + std::string(name_of(d, 0)),
+                          false, false);
+                }
+            }
+            return;
+        case NodeKind::TemplateDecl: {
+            if (params) return;   // a member defined out of its class
+            const Node* own = nullptr;
+            for (auto& c : d.children) {
+                if (c && c->kind == NodeKind::TemplateParamList) own = c.get();
+            }
+            if (!own) return;
+            for (auto& c : d.children) {
+                if (c && c.get() != own) {
+                    declaration(*c, path, in_class,
+                                in_template || !own->children.empty(), own,
+                                made);
+                }
+            }
+            return;
+        }
+        case NodeKind::ClassDecl:
+            for (auto& c : d.children) {
+                if (c && c->kind == NodeKind::ClassBody) {
+                    scope(*c, path + "::" + std::string(name_of(d, 0)),
+                          true, in_template);
+                }
+            }
+            return;
+        case NodeKind::DeclModifierList: {
+            bool is_static = false;
+            for (auto& c : d.children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::TokenKw) {
+                    is_static = is_static || c->keyword_id == KeywordId::Static;
+                } else if (c->kind == NodeKind::VarDecl) {
+                    if (in_template && (!in_class || is_static)) {
+                        variable(*c, path, in_class, params, made);
+                    }
+                } else if (c->kind == NodeKind::ClassDecl) {
+                    declaration(*c, path, in_class, in_template, params, made);
+                }
+            }
+            return;
+        }
+        case NodeKind::VarDecl:
+            if (in_template && !in_class) {
+                variable(d, path, in_class, params, made);
+            }
+            return;
+        default:
+            return;
+        }
+    }
+
+    void variable(Node& vd, const std::string& path, bool in_class,
+                  const Node* params, std::vector<NodePtr>& made) {
+        const std::string_view name = name_of(vd, 1);
+        if (name.empty()) return;
+        // The template arguments of the call: the variable's parameters.
+        // One without a name is named by nothing, and is left out.
+        auto own = std::make_unique<Node>();
+        own->kind = NodeKind::TemplateParamList;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        if (params) {
+            bool pack = false;
+            for (const auto& p : params->children) {
+                if (!p || pack) return;   // a pack is deduced to the last one
+                const std::string_view pn = declared_name(*p);
+                pack = p->is_pack;
+                if (pn.empty()) continue;
+                own->children.push_back(deep_copy(*p));
+                NodePtr arg = make_name_ref(pn, *p);
+                if (pack) {
+                    auto pe = std::make_unique<Node>();
+                    pe->kind = NodeKind::PackExpansion;
+                    pe->children.push_back(std::move(arg));
+                    arg = std::move(pe);
+                }
+                args->children.push_back(std::move(arg));
+            }
+        }
+        // `constexpr auto f = [](T x) { … };` — the closure object: the
+        // function returns it, with a closure type of its own per instance.
+        if (vd.children.size() >= 3 && vd.children[2]) {
+            const Node* lam = ast_helpers::peel_parens(vd.children[2].get());
+            if (lam->kind == NodeKind::LambdaExpr && captures_nothing(*lam)) {
+                auto ret = std::make_unique<Node>();
+                ret->kind = NodeKind::ReturnStmt;
+                ret->start_loc = lam->start_loc;
+                ret->end_loc = lam->end_loc;
+                ret->children.push_back(deep_copy(*lam));
+                auto body = std::make_unique<Node>();
+                body->kind = NodeKind::Block;
+                body->start_loc = lam->start_loc;
+                body->end_loc = lam->end_loc;
+                body->children.push_back(std::move(ret));
+                auto none = std::make_unique<Node>();
+                none->kind = NodeKind::ParamList;
+                auto call = std::make_unique<Node>();
+                call->kind = NodeKind::CallExpr;
+                call->start_loc = lam->start_loc;
+                call->end_loc = lam->end_loc;
+                auto list = std::make_unique<Node>();
+                list->kind = NodeKind::ArgList;
+                const std::string at = path + "::" + std::string(name);
+                const std::string_view fn = next_name(at, name);
+                call->children.push_back(callee(fn, *lam, *own, *args));
+                call->children.push_back(std::move(list));
+                made.push_back(declare(fn, *lam, make_auto_type(*lam), std::move(none),
+                                       std::move(body), in_class, *own));
+                vd.children[2] = std::move(call);
+                return;
+            }
+        }
+        for (std::size_t i = 2; i < vd.children.size(); ++i) {
+            if (vd.children[i]) {
+                calls(*vd.children[i], path + "::" + std::string(name), name,
+                      in_class, *own, *args, made);
+            }
+        }
+    }
+
+    void calls(Node& n, const std::string& path, std::string_view name,
+               bool in_class, const Node& own, const Node& args,
+               std::vector<NodePtr>& made) {
+        if (n.kind == NodeKind::LambdaExpr) return;
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (!n.children[i]) continue;
+            if (i == 0 && n.kind == NodeKind::CallExpr) {
+                Node* lam = const_cast<Node*>(
+                    ast_helpers::peel_parens(n.children[0].get()));
+                if (lam && lam->kind == NodeKind::LambdaExpr) {
+                    if (!is_plain(*lam)) continue;
+                    const LambdaParts parts = inspect_lambda(*lam);
+                    const std::string_view fn = next_name(path, name);
+                    made.push_back(declare(
+                        fn, *lam,
+                        parts.explicit_ret ? deep_copy(*parts.explicit_ret)
+                                           : make_auto_type(*lam),
+                        deep_copy(*parts.param_list), deep_copy(*parts.body),
+                        in_class, own));
+                    NodePtr named = callee(fn, *lam, own, args);
+                    n.children[0] = std::move(named);
+                    continue;
+                }
+            }
+            calls(*n.children[i], path, name, in_class, own, args, made);
+        }
+    }
+
+    static bool captures_nothing(const Node& lam) {
+        return !lam.children.empty() && lam.children[0]
+            && lam.children[0]->children.empty()
+            && lam.children[0]->punct_id == PunctuatorId::Invalid;
+    }
+
+    // A plain function stands for a call of `lam`.
+    static bool is_plain(Node& lam) {
+        const LambdaParts parts = inspect_lambda(lam);
+        if (!captures_nothing(lam) || !parts.param_list || !parts.body
+            || parts.tparams || parts.requires_clause || parts.noexcept_spec
+            || parts.body->kind != NodeKind::Block) {
+            return false;
+        }
+        for (const auto& p : parts.param_list->children) {
+            if (!p || p->keyword_id == KeywordId::This || p->children.empty()
+                || !p->children[0]
+                || lambda_type_needs_closure(*p->children[0])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string_view next_name(const std::string& path, std::string_view name) {
+        return st_.intern("__iife_" + std::string(name) + "_"
+                          + std::to_string(counts_[path]++));
+    }
+
+    static NodePtr callee(std::string_view fn, const Node& lam, const Node& own,
+                          const Node& args) {
+        NodePtr name = make_name_ref(fn, lam);
+        if (own.children.empty()) return name;
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->start_loc = lam.start_loc;
+        tid->end_loc = lam.end_loc;
+        tid->children.push_back(std::move(name));
+        tid->children.push_back(deep_copy(args));
+        return tid;
+    }
+
+    // `[static] constexpr <return type> name(<parameters>) <body>`, a template
+    // over `own` when it has parameters.
+    static NodePtr declare(std::string_view name, const Node& lam, NodePtr ret,
+                           NodePtr params, NodePtr body, bool in_class,
+                           const Node& own) {
+        auto fd = std::make_unique<Node>();
+        fd->kind = NodeKind::FuncDef;
+        fd->start_loc = lam.start_loc;
+        fd->end_loc = lam.end_loc;
+        fd->children.push_back(std::move(ret));
+        fd->children.push_back(make_name_ref(name, lam));
+        fd->children.push_back(std::move(params));
+        fd->children.push_back(std::move(body));
+        auto mods = std::make_unique<Node>();
+        mods->kind = NodeKind::DeclModifierList;
+        mods->start_loc = lam.start_loc;
+        mods->end_loc = lam.end_loc;
+        auto keyword = [&](KeywordId k) {
+            auto kw = std::make_unique<Node>();
+            kw->kind = NodeKind::TokenKw;
+            kw->keyword_id = k;
+            kw->start_loc = lam.start_loc;
+            kw->end_loc = lam.start_loc;
+            mods->children.push_back(std::move(kw));
+        };
+        if (in_class) keyword(KeywordId::Static);
+        keyword(KeywordId::Constexpr);
+        mods->children.push_back(std::move(fd));
+        if (own.children.empty()) return mods;
+        auto td = std::make_unique<Node>();
+        td->kind = NodeKind::TemplateDecl;
+        td->start_loc = lam.start_loc;
+        td->end_loc = lam.end_loc;
+        td->children.push_back(deep_copy(own));
+        td->children.push_back(std::move(mods));
+        return td;
+    }
+};
+
 }  // namespace
 
 void lower_lambdas(SymbolTable& st, Node& root) {
+    TemplatedInitialiserLambdas(st).run(root);
     int next_id = 0;
     std::vector<std::pair<Node*, NodePtr>> synth_classes;
     std::vector<BlockFrame> block_stack;
