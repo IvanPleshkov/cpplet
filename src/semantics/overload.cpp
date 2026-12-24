@@ -23374,6 +23374,9 @@ bool probe_assign(const Node& target_type, const Node& source_type, SymbolTable&
 bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
                            SymbolTable& st, bool* undecided);
 
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unproven,
+                              bool* undecided);
+
 // #2955 — a copy / move constructor or assignment operator defaulted on
 // its first declaration WITHOUT a noexcept-specifier: its exception
 // specification is the implicit one ([except.spec]/7), never the
@@ -24186,7 +24189,8 @@ bool probe_construct(const Node& target_type,
                                                   conversion->owning_scope, undecided));
             }
         }
-        if (arg_types.empty()) return true;
+        if (arg_types.empty())
+            return !require_nothrow || implicit_default_nothrow(cls_decl, st, /*unproven=*/true, undecided);
         // #2057 — parenthesized aggregate initialization has one
         // argument per direct element, without brace elision. Reuse the
         // shared field walk and conversion ranking for plain aggregates.
@@ -24534,8 +24538,10 @@ bool probe_construct(const Node& target_type,
                 bool ok = !(require_trivial && !ctor_looks_trivial(*ctor));
                 bool ctor_undecided = false;
                 if (ok && require_nothrow && !ctor->is_deleted
-                    && !function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope,
-                                            &ctor_undecided)) {
+                    && !(ctor_param_count(*ctor) == 0 && defaulted_without_exception_spec(*ctor->ast_node)
+                             ? implicit_default_nothrow(cls_decl, st, /*unproven=*/false, &ctor_undecided)
+                             : function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope,
+                                                   &ctor_undecided))) {
                     ok = false;
                 }
                 cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor), ok, ctor_undecided,
@@ -25311,6 +25317,83 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
         if (!subobject_nothrow(*member->ast_node->children[0], member->owning_scope)) {
             return false;
         }
+    }
+    return true;
+}
+
+// The implicit default constructor of `cls`, or one defaulted on its first
+// declaration, throws exactly when the constructor of a base or member or the
+// initializer of a member may ([except.spec]/7). `unproven` is the answer where
+// a part cannot be read.
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unproven,
+                              bool* undecided) {
+    if (!cls) return false;
+    static thread_local int depth = 0;
+    if (depth >= 16) {
+        if (undecided) *undecided = true;
+        return false;
+    }
+    struct Guard {
+        int& d;
+        explicit Guard(int& v) : d(v) { ++d; }
+        ~Guard() { --d; }
+    } guard(depth);
+    const auto constructs = [&](const Node& type, const Scope* scope) {
+        const Node* t = &type;
+        for (int hop = 0; hop < 16; ++hop) {
+            const Node* core = ast_helpers::peel_cv(t);
+            if (!core || core->kind != NodeKind::ArrayType || core->children.empty()
+                || !core->children[0]) break;
+            t = core->children[0].get();
+        }
+        const Node* core = ast_helpers::peel_cv(t);
+        // A reference or a const scalar needs an initializer ([class.default.ctor]/2).
+        if (core && (core->kind == NodeKind::ReferenceType
+                     || (core != t && core->kind == NodeKind::BuiltinType))) return unproven;
+        bool waits = false;
+        if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
+        if (waits) {
+            if (undecided) *undecided = true;
+            return false;
+        }
+        return unproven && !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
+    };
+    const auto throws = [&](const Node& value, const Scope* scope) {
+        Node question;
+        question.kind = NodeKind::NoexceptExpr;
+        question.start_loc = value.start_loc;
+        question.end_loc = value.end_loc;
+        question.children.push_back(deep_copy(value));
+        const auto no = semantics::evaluate_instance_exception_condition(question, st, scope);
+        return no ? !*no : !unproven;
+    };
+    for (const Declaration* base : cls->bases) {
+        if (!base) continue;
+        Node name;
+        name.kind = NodeKind::NameRef;
+        name.text = base->name;
+        name.resolved_decl = const_cast<Declaration*>(base);
+        if (!constructs(name, base->owning_scope)) return false;
+    }
+    for (const Declaration* member : semantics::own_data_members(cls, st)) {
+        const Node* field = member ? member->ast_node : nullptr;
+        if (!field || field->children.empty() || !field->children[0]) continue;
+        const std::size_t at = field->kind == NodeKind::BitFieldDecl ? 3 : 2;
+        const Node* init = field->children.size() > at ? field->children[at].get() : nullptr;
+        const bool list = init && init->kind == NodeKind::InitList;
+        if (!init || (list && init->children.empty())) {
+            if (!constructs(*field->children[0], member->owning_scope)) return false;
+            continue;
+        }
+        if (list) {
+            for (const auto& c : init->children)
+                if (!c || throws(*c, member->owning_scope)) return false;
+        } else if (throws(*init, member->owning_scope)) {
+            return false;
+        }
+        // The constructor or conversion that takes the value is not read here.
+        if (!unproven && class_decl_for_type(*field->children[0], st, member->owning_scope,
+                                             st.instance_registry())) return false;
     }
     return true;
 }
