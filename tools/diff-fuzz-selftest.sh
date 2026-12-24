@@ -22,7 +22,7 @@ done
 common=(--cache "${dir}/answers.db" --family selftest --reduce-seconds 1 --timeout 10)
 verdicts() { python3 -c 'import json,sys; print(" ".join(sorted(f["verdict"] + ("" if f["reduced"] else "(not reduced)") for f in json.load(open(sys.argv[1])))))' "$1/findings.json"; }
 
-fuzz run --tip "${dir}/tip/cpplet" --base "${dir}/base/cpplet" --backend interp,c --count 1 --out "${dir}/r1" "${common[@]}" --reduce-seconds 15
+fuzz run --tip "${dir}/tip/cpplet" --base "${dir}/base/cpplet" --backend interp,c --count 1 --out "${dir}/r1" "${common[@]}" --reduce-seconds 8
 expect "a run with a regression: exit code" 1 $?
 expect "one finding per defect, with its verdict" "BACKENDS LOUD LOUD->SILENT REGRESSION REGRESSION SILENT" "$(verdicts "${dir}/r1")"
 expect "a crash is a regression with its message" 1 "$(grep -c '^## REGRESSION: ended by signal' "${dir}/r1/report.md")"
@@ -45,7 +45,7 @@ fuzz run --tip "${dir}/good/cpplet" --base "${dir}/good/cpplet" --backend interp
 expect "a right compiler: exit code" 0 $?
 expect "a right compiler" "" "$(verdicts "${dir}/r5")"
 
-fuzz run --tip "${dir}/tip/cpplet" --base "${dir}/base/cpplet" --seed 2 --count 1 --out "${dir}/r8" "${common[@]}" --timeout 2 --reduce-seconds 1
+fuzz run --tip "${dir}/tip/cpplet" --base "${dir}/base/cpplet" --seed 2 --count 1 --out "${dir}/r8" "${common[@]}" --timeout 1.5 --reduce-seconds 1
 expect "a hang is a regression: exit code" 1 $?
 expect "a hang is a regression with its message" 1 "$(grep -c '^## REGRESSION: timeout' "${dir}/r8/report.md")"
 

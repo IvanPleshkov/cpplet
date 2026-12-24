@@ -200,6 +200,17 @@ tests came from exact hits versus fallback, and never exits 0 under
 rule: the changed kind's directory plus the unit suite before every
 commit.
 
+**The differential tester**: `tools/diff-fuzz.py run --tip ./cpplet --base
+OLD/cpplet --minutes 10 -j 6` compares generated programs with g++, clang++ and an
+older cpplet (each binary with the `std/` beside it), reduces what it finds and
+writes `run/diff-fuzz/<time>/report.md`. Run it before every landing of a change in
+overload ranking, initialization, templates, requirements, traits, lifetimes,
+lambdas or coroutines: green suites are no proof (d23). Exit 1 = a REGRESSION or
+a LOUD->SILENT, 3 = nothing was compared. `--bisect DIR` (binaries
+`<number>-<sha>/cpplet`) names the commit, `--backend interp,c` and `--target` work
+as in the suites, `judge` / `reduce` take your own files. After a change of the tool:
+`tools/diff-fuzz-selftest.sh` (under a minute). All of it: docs/diff-fuzz.md.
+
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
 CI (GitHub Actions): harness self-test, then the unit suite through

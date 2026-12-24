@@ -191,6 +191,18 @@ def cut(t, spans):
     return out + t[last:]
 
 
+def by_value(t):
+    """How many parameters are classes by value. When they are destroyed is the
+    compiler's choice, so `const S& s` must not become `const S s`."""
+    classes = {t[i + 1] for i, x in enumerate(t[:-1]) if x in ('struct', 'class', 'union')}
+    n = 0
+    for i, x in enumerate(t[:-2]):
+        if x in classes and (t[i + 1] in (',', ')') or WORD.match(t[i + 1][0]) and t[i + 2] in (',', ')', '=')):
+            j = i - (t[i - 1] == 'const')
+            n += t[j - 1] == ',' or t[j - 1] == '(' and (t[j - 2] in (')', ']') or WORD.match(t[j - 2][0]) is not None and t[j - 2] not in ('sizeof', 'decltype', 'alignof'))
+    return n
+
+
 def incomplete(t):
     """What makes types incomplete: the classes that are named and nowhere
     defined, and how many arrays have no bound. A smaller program must not
@@ -231,7 +243,7 @@ class Reducer:
         self.seen = set()
         self.quick = True
         self.lean = self.p.lean
-        self.incomplete = incomplete(self.p.toks)
+        self.incomplete, self.by_value = incomplete(self.p.toks), by_value(self.p.toks)
 
     def late(self):
         return time.monotonic() > self.end
@@ -242,7 +254,7 @@ class Reducer:
             return False
         self.seen.add(text)
         names, arrays = incomplete(toks)
-        if not names <= self.incomplete[0] or arrays > self.incomplete[1]:
+        if not names <= self.incomplete[0] or arrays > self.incomplete[1] or by_value(toks) > self.by_value:
             return False
         self.tries += 1
         if not self.test(text, self.quick):

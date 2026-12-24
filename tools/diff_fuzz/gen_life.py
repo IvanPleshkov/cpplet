@@ -1,13 +1,14 @@
 """Family `life`: how many objects there are and in which order they begin and
 end. S writes a word for everything that happens to it. No program returns a
 named local of class type or throws an S: how often those are copied is the
-compiler's choice."""
+compiler's choice. No function takes an S by value: whether a parameter ends
+when the function returns or with the full-expression is its choice too."""
 from engine import Case
 
 S = ('struct S { int v; S(int x) : v(x) { if (x == 99) { pf("T "); throw 1; } pf("+%d ", x); } S(const S& o) : v(o.v) { pf("c%d ", v); } S(S&& o) : v(o.v) { pf("m%d ", v); } '
      'S& operator=(const S& o) { v = o.v; pf("=%d ", v); return *this; } S& operator=(S&& o) { v = o.v; pf("~%d ", v); return *this; } ~S() { pf("-%d ", v); v = -1; } };')
 HELP = ('using IL = std::initializer_list<S>; struct Tr { const char* s; ~Tr() { pf("%s ", s); } }; int one = 1, zero = 0; int val(const S& s) { return s.v; } '
-        'const S& same(const S& s) { return s; } S make(int k) { Tr t{"mk"}; return S(k); } int byv(S s) { pf("in "); return s.v; }')
+        'const S& same(const S& s) { return s; } S make(int k) { Tr t{"mk"}; return S(k); }')
 
 
 class Gen:
@@ -35,7 +36,7 @@ class Gen:
         if d <= 0 or x < .5:
             return R.choice(['S({})', 'S({})', 'S{{{}}}', 'make({})']).format(self.id())
         a = self.s(d - 1)
-        return R.choice([f'(one ? {a} : {self.s(d - 1)})', f'(zero ? {a} : {self.s(d - 1)})', f'S(val({a}) + 100)', f'({a}, {self.s(d - 1)})', f'S(same({a}))', f'S(byv({a}))',
+        return R.choice([f'(one ? {a} : {self.s(d - 1)})', f'(zero ? {a} : {self.s(d - 1)})', f'S(val({a}) + 100)', f'({a}, {self.s(d - 1)})', f'S(same({a}))', 
                          f'S(static_cast<S&&>({a}))', f'S({a})', f'make(val({a}))'])
 
     def il(self):
@@ -142,7 +143,6 @@ class Gen:
             f'auto f = []() -> {t} {{ Tr z{{"r"}}; return {i}; }}; {{ {t} a = f(); {mid} {late.replace("*a", "a")}}}',
             f'auto f = [a = {T}] {{ return 1; }}; {mid} f();',
             f'auto f = [](const {t}& a) {{ Tr z{{"p"}}; show(a); }}; f({i}); {mid}',
-            f'auto f = []({t} a) {{ Tr z{{"p"}}; show(a); }}; f({i}); {mid}',
             f'auto f = [](int q) {{ {t} a = {i}; if (q) return 1; show(a); return 0; }}; f(0); f(1);',
             f'{t} a = {i}; show(a); throw 2;',
             f'struct M {{ {t} m; S t; M() : m{i}, t({n1}) {{ pf("B "); }} ~M() {{ pf("~M "); }} }}; {{ M a; }} {mid}',
@@ -151,7 +151,7 @@ class Gen:
             f'struct M {{ S a{{{n1}}}; S b; S c{{{n2}}}; M(int k) : b(k ? 99 : 5) {{}} }}; M m({R.choice(["0", "1"])}); pf("%d ", m.b.v);',
             f'struct B {{ S x{{{n1}}}; ~B() {{ pf("~B "); }} }}; struct M : B {{ {t} m = {i}; ~M() {{ pf("~M "); }} }}; M m; B* p = &m; pf("%d ", p->x.v);',
             f'for (const S& e : {{{p}, {r}}}) {{ {mid} pf("%d ", e.v); }}',
-            f'pf("%d ", val({p}) + 1); {mid} pf("%d ", byv({q}));',
+            f'pf("%d ", val({p}) + 1); {mid} pf("%d ", val({q}));',
             f'S a({n1}); a = {p}; {mid} S b = a; b = static_cast<S&&>(a); show(b);',
             f'if (val({p}) > 0 && val({r}) > 0) {{ {t} a = {i}; {mid} }} else pf("no ");',
             f'int q = 0; while (q++ < 2) {{ S a({n1}); if (q == 1) continue; {t} b = {i}; show(b); }}',

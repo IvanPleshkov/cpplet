@@ -2,7 +2,8 @@
 and conditions; what is destroyed when a coroutine ends early.
 
 The order of evaluation of function arguments is not fixed, so a call has at
-most one argument that does something visible."""
+most one argument that does something visible. When a parameter of class type
+ends is not fixed either: the call that has one is a statement of its own."""
 from engine import Case
 
 PRE = [
@@ -14,7 +15,7 @@ PRE = [
     'struct A { int k; bool ready = false; bool fail = false; bool await_ready() { return ready; } void await_suspend(std::coroutine_handle<>) { pf("s%d ", k); } int await_resume() { if (fail) throw Err{k}; pf("r%d ", k); return k; } };',
     'struct AS { int k; bool await_ready() { return k % 3 == 0; } bool await_suspend(std::coroutine_handle<>) { pf("s%d ", k); return k % 2 == 0; } S await_resume() { return S(k); } };',
     'struct AT { S s; AT(int k) : s(k) {} bool await_ready() { return false; } void await_suspend(std::coroutine_handle<>) { pf("s%d ", s.id); } const S& await_resume() { return s; } ~AT() { pf("~AT "); } };',
-    'struct W { int k; auto operator co_await() const { return A{k}; } }; int val(const S& s) { return s.id; } int add(int a, int b) { return a * 3 + b; } S mk(int k) { return S(k); } int byv(S s, int k) { return s.id + k; } int sum(IL l) { int t = 0; for (auto& e : l) t = t * 3 + e.id; return t; }']
+    'struct W { int k; auto operator co_await() const { return A{k}; } }; int val(const S& s) { return s.id; } int add(int a, int b) { return a * 3 + b; } S mk(int k) { return S(k); } int sum(IL l) { int t = 0; for (auto& e : l) t = t * 3 + e.id; return t; }']
 
 
 class Gen:
@@ -41,7 +42,7 @@ class Gen:
             return R.choice([f'co_await A{{{self.id()}}}', f'co_await A{{{self.id()}, true}}', f'co_await W{{{self.id()}}}', f'co_await A{{{self.id()}, false, z == {R.randint(0, 3)}}}', 'z', 'x', str(self.id())] + vs)
         a, b = self.i(vs, d - 1), self.i(vs, d - 1)
         q = self.quiet(vs)
-        return R.choice([a, a, f'({a}, {b})', f'({a} && {b})', f'({a} || {b})', f'({a} > {R.randint(1, 40)} ? {b} : {self.i(vs, 0)})', f'add({a}, {q})', f'add({q}, {a})', f'val({self.s(vs, d - 1)})', f'byv({self.s(vs, d - 1)}, {q})',
+        return R.choice([a, a, f'({a}, {b})', f'({a} && {b})', f'({a} || {b})', f'({a} > {R.randint(1, 40)} ? {b} : {self.i(vs, 0)})', f'add({a}, {q})', f'add({q}, {a})', f'val({self.s(vs, d - 1)})',
                          f'(x = {a})', f'arr[({a}) & 3]', f'({a} + {q})', f'sum({{S({self.id()}), mk({self.id()})}})', f'({self.s(vs, d - 1)}).id', f'(co_await AT{{{self.id()}}}).id', f'[](int q) {{ return q + 1; }}({a})',
                          f'(x += {a})', f'Ag{{{self.s(vs, d - 1)}, {b}, {self.s(vs, 0)}}}.b', f'-({a})', f'int(({a}) << 1)'])
 
@@ -111,9 +112,9 @@ def generate(R):
             decls.append(f'T f{f}(int z) {{ {body} }}')
             call = f'f{f}($)'
         elif kind == 3:
-            decls.append(f'T f{f}(S p, const int z, S&& q = S(50)) {{ {body.replace("int x = 3;", "int x = p.id;", 1)} }}')
-            call = f'f{f}(S(7), $)'
-            checks.append(f'{{ T t = f{f}(S(7), 1, S(8)); t.h.destroy(); }}')
+            decls.append(f'T f{f}(S p, const int z) {{ {body.replace("int x = 3;", "int x = p.id;", 1)} }}')
+            checks.append(f'for (int z = 0; z < 4; ++z) {{ pf("/ "); T t = f{f}(S(7), z); t.run(); }}')
+            checks.append(f'{{ T t = f{f}(S(7), 1); t.h.destroy(); }}')
             continue
         elif kind == 4:
             decls.append(f'struct M{f} {{ int m = 4; T go(int z) {{ {body.replace("int x = 3;", "int x = m;", 1)} }} }}; M{f} o{f};')

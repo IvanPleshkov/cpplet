@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from collections import Counter
 
 # Everything a program needs to print. Values are printed through overloads of
@@ -307,7 +308,7 @@ class References:
             self.db = sqlite3.connect(cache_path, check_same_thread=False, timeout=60)
             self.db.execute('PRAGMA journal_mode=WAL')
             self.db.execute('PRAGMA synchronous=OFF')
-            self.db.execute('CREATE TABLE IF NOT EXISTS answer (key TEXT PRIMARY KEY, value TEXT)')
+            self.db.execute('CREATE TABLE IF NOT EXISTS answers (key TEXT PRIMARY KEY, value BLOB)')
             self.db.commit()
         text = PRELUDE + 'int main() { pf("%d%s", 4, "x"); return 42; }\n'
         r = self.answer(text, strict=True)
@@ -316,20 +317,20 @@ class References:
 
     # -- the data base
     def _key(self, kind, text):
-        return hashlib.sha256((kind + '\0' + self.ident + '\0' + text).encode()).hexdigest()
+        return hashlib.sha256((kind + '\0' + self.ident + '\0' + text).encode()).hexdigest()[:32]
 
     def get(self, kind, text):
         if not self.db:
             return None
         with self.lock:
-            row = self.db.execute('SELECT value FROM answer WHERE key=?', (self._key(kind, text),)).fetchone()
-        return json.loads(row[0]) if row else None
+            row = self.db.execute('SELECT value FROM answers WHERE key=?', (self._key(kind, text),)).fetchone()
+        return json.loads(zlib.decompress(row[0])) if row else None
 
     def put(self, kind, text, value):
         if not self.db:
             return
         with self.lock:
-            self.db.execute('INSERT OR REPLACE INTO answer VALUES (?,?)', (self._key(kind, text), json.dumps(value)))
+            self.db.execute('INSERT OR REPLACE INTO answers VALUES (?,?)', (self._key(kind, text), zlib.compress(json.dumps(value).encode())))
             self.db.commit()
 
     # -- compiling
@@ -663,35 +664,43 @@ class FirstBad:
 
     def __init__(self, good, bad):
         self.good, self.bad = good, bad
-        self.name = bad.name if bad else 'not in the series'
+        self.name = bad.name if bad else 'after the series'
 
     def shows(self, workdir, text, v):
         return not self.bad or (is_bad(self.bad, workdir, text, v) and not is_bad(self.good, workdir, text, v))
 
 
-def is_bad(compiler, workdir, text, v):
+def state(compiler, workdir, text, v):
     with Source(workdir, text) as path:
         r = compiler.run(path, v.backend, v.target)
-    if v.name == 'LOUD->SILENT':
-        return r.kind in ('ran', 'died') and not r.same_answer(v.ref)
-    return not r.same_answer(v.ref)
+    return 'right' if r.same_answer(v.ref) else 'wrong' if r.kind in ('ran', 'died') else 'refused'
+
+
+def bad_state(s, v):
+    return s == 'wrong' or s == 'refused' and v.name != 'LOUD->SILENT'
+
+
+def is_bad(compiler, workdir, text, v):
+    return bad_state(state(compiler, workdir, text, v), v)
 
 
 class Bisection:
     """A directory of binaries `<number>-<sha>/cpplet`, oldest first, each with
-    its std/ beside it."""
+    its std/ beside it. The base goes before them."""
 
-    def __init__(self, directory, timeout):
-        self.series = []
+    def __init__(self, directory, timeout, base):
+        self.series = [base] if base else []
         names = [n for n in os.listdir(directory) if re.match(r'\d+-\w+$', n)]
         for n in sorted(names, key=lambda n: int(n.split('-')[0])):
             path = os.path.join(directory, n, 'cpplet')
             if os.access(path, os.X_OK):
                 self.series.append(Compiler(n, path, timeout))
-        if len(self.series) < 2:
+        if len(self.series) < 2 + bool(base):
             raise SystemExit(f'diff-fuzz: {directory} holds fewer than two binaries <number>-<sha>/cpplet')
 
     def find(self, workdir, text, v):
+        """A binary that is bad after a good one, in log2(n) runs. There may be
+        several of them: `history` runs them all."""
         lo, hi = 0, len(self.series) - 1
         bad = lambda i: is_bad(self.series[i], workdir, text, v)
         if bad(lo) or not bad(hi):
@@ -703,6 +712,19 @@ class Bisection:
             else:
                 lo = mid
         return FirstBad(self.series[lo], self.series[hi])
+
+    def history(self, workdir, text, v):
+        """[(binary, state)] at every change of the answer, and the FirstBad
+        nearest to the tip: the commit that is to blame for what the tip does."""
+        changes, last, blame = [], None, None
+        for k, c in enumerate(self.series):
+            now = state(c, workdir, text, v)
+            if now != last:
+                changes.append((c.name, now))
+            if k and bad_state(now, v) and not bad_state(last, v):
+                blame = FirstBad(self.series[k - 1], c)
+            last = now
+        return changes, blame if bad_state(last, v) else None
 
 
 def name_verdict(tip, base, interp, ref):
