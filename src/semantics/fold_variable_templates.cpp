@@ -5110,6 +5110,8 @@ NodePtr try_inline_class_member(
     // too (the inner binding wins on a clash). Without this the fold
     // produced `N * 7` with `N` still dependent, and the use lowered
     // to "ambiguous or unresolved name".
+    const Node* enclosing_cd = nullptr;   // of `Outer`, and its arguments
+    const Node* enclosing_head = nullptr;
     if (head.children[0] && head.children[0]->kind == NodeKind::QualifiedName
         && !head.children[0]->children.empty()
         && head.children[0]->children[0]
@@ -5127,6 +5129,14 @@ NodePtr try_inline_class_member(
                               &outer_pack, &owned_defaults)) {
                 for (const auto& kv : outer_map) mapping.insert(kv);
                 for (const auto& kv : outer_pack) pack_map.insert(kv);
+                SpecMatch outer_match;
+                if (head.children[0]->children.size() == 2
+                    && pick_specialization_for_fold(maps, *oit->second, *outer_tid.children[1],
+                                                    outer_match, pad_storage)
+                        == FoldSpecPick::Primary) {
+                    enclosing_cd = class_decl_from_spec_or_template(*oit->second);
+                    enclosing_head = &outer_tid;
+                }
             }
         }
     }
@@ -5216,6 +5226,14 @@ NodePtr try_inline_class_member(
     if (member_classes.empty() || from_member_spec) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
                                                 head, mapping, pack_map, *maps.ti, maps.st);
+        // `Outer<int>::In<1>::v` with `v = k + 1`: the `k` of `Outer<int>`, if no
+        // base of `In` can have one.
+        const bool has_base = std::any_of(cd->children.begin(), cd->children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::BaseSpec; });
+        if (enclosing_cd && !from_member_spec && !has_base)
+            sub.tree = requalify_lifted_initializer(std::move(sub.tree), *enclosing_cd, nullptr,
+                                                    *enclosing_head, mapping, pack_map, *maps.ti,
+                                                    maps.st);
     } else {
         // The names of the member class hide those of the class around it.
         // Those in between are not looked for.

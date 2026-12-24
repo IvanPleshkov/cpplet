@@ -1,0 +1,51 @@
+// The initializer of a constant of a member template names a constant, an alias or an
+// enumerator of the class template around it: `U<int>::In<1>::v` with `v = S<k + 1>::v`
+// has the `k` of `U<int>`.
+template <int N> struct S { static constexpr int v = 1; };
+template <> struct S<5> { static constexpr int v = 3; };
+template <bool B> struct If { static constexpr int v = B ? 7 : 8; };
+
+template <class T> struct U {
+    static constexpr int k = sizeof(T);
+    using Al = T;
+    enum E { a = sizeof(T), b };
+    template <int N> struct In {
+        static constexpr int v = S<N>::v + S<k + 1>::v * 10;
+        static constexpr int w = k * 2 + N;
+        static constexpr int x = S<sizeof(Al) + N>::v;
+        static constexpr int y = S<b>::v;
+        static constexpr bool is4 = k == 4;
+    };
+    template <int N> struct Own {
+        static constexpr int k = 2;
+        static constexpr int v = S<k + 3>::v + N;
+    };
+    template <class X> struct Ty { static constexpr int v = k; };
+    template <class X> struct Ty<X*> { static constexpr int v = k * 10; };
+};
+template <> struct U<short> {
+    static constexpr int k = 4;
+    template <int N> struct In { static constexpr int v = S<k + 1>::v * 7; };
+};
+struct Base { static constexpr int k = 4; };
+template <class T> struct Z {
+    static constexpr int k = sizeof(T);
+    template <int N> struct In : Base { static constexpr int v = S<k + 1>::v; };
+};
+constexpr int g = 4;
+template <class T> struct Q { template <int N> struct In { static constexpr int v = S<g + 1>::v; }; };
+
+int main() {
+    if (U<int>::In<1>::v != 31) return 50;
+    if (U<char>::In<1>::v != 11) return 51;
+    if (U<int>::In<1>::w != 9 || U<char>::In<3>::w != 5) return 52;
+    if (U<int>::In<1>::x != 3 || U<char>::In<1>::x != 1) return 53;
+    if (U<int>::In<1>::y != 3 || U<char>::In<1>::y != 1) return 54;
+    if (If<U<int>::In<1>::is4>::v != 7 || If<U<char>::In<1>::is4>::v != 8) return 55;
+    if (U<char>::Own<1>::v != 4) return 56;
+    if (U<int>::Ty<int>::v != 4 || U<int>::Ty<int*>::v != 40) return 57;
+    if (U<short>::In<1>::v != 21) return 58;
+    if (Z<char>::In<1>::v != 3) return 59;
+    if (Q<char>::In<1>::v != 3) return 60;
+    return 42;
+}
