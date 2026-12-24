@@ -1,0 +1,38 @@
+// `f(T())` with a cv pointer, a member pointer or an enumeration for `T`: a prvalue of a
+// non-class type has no cv ([expr.type]/2), so the argument picks the overload of the
+// unqualified type (#887).
+struct S { int x = 7; int m() { return 3; } };
+enum class E { a, b };
+using N = decltype(nullptr);
+int f(S*) { return 1; }
+int f(const S*) { return 2; }
+int f(int) { return 3; }
+int f(N) { return 4; }
+int f(int (*)[3]) { return 5; }
+int f(int S::*) { return 6; }
+int f(int (*)(int)) { return 7; }
+int f(int (S::*)()) { return 8; }
+int f(E) { return 9; }
+int g(S&&) { return 1; }
+int g(const S&) { return 2; }
+
+template <class T> int p() { return f(T()); }
+template <class T> int b() { return f(T{}); }
+template <class T> int k() { return g(T()); }
+template <class T, class A> T cast(A a) { return T(a); }
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T> constexpr bool kept = same<decltype(T()), T>;
+
+int main() {
+  if (p<S* const>() != 1 || p<const S*>() != 2 || p<const S* const>() != 2) return 50;
+  if (b<S* const>() != 1 || b<const S* const>() != 2) return 51;
+  if (p<const int>() != 3 || p<const N>() != 4 || p<int (*const)[3]>() != 5) return 52;
+  if (p<int S::*>() != 6 || b<int S::*const>() != 6) return 53;
+  if (p<int (*const)(int)>() != 7 || p<int (S::*const)()>() != 8 || b<int (S::*)()>() != 8) return 54;
+  if (p<const E>() != 9 || b<E>() != 9) return 55;
+  if (k<S>() != 1 || k<const S>() != 2) return 56;
+  S s;
+  if (s.*cast<int S::*const>(&S::x) != 7 || (s.*cast<int (S::*)()>(&S::m))() != 3) return 57;
+  if (kept<const int> || kept<S* const> || !kept<const S> || !kept<S*>) return 58;
+  return 42;
+}

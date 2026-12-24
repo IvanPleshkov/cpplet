@@ -5248,7 +5248,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (cv_target
         || callee.kind == NodeKind::BuiltinType
         || callee.kind == NodeKind::DecltypeExpr
-        || callee.kind == NodeKind::PointerType) {
+        || callee.kind == NodeKind::PointerType
+        || callee.kind == NodeKind::MemberPointerType) {   // #887
         TypePtr target_type = cv_target ? cv_target : lower_type(callee);
         if (target_type
             && callee.kind == NodeKind::DecltypeExpr

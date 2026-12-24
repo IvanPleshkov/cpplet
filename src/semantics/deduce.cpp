@@ -7537,16 +7537,21 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 //     a silent one.
                 //   * a TOP-LEVEL `QualifiedType` — for a non-class
                 //     prvalue [expr.type]/2 adjusts `cv T` to `T`
-                //     before any further analysis, so answering
-                //     `const int` for `T()` with `T = const int`
-                //     would be wrong and could leak the qualifier
-                //     into an `auto` slot. It IS peeled once we are
-                //     already inside a pointer, where the qualifier
-                //     belongs to the pointee and must be kept:
-                //     `const S*` is `PointerType(QualifiedType const
-                //     (NameRef S))`, the exact shape this issue is
-                //     about.
+                //     before any further analysis: `T()` with `T =
+                //     const S* const` is a `const S*` (#887), read as
+                //     that below. A class keeps its cv. It IS peeled
+                //     once we are already inside a pointer, where the
+                //     qualifier belongs to the pointee and must be
+                //     kept: `const S*` is `PointerType(QualifiedType
+                //     const (NameRef S))`, the exact shape this issue
+                //     is about.
                 const Node* callee_leaf = &callee_n;
+                NodePtr unqualified;
+                if (callee_n.kind == NodeKind::QualifiedType) {
+                    unqualified = non_class_prvalue_type(callee_n, st, scope);
+                    callee_leaf = unqualified ? unqualified.get()
+                                              : ast_helpers::peel_cv(&callee_n);
+                }
                 bool under_pointer = false;
                 for (;;) {
                     const NodeKind k = callee_leaf->kind;
@@ -7586,7 +7591,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 if (callee_is_type
                     && (args.kind == NodeKind::InitList
                         || args.kind == NodeKind::ArgList)) {
-                    return deep_copy(*expr.children[0]);
+                    return unqualified ? std::move(unqualified)
+                                       : deep_copy(*expr.children[0]);
                 }
                 // c6f7 — a functional cast whose destination is spelled
                 // `decltype(e)` (#697: `decltype(a)(a)`), a
