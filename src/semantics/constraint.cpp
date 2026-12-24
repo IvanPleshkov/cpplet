@@ -1120,6 +1120,14 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
     return answer;
 }
 
+bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
+    if (n.kind == NodeKind::QualifiedName)
+        return member_is_named(n, /*type=*/false, st, scope, nullptr) == Named::No;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_missing_member(*c, st, scope);
+    });
+}
+
 ConstraintResult eval_requires_expr(const Node& re,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -3205,15 +3213,35 @@ using semantics::sizeof_of_type_ast;
 // specialisation's member is the one read.
 NodePtr static_member_constant(const Node& qn, SymbolTable& st,
                                const Scope* scope) {
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2
-        || !qn.children[0] || !qn.children[1]
-        || qn.children[1]->kind != NodeKind::NameRef) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2 || !qn.children[0]
+        || !qn.children.back() || qn.children.back()->kind != NodeKind::NameRef) {
         return nullptr;
     }
-    const Node& qual = *qn.children[0];
-    const std::string_view leaf = qn.children[1]->text;
-    if (tree_has_dependent_name_ref(qual)) return nullptr;
-    const Declaration* cls = resolve_class_decl_for_concept(qual, st, scope);
+    // `H<T>::period::den`: the class is what the components before name.
+    NodePtr prefix;
+    if (qn.children.size() > 2) {
+        prefix = std::make_unique<Node>();
+        prefix->kind = NodeKind::QualifiedName;
+        for (std::size_t k = 0; k + 1 < qn.children.size(); ++k) {
+            if (!qn.children[k]) return nullptr;
+            prefix->children.push_back(deep_copy(*qn.children[k]));
+        }
+        prefix->resolved_decl = prefix->children.back()->resolved_decl;
+    }
+    // `milli::den`: the class an alias names (#3238), whatever its cv.
+    const Node* named = ast_helpers::peel_cv(peel_type_alias_chain(
+        prefix ? prefix.get() : qn.children[0].get(), st, scope, st.instance_registry()));
+    NodePtr reduced = named && named->kind == NodeKind::TemplateId
+        ? try_reduce_alias_template_id(*named, st) : nullptr;
+    if (reduced)
+        named = ast_helpers::peel_cv(peel_type_alias_chain(reduced.get(), st, scope,
+                                                           st.instance_registry()));
+    if (!named) return nullptr;
+    const std::string_view leaf = qn.children.back()->text;
+    if (tree_has_dependent_name_ref(*named)) return nullptr;
+    const Declaration* cls = resolve_class_decl_for_concept(*named, st, scope);
+    const Node& qual = named->kind == NodeKind::QualifiedName && !named->children.empty()
+            && named->children.back() ? *named->children.back() : *named;
     if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) {
         return nullptr;
     }
@@ -3312,8 +3340,8 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
     for (auto& c : n.children) {
         if (!c) continue;
         if (c->kind == NodeKind::QualifiedName && !c->resolved_decl
-            && !(c->children.size() == 2 && c->children[1]
-                 && c->children[1]->resolved_decl)) {
+            && !(c->children.size() >= 2 && c->children.back()
+                 && c->children.back()->resolved_decl)) {
             if (NodePtr v = static_member_constant(*c, st, scope)) {
                 inline_static_member_constants(*v, st, scope, depth + 1);
                 c = std::move(v);
@@ -4410,6 +4438,9 @@ ConstraintResult evaluate_constraint(const Node& expr,
                 // no `false` at all.
                 if (decided) return {v, v ? nullptr : &expr};
             }
+            // `P::den` where the class has no such member: the atom is not
+            // satisfied ([temp.constr.atomic]/3).
+            if (names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
             if (!tree_has_dependent_name_ref(*sub.tree))
                 (void)request_qualifying_classes(*sub.tree, st);
         }

@@ -1,0 +1,60 @@
+// A constraint that reads a static member of the class an alias names
+// (#3238): `milli::den` stayed undecided, so a constrained constructor
+// template counted as a conversion it is not, and `f<milli>` took the first
+// overload. A member the class lacks makes the atom false
+// ([temp.constr.atomic]/3).
+template <long N, long M = 1> struct ratio { static constexpr long num = N, den = M; };
+using milli = ratio<1, 1000>;
+
+template <class R, class P> struct Dur {
+    R r;
+    explicit Dur(R x) : r(x) {}
+    template <class R2, class P2>
+        requires (P2::num * P::den % (P2::den * P::num) == 0)
+    Dur(const Dur<R2, P2>& o) : r(o.r) {}
+    Dur(const Dur&) = default;
+};
+int pick(Dur<long, ratio<1>>) { return 1; }
+int pick(Dur<long long, ratio<1, 1000>>) { return 2; }
+
+template <class P, class P2> requires (P2::den <= P::den) int cmp(P, P2) { return 1; }
+template <class P, class P2> int cmp(P, P2) { return 2; }
+
+template <class T> struct Holder { using period = ratio<sizeof(T), 7>; };
+template <class T> requires (Holder<T>::period::num == 4) int nested() { return 1; }
+template <class T> int nested() { return 2; }
+template <class T> requires (T::period::num == 4) int member() { return 1; }
+template <class T> int member() { return 2; }
+
+template <class T> struct Same { using type = T; };
+template <class T> using Same_t = typename Same<T>::type;
+template <class T> requires (Same_t<T>::den == 1000) int reduced() { return 1; }
+template <class T> int reduced() { return 2; }
+
+struct Plain { static constexpr int v = 3; };
+struct Child : Plain {};
+using PlainAlias = Plain;
+using ChildAlias = Child;
+template <class P> requires (P::v == 3) int missing() { return 1; }
+template <class P> int missing() { return 2; }
+
+template <class P> struct W {
+    int g() requires (P::den > 10) { return 1; }
+    int g() { return 2; }
+};
+
+int main() {
+    Dur<long, milli> ms(3);
+    if (pick(ms) != 2) return 50;
+    ratio<1> one;
+    milli m;
+    if (cmp(one, m) != 2 || cmp(m, one) != 1) return 51;
+    if (cmp<ratio<1>, milli>(one, m) != 2) return 52;
+    if (nested<int>() != 1 || nested<char>() != 2) return 53;
+    if (member<Holder<int>>() != 1 || member<Holder<char>>() != 2) return 54;
+    if (reduced<milli>() != 1 || reduced<ratio<1>>() != 2) return 55;
+    if (missing<PlainAlias>() != 1 || missing<ChildAlias>() != 1) return 56;
+    if (missing<milli>() != 2 || missing<ratio<1>>() != 2) return 57;
+    if (W<milli>().g() != 1 || W<ratio<1>>().g() != 2) return 58;
+    return 42;
+}
