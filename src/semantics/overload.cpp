@@ -10184,7 +10184,10 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<const Declaration*>& raw,
                                 const Scope* scope);
 
-PickResult pick_best(const std::vector<const Declaration*>& functions,
+// Definition beside `function_constraints_equivalent`.
+void drop_members_hidden_by_derived(std::vector<const Declaration*>& functions, SymbolTable& st);
+
+PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
                       const Scope* scope,
@@ -10195,7 +10198,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       bool report_equal_sequences = false,
                       bool namespace_ambiguity_only = false) {
     PickResult none;
-    if (functions.empty()) return none;
+    if (all_functions.empty()) return none;
+    std::vector<const Declaration*> functions = all_functions;
+    drop_members_hidden_by_derived(functions, st);
     // time6 — one ranking, one spelling per node (canonical_name.h).
     canonical::SpellMemoScope spell_memo;
     // time7 — the ranking (deduction, constraints, on-demand folds) runs
@@ -12217,8 +12222,10 @@ static bool pinned_to_distinct_entities(const Node& a, const Node& b) {
     return false;
 }
 
+// `returns_too` false: the parameter-type-lists (and template heads) alone.
 bool function_param_lists_equal(const Declaration* a, const Declaration* b,
-                                const target::TargetInfo* ti = nullptr) {
+                                const target::TargetInfo* ti = nullptr,
+                                bool returns_too = true) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
     if (!tparam_kinds_match(a, b)) return false;
     auto get_pl = [](const Node& n) -> const Node* {
@@ -12305,7 +12312,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         // member — splitting it turned every `begin()` in a
         // range-for into an ambiguous call. Pre-existing, out of
         // scope here.
-        if (a->is_const_method == b->is_const_method
+        if (returns_too && a->is_const_method == b->is_const_method
             && is_definition(*a->ast_node) && is_definition(*b->ast_node)) {
             const Node* ra = a->ast_node->children[0].get();
             const Node* rb = b->ast_node->children[0].get();
@@ -12661,6 +12668,43 @@ bool function_constraints_equivalent(const Declaration* a,
         return !ra || types_equal_modulo_tparams(*ra, *rb, ma, mb);
     };
     return same_root(ca.head, cb.head) && same_root(ca.trailing, cb.trailing);
+}
+
+// [namespace.udecl]/14 — `using B::f;` brings the base's functions into the class, and
+// one with the parameter-type-list (top-level cv dropped), the cv and the constraints of a
+// member the class declares itself is hidden: no candidate, whatever its return type. A
+// ref-qualifier keeps two members apart only when both have one ([basic.scope.scope]/4).
+void drop_members_hidden_by_derived(std::vector<const Declaration*>& functions, SymbolTable& st) {
+    auto owner = [](const Declaration* d) -> const Declaration* {
+        const Scope* s = d ? d->owning_scope : nullptr;
+        while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+        return s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+    };
+    const Declaration* first = functions.empty() ? nullptr : owner(functions.front());
+    if (std::all_of(functions.begin(), functions.end(),
+                    [&](const Declaration* d) { return owner(d) == first; })) return;
+    auto derives = [&st](auto&& self, const Declaration* c, const Declaration* base, int depth) -> bool {
+        if (!c || depth > 16) return false;
+        for (const Declaration* b : concrete_member_bases(c, st, st.instance_registry()))
+            if (b && (b == base || self(self, b, base, depth + 1))) return true;
+        return false;
+    };
+    auto hides = [&](const Declaration* own, const Declaration* d) {
+        const Declaration *co = owner(own), *cd = owner(d);
+        if (!co || !cd || co == cd || !own->ast_node || !d->ast_node
+            || own->is_template != d->is_template || own->name != d->name
+            || own->is_const_method != d->is_const_method
+            || own->ast_node->is_volatile_method != d->ast_node->is_volatile_method) return false;
+        const MemberRefQual ro = member_ref_qual(own), rd = member_ref_qual(d);
+        return (ro == rd || ro == MemberRefQual::None || rd == MemberRefQual::None)
+            && function_param_lists_equal(own, d, &st.target_info(), /*returns_too=*/false)
+            && function_constraints_equivalent(own, d) && derives(derives, co, cd, 0);
+    };
+    const std::vector<const Declaration*> all = functions;
+    functions.erase(std::remove_if(functions.begin(), functions.end(), [&](const Declaration* d) {
+        return std::any_of(all.begin(), all.end(),
+                           [&](const Declaration* own) { return own && d && hides(own, d); });
+    }), functions.end());
 }
 
 void drop_forward_redeclarations(

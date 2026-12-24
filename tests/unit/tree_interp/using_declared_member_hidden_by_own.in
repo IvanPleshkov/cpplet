@@ -1,0 +1,64 @@
+// [namespace.udecl]/14: of the functions `using B::f;` brings in, one with the
+// parameter-type-list, the cv and the constraints of a member the class declares itself is
+// hidden and no candidate - whatever its return type. The `const` of a parameter passed by
+// value is no part of the list ([dcl.fct]/5), and a ref-qualifier keeps two members apart only
+// when both have one ([basic.scope.scope]/4).
+struct C {}; int gi;
+struct B {
+    template <class T> int a(T) && { return 1; }
+    template <class T> int b(const T) { return 1; }
+    template <class T> int c(T*) { return 1; }
+    template <class T> long d(T) { return 1; }
+    template <class T> int e(T) & { return 1; }
+    template <class T> int e(T) && { return 3; }
+    template <class T> int g(T) const { return 1; }
+    template <class T> int h(T) requires (sizeof(T) == 1) { return 1; }
+    template <class T, class U> int k(T, U) { return 1; }
+    int m(int) { return 1; } int m(int) const { return 3; }
+    int n(const char*) { return 1; } int n(char) { return 3; }
+    int operator+(int) { return 1; } template <class T> int operator()(T) { return 1; }
+};
+struct D : B {
+    using B::a; template <class T> int a(const T) { return 2; }
+    using B::b; template <class T> int b(T) { return 2; }
+    using B::c; template <class T> int c(T* const) { return 2; }
+    using B::d; template <class T> int d(T) { return 2; }
+    using B::e; template <class T> int e(const T) & { return 2; }
+    using B::g; template <class T> int g(const T) { return 2; }
+    using B::h; template <class T> int h(const T) { return 2; }
+    using B::k; template <class U, class V> int k(const U, const V) { return 2; }
+    using B::m; int m(const int) { return 2; }
+    using B::n; int n(const char* const) { return 2; }
+    using B::operator+; int operator+(const int) { return 2; }
+    using B::operator(); template <class T> int operator()(const T) { return 2; }
+    int inside() { return b(1) * 10 + d(1); }
+};
+struct E : D { using D::b; template <class T> int b(const T) { return 4; } using D::m; int m(char) { return 4; } };
+template <class T> struct TB { int f(T) { return 1; } template <class U> int g(U, T) { return 1; } };
+template <class T> struct TD : TB<T> {
+    using TB<T>::f; int f(const T) { return 2; }
+    using TB<T>::g; template <class U> int g(const U, const T) { return 2; }
+};
+template <class T, class = decltype(T().b(1))> int has(int) { return 1; }
+template <class T> int has(long) { return 0; }
+
+int main() {
+    D o; const D co{}; E oe;
+    if (static_cast<D&&>(o).a(C{}) != 2 || D().a(1) != 2 || o.a(1) != 2) return 50;
+    if (o.b(1) != 2 || D().b(C{}) != 2) return 51;
+    if (o.c(&gi) != 2) return 52;
+    if (o.d(1) != 2) return 53;
+    if (o.e(1) != 2 || D().e(1) != 3) return 54;
+    if (o.g(1) != 2 || co.g(1) != 1) return 55;
+    if (o.h(1) != 2) return 56;
+    if (o.k(1, 'c') != 2) return 57;
+    if (o.m(1) != 2 || co.m(1) != 3) return 58;
+    if (o.n("x") != 2 || o.n('c') != 3) return 59;
+    if (o + 1 != 2) return 60;
+    if (o(1) != 2) return 61;
+    if (o.inside() != 22) return 62;
+    if (oe.b(1) != 4 || oe.m('c') != 4 || oe.m(1) != 2) return 63;
+    TD<int> t; if (t.f(1) != 2 || t.g('c', 1) != 2) return 64;
+    if (has<D>(0) != 1 || sizeof(o.d(1)) != sizeof(int)) return 65;
+    return 42;
+}
