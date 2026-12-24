@@ -93,6 +93,9 @@ inline bool follows_operand_with_raw_list(const Node& p, std::size_t i) {
                  || n->kind == NodeKind::BracketGroup || n->kind == NodeKind::Block
                  || n->kind == NodeKind::InitList)) n = peek(p, i, --off);
     if (closes_list(n)) return true;
+    // `requires { … } + 1`, `requires (T t) { … } - 1`: the
+    // requires-expression is not folded yet.
+    if (off != -1 && is_kw(n, KeywordId::Requires)) return true;
     return n && n->kind == NodeKind::NameRef
         && operand_waits_for_list(p, index_alive_offset(p, i, off));
 }
