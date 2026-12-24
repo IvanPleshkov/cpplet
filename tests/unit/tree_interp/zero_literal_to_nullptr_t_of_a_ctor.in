@@ -1,0 +1,36 @@
+// `0` converts to `std::nullptr_t` ([conv.ptr]/1), for a constructor as for a function,
+// and to a class made from one: `V x{0};` takes the `std::initializer_list<C>`.
+#include <cstddef>
+#include <initializer_list>
+struct C { int k; C(decltype(nullptr)) : k(7) { } };
+struct R { int k; R(const std::nullptr_t&) : k(8) { } };
+struct E { int k; explicit E(std::nullptr_t) : k(9) { } };
+struct I { int k; I(std::nullptr_t) : k(1) { } I(int) : k(2) { } };
+struct V { int n; V(int) : n(0) { } V(std::initializer_list<C> l) : n((int)l.size()) { } };
+struct W { int n; W(std::initializer_list<C> l) : n((int)l.size()) { } };
+int f(C c) { return c.k; } int f(...) { return 1; }
+template <class T> int g(T, std::nullptr_t) { return 3; }
+C ret() { return 0; }
+struct M { C c; M() : c(0) { } };
+int main() {
+    V a{0}; if (a.n != 1) return 50;
+    V b{0, 0}; if (b.n != 2) return 51;
+    V c = {0}; if (c.n != 1) return 52;
+    int i = 0; V d{i}; if (d.n != 0) return 53;
+    V e{1}; if (e.n != 0) return 54;
+    V z{false}; if (z.n != 0) return 55;
+    W h{0, nullptr}; if (h.n != 2) return 56;
+    C j(0); if (j.k != 7) return 57;
+    C k = 0; if (k.k != 7) return 58;
+    C l{0}; if (l.k != 7) return 59;
+    if (f(0) != 7 || f(i) != 1) return 60;
+    if (g(1, 0) != 3) return 61;
+    if (ret().k != 7 || M().c.k != 7) return 62;
+    R r(0); if (r.k != 8) return 63;
+    E x(0); if (x.k != 9) return 64;
+    I y(0); if (y.k != 2) return 65;
+    I n(nullptr); if (n.k != 1) return 66;
+    C* p = new C(0); if (p->k != 7) return 67; delete p;
+    C q[2] = {0, nullptr}; if (q[0].k != 7) return 68;
+    return 42;
+}

@@ -3155,6 +3155,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 if (made == BindingAnswer::Refuses) s = -1;
                 else if (made == BindingAnswer::Binds && s < 0) s = 0;
             }
+            // `0` converts to `std::nullptr_t` as it does to a pointer ([conv.ptr]/1).
+            if (s < 0 && veto && veto->zero_literal(i) && m->params[i + 1]
+                && is_nullptr_t_type_ast(param_type_ast_peeled(*m->params[i + 1])))
+                s = 30;
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.

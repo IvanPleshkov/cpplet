@@ -9684,6 +9684,12 @@ int rank_template_candidate(const Declaration& cand,
                                  /*allow_udc=*/true, cat);
             r = decided_standard_rank(r, *args[arg_i], *rank_arg, cat, *sub.tree, st, scope,
                                      param_scope);
+            // `std::nullptr_t`, or a class made from a pointer, as for a function.
+            if (r == kRankIncompat && ast_helpers::is_zero_literal(*args[arg_i])) {
+                r = conversion_rank(*nullptr_t_builtin_node(), *rank_param, st, scope, param_scope,
+                                     /*allow_udc=*/true, cat);
+                if (r != kRankIncompat && r < kRankConversion) r = kRankConversion;
+            }
             // Trait-member-typed param fallback: substituting
             // `typename C<T>::member` doesn't reduce the
             // QualifiedName to its underlying type, so the
@@ -12148,6 +12154,15 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
         }
         const NodePtr source = infer_operand_type(arg, st, scope, registry);
         if (!source) return std::nullopt;
+        // `0` where the constructor takes a `std::nullptr_t`, a temporary for a reference.
+        if (ast_helpers::is_zero_literal(arg)) {
+            const bool binds = param->kind != NodeKind::ReferenceType || param->punct_id == PunctuatorId::LogicalAnd
+                || (!param->children.empty() && (top_cv_quals(*param->children[0]) & kCvConst) != 0);
+            const Node* const value = param->kind == NodeKind::ReferenceType && !param->children.empty()
+                ? param->children[0].get() : param;
+            const Node* const core = list_type_core(value, st, ctor->owning_scope, registry);
+            if (core && core->kind == NodeKind::BuiltinType && core->keyword_id == KeywordId::Nullptr) return binds;
+        }
         // `0` where the constructor takes a pointer.
         const Node* const null = null_pointer_constant_for(arg, *param, st, ctor->owning_scope, registry)
             ? nullptr_t_builtin_node() : nullptr;

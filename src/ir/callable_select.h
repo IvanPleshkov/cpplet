@@ -493,6 +493,8 @@ struct BindingVeto {
     // Is argument `arg_idx`, an integer, known not to be the literal `0`? Then
     // no pointer takes it ([conv.ptr]/1).
     virtual bool never_null(std::size_t) const { return false; }
+    // Is the argument a zero literal, a null pointer constant ([conv.ptr]/1)?
+    virtual bool zero_literal(std::size_t) const { return false; }
     // Is user parameter `arg_idx` of constructor `ctor` a class, or a
     // reference to one, that a converting constructor of its own, a template
     // included, makes from argument `arg_idx` ([over.ics.user])? The scorer
