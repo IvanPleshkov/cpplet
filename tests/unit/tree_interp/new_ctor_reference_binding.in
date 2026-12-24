@@ -1,0 +1,72 @@
+// [dcl.init.ref]/5 decides between `O(int&&)` and `O(const int&)` wherever a
+// constructor is chosen: `new`, placement new, a base, a delegation, a member,
+// a lambda body, and for a parameter spelled through an alias (#2282).
+#include <new>
+struct O {
+    int v;
+    O(int&&) : v(50) {}
+    O(const int&) : v(42) {}
+};
+using IntRR = int&&;
+struct Alias {
+    int v;
+    Alias(IntRR) : v(50) {}
+    Alias(const int&) : v(42) {}
+};
+struct Base : O { Base(int i) : O(i) {} };
+struct Deleg {
+    int v;
+    Deleg(int&&) : v(50) {}
+    Deleg(const int&) : v(42) {}
+    Deleg(int i, int) : Deleg(i) {}
+};
+struct Member {
+    O o;
+    Member(int i) : o(i) {}
+};
+struct Dflt {
+    int k = 1;
+    O o = O(k);
+    O q{k};
+};
+struct BB { int b = 1; };
+struct DD : BB {};
+struct Slice {
+    int v;
+    Slice(BB&) : v(50) {}
+    Slice(BB) : v(42) {}
+};
+
+int main() {
+    int i = 1;
+    O* p = new O(i);
+    if (p->v != 42) return 51;
+    O* q = new O{i};
+    if (q->v != 42) return 52;
+    alignas(O) unsigned char room[sizeof(O)];
+    O* r = new (room) O(i);
+    if (r->v != 42) return 53;
+    O* t = new O(1);
+    if (t->v != 50) return 54;
+    delete p;
+    delete q;
+    delete t;
+    if (Base(i).v != 42) return 55;
+    if (Deleg(i, 1).v != 42) return 56;
+    if (Member(i).o.v != 42) return 57;
+    Alias a(i);
+    if (a.v != 42) return 58;
+    auto byref = [&] { return O(i).v; };
+    if (byref() != 42) return 59;
+    auto local = [&] { O o(i); return o.v; };
+    if (local() != 42) return 60;
+    auto copy = [i] { O o(i); return o.v; };
+    if (copy() != 42) return 61;
+    Dflt n;
+    if (n.o.v != 42 || n.q.v != 42) return 62;
+    const DD d;
+    Slice* s = new Slice(d);
+    if (s->v != 42) return 63;
+    delete s;
+    return 42;
+}
