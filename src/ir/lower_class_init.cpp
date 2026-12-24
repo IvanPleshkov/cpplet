@@ -5651,8 +5651,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             // bind a const xvalue either ([dcl.init.ref]/5).
             if (i == 0 && first_arg_cat == InitCategory::Rvalue) continue;
             const Node* a = args_holder.children[i].get();
+            // An enumerator is a prvalue ([expr.prim.id.unqual]/3).
             if (!a || (a->kind != NodeKind::NameRef
-                       && a->kind != NodeKind::QualifiedName)) {
+                       && a->kind != NodeKind::QualifiedName)
+                || !value_category::is_lvalue_expr_shape(*a)) {
                 continue;
             }
             if (pd->children.empty() || !pd->children[0]) continue;

@@ -1,0 +1,83 @@
+// The name of an enumerator is a prvalue ([expr.prim.id.unqual]/3), so a
+// parameter `const T&&` of a constructor template takes it. A variable of
+// the enumeration is an lvalue and is left to the other constructor.
+enum struct E { a, b };
+enum U { u0, u1 };
+struct C { C(E) {} C(U) {} };
+struct H { enum K { k0, k1 }; static constexpr E held = E::b; };
+struct D { D(H::K) {} D(E) {} };
+
+struct M {
+    int n;
+    template <class T> M(const T&&) : n(1) {}
+    M(C) : n(2) {}
+};
+struct N {
+    int n;
+    template <class T> N(const T&&) : n(1) {}
+    N(D) : n(2) {}
+};
+struct P {
+    int n;
+    template <class T> P(int, const T&&) : n(1) {}
+    P(int, C) : n(2) {}
+};
+struct F {
+    int n;
+    template <class T> F(T&&) : n(1) {}
+    F(C) : n(2) {}
+};
+struct I : M { using M::M; };
+struct Member { M m; Member() : m(E::a) {} };
+struct Default { M m = u1; };
+
+int take(const M& m) { return m.n; }
+int take_value(M m) { return m.n; }
+M make() { return E::b; }
+template <E V> int of_parameter() { return M(V).n; }
+template <class T> int in_template() { return M(T::a).n; }
+
+int main() {
+    if (M(E::a).n != 1) return 50;
+    if (M{E::a}.n != 1) return 51;
+    if (M((E::a)).n != 1) return 52;
+    if (M(u1).n != 1) return 53;
+    M copy = E::b;
+    if (copy.n != 1) return 54;
+    M direct(u0);
+    if (direct.n != 1) return 55;
+    M* p = new M(E::a);
+    const int made = p->n;
+    delete p;
+    if (made != 1) return 56;
+    if (take(E::a) != 1) return 57;
+    if (take_value(u0) != 1) return 58;
+    if (make().n != 1) return 59;
+    if (Member().m.n != 1) return 60;
+    if (Default().m.n != 1) return 61;
+    if (N(H::k1).n != 1) return 62;
+    if (P(0, E::b).n != 1) return 63;
+    if (I(E::a).n != 1) return 64;
+    if (of_parameter<E::b>() != 1) return 65;
+    if (in_template<E>() != 1) return 66;
+    {
+        using enum E;
+        if (M(b).n != 1) return 67;
+    }
+    if (F(E::a).n != 1) return 68;
+    // Lvalues.
+    E e = E::a;
+    const U u = u1;
+    E& r = e;
+    constexpr E ce = E::b;
+    if (M(e).n != 2) return 69;
+    if (M(u).n != 2) return 70;
+    if (M(r).n != 2) return 71;
+    if (M(ce).n != 2) return 72;
+    if (N(H::held).n != 2) return 73;
+    if (P(0, e).n != 2) return 74;
+    // Rvalues of a variable.
+    if (M(static_cast<E&&>(e)).n != 1) return 75;
+    if (M(E(e)).n != 1) return 76;
+    return 42;
+}
