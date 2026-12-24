@@ -7881,7 +7881,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         if (!c || c->kind != NodeKind::NameRef) continue;
         // Find the binding's Declaration in scope so we can
         // register the IR Variable in `var_map_` keyed by it.
-        Declaration* decl = nullptr;
+        const Declaration* decl = nullptr;
         if (current_scope_) {
             const auto* hit = current_scope_->find_direct(c->text);
             if (hit) {
@@ -7890,6 +7890,10 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
                 }
             }
         }
+        // A coroutine's flattened block leaves its statements in the block
+        // around it, whose scope does not hold the names.
+        if (!decl && c->resolved_decl && c->resolved_decl->ast_node == &n)
+            decl = c->resolved_decl;
         // Element type comes from the source: own-field type for
         // class, element type for array.
         TypePtr elem_type = nullptr;
