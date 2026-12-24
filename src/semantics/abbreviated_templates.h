@@ -30,6 +30,13 @@ class SymbolTable;
 // as an ordinary template.
 void abbreviate_function_templates(SymbolTable& st, Node& root);
 
+// `template<class...>` and `template<template<class> class...>`: the pack of
+// a template declaration or of a lambda gets the name `__tpack<position>`, as
+// the parser names an unnamed value parameter `__nttpN`. What an argument is
+// bound to, and with it the identity of the specialization ([temp.type]/1), is
+// kept by name. Runs before out-of-line definitions are merged.
+void name_unnamed_parameter_packs(SymbolTable& st, Node& root);
+
 // #2723 — the other placeholder positions: a `C auto` / `C
 // decltype(auto)` typing a VarDecl or a FuncDef / FuncDecl return is
 // rewritten to the bare `auto` (`BuiltinType auto`) whose ONE child is

@@ -1,0 +1,52 @@
+// [temp.type]/1: the arguments of an unnamed template parameter pack say which
+// specialization it is, for a function, a member, a class and a variable.
+template <class...> struct X { static inline int n = 0; static int s() { return ++n; } int size() const; };
+template <class... A> int X<A...>::size() const { return sizeof...(A); }
+template <class T, class...> struct Y { static inline int n = 0; static int s() { return ++n; } };
+template <template <class...> class...> struct Z { static inline int n = 0; static int s() { return ++n; } };
+template <class...> int w() { static int n = 0; return ++n; }
+template <template <class...> class...> int t() { static int n = 0; return ++n; }
+template <class T, class...> int u(T) { static int n = 0; return ++n; }
+template <class...> int later();                       // named by the definition only
+template <class... A> int later() { static int n = 10 * sizeof...(A); return ++n; }
+template <class... A> int before();                    // … and by the declaration only
+template <class...> int before() { static int n = 0; return ++n; }
+template <class...> int sp() { return 1; }
+template <> int sp<int>() { return 2; }
+struct M {
+    template <class...> int m() { static int n = 0; return ++n; }
+    template <class...> static int sm() { static int n = 0; return ++n; }
+};
+template <class...> inline int v = 0;
+template <class... A> int through() { return w<A..., A...>() * 10 + w<A..., long>(); }
+template <class...> using V = void;
+template <class T, class = void> constexpr bool has_x = false;
+template <class T> constexpr bool has_x<T, V<decltype(T::x)>> = true;
+struct WithX { int x; };
+
+int main() {
+    if (X<>::s() != 1 || X<int>::s() != 1 || X<int, int>::s() != 1 || X<int>::s() != 2) return 50;
+    if (X<int, char>().size() != 2 || X<>().size() != 0) return 51;
+    if (Y<int>::s() != 1 || Y<int, int>::s() != 1 || Y<int, int, char>::s() != 1 || Y<int, int>::s() != 2) return 52;
+    if (Z<>::s() != 1 || Z<X>::s() != 1 || Z<X, Y>::s() != 1 || Z<X>::s() != 2) return 53;
+    if (w<>() != 1) return 54;
+    if (w<int>() != 1) return 55;
+    if (w<int, int>() != 1) return 56;
+    if (w<int>() != 2) return 57;
+    if (&w<int> == &w<char> || &w<int> != &w<int>) return 58;
+    if (t<>() != 1 || t<X>() != 1 || t<X, Y>() != 1 || t<X>() != 2) return 59;
+    if (u(1) != 1 || u<int>(1) != 2 || u<int, int>(1) != 1 || u<int, char>(1) != 1) return 60;
+    if (later<int>() != 11 || later<int, int>() != 21 || later<int>() != 12) return 61;
+    if (before<int>() != 1 || before<char>() != 1 || before<int>() != 2) return 62;
+    if (sp<>() != 1 || sp<int>() != 2 || sp<int, int>() != 1) return 63;
+    M m;
+    if (m.m<>() != 1 || m.m<int>() != 1 || m.m<char>() != 1 || m.m<int>() != 2) return 64;
+    if (M::sm<>() != 1 || M::sm<int>() != 1 || M::sm<char>() != 1 || M::sm<int>() != 2) return 65;
+    v<int> = 5; v<> = 6;
+    if (v<int> != 5 || v<> != 6 || v<int, int> != 0) return 66;
+    if (through<short>() != 11 || through<short, short>() != 11 || through<short>() != 22) return 67;
+    if (has_x<int> || !has_x<WithX>) return 68;
+    auto l = []<class...>(auto x) { static int n = 0; return ++n + x; };
+    if (l(1) != 2 || l.operator()<int>(1) != 2 || l.operator()<int, int>(1) != 2 || l.operator()<int>(1) != 3) return 69;
+    return 42;
+}

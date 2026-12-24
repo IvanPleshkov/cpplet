@@ -148,6 +148,114 @@
     (Methods ~std::__make_unsigned_by_size<wchar_t> ~std::make_unsigned<wchar_t>))
   (Class std::__make_unsigned_by_size<wchar_t>
     (Methods ~std::__make_unsigned_by_size<wchar_t>))
+  (Class std::common_type<int, double>
+    (Methods ~std::common_type<int, double>))
+  (Class std::common_type<double, int>
+    (Methods ~std::common_type<double, int>))
+  (Class std::common_type<int, float>
+    (Methods ~std::common_type<int, float>))
+  (Class std::common_type<float, int>
+    (Methods ~std::common_type<float, int>))
+  (Class std::common_type<int, long int>
+    (Methods ~std::common_type<int, long int>))
+  (Class std::common_type<long int, int>
+    (Methods ~std::common_type<long int, int>))
+  (Class std::common_type<int, long long int>
+    (Methods ~std::common_type<int, long long int>))
+  (Class std::common_type<long long int, int>
+    (Methods ~std::common_type<long long int, int>))
+  (Class std::common_type<int, unsigned int>
+    (Methods ~std::common_type<int, unsigned int>))
+  (Class std::common_type<unsigned int, int>
+    (Methods ~std::common_type<unsigned int, int>))
+  (Class std::common_type<int, unsigned long int>
+    (Methods ~std::common_type<int, unsigned long int>))
+  (Class std::common_type<unsigned long int, int>
+    (Methods ~std::common_type<unsigned long int, int>))
+  (Class std::common_type<int, unsigned long long int>
+    (Methods ~std::common_type<int, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, int>
+    (Methods ~std::common_type<unsigned long long int, int>))
+  (Class std::common_type<long int, double>
+    (Methods ~std::common_type<long int, double>))
+  (Class std::common_type<double, long int>
+    (Methods ~std::common_type<double, long int>))
+  (Class std::common_type<long int, float>
+    (Methods ~std::common_type<long int, float>))
+  (Class std::common_type<float, long int>
+    (Methods ~std::common_type<float, long int>))
+  (Class std::common_type<long int, long long int>
+    (Methods ~std::common_type<long int, long long int>))
+  (Class std::common_type<long long int, long int>
+    (Methods ~std::common_type<long long int, long int>))
+  (Class std::common_type<long int, unsigned long int>
+    (Methods ~std::common_type<long int, unsigned long int>))
+  (Class std::common_type<unsigned long int, long int>
+    (Methods ~std::common_type<unsigned long int, long int>))
+  (Class std::common_type<long int, unsigned long long int>
+    (Methods ~std::common_type<long int, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, long int>
+    (Methods ~std::common_type<unsigned long long int, long int>))
+  (Class std::common_type<long long int, double>
+    (Methods ~std::common_type<long long int, double>))
+  (Class std::common_type<double, long long int>
+    (Methods ~std::common_type<double, long long int>))
+  (Class std::common_type<long long int, float>
+    (Methods ~std::common_type<long long int, float>))
+  (Class std::common_type<float, long long int>
+    (Methods ~std::common_type<float, long long int>))
+  (Class std::common_type<long long int, unsigned long long int>
+    (Methods ~std::common_type<long long int, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, long long int>
+    (Methods ~std::common_type<unsigned long long int, long long int>))
+  (Class std::common_type<unsigned int, double>
+    (Methods ~std::common_type<unsigned int, double>))
+  (Class std::common_type<double, unsigned int>
+    (Methods ~std::common_type<double, unsigned int>))
+  (Class std::common_type<unsigned int, float>
+    (Methods ~std::common_type<unsigned int, float>))
+  (Class std::common_type<float, unsigned int>
+    (Methods ~std::common_type<float, unsigned int>))
+  (Class std::common_type<unsigned int, long int>
+    (Methods ~std::common_type<unsigned int, long int>))
+  (Class std::common_type<long int, unsigned int>
+    (Methods ~std::common_type<long int, unsigned int>))
+  (Class std::common_type<unsigned int, long long int>
+    (Methods ~std::common_type<unsigned int, long long int>))
+  (Class std::common_type<long long int, unsigned int>
+    (Methods ~std::common_type<long long int, unsigned int>))
+  (Class std::common_type<unsigned int, unsigned long int>
+    (Methods ~std::common_type<unsigned int, unsigned long int>))
+  (Class std::common_type<unsigned long int, unsigned int>
+    (Methods ~std::common_type<unsigned long int, unsigned int>))
+  (Class std::common_type<unsigned int, unsigned long long int>
+    (Methods ~std::common_type<unsigned int, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, unsigned int>
+    (Methods ~std::common_type<unsigned long long int, unsigned int>))
+  (Class std::common_type<unsigned long int, double>
+    (Methods ~std::common_type<unsigned long int, double>))
+  (Class std::common_type<double, unsigned long int>
+    (Methods ~std::common_type<double, unsigned long int>))
+  (Class std::common_type<unsigned long int, float>
+    (Methods ~std::common_type<unsigned long int, float>))
+  (Class std::common_type<float, unsigned long int>
+    (Methods ~std::common_type<float, unsigned long int>))
+  (Class std::common_type<unsigned long int, unsigned long long int>
+    (Methods ~std::common_type<unsigned long int, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, unsigned long int>
+    (Methods ~std::common_type<unsigned long long int, unsigned long int>))
+  (Class std::common_type<unsigned long long int, double>
+    (Methods ~std::common_type<unsigned long long int, double>))
+  (Class std::common_type<double, unsigned long long int>
+    (Methods ~std::common_type<double, unsigned long long int>))
+  (Class std::common_type<unsigned long long int, float>
+    (Methods ~std::common_type<unsigned long long int, float>))
+  (Class std::common_type<float, unsigned long long int>
+    (Methods ~std::common_type<float, unsigned long long int>))
+  (Class std::common_type<float, double>
+    (Methods ~std::common_type<float, double>))
+  (Class std::common_type<double, float>
+    (Methods ~std::common_type<double, float>))
   (Class std::__invoke_detail::call<1>
     (Methods ~std::__invoke_detail::call<1>))
   (Class std::__invoke_detail::call<2>
@@ -2172,6 +2280,276 @@
   (Function std::__make_unsigned_by_size<wchar_t>::~std::__make_unsigned_by_size<wchar_t>
     (Returns (Void))
     (Param this (Pointer (Struct std::__make_unsigned_by_size<wchar_t>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, double>::~std::common_type<int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, int>::~std::common_type<double, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, float>::~std::common_type<int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, int>::~std::common_type<float, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, long int>::~std::common_type<int, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, int>::~std::common_type<long int, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, long long int>::~std::common_type<int, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, int>::~std::common_type<long long int, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, unsigned int>::~std::common_type<int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, int>::~std::common_type<unsigned int, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, unsigned long int>::~std::common_type<int, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, int>::~std::common_type<unsigned long int, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<int, unsigned long long int>::~std::common_type<int, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<int, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, int>::~std::common_type<unsigned long long int, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, double>::~std::common_type<long int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, long int>::~std::common_type<double, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, float>::~std::common_type<long int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, long int>::~std::common_type<float, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, long long int>::~std::common_type<long int, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, long int>::~std::common_type<long long int, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, unsigned long int>::~std::common_type<long int, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, long int>::~std::common_type<unsigned long int, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, unsigned long long int>::~std::common_type<long int, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, long int>::~std::common_type<unsigned long long int, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, double>::~std::common_type<long long int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, long long int>::~std::common_type<double, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, float>::~std::common_type<long long int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, long long int>::~std::common_type<float, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, unsigned long long int>::~std::common_type<long long int, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, long long int>::~std::common_type<unsigned long long int, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, double>::~std::common_type<unsigned int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, unsigned int>::~std::common_type<double, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, float>::~std::common_type<unsigned int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, unsigned int>::~std::common_type<float, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, long int>::~std::common_type<unsigned int, long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long int, unsigned int>::~std::common_type<long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, long long int>::~std::common_type<unsigned int, long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<long long int, unsigned int>::~std::common_type<long long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<long long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, unsigned long int>::~std::common_type<unsigned int, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, unsigned int>::~std::common_type<unsigned long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned int, unsigned long long int>::~std::common_type<unsigned int, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned int, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, unsigned int>::~std::common_type<unsigned long long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, double>::~std::common_type<unsigned long int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, unsigned long int>::~std::common_type<double, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, float>::~std::common_type<unsigned long int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, unsigned long int>::~std::common_type<float, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long int, unsigned long long int>::~std::common_type<unsigned long int, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long int, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, unsigned long int>::~std::common_type<unsigned long long int, unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, double>::~std::common_type<unsigned long long int, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, unsigned long long int>::~std::common_type<double, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<unsigned long long int, float>::~std::common_type<unsigned long long int, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<unsigned long long int, float>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, unsigned long long int>::~std::common_type<float, unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::common_type<float, double>::~std::common_type<float, double>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<float, double>)))
+    (Body
+      (Block)))
+  (Function std::common_type<double, float>::~std::common_type<double, float>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::common_type<double, float>)))
     (Body
       (Block)))
   (Function std::__invoke_detail::call<1>::~std::__invoke_detail::call<1>

@@ -428,6 +428,28 @@ void unconstrain_placeholders_walk(Node& n) {
 
 }  // namespace
 
+void name_unnamed_parameter_packs(SymbolTable& st, Node& root) {
+    if (root.kind == NodeKind::TemplateDecl || root.kind == NodeKind::LambdaExpr) {
+        for (const auto& list : root.children) {
+            if (!list || list->kind != NodeKind::TemplateParamList) continue;
+            for (std::size_t i = 0; i < list->children.size(); ++i) {
+                Node* const p = list->children[i].get();
+                if (!p || !p->is_pack || ast_helpers::template_param_name_node(*p)) continue;
+                const std::size_t slot = p->kind == NodeKind::TemplateTypeParam ? 0 : 1;
+                if ((p->kind != NodeKind::TemplateTypeParam && p->kind != NodeKind::TemplateTemplateParam)
+                    || p->children.size() != slot)
+                    continue;
+                NodePtr name = make_name_ref(st.intern("__tpack" + std::to_string(i)), *p);
+                name->is_dependent = false;   // as written: `mark_dependent_names` decides
+                name->tu_order = p->tu_order;
+                p->children.push_back(std::move(name));
+            }
+        }
+    }
+    for (auto& c : root.children)
+        if (c) name_unnamed_parameter_packs(st, *c);
+}
+
 void unconstrain_declared_placeholders(Node& root) {
     unconstrain_placeholders_walk(root);
 }
