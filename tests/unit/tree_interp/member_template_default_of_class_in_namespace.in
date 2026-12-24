@@ -1,0 +1,21 @@
+// #3262 - `O<T>::M<char>` with `class W = T`, in a function or a class template
+// of a namespace: the default is the argument each instance has.
+namespace c {
+template <class T> struct O { template <class U, class W = T> struct M { static constexpr int v = sizeof(W); using type = W; static constexpr int w = 3; }; };
+template <class T> int f() { return O<T>::template M<char>::v; }
+template <class T> int g() { typename O<T>::template M<char>::type x = {}; return sizeof(x); }
+template <class T> int h() { return O<T>::template M<char>::w; }
+template <class T> int i() { return O<T *>::template M<char>::v; }
+template <class T> struct Z { static constexpr int v = O<T>::template M<char>::v; int q[O<T>::template M<char>::v]; };
+template <class W> int j() { return O<W>::template M<char>::v; }
+}
+int main() {
+  if (c::f<long>() != sizeof(long)) return 50;
+  if (c::g<long>() != sizeof(long)) return 51;
+  if (c::h<long>() != 3) return 52;
+  if (c::i<char>() != sizeof(char *)) return 53;
+  if (c::Z<short>::v != 2) return 54;
+  if (sizeof(c::Z<short>) != 8) return 55;
+  if (c::j<long>() != sizeof(long)) return 56;
+  return 42;
+}

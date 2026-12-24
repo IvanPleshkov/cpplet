@@ -8558,6 +8558,26 @@ bool names_another_template(const Node& tid, const Node& template_decl,
     return named && own && named != own && named->name == own->name;
 }
 
+// `c::`, for a qualifier `O<int>::M<char>` whose `O` is a template of the
+// namespace `c`: the key of a member of an instance starts with it.
+std::string namespace_of_qualifier(const Node& qualifier) {
+    const Node* first = &qualifier;
+    while ((first->kind == NodeKind::QualifiedName || first->kind == NodeKind::TemplateId)
+           && !first->children.empty() && first->children[0]) {
+        first = first->children[0].get();
+    }
+    std::string out;
+    const Declaration* d = first->resolved_decl;
+    if (!d || d->kind != DeclKind::Type) return out;
+    for (const Scope* s = d->owning_scope; s && s->kind == ScopeKind::Namespace;
+         s = s->parent) {
+        if (s->name.empty()) return {};
+        out.insert(0, "::");
+        out.insert(0, std::string(s->name));
+    }
+    return out;
+}
+
 // Apply every collected specialization whose qualifier spells the same
 // canonical name as this instance. Runs BEFORE `register_declaration`:
 // splicing afterwards would leave the bodiless declaration's
@@ -8592,6 +8612,8 @@ void apply_member_specializations(SymbolTable& st,
             std::string key;
             return spell_with_st(qualifier, key, st)
                    && (key == canonical
+                       || (member_of_instance
+                           && namespace_of_qualifier(qualifier) + key == canonical)
                        || (key == bare && !member_of_instance
                            && !names_another_template(qualifier,
                                                       template_decl, st)));

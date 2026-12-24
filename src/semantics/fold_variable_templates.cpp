@@ -1941,6 +1941,12 @@ NodePtr named_through_class(const Node& qname) {
     return read;
 }
 
+bool may_name_unplaced_specialization(const Node& head, const Node& primary_tdecl,
+                                      const TargetMaps& maps);
+
+bool only_defaults_wait(const Node& head, const Node& primary_tdecl,
+                        const TargetMaps& maps);
+
 // `head_with_class_defaults` for a use of `primary_tdecl` (#3262).
 NodePtr with_class_defaults(const Node& head, const Node& primary_tdecl,
                             const TargetMaps& maps) {
@@ -3583,6 +3589,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         qualified->children.push_back(std::move(value));
         return qualified;
     }
+    if (may_name_unplaced_specialization(head, *primary_tdecl, maps)) return nullptr;
     if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
         return inline_value_alias_expr(*full, loc_from, maps);
     }
@@ -4113,10 +4120,125 @@ SameArguments compare_template_arguments(const Node& primary_tdecl,
                 || !canonical::spell(*b[k], sb, ti)) {
                 return SameArguments::Undecided;
             }
-            if (sa != sb) return SameArguments::No;
+            if (sa != sb) {
+                // A default that still names a parameter of the class around.
+                return any_dependent_name_ref(*a[k]) || any_dependent_name_ref(*b[k])
+                    ? SameArguments::Undecided : SameArguments::No;
+            }
         }
     }
     return SameArguments::Yes;
+}
+
+// The template-id of step `k` of `path`, a member of the class the steps before
+// it name: with the arguments it leaves to defaults written out as that class
+// has them, `O<int>::M<char>` as `O<int>::M<char, int>` for
+// `template <class U, class W = T> struct M;`. As written when no default names
+// that class, or the class is not known.
+NodePtr step_with_class_defaults(const std::vector<PathStep>& path, std::size_t k,
+                                 const Node& tdecl, const TargetMaps& maps) {
+    NodePtr named = deep_copy(*path[k].tid);
+    if (named->children[0]->kind == NodeKind::NameRef && k > 0) {
+        auto through = std::make_unique<Node>();
+        through->kind = NodeKind::QualifiedName;
+        through->start_loc = named->start_loc;
+        through->end_loc = named->end_loc;
+        for (std::size_t i = 0; i < k; ++i) {
+            const Node* step = path[i].tid ? path[i].tid : path[i].node;
+            if (!step) return named;
+            if (path[i].tid && step->children[0]->kind == NodeKind::QualifiedName)
+                through->children.clear();              // it spells the steps before
+            through->children.push_back(deep_copy(*step));
+        }
+        through->children.push_back(std::move(named->children[0]));
+        named->children[0] = std::move(through);
+    }
+    NodePtr full = with_class_defaults(*named, tdecl, maps);
+    return full ? std::move(full) : std::move(named);
+}
+
+// `compare_template_arguments` for `use` and `spec` as written and with the
+// defaults of the class around written out. That needs both: `M<char>` with a
+// default that is left on both sides has the same arguments in one class.
+SameArguments compare_completed_arguments(const Node& tdecl, const Node& use, const Node& spec,
+                                          const Node& full_use, const Node& full_spec,
+                                          const target::TargetInfo& ti) {
+    const std::size_t all = tdecl.children[0]->children.size();
+    const bool known = full_use.children[1]->children.size() >= all
+        && full_spec.children[1]->children.size() >= all;
+    return compare_template_arguments(tdecl, known ? full_use : use, known ? full_spec : spec, ti);
+}
+
+// The same for a step of each of two paths.
+SameArguments compare_step_arguments(const Node& tdecl, const std::vector<PathStep>& use,
+                                     std::size_t u, const std::vector<PathStep>& spec,
+                                     std::size_t s, const TargetMaps& maps) {
+    if (tdecl.children.empty() || !tdecl.children[0]) return SameArguments::Undecided;
+    return compare_completed_arguments(tdecl, *use[u].tid, *spec[s].tid,
+                                       *step_with_class_defaults(use, u, tdecl, maps),
+                                       *step_with_class_defaults(spec, s, tdecl, maps),
+                                       *maps.ti);
+}
+
+bool name_class_of_step(std::vector<PathStep>& path, const TargetMaps& maps,
+                        std::vector<NodePtr>& owned);
+
+// May `head`, a template-id of the class template `primary_tdecl`, name a
+// specialisation that is in no list of it, `template <> template <> struct
+// O<int>::M<char> { … };`? The instance is made from that one, so a fold must
+// leave the member to be read there.
+bool may_name_unplaced_specialization(const Node& head, const Node& primary_tdecl,
+                                      const TargetMaps& maps) {
+    const Declaration* primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    if (!primary || !primary->owning_scope || primary->owning_scope->kind != ScopeKind::Class)
+        return false;
+    if (maps.st->qualified_specializations_named(primary->name).empty()) return false;
+    std::vector<PathStep> use;
+    std::vector<NodePtr> owned;
+    if (!path_steps(head, use)) return true;
+    name_class_of_step(use, maps, owned);
+    for (const Node* args : maps.st->qualified_specializations_named(primary->name)) {
+        const Node* written = maps.st->qualified_specialization_head(args);
+        std::vector<PathStep> spec;
+        if (!written || !path_steps(*written, spec)) return true;
+        // From the template outwards: one step with other arguments is enough.
+        bool other = false;
+        const Declaration* cls = primary;
+        for (std::size_t k = 1; !other && cls && k <= use.size() && k <= spec.size(); ++k) {
+            const std::size_t u = use.size() - k;
+            const std::size_t s = spec.size() - k;
+            if (use[u].name != spec[s].name) break;       // an alias, a base
+            if (use[u].tid && spec[s].tid && cls->template_decl_node
+                && !any_dependent_name_ref(*use[u].tid->children[1])
+                && !any_dependent_name_ref(*spec[s].tid->children[1])) {
+                other = compare_step_arguments(*cls->template_decl_node, use, u, spec, s, maps)
+                    == SameArguments::No;
+            }
+            const Scope* around = cls->owning_scope;
+            while (around && around->kind == ScopeKind::TemplateParams) around = around->parent;
+            cls = around && around->kind == ScopeKind::Class ? around->owning_decl : nullptr;
+        }
+        if (!other) return true;
+    }
+    return false;
+}
+
+// Do only the arguments filled from defaults keep `head` waiting for an instance,
+// `O<T>::M<char, T>` in a template with a parameter `T`, and has the template no
+// specialisation they could choose? Its member is read from the template then,
+// for that `T`.
+bool only_defaults_wait(const Node& head, const Node& primary_tdecl,
+                        const TargetMaps& maps) {
+    for (const auto& a : head.children[1]->children) {
+        if (a && !a->is_default_filled_arg
+            && (any_dependent_name_ref(*a)
+                || has_unresolved_decltype_argument(*a, maps.st))) return false;
+    }
+    const Declaration* primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    return primary && maps.st->specializations_of(primary).empty()
+        && maps.st->qualified_specializations_named(primary->name).empty();
 }
 
 // Does an explicit specialisation of the static data member `leaf`
@@ -4134,10 +4256,14 @@ MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
     if (!owner) return MemberSpecPick::None;
     auto it = maps.collected->member_specializations.find(std::make_pair(owner, leaf_s));
     if (it == maps.collected->member_specializations.end()) return MemberSpecPick::None;
+    std::vector<PathStep> use;
+    if (!path_steps(head, use) || !use.back().tid) return MemberSpecPick::Undecided;
     for (const Node* vd : it->second) {
-        const Node& qn = *vd->children[1];
-        const Node& tid = *qn.children[qn.children.size() - 2];
-        switch (compare_template_arguments(primary_tdecl, head, tid, *maps.ti)) {
+        std::vector<PathStep> spec;
+        if (!path_steps(*vd->children[1], spec) || spec.size() < 2
+            || !spec[spec.size() - 2].tid) return MemberSpecPick::Undecided;
+        switch (compare_step_arguments(primary_tdecl, use, use.size() - 1, spec,
+                                       spec.size() - 2, maps)) {
         case SameArguments::Undecided: return MemberSpecPick::Undecided;
         case SameArguments::No: continue;
         case SameArguments::Yes: break;
@@ -4351,9 +4477,11 @@ MemberSpecPick pick_spread_member_specialization(
     const std::vector<const Declaration*> want_classes =
         classes_of_path(want, class_known, maps);
     // `ucls`, `scls`: the class each names, where the path tells.
-    auto same_step = [&](const PathStep& u, const Declaration* ucls,
-                         const PathStep& s, const Declaration* scls,
-                         bool member) -> SameArguments {
+    auto same_step = [&](std::size_t ui, const std::vector<PathStep>& have, std::size_t si,
+                         const Declaration* scls, bool member) -> SameArguments {
+        const PathStep& u = want[ui];
+        const PathStep& s = have[si];
+        const Declaration* const ucls = want_classes[ui];
         if (u.name != s.name) {
             // Another class, unless the member may come from a base of it.
             return class_known && u.tid && s.tid && only_a_class_template(u.name)
@@ -4377,7 +4505,7 @@ MemberSpecPick pick_spread_member_specialization(
             || has_unresolved_decltype_argument(*u.tid->children[1], maps.st)) {
             return SameArguments::Undecided;
         }
-        return compare_template_arguments(*tdecl, *u.tid, *s.tid, *maps.ti);
+        return compare_step_arguments(*tdecl, want, ui, have, si, maps);
     };
     bool undecided = false;
     for (const Node* vd : it->second) {
@@ -4392,11 +4520,9 @@ MemberSpecPick pick_spread_member_specialization(
             classes_of_path(have, true, maps);
         SameArguments verdict = SameArguments::Yes;
         for (std::size_t k = 1; have.size() - k + 1 > outermost; ++k) {
-            const PathStep& s = have[have.size() - k];
             const SameArguments step = k > want.size()
                 ? SameArguments::Undecided
-                : same_step(want[want.size() - k],
-                            want_classes[want.size() - k], s,
+                : same_step(want.size() - k, have, have.size() - k,
                             have_classes[have.size() - k], k == 1);
             if (step == SameArguments::No) {
                 verdict = SameArguments::No;
@@ -4632,11 +4758,8 @@ NodePtr try_inline_class_member(
     // would collapse to the primary's `0` instead of the spec's
     // bit-width. Defer the fold: it re-fires after instantiation
     // substitutes the dependent NameRef with the concrete type.
-    if (head.children.size() >= 2 && head.children[1]
-        && (any_dependent_name_ref(*head.children[1])
-            || has_unresolved_decltype_argument(*head.children[1], maps.st))) {
-        return nullptr;
-    }
+    const bool waits = any_dependent_name_ref(*head.children[1])
+        || has_unresolved_decltype_argument(*head.children[1], maps.st);
     std::string_view tmpl_nm = template_id_name(head);
     if (tmpl_nm.empty()) return nullptr;
     auto it = maps.collected->class_templates.find(tmpl_nm);
@@ -4650,12 +4773,15 @@ NodePtr try_inline_class_member(
     const Node* primary_tdecl =
         class_template_for_use(head, it->second, maps, nullptr);
     if (!primary_tdecl) return nullptr;
+    if (waits && !only_defaults_wait(head, *primary_tdecl, maps)) return nullptr;
+    if (may_name_unplaced_specialization(head, *primary_tdecl, maps)) return nullptr;
     if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
         Node read;
         read.kind = NodeKind::QualifiedName;
         read.start_loc = qname.start_loc;
         read.end_loc = qname.end_loc;
         read.children.push_back(std::move(full));
+        for (const Node* name : member_classes) read.children.push_back(deep_copy(*name));
         read.children.push_back(deep_copy(leaf));
         return try_inline_class_member(read, maps, member_type_out);
     }
@@ -5200,9 +5326,12 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
                                   std::string_view member = "type") {
     // Bail out if any requested arg still references a dependent
     // template param — see `any_dependent_name_ref` rationale above.
+    bool waits = false;
     if (head.children.size() >= 2 && head.children[1]) {
         for (const auto& c : head.children[1]->children) {
-            if (c && any_dependent_name_ref(*c)) return nullptr;
+            if (!c || !any_dependent_name_ref(*c)) continue;
+            if (!c->is_default_filled_arg) return nullptr;
+            waits = true;
         }
     }
     // Look up the primary template's TemplateDecl. Prefer the
@@ -5216,6 +5345,8 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // #2058 (round 3, G1): the template the head's pin names.
     const Node* primary_tdecl = type_alias_template_for_use(head, maps);
     if (!primary_tdecl) return nullptr;
+    if (waits && !only_defaults_wait(head, *primary_tdecl, maps)) return nullptr;
+    if (may_name_unplaced_specialization(head, *primary_tdecl, maps)) return nullptr;
     if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
         return inline_type_alias_target(*full, loc_from, maps, member);
     }
@@ -7029,6 +7160,48 @@ bool path_through_aliases(const Node& expr, std::vector<PathStep>& path,
     return false;
 }
 
+// The template-id of the `k`-th step from the end of `path`, a member of the
+// classes `around` (the innermost first), with the arguments it leaves to
+// defaults written out: `O<int>::M<char>` as `M<char, int>` for
+// `template <class U, class W = T> struct M;`. As written when a class around
+// has no arguments in the path.
+NodePtr step_with_defaults_of_path(const std::vector<PathStep>& path, std::size_t k,
+                                   const Node& tdecl,
+                                   const std::vector<const Declaration*>& around,
+                                   const target::TargetInfo& ti) {
+    const Node& written = *path[path.size() - 1 - k].tid;
+    NodePtr full = deep_copy(written);
+    if (tdecl.children.empty() || !tdecl.children[0]
+        || tdecl.children[0]->kind != NodeKind::TemplateParamList) return full;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> owned;
+    for (std::size_t c = k; c < around.size(); ++c) {
+        if (!around[c]->template_decl_node) continue;
+        if (c + 1 >= path.size()) return full;
+        const Node* tid = path[path.size() - 2 - c].tid;
+        if (!tid || !build_mapping(*around[c]->template_decl_node, *tid, mapping, ti,
+                                   &packs, &owned)) return full;
+    }
+    const auto& params = tdecl.children[0]->children;
+    auto& args = full->children[1]->children;
+    std::vector<NodePtr> filled;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const Node* name = params[i] ? ast_helpers::template_param_name_node(*params[i]) : nullptr;
+        if (!name || params[i]->is_pack) return full;
+        if (i >= args.size()) {
+            const Node* def = ast_helpers::template_param_default(*params[i]);
+            if (!def) return full;
+            SubstitutionResult r = substitute(*def, mapping, packs, ti);
+            if (!r.ok || !r.tree) return full;
+            filled.push_back(std::move(r.tree));
+        }
+        mapping[name->text] = i < args.size() ? args[i].get() : filled.back().get();
+    }
+    for (NodePtr& f : filled) args.push_back(std::move(f));
+    return full;
+}
+
 }  // namespace
 
 MemberConstant member_constant_of_instance(const Node& expr,
@@ -7067,8 +7240,12 @@ MemberConstant member_constant_of_instance(const Node& expr,
                 } else if (w.name == s.name && w.tid && s.tid
                            && d->template_decl_node
                            && !any_dependent_name_ref(*w.tid->children[1])) {
-                    step = compare_template_arguments(*d->template_decl_node,
-                                                      *w.tid, *s.tid, ti);
+                    const Node& tdecl = *d->template_decl_node;
+                    if (!tdecl.children.empty() && tdecl.children[0])
+                        step = compare_completed_arguments(
+                            tdecl, *w.tid, *s.tid,
+                            *step_with_defaults_of_path(want, k, tdecl, classes, ti),
+                            *step_with_defaults_of_path(have, k, tdecl, classes, ti), ti);
                 }
             }
             if (step != SameArguments::Yes) verdict = step;

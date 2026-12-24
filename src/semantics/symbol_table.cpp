@@ -357,13 +357,19 @@ SymbolTable::out_of_line_functions_named(std::string_view leaf) const {
 }
 
 void SymbolTable::note_qualified_specialization(std::string_view leaf,
-                                                const Node* args) {
+                                                const Node* args, const Node* head) {
     if (leaf.empty()) return;
+    if (args) qualified_specialization_heads_[args] = head;
     auto& v = qualified_specializations_[std::string(leaf)];
     for (const Node* e : v) {
         if (e == args) return;
     }
     v.push_back(args);
+}
+
+const Node* SymbolTable::qualified_specialization_head(const Node* args) const {
+    auto it = qualified_specialization_heads_.find(args);
+    return it == qualified_specialization_heads_.end() ? nullptr : it->second;
 }
 
 const std::vector<const Node*>& SymbolTable::qualified_specializations_named(

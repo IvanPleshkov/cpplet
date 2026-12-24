@@ -4303,12 +4303,22 @@ EnclosingInstance class_of_head(const Node& head, const Declaration& primary,
     return enclosing_instance_of_type(*qualifier, primary, st, 0);
 }
 
+// `template <> template <class U> struct O<int>::M<U *> { … };` is in no list an
+// instance of `M` is chosen from. Its name is not completed then: it would find
+// the class of the template, silently.
+bool has_unplaced_partial_specialization(const Declaration& member, const SymbolTable& st) {
+    for (const Node* args : st.qualified_specializations_named(member.name))
+        if (!args || any_dependent_node(*args)) return true;
+    return false;
+}
+
 }  // namespace
 
 NodePtr tree_in_enclosing_class(const Node& tree, const Node& head,
                                 const Declaration& member,
                                 const Node& template_decl, SymbolTable& st) {
-    if (!class_of_scope(member.owning_scope)) return nullptr;
+    if (!class_of_scope(member.owning_scope)
+        || has_unplaced_partial_specialization(member, st)) return nullptr;
     std::unordered_set<std::string_view> own;
     if (!template_decl.children.empty() && template_decl.children[0]) {
         for (const auto& p : template_decl.children[0]->children) {
@@ -4339,6 +4349,7 @@ NodePtr head_with_class_defaults(const Node& head, const Declaration& member,
     if (complete == std::string::npos || written.size() >= complete) {
         return nullptr;
     }
+    if (has_unplaced_partial_specialization(member, st)) return nullptr;
     SubstitutionMap bindings;
     std::vector<NodePtr> tail;
     bool names_class = any_default;

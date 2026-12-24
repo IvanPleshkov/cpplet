@@ -5122,7 +5122,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     (tid->children.size() >= 2 && tid->children[1]
                      && tid->children[1]->kind == NodeKind::TemplateArgList)
                         ? tid->children[1].get() : nullptr;
-                st.note_qualified_specialization(leaf->text, args);
+                st.note_qualified_specialization(leaf->text, args, h);
             }
         }
         if (qualified_head
@@ -5229,7 +5229,8 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             if (qualified_head && !primary
                 && inner_decl.kind == NodeKind::ClassDecl
                 && spec_name->kind == NodeKind::NameRef) {
-                st.note_qualified_specialization(spec_name->text, spec_args);
+                st.note_qualified_specialization(spec_name->text, spec_args,
+                                                 inner_decl.children[0].get());
             }
             // #1785: a FUNCTION specialization spelling a decl-specifier
             // (`template <> constexpr bool s<int>() { … }`, `inline`,

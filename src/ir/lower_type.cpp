@@ -2536,6 +2536,23 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         if (!qual_ok) break;
                     }
                     if (qual_ok && !parts.empty()) {
+                        // In the namespace itself, `O<long>::M<char>` is written
+                        // for the filed `c::O<long>::M<char>`: the pin of the
+                        // first component tells the namespace.
+                        const Node* first = head.children[0].get();
+                        while ((first->kind == NodeKind::QualifiedName
+                                || first->kind == NodeKind::TemplateId)
+                               && !first->children.empty() && first->children[0]) {
+                            first = first->children[0].get();
+                        }
+                        const Declaration* pin = first->resolved_decl;
+                        if (pin && pin->kind == DeclKind::Type) {
+                            for (const Scope* s = pin->owning_scope;
+                                 s && s->kind == ScopeKind::Namespace && !s->name.empty();
+                                 s = s->parent) {
+                                parts.emplace(parts.begin(), s->name);
+                            }
+                        }
                         const std::string_view leaf = leaf_of(canonical);
                         // Longest qualifier first, then drop leading
                         // components. A NAMESPACE component is written at

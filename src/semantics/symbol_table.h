@@ -303,7 +303,10 @@ public:
     // The specialisation's argument list (`TemplateArgList`; null when
     // unreadable) is kept per leaf name.
     void note_qualified_specialization(std::string_view leaf,
-                                       const Node* args);
+                                       const Node* args, const Node* head);
+    // The class name with its qualifier, `O<int>::M<char>`, that `args`, one of
+    // `qualified_specializations_named`, is the argument list of.
+    const Node* qualified_specialization_head(const Node* args) const;
     const std::vector<const Node*>& qualified_specializations_named(
         std::string_view leaf) const;
 
@@ -502,6 +505,7 @@ private:
         out_of_line_functions_;
     std::unordered_map<std::string, std::vector<const Node*>>
         qualified_specializations_;
+    std::unordered_map<const Node*, const Node*> qualified_specialization_heads_;
     // CB-211: implicit instantiator instances of class templates,
     // indexed by primary Declaration. Kept SEPARATE from
     // `specializations_` so the partial-spec picker keeps seeing

@@ -1,0 +1,82 @@
+// #3262 - an explicit specialisation of a member of `O<int>::M<char>` leaves
+// `W = T` to its default, which is `int` there: `M<char>` and `M<char, int>`
+// are one class, in the definition and in the use, through an alias as well.
+namespace a {
+template <class T> struct OA { template <class U, class W = T> struct MA { static const int n; }; };
+template <class T> template <class U, class W> const int OA<T>::MA<U, W>::n = 1;
+template <> template <> const int OA<int>::MA<char>::n = 3;
+using A = OA<int>::MA<char>;
+enum { q = OA<int>::MA<char>::n, r = A::n, s = OA<int>::MA<char, int>::n, t = OA<long>::MA<char>::n, u = OA<int>::MA<char, long>::n };
+int arr[OA<int>::MA<char>::n];
+}
+namespace b {
+template <class T> struct OB {
+    template <class U, class W = T> struct MB { static const int n; };
+    template <class U> struct MB<U *, T> { static const int n; };
+};
+template <class T> template <class U, class W> const int OB<T>::MB<U, W>::n = 1;
+template <class T> template <class U> const int OB<T>::MB<U *, T>::n = 2;
+template <> template <> const int OB<int>::MB<char *>::n = 3;
+using A = OB<int>::MB<char *>;
+enum { q = A::n, r = OB<int>::MB<long *>::n };
+}
+namespace c {
+template <class T> struct OC {
+    template <class U, class W = T> struct MC { static constexpr int vc = 1; using type = char; };
+};
+template <> template <> struct OC<int>::MC<char> { static constexpr int vc = 3; using type = int; };
+template <class T> int f() { return OC<T>::template MC<char>::vc; }
+}
+namespace d {
+template <class T> struct OD { template <class U, class W = T> static constexpr int vd = 1; };
+template <> template <> constexpr int OD<int>::vd<char> = 3;
+using A = OD<int>;
+template <class T> int f() { return OD<T>::template vd<char>; }
+}
+namespace e {
+template <class T> struct OE {
+    using tag = T *;
+    template <class U, bool B = (sizeof(T) > 2), class W = tag> struct ME { static const int n; };
+};
+template <class T> template <class U, bool B, class W> const int OE<T>::ME<U, B, W>::n = 1;
+template <> template <> const int OE<char>::ME<char>::n = 3;
+template <> template <> const int OE<int>::ME<char, true>::n = 4;
+using A = OE<char>::ME<char>;
+using B = OE<int>::ME<char>;
+using C = OE<char>::ME<char, false, char *>;
+template <int N> struct S { static constexpr int k = N; };
+}
+namespace g {   // a class between the template and the member
+template <class T> struct OG {
+    template <class U, class W = T> struct MG {
+        static const int n;
+        struct P { static const int n; };
+    };
+};
+template <class T> template <class U, class W> const int OG<T>::MG<U, W>::n = 1;
+template <class T> template <class U, class W> const int OG<T>::MG<U, W>::P::n = 2;
+template <> template <> const int OG<int>::MG<char, int>::n = 3;
+template <> template <> const int OG<int>::MG<char>::P::n = 4;
+using AP = OG<int>::MG<char>::P;
+}
+using CI = c::OC<int>;
+int main() {
+    if (a::A::n != 3 || a::OA<int>::MA<char>::n != 3 || a::OA<int>::MA<char, int>::n != 3) return 50;
+    if (a::q != 3 || a::r != 3 || a::s != 3 || a::t != 1 || a::u != 1) return 51;
+    if (sizeof(a::arr) != 3 * sizeof(int)) return 52;
+    if (b::A::n != 3 || b::OB<int>::MB<char *>::n != 3 || b::OB<int>::MB<long *>::n != 2) return 53;
+    if (b::q != 3 || b::r != 2) return 54;
+    if (c::OC<int>::MC<char>::vc != 3 || c::OC<int>::MC<char, int>::vc != 3) return 55;
+    if (c::OC<int>::MC<char, long>::vc != 1 || c::OC<int>::MC<long>::vc != 1) return 56;
+    if (c::f<int>() != 3 || c::f<long>() != 1) return 57;
+    if (CI::MC<char>::vc != 3 || CI::MC<long>::vc != 1) return 58;
+    if (sizeof(c::OC<int>::MC<char>::type) != sizeof(int)) return 59;
+    if (sizeof(c::OC<long>::MC<char>::type) != 1) return 60;
+    if (d::OD<int>::vd<char> != 3 || d::A::vd<char> != 3 || d::OD<int>::vd<char, int> != 3) return 61;
+    if (d::f<int>() != 3 || d::OD<long>::vd<char> != 1) return 62;
+    if (e::A::n != 3 || e::B::n != 4 || e::C::n != 3) return 63;
+    if (e::S<e::A::n>::k != 3 || e::S<e::OE<char>::ME<char>::n>::k != 3) return 64;
+    if (g::OG<int>::MG<char>::P::n != 4 || g::OG<int>::MG<char>::n != 3 || g::AP::n != 4) return 65;
+    if (g::OG<long>::MG<char>::P::n != 2 || g::OG<long>::MG<char>::n != 1) return 66;
+    return 42;
+}
