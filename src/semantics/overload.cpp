@@ -7275,6 +7275,7 @@ bool same_parameter(const StandardSequence& a, const StandardSequence& b, Symbol
 // is proven not to exist.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
                                        int depth = 0);
+bool names_nullptr_type(const Node& t, SymbolTable& st, const Scope* scope);
 int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
                           refbind::Category category, const Node& param, SymbolTable& st,
                           const Scope* scope, const Scope* param_scope) {
@@ -7293,7 +7294,8 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
         from && (!from->ast_node || from->ast_node->kind != NodeKind::EnumDecl)) {
         const Node* const to = peeled(&param, param_scope ? param_scope : scope);
         return to && (to->kind == NodeKind::PointerType || to->kind == NodeKind::MemberPointerType
-                      || (to->kind == NodeKind::BuiltinType && to->keyword_id != KeywordId::Auto))
+                      || (to->kind == NodeKind::BuiltinType && to->keyword_id != KeywordId::Auto)
+                      || names_nullptr_type(*to, st, param_scope ? param_scope : scope))
             && object_has_no_conversion_function(*from, (top_cv_quals(arg_type) & kCvConst) != 0, st)
             ? kRankIncompat : rank;
     }
@@ -27000,6 +27002,16 @@ const Declaration* written_namespace_enum(const Node& t) {
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
                                       const Scope* scope);
 
+// `decltype(nullptr)`, also through an alias (`std::nullptr_t`).
+bool names_nullptr_type(const Node& t, SymbolTable& st, const Scope* scope) {
+    const Node* n = &t;
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName)
+        n = peel_type_alias_chain(n, st, scope, st.instance_registry());
+    if (n && n->kind == NodeKind::DecltypeExpr && n->children.size() == 1 && n->children[0])
+        return ast_helpers::peel_parens(n->children[0].get())->kind == NodeKind::NullPtrLit;
+    return n && n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Nullptr;
+}
+
 // `declval<int*&>()`: a call of a function whose return type is written out.
 bool calls_a_spelled_type(const Node& x, SymbolTable& st, const Scope* scope) {
     if (x.kind != NodeKind::CallExpr || x.children.size() != 2 || !x.children[0]
@@ -27049,6 +27061,14 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
             }
         }
     }
+    // Nothing but a null pointer constant converts to `std::nullptr_t` ([conv.ptr]/1).
+    const bool to_nullptr = names_nullptr_type(*p.core, st, scope);
+    if (to_nullptr
+        && (a.core->kind == NodeKind::PointerType || a.core->kind == NodeKind::MemberPointerType
+            || a.core->kind == NodeKind::ArrayType || a.core->kind == NodeKind::FunctionType
+            || written_namespace_enum(*a.core)
+            || (builtin_is_arithmetic(*a.core) && !arg_may_be_null_pointer_constant(arg))))
+        return true;
     // #2790 — a CLASS argument against a pointer, pointer-to-member or
     // fundamental parameter (by value or by reference): only a
     // conversion function of the class could bridge the two
@@ -27057,6 +27077,7 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
     // that declares none, itself or in a base, reaches none of them.
     if ((p.core->kind == NodeKind::PointerType
          || p.core->kind == NodeKind::MemberPointerType
+         || to_nullptr
          || (p.core->kind == NodeKind::BuiltinType
              && p.core->keyword_id != KeywordId::Auto
              && p.core->keyword_id != KeywordId::Void))

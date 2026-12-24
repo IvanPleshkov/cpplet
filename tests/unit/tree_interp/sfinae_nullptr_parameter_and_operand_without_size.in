@@ -1,0 +1,49 @@
+// Nothing but a null pointer constant converts to `std::nullptr_t` ([conv.ptr]/1),
+// and `void` and a function type have no size ([expr.sizeof]/1): both make a
+// template of the overload set drop out.
+namespace k {
+struct Wrap { template<class T> Wrap(T) {} };
+struct Int { Int(int) {} };
+enum E { e0 };
+using Null = decltype(nullptr);
+
+int f(Null) { return 1; }
+int g(const decltype(nullptr)&) { return 1; }
+template<class T> auto viaF(int, T&& t) -> decltype(f(static_cast<T&&>(t))) { return 1; }
+template<class T> int viaF(long, T&&) { return 2; }
+template<class T> auto viaG(int, T&& t) -> decltype(g(t)) { return 1; }
+template<class T> int viaG(long, T&&) { return 2; }
+}
+
+template<class T> concept Small = sizeof(T) <= 4;
+template<class T> concept Sized = requires { sizeof(T); };
+using Fn = int(int);
+using Void = const void;
+int fn(int a) { return a; }
+template<class T> requires Small<T> int h(const T&) { return 1; }
+template<class T> int h(T&) { return 2; }
+
+int main() {
+    unsigned u = 0;
+    int* p = &reinterpret_cast<int&>(u);
+    k::Wrap w(1);
+    k::Int i(1);
+    k::E e = k::e0;
+    if (k::viaF(0, u) != 2) return 50;
+    if (k::viaF(0, p) != 2) return 51;
+    if (k::viaF(0, w) != 2) return 52;
+    if (k::viaF(0, i) != 2) return 53;
+    if (k::viaF(0, e) != 2) return 54;
+    if (k::viaF(0, nullptr) != 1) return 55;
+    if (k::viaG(0, w) != 2) return 56;
+    if (k::viaG(0, p) != 2) return 57;
+    if (k::viaG(0, nullptr) != 1) return 58;
+    if (Small<int(int)>) return 59;
+    if (Small<void>) return 60;
+    if (Sized<Fn>) return 61;
+    if (Sized<Void>) return 62;
+    if (!Sized<Fn*>) return 63;
+    if (h(fn) != 2) return 64;
+    if (h(u) != 2) return 65;
+    return 42;
+}

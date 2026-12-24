@@ -34,6 +34,22 @@
 
 namespace {
 
+// [expr.sizeof]/1, [expr.alignof]/1: `void` and a function type have no size.
+bool type_has_no_size(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        const Node* next = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (!next || next == t) break;
+        t = next;
+    }
+    return t && (t->kind == NodeKind::FunctionType
+                 || (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Void));
+}
+
 // Chase a class Declaration to one that carries a body scope — the ONE
 // copy lives in semantics/ast_layout.cpp (#2300 T4: the AST layout
 // description needs it too).
@@ -1775,6 +1791,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                            [](const NodePtr& c) { return c && c->kind == NodeKind::ClassBody; })
                     && st.specializations_of(primary).empty()) return false;
             }
+            if (type_has_no_size(*type, st, eval_scope)) return false;
             semantics::AstLayoutRefusal refusal;
             if (e.keyword_id == KeywordId::Alignof)
                 semantics::ast_alignof(*type, st, eval_scope, &refusal);
@@ -4031,6 +4048,7 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
             operand = inferred.get();
         }
     }
+    if (type_has_no_size(*operand, st, scope)) return false;
     if (operand->kind == NodeKind::TemplateId) (void)request_class_instance(*operand, st);
     semantics::AstLayoutRefusal refusal;
     const std::int64_t v =

@@ -1,0 +1,60 @@
+// [temp.deduct.call]/2: a reference parameter leaves an array or a function as it
+// is, and neither is a `T*`. [temp.deduct.partial]/7: top-level cv of a parameter
+// passed by value takes no part in the partial ordering.
+int arr[2] = {1, 2};
+const int carr[2] = {1, 2};
+int fn(int a) { return a; }
+int gi = 1;
+int* gp = &gi;
+
+template<class T> int a(T* const&) { return 1; }
+int a(...) { return 2; }
+template<class T> int b(const T* const&) { return 1; }
+int b(...) { return 2; }
+template<class T> int c(T* const) { return 1; }
+int c(...) { return 2; }
+struct M {
+    template<class T> int f(T* const&) { return 1; }
+    template<class T> int f(T&&) volatile { return 2; }
+};
+struct C {
+    int n;
+    template<class T> C(T* const&) : n(1) {}
+    C(...) : n(2) {}
+};
+
+template<class T> int o(const T) { return 1; }
+template<class T> int o(T*) { return 2; }
+template<class T> int q(const T) requires (sizeof(T) > 1) { return 1; }
+template<class T> int q(T*) { return 2; }
+template<class T> int r(T* const) { return 1; }
+template<class T> int r(T) { return 2; }
+
+int main() {
+    if (a(arr) != 2) return 50;
+    if (a("ab") != 2) return 51;
+    if (a(("ab")) != 2) return 52;
+    if (a(fn) != 2) return 53;
+    if (a(gp) != 1) return 54;
+    if (a(+arr) != 1) return 55;
+    if (a<int>(arr) != 1) return 56;     // nothing to deduce: arr converts
+    if (b("ab") != 2) return 57;
+    if (c(arr) != 1) return 58;
+    if (c("ab") != 1) return 59;
+    M m;
+    if (m.f("ab") != 2) return 60;
+    C c1(arr);
+    if (c1.n != 2) return 62;
+    C c2("ab");
+    if (c2.n != 2) return 63;
+    C c3(gp);
+    if (c3.n != 1) return 64;
+    if (o(gp) != 2) return 65;
+    if (o(gi) != 1) return 66;
+    if (q(gp) != 2) return 67;
+    if (r(gp) != 1) return 68;
+    if (r(carr) != 1) return 69;         // T is `const int`
+    if (o(carr) != 2) return 70;
+    if (c(carr) != 1) return 71;
+    return 42;
+}
