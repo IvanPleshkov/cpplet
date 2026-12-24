@@ -4031,9 +4031,8 @@ static int pointer_type_pointee_const(const Node* ty) {
         || !ty->children[0]) {
         return -1;
     }
-    const Node* in = ty->children[0].get();
-    return in->kind == NodeKind::QualifiedType
-        && in->keyword_id == KeywordId::Const;
+    // The pointee may be a name of `const U` (`using B = const A; B* p;`).
+    return value_category::is_const_qualified_type(ty->children[0].get());
 }
 
 // #1887 — the lowered (cv-free) type of an AST expression that names a

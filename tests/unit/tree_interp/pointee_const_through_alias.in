@@ -1,0 +1,47 @@
+// `B* p` with `using B = const A;`: the object `*p` is const, whatever name the
+// type of the pointee has.
+struct S {
+    int f() { return 5; }
+    int f() const { return 42; }
+    int operator[](int) { return 5; }
+    int operator[](int) const { return 42; }
+};
+template <class T> struct I { using type = T; };
+template <bool C, class T, class F> struct Choose { using type = T; };
+template <class T, class F> struct Choose<false, T, F> { using type = F; };
+template <bool C, class T, class F> using pick = typename Choose<C, T, F>::type;
+
+template <class T> struct Chain {
+    using A = typename I<T>::type;
+    using B = const A;
+    using D = B;
+    D* r;
+    int f() { return r->f(); }
+    int g() { return (*r).f() + r[0][1]; }
+};
+template <bool C> struct Picked {
+    using A = pick<C, const S, S>;
+    using B = const A;
+    B* r;
+    A* q;
+    int f() { return r->f(); }
+    int g() { return q->f(); }
+};
+using CS = const S;
+using P = CS*;
+typedef P PP;
+struct Plain { PP a; P b; CS* c; CS* const* d; S* const e; };
+
+int main() {
+    S s;
+    Chain<S> a{&s};
+    if (a.f() != 42 || a.g() != 84 || a.r->f() != 42) return 50;
+    Picked<false> b{&s, &s};
+    Picked<true> c{&s, &s};
+    if (b.f() != 42 || b.g() != 5 || c.f() != 42 || c.g() != 42) return 51;
+    Plain p{&s, &s, &s, nullptr, &s};
+    p.d = &p.c;
+    if (p.a->f() != 42 || p.b->f() != 42 || p.c->f() != 42 || (*p.d)->f() != 42) return 52;
+    if (p.e->f() != 5) return 53;
+    return 42;
+}
