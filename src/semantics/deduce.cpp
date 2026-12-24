@@ -13259,6 +13259,63 @@ bool deduce_pattern(const Node& pattern,
             }
             return true;
         }
+        // `P<Bs*...>`, `P<pair<A, B>...>`: every argument left is matched with the
+        // pattern of the expansion and gives one element to each of its packs.
+        if (pn > 0 && pack_mapping && pn - 1 <= an && p_args.children[pn - 1]
+            && p_args.children[pn - 1]->kind == NodeKind::PackExpansion
+            && !p_args.children[pn - 1]->children.empty()
+            && p_args.children[pn - 1]->children[0]) {
+            const Node& element = *p_args.children[pn - 1]->children[0];
+            std::vector<std::string_view> packs;
+            if (t_ttp_param_list) packs = expanded_packs(*t_ttp_param_list, element);
+            if (packs.empty()) {   // ordering: the names nothing has bound
+                const std::function<void(const Node&)> collect = [&](const Node& n) {
+                    if (n.kind == NodeKind::PackExpansion) return;
+                    if (n.kind == NodeKind::NameRef && type_param_names.count(n.text)
+                        && !mapping.count(n.text)
+                        && std::find(packs.begin(), packs.end(), n.text) == packs.end())
+                        packs.push_back(n.text);
+                    for (const auto& c : n.children) if (c) collect(*c);
+                };
+                collect(element);
+            }
+            if (packs.empty()) return false;
+            for (std::size_t k = 0; k + 1 < pn; ++k) {
+                if (!match_slot(k)) return false;
+            }
+            std::vector<std::vector<const Node*>> elements(packs.size());
+            for (std::size_t k = pn - 1; k < an; ++k) {
+                const Node* given = a_args.children[k].get();
+                if (given && given->kind == NodeKind::PackExpansion && !given->children.empty())
+                    given = given->children[0].get();
+                if (!given) return false;
+                SubstitutionMap one = mapping;
+                SubstitutionPackMap nested;
+                for (std::string_view name : packs) one.erase(name);
+                if (!deduce_pattern(element, *given, type_param_names, one, owned_storage, ti,
+                                    false, strict_partial_spec, /*under_reference=*/true, &nested)
+                    || !nested.empty()) return false;
+                for (std::size_t p = 0; p < packs.size(); ++p) {
+                    const auto it = one.find(packs[p]);
+                    if (it == one.end() || !it->second) return false;
+                    owned_storage.push_back(deep_copy(*it->second));
+                    elements[p].push_back(owned_storage.back().get());
+                    one.erase(it);
+                }
+                mapping = std::move(one);
+            }
+            for (std::size_t p = 0; p < packs.size(); ++p) {
+                const auto [it, fresh] = pack_mapping->emplace(packs[p], elements[p]);
+                if (fresh) continue;
+                if (it->second.size() != elements[p].size()) return false;
+                for (std::size_t j = 0; j < elements[p].size(); ++j) {
+                    if (!it->second[j]
+                        || !types_equal_with_identity(*it->second[j], *elements[p][j], ti))
+                        return false;
+                }
+            }
+            return true;
+        }
         if (pn != an) {
             // #2128 — [temp.arg]/9: a template-id's omitted trailing
             // arguments ARE its defaults, so `C<T>` (P) against

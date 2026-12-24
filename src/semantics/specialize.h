@@ -142,6 +142,10 @@ EnclosingInstance enclosing_instance_of_head(const Node& head,
                                              const Declaration& primary,
                                              SymbolTable& st);
 
+// The packs of `param_list` that `pattern`, the pattern of a pack expansion,
+// expands ([temp.variadic]/5). A pack inside a nested expansion belongs to that one.
+std::vector<std::string_view> expanded_packs(const Node& param_list, const Node& pattern);
+
 // `tree`, a part of the member template `member` declared by `template_decl`,
 // as the class has it that the template-id `head` names the member through:
 // the class's parameters and members are read there. Null when it names none.

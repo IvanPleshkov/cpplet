@@ -194,15 +194,12 @@ void collect_expanded_packs(const Node& pattern, const std::unordered_set<std::s
     }
 }
 
-std::vector<std::string_view> expanded_spec_packs(const Declaration& spec, const Node& pattern) {
+}  // namespace
+
+std::vector<std::string_view> expanded_packs(const Node& param_list, const Node& pattern) {
     std::vector<std::string_view> out;
-    if (!spec.template_decl_node || spec.template_decl_node->children.empty()
-        || !spec.template_decl_node->children[0]
-        || spec.template_decl_node->children[0]->kind != NodeKind::TemplateParamList) {
-        return out;
-    }
     std::unordered_set<std::string_view> packs;
-    for (const auto& p : spec.template_decl_node->children[0]->children) {
+    for (const auto& p : param_list.children) {
         if (!p || !p->is_pack) continue;
         // `class... T`, `template<class> class... T`: the name is a child, the
         // last one for a non-type parameter.
@@ -214,6 +211,17 @@ std::vector<std::string_view> expanded_spec_packs(const Declaration& spec, const
     }
     collect_expanded_packs(pattern, packs, out);
     return out;
+}
+
+namespace {
+
+std::vector<std::string_view> expanded_spec_packs(const Declaration& spec, const Node& pattern) {
+    if (!spec.template_decl_node || spec.template_decl_node->children.empty()
+        || !spec.template_decl_node->children[0]
+        || spec.template_decl_node->children[0]->kind != NodeKind::TemplateParamList) {
+        return {};
+    }
+    return expanded_packs(*spec.template_decl_node->children[0], pattern);
 }
 
 // Type shapes that can never own a nested member — a `typename
@@ -848,18 +856,18 @@ bool mentions_any_name(const Node& n,
 //    would break a match that works today;
 //  * a spec containing a PackExpansion absorbs the tail itself and is
 //    left alone;
-//  * a default that is not SELF-CONTAINED — it mentions a template
-//    parameter of the primary (`class A = allocator<T>`, whose `T`
-//    belongs to the primary's list and is bound by nothing here) or,
-//    by coincidence of spelling, one of the spec's own parameters
-//    (which would DEDUCE against the request instead of being compared
-//    to it) — stops the completion, and the spec keeps missing a
-//    default-filled request exactly as before.
+//  * a default that spells one of the spec's own parameters by
+//    coincidence (it would DEDUCE against the request instead of being
+//    compared to it) stops the completion.
+// A default that names a parameter of the primary (`class A =
+// allocator<T>`) gets what the spec wrote for it; `storage` owns those.
 // Top-level analogue of #1030's `strip_default_filled_args`, which does
 // the same one level down inside a single argument.
 std::vector<const Node*> completed_spec_args(const Declaration& primary,
                                              const Declaration& spec,
-                                             std::size_t limit) {
+                                             std::size_t limit,
+                                             std::vector<NodePtr>& storage,
+                                             const target::TargetInfo& ti) {
     std::vector<const Node*> args;
     if (!spec.specialization_args) return args;
     const Node& spec_args = *spec.specialization_args;
@@ -878,14 +886,32 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
         prim_params = primary.template_decl_node->children[0].get();
     }
     if (!prim_params) return args;
-    std::unordered_set<std::string_view> opaque = spec_type_params(spec);
-    for (std::string_view n : spec_type_params(primary)) opaque.insert(n);
+    // `class A = allocator<T>`: `T` is what the specialisation wrote for it.
+    std::unordered_set<std::string_view> foreign = spec_type_params(spec);
+    std::unordered_set<std::string_view> own;
+    SubstitutionMap bindings;
+    for (std::size_t i = 0; i < prim_params->children.size(); ++i) {
+        const Node* pn = prim_params->children[i]
+            ? ast_helpers::template_param_name_node(*prim_params->children[i]) : nullptr;
+        if (!pn) continue;
+        own.insert(pn->text);
+        foreign.erase(pn->text);
+        if (i < args.size() && args[i]) bindings[pn->text] = args[i];
+    }
     for (std::size_t i = args.size(); i < limit; ++i) {
         if (i >= prim_params->children.size()) break;
         if (!prim_params->children[i]) break;
         const Node* defv = ast_helpers::template_param_default(*prim_params->children[i]);
         if (!defv) break;
-        if (mentions_any_name(*defv, opaque)) break;
+        if (mentions_any_name(*defv, foreign)) break;
+        if (mentions_any_name(*defv, own)) {
+            NodePtr filled = fill_default_arg(*defv, bindings, nullptr, spec_args, ti);
+            if (!filled) break;
+            defv = filled.get();
+            storage.push_back(std::move(filled));
+        }
+        if (const Node* pn = ast_helpers::template_param_name_node(*prim_params->children[i]))
+            bindings[pn->text] = defv;
         args.push_back(defv);
     }
     return args;
@@ -913,7 +939,7 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
 std::vector<const Node*> completed_spec_patterns(
         const Declaration& primary, const Declaration& spec,
         std::size_t limit, std::vector<NodePtr>& storage, const target::TargetInfo& ti) {
-    std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
+    std::vector<const Node*> args = completed_spec_args(primary, spec, limit, storage, ti);
     const std::unordered_set<std::string_view> opaque = spec_type_params(spec);
     for (const Node*& a : args) {
         if (!a || a->kind == NodeKind::PackExpansion) continue;
@@ -991,7 +1017,7 @@ std::vector<const Node*> ordering_patterns(
         std::size_t limit, std::vector<NodePtr>& storage,
         std::deque<std::string>& names,
         std::unordered_set<std::string_view>& tp_out, const target::TargetInfo& ti) {
-    std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
+    std::vector<const Node*> args = completed_spec_args(primary, spec, limit, storage, ti);
     std::unordered_map<std::string_view, std::string_view> renamed;
     for (std::string_view n : spec_type_params(spec)) {
         names.push_back(std::string("\x01") + std::string(n));
@@ -2599,13 +2625,16 @@ bool try_match_spec(SymbolTable& st,
                == NodeKind::TemplateParamList) {
         primary_params = primary.template_decl_node->children[0].get();
     }
+    std::vector<NodePtr> storage;
     if (try_match_spec_list(
             st, spec,
-            completed_spec_args(primary, spec, requested_args.size()),
+            completed_spec_args(primary, spec, requested_args.size(), storage,
+                                st.target_info()),
             requested_args, out, primary_params)) {
+        for (NodePtr& n : storage) out.mapping_storage.push_back(std::move(n));
         return true;
     }
-    std::vector<NodePtr> storage;
+    storage.clear();
     const std::vector<const Node*> full = completed_spec_patterns(
         primary, spec, requested_args.size(), storage, st.target_info());
     if (storage.empty()) return false;
@@ -3770,8 +3799,10 @@ BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
                             const std::vector<const Node*>& requested,
                             const EnclosingInstance& enclosing,
                             SpecMatch& out) {
+    std::vector<NodePtr> filled_defaults;
     std::vector<const Node*> args =
-        completed_spec_args(primary, spec, requested.size());
+        completed_spec_args(primary, spec, requested.size(), filled_defaults,
+                            st.target_info());
     std::size_t pack_at = args.size();
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (!args[i]) return BoundMatch::NotBound;
