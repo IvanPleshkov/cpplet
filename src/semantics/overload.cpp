@@ -11496,6 +11496,61 @@ bool member_constructor_is_explicit(const Node& body, const Declaration& ctor,
     return true;
 }
 
+bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bool enums);
+
+// An element of an aggregate: a scalar of the type `type`, or an anonymous class (null) that
+// takes `room` scalars from a list ([dcl.init.aggr]/2, /19).
+struct AggregateElement {
+    const Node* type;
+    std::size_t room;
+};
+
+// Null when an element of the class with the body `body` is neither.
+std::optional<std::vector<AggregateElement>> scalar_elements(const Node& body, SymbolTable& st, const Scope* scope) {
+    std::vector<AggregateElement> out;
+    for (const NodePtr& m : body.children) {
+        if (!m) return std::nullopt;
+        if (m->kind == NodeKind::AccessSpec) continue;
+        if (ast_helpers::is_anonymous_member(*m)) {
+            const auto inner = std::find_if(m->children.begin(), m->children.end(), [](const NodePtr& c) {
+                return c && c->kind == NodeKind::ClassBody;
+            });
+            const auto nested = scalar_elements(**inner, st, scope);
+            if (!nested) return std::nullopt;
+            std::size_t room = 0;
+            for (const AggregateElement& e : *nested) room += e.room;
+            out.push_back({nullptr, room});
+        } else if (m->kind == NodeKind::VarDecl && m->children.size() >= 2 && m->children[0] && m->children[1]
+                   && names_scalar_type(m->children[0].get(), st, scope, /*enums=*/true)) {
+            out.push_back({m->children[0].get(), 1});
+        } else {
+            return std::nullopt;
+        }
+        // Only the first member of a union is initialized.
+        if (body.keyword_id == KeywordId::Union) break;
+    }
+    return out;
+}
+
+// Does the list hold more clauses than the class with the body `body` takes, or one that does
+// not convert to its element (`refuses`)?
+bool list_exceeds_elements(const Node& list, const Node& body, SymbolTable& st, const Scope* scope,
+                           const std::function<bool(const Node& clause, const Node& type)>& refuses) {
+    const auto elements = scalar_elements(body, st, scope);
+    if (!elements) return false;
+    std::size_t at = 0, used = 0;
+    for (const NodePtr& c : list.children) {
+        if (!c || c->kind == NodeKind::DesignatedInit || c->kind == NodeKind::PackExpansion
+            || c->kind == NodeKind::StringLit || (c->kind == NodeKind::InitList && used != 0)) return false;
+        // No scalar initializes an empty class.
+        if (at == elements->size()) return true;
+        const AggregateElement& e = (*elements)[at];
+        if (c->kind != NodeKind::InitList && (e.room == 0 || (e.type && refuses(*c, *e.type)))) return true;
+        if (c->kind == NodeKind::InitList || ++used == e.room) { ++at; used = 0; }
+    }
+    return false;
+}
+
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
@@ -11745,6 +11800,18 @@ ListConversion list_conversion(const Node& list, const Node& target,
     });
     if (semantics::is_aggregate_class(cls)) {
         // (An anonymous union is an element `own_data_members` does not list.)
+        const auto refuses = [&](const Node& clause, const Node& type) {
+            const ListConversion c = element(clause, type, cls->introduced_scope);
+            return c.known && c.rank == kRankIncompat;
+        };
+        if (cls->bases.empty() && list_exceeds_elements(list, *body, st, cls->introduced_scope, refuses)) {
+            // One clause may be an object of the class ([dcl.init.list]/3.2).
+            const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+            const NodePtr source = only && only->kind != NodeKind::InitList
+                ? infer_operand_type(*only, st, scope, registry) : nullptr;
+            if (!only || only->kind == NodeKind::InitList
+                || (source && names_scalar_type(source.get(), st, scope, /*enums=*/true))) return ListConversion{};
+        }
         if ((designated && !cls->bases.empty()) || body->keyword_id == KeywordId::Union
             || std::any_of(body->children.begin(), body->children.end(),
                            [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))

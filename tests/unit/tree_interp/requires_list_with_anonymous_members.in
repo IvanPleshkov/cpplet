@@ -1,0 +1,23 @@
+// An anonymous union or struct is one element of an aggregate and takes the initializers of its
+// own members ([dcl.init.aggr]/2, /19); more than that, or one of another type, is ill-formed.
+struct Empty { union { }; };
+struct One { union { int a; char b; }; };
+struct EmptyFirst { union { }; int b; };
+struct Two { union { int a; char b; }; int c; };
+struct Three { struct { int a; int b; }; int c; };
+struct Text { const char* s; union { int a; long b; }; };
+template <class T> concept L0 = requires { T{}; };
+template <class T> concept L1 = requires { T{1}; };
+template <class T> concept L2 = requires { T{1, 2}; };
+template <class T> concept L3 = requires { T{1, 2, 3}; };
+template <class T> concept L4 = requires { T{1, 2, 3, 4}; };
+template <class T> concept B1 = requires { T{{}, 1}; };
+int main() {
+    if (!L0<Empty> || L1<Empty> || B1<Empty>) return 50;
+    if (!L1<One> || L2<One> || B1<One>) return 51;
+    if (L1<EmptyFirst> || !B1<EmptyFirst>) return 52;
+    if (!L1<Two> || !L2<Two> || L3<Two> || !B1<Two>) return 53;
+    if (!L3<Three> || L4<Three>) return 54;
+    if (!L0<Text> || L1<Text>) return 55;
+    return 42;
+}
