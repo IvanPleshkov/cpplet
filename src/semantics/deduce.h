@@ -329,6 +329,12 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
 bool is_std_initializer_list_template(const Declaration* decl,
                                       const SymbolTable& st);
 
+// The type of the variable a variable template's `tid` names; null for any
+// other template-id and while it is not known (deduce.cpp).
+NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
+                                              const Scope* scope,
+                                              const InstanceRegistry* registry);
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,

@@ -1,0 +1,37 @@
+// A variable template of array type names an array object for each
+// specialisation (#1491): `constexpr` ones were replaced by their braced list.
+template <class T> constexpr T two[2] = {T(4), T(5)};
+template <class T> constexpr T unknown[] = {1, 2, 3};
+template <class T> constexpr T grid[2][2] = {{1, 2}, {3, 4}};
+template <class T, int N> constexpr T sized[N] = {T(4)};
+template <class T> T writable[2] = {T(4), T(5)};
+struct S { int a, b; };
+template <class T> constexpr S of_class[2] = {{1, sizeof(T)}, {3, 4}};
+template <class T> constexpr T special[2] = {T(4), T(5)};
+template <> constexpr int special<int>[3] = {7, 8, 9};
+template <class T> inline constexpr const char* names[] = {"x", "yy"};
+template <class T> constexpr char text[] = "ab";
+template <class T> int first() { return *two<T>; }
+template <class T, int N> int count(T (&)[N]) { return N; }
+
+const int* address = two<int>;
+static_assert((two<int>)[1] == 5);
+static_assert(sizeof(unknown<int>) == 3 * sizeof(int));
+
+int main() {
+    if ((two<char>)[1] != 5) return 50;
+    int s = 0;
+    for (int x : two<int>) s += x;
+    if (s != 9) return 51;
+    if ((unknown<long>)[2] != 3 || sizeof(unknown<char>) != 3) return 52;
+    if ((grid<int>)[1][0] != 3) return 53;
+    if (sizeof(sized<int, 3>) != 3 * sizeof(int) || (sized<int, 3>)[0] != 4
+        || (sized<int, 3>)[2] != 0) return 54;
+    (writable<int>)[1] = 7;
+    if ((writable<int>)[1] != 7 || (writable<char>)[1] != 5) return 55;
+    if ((of_class<char>)[0].b != 1) return 56;
+    if (count(special<int>) != 3 || (special<int>)[2] != 9 || (special<char>)[1] != 5) return 57;
+    if ((names<int>)[1][1] != 'y' || (text<int>)[1] != 'b' || sizeof(text<int>) != 3) return 58;
+    if (address != two<int> || address[1] != 5 || first<int>() != 4) return 59;
+    return 42;
+}

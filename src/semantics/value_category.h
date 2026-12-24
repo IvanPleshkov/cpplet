@@ -857,6 +857,20 @@ inline OpCallCategory return_type_category(const Node* rt) {
     }
 }
 
+// `vt<args>`: the head is pinned to a variable template, so the template-id
+// names a variable.
+inline bool names_variable_template(const Node& e) {
+    if (e.kind != NodeKind::TemplateId || e.children.empty() || !e.children[0])
+        return false;
+    const Node* head = e.children[0].get();
+    const Declaration* d = head->resolved_decl;
+    if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty()
+        && head->children.back()) {
+        d = head->children.back()->resolved_decl;
+    }
+    return d && d->kind == DeclKind::Variable && d->is_template;
+}
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
 // Named sources (NameRef, subscript, `*p`, prefix `++`/`--`, parens

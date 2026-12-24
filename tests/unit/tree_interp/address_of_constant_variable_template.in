@@ -1,0 +1,47 @@
+// A specialisation of a `const` / `constexpr` variable template is a variable
+// (#2809, [temp.pre]/1): its address is taken and a reference binds to it,
+// and every use names the same object.
+template <class T> const int cv = 42;
+template <class T> constexpr int ce = sizeof(T);
+template <> constexpr int ce<char> = 7;
+struct P { int a; constexpr int get() const { return a; } };
+template <class T> constexpr P cp{sizeof(T)};
+template <class T> constexpr T* np = nullptr;
+namespace n { template <class T> constexpr int in_ns = 5; }
+
+template <class T> const int* address() { return &ce<T>; }
+template <const int* X> int pointed() { return *X; }
+int read(const int* p) { return *p; }
+const int* global = &ce<int>;
+
+// Behind a reference parameter, `this` or a returned reference: that object.
+const int* where(const int& x) { return &x; }
+struct Self { int x; const Self* self() const { return this; } };
+template <class T> constexpr Self me = {sizeof(T)};
+struct Holder { template <class T> static constexpr int size = sizeof(T); };
+template <class T> constexpr int back = sizeof(T) + 1;
+const int& give() { return back<int>; }
+
+int main() {
+    const int& r = cv<int>;
+    if (&r != &cv<int> || r != 42) return 50;
+    const int* p = &cv<int>;
+    const int* q = &cv<int>;
+    if (p != q || p == &cv<long>) return 51;
+    if (global != &ce<int> || *global != sizeof(int)) return 52;
+    if (address<int>() != &ce<int> || address<int>() == address<long>()) return 53;
+    if (*address<long>() != sizeof(long)) return 54;
+    if (*&ce<char> != 7 || ce<char> != 7) return 55;
+    const P* o = &cp<int>;
+    if (o->a != sizeof(int) || (&cp<int>)->get() != sizeof(int)) return 56;
+    int* const* np1 = &np<int>;
+    if (*np1 != nullptr) return 57;
+    if (*&n::in_ns<int> != 5 || &n::in_ns<int> != &n::in_ns<int>) return 58;
+    if (pointed<&ce<int>>() != sizeof(int) || read(&ce<long>) != sizeof(long)) return 59;
+    static_assert(ce<int> == sizeof(int) && *&ce<int> == sizeof(int));
+    if (where(ce<int>) != &ce<int> || where(cv<int>) != p) return 60;
+    if (me<int>.self() != &me<int> || me<long>.self() == &me<int>) return 61;
+    if (where(Holder::size<int>) != &Holder::size<int>) return 62;
+    if (give() != sizeof(int) + 1 || &give() != &give()) return 63;
+    return 42;
+}

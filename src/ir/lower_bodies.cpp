@@ -2636,7 +2636,14 @@ void Lowerer::substitute_constexpr_locals_impl(
     Node& cond,
     std::unordered_set<const Declaration*>& in_progress) {
     for (auto& c : cond.children) {
-        if (c) substitute_constexpr_locals_impl(*c, in_progress);
+        if (!c) continue;
+        // `&v`: the address of a variable with storage of its own, not of
+        // its value.
+        if (cond.kind == NodeKind::UnaryOp && cond.punct_id == PunctuatorId::Amp
+            && c->kind == NodeKind::NameRef && global_var_map_.count(c->resolved_decl)) {
+            continue;
+        }
+        substitute_constexpr_locals_impl(*c, in_progress);
     }
     if (cond.kind != NodeKind::NameRef) return;
     const Declaration* d = cond.resolved_decl;

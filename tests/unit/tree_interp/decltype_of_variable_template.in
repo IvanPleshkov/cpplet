@@ -1,0 +1,52 @@
+// `decltype(v<int>)` is the declared type of the specialisation the arguments
+// pick, `const` when the declaration is `constexpr`; `decltype((v<int>))` is a
+// reference to it.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+struct S { int f; };
+template <class T> constexpr long c = 1;
+template <class T> const long k = 1;
+template <class T> long o = 1;
+template <class T> T t{};
+template <class T> constexpr S s{};
+template <class T> constexpr auto a = 2.5;
+template <class T> constexpr int p = 1;
+template <class T> constexpr char p<T*> = 'x';
+template <> constexpr long p<long> = 2;
+namespace n { template <int N> constexpr unsigned u = N; }
+
+static_assert(Same<decltype(c<int>), const long>::v);
+static_assert(Same<decltype(k<int>), const long>::v);
+static_assert(Same<decltype(o<int>), long>::v && Same<decltype(t<char>), char>::v);
+static_assert(__is_same(decltype(c<int>), const long));
+static_assert(__is_same(decltype((c<int>)), const long&));
+
+template <class T> int in_template() {
+    if (!Same<decltype(c<T>), const long>::v) return 1;
+    if (!Same<decltype(t<T>), T>::v) return 2;
+    using X = decltype(t<T>);
+    if (!Same<X, T>::v) return 3;
+    decltype(t<T>) x = 3;
+    return x == 3 && sizeof(x) == sizeof(T) ? 0 : 4;
+}
+template <class T> struct Q { using type = decltype(t<T>); };
+template <class T> decltype(t<T>) made() { return 42; }
+
+int main() {
+    if (!Same<decltype((o<int>)), long&>::v) return 50;
+    if (!Same<decltype((c<int>)), const long&>::v) return 51;
+    if (!Same<decltype(&o<int>), long*>::v) return 52;
+    if (!Same<decltype(&c<int>), const long*>::v) return 53;
+    if (!Same<decltype(c<int> + 1), long>::v) return 54;
+    if (!Same<decltype(s<int>), const S>::v) return 55;
+    if (!Same<decltype(a<int>), const double>::v) return 56;
+    if (!Same<decltype(p<int>), const int>::v || !Same<decltype(p<int*>), const char>::v
+        || !Same<decltype(p<long>), const long>::v) return 57;
+    if (!Same<decltype(n::u<3>), const unsigned>::v) return 58;
+    if (int r = in_template<char>()) return 59 + r;
+    if (!Same<Q<char>::type, char>::v || made<char>() != 42) return 64;
+    decltype(o<int>) x = 3;
+    if (sizeof(x) != sizeof(long)) return 65;
+    static_assert(&c<int> == &c<int>);
+    return 42;
+}

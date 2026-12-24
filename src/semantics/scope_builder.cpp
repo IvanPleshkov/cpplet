@@ -5404,7 +5404,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                                               primary);
             }
             spec->location = wrapped.start_loc;
-            if (wrapped_function) {
+            if (wrapped_function
+                || (dk == DeclKind::Variable
+                    && wrapped.kind == NodeKind::DeclModifierList)) {
                 for (const auto& c : wrapped.children) {
                     if (!c || c->kind != NodeKind::TokenKw) continue;
                     if (c->keyword_id == KeywordId::Inline) spec->is_inline = true;

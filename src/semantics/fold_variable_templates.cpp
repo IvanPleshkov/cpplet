@@ -848,6 +848,10 @@ struct TargetMaps {
         NodePtr value;
     };
     mutable std::unordered_map<std::string, SlotFold> slot_folds;
+    // The walk is in the operand of a `decltype`: a variable template's
+    // specialisation there is asked for its type, which its initialiser does
+    // not say (`infer_decltype_type` answers the name).
+    mutable bool decltype_operand = false;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -5830,7 +5834,21 @@ bool has_thread_local_modifier(const Node* n) {
     return has_modifier(n, KeywordId::ThreadLocal);
 }
 
+// An array is an object whatever its specifiers: a use subscripts it, takes
+// its address or its size, and none of that is said of a braced list (#1491).
+bool is_array_through_aliases(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t || t->kind == NodeKind::ArrayType) return t != nullptr;
+        const Declaration* d = t->resolved_decl;
+        t = d && d->ast_node && !d->is_template ? ast_helpers::alias_target_of(*d->ast_node)
+                                                : nullptr;
+    }
+    return false;
+}
+
 bool var_template_names_object(const Node* wrapper, const Node* type) {
+    if (is_array_through_aliases(type)) return true;
     if (!type || has_constexpr_modifier(wrapper)) return false;
     const Node* t = type;
     while (t && t->kind == NodeKind::QualifiedType
@@ -5850,6 +5868,7 @@ bool primary_names_object(const Node& primary_tdecl) {
     const Node* vd = var_decl_from_template(primary_tdecl);
     if (!vd || vd->children.empty() || !vd->children[0]) return false;
     const Node* type = vd->children[0].get();
+    if (is_array_through_aliases(type)) return true;
     // A dependent declared type (`T v;`) is decided per use, after
     // substitution; here only `const` WRITTEN on it settles it.
     if (type->kind == NodeKind::QualifiedType
@@ -5954,11 +5973,24 @@ const Declaration* declare_var_template_object(
     if (!st || !type) return nullptr;
     Declaration* primary = st->primary_for_template_decl(&primary_tdecl);
     if (!primary || !primary->owning_scope) return nullptr;
+    // A static member's object lives beside its class, under the name the
+    // class gives it (`H<int>::b<char>`).
     Scope* scope = primary->owning_scope;
+    std::string owner;
+    const Node* anchor = &primary_tdecl;
+    while (scope->kind == ScopeKind::Class && scope->owning_decl && scope->parent
+           && !scope_inside_template(scope)) {
+        owner = std::string(scope->owning_decl->name) + "::" + owner;
+        anchor = scope->owning_decl->ast_node;
+        scope = scope->parent;
+    }
     if (scope->kind != ScopeKind::Global
         && scope->kind != ScopeKind::Namespace) {
         return nullptr;
     }
+    // The declaration in the class says nothing of the definition's
+    // initialiser when that is written outside.
+    if (!owner.empty() && !init) return nullptr;
     std::vector<const Node*> requested;
     for (const auto& a : tid.children[1]->children) {
         if (!a) return nullptr;
@@ -5977,7 +6009,7 @@ const Declaration* declare_var_template_object(
                 && primary_tdecl.children[0]->kind
                        == NodeKind::TemplateParamList
             ? primary_tdecl.children[0].get() : nullptr;
-    std::string name(primary->name);
+    std::string name = owner + std::string(primary->name);
     name += '<';
     for (std::size_t i = 0; i < requested.size(); ++i) {
         if (!requested[i]) return nullptr;
@@ -6052,7 +6084,7 @@ const Declaration* declare_var_template_object(
     if (has_thread_local_modifier(wrapper)) add_kw(KeywordId::ThreadLocal);
     mods->children.push_back(std::move(vd));
     st->pending_var_template_objects().push_back(
-        {&primary_tdecl, std::move(mods)});
+        {anchor, std::move(mods)});
     return d;
 }
 
@@ -6061,8 +6093,69 @@ const Declaration* declare_var_template_object(
 // with template parameters substituted. Returns null when the fold
 // doesn't apply (unknown name, dependent args with specs pending,
 // substitution failure).
+const Node* pinned_var_template_of(const Node& tid);
+
+// Is `c`, a part of `n`, used as the variable it names: the operand of `&` or
+// what a reference is bound to?
+bool takes_address_of(const Node& n, const Node& c) {
+    if (c.kind != NodeKind::TemplateId) return false;
+    if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp) return true;
+    return n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[2].get() == &c
+        && n.children[0] && n.children[0]->kind == NodeKind::ReferenceType;
+}
+
+// Is it, or may it be: an argument of a call, the object of a member access and
+// what a function returns can end up behind a reference. Those keep the value
+// unless the program takes the address of a specialisation of that template
+// somewhere, when both must be one object (`ad(v<int>) == &v<int>`).
+bool use_needs_object(const Node& n, const Node& c, const SymbolTable* st) {
+    if (takes_address_of(n, c)) return true;
+    return c.kind == NodeKind::TemplateId && st
+        && (n.kind == NodeKind::ArgList || n.kind == NodeKind::ReturnStmt
+            || (n.kind == NodeKind::MemberAccess && n.children[0].get() == &c))
+        && st->addressed_variable_templates.count(template_id_name(c)) != 0;
+}
+
+void note_addressed_templates(const Node& n, SymbolTable& st, bool returns_reference = false) {
+    if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::LambdaExpr) {
+        returns_reference = !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::ReferenceType;
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        if (takes_address_of(n, *c)
+            || (returns_reference && n.kind == NodeKind::ReturnStmt
+                && c->kind == NodeKind::TemplateId)) {
+            st.addressed_variable_templates.insert(template_id_name(*c));
+        }
+        note_addressed_templates(*c, st, returns_reference);
+    }
+}
+
+// The `const` a `constexpr` variable's type has ([dcl.constexpr]/6), on the
+// element of an array.
+void add_object_const(NodePtr& type) {
+    NodePtr* slot = &type;
+    while ((*slot)->kind == NodeKind::ArrayType && !(*slot)->children.empty()
+           && (*slot)->children[0]) {
+        slot = &(*slot)->children[0];
+    }
+    if (type_is_const_through_aliases(slot->get())
+        || (*slot)->kind == NodeKind::ReferenceType) {
+        return;
+    }
+    auto q = std::make_unique<Node>();
+    q->kind = NodeKind::QualifiedType;
+    q->keyword_id = KeywordId::Const;
+    q->start_loc = (*slot)->start_loc;
+    q->end_loc = (*slot)->end_loc;
+    q->children.push_back(std::move(*slot));
+    *slot = std::move(q);
+}
+
+// `address`: such a use, of a constant as well (#2809).
 NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
-                                 const std::string& use_ns) {
+                                 const std::string& use_ns, bool address = false) {
     std::string_view nm = template_id_name(tid);
     const Node* primary_tdecl = pick_var_template(tid, nm, maps, use_ns);
     if (!primary_tdecl) return nullptr;
@@ -6086,7 +6179,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     // #2791 — likewise for a variable template that names an object:
     // `vt<T>` in a template body is the object of the specialisation
     // each instance substitutes, never the primary's initialiser.
-    const bool object_primary = primary && primary_names_object(*primary_tdecl);
+    const bool object_primary = primary && (address || primary_names_object(*primary_tdecl));
     const bool dependent_args =
         any_dependent_name_ref(*tid.children[1])
         || has_unresolved_decltype_argument(*tid.children[1], maps.st);
@@ -6220,7 +6313,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         const Node* wrapper = used_spec && spec_match.spec
             ? spec_match.spec->ast_node : primary_tdecl;
         if (ty_sub.ok && ty_sub.tree
-            && var_template_names_object(wrapper, ty_sub.tree.get())) {
+            && (var_template_names_object(wrapper, ty_sub.tree.get())
+                || (address && ty_sub.tree->kind != NodeKind::ReferenceType))) {
             NodePtr obj_init;
             if (init) {
                 SubstitutionResult init_sub =
@@ -6228,6 +6322,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                 if (!init_sub.ok || !init_sub.tree) return nullptr;
                 obj_init = std::move(init_sub.tree);
             }
+            if (has_constexpr_modifier(wrapper)) add_object_const(ty_sub.tree);
             const Declaration* d = declare_var_template_object(
                 *use_tid, *primary_tdecl, *body_vd, wrapper,
                 std::move(ty_sub.tree), std::move(obj_init), maps, use_ns);
@@ -6527,6 +6622,14 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         || n.kind == NodeKind::ClassBody || n.kind == NodeKind::FuncDef) {
         arg_nesting = 0;
     }
+    const struct DecltypeOperand {
+        bool& flag;
+        bool saved;
+        ~DecltypeOperand() { flag = saved; }
+    } decltype_operand{maps.decltype_operand, maps.decltype_operand};
+    if (n.kind == NodeKind::DecltypeExpr) maps.decltype_operand = true;
+    if (n.kind == NodeKind::TemplateArgList || n.kind == NodeKind::Block)
+        maps.decltype_operand = false;
     const Node* arg_params = nullptr;
     if (n.kind == NodeKind::TemplateArgList) {
         if (maps.next_arg_list == &n) arg_params = maps.next_arg_params;
@@ -6713,7 +6816,10 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         // context (`TargetMaps::slot_folds`): its constant, or, when its
         // fold was cut at this depth or above, the slot as written.
         std::string slot_key;
-        if (n.children[i]) {
+        const bool named_for_type = maps.decltype_operand && n.children[i]
+            && pinned_var_template_of(*n.children[i]);
+        if (n.children[i] && !named_for_type
+            && !use_needs_object(n, *n.children[i], maps.st)) {
             slot_key = slot_fold_key(
                 *n.children[i], maps, child_prefix, child_preserve_objects,
                 i == 0 && (n.kind == NodeKind::SizeofType
@@ -6781,12 +6887,14 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             }
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
+            if (named_for_type) break;
             if (child->kind == NodeKind::TemplateId
                 && child->children.size() >= 2) {
                 if (inline_depth >= kMaxVariableInlineDepth) {
                     ++maps.bound_cuts;
                 } else if (auto inlined =
-                        try_inline_var_template(*child, maps, child_prefix)) {
+                        try_inline_var_template(*child, maps, child_prefix,
+                                                use_needs_object(n, *child, maps.st))) {
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -7266,6 +7374,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     const std::shared_ptr<const CollectedMaps> collected =
         collect_maps_from({&root}, st);
     if (!collected->names_a_target()) return;
+    if (!collected->var_templates.empty()) note_addressed_templates(root, *st);
     TargetMaps maps(st->target_info(), collected);
     file_member_specializations(maps);
     // #2058 (round 2, N1) — before any pick compares two template-ids
@@ -7639,7 +7748,8 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             && c.get() == n.children[1].get()) {
             continue;
         }
-        if (c->kind == NodeKind::TemplateId && !object_var_template_of(*c)
+        const bool address = use_needs_object(n, *c, maps.st);
+        if (c->kind == NodeKind::TemplateId && !address && !object_var_template_of(*c)
             && (names_var_template_left_by_pattern(*c)
                 || maps.collected->spread_member_specializations.count(
                        std::string(template_id_name(*c))) != 0)) {
@@ -7648,8 +7758,9 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
                 continue;
             }
         }
-        if (const Node* primary = object_var_template_of(*c)) {
-            if (NodePtr ref = try_inline_var_template(*c, maps, std::string())) {
+        if (const Node* primary = address ? pinned_var_template_of(*c)
+                                          : object_var_template_of(*c)) {
+            if (NodePtr ref = try_inline_var_template(*c, maps, std::string(), address)) {
                 c = std::move(ref);
                 continue;
             }

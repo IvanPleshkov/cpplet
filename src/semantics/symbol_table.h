@@ -432,6 +432,11 @@ public:
     // from its object (`auto& f(const H& h) { return h.a; }`), so a deduced
     // `C&` is no proof of a non-const referent.
     std::unordered_set<const Node*> deduced_returns;
+
+    // The names of the variable templates a specialisation of which is used as
+    // an object somewhere (`&v<int>`, `const int& r = v<int>;`).
+    std::unordered_set<std::string_view> addressed_variable_templates;
+
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless

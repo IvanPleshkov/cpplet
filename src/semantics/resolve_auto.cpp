@@ -347,6 +347,8 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // `auto&& e = red;` must keep its `&&`).
             return !e.resolved_decl
                 || e.resolved_decl->kind != DeclKind::Enumerator;
+        case NodeKind::TemplateId:
+            return value_category::names_variable_template(e);
         case NodeKind::ThisExpr:
             // `this` is a PRVALUE ([expr.prim.this]/2): `decltype(this)` is
             // `S*`, never `S*&` (#2300 T7d-4 review r2).
@@ -611,7 +613,8 @@ bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ct
 bool decltype_names_an_entity(const Node& e) {
     return e.kind == NodeKind::NameRef
         || e.kind == NodeKind::QualifiedName
-        || e.kind == NodeKind::MemberAccess;
+        || e.kind == NodeKind::MemberAccess
+        || value_category::names_variable_template(e);
 }
 
 // The ONE place [dcl.type.decltype]/1's category rule is applied to a

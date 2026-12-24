@@ -24,6 +24,7 @@
 #include "semantics/scope_builder.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
@@ -213,17 +214,15 @@ const Declaration* lookup_name_decl(const Node& name_ref,
 // Substitute written alias arguments into the target. Defaults use the
 // shared filler, concrete packs use substitute(), and a deduction
 // pattern's single pack passthrough retains its expansion shape.
-NodePtr expand_alias_template_pattern(const Node& pattern,
-                                      const Declaration& alias_decl) {
+static NodePtr expand_over_template_params(const Node& pattern,
+                                           const Declaration& alias_decl,
+                                           const Node& written) {
     if (pattern.kind != NodeKind::TemplateId
         || pattern.children.size() < 2 || !pattern.children[1]) {
         return nullptr;
     }
-    const Node* ad = alias_decl.ast_node;
     const Node* tdn = alias_decl.template_decl_node;
-    if (!ad || ad->kind != NodeKind::UsingAliasDecl
-        || ad->children.size() < 2 || !ad->children[1]
-        || !tdn || tdn->kind != NodeKind::TemplateDecl
+    if (!tdn || tdn->kind != NodeKind::TemplateDecl
         || tdn->children.empty() || !tdn->children[0]
         || tdn->children[0]->kind != NodeKind::TemplateParamList) {
         return nullptr;
@@ -285,7 +284,7 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
     if (ai < args.children.size()) return nullptr;
     if (!packs.empty()) {
         if (!alias_decl.owning_scope) return nullptr;
-        NodePtr target = deep_copy(*ad->children[1]);
+        NodePtr target = deep_copy(written);
         std::function<void(Node&)> mark = [&](Node& n) {
             if (n.kind == NodeKind::NameRef && (repl.count(n.text) || packs.count(n.text)))
                 n.is_dependent = true;
@@ -334,7 +333,17 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
         }
         return out;
     };
-    return copy_subst(*ad->children[1]);
+    return copy_subst(written);
+}
+
+NodePtr expand_alias_template_pattern(const Node& pattern,
+                                      const Declaration& alias_decl) {
+    const Node* ad = alias_decl.ast_node;
+    if (!ad || ad->kind != NodeKind::UsingAliasDecl
+        || ad->children.size() < 2 || !ad->children[1]) {
+        return nullptr;
+    }
+    return expand_over_template_params(pattern, alias_decl, *ad->children[1]);
 }
 
 namespace {
@@ -3177,6 +3186,13 @@ bool operand_is_type_dependent(const Node& n, int depth = 0,
         && !names_value_dependent_only_nttp(n, st, scope)) {
         return true;
     }
+    // The declared type of a variable template is over the template's own
+    // parameters: `vt<args>` is type-dependent when `args` is.
+    if (n.kind == NodeKind::NameRef && n.resolved_decl
+        && n.resolved_decl->is_template
+        && n.resolved_decl->kind == DeclKind::Variable) {
+        return false;
+    }
     if (n.kind == NodeKind::NameRef && n.resolved_decl
         && n.resolved_decl->ast_node) {
         const Node& an = *n.resolved_decl->ast_node;
@@ -4049,6 +4065,105 @@ const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
                                              const Scope* scope,
                                              const InstanceRegistry* registry) {
     return resolve_class_decl_for_type(&t, st, scope, registry);
+}
+
+// The declaration of a variable template (or of a specialisation of one)
+// inside what is registered for it.
+static const Node* variable_declarator_of(const Node* n) {
+    while (n && (n->kind == NodeKind::TemplateDecl
+                 || n->kind == NodeKind::DeclModifierList)) {
+        n = n->children.empty() ? nullptr : n->children.back().get();
+    }
+    return n && n->kind == NodeKind::VarDecl && !n->children.empty()
+            && n->children[0]
+        ? n : nullptr;
+}
+
+// `vt<args>` names a variable ([temp.pre]/1): its type is the declared type
+// of the specialisation the arguments pick, with the arguments put in, and
+// `const` when the declaration is `constexpr`. Null when `tid` names no
+// variable template, or for what is not known yet (a dependent argument, an
+// argument with no value yet).
+NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
+                                              const Scope* scope,
+                                              const InstanceRegistry* registry) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back() && head.children.back()->resolved_decl) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Variable || !d->is_template
+        || !d->template_decl_node || type_mentions_dependent(*tid.children[1])) {
+        return nullptr;
+    }
+    const Node* vd = variable_declarator_of(d->ast_node);
+    const Declaration* used = d;
+    SpecMatch match;
+    if (!st.specializations_of(d).empty()) {
+        match = select_specialization_for_template_id(st, *d, tid);
+        if (match.spec) {
+            used = match.spec;
+            vd = variable_declarator_of(used->ast_node);
+        } else {
+            std::vector<const Node*> requested;
+            for (const auto& a : tid.children[1]->children)
+                requested.push_back(a.get());
+            SpecMatch evaluated;
+            bool undecided = false;
+            semantics::pick_specialization_evaluating_args(st, *d, requested,
+                                                           evaluated, &undecided);
+            if (undecided) return nullptr;
+        }
+    }
+    if (!vd) return nullptr;
+    auto instantiated = [&](const Node& written) -> NodePtr {
+        if (used == d) {
+            return type_mentions_dependent(written)
+                ? expand_over_template_params(tid, *d, written)
+                : deep_copy(written);
+        }
+        if (match.spec_mapping.empty() && match.spec_pack_mapping.empty())
+            return deep_copy(written);
+        SubstitutionResult sub = substitute(written, match.spec_mapping,
+                                            match.spec_pack_mapping, st.target_info());
+        return sub.ok ? std::move(sub.tree) : nullptr;
+    };
+    NodePtr ty = instantiated(*vd->children[0]);
+    if (ty && ast_helpers::is_auto_builtin(*ast_helpers::peel_cv(ty.get()))) {
+        // `auto` alone: the decayed type of the initialiser.
+        const bool is_const = value_category::is_const_qualified_type(ty.get());
+        NodePtr init = vd->children.size() >= 3 && vd->children[2]
+            ? instantiated(*vd->children[2]) : nullptr;
+        NodePtr of = init ? infer_type(*init, st, used->owning_scope, registry) : nullptr;
+        const Node* object = of.get();
+        if (object && object->kind == NodeKind::ReferenceType)
+            object = object->children.empty() ? nullptr : object->children[0].get();
+        object = ast_helpers::peel_cv(object);
+        if (!object || object->kind == NodeKind::ArrayType
+            || object->kind == NodeKind::FunctionType
+            || type_mentions_dependent(*object)) {
+            return nullptr;
+        }
+        ty = deep_copy(*object);
+        if (is_const) {
+            auto q = std::make_unique<Node>();
+            q->kind = NodeKind::QualifiedType;
+            q->keyword_id = KeywordId::Const;
+            q->start_loc = tid.start_loc;
+            q->end_loc = tid.end_loc;
+            q->children.push_back(std::move(ty));
+            ty = std::move(q);
+        }
+    }
+    if (!ty || type_mentions_dependent(*ty)) return nullptr;
+    qualify_constexpr_object(ty, *used, st, scope, registry);
+    return ty;
 }
 
 // #3031 — see deduce.h.
@@ -6302,6 +6417,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             return semantics::float_kind_type_node(*k, expr);
         }
         case NodeKind::TemplateId: {
+            if (NodePtr vt = variable_template_specialization_type(expr, st, scope, registry))
+                return vt;
             // w73 — a template-id pinned to a FUNCTION template
             // specialisation (overload.cpp `pin_single_specialization`
             // / `select_function_by_target`, [temp.arg.explicit]/4 and
