@@ -8781,6 +8781,14 @@ private:
     // `module_->globals`.
     std::unordered_map<const Declaration*, GlobalVar*> il_const_backing_;
 
+    // The same for a constexpr local array named in a `static_assert`: the
+    // object its name means there (null: its list has no constant value).
+    // Read only while the condition is lowered (`in_static_assert_`).
+    std::unordered_map<const Declaration*, GlobalVar*> const_local_arrays_;
+    bool in_static_assert_ = false;
+    GlobalVar* const_local_array(const Declaration& d,
+                                 std::unordered_set<const Declaration*>& in_progress);
+
     // Bumped each time `make_materialize` synthesises a temp Variable.
     // Per-function counter so temp names like `__tmp_3` are unique
     // within a function; collisions across functions are fine since

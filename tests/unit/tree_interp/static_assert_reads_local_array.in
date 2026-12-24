@@ -1,0 +1,57 @@
+// A constexpr local array named in a static_assert is an object with all its
+// uses (#1491): elements of elements, members, pointers, sizes, a call that
+// takes it by reference. Only `a[k]` of a scalar element worked.
+struct P { int x, y; };
+struct Q { int a[2]; P p; };
+struct C {
+    int v;
+    constexpr C(int a) : v(a * 2) {}
+    constexpr int get() const { return v; }
+};
+constexpr int sum(const int* b, const int* e) { int s = 0; while (b != e) s += *b++; return s; }
+template <int N> constexpr int last(const int (&a)[N]) { return N * 10 + a[N - 1]; }
+
+template <class T> int in_template() {
+    constexpr T n[2][2] = {{1, 2}, {3, sizeof(T)}};
+    static_assert(n[1][1] == sizeof(T) && n[1][0] == 3);
+    return n[1][1];
+}
+constexpr int in_constexpr() {
+    constexpr int t[2][2] = {{1, 2}, {3, 4}};
+    static_assert(t[1][1] == 4);
+    int s = 0;
+    for (auto& r : t) for (int x : r) s += x;
+    return s;
+}
+static_assert(in_constexpr() == 10);
+
+int main() {
+    constexpr int m[2][2] = {{1, 2}, {3, 4}};
+    static_assert(m[1][0] == 3);
+    constexpr P n[] = {{1, 2}, {3, 4}};
+    static_assert(n[1].y == 4 && sizeof(n) == 2 * sizeof(P));
+    static_assert((n + 1)->x == 3 && &n[1] - n == 1);
+    constexpr int a[] = {1, 2, 3};
+    static_assert(sum(a, a + 3) == 6 && last(a) == 33);
+    constexpr P of_a[2] = {{a[1], 7}, {a[0], 8}};
+    static_assert(of_a[0].x == 2 && of_a[1].y == 8);
+    constexpr int tail[4] = {1, 2};
+    static_assert(tail[3] == 0);
+    constexpr const char* names[] = {"ab", "cd"};
+    static_assert(names[1][0] == 'c');
+    constexpr C c[] = {1, C(2)};
+    static_assert(c[1].get() == 4 && c[0].v == 2);
+    constexpr Q q[1] = {{{1, 2}, {3, 4}}};
+    static_assert(q[0].a[1] == 2 && q[0].p.y == 4);
+    {
+        constexpr int a[2] = {7, 8};
+        static_assert(a[0] == 7);
+        if (a[1] != 8) return 50;
+    }
+    static_assert(a[0] == 1);
+    auto l = [] { constexpr int a[2] = {5, 6}; static_assert(a[1] == 6); return a[1]; };
+    if (l() != 6 || a[1] != 2) return 51;
+    if (in_template<int>() != 4 || in_template<char>() != 1) return 52;
+    if (in_constexpr() != 10) return 53;
+    return 42;
+}

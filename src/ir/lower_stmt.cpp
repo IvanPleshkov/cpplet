@@ -409,6 +409,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // with a deep copy of its initializer expression.
             if (!n.children.empty() && n.children[0]) {
                 NodePtr cond_clone = deep_copy(*n.children[0]);
+                const bool nested_assert = std::exchange(in_static_assert_, true);
                 substitute_constexpr_locals(*cond_clone);
                 StaticAssert sa;
                 sa.loc = n.start_loc;
@@ -437,6 +438,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                             sa.message_expr.reset();   // ill-formed: no message shown
                     }
                 }
+                in_static_assert_ = nested_assert;
                 // #1700 — in a body that is instantiated only on use the
                 // verdict waits for the use (`flush_deferred_deleted_diags`).
                 if (const UnitKey u = current_unit(); !u.is_none() && unit_on_use(u))

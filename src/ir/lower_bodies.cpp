@@ -2589,6 +2589,44 @@ void Lowerer::substitute_constexpr_locals(Node& cond) {
     substitute_constexpr_locals_impl(cond, in_progress);
 }
 
+GlobalVar* Lowerer::const_local_array(const Declaration& d,
+                                      std::unordered_set<const Declaration*>& in_progress) {
+    if (const auto it = const_local_arrays_.find(&d); it != const_local_arrays_.end())
+        return it->second;
+    const auto local = var_map_.find(&d);
+    const Node* const vd = d.ast_node;
+    if (local == var_map_.end() || !local->second || !vd || vd->kind != NodeKind::VarDecl
+        || vd->children.size() < 3 || !vd->children[2]
+        || vd->children[2]->kind != NodeKind::InitList) return nullptr;
+    const TypePtr type = local->second->type;
+    if (!type || type->kind != TypeKind::Array || !type->array.elem || !type->array.size
+        || (!d.is_constexpr && !(vd->children[0]
+                                 && value_category::is_const_qualified_type(vd->children[0].get()))))
+        return nullptr;
+    const NodePtr list = deep_copy(*vd->children[2]);
+    in_progress.insert(&d);
+    substitute_constexpr_locals_impl(*list, in_progress);
+    in_progress.erase(&d);
+    std::size_t pos = 0;
+    IrNodePtr value = build_array_value(*list, pos, type, *list);
+    const std::function<bool(const IrNode&)> lowered = [&](const IrNode& e) {
+        return e.kind != IrKind::Placeholder
+            && std::all_of(e.children.begin(), e.children.end(),
+                           [&](const IrNodePtr& c) { return !c || lowered(*c); });
+    };
+    GlobalVar*& object = const_local_arrays_[&d];
+    if (!value || !lowered(*value)) return object = nullptr;
+    auto gv = std::make_unique<GlobalVar>();
+    gv->name = st_.intern("__const_array_" + std::to_string(module_->globals.size()));
+    gv->type = type;
+    gv->start_loc = vd->start_loc;
+    gv->init = std::move(value);
+    gv->definition_on_use = static_definition_on_use(d.owning_scope);
+    object = gv.get();
+    module_->globals.push_back(std::move(gv));
+    return object;
+}
+
 // Visited-set guard prevents runaway recursion when a constexpr
 // local's initializer references another (already-being-expanded)
 // constexpr local — e.g. `constexpr auto begin = sv.begin();
@@ -2628,6 +2666,7 @@ void Lowerer::substitute_constexpr_locals_impl(
     if (d->kind != DeclKind::Variable) return;
     if (!d->ast_node) return;
     if (in_progress.count(d)) return;
+    if (const_local_array(*d, in_progress)) return;   // named as the object it is
     // The Declaration's `ast_node` points at the inner VarDecl
     // (the DeclModifierList wrapper is unwrapped by
     // scope_builder before the registration_target is set).

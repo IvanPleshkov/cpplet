@@ -4642,6 +4642,16 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         res = lookup_declared_before(st_, req, n.tu_order);   // #2612
     }
 
+    if (in_static_assert_ && res.candidates.size() == 1) {
+        const auto it = const_local_arrays_.find(res.candidates.front());
+        if (it != const_local_arrays_.end() && it->second) {
+            auto ref = make_node(IrKind::GlobalRef, n);
+            ref->global_ref = it->second;
+            ref->type = it->second->type;
+            return ref;
+        }
+    }
+
     if (res.is_ambiguous && is_global_qualified_name(n)) {
         const std::string message = "qualified lookup of '" + std::string(n.text) + "' is ambiguous";
         if (deleted_call_reported_.insert(NodeKey{&n}).second)
