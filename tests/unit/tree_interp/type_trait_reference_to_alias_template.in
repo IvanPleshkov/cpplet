@@ -1,0 +1,23 @@
+// `ref_t<I>&&` handed to a type trait is the type the alias template denotes,
+// its references collapsed ([dcl.ref]/6).
+template<class T> T&& dv();
+template<class T> using ref_t = decltype(*dv<T&>());
+template<class T> using rr = T&&;
+template<class T> using val_t = decltype(+*dv<T&>());
+template<class I> concept Conv = __is_convertible(ref_t<I>&&, int&);
+template<class I> concept Same = __is_same(ref_t<I>&&, int&);
+template<class I> concept Assign = __is_assignable(ref_t<I>&&, int);
+template<class I> concept Ctor = __is_constructible(int&, ref_t<I>&&);
+template<class I> concept Lv = __is_same(rr<I>&, I&);
+template<class I> concept Rv = __is_same(rr<I>&&, I&&);
+template<class I> concept Prv = __is_convertible(val_t<I>&&, int&);
+struct S { const int& operator*() const; };
+int main() {
+    if (!Conv<int*> || Conv<const int*> || Conv<S>) return 50;
+    if (!Same<int*> || Same<S>) return 51;
+    if (!Assign<int*> || Assign<const int*>) return 52;
+    if (!Ctor<int*> || Ctor<S>) return 53;
+    if (!Lv<int> || !Rv<int> || !Rv<int&>) return 54;
+    if (Prv<int*>) return 55;
+    return 42;
+}

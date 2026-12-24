@@ -4323,9 +4323,21 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             expand_alias_names(slot->children[i], depth + 1);
         }
     };
-    const auto denoted_type = [&expand_alias_names](const Node& a) {
+    const auto denoted_type = [&expand_alias_names, &st](const Node& a) {
         NodePtr t = deep_copy(a);
         expand_alias_names(t, 0);
+        // `ref_t<I>&&` is what the alias template denotes, collapsed when
+        // that is a reference ([dcl.ref]/6).
+        while (t->kind == NodeKind::ReferenceType && t->children.size() == 1 && t->children[0]) {
+            if (t->children[0]->kind == NodeKind::TemplateId
+                || t->children[0]->kind == NodeKind::DecltypeExpr) {
+                reduce_inferred_alias_ids(t->children[0], st);
+            }
+            if (!t->children[0] || t->children[0]->kind != NodeKind::ReferenceType) break;
+            if (t->punct_id == PunctuatorId::Amp) t->children[0]->punct_id = PunctuatorId::Amp;
+            NodePtr referent = std::move(t->children[0]);
+            t = std::move(referent);
+        }
         return t;
     };
 
