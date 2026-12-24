@@ -1326,25 +1326,42 @@ const Declaration* class_for_access(const Node& type, SymbolTable& st, const Sco
     if (!t) return nullptr;
     // `remove_cv_t<I>::reference` is asked of one `I` by every candidate it is a parameter of.
     const InstanceRegistry* const registry = st.instance_registry();
+    // Grows with every instance requested and with every one, or specialization, declared.
+    const auto known_so_far = [&] { return registry->entries().size() + st.all_decls().size(); };
     std::string key;
     if (registry && t->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*t)) {
-        if (st.classes_for_access_instances != registry->entries().size()) {
+        if (st.classes_for_access_instances != known_so_far()) {
             st.classes_for_access.clear();
-            st.classes_for_access_instances = registry->entries().size();
+            st.classes_for_access_instances = known_so_far();
         }
         key = std::to_string(reinterpret_cast<std::uintptr_t>(scope)) + ':' + std::to_string(t->tu_index) + ':';
         semantics::append_structural_key(*t, key);
         if (const auto known = st.classes_for_access.find(key); known != st.classes_for_access.end())
             return known->second;
     }
+    // Only what stays is kept: a class, and a type that is no class. A template may still get an
+    // instance, and where nothing was found a name may still be bound.
     const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
+    const auto keep = [&](const Declaration* cls) {
+        if (!key.empty() && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
+            && st.classes_for_access_instances == known_so_far())
+            st.classes_for_access.emplace(std::move(key), cls);
+        return cls;
+    };
+    // An alias is unfolded once here; asked with the alias, the lookup below would do it three times.
+    NodePtr denoted;
+    if (!key.empty() && template_id_names_alias_template(*t)) {
+        denoted = deep_copy(*t);
+        reduce_inferred_alias_ids(denoted, st);
+        const Node* const type = denoted ? ast_helpers::peel_cv(denoted.get()) : nullptr;
+        if (!type || (type->kind == NodeKind::TemplateId && template_id_names_alias_template(*type))) return nullptr;
+        if (type->kind == NodeKind::PointerType || type->kind == NodeKind::BuiltinType
+            || type->kind == NodeKind::MemberPointerType) return keep(nullptr);
+        t = type;
+    }
     const Declaration* const d = class_instance_for_type(*t, st, scope, registry);
-    const Declaration* const cls = class_body(d) || (d && d->is_template && st.specializations_of(d).empty()
-                                                     && members_scope(d)) ? d : nullptr;
-    if (!key.empty() && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
-        && st.classes_for_access_instances == registry->entries().size())
-        st.classes_for_access.emplace(std::move(key), cls);
-    return cls;
+    if (class_body(d)) return keep(d);
+    return d && d->is_template && st.specializations_of(d).empty() && members_scope(d) ? d : nullptr;
 }
 
 bool all_provably_inaccessible(const Declaration& naming, const Node& name, SymbolTable& st,

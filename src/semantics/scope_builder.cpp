@@ -2991,7 +2991,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             if (current_access != Declaration::Access::Public && member->kind == NodeKind::UsingDecl
                 && !member->children.empty() && member->children[0] && !member->children[0]->children.empty()) {
                 const Node* const leaf = member->children[0]->children.back().get();
-                if (leaf && !leaf->text.empty()) st.note_non_public_member(leaf->text);
+                if (leaf && !leaf->text.empty()) st.note_non_public_member(st.intern(leaf->text));
             }
             if (current_access != Declaration::Access::Unspecified
                 && registration_target) {
