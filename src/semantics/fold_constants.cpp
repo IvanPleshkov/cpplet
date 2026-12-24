@@ -4709,6 +4709,34 @@ Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& ind
     return out;
 }
 
+// `new T` calls `operator new(std::size_t)`, which may throw ([expr.new]/10,
+// [new.delete.single]). A class may declare its own, and a placement form
+// names another: neither is read here.
+Throws new_may_throw(const Node& n, SymbolTable* st, const Scope* scope) {
+    if (n.is_pack || n.children.empty() || !n.children[0]) return Throws::No;
+    const Node* type = st ? peel_type_alias_chain(n.children[0].get(), *st, scope, st->instance_registry())
+                          : n.children[0].get();
+    while (type && (type->kind == NodeKind::ArrayType || type->kind == NodeKind::QualifiedType)
+           && !type->children.empty()) type = type->children[0].get();
+    if (!type) return Throws::No;
+    if (type->kind == NodeKind::PointerType || type->kind == NodeKind::MemberPointerType) return Throws::Yes;
+    if (type->kind == NodeKind::BuiltinType) {
+        return type->keyword_id != KeywordId::Auto ? Throws::Yes : Throws::No;
+    }
+    if (!st) return Throws::Undecided;   // The pass before the symbol table.
+    std::vector<const Declaration*> classes{class_decl_for_type(*type, *st, scope, st->instance_registry())};
+    for (std::size_t i = 0; i < classes.size() && i < 64; ++i) {
+        const Declaration* const c = classes[i];
+        if (!c || c->is_template || c->template_decl_node || !c->introduced_scope
+            || !c->ast_node || c->ast_node->kind != NodeKind::ClassDecl
+            || c->introduced_scope->find_direct("operator new")
+            || c->introduced_scope->find_direct("operator new[]")) return Throws::No;
+        const auto bases = concrete_member_bases(c, *st, st->instance_registry());
+        classes.insert(classes.end(), bases.begin(), bases.end());
+    }
+    return Throws::Yes;
+}
+
 // Does evaluating `n` have a potentially-throwing step we can prove?
 // One-sided by construction: only evidence answers Yes.
 Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable* st,
@@ -4737,6 +4765,7 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
         out = merge(call_may_throw(n, index, st, scope, settle),
                     temporary_destructor_may_throw(n, index, settle));
     }
+    if (n.kind == NodeKind::NewExpr) out = new_may_throw(n, st, scope);
     if (out == Throws::Yes) return out;
     for (const auto& c : n.children) {
         if (!c) continue;
