@@ -1,0 +1,46 @@
+// [expr.prim.lambda.capture]/7, [basic.def.odr]/5: where a constant is
+// required, the name of a captured `const auto`, `const` enumeration or typedef
+// variable denotes the variable, not the closure's copy, as for `const int`.
+enum E { E0, E1 };
+typedef int I;
+template <int N> struct Iq { static constexpr int m = N; };
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+int id(int a) { return a; }
+constexpr int plus1(int a) { return a + 1; }
+
+int main() {
+    const auto two = 2;
+    const auto three = Iq<3>::m;
+    const auto four = plus1(three);
+    const auto five = two + three;
+    const auto e = E1;
+    const E e2 = E1;
+    const I six = 6;
+    int q = 5;
+    const auto run_time = q;
+    const auto real = 2.5;
+    if ([two] { return id(Iq<two>::m); }() != 2) return 50;
+    if ([&two] { return id(Iq<two>::m); }() != 2) return 51;
+    if ([three] { return id(Iq<three>::m); }() != 3) return 52;
+    if ([four] { return id(Iq<four + 1>::m); }() != 5) return 53;
+    if ([five](auto) { return id(Iq<five>::m); }(1) != 5) return 54;
+    if ([e] { return id(Iq<e>::m); }() != 1) return 55;
+    if ([e2] { return id(Iq<e2>::m); }() != 1) return 56;
+    if ([six] { return id(Iq<six>::m); }() != 6) return 57;
+    if ([two]() mutable { return id(Iq<two>::m) + two; }() != 4) return 58;
+    if ([=] { return id(Iq<two>::m) + two; }() != 4) return 59;
+    if ([two] { return [two] { return id(Iq<two>::m); }(); }() != 2) return 60;
+    if ([two] { int a[two] = {}; Iq<two> k; return static_cast<int>(sizeof(a) / sizeof(int)) * 10 + k.m; }() != 22) return 61;
+    if ([two] { static_assert(two == 2); if constexpr (two == 2) return 4; else return 5; }() != 4) return 62;
+    if ([two](int x) { switch (x) { case two: return 7; } return 1; }(2) != 7) return 63;
+    // Its type is the variable's, a constant or not.
+    if (![two] { return Same<decltype(two), const int>; }()) return 64;
+    if (![run_time] { return Same<decltype(run_time), const int>; }()) return 65;
+    if (![run_time] { return Same<decltype((run_time)), const int&>; }()) return 66;
+    if (![real] { return Same<decltype(real), const double> && Same<decltype(real + 1), double>; }()) return 67;
+    // A read of the copy.
+    if ([run_time] { return id(run_time); }() != 5) return 68;
+    if ([real] { return real; }() != 2.5) return 69;
+    return 42;
+}

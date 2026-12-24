@@ -2370,13 +2370,28 @@ static const Declaration* captured_from(SymbolTable& st, const Declaration& d, s
     return res.is_ambiguous || res.candidates.size() != 1 ? nullptr : res.candidates.front();
 }
 
+// `const auto v = 2;`, `const E v = e;`: whether the type is integral is known
+// later. Where a constant is required, naming the copy in the closure is right
+// for none of these.
+static bool const_with_initializer(const Declaration& d) {
+    const Node* v = d.ast_node;
+    if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[0] || !v->children[2]) return false;
+    bool is_const = false;
+    for (const Node* t = v->children[0].get(); t && t->kind == NodeKind::QualifiedType;
+         t = t->children.empty() ? nullptr : t->children[0].get()) {
+        if (t->keyword_id == KeywordId::Volatile) return false;
+        is_const = is_const || t->keyword_id == KeywordId::Const;
+    }
+    return is_const;
+}
+
 const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& member,
                                            std::uint32_t tu_order) {
     const Declaration* d = &member;
     for (int nested = 0; nested < 16; ++nested) {
         d = captured_from(st, *d, tu_order);
         if (!d) return nullptr;
-        if (d->kind == DeclKind::Variable && !crossing_needs_capture(d)) {
+        if (d->kind == DeclKind::Variable && (!crossing_needs_capture(d) || const_with_initializer(*d))) {
             // In a template it may have a value for an instance only: the
             // closure of the instance asks again there.
             for (const Scope* s = d->owning_scope; s; s = s->parent)
