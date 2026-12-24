@@ -7179,12 +7179,13 @@ static thread_local int g_concrete_tid_probe_depth = 0;
 // specialisation pattern the pick is not known to match
 // (`simple_spec_pattern`: no function / array / member-pointer type), an
 // ambiguous or undecided pick, a selected class that is only declared or
-// has any base.
+// has any base. `*supplied`: the class picked declares `leaf`, which settles it
+// the other way.
 static bool concrete_template_id_names_nothing(
         const Node& tid, const Declaration& prim, std::string_view leaf,
         const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
         SymbolTable& st, const Scope* scope, bool dbg,
-        const Node* param_list = nullptr) {
+        const Node* param_list, bool* supplied) {
     if (g_concrete_tid_probe_depth > 8) return false;
     struct DepthGuard {
         DepthGuard() { ++g_concrete_tid_probe_depth; }
@@ -7371,6 +7372,7 @@ static bool concrete_template_id_names_nothing(
                      sm.spec ? "specialisation" : "primary",
                      missing ? "lacks" : "supplies");
     }
+    *supplied = !missing;
     return missing;
 }
 
@@ -7472,11 +7474,15 @@ bool qualified_member_provably_missing(const Node& qn,
             if (hit && !hit->empty()) return false;
             return !bases_may_hide_member(member_scope);
         };
+        bool supplied = false;
         if (concrete_template_id_names_nothing(tid, *prim, leaf->text,
                                                mapping, pack_mapping, st,
-                                               scope, dbg, param_list)) {
+                                               scope, dbg, param_list, &supplied)) {
             return true;
         }
+        // #3276 — the selector alone, `!W<T>::b::value`, is read below by an
+        // evaluator that takes what it cannot read for true.
+        if (supplied) return false;
         if (!class_provably_lacks_leaf(prim)) return false;
         // #2150 r3 — `specializations_of` lists only specialisations
         // whose head is a bare TemplateId; one declared through a

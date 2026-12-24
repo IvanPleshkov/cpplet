@@ -1,0 +1,37 @@
+// #3276: `W<T>::b::value` for a member alias `b` as a template argument, as a value,
+// and negated in the condition of an `enable_if` overload pair.
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T = void> struct en_if {};
+template<class T> struct en_if<true, T> { using type = T; };
+template<bool v_> struct bc { static constexpr bool value = v_; };
+template<class T> struct W { using b = bc<sizeof(T) == 4>; using c = bc<sizeof(T) == 1>; };
+template<bool B, class T = void> using en_if_t = typename en_if<B, T>::type;
+
+template<class T> typename en_if<W<T>::b::value, int>::type pick(T) { return 1; }
+template<class T> typename en_if<!W<T>::b::value, int>::type pick(T) { return 2; }
+template<class T> en_if_t<!W<T>::b::value && !W<T>::c::value, int> three(T) { return 1; }
+template<class T> en_if_t<W<T>::b::value && !W<T>::c::value, int> three(T) { return 2; }
+template<class T> en_if_t<!(W<T>::b::value || !W<T>::c::value), int> three(T) { return 3; }
+template<class T, typename en_if<!W<T>::b::value, int>::type = 0> int par(T) { return 1; }
+template<class T, typename en_if<W<T>::b::value, int>::type = 0> int par(T) { return 2; }
+struct S {
+    int k;
+    template<class T, class = typename en_if<!W<T>::b::value>::type> S(T) : k(1) {}
+    S(int) : k(2) {}
+    template<class T> typename en_if<!W<T>::b::value, int>::type m(T) { return 1; }
+    template<class T> typename en_if<W<T>::b::value, int>::type m(T) { return 2; }
+};
+
+int main() {
+    typename cond<W<char>::b::value, int, double>::type d = 1.5;
+    if (d != 1.5) return 50;
+    if (pick(1) != 1 || pick('c') != 2 || pick(2.0) != 2 || pick(2.0f) != 1) return 51;
+    if (W<char>::b::value || !W<int>::b::value) return 52;
+    static_assert(W<int>::b::value && !W<char>::b::value);
+    if (three(1.0) != 1 || three(1) != 2 || three('a') != 3) return 53;
+    if (par('a') != 1 || par(1) != 2) return 54;
+    if (S('a').k != 1 || S(1).k != 2) return 55;
+    if (S(1).m('a') != 1 || S(1).m(1) != 2) return 56;
+    return 42;
+}
