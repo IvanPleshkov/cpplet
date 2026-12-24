@@ -1,0 +1,87 @@
+// A member alias template whose body names other members of its class
+// (#1751): `rebind_traits` in terms of `rebind_alloc`, a nested class, the
+// class itself, a constant. The names mean members of the instance that is
+// named (`Tr<Ua<int>>::rebind_traits<long>`), of a specialisation too.
+template <class T> struct Ua { using value_type = T; };
+template <class T, class U> struct P { using first = T; using second = U; };
+template <class A, class U> struct Rb;
+template <template <class> class C, class T, class U> struct Rb<C<T>, U> { using type = C<U>; };
+
+template <class A> struct Tr {
+    using allocator_type = A;
+    using value_type = typename A::value_type;
+    template <class U> using rebind_alloc = typename Rb<A, U>::type;
+    template <class U> using rebind_traits = Tr<rebind_alloc<U>>;
+};
+template <class A> int in_template() {
+    typename Tr<A>::template rebind_traits<long>::value_type v = 7;
+    return __is_same(typename Tr<A>::template rebind_traits<char>::allocator_type, Ua<char>)
+        ? static_cast<int>(sizeof(v)) : 0;
+}
+
+template <class A> struct Members {
+    struct In { A a; };
+    template <class V> struct Of { A a; V v; };
+    using self = A;
+    static constexpr int size = sizeof(A);
+    template <int N> struct Num { static constexpr int v = N; };
+    template <class U> using with_self = P<self, U>;
+    template <class U> using with_in = P<In, U>;
+    template <class U> using with_of = P<Of<U>, U>;
+    template <class U> using with_class = P<Members, U>;
+    template <int N> using number = Num<N + size>;
+    template <int N> using wrapped = Ua<number<N>>;
+};
+
+template <class U> using ptr = int;   // hidden in `Spec`
+template <class T> struct Spec {
+    template <class U> using ptr = Ua<U>;
+    template <class U> using twice = Ua<ptr<U>>;
+};
+template <class T> struct Spec<T*> {
+    template <class U> using ptr = Ua<U*>;
+    template <class U> using twice = Ua<ptr<U>>;
+};
+template <> struct Spec<char> {
+    template <class U> using ptr = Ua<const U>;
+    template <class U> using twice = Ua<ptr<U>>;
+};
+struct Plain {
+    template <class U> using ptr = Ua<U>;
+    template <class U> using twice = Ua<ptr<U>>;
+};
+
+// The class that declares the alias is itself named by a sibling alias.
+template <class A> struct Outer {
+    using traits = Members<A>;
+    using base = Tr<A>;
+    template <class U> using rebind = typename base::template rebind_alloc<U>;
+    template <class U> using pair = Ua<typename traits::template with_self<U>>;
+};
+template <class T> struct Counted { static int next() { static int n; return ++n; } T t; };
+
+int main() {
+    using T = Tr<Ua<int>>;
+    if (!__is_same(T::rebind_traits<long>::value_type, long)) return 50;
+    if (!__is_same(T::rebind_traits<long>, Tr<Ua<long>>)) return 51;
+    using X = T::rebind_traits<long>;
+    if (!__is_same(X::value_type, long)) return 52;
+    T::rebind_traits<long>::value_type v = 5;
+    if (sizeof(v) != sizeof(long)) return 53;
+    if (in_template<Ua<int>>() != sizeof(long)) return 54;
+    if (!__is_same(Members<int>::with_self<long>, P<int, long>)) return 55;
+    if (!__is_same(Members<int>::with_in<long>::first, Members<int>::In)) return 56;
+    if (!__is_same(Members<int>::with_of<long>::first, Members<int>::Of<long>)) return 57;
+    if (!__is_same(Members<int>::with_class<long>::first, Members<int>)) return 58;
+    if (Members<int>::wrapped<3>::value_type::v != 7) return 59;
+    if (Members<char>::number<3>::v != 4) return 60;
+    if (!__is_same(Spec<int>::twice<long>::value_type, Ua<long>)) return 61;
+    if (!__is_same(Spec<int*>::twice<long>::value_type, Ua<long*>)) return 62;
+    if (!__is_same(Spec<char>::twice<long>::value_type, Ua<const long>)) return 63;
+    if (!__is_same(Plain::twice<long>::value_type, Ua<long>)) return 64;
+    if (!__is_same(Outer<Ua<int>>::rebind<long>, Ua<long>)) return 65;
+    Counted<Ua<long>>::next();
+    if (Counted<Outer<Ua<int>>::rebind<long>>::next() != 2) return 66;
+    if (!__is_same(Outer<Ua<int>>::pair<long>::value_type, P<Ua<int>, long>)) return 67;
+    return 42;
+}

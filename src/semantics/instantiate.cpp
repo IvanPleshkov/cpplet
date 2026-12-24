@@ -1175,23 +1175,109 @@ const Declaration* alias_template_in(const Node* cls, std::string_view name, con
     }
     return nullptr;
 }
+
+const Scope* class_scope_around(const Scope* s) {
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    return s && s->kind == ScopeKind::Class ? s : nullptr;
+}
+
+// The type `n`, written in the class template whose members are `members`, as it is
+// written outside: a member's name becomes `owner::name`, the class's own `owner`.
+void qualify_member_names(NodePtr& n, const Scope& members, const Node& owner,
+                          const SubstitutionMap& params, const SubstitutionPackMap& packs) {
+    if (!n) return;
+    if (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::MemberAccess) {
+        if (!n->children.empty())
+            qualify_member_names(n->children[0], members, owner, params, packs);
+        return;
+    }
+    if (n->kind != NodeKind::NameRef) {
+        // `at<U>` names the template, not this class.
+        const bool id = n->kind == NodeKind::TemplateId && !n->children.empty() && n->children[0]
+            && n->children[0]->kind == NodeKind::NameRef
+            && !members.find_direct(n->children[0]->text);
+        for (std::size_t i = id ? 1 : 0; i < n->children.size(); ++i)
+            qualify_member_names(n->children[i], members, owner, params, packs);
+        return;
+    }
+    if (params.count(n->text) || packs.count(n->text)) return;
+    if (members.owning_decl && n->text == members.owning_decl->name) {
+        n = deep_copy(owner);
+        return;
+    }
+    const auto* found = members.find_direct(n->text);
+    if (!found || found->empty()) return;
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = n->start_loc;
+    path->end_loc = n->end_loc;
+    path->children.push_back(deep_copy(owner));
+    n->resolved_decl = nullptr;
+    n->is_dependent = false;
+    path->children.push_back(std::move(n));
+    n = std::move(path);
+}
+}  // namespace
+
+namespace {
+// The class template-id before `::name` of a head, through plain aliases
+// (`using T = H<int>;`, `T::ptr<long>`); null for anything else.
+const Node* owner_template_id(const Node& head) {
+    const Node* owner = head.children.size() >= 2 ? head.children[head.children.size() - 2].get()
+                                                  : nullptr;
+    for (int hop = 0; hop < 16 && owner && owner->kind == NodeKind::NameRef; ++hop)
+        owner = canonical::peel_alias_target(*owner);
+    return owner && owner->kind == NodeKind::TemplateId && owner->children.size() >= 2
+        && owner->children[0] && owner->children[1] ? owner : nullptr;
+}
 }  // namespace
 
 const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return nullptr;
     const Node& head = *tid.children[0];
-    if (head.kind != NodeKind::QualifiedName || head.resolved_decl || head.children.size() < 2)
-        return nullptr;
-    const Node* member = head.children.back().get();
-    const Node* owner = head.children[head.children.size() - 2].get();
-    if (!member || member->kind != NodeKind::NameRef || member->resolved_decl || !owner
-        || owner->kind != NodeKind::TemplateId || owner->children.size() < 2 || !owner->children[0]
-        || !owner->children[1]) return nullptr;
+    if (head.kind != NodeKind::QualifiedName) return nullptr;
+    const Node* const owner = owner_template_id(head);
+    const Node* const member = head.children.empty() ? nullptr : head.children.back().get();
+    if (!owner || !member || member->kind != NodeKind::NameRef) return nullptr;
     const Declaration* primary = class_template_primary(*owner->children[0]);
-    return primary && primary->template_decl_node
+    const Declaration* const alias = primary && primary->template_decl_node
         ? alias_template_in(primary->ast_node, member->text, st) : nullptr;
+    const Declaration* const pin = head.resolved_decl ? head.resolved_decl : member->resolved_decl;
+    return !pin || pin == alias ? alias : nullptr;
 }
+
+namespace {
+// `C<int>::traits::ra<U>`, `traits` an alias in `C`: the class before `ra`.
+void reduce_owner_of_head(Node& tid, SymbolTable& st) {
+    Node& head = *tid.children[0];
+    if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) return;
+    NodePtr prefix;
+    if (head.children.size() == 2) {
+        if (head.children[0] && head.children[0]->kind == NodeKind::QualifiedName)
+            prefix = deep_copy(*head.children[0]);
+    } else if (std::any_of(head.children.begin(), head.children.end(), [](const NodePtr& c) {
+                   return c && c->kind == NodeKind::TemplateId; })) {
+        prefix = deep_copy(head);
+        prefix->children.pop_back();
+        prefix->resolved_decl = nullptr;
+    }
+    NodePtr owner = prefix ? try_reduce_qname_member(*prefix, st) : nullptr;
+    if (!owner) return;
+    NodePtr member = std::move(head.children.back());
+    head.children.clear();
+    head.children.push_back(std::move(owner));
+    head.children.push_back(std::move(member));
+}
+
+void reduce_owners_of_heads(Node& n, SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (c && c->kind != NodeKind::DecltypeExpr) reduce_owners_of_heads(*c, st);
+    }
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2 && n.children[0])
+        reduce_owner_of_head(n, st);
+}
+}  // namespace
 
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     const Declaration* alias = member_alias_template_of_class_template(tid, st);
@@ -1199,7 +1285,9 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     const NodePtr copy = deep_copy(tid);
     DefaultFillScratch scratch{copy.get()};
     const Node& path = *copy->children[0];
-    const Node& owner = *path.children[path.children.size() - 2];
+    const NodePtr owner_copy = deep_copy(*owner_template_id(path));
+    DefaultFillScratch owner_scratch{owner_copy.get()};
+    const Node& owner = *owner_copy;
     const Declaration& primary = *class_template_primary(*owner.children[0]);
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
@@ -1226,9 +1314,14 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     if (!build_mapping(*alias->template_decl_node, *copy, own, own_packs, st)) return nullptr;
     for (const auto& [name, value] : own) mapping[name] = value;
     for (const auto& [name, values] : own_packs) packs[name] = values;
-    SubstitutionResult sub = substitute(*alias->ast_node->children[1], mapping, packs, st.target_info());
+    // Before the substitution: a name of an argument is no member.
+    NodePtr body = deep_copy(*alias->ast_node->children[1]);
+    if (const Scope* members = class_scope_around(alias->owning_scope))
+        qualify_member_names(body, *members, owner, own, own_packs);
+    SubstitutionResult sub = substitute(*body, mapping, packs, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
     bind_zero_arg_calls_at_definition(*sub.tree, alias->owning_scope, st);
+    reduce_owners_of_heads(*sub.tree, st);
     sub.tree->start_loc = tid.start_loc;
     sub.tree->end_loc = tid.end_loc;
     return std::move(sub.tree);
@@ -2541,7 +2634,21 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             NodePtr prefix = deep_copy(qname);
             prefix->children.pop_back();
             prefix->resolved_decl = nullptr;
-            if (NodePtr reduced = try_reduce_qname_member(*prefix, st)) {
+            NodePtr reduced;
+            if (prefix->children.back() && prefix->children.back()->kind == NodeKind::TemplateId
+                && prefix->children.back()->children.size() == 2
+                && prefix->children.back()->children[0]
+                && prefix->children.back()->children[0]->kind == NodeKind::NameRef) {
+                // `at<P>::rt<long>` is a template-id with a qualified head.
+                NodePtr id = std::move(prefix->children.back());
+                prefix->children.back() = std::move(id->children[0]);
+                id->children[0] = std::move(prefix);
+                if (member_alias_template_of_class_template(*id, st))
+                    reduced = try_reduce_alias_template_id(*id, st);
+            } else {
+                reduced = try_reduce_qname_member(*prefix, st);
+            }
+            if (reduced) {
                 NodePtr joined = std::make_unique<Node>();
                 joined->kind = NodeKind::QualifiedName;
                 joined->start_loc = qname.start_loc;
@@ -7347,6 +7454,17 @@ void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
 
 namespace {
 
+void reduce_nested_aliases(Node& n, SymbolTable& st, int depth) {
+    for (auto& c : n.children) {
+        if (!c || c->kind == NodeKind::DecltypeExpr) continue;
+        reduce_nested_aliases(*c, st, depth);
+        NodePtr r = c->kind == NodeKind::QualifiedName ? try_reduce_qname_member(*c, st)
+            : c->kind == NodeKind::TemplateId
+                ? try_reduce_alias_template_id_impl(*c, st, depth + 1, false) : nullptr;
+        if (r) c = std::move(r);
+    }
+}
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth,
@@ -7374,10 +7492,11 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     }
     // A member alias template of a class with no instance yet.
     SubstitutionResult sub;
-    if (!d) sub.tree = args_are_concrete(tid) ? expand_member_alias_template(tid, st) : nullptr;
-    if (sub.tree) {
+    if (const Declaration* const member = member_alias_template_of_class_template(tid, st)) {
+        sub.tree = args_are_concrete(tid) ? expand_member_alias_template(tid, st) : nullptr;
+        if (!sub.tree) return nullptr;
         sub.ok = true;
-        d = member_alias_template_of_class_template(tid, st);
+        d = member;
     }
     const bool expanded = sub.tree != nullptr;
     if (!d || !d->ast_node) return nullptr;
@@ -7437,6 +7556,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
             sub.tree = std::move(inner);
         }
     }
+    // The same for the ids and members inside the arguments: `at<ra<U>>`
+    // with `ra` another alias template (#1751).
+    if (sub.tree && !allow_partial) reduce_nested_aliases(*sub.tree, st, depth);
     // Commit only on a FULLY reduced shape: a `decay<int>::type`
     // residue would key the registry under a third spelling
     // distinct from `decay_t<int>` and from the underlying class
