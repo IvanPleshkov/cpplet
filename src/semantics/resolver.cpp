@@ -10,6 +10,7 @@
 #include "semantics/constraint.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <string>
@@ -1458,6 +1459,56 @@ void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope*
         name->resolved_decl = pick.decl;
 }
 
+// `cls::name`, a path `cls` written out.
+NodePtr member_of_class(NodePtr cls, const Node& name) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::QualifiedName;
+    out->start_loc = name.start_loc;
+    out->end_loc = name.end_loc;
+    if (cls->kind == NodeKind::QualifiedName) {
+        for (auto& c : cls->children) out->children.push_back(std::move(c));
+    } else {
+        out->children.push_back(std::move(cls));
+    }
+    out->children.push_back(deep_copy(name));
+    return out;
+}
+
+// #3257 — the head of the path `qname`, resolved by now: `Al::s` whose `Al` is
+// `TT<char>::Al` becomes one path, and `D::It` the `TT<char>::It` it names for
+// `struct D : TT<char>`, a base that has no instance yet.
+void name_through_uninstantiated_base(SymbolTable& st, Node& qname) {
+    NodePtr& head = qname.children[0];
+    NodePtr path;
+    if (head->kind == NodeKind::QualifiedName) {
+        path = std::move(head);
+    } else {
+        if (qname.children.size() < 2 || !qname.children[1]) return;
+        const Node* next = qname.children[1].get();
+        if (next->kind == NodeKind::TemplateId) next = next->children[0].get();
+        const Node* instance = head->kind == NodeKind::TemplateId ? head.get() : nullptr;
+        const Declaration* cls = (instance ? *instance->children[0] : *head).resolved_decl;
+        if (next->kind != NodeKind::NameRef || !cls || cls->kind != DeclKind::Type
+            || (cls->template_decl_node != nullptr) != (instance != nullptr)
+            || !cls->introduced_scope
+            || (instance && tree_has_dependent_name_ref(*instance))) return;
+        Scope* body = cls->introduced_scope;
+        if (scope_pred::is_template_params(body))
+            body = scope_pred::class_body_of_template_params(body);
+        if (!body || body->find_direct(next->text)) return;
+        path = uninstantiated_base_with_type(st, cls, next->text, instance);
+        if (!path) return;
+        if (path->kind != NodeKind::QualifiedName) {
+            head = std::move(path);
+            return;
+        }
+    }
+    qname.children.erase(qname.children.begin());
+    qname.children.insert(qname.children.begin(),
+                          std::make_move_iterator(path->children.begin()),
+                          std::make_move_iterator(path->children.end()));
+}
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -1698,8 +1749,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // (FuncDef's name slot etc.) are skipped — they
                 // introduce the Declaration rather than refer to it.
                 const Declaration* d = res.candidates.front();
+                const bool of_namespace = d->owning_scope
+                    && (d->owning_scope->kind == ScopeKind::Namespace
+                        || d->owning_scope->kind == ScopeKind::Global);
+                if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
+                    && !node.is_elaborated_type) {
+                    // #3257 — a type of a base that has no instance yet.
+                    if (NodePtr base = uninstantiated_base_hiding(st, here, *d, node.text)) {
+                        node = std::move(*member_of_class(std::move(base), node));
+                        return;
+                    }
+                }
                 if (!d->is_dependent
-                    && !(d->kind == DeclKind::Variable
+                    && !((d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator)
                          && uninstantiated_base_may_hide(st, here, *d, node.text))) {
                     node.resolved_decl = d;
                 }
@@ -2071,6 +2133,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 child_scope = here->parent;
             mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
+            if (node.kind == NodeKind::QualifiedName && i == 0
+                && (ck == NodeKind::NameRef || ck == NodeKind::TemplateId)) {
+                name_through_uninstantiated_base(st, node);
+            }
         }
     }
     if (node.kind == NodeKind::CallExpr) pin_overload_in_template_argument(st, node, here);

@@ -13,6 +13,7 @@
 #include "semantics/scope_builder.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 namespace {
@@ -1342,8 +1343,11 @@ bool names_template_param(const Node& n, const Scope* at) {
 // template or the specialization the base names declares it; null when there is
 // none, with `unknown` set when a base of such a template is a type of its
 // arguments. A dependent base of the template `cls` is not searched ([temp.dep]/3).
+// `path`: the bases from the member's class out to `cls`, a null type where the
+// class is a partial specialization or not decided.
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
-                                              std::string_view name, int depth, bool& unknown) {
+                                              std::string_view name, int depth, bool& unknown,
+                                              std::vector<BaseStep>* path = nullptr) {
     if (!cls || depth > 64) return nullptr;
     std::vector<BaseEdge> edges;
     if (!direct_bases(cls, edges)) {
@@ -1370,6 +1374,8 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
         }
         if (depth == 0 && e.primary_scope && dependent) continue;
         const Declaration* base = e.cls;
+        BaseStep step{id, e.primary_scope ? e.base : nullptr,
+                      cls->introduced_scope ? cls->introduced_scope->parent : nullptr};
         if (e.primary_scope) {
             const auto& specializations = st.specializations_of(e.base);
             if (id && id->kind == NodeKind::QualifiedName && !id->children.empty())
@@ -1390,16 +1396,27 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
                 if (in && scope_pred::is_template_params(in))
                     in = scope_pred::class_body_of_template_params(in);
                 if (in && in->owning_decl) base = in->owning_decl;
+                if (!pick.spec_mapping.empty() || !pick.spec_pack_mapping.empty())
+                    step.type = nullptr;
             }
-            if (const Declaration* d = member_of(in)) return d;
+            step.undecided = !decided;
+            if (const Declaration* d = member_of(in)) {
+                if (path) path->push_back(step);
+                return d;
+            }
             for (const Declaration* spec : specializations) {
                 if (decided) break;
-                if (const Declaration* d = spec ? member_of(spec->introduced_scope) : nullptr)
+                if (const Declaration* d = spec ? member_of(spec->introduced_scope) : nullptr) {
+                    if (path) path->push_back({nullptr, step.tmpl, nullptr});
                     return d;
+                }
             }
         }
-        if (const Declaration* d =
-                uninstantiated_base_member(st, base, name, depth + 1, unknown)) return d;
+        if (const Declaration* d = uninstantiated_base_member(st, base, name, depth + 1,
+                                                              unknown, path)) {
+            if (path) path->push_back(step);
+            return d;
+        }
     }
     return nullptr;
 }
@@ -2425,6 +2442,97 @@ bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
             || unknown) return true;
     }
     return false;
+}
+
+void pin_type_names(SymbolTable& st, Node& n, const Scope* at) {
+    if (n.kind == NodeKind::QualifiedName) return;
+    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = const_cast<Scope*>(at);
+        const LookupResult res = lookup(st, req);
+        if (!res.is_ambiguous && res.candidates.size() == 1
+            && res.candidates[0]->kind == DeclKind::Type && !res.candidates[0]->is_dependent)
+            n.resolved_decl = const_cast<Declaration*>(res.candidates[0]);
+    }
+    for (auto& c : n.children)
+        if (c) pin_type_names(st, *c, at);
+}
+
+NodePtr type_in_instance(const Node& type, const Node& derived, const Declaration& of,
+                         const target::TargetInfo& ti) {
+    const Node* id = &derived;
+    if (id->kind == NodeKind::QualifiedName && !id->children.empty())
+        id = id->children.back().get();
+    const Node* decl = of.template_decl_node;
+    if (id->kind != NodeKind::TemplateId || id->children.size() < 2 || !decl
+        || decl->children.empty() || decl->children[0]->kind != NodeKind::TemplateParamList)
+        return nullptr;
+    const auto& params = decl->children[0]->children;
+    const auto& args = id->children[1]->children;
+    if (params.size() != args.size()) return nullptr;
+    SubstitutionMap mapping;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const Node* name = params[i]
+            ? ast_helpers::template_param_name_node(*params[i]) : nullptr;
+        if (!name || params[i]->is_pack || !args[i]
+            || args[i]->kind == NodeKind::PackExpansion) return nullptr;
+        mapping[name->text] = args[i].get();
+    }
+    SubstitutionResult r = substitute(type, mapping, ti);
+    return r.ok ? std::move(r.tree) : nullptr;
+}
+
+namespace {
+
+// Do the arguments of the template-id `type` choose no specialization of `of`?
+bool is_instance_of_primary(SymbolTable& st, const Node& type, const Declaration& of) {
+    const Node* id = type.kind == NodeKind::QualifiedName && !type.children.empty()
+        ? type.children.back().get() : &type;
+    if (id->kind != NodeKind::TemplateId || id->children.size() < 2) return false;
+    std::vector<const Node*> args;
+    for (const auto& a : id->children[1]->children) args.push_back(a.get());
+    const SpecMatch pick = select_specialization(st, of, args);
+    return !pick.spec && !pick.undecided && !pick.ambiguous && !pick.constraint_undecided;
+}
+
+}  // namespace
+
+NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
+                                      std::string_view name, const Node* instance) {
+    if (instance && !is_instance_of_primary(st, *instance, *cls)) return nullptr;
+    bool unknown = false;
+    std::vector<BaseStep> path;
+    const Declaration* d =
+        member_lookup::uninstantiated_base_member(st, cls, name, instance ? 1 : 0, unknown,
+                                                  &path);
+    if (!d || d->kind != DeclKind::Type) return nullptr;
+    NodePtr base;
+    for (std::size_t i = path.size(); i-- > 0;) {
+        const BaseStep& step = path[i];
+        if (!step.type) return nullptr;
+        const bool outermost = i + 1 == path.size();
+        const Declaration* of = outermost ? (instance ? cls : nullptr) : path[i + 1].tmpl;
+        NodePtr written = deep_copy(*step.type);
+        pin_type_names(st, *written, step.at);
+        base = of ? type_in_instance(*written, outermost ? *instance : *base, *of,
+                                     st.target_info())
+                  : std::move(written);
+        if (!base || (step.undecided && !is_instance_of_primary(st, *base, *step.tmpl)))
+            return nullptr;
+    }
+    return base;
+}
+
+NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
+                                   const Declaration& found, std::string_view name) {
+    for (const Scope* s = from; s && s != found.owning_scope;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        if (s->owning_decl->name == name) return nullptr;   // the injected-class-name
+        if (NodePtr base = uninstantiated_base_with_type(st, s->owning_decl, name)) return base;
+    }
+    return nullptr;
 }
 
 // Public thin wrapper over the file-local `collect_from_bases`, for a

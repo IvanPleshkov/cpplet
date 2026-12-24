@@ -195,6 +195,38 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
 bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
                                   const Declaration& found, std::string_view name);
 
+// One base class on the way from a class to a member's: the type the base
+// specifier writes, in the scope `at`, and, for an instance not made yet, its
+// template.
+struct BaseStep {
+    const Node* type = nullptr;
+    const Declaration* tmpl = nullptr;
+    const Scope* at = nullptr;
+    // The arguments may choose a specialization of it, not the one read.
+    bool undecided = false;
+};
+
+// Pins the names of `n`, written in `at`, that denote one type: `n` is about to
+// be read from another scope.
+void pin_type_names(SymbolTable& st, Node& n, const Scope* at);
+
+// `type`, written in the template `of`, for the instance `instance` of it: the
+// base `TT<T *>` of `UU<int>` as `TT<int *>`. Null when the parameters are not
+// bound one for one.
+NodePtr type_in_instance(const Node& type, const Node& instance, const Declaration& of,
+                         const target::TargetInfo& ti);
+
+// The base of `cls` with no instance yet that declares a type `name`, a
+// template of one included, as a specifier writes it: `TT<char>` for `It` in
+// `struct D : TT<char>`. Null when there is none. `instance`: the template-id of
+// the class template `cls` that is asked, its arguments not dependent.
+NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
+                                      std::string_view name,
+                                      const Node* instance = nullptr);
+// The same for the classes around `from`, inside the scope of `found`.
+NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
+                                   const Declaration& found, std::string_view name);
+
 // #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
 // E's non-static data members, which must ALL be direct members of E or
 // of the SAME base class of E, an unambiguous one (a single subobject).

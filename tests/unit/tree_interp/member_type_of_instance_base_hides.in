@@ -1,0 +1,72 @@
+// #3257 - a type, a member template or an enumerator of a base that is a class
+// template instance hides the one of the namespace, in the class, in a lambda
+// of it and in a name qualified by it; a dependent base hides nothing.
+template <bool C> struct It { int get() const { return 1; } };
+struct Al { int v = 1; };
+using Ty = char;
+template <class T> using AT = char;
+enum En { en = 1 };
+template <class T> int fn() { return 1; }
+template <class T> struct TT {
+    template <bool C> struct It { int get() const { return 80 + C; } static int s() { return 70 + C; } };
+    struct Al { int v = 5; };
+    using Ty = T *;
+    template <class U> using AT = U *;
+    enum En { en = 7, em = 8 };
+    template <class U> static int fn() { return 60; }
+};
+template <class T> struct UU : TT<T *> {};
+struct D1 : TT<char> {
+    It<true> h() { return {}; }
+    int k() { It<false> x; return x.get(); }
+    int s() { return It<true>::s(); }
+    It<true> m;
+    Al a;
+    int t() { return sizeof(Ty) + sizeof(AT<char>); }
+    int e() { En x = em; return x + en; }
+    int f() { return fn<int>(); }
+    int l() { return [] { It<true> x; return x.get(); }(); }
+    int o();
+    It<false> p(It<true> q);
+    int nw() { auto *p = new It<true>(); int r = p->get(); delete p; return r; }
+    int tmp() { return It<true>{}.get() + It<false>().get(); }
+};
+int D1::o() { It<true> x; return x.get(); }
+D1::It<false> D1::p(It<true> q) { return {}; }
+struct D2 : UU<int> { It<true> h() { return {}; } Al a; };
+struct D3 : D1 { It<true> h3() { return {}; } struct N { It<false> z; int g() { return z.get(); } } n; };
+template <class T> struct D4 : TT<T> { It<true> h() { return {}; } int k() { Al a; return a.v; } int t() { return sizeof(Ty); } };
+template <class T> struct D5 : TT<int> { It<true> h() { return {}; } int k() { Al a; return a.v; } int t() { return sizeof(Ty); } };
+template <> struct TT<long> { static constexpr int none = 1; };
+struct D6 : TT<long> { It<true> h() { return {}; } };
+struct Q : TT<char>, ::It<true> { };
+struct Q1 : TT<char> { It<false> h(); Al a(Al); static Al sa; };
+Q1::It<false> Q1::h() { It<false> x; return x; }
+Q1::Al Q1::a(Al p) { p.v++; return p; }
+Q1::Al Q1::sa{9};
+struct F : UU<int> { };
+int main() {
+    if (D1{}.h().get() != 81) return 50;
+    if (D1{}.k() != 80) return 51;
+    if (D1{}.s() != 71) return 52;
+    if (D1{}.m.get() != 81 || D1{}.a.v != 5) return 53;
+    if (D1{}.t() != 2 * sizeof(void *)) return 54;
+    if (D1{}.e() != 15) return 55;
+    if (D1{}.f() != 60) return 56;
+    if (D1{}.l() != 81 || D1{}.o() != 81 || D1{}.p({}).get() != 80) return 57;
+    if (D1{}.nw() != 81 || D1{}.tmp() != 161) return 58;
+    if (D2{}.h().get() != 81 || D2{}.a.v != 5) return 59;
+    if (D3{}.h3().get() != 81 || D3{}.n.g() != 80) return 60;
+    if (D4<int>{}.h().get() != 1 || D4<int>{}.k() != 1 || D4<int>{}.t() != 1) return 61;
+    if (D5<int>{}.h().get() != 81 || D5<int>{}.k() != 5 || D5<int>{}.t() != sizeof(void *)) return 62;
+    if (D6{}.h().get() != 1) return 63;
+    if (sizeof(Q) != 1 && sizeof(Q) != 2) return 64;
+    if (Q1{}.h().get() != 80) return 65;
+    if (Q1{}.a({}).v != 6) return 66;
+    if (Q1::sa.v != 9) return 67;
+    if (Q1::It<true>().get() != 81) return 68;
+    if (UU<int>::It<true>().get() != 81) return 69;
+    if (F::It<true>().get() != 81) return 70;
+    F::Al z; if (z.v != 5) return 71;
+    return 42;
+}

@@ -1,0 +1,19 @@
+// #3257 - the base is named from where the member is used: its arguments keep the
+// types they had in the base clause (`TT<Al>` in a class whose `Al` is another).
+struct Al { int v = 1; };
+namespace m { struct In { int q = 9; }; }
+template <class T> struct TT { struct Al { int v = 5; T t{}; }; };
+struct D : TT<Al> { int f() { Al a; return a.v * 10 + a.t.v; } int l() { return [] { Al a; return a.v * 10 + a.t.v; }(); } int s() { return sizeof(Al); } };
+namespace m { struct E : TT<In> { int f(); int l() { return [] { Al a; return a.t.q; }(); } }; }
+int m::E::f() { Al a; return a.t.q; }
+struct F : m::E { int g() { Al a; return a.t.q; } int l() { return [] { Al a; return a.t.q; }(); } };
+int main() {
+  if (D{}.f() != 51) return 50;
+  if (D{}.l() != 51) return 51;
+  if (D{}.s() != 8) return 52;
+  if (m::E{}.f() != 9) return 53;
+  if (m::E{}.l() != 9) return 54;
+  if (F{}.g() != 9) return 55;
+  if (F{}.l() != 9) return 56;
+  return 42;
+}
