@@ -1,0 +1,44 @@
+// `typename decltype(e)::dt` as a template argument is the type that member
+// names, also through alias templates and where `e` depends on a parameter:
+// the specialisation for `long` was not taken inside a template.
+template <class T> T&& dv() noexcept;
+template <class T> struct It { using dt = long; };
+template <class T> struct Vc { It<T> begin() { return {}; } };
+struct Pi { using dt = long; };
+struct Pv { Pi begin() { return {}; } };
+template <class T> struct Bx { using type = T; };
+
+template <class R> using ir = decltype(dv<R&>().begin());
+template <class R> using dr = typename ir<R>::dt;
+template <class R> using direct = typename decltype(dv<R&>().begin())::dt;
+template <class R> using bd = Bx<dr<R>>;
+
+template <class T> struct K { static constexpr int v = 1; };
+template <> struct K<long> { static constexpr int v = 2; };
+template <> struct K<Bx<long>> { static constexpr int v = 3; };
+template <class T> struct K<It<T>> { static constexpr int v = 4; };
+
+template <class R> int fa() { return K<dr<R>>::v; }
+template <class R> int fd() { return K<direct<R>>::v; }
+template <class R> int fw(R&) { return K<dr<R>>::v * 100 + K<bd<R>>::v * 10 + K<ir<R>>::v; }
+template <class R> struct G {
+    static constexpr int v = K<dr<R>>::v;
+    int m() { return K<dr<R>>::v; }
+    int d() { return K<direct<R>>::v; }
+    static int s() { return K<direct<R>>::v; }
+};
+template <class R> long tr(R&, dr<R> n) { return n - 1; }
+
+int main() {
+    if (K<dr<Vc<int>>>::v != 2 || K<direct<Vc<int>>>::v != 2) return 50;
+    if (fa<Vc<int>>() != 2 || fd<Vc<int>>() != 2) return 51;
+    if (fa<Pv>() != 2 || fd<Pv>() != 2) return 52;
+    Vc<int> v;
+    if (fw(v) != 234) return 53;
+    if (G<Vc<int>>::v != 2 || G<Vc<int>>{}.m() != 2 || G<Vc<int>>::s() != 2) return 54;
+    if (G<Vc<int>>{}.d() != 2 || G<Pv>{}.d() != 2) return 57;
+    if (G<Pv>::v != 2 || G<Pv>{}.m() != 2 || G<Pv>::s() != 2) return 55;
+    Pv p;
+    if (tr(v, 5) != 4 || tr(p, 5) != 4) return 56;
+    return 42;
+}

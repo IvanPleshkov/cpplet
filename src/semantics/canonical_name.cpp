@@ -1050,6 +1050,11 @@ const Node* instance_member_alias_target(const Node& qn) {
         if (!peeled || peeled->kind != NodeKind::TemplateId) return nullptr;
         headn = peeled;
     }
+    // `decltype(o.begin())::dt`, as an alias template leaves it.
+    if (headn && headn->kind == NodeKind::DecltypeExpr) {
+        return subtree_has_unbound_template_param(*headn)
+            ? nullptr : keep_reduced(env, env.reduce(env.ctx, qn));
+    }
     if (!headn || headn->kind != NodeKind::TemplateId) return nullptr;
     // A DEPENDENT head is the PRIMARY's own body — `allocator_traits<
     // Allocator>::pointer` before substitution. Peeling there would

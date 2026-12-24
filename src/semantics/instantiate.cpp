@@ -7787,7 +7787,8 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
         if (!tree_is_fully_reduced(*sub.tree)) return nullptr;
     }
     if (!key.empty() && g_undecided_alias_picks == undecided_before && !g_alias_tid_depth_cut
-        && st.reduced_alias_ids_instances == registry->entries().size())
+        && st.reduced_alias_ids_instances == registry->entries().size()
+        && !names_member_of_decltype(*sub.tree))   // its operand may get a type yet
         st.reduced_alias_ids.emplace(std::move(key), deep_copy(*sub.tree));
     return std::move(sub.tree);
 }
