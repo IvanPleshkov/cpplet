@@ -1,0 +1,37 @@
+// The default constructor of a class initializes the members of its anonymous structs and unions:
+// it throws when their initializers may, and a union member without one is not initialized
+// ([except.spec]/7, [class.base.init]/9).
+int f();
+int g() noexcept;
+template<class T> struct Box { T t; };
+
+struct U1 { union { int a = f(); long b; }; };
+struct U2 { union { int a = g(); long b; }; };
+struct S1 { struct { int a; int b = f(); }; };
+struct S2 { struct { int a[2]; int b = g(); }; int c; };
+struct N1 { N1() = default; union { struct { int x; int y = f(); }; long z; }; };
+struct N2 { N2() = default; union { struct { int x; int y = 2; }; long z; }; };
+struct D1 : U1 { };
+struct D2 : U2 { S2 s; };
+struct M1 { U2 u; S1 s[2]; };
+union V2 { int a = f(); long b; };
+struct T1 { struct In { int k = f(); }; union Un { int k = f(); }; int z; };   // types, no members
+struct T2 { union { int k = f(); } u; };
+
+template<class T> constexpr bool nothrow = __is_nothrow_constructible(T);
+template<class T> struct Holds { Holds() noexcept(__is_nothrow_constructible(T)) = default; T t; };
+
+struct Cast { Cast() = default; union { int m = static_cast<int>(1.5); }; struct { long n = static_cast<long>(sizeof(int)); }; };
+
+int main() {
+    if (nothrow<U1> || nothrow<S1> || nothrow<N1>) return 50;
+    if (!nothrow<U2> || !nothrow<S2> || !nothrow<N2>) return 51;
+    if (nothrow<V2>) return 52;
+    if (nothrow<D1> || !nothrow<D2> || nothrow<M1>) return 53;
+    if (!nothrow<T1> || nothrow<T1::In> || nothrow<T1::Un> || nothrow<T2>) return 54;
+    if (__is_nothrow_constructible(U1[1]) || !__is_nothrow_constructible(U2[2])) return 55;
+    if (nothrow<Box<U1>> || !nothrow<Box<U2>> || nothrow<Holds<S1>> || !nothrow<Holds<S2>>) return 56;
+    if (noexcept(Holds<U1>()) || !noexcept(Holds<U2>())) return 57;
+    if (!__is_nothrow_constructible(Cast)) return 58;
+    return 42;
+}

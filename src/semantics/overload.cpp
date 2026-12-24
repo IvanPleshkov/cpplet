@@ -25441,6 +25441,50 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
 
 bool initializer_proven_nothrow(const Node& e, SymbolTable& st, const Scope* scope, bool* undecided);
 
+// The members a default constructor of `cls` initializes, those of its anonymous structs and
+// unions among them ([class.union.anon]/1); a union initializes none but the one with an
+// initializer ([class.base.init]/9).
+std::vector<const Declaration*> default_initialized_members(const Declaration* cls) {
+    std::vector<const Declaration*> out = semantics::own_data_members(cls);
+    if (!cls || !cls->ast_node || !cls->introduced_scope) return out;
+    const auto body_of = [](const Node& decl) -> const Node* {
+        for (const auto& c : decl.children) if (c && c->kind == NodeKind::ClassBody) return c.get();
+        return nullptr;
+    };
+    const auto has_initializer = [](const Node& field) {
+        const std::size_t at = field.kind == NodeKind::BitFieldDecl ? 3 : 2;
+        return field.children.size() > at && field.children[at];
+    };
+    const std::function<void(const Node&, bool)> add = [&](const Node& body, bool in_union) {
+        for (const auto& m : body.children) {
+            const Node* n = m.get();
+            while (n && n->kind == NodeKind::DeclModifierList)
+                n = n->children.empty() ? nullptr : n->children.back().get();
+            if (!n) continue;
+            const bool unnamed = n->kind == NodeKind::ClassDecl && !n->children.empty() && n->children[0]
+                && n->children[0]->kind == NodeKind::ClassBody;
+            if (unnamed) add(*n->children[0], in_union || n->keyword_id == KeywordId::Union);
+            if ((n->kind != NodeKind::VarDecl && n->kind != NodeKind::BitFieldDecl && n->kind != NodeKind::FieldDecl)
+                || (in_union && !has_initializer(*n)) || n->children.size() < 2 || !n->children[1]) continue;
+            const auto* const found = cls->introduced_scope->find_direct(n->children[1]->text);
+            if (!found) continue;
+            for (const Declaration* d : *found)
+                if (d && d->kind == DeclKind::Variable && d->ast_node == n && !d->is_static_member) out.push_back(d);
+        }
+    };
+    const Node* const body = body_of(*cls->ast_node);
+    if (!body) return out;
+    if (cls->ast_node->keyword_id == KeywordId::Union)
+        out.erase(std::remove_if(out.begin(), out.end(),
+                                 [&](const Declaration* d) { return !d->ast_node || !has_initializer(*d->ast_node); }),
+                  out.end());
+    for (const auto& m : body->children)
+        if (m && m->kind == NodeKind::ClassDecl && !m->children.empty() && m->children[0]
+            && m->children[0]->kind == NodeKind::ClassBody)
+            add(*m->children[0], m->keyword_id == KeywordId::Union);
+    return out;
+}
+
 // The implicit default constructor of `cls`, or one defaulted on its first
 // declaration, throws exactly when the constructor of a base or member or the
 // initializer of a member may ([except.spec]/7). `unproven` is the answer where
@@ -25510,7 +25554,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         name.resolved_decl = const_cast<Declaration*>(base);
         if (!constructs(name, base->owning_scope)) return false;
     }
-    for (const Declaration* member : semantics::own_data_members(cls, st)) {
+    for (const Declaration* member : default_initialized_members(cls)) {
         const Node* field = member ? member->ast_node : nullptr;
         if (!field || field->children.empty() || !field->children[0]) continue;
         const std::size_t at = field->kind == NodeKind::BitFieldDecl ? 3 : 2;
@@ -27778,15 +27822,16 @@ bool initializer_proven_nothrow(const Node& e, SymbolTable& st, const Scope* sco
         return core && (core->kind == NodeKind::ArrayType || core->kind == NodeKind::PointerType)
             && scalar(e, /*enums=*/true);
     }
-    case NodeKind::CastExpr: case NodeKind::CallExpr:
+    case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CallExpr:
         break;
     default:
         return false;
     }
     if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return false;
     const Node& callee = *e.children[0];
-    if (!parts(e.kind == NodeKind::CastExpr ? e : *e.children[1], e.kind == NodeKind::CastExpr ? 1 : 0)) return false;
-    if (e.kind == NodeKind::CastExpr || callee.kind == NodeKind::BuiltinType)
+    const bool cast = e.kind != NodeKind::CallExpr;
+    if (!parts(cast ? e : *e.children[1], cast ? 1 : 0)) return false;
+    if (cast || callee.kind == NodeKind::BuiltinType)
         return names_scalar_type(&callee, st, scope, true);
     std::vector<const Declaration*> candidates;
     if (callee.kind == NodeKind::MemberAccess) {
