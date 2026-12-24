@@ -177,7 +177,46 @@ std::string base_slot_refusal_reason(const IrNode& probe, TypePtr slot_type) {
 
 }  // namespace
 
-value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
+value_category::MemberProof Lowerer::member_proof_of(const IrNode* v, const Node& e) const {
+    const value_category::MemberProof lowered = lowered_member_proof(v);
+    if (!value_category::has_category_of_operands(e)) return lowered;
+    const auto is_chain = [](const Node& n) {
+        return n.kind == NodeKind::MemberAccess || n.kind == NodeKind::SubscriptExpr;
+    };
+    const auto bare = [](const Node* n) {
+        while (n->kind == NodeKind::ParenExpr && !n->children.empty() && n->children[0])
+            n = n->children[0].get();
+        return n;
+    };
+    // The shape rules follow members and elements down to a name, a call or a cast. They
+    // do not read a category or a `const` through a conditional, a comma or `.*`, and take
+    // a `mutable` member of a const object for const.
+    const Node* root = bare(&e);
+    const bool chain = is_chain(*root);
+    while (is_chain(*root) && !root->children.empty() && root->children[0])
+        root = bare(root->children[0].get());
+    const bool is_mutable = v && v->kind == IrKind::FieldAccess && v->class_ref
+        && v->field_index < v->class_ref->fields.size()
+        && v->class_ref->fields[v->field_index].is_mutable;
+    if (lowered != value_category::MemberProof::Unknown && chain && !is_mutable
+        && !value_category::has_category_of_operands(*root)) {
+        return lowered;
+    }
+    NodePtr type = infer_operand_type(e, st_, current_scope_, st_.instance_registry());
+    if (!type || argument_value_category(e, type.get(), st_, current_scope_)
+                     != refbind::Category::XValue) {
+        return lowered;
+    }
+    const Node* t = type.get();
+    if (t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+    // A `const` one binds no `T&&` ([dcl.init.ref]/5): a copy, as for a const member below.
+    const bool is_const = value_category::is_const_qualified_type(t, [this](const Node& tid) -> NodePtr {
+        return try_reduce_alias_template_id(tid, st_);
+    });
+    return is_const ? value_category::MemberProof::Unknown : value_category::MemberProof::ProvenXValue;
+}
+
+value_category::MemberProof Lowerer::lowered_member_proof(const IrNode* v) const {
     // See the declaration. The walk follows an `ExprBlock` / `Block`
     // tail because [expr.comma]/1 makes the block ITS tail — which is
     // exactly the shape `sequence_discarded` builds for [expr.ref]/3's
@@ -6699,15 +6738,16 @@ SemanticBindingVeto Lowerer::binding_veto(
             // an lvalue ([expr.ref]/6.2). The SAME proof
             // `ctor_pick_arg_type` reads, so the score and the veto
             // agree on the category; it overrides the classifier.
-            const value_category::MemberProof proof = member_proof_of(ir);
+            const value_category::MemberProof proof = member_proof_of(ir, *args[k]);
             const Node* e = args[k];
             while (e->kind == NodeKind::ParenExpr && !e->children.empty()
                    && e->children[0]) {
                 e = e->children[0].get();
             }
-            xv = proof != value_category::MemberProof::Unknown
-                && e->kind == NodeKind::MemberAccess
-                && !value_category::is_lvalue_expr_shape(*args[k], proof);
+            xv = proof == value_category::MemberProof::ProvenXValue
+                || (proof != value_category::MemberProof::Unknown
+                    && e->kind == NodeKind::MemberAccess
+                    && !value_category::is_lvalue_expr_shape(*args[k], proof));
         }
         // [class.copy.elision]/3 — the caller treats the operand as an
         // rvalue in the first overload resolution.
@@ -7172,7 +7212,7 @@ Function* Lowerer::copy_init_ctor_template_only(
         || class_declares_constrained_ctor(st_, *cls)) {
         return nullptr;
     }
-    const value_category::MemberProof proof = member_proof_of(arg_ir);
+    const value_category::MemberProof proof = member_proof_of(arg_ir, *arg);
     const bool arg_rvalue = init_category_is_xvalue(first_arg_cat)
         || (first_arg_cat != InitCategory::Lvalue
             && !value_category::is_lvalue_expr_shape(*arg, proof));
@@ -7240,7 +7280,7 @@ Function* Lowerer::prefer_same_class_ctor_template(
             only = c.get();
         }
         if (!only || only->kind == NodeKind::InitList) return crowned;
-        const value_category::MemberProof proof = member_proof_of(arg_ir);
+        const value_category::MemberProof proof = member_proof_of(arg_ir, *only);
         if (arg_ir->type->kind == TypeKind::Reference
             && arg_ir->type->ref_is_rvalue
             && (first_arg_cat == InitCategory::ConstRvalue
@@ -7257,7 +7297,7 @@ Function* Lowerer::prefer_same_class_ctor_template(
     // `std::move(ca)`, or a caller's `ConstRvalue`): every caller's
     // cv-less probe spells it as an lvalue (#648), which crowns the
     // copy constructor over a declared `C(const C&&)`.
-    const value_category::MemberProof proof = member_proof_of(arg_ir);
+    const value_category::MemberProof proof = member_proof_of(arg_ir, *arg);
     if (first_arg_cat == InitCategory::ConstRvalue
         || (first_arg_cat == InitCategory::AsWritten && arg_ir->type
             && arg_ir->type->kind == TypeKind::Reference
@@ -8647,7 +8687,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // `Unknown`, so every member access stayed the historical
         // lvalue and the copy ctor won.
         arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type,
-                                                    member_proof_of(ir.get()))
+                                                    member_proof_of(ir.get(), *c))
                                : nullptr);
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
@@ -9808,7 +9848,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         const bool braced_arg = is_deferred_brace_arg(*c);
         IrNodePtr ir = braced_arg ? nullptr : lower_expr(*c);
         if (!ir && !braced_arg) return false;
-        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type) : nullptr);
+        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type, member_proof_of(ir.get(), *c)) : nullptr);
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
@@ -11002,7 +11042,7 @@ IrNodePtr Lowerer::init_class_from_derived_conversion(IrNodePtr expr,
     std::vector<IrNodePtr> arg_irs;
     arg_irs.push_back(std::move(call));
     std::vector<TypePtr> arg_types{ctor_pick_arg_type(
-        arg_ast, arg_irs[0]->type, member_proof_of(arg_irs[0].get()))};
+        arg_ast, arg_irs[0]->type, member_proof_of(arg_irs[0].get(), arg_ast))};
     InitCtorPick pick = select_init_ctor(dst->class_def, arg_types, arg_irs,
                                          args, src, ConvInit::Direct);
     if (callable_select::is_deleted_function(pick.ctor)) {

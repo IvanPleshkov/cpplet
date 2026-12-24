@@ -1343,7 +1343,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // rejects outright.
                     arg_types.push_back(
                     ctor_pick_arg_type(*c, ir->type,
-                                       member_proof_of(ir.get())));
+                                       member_proof_of(ir.get(), *c)));
                     arg_asts.push_back(c.get());
                     arg_irs.push_back(std::move(ir));
                 }
@@ -1353,7 +1353,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 else {
                     arg_types.push_back(
                         ctor_pick_arg_type(*args_holder, ir->type,
-                                           member_proof_of(ir.get())));
+                                           member_proof_of(ir.get(), *args_holder)));
                     arg_asts.push_back(args_holder);
                     arg_irs.push_back(std::move(ir));
                 }
@@ -2423,7 +2423,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // #983 — see the placement twin above.
                 arg_types.push_back(
                     ctor_pick_arg_type(*c, ir->type,
-                                       member_proof_of(ir.get())));
+                                       member_proof_of(ir.get(), *c)));
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }
@@ -3111,7 +3111,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // byte-identical `optional<T> o(T(args…))` picked the move.
             // `ctor_pick_arg_type` is the #526/#592/#1129 classifier
             // that answers it, const veto (#648) included.
-            arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+            arg_types.push_back(ctor_pick_arg_type(*c, ir->type, member_proof_of(ir.get(), *c)));
             arg_asts.push_back(c.get());
             arg_irs.push_back(std::move(ir));
         }
@@ -7157,7 +7157,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // (`mkh().x`) is an xvalue only when the lowered access proves
         // a plain data member.
         pick_probe_t = ctor_pick_arg_type(deduce_src, probe_t,
-                                          member_proof_of(arg.get()));
+                                          member_proof_of(arg.get(), deduce_src));
     }
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
     // argument. Not under the probe: the probe's answer stays the

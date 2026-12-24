@@ -6677,6 +6677,25 @@ refbind::Category proven_rvalue_category(const Node& arg,
 refbind::Category arg_category(const Node& arg, const Node* inferred,
                                SymbolTable& st, const Scope* scope,
                                int depth = 0);
+bool unpinned_field_type_is_class(const Declaration& f, SymbolTable& st);
+// The kind of `type` behind a reference, cv and aliases; no value for a name that is none.
+std::optional<NodeKind> outermost_type_kind(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hop = 0; t && hop < 64; ++hop) {
+        switch (t->kind) {
+        case NodeKind::ReferenceType: case NodeKind::QualifiedType:
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            break;
+        case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: {
+            const Node* const next = peel_type_alias_chain(t, st, scope, st.instance_registry());
+            t = next == t ? nullptr : next;
+            break;
+        }
+        default: return t->kind;
+        }
+    }
+    return std::nullopt;
+}
 
 // refbind S3 review — the category of a built-in member access `E.m` or
 // subscript `E.arr[i]`, which `is_lvalue_expr_shape` reads as an lvalue
@@ -6718,7 +6737,7 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
         // unpinned call's category is read off its declared return type.
         NodePtr obj_t;
         if (peel(&obj) && peel(&obj)->kind == NodeKind::CallExpr) {
-            obj_t = infer_operand_type(obj, st, scope);
+            obj_t = infer_operand_type(obj, st, scope, st.instance_registry());
         }
         const Category oc =
             arg_category(obj, obj_t.get(), st, scope, depth + 1);
@@ -6726,7 +6745,7 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
         const Node& mem = *e.children[1];
         const Declaration* d = mem.resolved_decl;
         if (!d && mem.kind == NodeKind::NameRef && !mem.text.empty()) {
-            NodePtr ot = infer_operand_type(obj, st, scope);
+            NodePtr ot = infer_operand_type(obj, st, scope, st.instance_registry());
             const Declaration* cls =
                 ot ? refbind::class_of(*ot, st, scope) : nullptr;
             if (cls && cls->introduced_scope) {
@@ -6736,6 +6755,8 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
                 }
             }
         }
+        // `f().W::m`, and a member of a base class.
+        if (!d) d = member_access_field_decl(e, st, scope, st.instance_registry());
         if (!d) return Category::Unknown;
         if (d->kind != DeclKind::Variable) {
             answered = false;   // a member function: not a data member
@@ -6750,19 +6771,21 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
                             && decl->kind != NodeKind::VarDecl)) {
             return Category::Unknown;
         }
-        if (value_category::is_lvalue_ref_type(t)) return Category::LValue;
-        {
-            const Node* r = t;
-            while (r && r->kind == NodeKind::QualifiedType
-                   && !r->children.empty()) {
-                r = r->children[0].get();
-            }
-            if (r && r->kind == NodeKind::ReferenceType) {
-                return Category::LValue;   // `T&&` member: /6.1 too
-            }
+        // The declared type through cv and aliases, looked up from the class (`using Q = T[2];
+        // Q q;`). A member of reference type is an lvalue, `T&&` too (/6.1).
+        const Scope* const from = d->owning_scope ? d->owning_scope : scope;
+        for (int hop = 0; t && hop < 32; ++hop) {
+            const Node* next = nullptr;
+            if (t->kind == NodeKind::QualifiedType && !t->children.empty()) next = t->children[0].get();
+            else if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
+                     || t->kind == NodeKind::TemplateId)
+                next = peel_type_alias_chain(t, st, from, st.instance_registry());
+            if (!next || next == t) break;
+            t = next;
         }
+        if (t->kind == NodeKind::ReferenceType) return Category::LValue;
         if (!value_category::type_provably_non_reference(t)
-            && t->kind != NodeKind::ArrayType) {
+            && t->kind != NodeKind::ArrayType && !unpinned_field_type_is_class(*d, st)) {
             return Category::Unknown;   // an alias may name a reference
         }
         if (oc == Category::XValue || oc == Category::PRValue) {
@@ -6771,31 +6794,97 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
         return Category::Unknown;
     }
     if (e.kind == NodeKind::SubscriptExpr) {
-        if (e.children.empty() || !e.children[0]) return Category::Unknown;
-        const Node* base = peel(e.children[0].get());
-        if (!base || (base->kind != NodeKind::MemberAccess
-                      && base->kind != NodeKind::SubscriptExpr)) {
-            return Category::Unknown;   // a named array / a pointer: lvalue
-        }
-        answered = true;
-        const Category bc = arg_category(*base, nullptr, st, scope, depth + 1);
-        if (bc == Category::LValue) return Category::LValue;
-        NodePtr bt = infer_operand_type(*base, st, scope);
-        const Node* b = bt.get();
-        if (b && b->kind == NodeKind::ReferenceType && !b->children.empty()) {
-            b = b->children[0].get();
-        }
-        while (b && b->kind == NodeKind::QualifiedType && !b->children.empty()) {
-            b = b->children[0].get();
-        }
-        if (b && b->kind == NodeKind::PointerType) return Category::LValue;
-        if (b && b->kind == NodeKind::ArrayType
-            && (bc == Category::XValue || bc == Category::PRValue)) {
-            return Category::XValue;
+        if (e.children.size() != 2 || !e.children[0] || !e.children[1])
+            return Category::Unknown;
+        // A named array or pointer, and a pointer made by `&` or arithmetic: the shape
+        // rule's lvalue. Only an operand of these kinds can be an xvalue array.
+        auto may_be_xvalue = [](const Node& x) {
+            switch (x.kind) {
+            case NodeKind::MemberAccess: case NodeKind::SubscriptExpr: case NodeKind::CallExpr:
+            case NodeKind::NamedCast: case NodeKind::CastExpr: case NodeKind::TernaryExpr:
+            case NodeKind::CommaExpr: return true;
+            case NodeKind::BinaryOp: return x.punct_id == PunctuatorId::DotStar;
+            default: return false;
+            }
+        };
+        // Either operand is the array, the other the index ([expr.sub]/2).
+        for (std::size_t i = 0; i < 2; ++i) {
+            const Node& base = *peel(e.children[i].get());
+            if (!may_be_xvalue(base)) continue;
+            NodePtr type = infer_operand_type(base, st, scope, st.instance_registry());
+            std::optional<NodeKind> outer;
+            if (type) outer = outermost_type_kind(*type, st, scope);
+            const bool array = outer && *outer == NodeKind::ArrayType;
+            const bool member = i == 0 && (base.kind == NodeKind::MemberAccess
+                                           || base.kind == NodeKind::SubscriptExpr);
+            if (!array && (outer || !member)) continue;   // the index, or a pointer
+            answered = true;
+            const Category bc = arg_category(base, type.get(), st, scope, depth + 1);
+            if (bc == Category::LValue) return bc;
+            return array && bc != Category::Unknown ? Category::XValue : Category::Unknown;
         }
         return Category::Unknown;
     }
     return Category::Unknown;
+}
+
+// The category an expression takes from its operands: the right operand of a built-in
+// comma ([expr.comma]/1), the object of `E1.*E2` ([expr.mptr.oper]/6: an xvalue where it
+// is an rvalue), the arms of a conditional ([expr.cond]/4, beside a `throw` the other arm
+// alone, /2.1). `answered` is false where that is not known; the shape rule's answer
+// stays, as it does for two lvalue arms of one type.
+refbind::Category operand_given_category(const Node& e, SymbolTable& st, const Scope* scope,
+                                         int depth, bool& answered) {
+    using refbind::Category;
+    answered = false;
+    auto category_of = [&](const Node& x) {
+        NodePtr type = infer_operand_type(x, st, scope, st.instance_registry());
+        return arg_category(x, type.get(), st, scope, depth + 1);
+    };
+    if (e.kind == NodeKind::CommaExpr) {
+        if (value_category::is_overloaded_comma(e) || e.children.empty() || !e.children.back())
+            return Category::Unknown;
+        const Category c = category_of(*e.children.back());
+        answered = c != Category::Unknown;
+        return c;
+    }
+    if (e.kind == NodeKind::BinaryOp) {
+        if (e.children.size() != 2 || !e.children[0]) return Category::Unknown;
+        const Category c = category_of(*e.children[0]);
+        answered = c != Category::Unknown;
+        return c == Category::PRValue ? Category::XValue : c;
+    }
+    if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3 || !e.children[1] || !e.children[2])
+        return Category::Unknown;
+    const Node& x = *e.children[1];
+    const Node& y = *e.children[2];
+    if ((x.kind == NodeKind::ThrowExpr) != (y.kind == NodeKind::ThrowExpr)) {
+        const Category c = category_of(x.kind == NodeKind::ThrowExpr ? y : x);
+        answered = c != Category::Unknown;
+        return c;
+    }
+    if (x.kind == NodeKind::ThrowExpr) return Category::Unknown;
+    NodePtr xt = infer_operand_type(x, st, scope, st.instance_registry());
+    NodePtr yt = infer_operand_type(y, st, scope, st.instance_registry());
+    const Category xc = arg_category(x, xt.get(), st, scope, depth + 1);
+    const Category yc = arg_category(y, yt.get(), st, scope, depth + 1);
+    if (xc == Category::Unknown || yc == Category::Unknown) return Category::Unknown;
+    if (xc == Category::LValue && yc == Category::LValue) {
+        // A derived and a base class: the base ([expr.cond]/4.1), as the lowering binds it.
+        answered = ternary_arms_cv_free_base_derived_pair(e, st);
+        return answered ? Category::LValue : Category::Unknown;
+    }
+    auto core = [](const Node* t) {
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) t = t->children[0].get();
+        return t;
+    };
+    const Node* const a = core(xt.get());
+    const Node* const b = core(yt.get());
+    // Arms of two types: one is converted, or both are; no lvalue, and no more is said.
+    answered = true;
+    if (!a || !b || !same_canonical_type(*a, *b, st.target_info())) return Category::Unknown;
+    return xc == Category::XValue && yc == Category::XValue ? Category::XValue : Category::PRValue;
 }
 
 refbind::Category arg_category(const Node& arg, const Node* inferred,
@@ -6827,6 +6916,14 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
         bool answered = false;
         const refbind::Category c =
             member_access_category(*e, st, scope, depth, answered);
+        if (answered) return c;
+    }
+    if (depth < 16
+        && (e->kind == NodeKind::TernaryExpr || e->kind == NodeKind::CommaExpr
+            || (e->kind == NodeKind::BinaryOp && e->punct_id == PunctuatorId::DotStar))) {
+        bool answered = false;
+        const refbind::Category c =
+            operand_given_category(*e, st, scope, depth, answered);
         if (answered) return c;
     }
     if (arg_is_lvalue(arg, inferred)) return refbind::Category::LValue;
@@ -17045,7 +17142,12 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
                 value_category::operator_call_result_category(e);
             if (c != OpCallCategory::Builtin) return from_op(c);
             if (e.resolved_decl) return RecvCat::Unknown;  // unprovable op
-            if (e.kind == NodeKind::SubscriptExpr) return RecvCat::LValue;
+            if (e.kind == NodeKind::SubscriptExpr) {
+                // An element of an rvalue array is an xvalue ([expr.sub]/2).
+                return st && argument_value_category(e, nullptr, *st, scope)
+                                 == refbind::Category::XValue
+                    ? RecvCat::RValue : RecvCat::LValue;
+            }
             return e.punct_id == PunctuatorId::Star ? RecvCat::LValue
                                                     : RecvCat::Unknown;
         }

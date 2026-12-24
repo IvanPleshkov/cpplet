@@ -1,0 +1,109 @@
+// #1166 — [expr.ref]/6, [expr.sub]/2, [expr.mptr.oper]/6, [expr.cond]/4, [expr.comma]/1:
+// a member of an xvalue, an element of an xvalue array, `x.*pm`, `c ? a : b` and `(a, b)`
+// have the category and the `const` of their operands. Overload resolution, deduction of
+// `T&&`, `decltype((e))` and `auto&&` each read it on their own, and disagreed.
+struct V {
+    int x;
+    V(int a) : x(a) {}
+    int f() & { return 1; }
+    int f() const& { return 2; }
+    int f() && { return 3; }
+    int f() const&& { return 4; }
+};
+
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+int kind(V&) { return 1; }
+int kind(const V&) { return 2; }
+int kind(V&&) { return 3; }
+int kind(const V&&) { return 4; }
+int kind(int&) { return 1; }
+int kind(const int&) { return 2; }
+int kind(int&&) { return 3; }
+int kind(const int&&) { return 4; }
+
+template <class T> struct Of { static const int v = 3; };
+template <class T> struct Of<const T> { static const int v = 4; };
+template <class T> struct Of<T&> { static const int v = 1; };
+template <class T> struct Of<const T&> { static const int v = 2; };
+template <class T> struct Of<T&&> { static const int v = Of<T>::v; };
+template <class T> int deduced(T&&) { return Of<T>::v; }
+
+using Pair = V[2];
+struct Base { V inherited; };
+struct W : Base {
+    V m;
+    Pair al;
+    int ia[2];
+    const V c;
+    mutable V mu;
+    V& r;
+    V&& rr;
+    int i;
+    static V st;
+};
+V W::st(8);
+struct O { W a; W aa[2]; };
+
+V v1(1), v2(2);
+W make() { return W{{V(1)}, V(2), {V(3), V(4)}, {5, 6}, V(7), V(8), v1, mv(v2), 9}; }
+O outer() { return O{make(), {make(), make()}}; }
+
+// The four readers agree on `want`.
+#define IS(want, ...) { \
+    auto&& bound = __VA_ARGS__; (void)bound; \
+    if (kind(__VA_ARGS__) != want) return line; \
+    if (deduced(__VA_ARGS__) != want) return line + 1; \
+    if (Of<decltype((__VA_ARGS__))>::v != want) return line + 2; \
+    if (Of<decltype(bound)>::v != want) return line + 3; \
+    }
+
+template <class Z> int in_template(Z yes) {
+    int line = 50;
+    W s = make(), t = make();
+    const W cs = make();
+    O o = outer();
+    const O co = outer();
+    V W::*pm = &W::m;
+    W O::*pa = &O::a;
+    int i = 0;
+    // members
+    IS(1, s.m) IS(2, cs.m) IS(3, mv(s).m) IS(4, mv(cs).m) IS(3, make().m)
+    IS(3, mv(s).inherited) IS(3, mv(s).Base::inherited) IS(4, mv(s).c)
+    IS(3, mv(cs).mu) IS(1, cs.mu)
+    IS(1, cs.r) IS(3, outer().a.m) IS(3, mv(s).i) IS(4, mv(cs).i)
+    line = 60;
+    // elements
+    IS(1, s.al[1]) IS(3, mv(s).al[1]) IS(3, mv(s.al)[1]) IS(3, make().al[i]) IS(4, mv(cs).al[1])
+    IS(3, mv(s).ia[1]) IS(3, mv(o).aa[1].m) IS(3, outer().aa[1].al[0])
+    IS(4, mv(co).aa[1].al[0]) IS(3, (mv(s).al)[1]) IS(1, (&s)->al[0])
+    line = 70;
+    // conditionals
+    IS(1, yes ? s.m : t.m) IS(2, yes ? s.m : cs.m) IS(3, yes ? mv(s).m : mv(t).m)
+    IS(3, yes ? mv(s.m) : mv(t).m) IS(4, yes ? mv(s).m : mv(cs).m) IS(3, yes ? s.m : mv(t).m)
+    IS(3, (yes ? mv(s) : mv(t)).m) IS(2, (yes ? cs : s).m) IS(3, (yes ? mv(s) : mv(t)).al[1])
+    IS(1, (yes ? s : t).ia[1]) IS(3, yes ? mv(s).i : 1) IS(3, yes ? mv(s).m : throw 1)
+    line = 80;
+    // commas and pointers to members
+    IS(1, (i, s.m)) IS(2, (i, cs.m)) IS(3, (i, mv(s).m)) IS(3, (i, mv(s)).m) IS(4, (i, mv(cs)).m)
+    IS(1, s.*pm) IS(3, mv(s).*pm) IS(3, make().*pm) IS(4, mv(cs).*pm) IS(3, (mv(o).*pa).m)
+    IS(4, (mv(co).*pa).al[1]) IS(1, ((&o)->*pa).m)
+    line = 90;
+    if (mv(s).m.f() != 3 || (yes ? mv(s).m : mv(t).m).f() != 3 || s.m.f() != 1) return 90;
+    if (mv(s).al[1].f() != 3 || (i, mv(cs).m).f() != 4 || (mv(s).*pm).f() != 3) return 91;
+    if ((yes ? cs : s).m.f() != 2 || (yes ? mv(s) : mv(t)).al[0].f() != 3) return 92;
+    return 0;
+}
+
+int main() {
+    if (int bad = in_template(true)) return bad;
+    int line = 100;
+    W s = make(), t = make();
+    const W cs = make();
+    bool yes = true;
+    V W::*pm = &W::m;
+    IS(3, mv(s).m) IS(3, mv(s).al[1]) IS(3, yes ? mv(s).m : mv(t).m) IS(3, (yes, mv(s).m))
+    IS(3, mv(s).*pm) IS(2, yes ? s.m : cs.m) IS(3, (yes ? mv(s) : mv(t)).al[1])
+    IS(1, mv(s).r) IS(1, mv(s).rr) IS(1, mv(s).st)
+    return 42;
+}

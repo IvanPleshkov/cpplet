@@ -477,8 +477,12 @@ inline bool is_const_qualified_type(const Node* t) {
 // member of a prvalue object that is conservative, never a guess). The
 // Ternary / Comma arms hand this proof on too (`sibling()`); the other
 // two kinds reach them as `Unknown`, exactly as before.
+//
+// `ProvenXValue` is `argument_value_category`'s verdict on the whole expression where the
+// lowered value has none (`c ? mv(s).m : mv(t).m`, `mv(a)[0]`, `(o.*p).m`): an xvalue of a
+// type without `const`. Both halves answer from it alone.
 struct MemberProof {
-    enum Kind : unsigned char { Unknown, PlainDataMember, ObjectLValue };
+    enum Kind : unsigned char { Unknown, PlainDataMember, ObjectLValue, ProvenXValue };
     Kind kind = Unknown;
     // Nested `.` hops BELOW `e` that the supplier also proved clean.
     int hops = 0;
@@ -517,6 +521,7 @@ constexpr bool operator!=(MemberProof a, MemberProof::Kind b) {
 inline bool is_const_qualified_expr_shape(
         const Node& e, const AliasReducer& reduce,
         MemberProof proof = MemberProof::Unknown) {
+    if (proof == MemberProof::ProvenXValue) return false;
     switch (e.kind) {
         case NodeKind::ParenExpr:
             return !e.children.empty() && e.children[0]
@@ -871,6 +876,23 @@ inline bool names_variable_template(const Node& e) {
     return d && d->kind == DeclKind::Variable && d->is_template;
 }
 
+// Expressions whose category is their operands': `E1.E2` ([expr.ref]/6), `E1[E2]`
+// ([expr.sub]/2), `E1.*E2` ([expr.mptr.oper]/6), `a ? b : c` ([expr.cond]/4) and `a, b`
+// ([expr.comma]/1). The shape rule below reads a member and an element as an lvalue
+// whatever the object is; `argument_value_category` (overload.h) reads the object.
+inline bool has_category_of_operands(const Node& e) {
+    const Node* x = &e;
+    while (x->kind == NodeKind::ParenExpr && !x->children.empty() && x->children[0])
+        x = x->children[0].get();
+    switch (x->kind) {
+        case NodeKind::MemberAccess: case NodeKind::SubscriptExpr:
+        case NodeKind::TernaryExpr: case NodeKind::CommaExpr:
+            return operator_call_result_category(*x) == OpCallCategory::Builtin;
+        case NodeKind::BinaryOp: return x->punct_id == PunctuatorId::DotStar;
+        default: return false;
+    }
+}
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
 // Named sources (NameRef, subscript, `*p`, prefix `++`/`--`, parens
@@ -883,6 +905,7 @@ inline bool names_variable_template(const Node& e) {
 // else (literals, BinaryOp, prvalue calls) is a prvalue.
 inline bool is_lvalue_expr_shape(const Node& e,
                                  MemberProof proof = MemberProof::Unknown) {
+    if (proof == MemberProof::ProvenXValue) return false;
     // #1405 — a user-defined operator answers before the built-in
     // shape rules below, because the call's return type, not the
     // operator token, decides the category.

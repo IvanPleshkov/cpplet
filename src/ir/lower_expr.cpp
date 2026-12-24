@@ -1145,7 +1145,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         // xvalues, which only the lowered value can prove.
                         std::vector<TypePtr> arg_types{ctor_pick_arg_type(
                             *n.children[1], arg_irs[0]->type,
-                            member_proof_of(arg_irs[0].get()))};
+                            member_proof_of(arg_irs[0].get(), *n.children[1]))};
                         InitCtorPick pick = select_init_ctor(
                             target_type->class_def, arg_types, arg_irs, args,
                             n, ConvInit::Direct);
@@ -2981,8 +2981,44 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `c ? a : std::move(b)` is a PRVALUE, built below with a
             // copy from `a` and a move from `b` (see
             // `ternary_arm_category`).
-            const bool same_category = !ternary_arms_differ_in_glvalue_category(
-                then_lv.get(), else_lv.get());
+            // The arm's IR is a place in both; that `mv(s).m` is an xvalue
+            // is what its object says (`has_category_of_operands`).
+            const auto arm_is_xvalue = [&](const IrNode* arm, const Node& ast) {
+                return arm && ternary_arm_category(*arm) == TernaryArmCategory::LValue
+                    && value_category::has_category_of_operands(ast)
+                    && argument_value_category(ast, nullptr, st_, current_scope_)
+                           == refbind::Category::XValue;
+            };
+            const bool then_xvalue = then_is_lv && arm_is_xvalue(then_lv.get(), *n.children[1]);
+            const bool else_xvalue = else_is_lv && arm_is_xvalue(else_lv.get(), *n.children[2]);
+            const auto category_of = [](const IrNode* arm, bool xvalue) {
+                return xvalue ? TernaryArmCategory::XValue : ternary_arm_category(*arm);
+            };
+            const bool same_category = !then_is_lv || !else_is_lv
+                || category_of(then_lv.get(), then_xvalue) == category_of(else_lv.get(), else_xvalue);
+            const auto is_ref = [](const IrNode& e) {
+                return e.type && e.type->kind == TypeKind::Reference;
+            };
+            // Two xvalues of which one is carried as an address (`mv(a)`, a call) and the
+            // other as its place (`mv(s).m`): both as addresses. A bit-field has none, and
+            // the pair is read as values.
+            const auto wants_address = [&](bool xvalue, const IrNodePtr& arm, const IrNodePtr& other) {
+                return then_is_lv && else_is_lv && xvalue && !is_ref(*arm) && is_ref(*other);
+            };
+            const bool address_then = wants_address(then_xvalue, then_lv, else_lv);
+            const bool address_else = wants_address(else_xvalue, else_lv, then_lv);
+            const auto has_address = [](const IrNode& e) {
+                return !(e.type && e.type->kind == TypeKind::Int && e.type->int_.field_bits);
+            };
+            const bool one_shape = (!address_then || has_address(*then_lv))
+                && (!address_else || has_address(*else_lv));
+            const auto as_address = [&](IrNodePtr& arm) {
+                auto addr = make_node(IrKind::UnaryOp, *arm->ast_back);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = module_->types.reference_to(arm->type, RefKind::RValue);
+                addr->children.push_back(std::move(arm));
+                arm = std::move(addr);
+            };
             // #2391 — a conditional of integer bit-fields has their
             // DECLARED type ([expr.cond]/5), which is what its value
             // promotes by (g++ and clang: `(c ? s.a : s.b) - 5` over
@@ -3018,7 +3054,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return out;
                 }
             }
-            if (then_is_lv && else_is_lv && same_type && same_category && !copied) {
+            if (then_is_lv && else_is_lv && same_type && same_category && one_shape && !copied) {
+                if (address_then) as_address(then_lv);
+                if (address_else) as_address(else_lv);
                 auto out = make_node(IrKind::Ternary, n);
                 out->type = then_lv->type == else_lv->type
                                 ? then_lv->type

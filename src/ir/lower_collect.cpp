@@ -4259,7 +4259,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // #1506 — same [expr.ref]/6.2 datum as the in-body route:
         // the member-access proof lives on the LOWERED value.
         arg_types.push_back(ctor_pick_arg_type(*a, ir->type,
-                                               member_proof_of(ir.get())));
+                                               member_proof_of(ir.get(), *a)));
         arg_irs.push_back(std::move(ir));
     }
     // `S g = S(6);` / `S g = make();` — a same-class PRVALUE

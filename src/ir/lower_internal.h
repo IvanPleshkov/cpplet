@@ -2779,7 +2779,11 @@ private:
     // `ExprBlock` / `Block` IS its tail ([expr.comma]/1), so the walk
     // follows it. Anything else answers `Unknown` and the classifier
     // keeps calling the access an lvalue.
-    value_category::MemberProof member_proof_of(const IrNode* v) const;
+    value_category::MemberProof lowered_member_proof(const IrNode* v) const;
+    // That proof, and where `v` has none the category `argument_value_category` reads for
+    // `e`, the expression `v` was lowered from: `ProvenXValue` for an element of an xvalue
+    // array, a conditional of two xvalues, `E1.*E2` and a member of any of them.
+    value_category::MemberProof member_proof_of(const IrNode* v, const Node& e) const;
 
     // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
     // when `cls` has a user-declared ctor with matching arity. Returns

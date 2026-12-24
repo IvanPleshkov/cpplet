@@ -328,6 +328,14 @@ value_category::OpCallCategory conditional_arm_category(
 bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
                                 value_category::OpCallCategory category);
 
+// An rvalue by the overload ranker's reading: an element of an rvalue array (`mv(a)[0]`,
+// `f().arr[1]`, `0[f().arr]`; [expr.sub]/2), a conditional with an arm that is no lvalue.
+bool proven_rvalue(const Node& e, const DecltypeCategoryContext& ctx) {
+    if (!ctx.st) return false;
+    const refbind::Category c = argument_value_category(e, nullptr, *ctx.st, ctx.scope);
+    return c == refbind::Category::XValue || c == refbind::Category::PRValue;
+}
+
 // Conservative AST-shape lvalue classification — covers the common
 // shapes that drive `decltype(auto)` deduction. Anything not on the
 // list is treated as a prvalue (so the inferred type is taken as-is
@@ -359,9 +367,11 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // `S*`, never `S*&` (#2300 T7d-4 review r2).
             return false;
         case NodeKind::SubscriptExpr:
-            // The built-in subscript is an lvalue; an `operator[]` call
-            // has its return type's category (w118 r5).
-            return operator_expr_is_builtin_or_lvalue(e, ctx);
+            // The built-in subscript is an lvalue but for an element of
+            // an rvalue array; an `operator[]` call has its return
+            // type's category (w118 r5).
+            return operator_expr_is_builtin_or_lvalue(e, ctx)
+                && !proven_rvalue(e, ctx);
         case NodeKind::UnaryOp:
             // The built-in `*p` yields an lvalue. Prefix `++` / `--`
             // too — postfix returns a prvalue. Over a class / enum
@@ -426,7 +436,8 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // classifier cannot read (`declval<T&>()`: a `T&` behind an
             // alias template) or of a derived and a base class.
             if (value_category::is_lvalue_expr_shape(e))
-                return !(ctx.st && ternary_arm_types_provably_differ(e, *ctx.st));
+                return !(ctx.st && (ternary_arm_types_provably_differ(e, *ctx.st)
+                                    || proven_rvalue(e, ctx)));
             return ternary_arms_share_glvalue(
                 e, ctx, value_category::OpCallCategory::LValue);
         case NodeKind::MemberAccess:
@@ -434,8 +445,17 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
                     ? member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry) : nullptr) {
                 if (field->is_static_member) return true;
                 if (e.punct_id == PunctuatorId::Arrow) return true;
-                if (!e.children.empty() && e.children[0]) {
-                    const Node& object = *e.children[0];
+                const Node* inner = e.children.empty() ? nullptr : e.children[0].get();
+                while (inner && inner->kind == NodeKind::ParenExpr && !inner->children.empty())
+                    inner = inner->children[0].get();
+                if (inner) {
+                    const Node& object = *inner;
+                    // Each `.` asks its own object ([expr.ref]/6.2): `f().a.m`, `mv(a)[0].m`.
+                    if (object.kind == NodeKind::MemberAccess || object.kind == NodeKind::SubscriptExpr
+                        || object.kind == NodeKind::TernaryExpr || object.kind == NodeKind::CommaExpr
+                        || object.kind == NodeKind::BinaryOp) {
+                        return is_lvalue_expr(object, ctx);
+                    }
                     if (object.kind == NodeKind::CallExpr) {
                         NodePtr type = infer_unevaluated_type(object, *ctx.st, ctx.scope);
                         if (type) return value_category::return_type_category(type.get())
@@ -512,7 +532,10 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     // through an alias.
     if (e.kind == NodeKind::UnaryOp || e.kind == NodeKind::SubscriptExpr) {
         return value_category::operator_call_result_category(e)
-            == value_category::OpCallCategory::XValue;
+                   == value_category::OpCallCategory::XValue
+            || (e.kind == NodeKind::SubscriptExpr
+                && operator_expr_category(e, ctx) == value_category::OpCallCategory::Builtin
+                && proven_rvalue(e, ctx));
     }
     return false;
 }

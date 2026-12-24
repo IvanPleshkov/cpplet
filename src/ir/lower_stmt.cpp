@@ -3216,7 +3216,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 && expr->type->kind == TypeKind::Struct) {
                 TypePtr promoted =
                     ctor_pick_arg_type(operand, expr->type,
-                                       member_proof_of(expr.get()));
+                                       member_proof_of(expr.get(), operand));
                 if (promoted && promoted->kind == TypeKind::Reference
                     && promoted->ref_is_rvalue) {
                     conv_cat = InitCategory::Rvalue;
@@ -7632,7 +7632,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 InitCategory vd_cat = InitCategory::AsWritten;
                 TypePtr promoted =
                     ctor_pick_arg_type(*n.children[2], init->type,
-                                       member_proof_of(init.get()));
+                                       member_proof_of(init.get(), *n.children[2]));
                 if (promoted && promoted->kind == TypeKind::Reference
                     && promoted->ref_is_rvalue) {
                     vd_cat = InitCategory::Rvalue;
@@ -8074,7 +8074,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // copies below read `__sb`, whose own shape says lvalue.
     InitCategory array_elem_cat = InitCategory::AsWritten;
     if (array_copy && init_ir && init_ir->kind != IrKind::Placeholder) {
-        const value_category::MemberProof proof = member_proof_of(init_ir.get());
+        const value_category::MemberProof proof = member_proof_of(init_ir.get(), init_ast);
         if (!value_category::is_lvalue_expr_shape(init_ast, proof)) {
             array_elem_cat = argument_is_const(init_ast, proof)
                 ? InitCategory::ConstRvalue : InitCategory::Rvalue;

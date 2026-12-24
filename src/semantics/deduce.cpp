@@ -2944,30 +2944,18 @@ static bool arg_is_lvalue_for_deduction(const Node& arg,
     // check then refuses the `U&` this deduced — so `fwd(S{}.i)` with
     // `fwd(T&&)` had NO viable candidate. Deduce from the same answer —
     // for the BUILT-IN shapes only (a user-defined `operator[]` / `->`
-    // answers below by its return type, as before).
-    {
-        const Node* e = &arg;
-        while (e->kind == NodeKind::ParenExpr && !e->children.empty()
-               && e->children[0]) {
-            e = e->children[0].get();
-        }
-        if ((e->kind == NodeKind::MemberAccess
-             || e->kind == NodeKind::SubscriptExpr)
-            && value_category::operator_call_result_category(*e)
-                   == value_category::OpCallCategory::Builtin) {
-            // `inferred` carries the const a member of a const object
-            // takes ([expr.ref]/6.2 combines the cv of E1 and E2, and an
-            // array's cv is its elements', [basic.type.qualifier]/3), so
-            // `k(std::move(cs).c)` deduces `T = const C` and a forwarding
-            // sink copies (wave-d10: this replaces the review's
-            // "every object link provably non-const" fallback).
-            const refbind::Category c =
-                argument_value_category(arg, &inferred, st, scope);
-            if (c == refbind::Category::XValue
-                || c == refbind::Category::PRValue) {
-                return false;
-            }
-        }
+    // answers below by its return type, as before). So of `E1.*E2`, a
+    // conditional and a comma, which pass such a category on.
+    if (value_category::has_category_of_operands(arg)) {
+        // `inferred` carries the const a member of a const object
+        // takes ([expr.ref]/6.2 combines the cv of E1 and E2, and an
+        // array's cv is its elements', [basic.type.qualifier]/3), so
+        // `k(std::move(cs).c)` deduces `T = const C` and a forwarding
+        // sink copies (wave-d10: this replaces the review's
+        // "every object link provably non-const" fallback).
+        const refbind::Category c =
+            argument_value_category(arg, &inferred, st, scope);
+        if (c != refbind::Category::Unknown) return c == refbind::Category::LValue;
     }
     if (value_category::is_lvalue_expr_shape(arg)) return true;
     return arg.kind == NodeKind::CallExpr
@@ -5092,7 +5080,7 @@ const Declaration* member_access_field_decl(const Node& member_access,
         return m.resolved_decl->kind == DeclKind::Variable ? m.resolved_decl
                                                            : nullptr;
     }
-    if (m.kind != NodeKind::NameRef || m.is_dependent) return nullptr;
+    if ((m.kind != NodeKind::NameRef && m.kind != NodeKind::QualifiedName) || m.is_dependent) return nullptr;
     const Declaration* found = nullptr;
     const Declaration** saved_out = t_member_field_out;
     const Node* saved_args = t_member_call_args;
@@ -6308,6 +6296,31 @@ const Node* peel_pointee_cv(const Node* t, unsigned& bits, SymbolTable& st,
     return t;
 }
 
+// Two array arms of a conditional, `a` with the cv `aq` on top and `b` with `bq`
+// ([basic.type.qualifier]/3: the cv of its elements too): `First` or `Second`, the type at
+// least as cv-qualified, where the other binds to a reference to it directly ([expr.cond]
+// /4.1); `Other` for two bounds or cv sets of which none includes the other.
+enum class ArrayPair { Unknown, Other, First, Second };
+ArrayPair array_pair(const Node& a, unsigned aq, const Node& b, unsigned bq, SymbolTable& st,
+                     const Scope* scope, const InstanceRegistry* registry) {
+    const Node* x = &a;
+    const Node* y = &b;
+    while (x && y && x->kind == NodeKind::ArrayType && y->kind == NodeKind::ArrayType) {
+        const Node* const xn = x->children.size() > 1 ? x->children[1].get() : nullptr;
+        const Node* const yn = y->children.size() > 1 ? y->children[1].get() : nullptr;
+        if (!xn || !yn || !x->children[0] || !y->children[0]) return ArrayPair::Unknown;
+        const bool literals = xn->kind == NodeKind::IntegerLit && yn->kind == NodeKind::IntegerLit;
+        if (literals ? xn->int_value != yn->int_value : !types_equal(*xn, *yn))
+            return literals ? ArrayPair::Other : ArrayPair::Unknown;
+        x = peel_pointee_cv(x->children[0].get(), aq, st, scope, registry);
+        y = peel_pointee_cv(y->children[0].get(), bq, st, scope, registry);
+    }
+    if (!x || !y || !(types_equal(*x, *y) || same_canonical_type(*x, *y, st.target_info())))
+        return ArrayPair::Unknown;
+    if ((bq & ~aq) == 0) return ArrayPair::First;
+    return (aq & ~bq) == 0 ? ArrayPair::Second : ArrayPair::Other;
+}
+
 bool pointer_chain_of(const Node* t, PointerChain& out, SymbolTable& st,
                       const Scope* scope, const InstanceRegistry* registry) {
     while (t && t->kind == NodeKind::PointerType && !t->children.empty()
@@ -6571,6 +6584,14 @@ bool names_variable_of_its_definition(const Node& n, const Declaration& found,
     for (const Scope* s = scope; s; s = s->parent)
         if (s == pin->owning_scope) return false;
     return scope != nullptr;
+}
+
+// The type of the operand that a conditional or a comma hands on. `infer_type` leaves the
+// cv of the object off a member of it (`cs.m`), as an unparenthesised `decltype` wants.
+static NodePtr type_with_object_cv(const Node& expr, SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* registry) {
+    return qualify_member_expression_type(infer_type(expr, st, scope, registry), expr,
+                                          DecltypeCategoryContext{&st, scope, registry});
 }
 
 static NodePtr infer_type_as_spelled(const Node& expr,
@@ -7162,7 +7183,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         || (!scope && cands.any()))
                         return nullptr;
                 }
-                return infer_type(*expr.children.back(), st, scope, registry);
+                return type_with_object_cv(*expr.children.back(), st, scope, registry);
             }
             // `&fn` where fn is a free function yields a function
             // pointer with the function's noexcept spec. We compute
@@ -9338,13 +9359,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             const bool else_throws =
                 expr.children[2]->kind == NodeKind::ThrowExpr;
             if (then_throws != else_throws) {
-                return infer_type(
+                return type_with_object_cv(
                     then_throws ? *expr.children[2] : *expr.children[1],
                     st, scope, registry);
             }
             if (then_throws) return nullptr;
-            NodePtr t = infer_type(*expr.children[1], st, scope, registry);
-            NodePtr e = infer_type(*expr.children[2], st, scope, registry);
+            NodePtr t = type_with_object_cv(*expr.children[1], st, scope, registry);
+            NodePtr e = type_with_object_cv(*expr.children[2], st, scope, registry);
             if (!t || !e) return nullptr;
             // #1992 — the arms' CONSTNESS, read before the prvalue peel
             // below drops it: the [expr.cond]/4 class-arm leg further
@@ -9598,38 +9619,27 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // including the other, are an LVALUE of the more
                 // qualified array type (the other binds to a reference to
                 // it directly) — `c ? a : ca` with `int a[3]; const int
-                // ca[3]` is a `const int[3]`, not a `const int*`. The
-                // category half (`ternary_arm_types_provably_differ`)
-                // reads that pair as a prvalue, so it keeps no answer
-                // here rather than half of one. Bounds that cannot be
-                // compared answer null too.
+                // ca[3]` is a `const int[3]`, not a `const int*`. Bounds
+                // that cannot be compared answer null.
                 if (t->kind == NodeKind::ArrayType
                     && e->kind == NodeKind::ArrayType) {
-                    const Node* tb = t->children.size() > 1 ? t->children[1].get() : nullptr;
-                    const Node* eb = e->children.size() > 1 ? e->children[1].get() : nullptr;
-                    const bool literal_bounds = tb && eb
-                        && tb->kind == NodeKind::IntegerLit
-                        && eb->kind == NodeKind::IntegerLit;
-                    const bool same_bound = literal_bounds
-                        ? tb->int_value == eb->int_value
-                        : tb && eb && types_equal(*tb, *eb);
-                    if (!same_bound && !literal_bounds) return nullptr;
-                    if (same_bound) {
-                        if (!t->children[0] || !e->children[0]) return nullptr;
-                        unsigned tcv = 0;
-                        unsigned ecv = 0;
-                        const Node* te = peel_pointee_cv(t->children[0].get(), tcv, st, scope, registry);
-                        const Node* ee = peel_pointee_cv(e->children[0].get(), ecv, st, scope, registry);
-                        if (!te || !ee
-                            || !(types_equal(*te, *ee)
-                                 || same_canonical_type(*te, *ee, st.target_info()))
-                            || !value_category::is_lvalue_expr_shape(*expr.children[1])
-                            || !value_category::is_lvalue_expr_shape(*expr.children[2])) {
-                            return nullptr;
-                        }
-                        if ((tcv & ~ecv) == 0 || (ecv & ~tcv) == 0) return nullptr;
-                        // Incomparable cv: neither binds, so /7 decays both.
+                    const ArrayPair pair = array_pair(*t, tq, *e, eq, st, scope, registry);
+                    if (pair == ArrayPair::Unknown
+                        || (pair != ArrayPair::Other
+                            && !(value_category::is_lvalue_expr_shape(*expr.children[1])
+                                 && value_category::is_lvalue_expr_shape(*expr.children[2])))) {
+                        return nullptr;
                     }
+                    if (pair == ArrayPair::First || pair == ArrayPair::Second) {
+                        NodePtr more = pair == ArrayPair::First ? std::move(t) : std::move(e);
+                        const unsigned top = pair == ArrayPair::First ? tq : eq;
+                        std::vector<KeywordId> quals;
+                        if (top & 1u) quals.push_back(KeywordId::Const);
+                        if (top & 2u) quals.push_back(KeywordId::Volatile);
+                        if (!quals.empty()) qualify_array_element(more, quals);
+                        return more;
+                    }
+                    // Incomparable cv or two bounds: neither binds, so /7 decays both.
                 }
                 // A string literal is typed `const char*` here, not as the
                 // `const char[N]` lvalue it is, so beside an ARRAY arm the
@@ -9885,9 +9895,17 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             const Declaration** field_out = t_member_field_out;
             t_member_field_out = nullptr;
             if (expr.children.size() != 2) return nullptr;
-            const Node& method = *expr.children[1];
+            // `x.C::m` — the member `m` of the class `C`, a base of `x`'s or its own
+            // ([class.qual]): asked of an object of type `C` with the cv of `x`. A qualified
+            // member function is typed by its caller.
+            const Node* const member = expr.children[1].get();
+            const bool qualified = member && member->kind == NodeKind::QualifiedName
+                && member->children.size() >= 2 && member->children.back() && !call_args;
+            const Node& method = qualified ? *member->children.back() : *member;
             if (method.kind != NodeKind::NameRef) return nullptr;
-            if (method.resolved_decl && method.resolved_decl->ast_node) {
+            if (qualified && method.resolved_decl
+                && method.resolved_decl->kind != DeclKind::Variable) return nullptr;
+            if (!qualified && method.resolved_decl && method.resolved_decl->ast_node) {
                 const Node& fn = *method.resolved_decl->ast_node;
                 if ((fn.kind == NodeKind::FuncDef
                      || fn.kind == NodeKind::FuncDecl)
@@ -9936,6 +9954,17 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             }
             NodePtr recv = infer_type(*expr.children[0], st, scope, registry);
             if (!recv) return nullptr;
+            if (qualified) {
+                NodePtr* slot = &recv;
+                while (((*slot)->kind == NodeKind::ReferenceType || (*slot)->kind == NodeKind::QualifiedType
+                        || (*slot)->kind == NodeKind::PointerType)
+                       && !(*slot)->children.empty() && (*slot)->children[0]) {
+                    slot = &(*slot)->children[0];
+                }
+                NodePtr named = deep_copy(member->children.size() == 2 ? *member->children[0] : *member);
+                if (member->children.size() > 2) named->children.pop_back();
+                *slot = std::move(named);
+            }
             // #3195 — a receiver DECLARED with a `decltype` type
             // (`[](decltype(gr) r) { return r.k; }`, `decltype(g)& r`)
             // answers that specifier as written, and a `decltype` is no
@@ -11103,6 +11132,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     break;
                 }
             }
+            if (qualified && !fd) return nullptr;
             if (field_out && fd && fd->kind == DeclKind::Variable) {
                 *field_out = fd;   // #2076
             }
@@ -15815,6 +15845,10 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     const Node* pa = peel(ta.get());
     const Node* pb = peel(tb.get());
     if (!pa || !pb) return false;
+    if (pa->kind == NodeKind::ArrayType && pb->kind == NodeKind::ArrayType) {
+        const ArrayPair pair = array_pair(*pa, 0, *pb, 0, st, scope_of(a), st.instance_registry());
+        if (pair == ArrayPair::First || pair == ArrayPair::Second) return false;
+    }
     auto provably_non_class = [](const Node& t) {
         switch (t.kind) {
             case NodeKind::BuiltinType:
@@ -15906,38 +15940,38 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
     };
     const Node& a = *operand(ternary.children[1].get());
     const Node& b = *operand(ternary.children[2].get());
-    // Each arm must be PROVABLY not const, and the const predicates
-    // answer "known const" only (`s.b` of a `const S s` reads as not
-    // const). So each arm is a name of a variable that is not a class
-    // member (a data member named in a const member function is const
-    // without its type saying so), whose declared type is read below.
+    auto scope_of = [&](const Node& n) -> const Scope* {
+        if (const Scope* sc = st.scope_for(&n)) return sc;
+        return st.scope_for(&ternary);
+    };
+    // Each arm must be PROVABLY an lvalue that is not const: a name of a
+    // variable, a data member of an lvalue (`s.b`), whose type is read with
+    // the cv of its object below.
     //
     // #1033 — or a call returning an lvalue reference ([expr.call]/14:
     // an lvalue), `c ? d : bx.get()` with `N& get()`: its constness is
     // the written return type's, which the cv test on the inferred type
     // below reads (`const N& cget()` is refused there).
-    const auto named_variable = [](const Node* e) {
+    const auto named_variable = [&](const Node* e) {
         // Or a cast to an lvalue reference, `c ? static_cast<B&>(i) : n`:
         // the type it names says whether it is const.
         if (e && (e->kind == NodeKind::CallExpr || e->kind == NodeKind::NamedCast
                   || e->kind == NodeKind::CastExpr))
             return value_category::is_lvalue_expr_shape(*e);
+        if (e && e->kind == NodeKind::MemberAccess)
+            return argument_value_category(*e, nullptr, st, scope_of(*e)) == refbind::Category::LValue
+                && member_access_field_decl(*e, st, scope_of(*e), st.instance_registry());
         if (!e || e->kind != NodeKind::NameRef) return false;
         const Declaration* d = e->resolved_decl;
-        return d && d->kind == DeclKind::Variable && d->owning_scope
-            && d->owning_scope->kind != ScopeKind::Class;
+        return d && d->kind == DeclKind::Variable && d->owning_scope;
     };
     if (!named_variable(&a) || !named_variable(&b)) return false;
     if (value_category::is_const_qualified_expr_shape(a)
         || value_category::is_const_qualified_expr_shape(b)) {
         return false;
     }
-    auto scope_of = [&](const Node& n) -> const Scope* {
-        if (const Scope* sc = st.scope_for(&n)) return sc;
-        return st.scope_for(&ternary);
-    };
-    NodePtr ta = infer_type(a, st, scope_of(a));
-    NodePtr tb = infer_type(b, st, scope_of(b));
+    NodePtr ta = type_with_object_cv(a, st, scope_of(a), st.instance_registry());
+    NodePtr tb = type_with_object_cv(b, st, scope_of(b), st.instance_registry());
     if (!ta || !tb) return false;
     const auto cv = [](const Node* t) {
         return value_category::is_cv_qualified_type(t, KeywordId::Const, {})

@@ -2247,7 +2247,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                     || cat == InitCategory::Lvalue
                     || (cat != InitCategory::Rvalue
                         && value_category::is_lvalue_expr_shape(
-                               src, member_proof_of(raw.get())));
+                               src, member_proof_of(raw.get(), src)));
                 std::string reason = tr.what;
                 reason.append(cls->name);
                 reason.append(copy_shape ? ": no callable copy constructor"
@@ -2910,7 +2910,7 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     const bool force_copy = shape == ArgShape::AliasImage;
-    const value_category::MemberProof mproof = member_proof_of(&arg);
+    const value_category::MemberProof mproof = member_proof_of(&arg, src);
     TypePtr probe;
     if (force_copy) {
         probe = param_t;
@@ -3217,7 +3217,7 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // #1129 — [expr.ref]/6's missing datum for the rows below: the
     // value settles what the source AST cannot (a static or a
     // reference member vs an ordinary one). See `member_proof_of`.
-    const value_category::MemberProof mproof = member_proof_of(arg.get());
+    const value_category::MemberProof mproof = member_proof_of(arg.get(), src);
     Function* ctor = pick_copy_or_move_ctor(*arg, param_t, src, shape_i,
                                             peeled_ref_t, cat, copy_init,
                                             const_xvalue_cat);

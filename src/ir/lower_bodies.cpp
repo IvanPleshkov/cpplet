@@ -754,7 +754,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // Struct is an lvalue, `Struct&&` an rvalue — a prvalue
             // included), the field route's own reading below.
             arg_types.push_back(
-                ctor_pick_arg_type(*ac, ir->type, member_proof_of(ir.get())));
+                ctor_pick_arg_type(*ac, ir->type, member_proof_of(ir.get(), *ac)));
             arg_asts.push_back(ac.get());
             arg_irs.push_back(std::move(ir));
         }
@@ -2286,7 +2286,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (!ir) { args_ok = false; break; }
                 arg_types.push_back(
                     ctor_pick_arg_type(*ac, ir->type,
-                                       member_proof_of(ir.get())));
+                                       member_proof_of(ir.get(), *ac)));
                 arg_asts.push_back(ac.get());
                 arg_irs.push_back(std::move(ir));
             }

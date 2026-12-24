@@ -1,0 +1,101 @@
+// #1166 — [expr.ref]/6, [expr.sub]/2, [expr.cond]/4-6, [expr.comma]/1: the object made
+// from a member or an element of an xvalue, through `?:`, a comma, `.*` or a cast too,
+// is moved; from a const one it is copied, and two arms of unlike category make a new
+// object instead of naming the first.
+int copies = 0, moves = 0;
+struct V {
+    int x;
+    V(int a) : x(a) {}
+    V(const V& o) : x(o.x) { ++copies; }
+    V(V&& o) : x(o.x) { ++moves; o.x = 0; }
+};
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+struct Base { V b; };
+struct W : Base { V m; V al[2]; int ia[2]; const V c; };
+struct O { W w; };
+W make() { return W{{V(1)}, V(2), {V(3), V(4)}, {5, 6}, V(7)}; }
+
+bool made(int c, int m) {
+    const bool right = copies == c && moves == m;
+    copies = moves = 0;
+    return right;
+}
+int take(V v) { return v.x; }
+V back(W& s, W& t, bool yes) { return yes ? mv(s).m : mv(t).m; }
+
+template <class Z> int moved(Z yes) {
+    W s = make(), t = make();
+    V W::*pm = &W::m;
+    O o{make()};
+    copies = moves = 0;
+    { V r = mv(s).al[1];                      if (r.x != 4 || s.al[1].x != 0 || !made(0, 1)) return 50; }
+    { V r(mv(s).b);                           if (r.x != 1 || s.b.x != 0 || !made(0, 1)) return 51; }
+    { V r = V(mv(s).m);                       if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 52; }
+    s.m.x = 2;
+    { V r = yes ? mv(s).m : mv(t).m;          if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 53; }
+    s.m.x = 2;
+    { V r = V(yes ? mv(s.m) : mv(t).m);       if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 54; }
+    s.m.x = 2;
+    { V r = V{(yes ? mv(s) : mv(t)).m};       if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 55; }
+    s.m.x = 2;
+    { V r = static_cast<V>((yes, mv(s)).m);   if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 56; }
+    s.m.x = 2;
+    { V r = mv(s).*pm;                        if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 57; }
+    s.m.x = 2;
+    { V r[2] = {mv(s).m, (yes, mv(t).m)};     if (r[0].x + r[1].x != 4 || !made(0, 2)) return 58; }
+    s.m.x = t.m.x = 2;
+    { V* r = new V(yes ? mv(s).m : mv(t).m);  if (r->x != 2 || s.m.x != 0 || !made(0, 1)) return 59; delete r; }
+    s.m.x = 2;
+    if (take((yes ? mv(s) : mv(t)).m) != 2 || s.m.x != 0 || !made(0, 1)) return 60;
+    s.m.x = 2;
+    { V r = back(s, t, yes);                  if (r.x != 2 || s.m.x != 0 || !made(0, 1)) return 61; }
+    { V r = mv(o).w.al[0];                    if (r.x != 3 || o.w.al[0].x != 0 || !made(0, 1)) return 62; }
+    { V r = mv(o).w.W::m;                     if (r.x != 2 || o.w.m.x != 0 || !made(0, 1)) return 63; }
+    s.m.x = 2;
+    { auto f = [r = yes ? mv(s).m : mv(t).m] { return r.x; }; if (f() != 2 || s.m.x != 0 || !made(0, 1)) return 64; }
+    return 0;
+}
+
+template <class Z> int copied(Z yes) {
+    W s = make(), t = make();
+    const W cs = make();
+    copies = moves = 0;
+    { V r = mv(s).c;                          if (r.x != 7 || s.c.x != 7 || !made(1, 0)) return 70; }
+    { V r = mv(cs).al[0];                     if (r.x != 3 || cs.al[0].x != 3 || !made(1, 0)) return 71; }
+    { V r = yes ? mv(cs).m : mv(s).m;         if (r.x != 2 || cs.m.x != 2 || !made(1, 0)) return 72; }
+    { V r = (yes, mv(cs)).m;                  if (r.x != 2 || cs.m.x != 2 || !made(1, 0)) return 73; }
+    { V r = yes ? s.m : t.m;                  if (r.x != 2 || s.m.x != 2 || !made(1, 0)) return 74; }
+    // A prvalue: `s.m` is copied into it, and is not what `r` names.
+    { auto&& r = yes ? s.m : mv(t).m; r.x = 9; if (s.m.x != 2 || !made(1, 0)) return 75; }
+    { auto&& r = !yes ? s.m : mv(t).m; r.x = 9; if (t.m.x != 0 || !made(0, 1)) return 76; }
+    t.m.x = 2;
+    { auto&& r = yes ? mv(s).m : mv(t.m); r.x = 9; if (s.m.x != 9 || !made(0, 0)) return 77; }
+    { auto& r = yes ? s.m : t.m; r.x = 8;     if (s.m.x != 8 || !made(0, 0)) return 78; }
+    return 0;
+}
+
+template <class Z> int arrays(Z yes) {
+    W s = make();
+    const W cs = make();
+    int a[2] = {1, 2};
+    const int ca[2] = {3, 4};
+    copies = moves = 0;
+    int sum = 0;
+    for (auto& q : yes ? ca : a) sum += q;
+    for (auto& q : yes ? cs.ia : s.ia) sum += q;
+    if (sum != 18) return 80;
+    auto& r = yes ? s.ia : cs.ia;
+    if (r[1] != 6 || sizeof(r) != sizeof(s.ia) || &r[0] != s.ia) return 81;
+    const V(&v)[2] = yes ? s.al : cs.al;
+    if (v[1].x != 4 || !made(0, 0)) return 82;
+    { V m = (yes ? mv(s) : mv(s)).al[1]; if (m.x != 4 || s.al[1].x != 0 || !made(0, 1)) return 83; }
+    return 0;
+}
+
+int main() {
+    if (int bad = moved(true)) return bad;
+    if (int bad = copied(true)) return bad;
+    if (int bad = arrays(true)) return bad;
+    return 42;
+}
