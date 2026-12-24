@@ -2690,6 +2690,16 @@ private:
     // pairing this with a hand-picked subset of the remaining checks
     // is exactly what made the four list-init sites disagree (#860).
     Function* pick_il_constructor(Class* cls, Class*& out_il_cls);
+    // The initializer-list constructors of `cls` a braced list may call
+    // ([dcl.init.list]/2, [over.match.list]/1.1): the first parameter is an
+    // `initializer_list`, or a reference that binds a temporary one, and every
+    // other parameter has a default argument.
+    struct ListCtor { Function* fn = nullptr; Class* list = nullptr; };
+    std::vector<ListCtor> list_constructors(const Class* cls);
+    // The best of the viable `ctors` for the list `args`: the worst conversion
+    // of an element is the list's ([over.ics.list]/6). Null when two are alike.
+    ListCtor best_list_ctor(const std::vector<ListCtor>& ctors, const Node& args,
+                            const std::vector<TypePtr>& arg_types);
     IrNodePtr pass_list_object(IrNodePtr list, const Function& ctor, const Node& src);
 
     // #853 — the element half of [over.match.list]/1 that
@@ -2702,7 +2712,9 @@ private:
     //
     // ONE-SIDED, AND THE SIDE IS LOAD-BEARING: it answers false only
     // for the shapes this lowering PROVABLY stores raw — a pointer /
-    // array / class element into an ARITHMETIC E — and admits
+    // array / class element into an ARITHMETIC E, a number or another
+    // object's address into a POINTER E, an element no constructor of a
+    // CLASS E takes — and admits
     // everything else, including every element whose type it cannot
     // judge. False sends the caller back to ordinary constructor
     // selection, which is right for `std::string{"xyz"}` (it must
@@ -2752,10 +2764,10 @@ private:
     // Answers null (= run ordinary constructor selection) unless all
     // of: the spelling is a non-empty BRACE list ([dcl.init]/16 —
     // `T(a, b)` is not list-initialisation; [dcl.init.list]/3.4 —
-    // `T{}` value-initialises through the default ctor); `cls` has
-    // exactly one initializer_list ctor (`pick_il_constructor`); and
-    // every element can become E (`il_elems_convertible`, the
-    // [over.match.list]/1 phase-1 element check).
+    // `T{}` value-initialises through the default ctor); of the
+    // initializer_list ctors of `cls` (`list_constructors`) whose E every
+    // element can become (`il_elems_convertible`, the [over.match.list]/1
+    // phase-1 element check) one is the best (`best_list_ctor`).
     //
     // `arg_types` is the caller's already-lowered per-element IR type
     // vector (parallel to the non-null `args.children`) when it has

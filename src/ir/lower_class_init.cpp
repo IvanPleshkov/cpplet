@@ -2129,21 +2129,32 @@ std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
 // default args — `vector(initializer_list<T>, Allocator =
 // Allocator())` fits the common case.
 Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
-    out_il_cls = nullptr;
-    Function* match = nullptr;
+    const std::vector<ListCtor> all = list_constructors(cls);
+    out_il_cls = all.size() == 1 ? all[0].list : nullptr;
+    return all.size() == 1 ? all[0].fn : nullptr;
+}
+
+// Contract in lower_internal.h.
+std::vector<Lowerer::ListCtor> Lowerer::list_constructors(const Class* cls) {
+    std::vector<ListCtor> out;
     for (Function* m : cls->methods) {
-        if (!m->is_constructor) continue;
-        if (m->owning_class != cls) continue;
-        if (m->params.size() < 2) continue;  // [this, il, …]
-        Variable* il_param = m->params[1].get();
-        if (!il_param || !il_param->type) continue;
-        // [dcl.init.list]/2 — "or a reference to" one.
-        const TypePtr il_t = il_param->type->kind == TypeKind::Reference
-            ? il_param->type->pointee : il_param->type;
-        if (!il_t || il_t->kind != TypeKind::Struct) continue;
-        Class* il_c = il_t->class_def;
-        if (!il_c) continue;
-        if (!callable_select::is_initializer_list_type(il_param->type)) continue;
+        if (!m || !m->is_constructor || m->owning_class != cls || m->params.size() < 2)
+            continue;   // [this, il, …]
+        const Variable* p = m->params[1].get();
+        if (!p || !callable_select::is_initializer_list_type(p->type)) continue;
+        const bool ref = p->type->kind == TypeKind::Reference;
+        if (ref && !p->type->ref_is_rvalue && p->ast_back
+            && !p->ast_back->children.empty() && p->ast_back->children[0]) {
+            // The list is an rvalue: no `T&`, no `const volatile T&`
+            // ([dcl.init.ref]/5).
+            const Node* t = p->ast_back->children[0].get();
+            const value_category::AliasReducer reduce = [this](const Node& tid) -> NodePtr {
+                return try_reduce_alias_template_id(tid, st_);
+            };
+            if (!value_category::is_cv_qualified_type(t, KeywordId::Const, reduce)
+                || value_category::is_cv_qualified_type(t, KeywordId::Volatile, reduce))
+                continue;
+        }
         // #3034 — [over.match.list]/1.1: the initializer-list
         // constructors are tried with the braced list as the SINGLE
         // argument, so one whose further parameters are not all
@@ -2151,11 +2162,69 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
         // unordered containers' `(il, n)`) is not a candidate of this
         // phase — not a rival that makes the pick ambiguous.
         if (!callable_select::ctor_accepts_arity(*m, 1)) continue;
-        if (match) return nullptr;  // ambiguous
-        match = m;
-        out_il_cls = il_c;
+        out.push_back({m, (ref ? p->type->pointee : p->type)->class_def});
     }
-    return match;
+    return out;
+}
+
+// Contract in lower_internal.h.
+Lowerer::ListCtor Lowerer::best_list_ctor(const std::vector<ListCtor>& ctors, const Node& args,
+                                          const std::vector<TypePtr>& arg_types) {
+    using namespace callable_select;
+    if (ctors.size() == 1) return ctors[0];
+    // Bands of `second_standard_conversion_rank`, a user-defined conversion
+    // below them; -1: not known.
+    constexpr int kUserDefined = 0;
+    const auto rank_to = [&](const TypePtr& e, const Node& elem, TypePtr a) {
+        const auto arith = [](const TypePtr& t) {
+            return !t->enum_of && !t->member_of
+                && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                    || t->kind == TypeKind::Bool);
+        };
+        if (elem.kind == NodeKind::InitList)
+            return e->kind == TypeKind::Struct ? kUserDefined : -1;
+        while (a && a->kind == TypeKind::Reference) a = a->pointee;
+        if (!a) return -1;
+        if (a == e) return kScalarConvExact;
+        if (e->kind == TypeKind::Struct)
+            return a->kind == TypeKind::Struct && class_is_base_of(e->class_def, a->class_def)
+                ? kScalarConvConversion : kUserDefined;
+        if (a->kind == TypeKind::Struct) return kUserDefined;
+        if (arith(a) && arith(e))
+            return second_standard_conversion_rank(module_->target.info, a, e);
+        if (a->kind == TypeKind::Array && e->kind == TypeKind::Pointer
+            && a->array.elem == e->pointee)
+            return kScalarConvExact;
+        return e->kind == TypeKind::Pointer && !e->member_of ? kScalarConvConversion : -1;
+    };
+    std::vector<int> ranks;
+    for (const ListCtor& c : ctors) {
+        IlFields f;
+        if (!resolve_il_fields(c.list, f) || !f.elem_type) return {};
+        int worst = kScalarConvExact;
+        std::size_t k = 0;
+        for (const auto& el : args.children) {
+            if (!el) continue;
+            const int r = rank_to(f.elem_type, *el, k < arg_types.size() ? arg_types[k] : nullptr);
+            ++k;
+            if (r < 0) return {};
+            worst = std::min(worst, r);
+        }
+        ranks.push_back(worst);
+    }
+    // [over.ics.rank]/3.2.3: of two references, the `&&` binds the rvalue.
+    const auto better = [&](std::size_t i, std::size_t j) {
+        if (ranks[i] != ranks[j]) return ranks[i] > ranks[j];
+        const TypePtr p = ctors[i].fn->params[1]->type, q = ctors[j].fn->params[1]->type;
+        return ctors[i].list == ctors[j].list && p->kind == TypeKind::Reference
+            && q->kind == TypeKind::Reference && p->ref_is_rvalue && !q->ref_is_rvalue;
+    };
+    for (std::size_t i = 0; i < ctors.size(); ++i) {
+        bool best = true;
+        for (std::size_t j = 0; j < ctors.size() && best; ++j) best = i == j || better(i, j);
+        if (best) return ctors[i];
+    }
+    return {};
 }
 
 // The object an `initializer_list` constructor is called with, as its first
@@ -2169,6 +2238,8 @@ IrNodePtr Lowerer::pass_list_object(IrNodePtr list, const Function& ctor,
                         /*dest_type_ast=*/nullptr);
     return to_rvalue(std::move(list));
 }
+
+static bool element_provably_not(const TypePtr& e, const Node& elem, const TypePtr& a);
 
 // See declaration in lower_internal.h.
 bool Lowerer::il_elems_convertible(const Node& args,
@@ -2231,6 +2302,7 @@ bool Lowerer::il_elems_convertible(const Node& args,
         // run. (This is what keeps `vector<int> v{other_vector}` on
         // the copy constructor.)
         if (arith(e) && a->kind == TypeKind::Struct) return false;
+        if (element_provably_not(e, elem, a)) return false;
         // Everything else is ADMITTED, deliberately one-sided in the
         // direction that keeps list-initialisation on the IL route:
         //   * class E from any element — the converting ctor may be a
@@ -2239,7 +2311,7 @@ bool Lowerer::il_elems_convertible(const Node& args,
         //     sees neither, so probing it here and rejecting on a
         //     miss would silently drop real initializer_list ctors
         //     (`Box b{A(1), A(2)}`, `vector<function<int()>> v{f, g}`);
-        //   * pointer E from a non-pointer element (a literal `0`);
+        //   * pointer E from a literal `0`, from a class that converts;
         //   * anything whose viability this coarse check cannot judge.
         // Being wrong in this direction costs a raw store on the IL
         // route; being wrong in the other costs the IL ctor itself,
@@ -2268,9 +2340,8 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         || (args.children.empty() && has_default_ctor(cls))) {
         return nullptr;
     }
-    Class* il_cls = nullptr;
-    Function* il_ctor = pick_il_constructor(cls, il_cls);
-    if (!il_ctor || !il_cls) return nullptr;
+    const std::vector<ListCtor> ctors = list_constructors(cls);
+    if (ctors.empty()) return nullptr;
     std::vector<TypePtr> probed;
     if (!arg_types) {
         // The caller has no lowered elements (the declaration and
@@ -2298,9 +2369,13 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         }
         arg_types = &probed;
     }
-    if (!il_elems_convertible(args, *arg_types, il_cls)) return nullptr;
-    out_il_cls = il_cls;
-    return il_ctor;
+    std::vector<ListCtor> viable;
+    for (const ListCtor& c : ctors)
+        if (il_elems_convertible(args, *arg_types, c.list)) viable.push_back(c);
+    if (viable.empty()) return nullptr;
+    const ListCtor best = best_list_ctor(viable, args, *arg_types);
+    out_il_cls = best.list;
+    return best.fn;
 }
 
 // Find an own-field by name in `cls`'s own field list, skipping
@@ -7293,24 +7368,11 @@ Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
 // Contract in lower_internal.h.
 bool Lowerer::list_init_phase_known(const Node& list, Class* cls) {
     if (!cls || list.children.empty()) return true;
-    TypePtr il_t = nullptr;
-    for (const Function* m : cls->methods) {
-        if (!m || !m->is_constructor || m->owning_class != cls
-            || m->params.size() < 2 || !m->params[1] || !m->params[1]->type) {
-            continue;
-        }
-        TypePtr t = m->params[1]->type;
-        if (t->kind == TypeKind::Reference) t = t->pointee;
-        if (!callable_select::is_initializer_list_type(t)
-            || !callable_select::ctor_accepts_arity(*m, 1)) {
-            continue;
-        }
-        if (il_t) return false;   // several: ranked by their conversions
-        il_t = t;
-    }
-    if (!il_t) return true;
+    const std::vector<ListCtor> ctors = list_constructors(cls);
+    if (ctors.empty()) return true;
+    if (ctors.size() > 1) return false;   // ranked by their conversions
     IlFields f;
-    if (!resolve_il_fields(il_t->class_def, f) || !f.elem_type) return false;
+    if (!resolve_il_fields(ctors[0].list, f) || !f.elem_type) return false;
     bool all_yes = true;
     for (const auto& c : list.children) {
         if (!c) continue;
@@ -7429,6 +7491,46 @@ static bool ctor_set_complete(const Class* cls) {
         }
     }
     return declared != 0 && lowered == declared;
+}
+
+// Is there provably no implicit conversion of `elem`, of type `a`, to `e`, a
+// pointer or a class ([conv.ptr]/1, [over.match.copy])?
+static bool element_provably_not(const TypePtr& e, const Node& elem, const TypePtr& a) {
+    const auto number = [](const TypePtr& t) {
+        return !t->member_of && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                                 || t->kind == TypeKind::Bool);
+    };
+    if (e->kind == TypeKind::Pointer && !e->member_of) {
+        if (number(a)) {
+            const Node* lit = &elem;
+            while (lit->kind == NodeKind::ParenExpr && !lit->children.empty() && lit->children[0])
+                lit = lit->children[0].get();
+            return lit->kind != NodeKind::IntegerLit || lit->int_value != 0;
+        }
+        if (a->kind == TypeKind::Struct) return a->class_def && !class_may_convert(a->class_def);
+        const TypePtr from = a->kind == TypeKind::Pointer && !a->member_of ? a->pointee
+                           : a->kind == TypeKind::Array ? a->array.elem : nullptr;
+        const TypePtr to = e->pointee;
+        if (!from || !to || from == to) return false;
+        if (number(from) && number(to)) return true;
+        return from->kind == TypeKind::Struct && to->kind == TypeKind::Struct
+            && from->class_def && to->class_def
+            && !callable_select::class_is_base_of(to->class_def, from->class_def);
+    }
+    if (e->kind != TypeKind::Struct || !e->class_def) return false;
+    if (a->kind == TypeKind::Struct)
+        return a->class_def && class_unreachable_from(e->class_def, a->class_def);
+    if (!number(a)) return false;
+    if (e->class_def->is_aggregate()) return true;
+    if (!ctor_set_complete(e->class_def)) return false;
+    for (const Function* f : ctors_accepting(e->class_def, 1)) {
+        if (!f || f->is_explicit) continue;
+        const TypePtr p = f->params.size() > 1 && f->params[1] ? f->params[1]->type : nullptr;
+        const TypePtr q = p && p->kind == TypeKind::Reference ? p->pointee : p;
+        // A class parameter would need a second user-defined conversion.
+        if (!q || q->kind != TypeKind::Struct) return false;
+    }
+    return true;
 }
 
 bool Lowerer::no_ctor_provably_viable(Class* cls,

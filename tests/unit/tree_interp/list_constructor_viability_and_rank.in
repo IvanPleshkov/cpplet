@@ -1,0 +1,71 @@
+// Which initializer-list constructor takes a braced list ([over.match.list]/1):
+// a parameter the list cannot bind to, or whose element type an element does
+// not convert to, is no candidate; of several the worst conversion of an
+// element ranks them ([over.ics.list]/6).
+#include <initializer_list>
+#include <functional>
+#include <vector>
+template <class T> using IT = std::initializer_list<T>;
+template <class T> using CI = const std::initializer_list<T>;
+using CR = const std::initializer_list<int>&;
+struct P { int a, b; };
+struct S { int v; S(int x) : v(x) {} };
+struct X { int v; explicit X(int x) : v(x) {} };
+struct B {}; struct D : B {};
+struct NonConst { int n; NonConst(IT<int>&) : n(1) {} NonConst(int, int) : n(2) {} };
+struct Volatile { int n; Volatile(const volatile IT<int>&) : n(1) {} Volatile(int, int) : n(2) {} };
+struct ConstAlias { int n; ConstAlias(CI<int>& l) : n(l.size()) {} ConstAlias(int, int) : n(-2) {} };
+struct RefAlias { int n; RefAlias(CR l) : n(l.size()) {} RefAlias(int, int) : n(-2) {} };
+struct Ptr { int n; Ptr(IT<int*> l) : n(l.size()) {} Ptr(int, int k) : n(-k) {} };
+struct PtrRef { int n; PtrRef(const IT<int*>& l) : n(l.size()) {} PtrRef(int, int k) : n(-k) {} };
+struct ClassPtr { int n; ClassPtr(IT<S*> l) : n(l.size()) {} ClassPtr(B*, B*) : n(-1) {} ClassPtr(P, int) : n(-3) {} };
+struct Aggr { int n; Aggr(IT<P> l) : n(l.size()) {} Aggr(int, int) : n(-1) {} };
+struct Expl { int n; Expl(IT<X> l) : n(l.size()) {} Expl(int, int) : n(-1) {} };
+struct Conv { int n; Conv(IT<S> l) : n(l.size()) {} Conv(int, int) : n(-1) {} };
+struct Fn { int n; Fn(IT<std::function<int()>> l) : n(l.size()) {} Fn(int, int) : n(-1) {} };
+struct Rank {
+    int n;
+    Rank(IT<int>) : n(1) {} Rank(const IT<long>&) : n(2) {}
+    Rank(IT<double>&&) : n(3) {} Rank(IT<S>) : n(4) {}
+};
+struct RefKind { int n; RefKind(const IT<int>&) : n(1) {} RefKind(IT<int>&&) : n(2) {} };
+template <class T> struct Tm {
+    int n;
+    Tm(IT<T*> l) : n(l.size()) {} Tm(const IT<T>&) : n(10) {} Tm(T, T) : n(-1) {}
+};
+struct V { int n; V(int a, int b) : n(a + b) {} V(IT<S*> l) : n(l.size()) {} };
+NonConst g{1, 2};
+PtrRef gp{1, 5};
+V ga[2] = {{1, 2}, {3, 4}};
+struct H { V v{1, 2}; V w; H() : w{3, 4} {} };
+int f(V v) { return v.n; }
+V r() { return {5, 6}; }
+int main() {
+    NonConst a{1, 2}; NonConst* pa = new NonConst{1, 2}; NonConst aa[1] = {{1, 2}};
+    if (g.n != 2 || a.n != 2 || pa->n != 2 || aa[0].n != 2) return 50;
+    delete pa;
+    Volatile vo{1, 2}; if (vo.n != 2) return 51;
+    ConstAlias ca{1, 2, 3}; RefAlias ra{1, 2}; if (ca.n != 3 || ra.n != 2) return 52;
+    int i = 3;
+    Ptr p1{4, 3}, p2{i, i}, p3{0, 0}, p4{&i, nullptr};
+    if (p1.n != -3 || p2.n != -3 || p3.n != 2 || p4.n != 2) return 53;
+    PtrRef q1{4, 3}, q2{i, 8}; PtrRef* q3 = new PtrRef{i, 9};
+    if (gp.n != -5 || q1.n != -3 || q2.n != -8 || q3->n != -9) return 54;
+    delete q3;
+    B b; D d; P p{}; ClassPtr c1{&b, &d}, c2{p, 3};
+    if (c1.n != -1 || c2.n != -3) return 55;
+    Aggr g1{1, 2}, g2{{1, 2}, {3, 4}, {5, 6}}; if (g1.n != -1 || g2.n != 3) return 56;
+    Expl e1{1, 2}, e2{X(1), X(2), X(3)}; if (e1.n != -1 || e2.n != 3) return 57;
+    Conv s1{1, 2}, s2{'a', true}; if (s1.n != 2 || s2.n != 2) return 58;
+    Fn f1{[] { return 1; }, [] { return 2; }}; if (f1.n != 2) return 59;
+    Rank r1{1, 2}, r2{1L, 2L}, r3{1.0, 2.0}, r4{S(1), S(2)}, r5{'a', 'b'}, r6{1.0f, 2.0f};
+    if (r1.n != 1 || r2.n != 2 || r3.n != 3 || r4.n != 4 || r5.n != 1 || r6.n != 3) return 60;
+    RefKind k{1, 2}; if (k.n != 2) return 61;
+    Tm<int> t1{1, 2}, t2{&i, &i}; if (t1.n != 10 || t2.n != 2) return 62;
+    static V s[1] = {{1, 1}}; H h;
+    if (ga[1].n != 7 || s[0].n != 2 || h.v.n != 3 || h.w.n != 7) return 63;
+    if (f({7, 8}) != 15 || r().n != 11) return 64;
+    std::vector<P> v{3}; std::vector<X> w{X(1), X(2)}; std::vector<int*> u{3}; std::vector<S> x{3};
+    if (v.size() != 3 || w.size() != 2 || u.size() != 3 || x.size() != 1) return 65;
+    return 42;
+}
