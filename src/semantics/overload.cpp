@@ -12428,6 +12428,43 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
     return true;
 }
 
+// [namespace.udecl]/14 — a member function template of the class `own` hides the one that a
+// using-declaration brings from a base with the same parameters, `const` and ref-qualifier (or
+// none, [basic.scope.scope]/4). A top-level `const` of a parameter does not tell them apart.
+void drop_templates_hidden_by_own(std::vector<const Declaration*>& set, const Scope* own,
+                                  const target::TargetInfo& ti) {
+    const auto parameters = [](const Declaration& d) {
+        std::vector<const Node*> out;
+        for (int i = 0; i < param_count(d); ++i) out.push_back(ast_helpers::peel_cv(param_type_at(d, i)));
+        return out;
+    };
+    const auto hides = [&](const Declaration& a, const Declaration& b) {
+        const MemberRefQual ra = member_ref_qual(&a), rb = member_ref_qual(&b);
+        if (a.is_const_method != b.is_const_method || a.associated_constraints() || b.associated_constraints()
+            || (ra != rb && ra != MemberRefQual::None && rb != MemberRefQual::None)
+            || !tparam_kinds_match(&a, &b) || param_count(a) != param_count(b)) return false;
+        const auto pa = parameters(a), pb = parameters(b);
+        const auto ma = tparam_index_map(&a), mb = tparam_index_map(&b);
+        for (std::size_t i = 0; i < pa.size(); ++i)
+            if (!pa[i] || !pb[i] || !types_equal_modulo_tparams(*pa[i], *pb[i], ma, mb)) return false;
+        const Node *const ta = value_category::decl_return_slot(a), *const tb = value_category::decl_return_slot(b);
+        return ta && tb && types_equal_modulo_tparams(*ta, *tb, ma, mb);
+    };
+    const auto is_template = [](const Declaration* d) {
+        return d && d->is_template && d->ast_node && d->kind == DeclKind::Function;
+    };
+    const auto declared_in = [](const Declaration* d) {
+        const Scope* s = d->owning_scope;
+        while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+        return s;
+    };
+    const std::vector<const Declaration*> all = set;
+    set.erase(std::remove_if(set.begin(), set.end(), [&](const Declaration* b) {
+        return is_template(b) && declared_in(b) != own && std::any_of(all.begin(), all.end(), [&](const Declaration* a) {
+            return is_template(a) && declared_in(a) == own && hides(*a, *b); });
+    }), set.end());
+}
+
 // #2425 r3 — are two functions' parameter-type-lists PROVABLY different?
 // A different arity is, and so is a pair of parameter types built from
 // builtin types alone (cv, pointers, references), which no alias can
@@ -12495,43 +12532,6 @@ static bool subtree_has_lambda(const Node& n) {
 // the same overload set used to re-run the two all-pairs
 // signature-compare loops (deep type equality per pair): N call
 // sites × an N-strong set = O(N³) work per resolve round, the
-// [namespace.udecl]/14 — a member function template of the class `own` hides the one that a
-// using-declaration brings from a base with the same parameters, `const` and ref-qualifier (or
-// none, [basic.scope.scope]/4). A top-level `const` of a parameter does not tell them apart.
-void drop_templates_hidden_by_own(std::vector<const Declaration*>& set, const Scope* own,
-                                  const target::TargetInfo& ti) {
-    const auto parameters = [](const Declaration& d) {
-        std::vector<const Node*> out;
-        for (int i = 0; i < param_count(d); ++i) out.push_back(ast_helpers::peel_cv(param_type_at(d, i)));
-        return out;
-    };
-    const auto hides = [&](const Declaration& a, const Declaration& b) {
-        const MemberRefQual ra = member_ref_qual(&a), rb = member_ref_qual(&b);
-        if (a.is_const_method != b.is_const_method || a.associated_constraints() || b.associated_constraints()
-            || (ra != rb && ra != MemberRefQual::None && rb != MemberRefQual::None)
-            || !tparam_kinds_match(&a, &b) || param_count(a) != param_count(b)) return false;
-        const auto pa = parameters(a), pb = parameters(b);
-        const auto ma = tparam_index_map(&a), mb = tparam_index_map(&b);
-        for (std::size_t i = 0; i < pa.size(); ++i)
-            if (!pa[i] || !pb[i] || !types_equal_modulo_tparams(*pa[i], *pb[i], ma, mb)) return false;
-        const Node *const ta = value_category::decl_return_slot(a), *const tb = value_category::decl_return_slot(b);
-        return ta && tb && types_equal_modulo_tparams(*ta, *tb, ma, mb);
-    };
-    const auto is_template = [](const Declaration* d) {
-        return d && d->is_template && d->ast_node && d->kind == DeclKind::Function;
-    };
-    const auto declared_in = [](const Declaration* d) {
-        const Scope* s = d->owning_scope;
-        while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
-        return s;
-    };
-    const std::vector<const Declaration*> all = set;
-    set.erase(std::remove_if(set.begin(), set.end(), [&](const Declaration* b) {
-        return is_template(b) && declared_in(b) != own && std::any_of(all.begin(), all.end(), [&](const Declaration* a) {
-            return is_template(a) && declared_in(a) == own && hides(*a, *b); });
-    }), set.end());
-}
-
 // measured frontend blowup on large overload sets (the profiler put
 // ~45% of the whole compile inside drop_forward_redeclarations).
 // The candidate set for a given name is the same Declaration
@@ -17783,6 +17783,7 @@ void resolve_member_call(SymbolTable& st,
     }
     std::vector<const Declaration*> member_fns =
         member_call_candidates(*hit, is_dtor_call);
+    drop_templates_hidden_by_own(member_fns, class_scope, st.target_info());
     // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
     // `fun_` is a class-typed Field on the receiver (the lambda
     // stored inside `transform_view`). When the lookup found a
@@ -17850,7 +17851,6 @@ void resolve_member_call(SymbolTable& st,
     if (member_fns.empty()) return;
 
     std::vector<const Node*> args_v;
-    drop_templates_hidden_by_own(member_fns, class_scope, st.target_info());
     if (args.kind == NodeKind::ArgList) {
         args_v.reserve(args.children.size());
         for (const auto& c : args.children) args_v.push_back(c.get());
@@ -26617,6 +26617,15 @@ const Node* member_initializer(const Node& field) {
 bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits) {
     const Node* const init = member_initializer(*member.ast_node);
     if (!init) return false;
+    // Nothing else may ask for the instance that a type in the initializer needs.
+    const std::function<bool(const Node&)> request = [&](const Node& n) {
+        bool any = n.kind == NodeKind::TemplateId && !class_instance_for_type(n, st, member.owning_scope,
+                                                                              st.instance_registry())
+            && request_class_instance(n, st);
+        for (const NodePtr& c : n.children) any = (c && request(*c)) || any;
+        return any;
+    };
+    if (waits && !semantics::in_final_fold() && !tree_has_dependent_name_ref(*init) && request(*init)) *waits = true;
     const bool list = init->kind == NodeKind::InitList;
     std::vector<const Node*> values;
     if (list) for (const auto& c : init->children) values.push_back(c.get());
@@ -26631,9 +26640,15 @@ bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool*
         question.children.push_back(deep_copy(*value));
         if (semantics::evaluate_instance_exception_condition(question, st, member.owning_scope) == false) return true;
     }
-    const Node& type = *member.ast_node->children[0];
-    return type.kind != NodeKind::ArrayType
-        && initialization_nothrow(type, member.owning_scope, values, st, member.owning_scope, !list) == false;
+    const Scope* const scope = member.owning_scope;
+    const Node* type = member.ast_node->children[0].get();
+    if (type->kind != NodeKind::ArrayType)
+        return initialization_nothrow(*type, scope, values, st, scope, !list) == false;
+    while (type->kind == NodeKind::ArrayType && !type->children.empty() && type->children[0])
+        type = type->children[0].get();
+    return list && std::any_of(values.begin(), values.end(), [&](const Node* v) {
+        return initialization_nothrow(*type, scope, {v}, st, scope, /*copy_init=*/true) == false;
+    });
 }
 
 // The implicit default constructor of `cls`, or one defaulted on its first
@@ -27989,6 +28004,10 @@ static bool declared_throwing(const Declaration& d, SymbolTable& st, const PickR
     const Node* const fn = d.ast_node && d.ast_node->kind == NodeKind::TemplateDecl
         ? template_wrapped_decl(*d.ast_node) : d.ast_node;
     if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return false;
+    // The body made for a defaulted comparison stands where its declaration starts.
+    const Node* const body = fn->kind == NodeKind::FuncDef && !fn->children.empty() ? fn->children.back().get() : nullptr;
+    if (body && std::tie(body->start_loc.line, body->start_loc.column)
+                <= std::tie(fn->start_loc.line, fn->start_loc.column)) return false;
     bool undecided = false;
     return !function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
                                 picked ? &picked->template_pack_mapping : nullptr)
@@ -29693,6 +29712,28 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         bool blocked = false;
         for (const NodePtr& t : types)
             if (type_reaches_no_builtin_operator(st, *t, scope, takes_null)) { blocked = true; break; }
+        // `operator|(E, E)` takes an enumeration as it is; a built-in operator promotes it.
+        const auto enumeration = [&](const Node& t) {
+            const Node& type = strip_cv_ref(t);
+            return names_scalar_type(&type, st, scope, /*enums=*/true)
+                && !names_scalar_type(&type, st, scope, /*enums=*/false);
+        };
+        const auto takes_as_it_is = [&](const Declaration* d) {
+            if (!d || d->is_template || d->associated_constraints() || param_count(*d) != static_cast<int>(types.size())
+                || !(decl_is_deleted(d) || (throwing && declared_throwing(*d, st, nullptr)))) return false;
+            for (std::size_t i = 0; i < types.size(); ++i) {
+                const Node* const p = param_type_at(*d, static_cast<int>(i));
+                if (!p || tree_has_dependent_name_ref(*p)
+                    || (p->kind == NodeKind::ReferenceType
+                        && (p->punct_id != PunctuatorId::Amp || !(top_cv_quals(*p) & kCvConst)))) return false;
+                if (!same_canonical_type(strip_cv_ref(*p), strip_cv_ref(*types[i]), st.target_info())) return false;
+            }
+            return true;
+        };
+        if (!blocked && std::any_of(types.begin(), types.end(), [&](const NodePtr& t) { return enumeration(*t); })) {
+            const OperatorCandidates cands = operator_candidates(st, operands, scope, name, registry);
+            blocked = cands.complete && std::any_of(cands.non_members.begin(), cands.non_members.end(), takes_as_it_is);
+        }
         if (!blocked) return false;
     }
     bool any_deleted = false;
@@ -31857,13 +31898,24 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
     if (const Node* const named = name ? peel_type_alias_chain(&to, st, to_scope, registry) : nullptr)
         target = deep_copy(*named);
     if (tree_has_dependent_name_ref(*target)) return std::nullopt;
+    UnevaluatedOperandScope unevaluated(scope);   // `f()` may have no pin
     std::vector<NodePtr> owned;
     std::vector<const Node*> types;
     for (const Node* v : values) {
+        v = ast_helpers::peel_parens(v);
         NodePtr type = v->kind == NodeKind::InitList ? nullptr : infer_operand_type(*v, st, scope, registry);
+        // The value of `a, b` is that of `b`.
+        if (v->kind == NodeKind::CommaExpr && !v->children.empty() && v->children.back()
+            && (!type || arg_category(*v, type.get(), st, scope) == refbind::Category::Unknown)) {
+            v = v->children.back().get();
+            type = infer_operand_type(*v, st, scope, registry);
+        }
         if (!type || tree_has_dependent_name_ref(*type) || type_contains_auto_anchor(*type)) return std::nullopt;
-        const refbind::Category category = arg_category(*v, type.get(), st, scope);
+        refbind::Category category = arg_category(*v, type.get(), st, scope);
         if (type->kind != NodeKind::ReferenceType) {
+            // The type of a call that returns no reference is that of a prvalue ([expr.call]/15).
+            if (category == refbind::Category::Unknown && v->kind == NodeKind::CallExpr)
+                category = refbind::Category::PRValue;
             if (category == refbind::Category::Unknown) return std::nullopt;
             // A prvalue of the class is the object itself ([dcl.init.general]/16.6.1).
             const Declaration* const made = class_instance_for_type(strip_cv_ref(*type), st, scope, registry);
@@ -31963,7 +32015,7 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
             if (!from || !names_scalar_type(from.get(), st, scope, /*enums=*/true)) return std::nullopt;
         }
     }
-    bool any = false, any_plain = false, plain_throws = true, throws = true;
+    bool any = false, any_plain = false, plain_throws = true, plain_quiet = true, throws = true;
     for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
         if (!c || !c->ast_node || c->is_compiler_builtin) return std::nullopt;
         if (ctor_needs_arguments(*c) > given
@@ -31972,10 +32024,13 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         any = true;
         throws = throws && may;
         if (!c->is_template && !c->associated_constraints()) {
+            bool undecided = false;
             any_plain = true;
             plain_throws = plain_throws && may;
+            plain_quiet = plain_quiet && function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided) && !undecided;
         }
     }
+    if (given == 0 && any_plain && plain_quiet) return true;
     // Without arguments no template is better than a function that is none.
     return (given == 0 && any_plain ? plain_throws : any && throws) ? std::optional<bool>(false) : std::nullopt;
 }

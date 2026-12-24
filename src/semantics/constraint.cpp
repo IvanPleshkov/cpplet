@@ -1763,7 +1763,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children[0]->children[0]) {
             if (!well_formed(*e.children[0]->children[0])) return false;
             const NodePtr type = destroyed_type(*e.children[0], st, eval_scope);
-            if (!type) return true;
+            if (!type) {
+                req_undecided = true;
+                return true;
+            }
             if (type->kind == NodeKind::ArrayType || type->kind == NodeKind::FunctionType) return false;
             const std::optional<bool> callable = semantics::destructor_callable(*type, st, eval_scope, false);
             if (!callable) req_undecided = true;
@@ -4291,9 +4294,6 @@ bool class_member_provably_inaccessible(const Declaration& naming, const ClassMe
             || (members.behind_private_base && context_is_unprivileged(naming, from)));
 }
 
-bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
-                                          const Scope* from) {
-    if (!from || names_a_public_member(name, st)) return false;
 // `private` and `protected` are written neither in the class `d` nor in a base or a specialization
 // of it: every name looked up in it is accessible.
 static bool has_only_public_members(const Declaration* d, SymbolTable& st, int depth) {
@@ -4328,6 +4328,9 @@ bool names_a_public_member(const Node& name, SymbolTable& st) {
         && has_only_public_members(declaration_named(*name.children[0]), st, 0);
 }
 
+bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
+                                          const Scope* from) {
+    if (!from || names_a_public_member(name, st)) return false;
     if (name.kind == NodeKind::TemplateId)
         return !name.children.empty() && name.children[0]
             && qualified_name_provably_inaccessible(*name.children[0], st, scope, from);

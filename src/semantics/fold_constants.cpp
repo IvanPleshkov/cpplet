@@ -4816,10 +4816,16 @@ std::string_view returned_class_name(const Node& fn) {
 // the subobjects' destructors are not consulted, the one-sided side);
 // an undecided condition waits, and at settle time is no evidence.
 Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& index,
-                                      bool settle) {
+                                      SymbolTable* st, const Scope* scope, bool settle) {
     if (call.children.empty() || !call.children[0]) return Throws::No;
     const std::string_view name = callee_name(*call.children[0]);
     if (name.empty()) return Throws::No;
+    // Two classes may have the name; the type of the call says which one is meant.
+    const NodePtr type = st ? infer_unevaluated_type(call, *st, scope) : nullptr;
+    if (type && class_instance_for_type(*type, *st, scope, st->instance_registry())) {
+        const std::optional<bool> nothrow = destructor_callable(*type, *st, scope, /*nothrow=*/true);
+        if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
+    }
     std::vector<std::string_view> classes;
     if (index.destructors(name)) classes.push_back(name);
     if (const auto* decls = index.lookup(name)) {
@@ -4835,7 +4841,7 @@ Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& ind
         for (const IndexedDecl& d : *index.destructors(cls)) {
             const Node* spec = exception_spec_of(*d.fn);
             if (!spec || d.fn->is_noexcept || spec->keyword_id == KeywordId::True) continue;
-            if (spec->keyword_id == KeywordId::False) return Throws::Yes;
+            if (spec->keyword_id == KeywordId::False && st) return Throws::Yes;
             if (!settle) out = Throws::Undecided;
         }
     }
@@ -4896,7 +4902,7 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
     Throws out = Throws::No;
     if (n.kind == NodeKind::CallExpr) {
         out = merge(call_may_throw(n, index, st, scope, settle),
-                    temporary_destructor_may_throw(n, index, settle));
+                    temporary_destructor_may_throw(n, index, st, scope, settle));
     }
     if (n.kind == NodeKind::NewExpr) out = new_may_throw(n, st, scope);
     if (out == Throws::Yes) return out;

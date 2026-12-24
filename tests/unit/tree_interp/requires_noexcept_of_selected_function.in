@@ -26,6 +26,16 @@ template <class T> concept Called = requires(const Call& c) { { c(dv<T>()) } noe
 template <class T> concept Destroyed = requires(T& t) { { t.~T() } noexcept; };
 template <class T> concept Destroys = requires(T& t) { t.~T(); };
 
+enum Flags { f1 = 1, f2 = 2 };
+Flags operator|(Flags, Flags) = delete;
+int operator+(Flags, Flags);
+int operator-(Flags, Flags) noexcept;
+template <class T> concept Ors = requires(T t) { t | t; };
+template <class T> concept Adds = requires(T t) { { t + t } noexcept; };
+template <class T> concept Subtracts = requires(T t) { { t - t } noexcept; };
+struct Compared { int x; bool operator==(const Compared&) const = default; };
+template <class T> concept Equal = requires(T a) { { a.operator==(a) } noexcept; };
+
 int main() {
     if (!CallsConst<Copies>) return 50;
     if (CallsMutable<Copies>) return 51;
@@ -41,5 +51,9 @@ int main() {
     // The operator of noexcept agrees.
     if (!noexcept(by_ref(dv<const Copies&>())) || noexcept(by_ref(dv<Copies&>()))) return 61;
     if (noexcept(Dtor())) return 62;
+    // An operator that takes an enumeration as it is beats the built-in one.
+    if (Ors<Flags> || !Ors<int>) return 63;
+    if (Adds<Flags> || !Adds<int> || !Subtracts<Flags>) return 64;
+    if (!Equal<Compared>) return 65;
     return 42;
 }

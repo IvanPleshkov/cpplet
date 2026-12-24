@@ -28,6 +28,13 @@ struct QuietInitializer { int i = ConvertsQuietly(); };
 struct Op { int m; };
 struct InUnion { InUnion() = default; union { int m = Op{}.m; }; };
 struct Pair { int a; int b = thrower(); };
+template <class T> struct Box { T t; };
+struct NeedsInstance { NeedsInstance() = default; int m = Box<char>{}.t; };
+struct LoudInstance { LoudInstance() = default; Needs m = Box<int>{}.t; };
+template <class T> struct Abstract { explicit Abstract() = default; virtual void f() = 0; };
+struct Concrete : Abstract<int> { void f() override; };
+struct Same { };
+namespace other { struct Same { ~Same() noexcept(false); }; }
 
 #define CAN(...) __is_constructible(__VA_ARGS__)
 #define QUIET(...) __is_nothrow_constructible(__VA_ARGS__)
@@ -48,5 +55,12 @@ int main() {
     if (!QUIET(Pair, int, int) || !CAN(Pair, int) || QUIET(Pair, int)) return 61;
     // noexcept asks the same question.
     if (noexcept(Defaulted()) || !noexcept(QuietPart())) return 62;
+    // The initializer needs an instance that nothing else asks for.
+    if (!QUIET(NeedsInstance) || QUIET(LoudInstance)) return 63;
+    // No object of an abstract class exists.
+    if (CAN(Abstract<int>) || CAN(Abstract<int>, const Abstract<int>&) || !CAN(Concrete)) return 64;
+    if (!CAN(Abstract<int>&, Concrete&)) return 65;
+    // The destructor of the class that is meant, not of its namesake.
+    if (!noexcept(Same()) || noexcept(other::Same())) return 66;
     return 42;
 }

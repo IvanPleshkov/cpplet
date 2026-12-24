@@ -5655,6 +5655,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 return make_bool_lit(false, call);
             if (waits && !t_final_fold) return nullptr;
         }
+        // No object of an abstract class type exists ([class.abstract]/3).
+        if (!undecided && value && target->kind != NodeKind::ReferenceType) {
+            const ClassFlavour made = classify(*target, st, const_cast<Scope*>(enclosing_scope));
+            if (made.kind == ClassFlavour::ClassOrStruct && made.class_body && hierarchy_is_abstract(made.decl))
+                return make_bool_lit(false, call);
+        }
         // The variable `T t(args...);` is destroyed too ([meta.unary.prop]/9).
         if (!undecided && value) {
             const std::optional<bool> destroys =
