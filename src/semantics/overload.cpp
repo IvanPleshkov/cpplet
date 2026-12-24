@@ -9215,6 +9215,11 @@ int rank_template_candidate(const Declaration& cand,
                     filled = explicit_template_args->children.size();
                     break;
                 }
+                // The argument is part of the specialization's identity:
+                // `template<class> int s()` is one function per argument.
+                // The key reads it under `build_mapping`'s name for it.
+                const std::size_t position = static_cast<std::size_t>(&tp - &tps.children[0]);
+                out_mapping[st.intern("__cpplet_unnamed_t_" + std::to_string(position))] = &arg;
                 ++filled;
                 continue;
             }

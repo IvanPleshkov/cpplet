@@ -1,0 +1,25 @@
+// [temp.spec]/4: each explicit argument makes a function of its own, also for a
+// template parameter without a name.
+template <class> int one() { static int n = 0; return ++n; }
+template <class, class T> int first(T) { static int n = 0; return ++n; }
+template <class = int> int defaulted() { static int n = 0; return ++n; }
+template <template <class> class> int tmpl() { static int n = 0; return ++n; }
+template <class> struct X;
+template <class> struct Y;
+struct A {
+  template <class> static int s() { static int n = 0; return ++n; }
+  template <class> int t() { static int n = 0; return ++n; }
+};
+template <int N> struct Iq { static constexpr int m = N; };
+template <class> int captured() { constexpr int v = 3; return [v] { return [](auto a) { return a; }(Iq<v>::m); }(); }
+int main() {
+  if (one<int>() != 1 || one<char>() != 1 || one<int>() != 2) return 50;
+  if (first<int>(1) != 1 || first<char>(1) != 1 || first<char>('a') != 1 || first<char>(2) != 2) return 51;
+  if (defaulted<int>() != 1 || defaulted<char>() != 1 || defaulted() != 2) return 52;
+  if (tmpl<X>() != 1 || tmpl<Y>() != 1 || tmpl<X>() != 2) return 53;
+  A a;
+  if (A::s<int>() != 1 || A::s<char>() != 1 || a.t<int>() != 1 || a.t<char>() != 1 || a.t<int>() != 2) return 54;
+  if (&one<int> == &one<char>) return 55;
+  if (captured<int>() != 3) return 56;
+  return 42;
+}
