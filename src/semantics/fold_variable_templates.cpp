@@ -7615,19 +7615,16 @@ const Node* object_var_template_of(const Node& tid) {
 }
 
 // #2808 — a use the pattern could not fold because the template has
-// specialisations: which of them `vt<T>` names is known in the instance.
-bool names_specialized_var_template(const Node& tid, const SymbolTable& st) {
-    const Node* td = pinned_var_template_of(tid);
-    const Declaration* primary = td ? st.primary_for_template_decl(td) : nullptr;
-    return primary && !st.specializations_of(primary).empty();
+// specialisations, which of them `vt<T>` names is known in the instance, or
+// because it names the class around it: `vt<C>` in `C<T>` is `vt<C<int>>`.
+bool names_var_template_left_by_pattern(const Node& tid) {
+    return pinned_var_template_of(tid) != nullptr;
 }
 
-bool mentions_instance_var_template(const Node& n, const SymbolTable& st) {
-    if (object_var_template_of(n) || names_specialized_var_template(n, st)) {
-        return true;
-    }
+bool mentions_instance_var_template(const Node& n) {
+    if (names_var_template_left_by_pattern(n)) return true;
     for (const auto& c : n.children) {
-        if (c && mentions_instance_var_template(*c, st)) return true;
+        if (c && mentions_instance_var_template(*c)) return true;
     }
     return false;
 }
@@ -7643,7 +7640,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             continue;
         }
         if (c->kind == NodeKind::TemplateId && !object_var_template_of(*c)
-            && (names_specialized_var_template(*c, *maps.st)
+            && (names_var_template_left_by_pattern(*c)
                 || maps.collected->spread_member_specializations.count(
                        std::string(template_id_name(*c))) != 0)) {
             if (NodePtr value = try_inline_var_template(*c, maps, std::string())) {
@@ -7717,7 +7714,7 @@ void materialize_var_template_objects_in(Node& body, SymbolTable& st,
                                          const Node* tu_root,
                                          bool member_specializations) {
     if (!tu_root || (!member_specializations
-                     && !mentions_instance_var_template(body, st))) {
+                     && !mentions_instance_var_template(body))) {
         return;
     }
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above

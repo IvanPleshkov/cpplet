@@ -19210,6 +19210,13 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
 
 namespace {
 
+// Is `base`, a class or an instance of a class template, an accessible and
+// unambiguous base of `cls`?
+bool converts_to_base(const Declaration* cls, const Declaration* base, SymbolTable& st) {
+    return semantics::derived_to_base_convertible(cls, base)
+        || concrete_base_convertible(cls, base, st);
+}
+
 const Node* ctor_param_type_at(const Declaration& decl, std::size_t i);   // below
 
 // `recv`'s class inherits `member`.
@@ -23712,7 +23719,7 @@ bool probe_construct(const Node& target_type,
             && (!cls_decl->is_template || (src_named && types_equal_with_identity(*src_named, *t, st.target_info())));
         if (same_class
             || (src_cls && src_cls != cls_decl
-                && semantics::derived_to_base_convertible(src_cls, cls_decl))) {
+                && converts_to_base(src_cls, cls_decl, st))) {
             // Same-class ctor set, ranked with deletion in view. An
             // outright-winning `= delete`d copy/move ctor makes the
             // type non-constructible from its own type.
@@ -24245,7 +24252,7 @@ bool probe_construct(const Node& target_type,
         const Declaration* rc = result_class
             ? probe_resolve_class_decl(*result_class, st, scope) : nullptr;
         if (!rc || (rc != cls_decl
-                    && !semantics::derived_to_base_convertible(rc, cls_decl))) {
+                    && !converts_to_base(rc, cls_decl, st))) {
             return false;
         }
         if (require_nothrow && !function_is_nothrow(*conversion->ast_node, st,
@@ -24277,7 +24284,7 @@ bool probe_construct(const Node& target_type,
         const Node* only = arg_types.size() == 1 ? unwrap_type_for_probe(arg_types[0]) : nullptr;
         const Declaration* only_cls = only ? probe_resolve_class_decl(*only, st, scope) : nullptr;
         const bool unrelated = only && only_cls != cls_decl
-            && !(only_cls && semantics::derived_to_base_convertible(only_cls, cls_decl));
+            && !(only_cls && converts_to_base(only_cls, cls_decl, st));
         const auto takes_own_class = [&](const Declaration& ctor) {
             const Node* p0 = ctor_param_type_at(ctor, 0);
             const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
@@ -24392,7 +24399,7 @@ bool probe_construct(const Node& target_type,
                         const Declaration* dc = probe_resolve_class_decl(*dst, st,
                                                                          ctor->owning_scope);
                         const bool related = sc && dc
-                            ? (sc == dc || semantics::derived_to_base_convertible(sc, dc))
+                            ? (sc == dc || converts_to_base(sc, dc, st))
                             : (!sc && !dc && src->kind == NodeKind::BuiltinType
                                && dst->kind == NodeKind::BuiltinType
                                && types_equal_with_identity(*src, *dst, st.target_info()));
@@ -28289,8 +28296,8 @@ static bool class_has_unfolded_operator_member(const Declaration& cls) {
 }
 
 // See overload.h.
-bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
-                               SymbolTable& st) {
+BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* base,
+                                    SymbolTable& st) {
     std::vector<std::vector<const Declaration*>> subobjects;
     bool accessible_path = false;
     auto visit = [&](auto& self, const Declaration* c,
@@ -28315,7 +28322,14 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
         }
     };
     visit(visit, cls, {cls}, true);
-    return subobjects.size() == 1 && accessible_path;
+    if (subobjects.empty()) return BaseRelation::None;
+    return subobjects.size() == 1 && accessible_path ? BaseRelation::Convertible
+                                                     : BaseRelation::Unusable;
+}
+
+bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
+                               SymbolTable& st) {
+    return concrete_base_relation(cls, base, st) == BaseRelation::Convertible;
 }
 
 bool user_conversion_exists(const Node& from_type,
@@ -28599,8 +28613,7 @@ bool user_conversion_exists(const Node& from_type,
             const Scope* owner_scope = winner->owning_scope;
             const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
             if (owner && owner != from_cls
-                && !semantics::derived_to_base_convertible(from_cls, owner)
-                && !concrete_base_convertible(from_cls, owner, st)) return false;
+                && !converts_to_base(from_cls, owner, st)) return false;
             if (selected_conversion) *selected_conversion = winner;
             if (second_standard_rank) *second_standard_rank = chosen->tail;
             if (selected_result) *selected_result = std::move(chosen->result);

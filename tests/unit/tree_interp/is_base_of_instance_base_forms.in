@@ -1,0 +1,62 @@
+// `__is_base_of` and the conversions of a class whose base is written as a
+// template-id: an alias of an instance, a member template, a private base; and
+// a variable template given the class around the use, `bv<Cr, T>` in `Cr<T>`.
+#include <type_traits>
+#include <concepts>
+#include <utility>
+template <class T> struct B {};
+template <class T> struct Out { template <class U> struct In {}; struct N {}; using Al = In<T>; };
+template <class T> struct D : B<T> {};
+template <class T> struct DD : D<T*> {};
+struct E : B<int> {};
+struct F : E {};
+using BI = B<int>;
+struct G : BI {};
+struct H : Out<int>::In<char> {};
+struct I : Out<int>::N {};
+struct J : Out<int>::Al {};
+template <class T> using Id = T;
+struct K : Id<B<long>> {};
+class P : B<int> {};
+template <class T> class Q : B<T> {};
+template <class... T> struct V : T... {};
+template <class T> struct S : B<T> {};
+template <> struct S<int> {};
+template <class T> struct S<T *> : B<T> {};
+struct X;
+template <class T> struct Cr { static constexpr bool f() { return __is_base_of(Cr<T>, T); } static constexpr bool g() { return std::is_base_of_v<Cr, T> && std::is_convertible_v<T*, Cr*>; } };
+struct X : Cr<X> {};
+template <class T, class U> constexpr bool bo() { return __is_base_of(T, U); }
+template <class T, class U> int ov(...) { return 1; }
+template <class T, class U> int ov(int) requires std::derived_from<U, T> { return 2; }
+template <class A, class B> constexpr int vv = sizeof(A) + sizeof(B);
+template <class A, class B> constexpr bool bv = __is_base_of(A, B);
+template <class T> struct Cv { char ch[3]; static constexpr int a() { return vv<Cv, char>; } static constexpr int b() { return vv<Cv, T>; } static bool c() { return bv<Cv, T>; } static bool d() { return bv<Cv<T>, T>; } };
+struct Y : Cv<Y> {};
+struct Z {};
+struct D3 : private B<int> {};
+struct D4 : B<int>, B<long> {};
+int main() {
+    if (!__is_base_of(B<int>, E) || !__is_base_of(B<int>, F) || !__is_base_of(BI, G) || !__is_base_of(E, F)) return 50;
+    if (!__is_base_of(B<int>, D<int>) || __is_base_of(B<int>, D<char>) || !__is_base_of(B<int*>, DD<int>)) return 51;
+    if (!__is_base_of(Out<int>::In<char>, H) || __is_base_of(Out<char>::In<char>, H)) return 52;
+    if (!__is_base_of(Out<int>::N, I) || __is_base_of(Out<char>::N, I)) return 53;
+    if (!__is_base_of(Out<int>::In<int>, J)) return 54;
+    if (!__is_base_of(B<long>, K) || __is_base_of(B<int>, K)) return 55;
+    if (!__is_base_of(B<int>, P) || !__is_base_of(B<int>, Q<int>)) return 56;
+    if (std::is_convertible_v<P*, B<int>*> || std::is_convertible_v<Q<int>*, B<int>*> || std::derived_from<P, B<int>> || std::derived_from<Q<int>, B<int>>) return 57;
+    if (!std::is_convertible_v<D<int>*, B<int>*> || !std::is_convertible_v<D<int>&, B<int>&> || !std::is_convertible_v<D<int>, B<int>>) return 58;
+    if (std::is_convertible_v<D<int>*, B<char>*> || std::is_convertible_v<B<int>*, D<int>*>) return 59;
+    if (!__is_base_of(B<int>, V<B<int>, B<char>>) || !__is_base_of(B<char>, V<B<int>, B<char>>) || __is_base_of(B<long>, V<B<int>, B<char>>)) return 60;
+    if (__is_base_of(B<int>, S<int>) || !__is_base_of(B<char>, S<char>) || !__is_base_of(B<int>, S<int*>) || __is_base_of(B<int*>, S<int*>)) return 61;
+    if (!X::f() || !X::g()) return 62;
+    if (!bo<B<int>, D<int>>() || bo<D<int>, B<int>>() || !bo<B<int>, B<int>>()) return 63;
+    if (ov<B<int>, D<int>>(0) != 2 || ov<B<int>, Q<int>>(0) != 1 || ov<B<int>, E>(0) != 2) return 64;
+    if (!__is_base_of(B<const int>, D<const int>) || __is_base_of(B<int>, D<const int>)) return 65;
+    if (!__is_base_of(const B<int>, D<int>) || !__is_base_of(B<int>, const volatile D<int>)) return 66;
+    if (Cv<int>::a() != 4 || Cv<int>::b() != 7) return 67;
+    if (!Y::c() || !Y::d() || Cv<Z>::c() || Cv<Z>::d()) return 68;
+    if (!__is_constructible(const B<long>&, D4&) || !__is_constructible(B<int>&, E&)) return 69;
+    if (__is_constructible(B<int>&, D3&) || __is_convertible(D3*, B<int>*) || __is_constructible(B<int>&, const E&)) return 70;
+    return 42;
+}

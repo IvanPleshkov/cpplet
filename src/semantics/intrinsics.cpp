@@ -2707,7 +2707,10 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
                 return false;
             }
         } else {
-            return std::nullopt;
+            // A base written as a template-id (#1960).
+            const BaseRelation base = concrete_base_relation(ud, td, st);
+            if (base == BaseRelation::None) return std::nullopt;
+            if (base == BaseRelation::Unusable) return false;
         }
     } else if (!types_equal_with_identity(*t0, *u0, ti)) {
         return std::nullopt;
@@ -5281,8 +5284,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         bool awaits = false;
         const auto class_named = [&](const Node& t) -> const Declaration* {
             const Declaration* c = resolve_type_name(t, st, nullptr);
-            if (t.kind != NodeKind::TemplateId || (c && !c->is_template)) return c;
-            const Declaration* inst = class_instance_for_type(t, st, nullptr, st.instance_registry());
+            const bool alias = c && c->ast_node
+                && ast_helpers::alias_target_of(*c->ast_node);
+            if (!alias && (t.kind != NodeKind::TemplateId || (c && !c->is_template))) return c;
+            const Declaration* inst = class_instance_for_type(
+                t, st, enclosing_scope ? enclosing_scope : &st.root(), st.instance_registry());
             if (!inst || inst->is_template) awaits = true;
             return inst;
         };
@@ -6681,7 +6687,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // that same conversion, so there is none (one-sided: a
         // converting constructor from the derived class itself is not
         // looked for).
-        if (is_derived_from(fd, td)) return make_bool_lit(false, call);
+        if (is_derived_from(fd, td)
+            || concrete_base_relation(fd, td, st) == BaseRelation::Unusable) {
+            return make_bool_lit(false, call);
+        }
         // #1939 — two DIFFERENT classes: a converting constructor of To
         // or a conversion function of From. Through a pointer pair only
         // the base relation above converts; through a reference pair

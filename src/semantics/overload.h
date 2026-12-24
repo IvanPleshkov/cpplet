@@ -712,6 +712,11 @@ NodePtr declval_expression(const Node& type);
 // `Declaration::bases` records as its primary.
 bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
                                SymbolTable& st);
+// The same walk, telling a class that is no base at all from one that is
+// inaccessible or ambiguous.
+enum class BaseRelation { None, Convertible, Unusable };
+BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* base,
+                                    SymbolTable& st);
 
 // The direct bases of class `cd` with every base written as a
 // template-id mapped to its INSTANCE (`Declaration::bases` records the
