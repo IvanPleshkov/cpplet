@@ -239,6 +239,15 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
     return found;
 }
 
+// Can `f` be called with `extra` arguments after the size, its other
+// parameters having default arguments ([over.match.viable]/2)?
+static bool alloc_takes(const Module& module, const Function& f, std::size_t extra) {
+    if (f.params.size() < extra + 1) return false;
+    for (std::size_t k = extra + 1; k < f.params.size(); ++k)
+        if (!callable_select::default_arg_for_param(module, f, k)) return false;
+    return true;
+}
+
 // The member templates named `want` of a class body.
 static std::vector<const Node*> alloc_templates_of(const Class& cls, std::string_view want) {
     std::vector<const Node*> out;
@@ -323,15 +332,17 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     } else if (is_class && !global) {
         opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
             pointee->class_def, "operator new", extended_align, &opnew_aligned));
+        ir::class_alloc_overloads(pointee->class_def, "operator new", class_decls);
+        for (const Function* f : class_decls)   // `operator new(size_t, int = 0)`
+            if (!opnew && alloc_takes(*module_, *f, 0)) opnew = const_cast<Function*>(f);
         if (!opnew && class_has_alloc_template(pointee->class_def, "operator new")) {
-            std::vector<const Function*> fs;   // `template<class... A> operator new(size_t, A&&...)`
+            std::vector<AllocCandidate> fs;   // `template<class... A> operator new(size_t, A&&...)`
             class_alloc_candidates(pointee->class_def, "operator new", {}, n, fs);
-            for (const Function* f : fs)
-                if (!opnew && f->is_template_instance && f->params.size() == 1)
-                    opnew = const_cast<Function*>(f);
+            for (const AllocCandidate& c : fs)
+                if (!opnew && c.tmpl && alloc_takes(*module_, *c.fn, 0))
+                    opnew = const_cast<Function*>(c.fn);
         }
         if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
-        ir::class_alloc_overloads(pointee->class_def, "operator new", class_decls);
     }
     // #2419 — [expr.new]/12: when the class scope declares no `operator new`
     // (or T is no class) the name is looked up in the global scope, where a
@@ -369,6 +380,13 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
         call->children.push_back(pass_arg(std::move(extra_args[i].value),
                                           opnew->params[i + 1]->type, *extra_args[i].ast,
                                           InitCategory::AsWritten, opnew, i + 1));
+    if (!forced && !opnew_aligned && alloc_takes(*module_, *opnew, 0))
+        for (std::size_t k = 1; k < opnew->params.size(); ++k) {
+            PlacementArg a = lower_alloc_default_arg(*opnew, k);
+            if (!a.value) return placeholder(n, "a default argument of `operator new` didn't lower");
+            call->children.push_back(pass_arg(std::move(a.value), opnew->params[k]->type, *a.ast,
+                                              InitCategory::AsWritten, opnew, k));
+        }
     auto place = make_node(IrKind::Convert, n);
     place->type = ptr_t;
     place->children.push_back(std::move(call));
@@ -729,6 +747,9 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
         }
     }
     if (!af) return nullptr;
+    // `operator new(std::size_t, P&, int = 0)` may be the better one.
+    for (const Function* f : class_decls)
+        if (f->params.size() > 2 && alloc_takes(*module_, *f, 1)) return nullptr;
     // The new-expression without its new-placement: the same allocated
     // type and initializer. The AST is restored before anything else runs.
     Node& mn = const_cast<Node&>(n);
@@ -819,11 +840,11 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
 // arguments after the size (the pointer) deduce.
 void Lowerer::class_alloc_candidates(Class* cls, std::string_view want,
                                      const std::vector<const Node*>& args, const Node& n,
-                                     std::vector<const Function*>& out) {
+                                     std::vector<AllocCandidate>& out) {
     if (!cls) return;
     for (const Function* m : cls->methods)
         if (m && m->name == want && m->owning_class == cls && !m->is_template_instance)
-            out.push_back(m);
+            out.push_back({m});
     const std::vector<const Node*> templates = alloc_templates_of(*cls, want);
     if (!templates.empty()) {
         Node call;
@@ -864,7 +885,7 @@ void Lowerer::class_alloc_candidates(Class* cls, std::string_view want,
                 || function_template_signature_prunes(*t, mapping, packs, st_, scope)) continue;
             if (Function* f = instantiate_member_template_late(
                     *t, mapping, packs, cls, own ? own->owning_decl : nullptr, n))
-                out.push_back(f);
+                out.push_back({f, t});
         }
         return;
     }
@@ -872,6 +893,25 @@ void Lowerer::class_alloc_candidates(Class* cls, std::string_view want,
         if (!out.empty()) return;
         class_alloc_candidates(b, want, args, n, out);
     }
+}
+
+// The default argument of parameter `k` (the size is parameter 0) of the
+// allocation function `f`, evaluated where the new-expression is
+// ([dcl.fct.default]/9); null when there is none or it does not lower.
+Lowerer::PlacementArg Lowerer::lower_alloc_default_arg(const Function& f, std::size_t k) {
+    const Node* init = callable_select::default_arg_for_param(*module_, f, k);
+    if (!init) return {};
+    const TypePtr type = f.params[k] ? f.params[k]->type : nullptr;
+    UnitScope unit(*this, UnitKey::default_arg(&f, static_cast<int>(k)), /*edge=*/true);
+    AccessContextScope access(*this, f.ast_back ? st_.scope_for(f.ast_back) : nullptr);
+    IrNodePtr value = init->kind == NodeKind::InitList
+        ? build_brace_list_for_param(*init, type) : nullptr;
+    if (!value) value = lower_expr(*init);
+    if (!value) return {};
+    maybe_convert_arg_via_ctor(value, type, *init, /*bind_reference=*/true,
+                               /*allow_class_arg=*/true, ConvInit::Copy, nullptr,
+                               InitCategory::AsWritten, &f, k);
+    return {std::move(value), init};
 }
 
 // A new-placement argument computed once: `value` keeps it — a value or an
@@ -966,19 +1006,20 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
             && f.params[1]->type->kind == TypeKind::Pointer && f.params[1]->type->pointee
             && f.params[1]->type->pointee->kind == TypeKind::Void;
     };
-    std::vector<const Function*> named, candidates;
+    std::vector<AllocCandidate> named, candidates;
     if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
         class_alloc_candidates(elem->class_def, want, args, n, named);
     if (named.empty()) {
-        for (const Function* f : module_->functions_named(nullptr, want)) named.push_back(f);
+        for (const Function* f : module_->functions_named(nullptr, want)) named.push_back({f});
     }
     bool program_owned = false;
-    for (const Function* f : named) {
-        if (!f || f->params.size() != args.size() + 1) continue;
+    for (const AllocCandidate& c : named) {
+        const Function* f = c.fn;
+        if (!f || !alloc_takes(*module_, *f, args.size())) continue;
         const bool defined = f->body || f->has_pending_definition
             || (f->ast_back && f->ast_back->kind == NodeKind::FuncDef);
         if (!defined && !is_storage_form(*f)) continue;
-        candidates.push_back(f);
+        candidates.push_back(c);
         program_owned |= defined && !is_storage_form(*f);
     }
     if (!program_owned) {
@@ -993,33 +1034,50 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
     }
     // The implicit `(std::size_t, void*)` form is a candidate whether or
     // not <new> declares it here.
-    const Function* best = nullptr;
-    int best_score = -1;
-    bool tie = false;
-    for (const Function* f : candidates) {
+    std::vector<const AllocCandidate*> fits;   // those that fit best
+    int best_score = 0;
+    for (const AllocCandidate& c : candidates) {
         int total = 0;
         for (std::size_t i = 0; i < lowered.size() && total >= 0; ++i) {
-            const int score = placement_arg_score(module_->target.info, *f, i,
+            const int score = placement_arg_score(module_->target.info, *c.fn, i,
                                                   *lowered[i].value);
             total = score < 0 ? -1 : total + score;
         }
-        if (total < 0) continue;
-        // A function that is no template specialisation is the better one of
-        // two that fit alike ([over.match.best]/2.4).
-        total = 2 * total + (f->is_template_instance ? 0 : 1);
-        if (total == best_score) tie = true;
-        if (total > best_score) { best = f; best_score = total; tie = false; }
+        if (total < best_score) continue;
+        if (total > best_score) fits.clear();
+        best_score = total;
+        fits.push_back(&c);
     }
-    if (args.size() == 1 && (!best || is_storage_form(*best))) {
+    // Of those a function that is no template specialisation is the better
+    // one, then the more specialised template ([over.match.best.general]/2.5-2.6).
+    const auto better = [&](const AllocCandidate& a, const AllocCandidate& b) {
+        if (!a.tmpl || !b.tmpl) return !a.tmpl && b.tmpl;
+        return is_more_specialized(*a.tmpl, *b.tmpl, module_->target.info,
+                                   args.size() + 1);
+    };
+    const Function* best = nullptr;
+    for (const AllocCandidate* c : fits) {
+        const bool wins = std::all_of(fits.begin(), fits.end(), [&](const AllocCandidate* o) {
+            return o == c || better(*c, *o);
+        });
+        if (wins) best = c->fn;
+    }
+    if (args.size() == 1 && (fits.empty() || (best && is_storage_form(*best)))) {
         placed_arg_ = std::move(lowered[0].value);
         return nullptr;
     }
-    if (!best || tie)
+    if (!best)
         return placeholder(n, "no single `operator new` fits the arguments of this "
                               "new-placement");
     if (array)
         return placeholder(n, "unsupported: an array new-expression whose new-placement "
                               "selects a user-defined `operator new[]` (#2471)");
+    for (std::size_t k = args.size() + 1; k < best->params.size(); ++k) {
+        lowered.push_back(lower_alloc_default_arg(*best, k));
+        if (!lowered.back().value)
+            return placeholder(n, "a default argument of `operator new` didn't lower");
+        args.push_back(lowered.back().ast);
+    }
     // The new-expression without its new-placement, as above.
     Node& mn = const_cast<Node&>(n);
     NodePtr held = std::move(mn.children[0]);
@@ -1054,14 +1112,15 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
         }
     };
     {
-        std::vector<const Function*> dels;
+        std::vector<AllocCandidate> dels;
         if (elem->kind == TypeKind::Struct && elem->class_def && !is_global_form(n))
             class_alloc_candidates(elem->class_def, "operator delete", args, n, dels);
         if (dels.empty()) {
             for (const Function* f : module_->functions_named(nullptr, "operator delete"))
-                dels.push_back(f);
+                dels.push_back({f});
         }
-        for (const Function* f : dels) {
+        for (const AllocCandidate& c : dels) {
+            const Function* f = c.fn;
             if (!f || f->params.size() != best->params.size()) continue;
             bool same = true;
             for (std::size_t i = 1; i < f->params.size(); ++i)

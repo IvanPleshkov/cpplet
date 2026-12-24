@@ -1,0 +1,63 @@
+// [expr.new]/19-20, [over.match.viable]/2, [over.match.best.general]/2.5-2.6: an
+// allocation function with default arguments is a candidate; of two that fit alike
+// the one that is no template specialisation is better, then the more specialised.
+#include <cstddef>
+#include <new>
+int last = 0, freed = 0;
+int id(int x) { return x; }
+struct Arena { int used = 0; };
+struct A {   // the ordinary one, by identity, with a default argument
+    void* operator new(std::size_t s, int, int b = 0) { last = 1 + b; return ::operator new(s); }
+    template<class T> void* operator new(std::size_t s, T) { last = 20; return ::operator new(s); }
+};
+struct B {
+    void* operator new(std::size_t s, int, int b = 0) { last = 1 + b; return ::operator new(s); }
+    template<class... T> void* operator new(std::size_t s, T...) { last = 20; return ::operator new(s); }
+};
+struct C {   // the template takes an int better
+    void* operator new(std::size_t s, long, int = 0) { last = 1; return ::operator new(s); }
+    template<class T> void* operator new(std::size_t s, T) { last = 20; return ::operator new(s); }
+};
+struct D {   // no template at all
+    void* operator new(std::size_t s, int a, int b = 7) { last = a + b; return ::operator new(s); }
+};
+struct E {   // without a new-placement
+    void* operator new(std::size_t s, int a = 3) { last = a; return ::operator new(s); }
+    template<class... T> void* operator new(std::size_t s, T...) { last = 20; return ::operator new(s); }
+};
+struct F {   // two templates: `T*` is the more specialised one, `T` before `T...`
+    template<class T> void* operator new(std::size_t s, T*) { last = 1; return ::operator new(s); }
+    template<class T> void* operator new(std::size_t s, T) { last = 2; return ::operator new(s); }
+    template<class... T> void* operator new(std::size_t s, T...) { last = 3; return ::operator new(s); }
+};
+struct G {   // a class argument, and a template with a default argument
+    void* operator new(std::size_t s, Arena& a, int b = 2) { a.used += b; last = 1; return ::operator new(s); }
+    template<class T> void* operator new(std::size_t s, T, int b = 6) { last = b; return ::operator new(s); }
+};
+struct H {   // the deallocation function gets the default argument too
+    H(int k) { if (k) throw k; }
+    void* operator new(std::size_t s, int a, int b = id(4)) { last = a + b; return ::operator new(s); }
+    void operator delete(void* p, int a, int b) { freed = a * 10 + b; ::operator delete(p); }
+    void operator delete(void* p) { ::operator delete(p); }
+};
+void* operator new(std::size_t s, int a, int b = 4) { last = a + b; return ::operator new(s); }
+int main() {
+    ::delete new (3) A;       if (last != 1) return 50;
+    ::delete new (3) B;       if (last != 1) return 51;
+    ::delete new (3) C;       if (last != 20) return 52;
+    ::delete new (3L) C;      if (last != 1) return 53;
+    ::delete new (3) D;       if (last != 10) return 54;
+    ::delete new (3, 4) D;    if (last != 7) return 55;
+    ::delete new E;           if (last != 3) return 56;
+    int i = 0;
+    ::delete new (&i) F;      if (last != 1) return 57;
+    ::delete new (i) F;       if (last != 2) return 58;
+    ::delete new (i, i) F;    if (last != 3) return 59;
+    Arena a;
+    ::delete new (a) G;       if (last != 1 || a.used != 2) return 60;
+    ::delete new (1.5) G;     if (last != 6) return 61;
+    try { new (3) H(1); return 62; } catch (int) {}
+    if (last != 7 || freed != 34) return 63;
+    ::delete new (id(5)) int(1);  if (last != 9) return 64;
+    return 42;
+}

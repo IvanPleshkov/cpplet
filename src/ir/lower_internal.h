@@ -4521,9 +4521,16 @@ private:
         const Node* ast = nullptr;
         InitCategory cat = InitCategory::AsWritten;
     };
+    // An allocation or deallocation function, and the template it is a
+    // specialisation of.
+    struct AllocCandidate {
+        const Function* fn = nullptr;
+        const Node* tmpl = nullptr;
+    };
     void class_alloc_candidates(Class* cls, std::string_view want,
                                 const std::vector<const Node*>& args, const Node& n,
-                                std::vector<const Function*>& out);
+                                std::vector<AllocCandidate>& out);
+    PlacementArg lower_alloc_default_arg(const Function& f, std::size_t k);
     PlacementArg keep_placement_arg(IrNodePtr& value, const Variable& param, const Node& arg);
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n,
                                        const Function* forced = nullptr,
