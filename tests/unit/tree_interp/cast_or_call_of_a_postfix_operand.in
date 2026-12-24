@@ -1,0 +1,33 @@
+// `(N)(v)[1]` casts the element when N is a type, and is the element of what
+// the function N returns otherwise ([expr.post], [expr.cast]).
+struct S { int a = 42, b[2] = {5, 300}; S* n = this; int m(int x) { return x + 256; } S& self() { return *this; } }; typedef signed char L; typedef long long Q;
+S gs; S& f(int) { return gs; } S* g(int) { return &gs; } S h(S x) { return x; } int arr[3] = {1, 257, 3}; int* ar(int) { return arr; }
+template<class T> int t(S& s) { return (T)(s).b[1] + (T)(&s)->m(2) + (T)(arr)[1]; }
+template<class F> int c(F k) { return (k)(1).a + (k)(1).b[0]; }
+namespace n { typedef unsigned char U; } struct W { typedef unsigned char U; static int fn(int x) { return x; } static int* fa(int) { return arr; } };
+int main() {
+    S s; int i = 1;
+    if ((L)(s).b[1] != 44) return 50;
+    if ((L)(&s)->a != 42) return 51;
+    if ((Q)(s).m(1) != 257) return 52;
+    if ((L)(s).m(1) != 1) return 53;
+    if ((L)(&s)->n->b[i] != 44) return 54;
+    if ((f)(1).a != 42 || (g)(1)->b[1] != 300 || (h)(s).b[1] != 300) return 55;
+    if ((ar)(0)[1] != 257 || (W::fa)(0)[2] != 3) return 56;
+    if (t<L>(s) != 44 + 2 + 1) return 57;
+    if (t<int>(s) != 300 + 258 + 257) return 58;
+    if (c(f) != 47) return 59;
+    if ((n::U)(arr)[1] != 1 || (W::U)(s).b[1] != 44) return 60;
+    if ((L)(s).self().b[1] != 44) return 61;
+    auto lam = [](int) -> S& { return gs; };
+    if ((lam)(1).b[1] != 300) return 62;
+    int z = 3 + (L)(arr)[1] * 2;
+    if (z != 5) return 63; (f)(1).a = 7;
+    if (gs.a != 7) return 64; (ar)(0)[0] = 9;
+    if (arr[0] != 9) return 65;
+    if (!(L)(arr)[1]) return 66; (g)(1)->a++;
+    if (gs.a != 8) return 67;
+    if (i) (s).a = 1; while (i--) (s).b[0]++;
+    if (s.b[0] != 6) return 68;
+    return -(L)(arr)[1] + 43;
+}

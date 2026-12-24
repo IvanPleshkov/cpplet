@@ -84,6 +84,31 @@ bool rule_would_match(const Node& p, std::size_t i) {
     return true;
 }
 
+// `(NAME)(v)[1]`: the operand is `(v)[1]` when NAME is a type, and the
+// subscript is of the call `(NAME)(v)` when it is a function ([expr.post],
+// [expr.cast]). Turns a copy of the first reading's operand into the second.
+NodePtr call_at_the_base(const Node& operand, const Node& group) {
+    NodePtr whole = deep_copy(operand);
+    NodePtr* base = &whole;
+    while (((*base)->kind == NodeKind::SubscriptExpr
+            || (*base)->kind == NodeKind::MemberAccess
+            || (*base)->kind == NodeKind::CallExpr)
+           && !(*base)->children.empty() && (*base)->children[0]) {
+        base = &(*base)->children[0];
+    }
+    if (base == &whole || (*base)->kind != NodeKind::ParenExpr
+        || (*base)->children.size() != 1) return nullptr;
+    auto callee = fresh(NodeKind::ParenExpr, group, group);
+    callee->children.push_back(deep_copy(*group.children[0]));
+    auto args = fresh(NodeKind::ArgList, **base, **base);
+    args->children.push_back(std::move((*base)->children[0]));
+    auto call = fresh(NodeKind::CallExpr, group, **base);
+    call->children.push_back(std::move(callee));
+    call->children.push_back(std::move(args));
+    *base = std::move(call);
+    return whole;
+}
+
 // A C-style cast to a *typedef-name* immediately applied to a primary
 // expression: `(size_t)5`, `(MyAlias)x`, `(std::size_t)n`. Without
 // name lookup the parser can't tell whether the NameRef inside the
@@ -126,12 +151,16 @@ public:
         // trailing primary has no valid expression reading, so this
         // branch is only ever chosen for ill-formed code; it keeps the
         // resolver's cast-vs-value machinery satisfied.
-        auto paren = fresh(NodeKind::ParenExpr, *lhs, *lhs);
-        paren->children.push_back(deep_copy(inner));
+        // Not so with an operand in parentheses: `(f)(v)[1]`.
+        NodePtr value = call_at_the_base(*rhs, *lhs);
+        if (!value) {
+            value = fresh(NodeKind::ParenExpr, *lhs, *lhs);
+            value->children.push_back(deep_copy(inner));
+        }
 
         auto rep = fresh(NodeKind::Ambiguous, *lhs, *rhs);
         rep->children.push_back(std::move(cast));
-        rep->children.push_back(std::move(paren));
+        rep->children.push_back(std::move(value));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
@@ -206,6 +235,24 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
             at += is_kw(peek(p, i, at + 1), KeywordId::Template) ? 3 : 2;
         }
         if (opens_list(peek(p, i, at))) return true;
+    }
+
+    // `(T)(v)[1]`, `(T)(p)->m`: the postfix-expression is folded once `(v)`
+    // is a ParenExpr, which takes a pass of this very rule.
+    if ((rhs->kind == NodeKind::ParenExpr || rhs->kind == NodeKind::ParenGroup)
+        && rhs->children.size() == 1 && rhs->children[0]
+        && is_expr_kind(rhs->children[0]->kind)
+        && (is_punct(after_rhs, PunctuatorId::Dot) || is_punct(after_rhs, PunctuatorId::Arrow))
+        && peek(p, i, 3) && peek(p, i, 3)->kind == NodeKind::NameRef) {
+        return i == 0 || paren_group_may_start_cast(p, i);
+    }
+    if ((rhs->kind == NodeKind::ParenExpr || rhs->kind == NodeKind::ParenGroup)
+        && rhs->children.size() == 1 && rhs->children[0]
+        && is_expr_kind(rhs->children[0]->kind)
+        && after_rhs && after_rhs->kind == NodeKind::BracketGroup
+        && after_rhs->children.size() == 1 && after_rhs->children[0]
+        && is_expr_kind(after_rhs->children[0]->kind)) {
+        return i == 0 || paren_group_may_start_cast(p, i);
     }
 
     // #1282 — the same theft one level of NESTING deeper. A cast operand
