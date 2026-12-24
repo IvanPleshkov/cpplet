@@ -1,0 +1,93 @@
+// Every ranges:: algorithm invokes its projection, predicate and comparator
+// ([algorithms.requirements]/16), so a pointer to member is one: `find(v, 2, &M::cf)`.
+#include <algorithm>
+#include <functional>
+#include <list>
+#include <memory>
+#include <string>
+#include <vector>
+struct M {
+    int v; std::string n; bool flag;
+    int cf() const { return v; }
+    bool even() const { return v % 2 == 0; }
+    bool less(const M& o) const { return v < o.v; }
+    int nx() const noexcept { return -v; }
+};
+struct D : M { int d; };
+int twice(int x) { return 2 * x; }
+int proj_free(const M& m) { return m.v; }
+struct Count { int calls = 0; bool operator()(int x) { ++calls; return x == 2; } };
+struct Ov { int operator()(int x) const { return x; } int operator()(const M& m) const { return m.v; } };
+struct E { int v; bool operator==(const E&) const = default; };
+int main() {
+    std::vector<M> v{{3, "c", false}, {1, "a", true}, {2, "b", false}};
+    if (std::ranges::find(v, 2, &M::cf) - v.begin() != 2) return 50;
+    if (std::ranges::find(v, 1, &M::v) - v.begin() != 1) return 51;
+    if (std::ranges::find(v.begin(), v.end(), 1, &M::v) - v.begin() != 1) return 52;
+    if (std::ranges::find(v, std::string("b"), &M::n) - v.begin() != 2) return 53;
+    if (std::ranges::find(v, "b", &M::n) - v.begin() != 2) return 54;
+    if (std::ranges::find(v, 9, &M::v) != v.end()) return 55;
+    if (std::ranges::find_if(v, &M::flag) - v.begin() != 1) return 56;
+    if (std::ranges::find_if(v, &M::even) - v.begin() != 2) return 57;
+    if (std::ranges::find_if(v, [](int x) { return x == 2; }, &M::v) - v.begin() != 2) return 58;
+    if (std::ranges::find_if_not(v, &M::flag) - v.begin() != 0) return 59;
+    if (std::ranges::count(v, 3, &M::cf) != 1) return 60;
+    if (std::ranges::count(v, true, &M::even) != 1) return 61;
+    if (std::ranges::count_if(v, &M::flag) != 1) return 62;
+    if (!std::ranges::any_of(v, &M::flag) || std::ranges::all_of(v, &M::flag) || std::ranges::none_of(v, &M::flag)) return 63;
+    if (!std::ranges::contains(v, 3, &M::v) || std::ranges::contains(v, 7, &M::v)) return 64;
+    if (std::ranges::find(v, 2, proj_free) - v.begin() != 2) return 65;
+    if (std::ranges::find(v, 2, &proj_free) - v.begin() != 2) return 66;
+    if (std::ranges::find(v, 2, Ov{}) - v.begin() != 2) return 67;
+    if (std::ranges::find(v, 2, [](const M& m) { return m.v; }) - v.begin() != 2) return 68;
+    std::ranges::sort(v, {}, &M::cf);
+    if (v[0].v != 1 || v[1].v != 2 || v[2].v != 3) return 69;
+    std::ranges::sort(v, std::ranges::greater{}, &M::v);
+    if (v[0].v != 3 || v[2].v != 1) return 70;
+    std::ranges::sort(v, {}, &M::n);
+    if (v[0].n != "a" || v[2].n != "c") return 71;
+    std::ranges::sort(v.begin(), v.end(), {}, &M::nx);
+    if (v[0].v != 3) return 72;
+    std::ranges::sort(v, &M::less);
+    if (v[0].v != 1) return 73;
+    std::ranges::stable_sort(v, std::greater<>{}, &M::v);
+    if (v[0].v != 3 || std::ranges::is_sorted(v, {}, &M::v) || !std::ranges::is_sorted(v, std::ranges::greater{}, &M::v)) return 74;
+    if (std::ranges::min(v, {}, &M::v).v != 1 || std::ranges::max(v, {}, &M::cf).v != 3) return 75;
+    M a{5, "x", true}, b{4, "y", false};
+    if (&std::ranges::min(a, b, {}, &M::v) != &b || &std::ranges::max(a, b, std::ranges::less{}, &M::cf) != &a) return 76;
+    if (std::ranges::max({3, 1, 2}, {}, twice) != 3) return 77;
+    M* ps[] = {&a, &b};
+    if (std::ranges::find(ps, 4, &M::v) != ps + 1 || std::ranges::find_if(ps, &M::flag) != ps) return 78;
+    std::list<D> ds; ds.push_back(D{{7, "q", false}, 1}); ds.push_back(D{{6, "p", true}, 2});
+    if (std::ranges::find(ds, 6, &M::v)->d != 2 || std::ranges::find(ds, 1, &D::d)->v != 7) return 79;
+    int arr[] = {4, 2, 6};
+    if (std::ranges::find(arr, arr + 3, 2) != arr + 1 || std::ranges::find(arr, 12, twice) != arr + 2) return 80;
+    int* pa[] = {arr, arr + 1};
+    if (std::ranges::find(pa, arr + 1) != pa + 1 || std::ranges::find(pa, 2, [](int* p) { return *p; }) != pa + 1) return 81;
+    if (std::ranges::find(arr, arr + 3, 6) != arr + 2 || std::ranges::count(arr, arr + 3, 6) != 1 || !std::ranges::contains(arr, arr + 3, 4)) return 82;
+    std::vector<std::reference_wrapper<M>> rw{a, b};
+    if (std::ranges::find(rw, 4, &M::v) - rw.begin() != 1) return 83;
+    std::vector<std::unique_ptr<M>> up; up.push_back(std::make_unique<M>(a)); up.push_back(std::make_unique<M>(b));
+    if (std::ranges::find(up, 4, &M::v) - up.begin() != 1) return 84;
+    std::ranges::sort(up, {}, &M::cf);
+    if (up[0]->v != 4) return 85;
+    int n = 0;
+    std::ranges::find_if(arr, [&n](int x) mutable { ++n; return x == 6; });
+    if (n != 3) return 86;
+    if (std::ranges::find_if(arr, Count{}, twice) != arr + 3 || std::ranges::find_if(arr, Count{}) != arr + 1) return 87;
+    std::ranges::nth_element(v, v.begin() + 1, {}, &M::v);
+    if (v[1].v != 2) return 88;
+    std::ranges::partial_sort(v, v.begin() + 1, {}, &M::v);
+    if (v[0].v != 1) return 89;
+    // An iterator of class type is no range.
+    std::vector<int> w{1, 2, 1};
+    if (std::ranges::find(w.begin(), w.end(), 2) - w.begin() != 1) return 90;
+    if (std::ranges::count(w.begin(), w.end(), 1) != 2) return 91;
+    if (!std::ranges::contains(w.begin(), w.end(), 2) || std::ranges::contains(w.begin(), w.end(), 3)) return 92;
+    std::vector<E> e{{3}, {1}, {3}};
+    const E key{3};
+    if (std::ranges::find(e.begin(), e.end(), E{1}) - e.begin() != 1) return 93;
+    if (std::ranges::count(e.begin(), e.end(), key) != 2 || std::ranges::count(e.begin(), e.end(), E{3}) != 2) return 94;
+    if (!std::ranges::contains(e.begin(), e.end(), E{1})) return 95;
+    return 42;
+}

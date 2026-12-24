@@ -2039,23 +2039,20 @@ template<class F, class R> concept __cpo_fn_arg =
     && !(is_pointer_v<F> && !is_function_v<remove_pointer_t<F>>);
 // A ranges:: algorithm tests and compares PROJECTED elements:
 // `invoke(pred, invoke(proj, e))`, `invoke(comp, invoke(proj, a),
-// invoke(proj, b))` ([algorithms.requirements]/16). These adaptors
-// turn a (Pred, Proj) / (Comp, Proj) pair into the plain predicate /
-// comparator the iterator-pair std:: forms take; `__cpo_pred` /
-// `__cpo_comp` hand the callable through unchanged for the identity
-// projection. They call the callables directly, as every std::
-// algorithm here does: `invoke` differs from a call only for a
-// member pointer, and member-pointer projections are #2008
-// (`std::invoke` takes one since #780; these adaptors do not go through
-// it yet — its `invoke_result_t` return type is untyped for some
-// function objects, #781 / #2009, where the direct call is not).
+// invoke(proj, b))`, `invoke(proj, e) == value`
+// ([algorithms.requirements]/16). These adaptors turn a (Pred, Proj) /
+// (Comp, Proj) / (value, Proj) triple into the plain predicate /
+// comparator the iterator-pair std:: forms take; `invoke` is what lets a
+// pointer to member be a projection, a predicate or a comparator.
+// `__cpo_pred` / `__cpo_comp` hand a callable that is not a pointer to
+// member through unchanged for the identity projection.
 template<class Pred, class Proj>
 struct __cpo_projected_pred {
     Pred pred;
     Proj proj;
     template<class A>
-    constexpr bool operator()(A&& a) const {
-        return pred(proj(static_cast<A&&>(a)));
+    constexpr bool operator()(A&& a) {
+        return bool(std::invoke(pred, std::invoke(proj, static_cast<A&&>(a))));
     }
 };
 template<class Comp, class Proj>
@@ -2063,19 +2060,37 @@ struct __cpo_projected_comp {
     Comp comp;
     Proj proj;
     template<class A, class B>
-    constexpr bool operator()(A&& a, B&& b) const {
-        return comp(proj(static_cast<A&&>(a)), proj(static_cast<B&&>(b)));
+    constexpr bool operator()(A&& a, B&& b) {
+        return bool(std::invoke(comp, std::invoke(proj, static_cast<A&&>(a)),
+                                std::invoke(proj, static_cast<B&&>(b))));
+    }
+};
+template<class T, class Proj>
+struct __cpo_projected_equal {
+    const T& value;
+    Proj proj;
+    template<class A>
+    constexpr bool operator()(A&& a) {
+        return bool(std::invoke(proj, static_cast<A&&>(a)) == value);
     }
 };
 template<class Pred, class Proj>
 constexpr auto __cpo_pred(Pred& pred, Proj& proj) {
-    if constexpr (is_same_v<Proj, identity>) return pred;
+    if constexpr (is_same_v<Proj, identity> && !is_member_pointer_v<Pred>) return pred;
     else return __cpo_projected_pred<Pred, Proj>{pred, proj};
 }
 template<class Comp, class Proj>
 constexpr auto __cpo_comp(Comp& comp, Proj& proj) {
-    if constexpr (is_same_v<Proj, identity>) return comp;
+    if constexpr (is_same_v<Proj, identity> && !is_member_pointer_v<Comp>) return comp;
     else return __cpo_projected_comp<Comp, Proj>{comp, proj};
+}
+// `find(r, value, proj)` against `find(first, last, value)`: only the
+// former's third argument can be invoked with an element of the first.
+template<class Proj, class R>
+concept __cpo_projection = is_invocable_v<Proj&, range_reference_t<R>>;
+template<class T, class Proj>
+constexpr auto __cpo_equal(const T& value, Proj& proj) {
+    return __cpo_projected_equal<T, Proj>{value, proj};
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/ranges/find
@@ -2087,6 +2102,16 @@ struct __find_fn {
     template<class R, class T>
     constexpr auto operator()(R&& r, const T& v) const {
         return std::find(std::ranges::begin(r), std::ranges::end(r), v);
+    }
+    template<class It, class S, class T, class Proj>
+    constexpr It operator()(It first, S last, const T& v, Proj proj) const {
+        return std::find_if(first, last, __cpo_equal(v, proj));
+    }
+    template<class R, class T, class Proj>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, const T& v, Proj proj) const {
+        return std::find_if(std::ranges::begin(r), std::ranges::end(r),
+                           __cpo_equal(v, proj));
     }
 };
 struct __find_if_fn {
@@ -2389,6 +2414,16 @@ struct __count_fn {
     constexpr auto operator()(R&& r, const T& v) const {
         return std::count(std::ranges::begin(r), std::ranges::end(r), v);
     }
+    template<class It, class S, class T, class Proj>
+    constexpr auto operator()(It first, S last, const T& v, Proj proj) const {
+        return std::count_if(first, last, __cpo_equal(v, proj));
+    }
+    template<class R, class T, class Proj>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, const T& v, Proj proj) const {
+        return std::count_if(std::ranges::begin(r), std::ranges::end(r),
+                           __cpo_equal(v, proj));
+    }
 };
 struct __count_if_fn {
     template<class It, class S, class Pred, class Proj = identity>
@@ -2468,7 +2503,7 @@ struct __min_fn {
     }
     template<class T, class Compare = ranges::less, class Proj = identity>
     constexpr const T& operator()(const T& a, const T& b, Compare comp, Proj proj) const {
-        return comp(proj(b), proj(a)) ? b : a;
+        return std::invoke(comp, std::invoke(proj, b), std::invoke(proj, a)) ? b : a;
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
@@ -2504,7 +2539,7 @@ struct __max_fn {
     }
     template<class T, class Compare = ranges::less, class Proj = identity>
     constexpr const T& operator()(const T& a, const T& b, Compare comp, Proj proj) const {
-        return comp(proj(a), proj(b)) ? b : a;
+        return std::invoke(comp, std::invoke(proj, a), std::invoke(proj, b)) ? b : a;
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
@@ -2640,6 +2675,16 @@ struct __contains_fn {
     template<class R, class T>
     constexpr bool operator()(R&& r, const T& v) const {
         return std::contains(std::ranges::begin(r), std::ranges::end(r), v);
+    }
+    template<class It, class S, class T, class Proj>
+    constexpr bool operator()(It first, S last, const T& v, Proj proj) const {
+        return std::any_of(first, last, __cpo_equal(v, proj));
+    }
+    template<class R, class T, class Proj>
+        requires __cpo_projection<Proj, R>
+    constexpr bool operator()(R&& r, const T& v, Proj proj) const {
+        return std::any_of(std::ranges::begin(r), std::ranges::end(r),
+                           __cpo_equal(v, proj));
     }
 };
 struct __contains_subrange_fn {
