@@ -7345,7 +7345,9 @@ NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
 }  // namespace
 
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
-    return try_reduce_alias_template_id_impl(tid, st, 0);
+    NodePtr r = try_reduce_alias_template_id_impl(tid, st, 0);
+    if (r) semantics::fold_array_bounds(*r, st.target_info());
+    return r;
 }
 
 long undecided_alias_pick_count() { return g_undecided_alias_picks; }
@@ -7355,6 +7357,7 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
     const long before = g_undecided_alias_picks;
     NodePtr r = try_reduce_alias_template_id_impl(tid, st, 0);
     if (g_undecided_alias_picks != before) return nullptr;
+    if (r) semantics::fold_array_bounds(*r, st.target_info());
     return r;
 }
 

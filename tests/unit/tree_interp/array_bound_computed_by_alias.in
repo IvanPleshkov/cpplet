@@ -1,0 +1,29 @@
+// The bound of an array type is its value: `int[L - 1]` of an alias template for `A<6>`
+// is `int[5]`, so it matches `T[K]` and is the same type as `int[5]` (#2664).
+template <class T> struct Ext { static constexpr int v = -1; };
+template <class T, int K> struct Ext<T[K]> { static constexpr int v = 100 + K; };
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <int L> using Arr = int[L - 1];
+template <int L> using Grid = int[L - 1][L];
+template <class T> using Bytes = char[sizeof(T)];
+template <int L> struct A { using t = int[L - 1]; int m[L - 1]; };
+template <class T, int K> int count(T (&)[K]) { return K; }
+template <class T> int calls() { static int c = 0; return ++c; }
+template <int L> int local() { int m[L - 1]; return Ext<decltype(m)>::v; }
+template <int L> int in_body() { return Ext<Arr<L>>::v + (same<Arr<L>, int[L - 1]> ? 0 : 1000); }
+
+int main() {
+  if (Ext<Arr<6>>::v != 105 || Ext<int[6 - 1]>::v != 105) return 50;
+  if (Ext<Grid<6>>::v != 105) return 51;
+  if (Ext<Bytes<long long>>::v != 108) return 52;
+  if (Ext<A<6>::t>::v != 105 || Ext<typename A<4>::t>::v != 103) return 53;
+  if (!same<Arr<6>, int[5]> || same<Arr<6>, int[6]>) return 54;
+  Arr<6> a;
+  A<6> s;
+  if (count(a) != 5 || Ext<decltype(s.m)>::v != 105) return 55;
+  calls<Arr<6>>();
+  if (calls<int[5]>() != 2) return 56;
+  if (local<6>() != 105 || in_body<6>() != 105) return 57;
+  return 42;
+}

@@ -12171,13 +12171,17 @@ bool deduce_pattern(const Node& pattern,
         // constant (a constexpr variable, an enumerator, `sizeof(x)`,
         // a `static const` member) has the bound N's VALUE, exactly as
         // `int a[4]` does. Fold it once here, outside strict mode
-        // (there a NameRef bound is a partial-ordering opaque, CB-50),
+        // (there a NameRef bound is a partial-ordering opaque, CB-50;
+        // an expression, the `6 - 1` of `A<6>` with `template <int L>
+        // using A = int[L - 1]`, has its value there too, #2664),
         // so both legs below compare values; a bound that does not
         // fold is left as written and keeps failing as before.
         const Node* folded_bound = nullptr;
-        if (!strict_partial_spec && arg.children.size() >= 2
-            && arg.children[1]
-            && arg.children[1]->kind != NodeKind::IntegerLit) {
+        if (arg.children.size() >= 2 && arg.children[1]
+            && arg.children[1]->kind != NodeKind::IntegerLit
+            && (!strict_partial_spec
+                || (arg.children[1]->kind != NodeKind::NameRef
+                    && !tree_has_dependent_name_ref(*arg.children[1])))) {
             if (const auto v = semantics::nttp_value(*arg.children[1], ti)) {
                 auto lit = std::make_unique<Node>();
                 lit->kind = NodeKind::IntegerLit;

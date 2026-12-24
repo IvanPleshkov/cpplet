@@ -6320,6 +6320,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             if (child->kind == NodeKind::TemplateId
                 && child->children.size() >= 2) {
                 if (auto inlined = try_inline_alias_template(*child, maps)) {
+                    if (maps.ti) semantics::fold_array_bounds(*inlined, *maps.ti);
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -6353,6 +6354,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                                || n.kind == NodeKind::SizeofExpr);
                 if (auto inlined =
                         try_inline_type_alias(*child, maps, size_operand)) {
+                    if (maps.ti) semantics::fold_array_bounds(*inlined, *maps.ti);
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;

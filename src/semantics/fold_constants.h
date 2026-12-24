@@ -88,6 +88,11 @@ std::optional<std::int64_t> nttp_value(const Node& arg,
                                        const target::TargetInfo& ti,
                                        const SizeofQuery& sizeof_query = {});
 
+// The array bounds of the type an alias expands to, as values: `int[L - 1]` of
+// `template <int L> using A = int[L - 1]` is `int[5]` for `A<6>`, the type a partial
+// specialisation is matched against (#2664). A bound this cannot read stays.
+void fold_array_bounds(Node& type, const target::TargetInfo& ti);
+
 // #2058 (round 2, F1) — [temp.type]/1.3: two non-type arguments are the
 // same when they have the same TYPE and the same value. For a parameter
 // of a fixed integral or enumeration type both arguments are converted

@@ -1154,6 +1154,9 @@ NodePtr walk(const Node& subtree,
         if (NodePtr u = semantics::underlying_type_for(*arg, ti)) return u;
     }
 
+    // `int[L - 1]` with a value for `L` (#2664).
+    if (out->kind == NodeKind::ArrayType) semantics::fold_array_bounds(*out, ti);
+
     // SFINAE detector: a QualifiedName's qualifier slots must contain
     // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {

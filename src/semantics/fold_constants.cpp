@@ -2823,6 +2823,22 @@ std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo
     return std::nullopt;
 }
 
+void fold_array_bounds(Node& type, const target::TargetInfo& ti) {
+    for (const auto& c : type.children)
+        if (c) fold_array_bounds(*c, ti);
+    if (type.kind != NodeKind::ArrayType || type.children.size() < 2 || !type.children[1]
+        || type.children[1]->kind == NodeKind::IntegerLit
+        || tree_has_dependent_name_ref(*type.children[1])) return;
+    if (const auto v = nttp_value(*type.children[1], ti); v && *v > 0) {
+        auto lit = std::make_unique<Node>();
+        lit->kind = NodeKind::IntegerLit;
+        lit->int_value = *v;
+        lit->start_loc = type.children[1]->start_loc;
+        lit->end_loc = type.children[1]->end_loc;
+        type.children[1] = std::move(lit);
+    }
+}
+
 std::optional<target::IntKind> integral_type_kind(const Node& type) {
     const Node* const builtin = nttp_param_builtin(type);
     return builtin ? int_kind_of(*builtin) : std::nullopt;
