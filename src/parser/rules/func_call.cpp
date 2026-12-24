@@ -282,6 +282,28 @@ bool follows_unfolded_template_head(const Node& p, std::size_t i) {
     }
 }
 
+// Does the group hold an operand that no parameter-declaration spells:
+// `(1000)`, `(a + 1)`, `(x, 2)`? `(A)`, `(A* p)`, `(A, B)` and `(As..., ...)` may
+// be the parameters of a function type.
+bool holds_a_computed_argument(const Node* group) {
+    if (!group || (group->kind != NodeKind::ParenExpr
+                   && group->kind != NodeKind::ParenGroup)) return false;
+    const auto computed = [](const Node* a) {
+        return a && is_expr_kind(a->kind) && !is_type_kind(a->kind)
+            && a->kind != NodeKind::FoldExpr && a->kind != NodeKind::PackExpansion
+            && !is_vexing_param_binop(a) && !is_function_param_call(a);
+    };
+    for (const auto& c : group->children) {
+        if (c && c->kind == NodeKind::ArgList) {
+            for (const auto& a : c->children)
+                if (computed(a.get())) return true;
+        } else if (computed(c.get())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // `Expr <tail>` → CallExpr, where `tail` is one of these call shapes:
 //   - empty `ParenGroup` (zero args)
 //   - `ParenGroup{ArgList}` (≥2 args, already grouped by `arg-list`)
@@ -505,6 +527,7 @@ public:
         // intrinsic calls inside other template-arg contexts
         // (`bool_constant<__is_trivially_constructible(T, const
         // T&)>`) keep folding as CallExpr.
+        // `struct S<h(1000)>` has a call: no parameter is a literal.
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Less)
             && i >= 3) {
             const Node* head = peek(p, i, -2);
@@ -512,7 +535,8 @@ public:
             if (head && head->kind == NodeKind::NameRef
                 && class_kw && class_kw->kind == NodeKind::TokenKw
                 && (class_kw->keyword_id == KeywordId::Class
-                     || class_kw->keyword_id == KeywordId::Struct)) {
+                     || class_kw->keyword_id == KeywordId::Struct)
+                && !holds_a_computed_argument(tail)) {
                 return {};
             }
         }

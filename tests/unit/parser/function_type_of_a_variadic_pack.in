@@ -1,0 +1,9 @@
+// `R(As..., ...)` in the list of a partial specialisation is the type of a
+// function with an ellipsis, not a call; `h(2)` is a call.
+namespace n {
+template<class T> struct decay { typedef T type; };
+template<class R, class... As> struct decay<R(As..., ...)> { typedef R (*type)(As......); };
+constexpr int h(int x) { return x; }
+template<int N> struct S {};
+template<> struct S<h(2)> {};
+}

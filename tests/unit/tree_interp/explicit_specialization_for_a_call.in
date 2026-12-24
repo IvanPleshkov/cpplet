@@ -1,0 +1,23 @@
+// `struct S<h(1000)>` has a call for its argument, `struct F<A0(B0)>` a function type.
+constexpr int h(int x) { return x / 100; } template<int N> struct S { int v = 1; };
+template<> struct S<h(1000)> { int v = 42; };
+template<class T> struct F { int v = 1; };
+template<class R, class A> struct F<R(A)> { int v = 2; };
+struct A0 {};
+struct B0 {};
+template<> struct F<A0(B0)> { int v = 3; };
+template<> struct F<A0(B0*, int)> { int v = 4; };
+template<class T> struct D { static constexpr int k = 0; };
+template<class R, class... As> struct D<R(As...)> { static constexpr int k = 1; };
+template<class R, class... As> struct D<R(As..., ...)> { static constexpr int k = 2; };
+template<class R> struct D<R(R (*)(R), long)> { static constexpr int k = 3; };
+int main() {
+    if (D<int(char)>::k != 1) return 60;
+    if (D<int(int (*)(int), long)>::k != 3) return 61;
+    if (D<int(char, ...)>::k != 2) return 62;
+    if (F<int(int)>{}.v != 2) return 50;
+    if (F<A0(B0)>{}.v != 3) return 51;
+    if (F<A0(B0*, int)>{}.v != 4) return 52;
+    if (S<9>{}.v != 1) return 53;
+    return S<10>{}.v;
+}
