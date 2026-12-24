@@ -1,0 +1,38 @@
+// `IL m = IL{a, b}` initialises `m` itself ([dcl.init.general]/16.6.1), so the
+// array lives as long as `m` ([dcl.init.list]/6), not until the end of the
+// declaration. The same for an init-capture and for a reference.
+#include <initializer_list>
+int live = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; }
+    S(const S& o) : id(o.id) { ++live; }
+    ~S() { --live; id = -1; }
+};
+using IL = std::initializer_list<S>;
+struct Rf { const S& a; };
+int sum(IL l) { int k = 0; for (const S& s : l) k = k * 10 + s.id; return k; }
+int main() {
+    { IL m = IL{S(4), S(5)}; if (live != 2 || sum(m) != 45) return 50; }
+    if (live != 0) return 51;
+    { IL m = (IL{S(4), S(5)}); if (live != 2 || sum(m) != 45) return 52; }
+    { IL m(IL{S(4), S(5)}); if (live != 2 || sum(m) != 45) return 53; }
+    { auto m = IL{S(4), S(5)}; if (live != 2 || sum(m) != 45) return 54; }
+    { const IL& m = IL{S(6), S(7)}; if (live != 2 || sum(m) != 67) return 55; }
+    { auto&& m = IL{S(6), S(7)}; if (live != 2 || sum(m) != 67) return 56; }
+    { auto m = {S(6), S(7)}; if (live != 2 || sum(m) != 67) return 57; }
+    if (live != 0) return 58;
+    { auto f = [l = IL{S(6), S(7)}] { return sum(l); }; if (live != 2 || f() != 67) return 59; }
+    { auto f = [r = Rf{S(6)}] { return r.a.id; }; if (live != 1 || f() != 6) return 60; }
+    if (live != 0) return 61;
+    if (IL m = IL{S(1), S(2)}; live != 2 || sum(m) != 12) return 62;
+    if (live != 0) return 63;
+    for (int i = 0; i < 2; ++i) {
+        static IL m = IL{S(8), S(9)};
+        if (live != 2 || sum(m) != 89) return 64;
+    }
+    // a copy of a list does not extend anything
+    { IL a = {S(1)}; IL b = a; if (live != 3 || sum(b) != 1) return 65; }
+    if (live != 2) return 66;
+    return 42;
+}

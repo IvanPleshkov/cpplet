@@ -2279,6 +2279,9 @@ private:
     // construction would overwrite it silently).
     static std::vector<Variable*> extend_aggregate_init_reference_temps(
         const IrNode& init);
+    // [dcl.init.list]/6 — the same for the arrays of the `initializer_list`
+    // objects `init` initialises, a declared one or an init-capture.
+    static std::vector<Variable*> extend_list_init_arrays(const IrNode& init);
     void note_ctor_built_temp(IrNode& root, Variable* v);
     // #1050 B7 / #1184 — THE closer: the ONE place a closed frame's
     // temporaries become destructor calls, so the stamping above and the

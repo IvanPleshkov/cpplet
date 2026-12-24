@@ -80,6 +80,7 @@ static Variable* declared_object_of(const IrNode& node);
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
 static void extend_closure_reference_capture_temps(const IrNode& decl);
+static const IrNode* initializer_of_declared_object(const IrNode& decl);
 static void collect_ref_bound_temps(const IrNode* e, std::vector<Variable*>& out);
 
 // Which temporaries of the innermost full-expression frame the declaration
@@ -91,6 +92,7 @@ void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool stat
     if (!ref_decl) {
         extend_aggregate_reference_member_temps(out, vd);   // #2504
         extend_closure_reference_capture_temps(out);        // #2743
+        if (const IrNode* init = initializer_of_declared_object(out)) (void)extend_list_init_arrays(*init);
         return;
     }
     if (block_locals_.empty()) return;
@@ -4486,6 +4488,68 @@ std::vector<Variable*> Lowerer::extend_aggregate_init_reference_temps(const IrNo
     std::vector<Variable*> marked;
     mark_aggregate_element_temps(&init, nullptr, &marked);
     return marked;
+}
+
+// [dcl.init.list]/6: the array of an `initializer_list` lives as long as the
+// object it initialises, and `IL m = IL{a, b}` initialises `m` itself
+// ([dcl.init.general]/16.6.1). `e` gives the value of that object: the list
+// built in a block of its own, or a conditional or a comma that yields one.
+static void mark_list_array(const IrNode* e, std::vector<Variable*>& marked) {
+    while (e && (e->kind == IrKind::LValueToRValue || e->kind == IrKind::Materialize)
+           && !e->children.empty())
+        e = e->children[0].get();
+    if (!e || !callable_select::is_initializer_list_type(e->type)) return;
+    if (e->kind == IrKind::Ternary && e->children.size() == 3) {
+        mark_list_array(e->children[1].get(), marked);
+        mark_list_array(e->children[2].get(), marked);
+        return;
+    }
+    if (e->kind != IrKind::ExprBlock || e->children.empty() || !e->children.back()) return;
+    const IrNode* tail = e->children.back().get();
+    if (tail->kind == IrKind::LValueToRValue && !tail->children.empty()) tail = tail->children[0].get();
+    if (tail->kind != IrKind::VarRef) return mark_list_array(tail, marked);
+    for (const auto& s : e->children) {
+        if (!s || s->kind != IrKind::ExprStmt || s->children.empty() || !s->children[0]) continue;
+        const IrNode& a = *s->children[0];
+        if (a.kind != IrKind::Assign || a.children.size() != 2 || !a.children[0] || !a.children[1]
+            || a.children[0]->kind != IrKind::FieldAccess || a.children[1]->kind != IrKind::UnaryOp
+            || a.children[1]->un_op != UnOp::AddrOf)
+            continue;
+        const IrNode* list = member_place_root(a.children[0].get());
+        const IrNode* array = member_place_root(a.children[1]->children[0].get());
+        if (list && list->kind == IrKind::VarRef && list->var_ref == tail->var_ref && array
+            && array->kind == IrKind::VarRef && array->var_ref && array->var_ref->type
+            && array->var_ref->type->kind == TypeKind::Array) {
+            array->var_ref->lives_with_declaration = true;
+            marked.push_back(array->var_ref);
+        }
+    }
+}
+
+// `init` initialises such a list, or a closure with init-captures of it (each a
+// variable of its own, [expr.prim.lambda.capture]/6).
+std::vector<Variable*> Lowerer::extend_list_init_arrays(const IrNode& init) {
+    std::vector<Variable*> marked;
+    if (callable_select::is_initializer_list_type(init.type)) {
+        mark_list_array(&init, marked);
+    } else if (init.kind == IrKind::Construct && !init.callee && init.class_ref
+               && class_is_lambda_closure(init.class_ref)) {
+        for (std::size_t k = 0; k < result_lend::construct_arg_count(init); ++k) {
+            const IrNode* c = result_lend::construct_arg(init, k);
+            if (!c) continue;
+            mark_list_array(c, marked);
+            mark_aggregate_element_temps(c, nullptr, &marked);
+        }
+    }
+    return marked;
+}
+// The value the class object of the declaration `decl` is initialised with.
+static const IrNode* initializer_of_declared_object(const IrNode& decl) {
+    const Variable* obj = declared_object_of(decl);
+    if (!obj || !obj->type || obj->type->kind != TypeKind::Struct) return nullptr;
+    const IrNode* vd = declaration_of(decl, obj);
+    return vd && !vd->children.empty() && vd->children.back() && vd->children.back()->type == obj->type
+               ? vd->children.back().get() : nullptr;
 }
 
 static void mark_reference_member_temps(const IrNode& node, const Variable* obj) {
