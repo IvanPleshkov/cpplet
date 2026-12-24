@@ -1,0 +1,44 @@
+// [dcl.init.list]/3.2: the inner list of `: m{{1, 2}}` is no object of the
+// class: it initialises the first element of the aggregate, also where the
+// class has a copy constructor `M(M&)` or a deleted one.
+struct K { int k; K(int x = 7) : k(x) {} K(K& o) : k(o.k + 1) {} };
+struct N { int k; N(int x = 7) : k(x) {} N(const N&) = delete; };
+struct T { bool f = true; };
+template <class C> struct A { C f0; short f1; int f2; };
+template <class C> struct B : A<C> { int g; T h; ~B() {} };
+template <class C> struct E { A<C> a; int g = 4; ~E() {} };
+
+template <class C> bool is(const B<C>& b, int f1, int f2, int g) {
+    return b.f0.k == 7 && b.f1 == f1 && b.f2 == f2 && b.g == g && b.h.f;
+}
+template <class C> bool is(const E<C>& b, int f1, int f2, int g) {
+    return b.a.f0.k == 7 && b.a.f1 == f1 && b.a.f2 == f2 && b.g == g;
+}
+template <class C> struct M { C v; M() : v{ { {}, 25, 26 } } {} };
+template <class C> struct D : C { D() : C{ { {}, 25, 26 } } {} };
+template <class C> struct O { C v; int w; };
+template <class C> struct X { O<C> o; X() : o{ { { {}, 1, 2 } }, 3 } {} };
+template <class C> struct Y { C a[2]; Y() : a{ { { {}, 1, 2 } }, { { {}, 3, 4 }, 5 } } {} };
+struct Z { B<K> v; Z() : v{ { {}, 25 } } {} };
+
+int main() {
+    M<B<K>> m1; if (!is(m1.v, 25, 26, 0)) return 50;
+    M<B<N>> m2; if (!is(m2.v, 25, 26, 0)) return 51;
+    M<E<K>> m3; if (!is(m3.v, 25, 26, 4)) return 52;
+    M<E<N>> m4; if (!is(m4.v, 25, 26, 4)) return 53;
+    D<B<K>> d1; if (!is(d1, 25, 26, 0)) return 54;
+    D<B<N>> d2; if (!is(d2, 25, 26, 0)) return 55;
+    D<E<K>> d3; if (!is(d3, 25, 26, 4)) return 56;
+    D<E<N>> d4; if (!is(d4, 25, 26, 4)) return 57;
+    X<B<K>> x1; if (!is(x1.o.v, 1, 2, 0) || x1.o.w != 3) return 58;
+    X<E<N>> x2; if (!is(x2.o.v, 1, 2, 4) || x2.o.w != 3) return 59;
+    O<B<K>> o1{ { { {}, 25, 26 } }, 9 }; if (!is(o1.v, 25, 26, 0) || o1.w != 9) return 60;
+    O<E<N>>* o2 = new O<E<N>>{ { { {}, 25, 26 } }, 9 }; if (!is(o2->v, 25, 26, 4)) return 61;
+    delete o2;
+    E<N> a[2] = { { { {}, 25, 26 } } }; if (!is(a[0], 25, 26, 4) || !is(a[1], 0, 0, 4)) return 62;
+    Y<E<K>> y1; if (!is(y1.a[0], 1, 2, 4) || !is(y1.a[1], 3, 4, 5)) return 63;
+    Y<B<K>> y2; if (!is(y2.a[0], 1, 2, 0) || !is(y2.a[1], 3, 4, 5)) return 64;
+    Y<B<N>> y3; if (!is(y3.a[0], 1, 2, 0) || !is(y3.a[1], 3, 4, 5)) return 65;
+    Z z; if (!is(z.v, 25, 0, 0)) return 66;
+    return 42;
+}

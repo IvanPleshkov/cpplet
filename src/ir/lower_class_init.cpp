@@ -596,7 +596,7 @@ IrNodePtr Lowerer::build_omitted_element(TypePtr t, const Node& site) {
 
 // See declaration in lower_internal.h.
 bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
-    if (!c) return false;
+    if (!c || list_is_aggregate_elements(c, init_list)) return false;
     if (init_list.children.empty() && empty_list_builds_elements(c)) return false;
     if (class_needs_ctor_call(c, init_list.children.size())) return true;
     // A constructor template is not among the methods before it is used.
