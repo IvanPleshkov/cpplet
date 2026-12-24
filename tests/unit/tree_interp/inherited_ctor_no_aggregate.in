@@ -1,0 +1,31 @@
+// [dcl.init.aggr]/1.1: inherited constructors make a class no aggregate.
+#include <type_traits>
+struct A { int a; A(int x = 1) : a(x) {} };
+struct E {};
+struct D : A { using A::A; };
+struct F : E { using E::E; int v; };
+template <class T> struct G : T { using T::T; int v = 3; };
+struct H : A { using A::a; };
+template <class T> struct J : T { using T::a; };
+static_assert(!std::is_aggregate_v<D>);
+static_assert(!std::is_aggregate_v<F>);
+static_assert(!std::is_aggregate_v<G<A>>);
+static_assert(std::is_aggregate_v<H>);
+static_assert(std::is_aggregate_v<J<A>>);
+struct W { F f; int z; };
+int main() {
+  D d{}; if (d.a != 1) return 50;
+  D e{5}; if (e.a != 5) return 51;
+  G<A> g{6}; if (g.a != 6 || g.v != 3) return 52;
+  G<A> g2; if (g2.a != 1 || g2.v != 3) return 53;
+  F f{}; if (f.v != 0) return 54;
+  F f1 = F(); if (f1.v != 0) return 55;
+  F f2 = f; f2.v = 7; f = f2; if (f.v != 7) return 56;
+  W w{}; if (w.f.v != 0 || w.z != 0) return 57;
+  W w2{f2, 3}; if (w2.f.v != 7 || w2.z != 3) return 58;
+  W w3{{}, 4}; if (w3.f.v != 0 || w3.z != 4) return 59;
+  H h{{4}}; if (h.a != 4) return 60;
+  J<A> j{A(4)}; if (j.a != 4) return 61;
+  D arr[2] = {1, {2}}; if (arr[0].a != 1 || arr[1].a != 2) return 62;
+  return 42;
+}

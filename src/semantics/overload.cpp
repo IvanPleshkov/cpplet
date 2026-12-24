@@ -2374,8 +2374,14 @@ int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
 //     or not (a tie is ambiguous — ill-formed — or not provable).
 // #3109 — with `st`, an inherited constructor entry registered from a
 // class-template PATTERN denotes the named base instance's constructors.
+// `complete` becomes false when a base whose constructors `cls` inherits
+// cannot be read: the set then proves no conversion impossible.
 std::vector<const Declaration*> class_constructor_candidates(
-    const Declaration& cls, SymbolTable* st = nullptr, int depth = 0);
+    const Declaration& cls, SymbolTable* st = nullptr, int depth = 0,
+    bool* complete = nullptr);
+void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
+                                        const Declaration& cls, SymbolTable& st,
+                                        std::size_t arg_count);
 
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Node& arg_type,
@@ -6051,8 +6057,75 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry);
 
+// The direct base of `cls` whose constructors the using-declaration `ud`
+// names, or null: its qualifier is the base's name, an alias of it, or its
+// injected-class-name (`using basic_string::basic_string;` with a base
+// `std::string`). `Lowerer::inherited_ctor_base` is the IR's reader.
+const Declaration* inherited_ctor_base_class(const Declaration& cls, const Node& ud,
+                                             const Scope* body, SymbolTable& st) {
+    const Node* path = ud.children.empty() ? nullptr : ud.children[0].get();
+    if (!path || path->kind != NodeKind::QualifiedName || path->children.size() < 2)
+        return nullptr;
+    NodePtr prefix = deep_copy(*path);
+    prefix->children.pop_back();
+    const Node* qualifier = prefix->children.size() == 1 ? prefix->children[0].get()
+                                                         : prefix.get();
+    if (!qualifier) return nullptr;
+    const Node* const last = prefix->children.back().get();
+    const InstanceRegistry* registry = st.instance_registry();
+    const Declaration* named = class_instance_for_type(*qualifier, st, body, registry);
+    const Declaration* found = nullptr;
+    for (const Declaration* base : concrete_member_bases(&cls, st, registry)) {
+        if (!base || base->template_decl_node) continue;
+        if (base == named) return base;
+        std::string_view leaf = base->name;   // `n::A<int>`
+        leaf = leaf.substr(0, leaf.find('<'));
+        if (const std::size_t colons = leaf.rfind("::"); colons != std::string_view::npos)
+            leaf.remove_prefix(colons + 2);
+        if ((named && !named->template_decl_node)
+            || !last || last->kind != NodeKind::NameRef || leaf != last->text)
+            continue;
+        if (found) return nullptr;
+        found = base;
+    }
+    return found;
+}
+
+// Adds the constructors `cls` inherits that `body` holds no entry for: the
+// scope builder files the ones the named base itself declares, not those the
+// base inherits (`struct M : A { using A::A; }; struct G : M { using M::M;
+// };`), nor those of a base named through an alias. False when a base is
+// not found.
+bool add_inherited_constructors(std::vector<const Declaration*>& out,
+                                const Declaration& cls, const Scope* body,
+                                SymbolTable& st, int depth) {
+    const Node* node = cls.template_decl_node ? nullptr : semantics::class_body_of(&cls);
+    if (!node) return true;
+    bool complete = true;
+    for (const auto& member : node->children) {
+        if (!member || !ast_helpers::using_names_constructors(*member)) continue;
+        const Declaration* base =
+            depth < 16 ? inherited_ctor_base_class(cls, *member, body, st) : nullptr;
+        if (!base) {
+            complete = false;
+            continue;
+        }
+        for (const Declaration* e : class_constructor_candidates(*base, &st, depth + 1,
+                                                                 &complete))
+            if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+    }
+    // A primary's entries stood in for an instance that is read now.
+    if (complete)
+        out.erase(std::remove_if(out.begin(), out.end(), [&](const Declaration* d) {
+            const Declaration* owner =
+                d->owning_scope && d->owning_scope != body ? d->owning_scope->owning_decl : nullptr;
+            return owner && owner->template_decl_node;
+        }), out.end());
+    return complete;
+}
+
 std::vector<const Declaration*> class_constructor_candidates(
-        const Declaration& cls, SymbolTable* st, int depth) {
+        const Declaration& cls, SymbolTable* st, int depth, bool* complete) {
     std::vector<Declaration*> raw;
     const Scope* body = cls.introduced_scope;
     if (body && body->kind == ScopeKind::TemplateParams)
@@ -6117,6 +6190,12 @@ std::vector<const Declaration*> class_constructor_candidates(
     for (const Declaration* e : mapped) {
         if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     }
+    if (st && !add_inherited_constructors(out, cls, body, *st, depth) && complete)
+        *complete = false;
+    // [namespace.udecl]/14, at every level of a chain; the caller, who knows
+    // the arguments, asks for the class itself.
+    if (st && depth > 0)
+        drop_inherited_ctors_hidden_by_own(out, cls, *st, static_cast<std::size_t>(-1));
     return out;
 }
 
@@ -10693,7 +10772,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
-    const std::vector<const Declaration*> ctors = class_constructor_candidates(*cls, &st);
+    bool complete = true;
+    std::vector<const Declaration*> ctors =
+        class_constructor_candidates(*cls, &st, 0, &complete);
+    if (!complete) return unknown;
+    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, list.children.size());
+    const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        return d->owning_scope != cls->introduced_scope;
+    });
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
     for (const Declaration* ctor : ctors) {
@@ -10725,6 +10811,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
     ListConversion result;
     if (probe.ambiguous || ((!pick.concrete && !pick.template_decl)
                             && probe.viable > 0)) {
+        // [over.match.best.general]/2.7 is the constructor picker's.
+        if (inherits) return unknown;
         result.rank = kRankUserConversion;
         result.error = "ambiguous constructor in a braced argument";
         return result;
@@ -10773,9 +10861,17 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     ListConversion result;
     const Declaration* cls = class_decl_for_type(target, st, target_scope, registry);
     if (!cls || !cls->introduced_scope) { result.known = false; return result; }
-    std::vector<const Declaration*> ctors;
-    for (const Declaration* d : class_constructor_candidates(*cls, &st))
-        if (!d->is_explicit) ctors.push_back(d);
+    bool complete = true;
+    std::vector<const Declaration*> ctors =
+        class_constructor_candidates(*cls, &st, 0, &complete);
+    if (!complete) { result.known = false; return result; }
+    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, 1);
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(),
+                               [](const Declaration* d) { return d->is_explicit; }),
+                ctors.end());
+    const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        return d->owning_scope != cls->introduced_scope;
+    });
     std::vector<const Node*> args{&arg};
     PickProbe probe;
     PickResult pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
@@ -10783,6 +10879,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     const Declaration* winner = pick.concrete ? pick.concrete : pick.template_decl;
     if (!winner) {
         if (probe.viable > 0) {
+            if (inherits) { result.known = false; return result; }
             result.rank = kRankUserConversion;
             result.error = "ambiguous conversion in a braced argument";
         }

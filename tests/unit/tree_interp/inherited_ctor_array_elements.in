@@ -1,0 +1,42 @@
+// Array elements, braced arguments and braced lists of a class that inherits
+// constructors through two levels, an alias of the base or a template.
+struct A { int v; A(int x) : v(x) {} explicit A(char*) : v(-1) {} A(int a, int b) : v(a * 10 + b) {} };
+struct M : A { using A::A; };
+struct G : M { using M::M; int z = 3; };
+using AL = A;
+struct X : AL { using AL::AL; int q = 2; };
+namespace n { struct N : A { using A::A; }; template <class T> struct P { T p; P(T x) : p(x) {} P(T x, T y) : p(x + y) {} }; }
+struct Y : n::N { using n::N::N; };
+using PI = n::P<int>;
+struct Inj : PI { using P::P; int z = 1; };
+template <class T> struct TM : n::P<T> { using n::P<T>::P; TM(int, int, int) : n::P<T>(T(7)) {} };
+template <class B> struct K : B { using B::B; };
+struct Own : M { using M::M; Own(int x) : M(x, x) {} };
+struct Pair { G g[2]; };
+
+const G carr[2] = {1, 2};
+G garr[] = {4, {5, 6}};
+Pair pair = {{6, 7}};
+struct CA { int v; constexpr CA(int x) : v(x) {} };
+struct CM : CA { using CA::CA; };
+struct CG : CM { using CM::CM; };
+constexpr CG ca[2] = {1, 2};
+static_assert(ca[1].v == 2);
+
+int f(G g) { return g.v; }
+int f(...) { return -5; }
+int h(const X& x) { return x.v; }
+int o(Own x) { return x.v; }
+
+int main() {
+    if (carr[1].v != 2 || carr[1].z != 3 || garr[1].v != 56 || pair.g[1].v != 7) return 50;
+    G a[] = {1, 2, {3, 4}}; if (a[1].v != 2 || a[2].v != 34 || a[2].z != 3) return 51;
+    X b[2] = {5, {6, 7}}; if (b[0].v != 5 || b[1].v != 67 || b[1].q != 2) return 52;
+    Y c[1] = {{8, 9}}; if (c[0].v != 89) return 53;
+    Inj i[2] = {3, {4, 5}}; if (i[0].p != 3 || i[1].p != 9 || i[1].z != 1) return 54;
+    K<TM<int>> k[3] = {1, {2, 3}, {1, 1, 1}}; if (k[0].p != 1 || k[1].p != 5 || k[2].p != 7) return 55;
+    Own w[2] = {2, {3, 4}}; if (w[0].v != 22 || w[1].v != 34) return 56;
+    if (f(3) != 3 || f({4, 5}) != 45 || h(6) != 6 || h({7, 8}) != 78 || o(1) != 11 || o({1, 2}) != 12) return 57;
+    G g{1, 2}; G j = {3, 4}; if (g.v != 12 || j.v != 34) return 58;
+    return 42;
+}

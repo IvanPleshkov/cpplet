@@ -5753,7 +5753,8 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
         for (Class* b : c->bases) {
             // #1037 — `nm->text` is the name as written in
             // `using Base::Base;`.
-            if (!b || !base_named(b->leaf, nm->text)) continue;
+            if (!b || (!base_named(b->leaf, nm->text) && injected_name(*b) != nm->text))
+                continue;
             if (base) return nullptr;  // two candidates → none
             base = b;
         }

@@ -157,6 +157,8 @@ bool has_no_declared_ctor(const Node& class_body) {
             continue;
         }
         if (is_ctor_node(*probe)) return false;
+        // An inherited constructor counts as well ([dcl.init.aggr]/1.1).
+        if (ast_helpers::using_names_constructors(*probe)) return false;
     }
     return true;
 }
