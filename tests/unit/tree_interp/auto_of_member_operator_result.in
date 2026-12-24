@@ -1,0 +1,61 @@
+// `auto x = b[0]` where an operator of a class template returns a type nested in it: the
+// instance's own type, for a value parameter, a type parameter and a base (#1907).
+template <int N> struct Bits {
+  struct ref {
+    bool v;
+    operator bool() const { return v; }
+    bool operator~() const { return !v; }
+    bool operator!() const { return v; }
+    int size() const { return N; }
+  };
+  enum kind { last = N };
+  template <class T> struct cell { T v[N]; };
+  using alias = ref;
+  bool d = false;
+  ref operator[](int) { return {d}; }
+  ref operator+(int) { return {!d}; }
+  ref operator*() { return {d}; }
+  alias operator-(int) { return {d}; }
+  kind operator()(int) { return last; }
+  cell<char> operator<<(int) { return {}; }
+};
+template <class T> struct Typed {
+  struct ref { T v[3]; };
+  ref r;
+  ref& operator[](int) { return r; }
+  ref operator++(int) { return r; }
+};
+struct Derived : Bits<4> {};
+template <class T> struct Of : Bits<sizeof(T)> {};
+int over(Bits<3>::kind) { return 1; }
+int over(int) { return 2; }
+
+int main() {
+  Bits<3> b;
+  b.d = true;
+  bool x = ~b[1];
+  if (x) return 50;
+  auto r = b[0];
+  if (~r || !r != true || r.size() != 3) return 51;
+  auto p = b + 1;
+  if (p.v || (b + 1).size() != 3) return 52;
+  auto s = *b;
+  if (!s.v || (b - 1).size() != 3) return 53;
+  auto a = b - 1;
+  if (a.size() != 3) return 54;
+  auto k = b(0);
+  if (over(k) != 1 || over(b(0)) != 1 || k != 3) return 55;
+  auto c = b << 1;
+  if (sizeof(c) != 3 || sizeof(b << 1) != 3) return 56;
+  Typed<short> t;
+  auto& tr = t[0];
+  auto tv = t[0];
+  auto tp = t++;
+  if (&tr != &t.r || sizeof(tr) != 6 || sizeof(tv) != 6 || sizeof(tp) != 6) return 57;
+  Derived d;
+  Of<short> o;
+  auto dr = d[0];
+  auto fr = o[0];
+  if (dr.size() != 4 || fr.size() != 2) return 58;
+  return 42;
+}

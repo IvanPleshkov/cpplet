@@ -2117,7 +2117,9 @@ void rebind_nested_class_names(Node& n,
                            -> const Declaration* {
         if (!v) return nullptr;
         for (Declaration* d : *v) {
-            if (d && d->kind == DeclKind::Type && d->introduced_scope) {
+            if (d && d->kind == DeclKind::Type
+                && (d->introduced_scope
+                    || (d->ast_node && d->ast_node->kind == NodeKind::EnumDecl))) {
                 return d;
             }
         }
@@ -2128,6 +2130,7 @@ void rebind_nested_class_names(Node& n,
         if (const Declaration* inst =
                 nested_type(instance_class_scope.find_direct(n.text))) {
             n.resolved_decl = inst;
+            n.is_dependent = false;   // the instance's own class
         }
     }
     for (auto& c : n.children) {
@@ -2482,13 +2485,16 @@ NodePtr substitute_member_ret(const Declaration& member,
         for (std::size_t k = 0;
              k < params.children.size() && k < targs.children.size(); ++k) {
             const Node& p = *params.children[k];
-            const Node* pname = nullptr;
-            if (p.kind == NodeKind::TemplateTypeParam
-                && !p.children.empty()
-                && p.children[0]->kind == NodeKind::NameRef) {
-                pname = p.children[0].get();
-            }
+            const Node* pname = p.kind == NodeKind::TemplateTypeParam
+                    || p.kind == NodeKind::TemplateNonTypeParam
+                ? ast_helpers::template_param_name_node(p) : nullptr;
             if (!pname) continue;
+            if (p.is_pack) {   // the last one: it takes the rest
+                auto& pack = pack_mapping[pname->text];
+                for (std::size_t a = k; a < targs.children.size(); ++a)
+                    pack.push_back(targs.children[a].get());
+                break;
+            }
             mapping[pname->text] = targs.children[k].get();
         }
     }
