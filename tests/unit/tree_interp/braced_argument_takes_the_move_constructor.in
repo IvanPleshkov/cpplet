@@ -4,6 +4,7 @@
 int live = 0;
 struct K { int k; K(int a = 9) : k(a) { ++live; } K(const K& o) : k(o.k) { ++live; } ~K() { --live; } };
 class T { int p = 3; public: K c; int y; T(K k = 2, int b = 5) : c(k), y(b) {} int g() const { return p; } };
+struct Ag { K f[2]; int y; };   // an aggregate is built from the list itself, braces left out
 struct Q { int q; Q(int a, int b = 3) : q(a * 10 + b) {} Q() : q(5) {} };
 struct U : Q { using Q::Q; int y = 4; };
 template<class X> struct TV { virtual int f() { return 1; } X y = 4; };
@@ -17,6 +18,7 @@ int main() {
     U u[2] = {{U{}}, {U(1, 2)}}; if (u[0].q != 5 || u[1].q != 12 || u[1].y != 4) return 55;
     if (f({U{}}) != 5 || r().c.k != 8) return 56;
     TV<int>* v = new TV<int>({}); if (v->f() + v->y != 5) return 57; delete v;
+    { Ag g({1}); Ag h({{4}, 6}); if (g.f[0].k != 1 || g.f[1].k != 9 || h.f[0].k != 4 || h.f[1].k != 9 || h.y != 6 || live != 4) return 59; }
     if (live != 0) return 58;
     return 42;
 }
