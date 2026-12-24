@@ -9861,28 +9861,50 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // `basic_string_view(nullptr_t)` and rejected a program
             // that never names `unsetenv` ([basic.lookup]/1: a name in
             // a declaration is looked up where the declaration is).
-            // The pin wins only when it is a NAMESPACE-scope,
-            // non-template class and the use-site hit lives in another
-            // scope — a different entity by construction. A redeclared
-            // class (same scope), a class nested in a class or a block
-            // (whose pin may be a pattern's in an instantiated body),
-            // an alias hop, and a use-site miss keep today's answer.
-            if (!res_pinned && base->kind == NodeKind::NameRef
-                && chased_class && base->resolved_decl == chased_class
-                && !chased_class->is_template && chased_class->owning_scope
-                && (chased_class->owning_scope->kind == ScopeKind::Namespace
-                    || chased_class->owning_scope->kind == ScopeKind::Global)
-                && res.found_any() && !res.is_ambiguous) {
-                bool other_entity = false;
-                for (const Declaration* d : res.candidates) {
-                    if (d && d->owning_scope != chased_class->owning_scope) {
-                        other_entity = true;
-                        break;
-                    }
+            // The pin wins only when it is a non-template class at
+            // namespace scope or nested in classes that are no templates
+            // (`ref at(int);` in `struct BS { struct ref …; }`, #2758),
+            // and the use-site hit lives in another scope — a different
+            // entity by construction. A redeclared class (same scope), a
+            // class nested in a template or a block (whose pin may be a
+            // pattern's in an instantiated body), an alias hop, and a
+            // use-site miss keep today's answer. A template-id is read by
+            // the pin of its head (`Kt<3> k();` with a member template
+            // `Kt` beside a namespace-scope one).
+            const auto written_in_concrete_scope = [](const Declaration& d) {
+                const Scope* sc = d.owning_scope;
+                for (; sc && sc->kind == ScopeKind::Class; sc = sc->parent) {
+                    if (!sc->owning_decl || sc->owning_decl->is_template) return false;
                 }
-                if (other_entity) {
+                return sc && (sc->kind == ScopeKind::Namespace || sc->kind == ScopeKind::Global);
+            };
+            if (!res_pinned || base->kind == NodeKind::TemplateId) {
+                const Declaration* pinned = nullptr;
+                if (base->kind == NodeKind::NameRef && chased_class
+                    && base->resolved_decl == chased_class && !chased_class->is_template) {
+                    pinned = chased_class;
+                } else if (base->kind == NodeKind::TemplateId && !base->children.empty()
+                           && base->children[0] && base->children[0]->resolved_decl
+                           && base->children[0]->resolved_decl->is_template) {
+                    pinned = base->children[0]->resolved_decl;
+                }
+                const bool member_template = pinned && pinned->is_template
+                    && pinned->owning_scope && pinned->owning_scope->kind == ScopeKind::Class;
+                const bool other_entity = pinned && written_in_concrete_scope(*pinned)
+                    && !res.is_ambiguous
+                    && (res.found_any() || member_template)
+                    && std::all_of(res.candidates.begin(), res.candidates.end(),
+                                   [&](const Declaration* d) {
+                                       return d && d->owning_scope != pinned->owning_scope;
+                                   });
+                if (other_entity && pinned->is_template) {
+                    pinned = class_instance_for_type(*base, st, pinned->owning_scope, registry);
+                    // No instance yet: never one of a namesake.
+                    if (member_template && (!pinned || pinned->is_template)) return nullptr;
+                }
+                if (other_entity && pinned && !pinned->is_template) {
                     res = LookupResult{};
-                    res.candidates.push_back(chased_class);
+                    res.candidates.push_back(pinned);
                     res_pinned = true;
                 }
             }

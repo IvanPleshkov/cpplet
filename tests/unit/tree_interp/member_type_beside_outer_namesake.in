@@ -1,0 +1,48 @@
+// The type of an object is the one its declaration names, not a namesake visible where it
+// is used: `ref at(int);` in a class with a member class `ref`, with another `ref` outside
+// (#2758). A member class template too.
+struct ref { int g() const { return 1; } };
+template <int N> struct Kt { int get() const { return 1; } };
+struct Plain {
+  struct ref { bool v; long long g() const { return v ? 5 : 6; } };
+  ref m{true};
+  ref at(int) { return {true}; }
+};
+struct TO {
+  template <int N> struct Kt { long long pad; long long get() const { return 9; } };
+  using K = Kt<4>;
+  Kt<3> m;
+  Kt<3> k() const { return {}; }
+  K al() const { return {}; }
+  static Kt<3> s() { return {}; }
+};
+template <class U> struct TT {
+  template <int N> struct Kt { long long pad; long long get() const { return 8; } };
+  Kt<3> k() const { return {}; }
+};
+int ov(Kt<3>) { return 1; }
+int ov(TO::Kt<3>) { return 2; }
+
+int main() {
+  Plain b;
+  auto x = b.at(0).g();
+  auto y = b.m.g();
+  if (sizeof(x) != 8 || x != 5 || sizeof(y) != 8 || y != 5) return 50;
+  TO o{};
+  Kt<3> z;
+  auto a = o.k().get();
+  auto k = o.k();
+  auto c = k.get();
+  if (sizeof(a) != 8 || a != 9 || sizeof(c) != 8 || c != 9) return 51;
+  auto d = o.m.get();
+  auto e = o.al().get();
+  auto f = TO::s().get();
+  if (sizeof(d) != 8 || d != 9 || sizeof(e) != 8 || e != 9 || sizeof(f) != 8 || f != 9) return 52;
+  TT<int> t;
+  auto g = t.k();
+  auto h = g.get();
+  if (sizeof(h) != 8 || h != 8) return 53;
+  auto w = z.get();
+  if (sizeof(w) != 4 || w != 1 || ov(o.k()) != 2 || ov(z) != 1) return 54;
+  return 42;
+}
