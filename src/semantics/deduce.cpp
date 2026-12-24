@@ -12505,10 +12505,12 @@ bool deduce_pattern(const Node& pattern,
     if (pattern.kind == NodeKind::ArrayType) {
         if (arg.kind != NodeKind::ArrayType) return false;
         if (pattern.children.empty() || arg.children.empty()) return false;
-        // Element type.
+        // Element type, matched structurally as a pointee is: `T (&)[N]`
+        // against `int[2][3]` binds T to `int[3]`.
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
                              type_param_names, mapping, owned_storage, ti,
-                             /*arg_is_lvalue=*/false, strict_partial_spec)) {
+                             /*arg_is_lvalue=*/false, strict_partial_spec,
+                             /*under_reference=*/true, pack_mapping)) {
             return false;
         }
         // In strict partial-spec mode, an unbounded pattern (`T[]`)

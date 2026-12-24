@@ -1,0 +1,22 @@
+// `T (&)[N]` against `int[2][3]` deduces `T` = `int[3]` ([temp.deduct.type]).
+#include <type_traits>
+struct F { template<class T, unsigned long N> constexpr int operator()(T (&)[N]) const { return N * 100 + sizeof(T); } };
+struct G { template<class T, unsigned long N, unsigned long M> constexpr int operator()(T (&)[N][M]) const { return N * 10 + M; } };
+template<class T, unsigned long N> int free_fn(T (&t)[N]) { return static_cast<int>(N * 100 + sizeof(t[0])); }
+template<class T, class U> void exchange(T& a, U& b) { T c = a; a = b; b = c; }
+struct Swap {
+    template<class T, unsigned long N> void operator()(T (&a)[N], T (&b)[N]) const { for (unsigned long i = 0; i < N; ++i) (*this)(a[i], b[i]); }
+    void operator()(int& a, int& b) const { exchange(a, b); }
+};
+template<class T> concept C = requires(const F& f, T& t) { f(t); };
+int main() {
+    int a[2][3] = {{1, 2, 3}, {4, 5, 6}}, b[2][3] = {{7, 8, 9}, {10, 11, 12}};
+    if (F{}(a) != 200 + sizeof(int[3])) return 50;
+    if (G{}(a) != 23) return 51;
+    if (free_fn(a) != 200 + sizeof(int[3])) return 52;
+    if (!std::is_invocable_v<F, int(&)[2][3]> || !std::is_invocable_v<F&, const int(&)[2][3]> || std::is_invocable_v<F, int*>) return 53;
+    if (!C<int[2][3]> || !C<int[2][3][4]> || C<int>) return 54;
+    Swap{}(a, b);
+    if (a[1][2] != 12 || b[0][0] != 1) return 55;
+    return 42;
+}
