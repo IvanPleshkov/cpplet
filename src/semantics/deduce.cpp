@@ -2937,7 +2937,7 @@ static bool c6f4b_any_dependent(const Node& t) {
     return false;
 }
 
-static void c6f4b_append_shape(const Node& t, std::string& out) {
+void append_node_shape(const Node& t, std::string& out) {
     out += std::to_string(static_cast<int>(t.kind));
     out += ',';
     out += std::to_string(static_cast<int>(t.keyword_id));
@@ -2953,7 +2953,7 @@ static void c6f4b_append_shape(const Node& t, std::string& out) {
     out += t.text;
     out += '(';
     for (const auto& c : t.children) {
-        if (c) c6f4b_append_shape(*c, out);
+        if (c) append_node_shape(*c, out);
         else out += '-';
         out += ';';
     }
@@ -3101,6 +3101,7 @@ void reset_deduce_process_state() {
     memo.answers.clear();
     memo.st = nullptr;
     nonmember_operator_memos().clear();
+    clear_satisfaction_cache();
 }
 
 // w118 (#2136) — see deduce.h.
@@ -4366,7 +4367,10 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // the same specifier through the entity it declares, and recursed
     // until the stack overflowed. Answer "unknown" to the inner ask; the
     // outer one goes on to its other sources (the earlier declaration).
-    if (decltype_type_in_progress(decltype_expr)) return nullptr;
+    if (decltype_type_in_progress(decltype_expr)) {
+        note_cut_evaluation();
+        return nullptr;
+    }
     const DecltypeInProgressScope in_progress(decltype_expr);
     // The operand EXACTLY as written. The parentheses are not noise:
     // `decltype((x))` is `int&` where `decltype(x)` is `int`
@@ -8152,7 +8156,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     memo_key += std::to_string(
                         registry ? registry->entries().size() : 0);
                     memo_key += '|';
-                    c6f4b_append_shape(callee_n, memo_key);
+                    append_node_shape(callee_n, memo_key);
                     for (const auto& c : expr.children[1]->children) {
                         if (!c) { memo_ok = false; continue; }
                         if (c6f4b_any_dependent(*c)) {
@@ -8170,7 +8174,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                         *c, *at, st, scope)
                                         ? 'L' : 'R';
                         memo_key += std::to_string(static_cast<int>(c->kind));
-                        c6f4b_append_shape(*at, memo_key);
+                        append_node_shape(*at, memo_key);
                     }
                     if (dependent_call) var = nullptr;
                 }

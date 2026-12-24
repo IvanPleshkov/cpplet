@@ -112,6 +112,15 @@ ConstraintResult evaluate_associated_constraints(
 
 // Is `tid`, with its arguments put in, a class template-id whose constraints
 // are not satisfied? It names no type ([temp.names]/8). False when undecided.
+// The satisfaction of a concept for given arguments is asked many times
+// ([temp.constr.atomic]/3: it is the same everywhere). A decided answer is
+// kept until a class or function is instantiated or the next pass begins.
+void clear_satisfaction_cache();
+
+// An evaluation that needed its own result was cut short: what is
+// being computed around it is no answer to keep.
+void note_cut_evaluation();
+
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
 
 // #1518 — is a DECIDED "not satisfied" for `c` under this mapping a PROOF,

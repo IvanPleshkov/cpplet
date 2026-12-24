@@ -27,6 +27,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -909,6 +911,89 @@ std::size_t requirement_extent(const Node& body, std::size_t i) {
 
 namespace {
 
+struct SatisfactionCache {
+    const SymbolTable* st = nullptr;
+    std::size_t instances = 0;
+    std::unordered_map<std::string, bool> satisfied;
+};
+
+SatisfactionCache& satisfaction_cache() {
+    static thread_local SatisfactionCache cache;
+    return cache;
+}
+
+thread_local long g_cut_evaluations = 0;
+
+// Is `n` a type whose names are all bound to their declarations?
+bool every_name_is_bound(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::TemplateId:
+        case NodeKind::TemplateArgList:
+        case NodeKind::QualifiedName:
+        case NodeKind::IntegerLit:
+        case NodeKind::BoolLit:
+            break;
+        default:
+            return false;
+    }
+    if (n.kind == NodeKind::QualifiedName && n.resolved_decl) return true;
+    if (n.kind == NodeKind::NameRef && !n.resolved_decl) return false;
+    return std::all_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return !c || every_name_is_bound(*c); });
+}
+
+std::size_t registry_size(const SymbolTable& st) {
+    const InstanceRegistry* registry = st.instance_registry();
+    return registry ? registry->entries().size() : 0;
+}
+
+// What the satisfaction of the concept `cd` depends on; empty when an
+// argument is dependent.
+std::string satisfaction_key(const Declaration& cd, const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& packs, SymbolTable& st,
+                             const Scope* scope) {
+    SatisfactionCache& cache = satisfaction_cache();
+    const std::size_t instances = registry_size(st);
+    if (cache.st != &st || cache.instances != instances) {
+        cache.satisfied.clear();
+        cache.st = &st;
+        cache.instances = instances;
+    }
+    std::vector<std::string> parts;
+    // Satisfaction does not depend on the place that asks; a name still to
+    // be looked up does.
+    bool closed = true;
+    const auto add = [&](std::string_view name, const Node* arg) {
+        if (!arg || tree_has_dependent_name_ref(*arg)) return false;
+        closed = closed && every_name_is_bound(*arg);
+        std::string part(name);
+        part += '=';
+        append_node_shape(*arg, part);
+        parts.push_back(std::move(part));
+        return true;
+    };
+    for (const auto& [name, arg] : mapping) {
+        if (!add(name, arg)) return {};
+    }
+    for (const auto& [name, args] : packs) {
+        parts.push_back(std::string(name) + "...");
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (!add(std::string(name) + std::to_string(i), args[i])) return {};
+        }
+    }
+    std::sort(parts.begin(), parts.end());
+    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(&cd)) + '|'
+        + std::to_string(reinterpret_cast<std::uintptr_t>(closed ? nullptr : scope));
+    for (const std::string& part : parts) key += '|' + part;
+    return key;
+}
+
 ConstraintResult eval_concept_id(const Node& tid,
                                    const SubstitutionMap& mapping,
                                    const SubstitutionPackMap& pack_mapping,
@@ -927,12 +1012,29 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope)) {
         return {false, &tid};
     }
+    const std::string key = satisfaction_key(*cd, inner_mapping, inner_packs, st, scope);
+    if (!key.empty()) {
+        const auto& known = satisfaction_cache().satisfied;
+        const auto hit = known.find(key);
+        if (hit != known.end()) return {hit->second, hit->second ? nullptr : &tid, false};
+    }
     // A concept whose satisfaction depends on itself has no value.
     static thread_local int depth = 0;
-    if (depth >= 200) return {true, nullptr, true};
+    if (depth >= 200) {
+        note_cut_evaluation();
+        return {true, nullptr, true};
+    }
+    const long cuts = g_cut_evaluations;
+    const std::size_t instances = satisfaction_cache().instances;
     ++depth;
     const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
     --depth;
+    SatisfactionCache& cache = satisfaction_cache();
+    if (!key.empty() && !result.undecided && cuts == g_cut_evaluations
+        && cache.st == &st && cache.instances == instances
+        && registry_size(st) == instances) {
+        cache.satisfied.emplace(key, result.satisfied);
+    }
     return result;
 }
 
@@ -4298,6 +4400,14 @@ bool constexpr_call_atom_verdict(const Node& call, const Node& atom,
     return true;
 }
 }  // namespace
+
+void clear_satisfaction_cache() {
+    satisfaction_cache() = SatisfactionCache{};
+}
+
+void note_cut_evaluation() {
+    ++g_cut_evaluations;
+}
 
 ConstraintResult evaluate_associated_constraints(
         const AssociatedConstraints& c, const SubstitutionMap& mapping,

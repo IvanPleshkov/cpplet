@@ -24,6 +24,7 @@
 #include "semantics/merge_program.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
+#include "semantics/constraint.h"
 #include "semantics/deduce.h"
 #include "semantics/value_category.h"
 #include "semantics/desugar_range_for.h"
@@ -1252,6 +1253,7 @@ int Compiler::run_pipeline(Stage stop) {
     // AST and return from `run_pipeline` immediately.
     #define STEP(NAME, ...) \
         do { \
+            clear_satisfaction_cache(); \
             timed((NAME), [&] { __VA_ARGS__; }); \
             if (want_stop((NAME))) return finish_ast_dump(); \
         } while (0)

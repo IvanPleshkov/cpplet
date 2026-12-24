@@ -541,6 +541,10 @@ NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
 // `run_pipeline`, beside the other process-state resets.
 void reset_deduce_process_state();
 
+// Appends the structure of `t` to `out`: kinds, names, values and the
+// declarations the names are pinned to. Equal strings, equal trees.
+void append_node_shape(const Node& t, std::string& out);
+
 // The class Declaration a TYPE node names, after peeling reference /
 // cv wrappers and any alias chain: a plain / qualified name resolves
 // through its `resolved_decl` (else ordinary lookup), a `TemplateId`
