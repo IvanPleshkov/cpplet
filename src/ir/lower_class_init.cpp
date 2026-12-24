@@ -7361,7 +7361,9 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
         brace_elems, /*arg_is_const=*/nullptr, veto, &tied, brace1_kinds,
         /*list_of_one_list=*/args_holder.kind == NodeKind::InitList
-            && brace_elems && brace_elems->size() == 1 && (*brace_elems)[0] > 1);
+            && brace_elems && brace_elems->size() == 1
+            && ((*brace_elems)[0] > 1
+                || (brace1_kinds && (*brace1_kinds)[0] == callable_select::Brace1Elem::BracedList)));
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the

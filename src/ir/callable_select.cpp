@@ -3276,6 +3276,31 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                           arg_is_const, veto,
                                           standard_orderings);
         };
+        // [over.ics.rank]/3.2.3 for a braced argument: the object made of the list is an
+        // rvalue, `X&&` takes it before `const X&`.
+        auto list_binding_better = [&](const Scored& a, const Scored& b) {
+            if (a.per_arg != b.per_arg) return false;
+            bool better = false;
+            for (std::size_t i = 0; i < arg_types.size(); ++i) {
+                const std::size_t p = i + 1;
+                if (p >= a.fn->params.size() || p >= b.fn->params.size()
+                    || !a.fn->params[p] || !b.fn->params[p])
+                    return false;
+                const TypePtr pa = a.fn->params[p]->type, pb = b.fn->params[p]->type;
+                if (pa == pb && pa) continue;
+                const bool list = (arg_brace_elems && i < arg_brace_elems->size()
+                                   && (*arg_brace_elems)[i] > 0)
+                    || (brace1_elems && i < brace1_elems->size()
+                        && (*brace1_elems)[i] == Brace1Elem::NoElement);
+                if (!list || !pa || !pb || pa->kind != TypeKind::Reference
+                    || pb->kind != TypeKind::Reference || pa->pointee != pb->pointee
+                    || !param_is_rvalue_ref(*a.fn->params[p])
+                    || param_is_rvalue_ref(*b.fn->params[p]))
+                    return false;
+                better = true;
+            }
+            return better;
+        };
         auto same_ir_params = [&](const Scored& a, const Scored& b) {
             if (a.per_arg != b.per_arg) return false;
             for (std::size_t i = 0; i < arg_types.size(); ++i) {
@@ -3309,7 +3334,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             bool beats_all = true;
             for (const Scored* b : tied) {
                 if (a == b) continue;
-                if (own_beats_inherited(*a, *b) || better_binding(*a, *b)) continue;
+                if (own_beats_inherited(*a, *b) || better_binding(*a, *b)
+                    || list_binding_better(*a, *b))
+                    continue;
                 if (!stands_for(*a, *b)) {
                     beats_all = false;
                     break;

@@ -1,0 +1,22 @@
+// [over.best.ics.general]/4: for `T t{{{1}}}` the copy and the move constructor are no candidates;
+// [over.ics.rank]/3.2.3: `T&&` takes the object of a list before `const T&`; `{x}` with an `x` of the
+// class runs the implicit copy or move constructor of a class that declares or inherits others.
+int live = 0;
+struct K { int k; K(int a = 9) : k(a) { ++live; } K(const K& o) : k(o.k) { ++live; } ~K() { --live; } };
+class T { int p = 3; public: K c; int y; T(K k = 2, int b = 5) : c(k), y(b) {} int g() const { return p; } };
+struct Q { int q; Q(int a, int b = 3) : q(a * 10 + b) {} Q() : q(5) {} };
+struct U : Q { using Q::Q; int y = 4; };
+template<class X> struct TV { virtual int f() { return 1; } X y = 4; };
+struct S { T w; S() : w{{{6}}} {} };
+T r() { return {T{8}}; } int f(U u) { return u.q; } int f(const char*, int) { return 1; }
+int main() {
+    { T t{{{1}}}; if (t.c.k != 1 || t.y != 5 || t.g() != 3 || live != 1) return 50; }
+    { T t = {{{2}}}; T* n = new T{{{3}}}; if (t.c.k != 2 || t.y != 5 || n->c.k != 3 || n->y != 5) return 51; delete n; }
+    { S s; if (s.w.c.k != 6 || s.w.y != 5) return 52; }
+    { T a[2] = {{T{}}, {T(1, 2)}}; if (a[0].c.k != 2 || a[1].c.k != 1 || a[1].y != 2) return 54; }
+    U u[2] = {{U{}}, {U(1, 2)}}; if (u[0].q != 5 || u[1].q != 12 || u[1].y != 4) return 55;
+    if (f({U{}}) != 5 || r().c.k != 8) return 56;
+    TV<int>* v = new TV<int>({}); if (v->f() + v->y != 5) return 57; delete v;
+    if (live != 0) return 58;
+    return 42;
+}

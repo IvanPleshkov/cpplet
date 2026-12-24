@@ -11999,6 +11999,22 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
         return d->owning_scope != cls->introduced_scope;
     });
+    // Is the list `{x}` with an `x` that the implicit copy or move constructor takes?
+    const auto holds_object_of_class = [&] {
+        const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        if (!only || only->kind == NodeKind::InitList) return false;
+        const NodePtr source = infer_operand_type(*only, st, scope, registry);
+        const Declaration* const from = source ? class_of(*source, scope) : nullptr;
+        return !source || (from && (from == cls || !from->bases.empty()));
+    };
+    // `ctors` has no implicit constructor of a class that declares none: `{}` and `{x}` with
+    // an `x` of the class run one of these ([over.match.funcs.general]/9: not an inherited one).
+    if (inherits && list.children.size() <= 1
+        && std::none_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+               return d->owning_scope == cls->introduced_scope;
+           })) {
+        if (list.children.empty() || holds_object_of_class()) return unknown;
+    }
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
     for (const Declaration* ctor : ctors) {
@@ -12037,7 +12053,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         return result;
     }
     const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
-    if (!ctor) return result;
+    if (!ctor) return holds_object_of_class() ? unknown : result;
     result.rank = kRankUserConversion;
     // `explicit(c)` is `c`'s value for the selected specialisation, or for
     // the instance the constructor is a member of ([dcl.fct.spec]/4), not
