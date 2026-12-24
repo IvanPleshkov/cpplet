@@ -605,13 +605,13 @@ class Judge:
         self.backends, self.target = backends, target
         self.counts = Counter()
 
-    def verdict(self, text, ref, backends=None):
+    def verdict(self, text, ref):
         """The worst verdict of the program `text`, whose right answer is
         `ref`, or None when tip answers right everywhere."""
         worst = None
         with Source(self.workdir, text) as path:
             interp = None
-            for b in backends or self.backends:
+            for b in self.backends:
                 tip = self.tip.run(path, b, self.target)
                 if b == 'interp':
                     interp = tip

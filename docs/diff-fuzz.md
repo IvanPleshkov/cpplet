@@ -49,7 +49,8 @@ A binary is used with the `std/` beside it, so OLD/ holds `cpplet` and `std/`
 Exit code: **0** nothing is worse than the base; **1** a REGRESSION or a
 LOUD->SILENT (one that was not reduced in time counts too); **2** the call or the
 set-up is wrong, a missing binary for example; **3** nothing was compared. A run
-that compared nothing is never green.
+that compared nothing is never green. Ctrl-C or `kill` ends a run early with its
+report.
 
 ## Verdicts
 
@@ -82,15 +83,18 @@ generator may write nonsense now and then.
 
 **Finding.** cpplet runs the batch. When a batch fails, its cases are run one by
 one. Every check that is worse than the base is then judged again as a program of
-its own, and must survive `-fsanitize=address,undefined` and `-O2`.
+its own, against what g++ and clang++ say about that very program, and must survive
+`-fsanitize=address,undefined` and `-O2`. The answers in a file of the report belong
+to the program in it.
 
 **Order.** All that is worse than the base is judged and reduced before any old
-defect; a run of less than an hour with a base often reduces no old one. With `--bisect` the commits take turns, else the families and the groups
-(verdict, message, form of the check). Half of the jobs reduce while the others
-generate. When many findings wait, each gets less time (10 seconds at least); the
-reductions that were cut short go on when nothing else waits. A family that found
-something worse than the base gets two turns where the others get one. What the time did not allow is listed at the end of
-the report; it was judged, not reduced.
+defect; a run of less than an hour with a base often reduces no old one. With
+`--bisect` the commits take turns, else the families and the groups (verdict, message,
+form of the check). Half of the jobs reduce while the others generate. A finding gets
+10 to 20 seconds at first; the reductions that were cut short go on when no new kind
+of finding waits. A family that found something worse than the base gets two turns
+where the others get one. What the time did not allow is listed at the end of the
+report; it was judged, not reduced.
 
 **The guilty commit.** `--bisect` halves the series for every finding, and runs the
 whole series on the reduced program. A program may break, be repaired and break
@@ -125,7 +129,8 @@ A new family is a module `tools/diff_fuzz/gen_<name>.py` with
 `generate(R) -> Case(decls, checks, includes)` and a line in `families.py`. `R` is the
 only source of chance. Keep every declaration and check on one line, print with `pf`,
 and leave out what the implementation may choose: the order of function arguments,
-copies of a returned local, the end of a parameter's life.
+copies of a returned local, the end of a parameter's life. A check must not depend
+on the checks before it: reset what it counts.
 `tools/diff_fuzz/vocab.py` has types, values and random classes to build on.
 
 ## What it cannot find

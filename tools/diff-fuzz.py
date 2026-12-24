@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -65,11 +66,18 @@ class Finding:
         self.tries = self.rounds = 0
         self.finished = False                   # the reducer had time to finish
         self.key = None                         # its place in Run.reports
+        self.grouped = None, None, ''
         self.history = []                       # what the binaries of --bisect say, change by change
         self.confirmed = False                  # judged as a program of its own
+        self.generated = None                   # the verdict then
 
     def group(self):
         v = self.verdict
+        if self.grouped[0] is not v or self.grouped[1] is not v.first_bad:      # asked for every waiting finding at every step
+            self.grouped = v, v.first_bad, self.new_group(v)
+        return self.grouped[2]
+
+    def new_group(self, v):
         return (v.first_bad.name + '|' if v.first_bad else '') + f'{v.name}|{self.family}|{v.backend}|{v.tip.kind}|{v.message()}' + (f'|{self.check}' if v.tip.kind == 'ran' else '')
 
     def signature(self, phase):
@@ -98,10 +106,11 @@ class Run:
         self.active = 0
         self.failed = []
         self.start = time.monotonic()
-        self.written = 0.0
+        self.due = 0.0                          # when to write the report again
         self.files = set()                      # the programs in the output directory
         self.hard = self.start + a.minutes * 60 if a.minutes else None
-        self.made, self.found = Counter(), Counter()    # batches begun and findings worse than the base, per family
+        self.made, self.turns = Counter(), Counter()    # batches begun and turns taken, per family
+        self.found = Counter()                  # findings worse than the base, per family
         self.exhausted = False
         self.long = not a.base or (a.minutes or 0) >= 60    # old defects matter too
         os.makedirs(a.out, exist_ok=True)
@@ -140,31 +149,39 @@ class Run:
             (self.ready if f.confirmed else self.fresh if bad else self.old).append(f)
 
     def pop(self):
-        """The next finding. What is worse than the base comes first: all of it
-        is judged alone, then reduced, the commit, the family and the group with
-        the fewest reductions so far first; then the reductions that were cut
-        short go on. Old defects wait until there is nothing else to do, in a run
-        of an hour or more until nothing worse waits."""
+        """The next finding to work on. What is worse than the base is judged
+        alone at once, then reduced: the commit, the family and the group with
+        the fewest reductions so far first."""
         with self.lock:
             if self.fresh:
                 f = self.fresh.popleft()
             else:
-                q = self.ready or self.partial or self.old
-                if not q or self.generating() and self.reducing >= self.reducers():
+                generating = self.generating()
+                if generating and self.reducing >= max(1, self.jobs // 2):      # the others make new programs
                     return None
-                k = min(range(len(q)), key=lambda i: self.urgency(q[i]) + (i,))
-                f = q.pop(k)
+                for q, among in self.choices(generating):
+                    if among:
+                        break
+                else:
+                    return None
+                f = min(among, key=self.urgency)
+                q.remove(f)
                 w = first_bad(f)
                 self.started.update([w, (w, f.family), f.group(), f.verdict.name])
             self.reducing += 1
             return f
 
-    def reducers(self):
-        """So many workers may reduce while others still generate: half of them, none
-        when each kind of finding that waits was reduced already."""
-        if self.base and not self.long and all(self.started[f.group()] for f in self.ready):
-            return 0
-        return max(1, self.jobs // 2)
+    def choices(self, generating):
+        """(queue, the findings in it that are worth a reduction now), best
+        first. A short run makes programs rather than look twice at one kind
+        of finding; one of an hour or more does all of it."""
+        brief = generating and not self.long
+        yield self.ready, [f for f in self.ready if self.started[f.group()] < (1 if brief else 3)]
+        if not brief:
+            yield self.partial, self.partial
+            yield self.old, [f for f in self.old if not self.started[f.group()]]
+            yield self.ready, self.ready
+            yield self.old, self.old
 
     def generating(self):
         """The last quarter of the time belongs to the findings, less when they need less."""
@@ -174,19 +191,21 @@ class Run:
         return not self.exhausted
 
     def budget(self, f):
-        """Seconds for one reduction: many waiting findings share what is left of the
-        run, so that each cause is seen before one of them is perfect."""
+        """Seconds for one reduction: what is worse than the base gets little at first,
+        so that each cause is seen before one of them is perfect."""
         if not self.hard:
             return self.a.reduce_seconds
         left = max(1.0, self.hard - time.monotonic())
         if f.key:                                       # goes on: there is nothing else to do
             return min(left, self.a.reduce_seconds * 2 ** f.rounds)
-        share = left * self.jobs / (len(self.ready) + 1) if f.verdict.name in BAD else left
-        return min(self.a.reduce_seconds, left, max(10.0, share))
+        if f.verdict.name not in BAD:
+            return min(left, self.a.reduce_seconds)
+        return min(left, self.a.reduce_seconds, 20.0, max(10.0, left * self.jobs / (len(self.ready) + 1)))
 
     def urgency(self, f):
         w = first_bad(f)
-        return self.started[w] if w else 0, self.started[w, f.family], self.started[f.group()], self.started[f.verdict.name]
+        common = f.verdict.name in ('SILENT', 'LOUD')           # after CRASH and BACKENDS
+        return common, self.started[w] if w else 0, self.started[w, f.family], self.started[f.group()], self.started[f.verdict.name]
 
     def queued(self):
         return len(self.fresh) + len(self.ready) + len(self.partial) + len(self.old)
@@ -200,7 +219,8 @@ class Run:
                 return None
             # The families take turns; one that found something worse than the base
             # gets two when it is the time that ends the run.
-            name = min(self.a.families, key=lambda f: self.made[f] / (2 if self.hard and self.found[f] else 1))
+            name = min(self.a.families, key=lambda f: self.turns[f])
+            self.turns[name] += 0.5 if self.hard and self.found[name] else 1
             self.made[name] += 1
             return name, self.a.seed + self.made[name] - 1
 
@@ -300,24 +320,33 @@ class Run:
         return render(cases, set(answers) - set(off) | {k})[0]
 
     def confirm(self, f):
-        """The verdict of the finding as a program of its own, or as its whole
-        batch when only that shows it. False when neither does."""
-        v = self.judge.verdict(f.text, f.answer)
+        """The verdict of the finding as a program of its own, or of its whole batch
+        when only that shows it, against what g++ and clang++ say about that very
+        program. False when there is none."""
+        v = self.judge.verdict(f.text, f.answer) and self.against_references(f)
         if v is None:
             self.count('wrong in the batch, right alone')
             f.text = f.batch()
             f.origin += ' (only together with others of its batch)'
-            ref = self.refs.answer(f.text)
-            v = ref and self.judge.verdict(f.text, ref, [f.verdict.backend])
+            v = self.against_references(f)
             if v is None:
                 self.count('wrong once, right when run again')
-                return False
+        if not v:
+            return False
         self.count(v.name)
-        f.verdict = v
+        f.verdict = f.generated = v
         f.confirmed = True
         if v.name in BAD and v.backend in self.bisected:
             v.first_bad = self.bisection.find(self.work, f.text, v)
         return True
+
+    def against_references(self, f):
+        """The verdict, None when tip is right, False when the program proves nothing."""
+        ref = self.refs.answer(f.text, strict=True)
+        if ref is None:
+            self.count('findings the sanitizers or -O2 object to')
+            return False
+        return self.judge.verdict(f.text, ref)
 
     def work_on(self, f):
         old = f.verdict.name not in BAD
@@ -336,24 +365,19 @@ class Run:
 
     # -- one reduction
     def reduce(self, f):
-        if not f.key and self.refs.answer(f.text, strict=True) is None:
-            self.count('findings the sanitizers or -O2 object to')
-            return
         tries, before = 0, f.reduced
         f.rounds += 1
         if f.verdict.name in BAD or not self.a.no_reduce_old:
             f.reduced, tries, f.finished = reducer.reduce_text(
-                f.reduced or f.text, lambda t, quick: self.judge.same(t, f.verdict, quick) is not None, self.budget(f))
+                f.reduced or f.text, lambda t, quick: not self.late() and self.judge.same(t, f.verdict, quick) is not None, self.budget(f))
             f.tries += tries
         text = f.reduced or f.text
-        v = self.judge.same(text, f.verdict)
-        if v is None:                                   # not stable: say so and keep the original
+        v = self.judge.same(text, f.verdict) or self.judge.same(text, f.verdict)
+        if v is None:                                   # not stable: count it, or keep what was reported before
             self.count('findings that did not repeat')
             f.reduced = before
-            if f.key:
-                return
-        else:
-            f.verdict = v
+            return
+        f.verdict = v
         if f.verdict.first_bad and f.verdict.first_bad.bad:
             f.history, blame = self.bisection.history(self.work, text, f.verdict)
             f.verdict.first_bad = blame or f.verdict.first_bad
@@ -372,11 +396,13 @@ class Run:
             for g in same:
                 g.key = first_bad(f), sig
             self.reports.setdefault((first_bad(f), sig), []).extend(same)
-            due = time.monotonic() - self.written > 15
+            due = time.monotonic() > self.due
             if due:
-                self.written = time.monotonic()
+                self.due = time.monotonic() + 1e9
         if due:
+            t = time.monotonic()
             self.write_report()
+            self.due = time.monotonic() + max(15, 30 * (time.monotonic() - t))
 
     def is_known(self, sig, finished):
         """In the file of known signatures? The features of a program that was
@@ -439,7 +465,7 @@ class Run:
             for where, sig, best, fs in rows:
                 name = sig_id(where + sig)
                 files[name + '.cpp'] = header(sig, best) + (best.reduced or best.text)
-                files[name + '.orig.cpp'] = header(sig, best) + best.text
+                files[name + '.orig.cpp'] = header(sig, best, best.generated) + best.text
             if final:
                 for k, f in self.waiting()[1].items():
                     files[f'unreduced-{sig_id(k[0] + k[1])}.cpp'] = header(k[1], f) + f.text
@@ -513,9 +539,16 @@ class Run:
             L += [f'| {n} | {k[0]} | `{k[1].replace("|", " / ")}` | {one[k].origin} | unreduced-{sig_id(k[0] + k[1])}.cpp |' for k, n in waiting.most_common()]
         return '\n'.join(L) + '\n'
 
+    def stop(self, signum, frame):
+        """Ctrl-C or SIGTERM: end now, with a report. A second one kills."""
+        self.hard = time.monotonic()
+        signal.signal(signum, signal.SIG_DFL)
+
     def go(self):
         try:
             self.setup()
+            for s in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(s, self.stop)
             ts = [threading.Thread(target=self.worker, daemon=True) for _ in range(self.jobs)]
             for t in ts:
                 t.start()
@@ -588,9 +621,13 @@ def describe(o):
     return f'{o.kind}: {short(msg, 300)}' + (f' after {short(o.out)!r}' if o.out.strip() else '')
 
 
-def header(sig, f):
-    v = f.verdict
-    return (f'// {sig}\n// found by tools/diff-fuzz.py, {f.origin}\n// right: {short(v.ref.out)!r} rc={v.ref.rc}\n'
+def header(sig, f, v=None):
+    """`v`: the verdict of the program that follows."""
+    v = v or f.verdict
+    start = f'// {sig}\n// found by tools/diff-fuzz.py, {f.origin}\n'
+    if not f.confirmed:
+        return start + '// not judged as a program of its own\n'
+    return (start + f'// right: {short(v.ref.out)!r} rc={v.ref.rc}\n'
             f'// tip ({v.backend}): {describe(v.tip)}\n' + (f'// base: {describe(v.base)}\n' if v.base else ''))
 
 

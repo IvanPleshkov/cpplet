@@ -578,22 +578,3 @@ def features(text):
 def body_of(text):
     helpers = set(HELPERS)
     return '\n'.join(l for l in text.split('\n') if l and l not in helpers and not l.startswith(('#', '//')))
-
-
-def shape(text):
-    """The program with its names, numbers and types made alike."""
-    names, out = {}, []
-    keep = {'int', 'const', 'struct', 'template', 'typename', 'return', 'namespace', 'operator', 'void', 'auto', 'main',
-            'enum', 'class', 'using', 'requires', 'concept', 'delete', 'default', 'explicit', 'friend', 'virtual', 'static',
-            'constexpr', 'noexcept', 'decltype', 'sizeof', 'new', 'throw', 'try', 'catch', 'if', 'else', 'for', 'while',
-            'co_await', 'co_yield', 'co_return', 'initializer_list', 'std', 'nullptr', 'mutable', 'union', 'switch', 'case'}
-    alike = {'long': 'int', 'char': 'int', 'short': 'int', 'unsigned': 'int', 'double': 'int', 'float': 'int', 'bool': 'int'}
-    for t in tokens(body_of(text)):
-        if t[0].isdigit():
-            t = '1'
-        elif t[0] in '"\'':
-            t = '""'
-        elif WORD.match(t[0]) and t not in keep:
-            t = alike.get(t) or names.setdefault(t, f'n{len(names)}')
-        out.append(t)
-    return ' '.join(out)

@@ -216,7 +216,8 @@ def aggregates(R):
             checks.append(f'{{ struct Z {{ {t} v{ds}{eq}{c}; int q = 2; }}; Z z{R.choice(["", "{}", " = {}"])}; {s("z.v")} pf("%d ", z.q); }} pf("%d", live);')
         else:
             checks.append(f'{{ struct Z {{ {t} v{ds}; Z() : v{c if c.startswith("{") else "{" + c + "}"} {{}} }}; Z z; {s("z.v")} }} pf("%d", live);')
-    return Case(decls, checks)
+    # a check must not depend on the ones before it
+    return Case(decls, [f'live = 0; {c}' if 'live' in c else c for c in checks])
 
 
 def generate(R):

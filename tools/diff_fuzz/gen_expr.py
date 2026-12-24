@@ -123,7 +123,8 @@ def order(R):
             lambda: f'pf("%d ", ({t()}, {t()}));', lambda: f'pf("%d ", (int)({t()} > 1 && {t()} > 9));', lambda: f'pf("%d ", (int)({t()} > 9 || {t()} > 1));', lambda: f'pf("%d ", {t()} > 1 ? {t()} : {t()});', lambda: f'pick({t()})({t()});', lambda: f'P2 z{{{t()}, {t()}}}; pf("%d ", z.a - z.b);',
             lambda: f'int z = {t()}, y = z + {t()}; pf("%d ", y);', lambda: f'at({t()})[{t()} & 3] = {t()};', lambda: f'o.put({t()}).put({t()});', lambda: f'arr[{t()} & 3] = arr[{t()} & 3] = {t()};', lambda: f'(at({t()}) + 1)[0] = {t()};', lambda: f'pf("%d ", *(at({t()}) + 1));',
             lambda: f'for (int i = {t()}; i < {t()}; i += {t()}) pf("i ");', lambda: f'P2 y[2] = {{{{{t()}, {t()}}}, {{{t()}}}}}; pf("%d ", y[1].b);']
-    return ' '.join('{ ' + R.choice(pick)() + ' }' for _ in range(R.randint(2, 4))) + ' pf("%d %d", arr[1], arr[3]);'
+    return ('for (int& e : arr) e = 0; '         # a check must not depend on the ones before it
+            + ' '.join('{ ' + R.choice(pick)() + ' }' for _ in range(R.randint(2, 4))) + ' pf("%d %d", arr[1], arr[3]);')
 
 
 def generate(R):
