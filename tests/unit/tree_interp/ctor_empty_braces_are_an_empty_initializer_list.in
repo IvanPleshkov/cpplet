@@ -1,0 +1,70 @@
+// [over.ics.list]/6.1, [over.ics.rank]/3.1: `{}` is an `initializer_list<X>` of no
+// elements by the identity conversion, whatever `X` is, and goes there before a scalar.
+#include <initializer_list>
+
+struct Copy { Copy(const Copy&) { } };
+struct Two { Two(int, int) { } };
+
+struct A { int n; A(std::initializer_list<Two> l) : n(1 + l.size()) { } A(const int) : n(3) { } };
+struct B { int n; B(const int) : n(3) { } B(std::initializer_list<Copy>&& l) : n(1 + l.size()) { } };
+struct C { int n; C(double*) : n(3) { } C(const std::initializer_list<Two>& l) : n(1 + l.size()) { } };
+struct D { int n; D() : n(4) { } D(bool) : n(3) { } D(std::initializer_list<int> l) : n(1 + l.size()) { } };
+struct E { int n; E(int, int) : n(3) { } E(std::initializer_list<int> l, int) : n(1 + l.size()) { } };
+struct F { int n; F(int) : n(3) { } F(Two) : n(4) { } };
+struct G { int n; G(int) : n(3) { } G(D) : n(4) { } };
+struct H { int n; H(const int) : n(3) { } H(std::initializer_list<int> l) : n(1 + l.size()) { } };
+
+struct M { A a; D d; M() : a{ { } }, d({ }) { } };
+struct N { A a = A({ }); D d{ D({ }) }; };
+
+int f(int) { return 3; }
+int f(std::initializer_list<Two> l) { return 1 + l.size(); }
+A made() { return A{ { } }; }
+int taken(const A& a) { return a.n; }
+
+int main() {
+    A a1{ { } };
+    if (a1.n != 1) return 50;
+    A a2({ });
+    if (a2.n != 1) return 51;
+    B b1{ { } };
+    if (b1.n != 1) return 52;
+    B b2({ });
+    if (b2.n != 1) return 53;
+    C c1{ { } };
+    if (c1.n != 1) return 54;
+    C c2({ });
+    if (c2.n != 1) return 55;
+    D d1({ });
+    if (d1.n != 1) return 56;
+    D d2{ { } };                  // [over.match.list]/1: one element, an `int` made of `{}`
+    if (d2.n != 2) return 57;
+    E e1({ }, 1);
+    if (e1.n != 1) return 58;
+    F f1({ });
+    if (f1.n != 3) return 59;
+    G g1({ });
+    if (g1.n != 3) return 60;
+    M m;
+    if (m.a.n != 1) return 61;
+    if (m.d.n != 1) return 62;
+    N n;
+    if (n.a.n != 1) return 63;
+    if (n.d.n != 1) return 64;
+    if (made().n != 1) return 65;
+    if (taken(A({ })) != 1) return 66;
+    if (f({ }) != 1) return 67;
+    A* p = new A({ });
+    const int r = p->n;
+    delete p;
+    if (r != 1) return 68;
+    A* q = new A{ { } };
+    const int t = q->n;
+    delete q;
+    if (t != 1) return 69;
+    H h1({ });
+    if (h1.n != 1) return 70;
+    H h2{ { } };
+    if (h2.n != 2) return 71;
+    return 42;
+}

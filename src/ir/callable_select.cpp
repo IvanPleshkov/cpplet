@@ -2916,8 +2916,9 @@ static bool il_param_elem_spelled_arithmetic(const Variable& pv) {
 }
 
 // `{}` against a parameter ([over.ics.list]): a scalar takes it by the
-// identity conversion (/10.2), a class by a user-defined one (/7, /8), and
-// of those the parameter of the copy or move constructor of `cls` is no
+// identity conversion (/10.2) and so does an `initializer_list<X>` (/6.1),
+// which goes before the scalar ([over.ics.rank]/3.1), a class by a user-defined
+// one (/7, /8), and of those the parameter of the copy or move constructor of `cls` is no
 // candidate for `S x{{}}` at all ([over.best.ics.general]/4): `S(int = 7)`
 // is `S(0)` there. -2: not this case.
 static int empty_list_score(const Class* cls, const Variable& pv,
@@ -2926,6 +2927,7 @@ static int empty_list_score(const Class* cls, const Variable& pv,
     if (t && t->kind == TypeKind::Reference) t = t->pointee;
     if (!t) return -2;
     if (t->kind != TypeKind::Struct) return 3;
+    if (is_initializer_list_type(t)) return 4;
     return only_argument && t->class_def == cls ? 1 : 2;
 }
 
