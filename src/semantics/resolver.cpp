@@ -12,7 +12,6 @@
 #include "semantics/lookup.h"
 #include "semantics/constraint.h"
 #include "semantics/overload.h"
-#include "semantics/parser_rescue.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/substitute.h"

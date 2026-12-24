@@ -48,10 +48,4 @@ namespace semantics {
 // nodes participate in normal scope binding and resolution.
 void parser_rescue(Node& root);
 
-// [dcl.fct]/5: the type of a function has its parameters' types adjusted, an
-// array of `T` and a function to pointers, and without their top-level cv, so
-// `int(const int, int[3])` is `int(int, int*)`. (The const of a name stays:
-// the name may be an array's.) A type-id's parameters have no other use.
-void adjust_function_type_parameters(Node& fn);
-
 }  // namespace semantics

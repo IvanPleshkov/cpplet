@@ -1,4 +1,3 @@
-#include "semantics/parser_rescue.h"
 #include "semantics/substitute.h"
 
 #include "parser/ast.h"
@@ -1234,3 +1233,34 @@ SubstitutionResult substitute(const Node& subtree,
                         /*parent_is_type_shape=*/false, result.ok);
     return result;
 }
+
+namespace semantics {
+
+// Contract in the header.
+void adjust_function_type_parameters(Node& fn) {
+    if (fn.kind != NodeKind::FunctionType || fn.children.size() < 2 || !fn.children[1]
+        || fn.children[1]->kind != NodeKind::ParamList) return;
+    for (auto& pd : fn.children[1]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->children.empty() || !pd->children[0]) continue;
+        NodePtr t = std::move(pd->children[0]);
+        while (t->kind == NodeKind::QualifiedType && t->children.size() == 1 && t->children[0]
+               && (t->children[0]->kind == NodeKind::BuiltinType || t->children[0]->kind == NodeKind::PointerType
+                   || t->children[0]->kind == NodeKind::MemberPointerType)) {
+            NodePtr of = std::move(t->children[0]);
+            t = std::move(of);
+        }
+        if ((t->kind == NodeKind::ArrayType && !t->children.empty()) || t->kind == NodeKind::FunctionType) {
+            auto ptr = std::make_unique<Node>();
+            ptr->kind = NodeKind::PointerType;
+            ptr->start_loc = t->start_loc;
+            ptr->end_loc = t->end_loc;
+            NodePtr of = t->kind == NodeKind::ArrayType ? std::move(t->children[0]) : std::move(t);
+            ptr->children.push_back(std::move(of));
+            t = std::move(ptr);
+        }
+        pd->children[0] = std::move(t);
+        pd->children.refresh_kind(0);
+    }
+}
+
+}  // namespace semantics
