@@ -196,6 +196,9 @@ struct Lowerer::SuspendSplitter {
 
     std::unordered_set<const IrNode*> suspended;   // nodes that hold a suspension
     std::unordered_map<const Variable*, std::size_t> born;
+    // Of the array of a list that ends at two places: where it is declared,
+    // the place of what an element that throws leaves of it.
+    std::unordered_map<const Variable*, std::size_t> begun;
     std::unordered_map<const IrNode*, std::size_t> position_of;
     std::vector<IrNodePtr> out;
     std::string failure;
@@ -477,10 +480,11 @@ struct Lowerer::SuspendSplitter {
             born[n.var_ref] = clock;
         }
         if (n.ctor_progress_var && !n.ctor_progress_guard) {
+            if (n.ctor_progress_index == 0) begun.insert({n.ctor_progress_var, born[n.ctor_progress_var]});
             born[n.ctor_progress_var] = ++clock;
             auto it = spans.find(n.ctor_progress_var);
             if (it != spans.end())
-                it->second.parts = std::max(it->second.parts, n.ctor_progress_index + 1);
+                it->second.parts = std::max({it->second.parts, n.ctor_progress_index + 1, 2 * n.ctor_progress_whole});
         }
         if (n.kind == IrKind::Block && n.label_name == kAwaiterEnd) position_of[&n] = ++clock;
         for (const auto& c : n.cleanup) {
@@ -560,6 +564,7 @@ struct Lowerer::SuspendSplitter {
         if (n.ctor_progress_var == v && !n.ctor_progress_guard) {
             n.ctor_progress_var = nullptr;
             n.ctor_progress_index = -1;
+            n.ctor_progress_whole = 0;
         }
         for (auto& c : n.children)
             if (c) forget_progress(*c, v);
@@ -1207,10 +1212,11 @@ struct Lowerer::SuspendSplitter {
         }
         // The element or object `n` builds is complete behind it.
         Variable* owner = n->ctor_progress_guard ? nullptr : n->ctor_progress_var;
-        const int index = n->ctor_progress_index;
+        const int index = n->ctor_progress_index, whole = n->ctor_progress_whole;
         if (owner && is_homed(owner)) {
             n->ctor_progress_var = nullptr;
             n->ctor_progress_index = -1;
+            n->ctor_progress_whole = 0;
         } else {
             owner = nullptr;
         }
@@ -1219,7 +1225,11 @@ struct Lowerer::SuspendSplitter {
             const bool held = holds(n);
             auto b = node(IrKind::Block);
             b->children.push_back(std::move(n));
-            b->children.push_back(set_flag(flag_of(owner, index), 1));
+            if (!whole) b->children.push_back(set_flag(flag_of(owner, index), 1));
+            for (int k = 0; k < whole; ++k) {
+                if (k != index) b->children.push_back(set_flag(flag_of(owner, k), 0));
+                b->children.push_back(set_flag(flag_of(owner, whole + k), 1));
+            }
             if (held) suspended.insert(b.get());
             n = std::move(b);
         }
@@ -1316,6 +1326,7 @@ struct Lowerer::SuspendSplitter {
         std::vector<IrNodePtr> cleanup = std::move(n->cleanup);
         n->cleanup.clear();
         normalize_children(*n);
+        std::unordered_set<const Variable*> ended;
         for (std::size_t i = 0; i < cleanup.size(); ++i) {
             if (!cleanup[i]) continue;
             const Variable* v = cleanup_target(cleanup[i].get());
@@ -1323,8 +1334,11 @@ struct Lowerer::SuspendSplitter {
             // Nothing in the statement builds it.
             if (!is_homed(v)) continue;
             Ending e;
-            auto b = born.find(v);
-            e.position = b != born.end() ? b->second : 0;
+            // (the array of a list a second time: what an element that
+            // throws leaves of it, `emit_frame_temp_dtors`)
+            const auto& at = ended.insert(v).second ? born : begun;
+            auto b = at.find(v);
+            e.position = b != at.end() ? b->second : 0;
             e.stmt = ending_of(std::move(cleanup[i]), v);
             mine.push_back(std::move(e));
         }

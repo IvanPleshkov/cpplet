@@ -2374,6 +2374,7 @@ private:
         const std::vector<Variable*>& temps,
         IrNode* const* roots_first, IrNode* const* roots_last,
         const Node& src, std::vector<Variable*>* kept = nullptr);
+    bool mark_whole_array(IrNode* const* roots_first, IrNode* const* roots_last, const Variable* v);
     // The array Variable an element lvalue is rooted at, or null when
     // the chain does not bottom out in an array-typed local.
     static Variable* array_lvalue_owner(const IrNode& base_lvalue);
@@ -8935,6 +8936,8 @@ private:
     // at scope close — a slot missing here keeps the old
     // unconditional destruction.
     std::set<std::pair<const Variable*, std::size_t>> ctor_progress_slots_;
+    // The array of a list → the temporaries of its elements' initializers.
+    std::unordered_map<const Variable*, std::vector<Variable*>> list_element_temps_;
 
     // (#495) Folded `initializer_list` constants: the InitList copy
     // `substitute_constexpr_locals` spliced into a `static_assert`

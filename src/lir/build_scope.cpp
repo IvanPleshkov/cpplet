@@ -83,9 +83,15 @@ void FunctionBuilder::built(const ir::Variable* v) {
 
 void FunctionBuilder::completed(const IrNode& n) {
     if (!n.ctor_progress_var || n.ctor_progress_guard) return;
+    const int whole = n.ctor_progress_whole;
     for (Scope& s : scopes_)
-        for (Cleanup& c : s.items)
-            if (c.progress == n.ctor_progress_var && c.index == n.ctor_progress_index) set_built(s, c);
+        for (Cleanup& c : s.items) {
+            if (c.progress != n.ctor_progress_var) continue;
+            if (whole ? c.index >= whole : c.index == n.ctor_progress_index) { set_built(s, c); continue; }
+            if (!whole) continue;
+            emit(Op::Const, Ty::I8, c.built);
+            c.state = conditional_ > s.depth ? Cleanup::State::Maybe : Cleanup::State::No;
+        }
 }
 
 // An object of an enclosing scope that is built in a loop may exist at the

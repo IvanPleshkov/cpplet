@@ -1434,6 +1434,12 @@ struct IrNodePayload {
     Variable* ctor_progress_var = nullptr;
     int       ctor_progress_index = -1;
     bool      ctor_progress_guard = false;
+    // N on the statement that completes the last of the N elements of a list's
+    // array, which ends at two places among the temporaries of its elements'
+    // initializers: before them when it is complete, behind them when an
+    // element threw. The slots 0..N-1 pass to N..2N-1 here
+    // (`Lowerer::emit_frame_temp_dtors`).
+    int       ctor_progress_whole = 0;
     // [except.ctor]/3 (#764) — this constructor-prologue STATEMENT
     // completes the construction of the owning class's subobject at
     // flattened slot `ctor_inits_slot` of `Class::fields` (base

@@ -9031,9 +9031,7 @@ private:
                     // object exists, so its scope-exit dtor may run
                     // (#696). Unwinding past this continuation is
                     // exactly the case where it may not.
-                    envs_.back().constructed.insert(
-                        {c.node->ctor_progress_var,
-                         c.node->ctor_progress_index});
+                    arm_ctor_progress(*c.node);
                     break;
                 case Ctrl::KScopeExit:
                     // See push_scope_cleanup — a backward goto's dtors
@@ -10102,8 +10100,12 @@ private:
     // full-expression temporary's own construction expression).
     void arm_ctor_progress(const IrNode& n) {
         if (!n.ctor_progress_var || n.ctor_progress_guard) return;
-        envs_.back().constructed.insert(
-            {n.ctor_progress_var, n.ctor_progress_index});
+        auto& done = envs_.back().constructed;
+        done.insert({n.ctor_progress_var, n.ctor_progress_index});
+        for (int k = 0; k < n.ctor_progress_whole; ++k) {
+            done.erase({n.ctor_progress_var, k});
+            done.insert({n.ctor_progress_var, n.ctor_progress_whole + k});
+        }
     }
     // Entering the scope that owns a cleanup list resets its slots, so
     // the second turn round a loop does not inherit the first's

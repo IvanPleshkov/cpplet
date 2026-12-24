@@ -1,0 +1,88 @@
+// The array of an initializer_list ends at one of two places among the
+// temporaries of its elements' initializers: before them when it is complete
+// ([class.temporary]/7: they were made first), behind them when an element
+// throws ([except.ctor]/3), as g++ and clang++ order it. Each line is what both
+// print; a coroutine's what clang++ prints.
+#include <coroutine>
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x > 89) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() noexcept(false) { put('d', v); if (v == 7) { v = 0; throw 7; } }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+int f(IL l) { put('f'); return int(l.size()); }
+int bad(int k) { put('B'); throw k; }
+struct L { S s; L(IL l) : s(50 + int(l.size())) {} };
+struct LT { S s; LT(IL) : s(50) { put('X'); throw 1; } };
+struct M { S a; L l; M() : a(1), l{val(2) + 1, 99} {} };
+L ret() { return {val(1) + 1, 99}; }
+struct Aw {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return k; }
+};
+struct Co {
+    struct promise_type {
+        Co get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { put('U'); }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+Co co1() { f({val(1) + 1, co_await Aw{5}, 6}); put('|'); }
+Co co2() { f({val(1) + 1, co_await Aw{5}, 99}); put('|'); }
+Co co3() { f({val(1) + 1, co_await Aw{5}, 6}) + bad(3); put('|'); }
+void run(Co c) { while (!c.h.done()) c.h.resume(); c.h.destroy(); }
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(L{val(1) + 1, 99}); if (!is("c1 c2 Td1 d2 E99 ")) return 50;
+    TRY(L{val(1) + 1, val(2) + 1, 3}); if (!is("c1 c2 c2 c3 c3 c53 d53 d3 d3 d2 d2 d1 |")) return 51;
+    TRY(LT{val(1) + 1, val(2) + 1, 3}); if (!is("c1 c2 c2 c3 c3 c50 Xd50 d3 d3 d2 d2 d1 E1 ")) return 52;
+    TRY(L x = {val(1) + 1, val(2) + 1, 99}); if (!is("c1 c2 c2 c3 Td2 d1 d3 d2 E99 ")) return 53;
+    TRY(IL x = {val(1) + 1, val(2) + 1, 99}); if (!is("c1 c2 c2 c3 Td2 d1 d3 d2 E99 ")) return 54;
+    TRY(f({val(1) + 1, 5, 99})); if (!is("c1 c2 c5 Td1 d5 d2 E99 ")) return 55;
+    TRY(const L& x = L{val(1) + 1, 5, 99}); if (!is("c1 c2 c5 Td1 d5 d2 E99 ")) return 56;
+    TRY(for (auto& e : {S(val(1) + 1), S(3), S(99)}) put('i', e.v)); if (!is("c1 c2 c3 Td1 d3 d2 E99 ")) return 57;
+    TRY(f({val(1) + 1, f({val(2) + 1, 93}), 4})); if (!is("c1 c2 c2 c3 Td2 d3 d1 d2 E93 ")) return 58;
+    TRY(f({val(1) + 1, f({val(2) + 1, 4}), 94})); if (!is("c1 c2 c2 c3 c4 fc2 Td4 d3 d2 d1 d2 d2 E94 ")) return 59;
+    TRY(f({val(1) + 1, f({val(2) + 1, 4}), 9}) + bad(3));
+    if (!is("c1 c2 c2 c3 c4 fc2 c9 fBd9 d2 d2 d4 d3 d2 d1 E3 ")) return 60;
+    TRY(throw L{val(1) + 1, 99}); if (!is("c1 c2 Td1 d2 E99 ")) return 61;
+    TRY(int q = 0; f({2, q ? val(1) : val(5), 99})); if (!is("c2 c5 c5 Td5 d5 d2 E99 ")) return 62;
+    TRY(L* x = new L{val(1) + 1, 99}); if (!is("c1 c2 Td1 d2 E99 ")) return 63;
+    TRY(auto l = [x = L{val(1) + 1, 99}] {}); if (!is("c1 c2 Td1 d2 E99 ")) return 64;
+    TRY(ret()); if (!is("c1 c2 Td1 d2 E99 ")) return 65;
+    TRY(M m); if (!is("c1 c2 c3 Td2 d3 d1 E99 ")) return 66;
+    TRY(if (f({val(1) + 1, 99})) put('y')); if (!is("c1 c2 Td1 d2 E99 ")) return 67;
+    TRY(int k = 0; while (f({val(k) + 1, k == 2 ? 99 : k}) && k < 5) ++k);
+    if (!is("c0 c1 c0 fd0 d1 d0 c1 c2 c1 fd1 d2 d1 c2 c3 Td2 d3 E99 ")) return 68;
+    TRY(for (int k = 0; k < 3; f({val(k) + 1, k == 1 ? 99 : k})) ++k); if (!is("c1 c2 Td1 d2 E99 ")) return 69;
+    TRY(int q = 1; (void)(q && f({val(1), 2}) && f({val(3), 99})));
+    if (!is("c1 c1 c2 fc3 c3 Td3 d3 d2 d1 d1 E99 ")) return 70;
+    TRY(f({val(1) + 1, 7, val(4), 5})); if (!is("c1 c2 c7 c4 c4 c5 fd5 d4 d7 d2 d4 d1 E7 ")) return 71;
+    TRY(int i = 0; again: f({val(i) + 1, i + 8}); if (i++ < 2) goto again);
+    if (!is("c0 c1 c8 fd8 d1 d0 c1 c2 c9 fd9 d2 d1 c2 c3 c10 fd10 d3 d2 |")) return 72;
+    TRY(for (int i = 0; i < 3; ++i) { if (i == 1) continue; f({val(i) + 1, i == 2 ? 99 : 5, 6}); });
+    if (!is("c0 c1 c5 c6 fd6 d5 d1 d0 c2 c3 Td2 d3 E99 ")) return 73;
+    TRY(f({S(1), static_cast<S&&>(S(2)), S(99)})); if (!is("c1 c2 p12 Td2 d12 d1 E99 ")) return 74;
+    TRY(run(co1())); if (!is("c1 c2 c5 c6 fd6 d5 d2 d1 ||")) return 75;
+    TRY(run(co2())); if (!is("c1 c2 c5 Td1 d5 d2 U|")) return 76;
+    TRY(run(co3())); if (!is("c1 c2 c5 c6 fBd6 d5 d2 d1 U|")) return 77;
+    return 42;
+}

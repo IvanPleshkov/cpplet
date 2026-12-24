@@ -990,8 +990,10 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
         // stamped exactly as a statement's are; `cond` is the whole
         // full-expression this frame closed around.
         IrNode* roots[1] = {cond.get()};
+        std::reverse(temps.begin(), temps.end());
         dtors = emit_frame_temp_dtors(temps, roots, roots + (cond ? 1 : 0),
                                       cond_ast, &kept);
+        std::reverse(kept.begin(), kept.end());
         temps = std::move(kept);
     }
     auto give_back = [&]() { frame.give_back(temps); };
@@ -1019,9 +1021,7 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     stmt->children.push_back(std::move(mat));
     auto scope = make_node(IrKind::Block, cond_ast);
     scope->children.push_back(std::move(stmt));
-    for (auto it = dtors.rbegin(); it != dtors.rend(); ++it) {
-        scope->cleanup.push_back(std::move(*it));
-    }
+    for (auto& d : dtors) scope->cleanup.push_back(std::move(d));
     auto blk = make_node(IrKind::ExprBlock, cond_ast);
     blk->type = ct;
     blk->children.push_back(std::move(scope));
@@ -4008,16 +4008,67 @@ std::vector<IrNodePtr> Lowerer::emit_frame_temp_dtors(
         IrNode* const* roots_first, IrNode* const* roots_last,
         const Node& src, std::vector<Variable*>* kept) {
     std::vector<IrNodePtr> dtors;
-    for (Variable* v : temps) {
+    // The partly built arrays, each behind the last of its elements'
+    // temporaries; of two at one place the later begun ends first.
+    std::vector<std::pair<const Variable*, IrNodePtr>> partly;
+    for (std::size_t i = 0; i < temps.size(); ++i) {
+        Variable* v = temps[i];
         if (roots_first != roots_last) {
             note_ctor_built_temps(roots_first, roots_last, v);
         }
-        if (auto d = emit_local_dtor_call(v, src)) {
-            if (kept) kept->push_back(v);
-            dtors.push_back(std::move(d));
+        IrNodePtr d = emit_local_dtor_call(v, src);
+        if (d && kept) kept->push_back(v);
+        const auto made = list_element_temps_.find(v);
+        if (d && made != list_element_temps_.end()) {
+            const Variable* last = nullptr;
+            for (std::size_t k = i + 1; k < temps.size(); ++k)
+                if (std::find(made->second.begin(), made->second.end(), temps[k]) != made->second.end()
+                    && emit_local_dtor_call(temps[k], src))
+                    last = temps[k];
+            if (last && mark_whole_array(roots_first, roots_last, v)) {
+                partly.emplace_back(last, std::move(d));
+                d = make_node(IrKind::Block, src);
+                auto base = make_node(IrKind::VarRef, src);
+                base->var_ref = v;
+                base->type = v->type;
+                emit_array_dtor_calls(*d, *base, v->type, src, v, array_flat_len(v->type));
+            }
+        }
+        if (d) dtors.push_back(std::move(d));
+        for (std::size_t k = partly.size(); k-- > 0;) {
+            if (partly[k].first != v) continue;
+            dtors.push_back(std::move(partly[k].second));
+            partly.erase(partly.begin() + static_cast<std::ptrdiff_t>(k));
         }
     }
     return dtors;
+}
+
+// The array `v` of a list ends at two places: let the statement that completes
+// its last element say that it is whole (`IrNode::ctor_progress_whole`). False
+// when an element is built without a mark, or in static storage, where no
+// activation keeps marks.
+bool Lowerer::mark_whole_array(IrNode* const* roots_first, IrNode* const* roots_last, const Variable* v) {
+    const std::size_t n = array_flat_len(v->type);
+    if (n == 0 || v->is_static || v->is_thread_local) return false;
+    for (std::size_t k = 0; k < n; ++k)
+        if (!ctor_progress_slots_.count({v, k})) return false;
+    std::vector<IrNode*> work(roots_first, roots_last);
+    bool found = false;
+    while (!work.empty()) {
+        IrNode* at = work.back();
+        work.pop_back();
+        if (!at) continue;
+        if (at->ctor_progress_var == v && !at->ctor_progress_guard
+            && at->ctor_progress_index == static_cast<int>(n) - 1) {
+            at->ctor_progress_whole = static_cast<int>(n);
+            found = true;
+        }
+        for (const auto& c : at->children) work.push_back(c.get());
+    }
+    if (found)
+        for (std::size_t k = 0; k < n; ++k) ctor_progress_slots_.insert({v, n + k});
+    return found;
 }
 
 void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
