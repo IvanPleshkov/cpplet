@@ -2862,7 +2862,12 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             break;
         }
     }
-    if (!has_designated
+    // `T{{…}}` of an aggregate: the inner list is for its first element
+    // ([dcl.init.list]/3.4), not for the copy constructor (#3304).
+    const bool elementwise = args.kind == NodeKind::InitList && args.children.size() == 1
+        && args.children[0] && args.children[0]->kind == NodeKind::InitList
+        && cls_type->class_def->is_aggregate();
+    if (!has_designated && !elementwise
         && !(args.kind == NodeKind::InitList && args.children.empty()
              && empty_list_builds_elements(cls_type->class_def))) {
         std::vector<IrNodePtr> arg_irs;

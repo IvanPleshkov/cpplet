@@ -1,0 +1,22 @@
+// #3304: a destructor leaves a class an aggregate, and in `Ad{{1, 2, 3}}` the
+// inner list is for its first element.
+#include <string>
+#include <utility>
+#include <vector>
+template <class T> struct A { T v; ~A() {} };
+struct P { int a, b; };
+struct Ad { std::vector<int> v; ~Ad() {} };
+struct Ap { P p; ~Ap() {} };
+int f(A<std::pair<int, std::string>> a) { return a.v.first; }
+int g(Ad a) { return a.v.size(); }
+int main() {
+    { int v = 3; auto a = A<std::vector<int>>{{v, v, v}}; if (a.v.size() != 3) return 50; }
+    { int v = 3; A<std::vector<int>> a{{v, v, v}}; if (a.v.size() != 3) return 51; }
+    { int v = 3; auto a = Ad{{v, v, v}}; if (a.v.size() != 3) return 52; }
+    { if (g(Ad{{1, 2, 3}}) != 3) return 53; }
+    { if (g({{1, 2, 3}}) != 3) return 54; }
+    { int n = 4; if (f(A<std::pair<int, std::string>>{{n, "pp"}}) != 4) return 55; }
+    { auto a = Ap{{1, 2}}; if (a.p.b != 2) return 56; }
+    { Ap a{{1, 2}}; if (a.p.b != 2) return 57; }
+    return 42;
+}
