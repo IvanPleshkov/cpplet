@@ -494,6 +494,9 @@ bool holds_unanswered_member_decltype(
         }
         const Declaration* d =
             op->kind == NodeKind::NameRef ? op->resolved_decl : nullptr;
+        // A name `[v]` declares in the lambda as written: the closure's member
+        // is what has the type, `T` of the instance in a template.
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::Capture) return true;
         if (d && d->ast_node && seen.insert(d).second
             && (d->ast_node->kind == NodeKind::VarDecl
                 || d->ast_node->kind == NodeKind::ParamDecl
