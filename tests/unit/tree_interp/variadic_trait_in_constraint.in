@@ -1,0 +1,40 @@
+// The value of a member of a class template with a parameter pack in a
+// constraint: it was not known there, which counts as satisfied.
+template <class T, class... Ts> struct Count { static constexpr int value = 0; };
+template <class T, class H, class... Ts> struct Count<T, H, Ts...> {
+    static constexpr int value = Count<T, Ts...>::value;
+};
+template <class T, class... Ts> struct Count<T, T, Ts...> {
+    static constexpr int value = 1 + Count<T, Ts...>::value;
+};
+template <class... Ts> struct Len { static constexpr int value = sizeof...(Ts); };
+template <class... Ts> struct AllInt { static constexpr bool value = true; };
+template <class T, class... Ts> struct AllInt<T, Ts...> { static constexpr bool value = 0; };
+template <class... Ts> struct AllInt<int, Ts...> { static constexpr bool value = AllInt<Ts...>::value; };
+template <class... Ts> struct List {};
+template <class T, class L> struct In { static constexpr bool value = false; };
+template <class T, class... Ts> struct In<T, List<Ts...>> {
+    static constexpr bool value = Count<T, Ts...>::value > 0;
+};
+
+template <class T> concept Twice = Count<T, int, T, long, T>::value == 2;
+template <class T> requires (Count<T, int, T, long, T>::value == 2) int f(T) { return 1; }
+int f(...) { return 2; }
+template <class... Ts> requires AllInt<Ts...>::value int g(Ts...) { return 1; }
+int g(...) { return 2; }
+template <class... Ts> requires (Len<Ts...>::value == 3) int h(Ts...) { return 1; }
+int h(...) { return 2; }
+template <class T> requires In<T, List<int, long>>::value int i(T) { return 1; }
+int i(...) { return 2; }
+template <class T> requires (Count<T>::value == 0) int k(T) { return 1; }
+int k(...) { return 2; }
+
+int main() {
+    if (!Twice<double> || Twice<int> || Twice<long>) return 50;
+    if (f(1.5) != 1 || f(1) != 2 || f(1L) != 2) return 51;
+    if (g(1, 2, 3) != 1 || g(1, 2L) != 2 || g('c') != 2) return 52;
+    if (h(1, 2L, 'c') != 1 || h(1, 2) != 2) return 53;
+    if (i(3) != 1 || i(3L) != 1 || i('c') != 2) return 54;
+    if (k(1) != 1) return 55;
+    return 42;
+}

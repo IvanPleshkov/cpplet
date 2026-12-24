@@ -3388,6 +3388,7 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
     }
     const Declaration* body = cls;
     SubstitutionMap mapping;
+    SubstitutionPackMap packs;
     SpecMatch sm;
     std::vector<NodePtr> keep;
     if (cls->is_template) {
@@ -3408,8 +3409,13 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
             args.push_back(a.get());
         }
-        if (args.size() > params.children.size()) return nullptr;
-        for (std::size_t k = args.size(); k < params.children.size(); ++k) {
+        // A parameter pack, the last of a primary's parameters, takes the rest.
+        const std::size_t arity = params.children.size();
+        const bool variadic = arity != 0 && params.children.back()
+                              && params.children.back()->is_pack;
+        const std::size_t single = variadic ? arity - 1 : arity;
+        if (!variadic && args.size() > arity) return nullptr;
+        for (std::size_t k = args.size(); k < single; ++k) {
             const Node* p = params.children[k].get();
             const Node* defv = p ? ast_helpers::template_param_default(*p)
                                  : nullptr;
@@ -3425,7 +3431,12 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
                 mapping[ast_helpers::template_param_name(*pn)] = args.back();
             }
         }
-        for (std::size_t k = 0; k < params.children.size(); ++k) {
+        if (variadic) {
+            const std::string_view nm =
+                ast_helpers::template_param_name(*params.children.back());
+            if (!nm.empty()) packs[nm].assign(args.begin() + single, args.end());
+        }
+        for (std::size_t k = 0; k < single; ++k) {
             const Node* p = params.children[k].get();
             if (!p || p->is_pack) return nullptr;
             const std::string_view nm = ast_helpers::template_param_name(*p);
@@ -3437,7 +3448,7 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
         if (sm.spec) {
             body = sm.spec;
             mapping = sm.spec_mapping;
-            if (!sm.spec_pack_mapping.empty()) return nullptr;
+            packs = sm.spec_pack_mapping;
         }
     }
     const Scope* ms = body->introduced_scope;
@@ -3475,9 +3486,23 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
     const bool const_object = type && type->kind == NodeKind::QualifiedType
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
-    SubstitutionResult si = substitute(*var->children[2], mapping, st.target_info());
+    SubstitutionResult si = substitute(*var->children[2], mapping, packs, st.target_info());
     if (!si.ok || !si.tree || tree_has_dependent_name_ref(*si.tree)) {
         return nullptr;
+    }
+    // `static constexpr bool v = 0;` is a `bool`.
+    const Node* object = ast_helpers::peel_cv(type);
+    if (object && object->kind == NodeKind::BuiltinType && object->keyword_id == KeywordId::Bool) {
+        const NodePtr value = semantics::try_fold_constant(*si.tree, st, scope);
+        if (value && value->kind == NodeKind::IntegerLit) {
+            auto lit = std::make_unique<Node>();
+            lit->kind = NodeKind::BoolLit;
+            lit->keyword_id = value->int_value ? KeywordId::True : KeywordId::False;
+            lit->start_loc = si.tree->start_loc;
+            lit->end_loc = si.tree->end_loc;
+            lit->tu_index = si.tree->tu_index;
+            return lit;
+        }
     }
     return std::move(si.tree);
 }
