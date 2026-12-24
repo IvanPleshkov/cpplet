@@ -5348,7 +5348,9 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         // tail below); otherwise it is aggregate initialisation
         // (`lower_aggregate_element` -> `lower_class_construct`).
         // An `initializer_list` constructor, asked first, is called as a
-        // default member initializer calls one (#2748).
+        // default member initializer calls one (#2748). Its array and its
+        // list are temporaries of the initializer, which end with it
+        // ([dcl.init.list]/6, [class.temporary]/5).
         if (clause->kind == NodeKind::InitList && elem
             && elem->kind == TypeKind::Struct && elem->class_def) {
             Class* ec = elem->class_def;

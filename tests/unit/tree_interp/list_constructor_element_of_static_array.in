@@ -1,0 +1,45 @@
+// [dcl.init.aggr]/4.2, [over.match.list]/1.1: an element `{…}` of an array of a class
+// with an initializer-list constructor runs that constructor, in a namespace-scope
+// array, a static data member and a default member initializer as in a block. The
+// lists' arrays are temporaries of the whole initializer ([class.temporary]/5).
+#include <initializer_list>
+static char log_[256]; static int at;
+static void put(char c, int v) { log_[at++] = c; log_[at++] = (char)('0' + v); }
+struct Log { int from; Log() : from(at) {} };
+static bool is(int from, const char* s) { int i = from; for (; *s; ++s, ++i) if (i >= at || log_[i] != *s) return false; return i == at; }
+struct S { int v; S(int x) : v(x) { put('c', v); } S(const S& o) : v(o.v) { put('p', v); } ~S() { put('d', v); } };
+struct V {
+    int n, sum = 0;
+    V() : n(0) { put('V', 0); }
+    V(std::initializer_list<S> l) : n((int)l.size()) { for (const S& s : l) sum += s.v; put('L', n); }
+};
+V a[2] = {{1, 2}, {3}};
+int after_a = at;
+V b[2] = {{}, {S(4)}};
+int after_b = at;
+V c[2][2] = {{{1}, {2, 3}}, {{4}}};
+struct M { static V s[2]; };
+int before_s = at;
+V M::s[2] = {{5}, {}};
+int after_s = at;
+struct D { V v[3] = {{1}, {}, {2, 3}}; };
+D d;
+static bool part(int from, int to, const char* s) { for (; *s; ++s, ++from) if (from >= to || log_[from] != *s) return false; return from == to; }
+int main() {
+    if (!part(0, after_a, "c1c2L2c3L1d3d2d1")) return 50;
+    if (a[0].sum != 3 || a[1].sum != 3) return 51;
+    if (!part(after_a, after_b, "V0c4L1d4")) return 52;
+    if (b[0].n != 0 || b[1].sum != 4) return 53;
+    if (c[0][0].sum != 1 || c[0][1].sum != 5 || c[1][0].sum != 4 || c[1][1].n != 0) return 54;
+    if (!part(before_s, after_s, "c5L1V0d5")) return 55;
+    if (M::s[0].sum != 5) return 56;
+    if (d.v[0].sum != 1 || d.v[1].n != 0 || d.v[2].sum != 5) return 57;
+    int from = at;
+    D e;
+    if (!is(from, "c1L1V0c2c3L2d3d2d1")) return 58;
+    if (e.v[2].n != 2) return 59;
+    from = at;
+    static V f[2] = {{}, {7}};
+    if (!is(from, "V0c7L1d7") || f[1].sum != 7) return 60;
+    return 42;
+}
