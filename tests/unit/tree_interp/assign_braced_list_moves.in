@@ -1,0 +1,26 @@
+// `m = {U(5), 5}`: the parameter of the assignment operator binds a temporary
+// made from the list, so the move assignment is the better match.
+int moved = 0;
+struct U {
+    int v;
+    U(int x = 0) : v(x) {}
+    U(const U& o) : v(o.v) {}
+    U& operator=(const U& o) { v = o.v; return *this; }
+    U& operator=(U&& o) { v = o.v; ++moved; return *this; }
+};
+struct M { U u; int k; };
+struct Arr { U u[2]; int k; };
+
+int main() {
+    M m{U(2), 2};
+    m = {U(5), 5};
+    if (moved != 1 || m.u.v != 5 || m.k != 5) return 50;
+    m.operator=({U(6), 6});
+    if (moved != 2 || m.u.v != 6) return 51;
+    m = {};
+    if (moved != 3 || m.u.v != 0) return 52;
+    Arr a{{U(1), U(2)}, 3};
+    a = {{U(7), U(8)}, 9};
+    if (moved != 5 || a.u[1].v != 8) return 53;
+    return 42;
+}

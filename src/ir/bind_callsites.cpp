@@ -370,6 +370,8 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
         case NodeKind::BoolLit:
         case NodeKind::NullPtrLit:
         case NodeKind::NewExpr:
+        // `m = {U(5), 5}`: the parameter binds a temporary made from the list.
+        case NodeKind::InitList:
             // The shared predicate agrees these are not lvalues; the
             // confident "rvalue" (2) rather than "unknown" (0) is this
             // classifier's own knowledge.

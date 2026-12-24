@@ -1,0 +1,32 @@
+// A call through a pointer converts a class argument to the class its reference
+// parameter names, as a call of the function does.
+struct Q { int x = 42; };
+struct W { int x = 41; operator Q() const { Q r; return r; } };
+int f(const Q& w) { return w.x; }
+struct A { int (*m)(const Q&); };
+struct S { int f(const Q& w) { return w.x; } };
+struct B { int b = 1; };
+struct R { int y = 7; operator const B&() const { static B s; return s; } };
+int h(const B& w) { return w.b; }
+
+int main() {
+    W w;
+    int (*p)(const Q&) = f;
+    if (p(w) != 42) return 50;
+    if ((*p)(w) != 42) return 51;
+    int (&r)(const Q&) = f;
+    if (r(w) != 42) return 52;
+    A a{f};
+    if (a.m(w) != 42) return 53;
+    int (S::*mp)(const Q&) = &S::f;
+    S s;
+    if ((s.*mp)(w) != 42) return 54;
+    int (*table[1])(const Q&) = {f};
+    if (table[0](w) != 42) return 55;
+    auto l = +[](const Q& q) { return q.x; };
+    if (l(w) != 42) return 56;
+    R from;
+    int (*ph)(const B&) = h;
+    if (ph(from) != 1) return 57;
+    return 42;
+}

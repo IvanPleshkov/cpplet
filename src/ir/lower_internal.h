@@ -4544,7 +4544,8 @@ private:
     IrNodePtr convert_argument_via_user_function(
         IrNodePtr arg, TypePtr param_t, const Node& src,
         const Function* callee, std::size_t param_index,
-        Function** selected_conversion = nullptr);
+        Function** selected_conversion = nullptr,
+        const Node* declared_type = nullptr);
     IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                        InitCategory cat = InitCategory::AsWritten,
                        const Function* callee = nullptr,

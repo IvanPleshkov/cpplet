@@ -670,7 +670,7 @@ Variable* Lowerer::prvalue_result_slot(const IrNode& n) {
 IrNodePtr Lowerer::convert_argument_via_user_function(
     IrNodePtr arg, TypePtr param_t, const Node& src,
     const Function* callee, std::size_t param_index,
-    Function** selected_conversion) {
+    Function** selected_conversion, const Node* declared_type) {
     if (selected_conversion) *selected_conversion = nullptr;
     if (!arg) return arg;
     // #2160 / #2139 — the other direction: a CLASS operand at a SCALAR
@@ -713,10 +713,13 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
             && callee->params[param_index]) {
             parameter_ast = conversion_binding.parameter_type(
                 *callee, *callee->params[param_index]);
-            if (parameter_ast) {
-                if (const Node* alias = canonical::peel_alias_target(*parameter_ast)) {
-                    parameter_ast = alias;
-                }
+        } else if (unrelated_class && param_t->kind == TypeKind::Reference && !callee) {
+            // A call through a pointer: the caller read the type off it.
+            parameter_ast = declared_type;
+        }
+        if (parameter_ast) {
+            if (const Node* alias = canonical::peel_alias_target(*parameter_ast)) {
+                parameter_ast = alias;
             }
         }
         // IR reference types erase cv. Only extend class conversion when

@@ -8142,7 +8142,18 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             // `apply_user_conversion`'s reference arm performs. Left
             // alone, `f(s)` with `f(const W&)` and `S::operator const
             // W&()` bound the parameter to `s` itself, read as a `W`.
-            lowered = apply_user_conversion(std::move(lowered), pt, *a);
+            const Node* param_decl = !callee && !call_ast.children.empty()
+                    && call_ast.children[0]
+                ? indirect_callee_param_decl(*call_ast.children[0], i) : nullptr;
+            // Through a pointer the temporary is bound here as well:
+            // `pass_arg` knows a declared type only by the callee.
+            if (param_decl && !param_decl->children.empty() && param_decl->children[0]) {
+                lowered = convert_argument_via_user_function(
+                    std::move(lowered), pt, *a, nullptr, 0, nullptr,
+                    param_decl->children[0].get());
+            } else {
+                lowered = apply_user_conversion(std::move(lowered), pt, *a);
+            }
         }
         // #267 — the mirror direction: a non-class argument at a
         // class-typed parameter runs that class's converting ctor.
