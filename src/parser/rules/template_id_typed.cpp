@@ -1078,6 +1078,18 @@ public:
             // `reference_type` for those cases — it sees the full
             // `QualifiedType(const, TemplateId)` once
             // `qualified-type-const` wraps the inner type.
+            // `return is_v<T> && b;`, `r = is_v<T> & b;`: an operand.
+            const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
+            const bool operand = keyword_takes_expression_operand(left)
+                || is_punct(left, PunctuatorId::Assign)
+                || is_punct(left, PunctuatorId::LogicalNot)
+                || is_punct(left, PunctuatorId::Question)
+                || (left && left->kind == NodeKind::TokenPunct
+                    && !is_punct(left, PunctuatorId::Less)
+                    && !is_punct(left, PunctuatorId::Greater)
+                    && !is_punct(left, PunctuatorId::RightShift)
+                    && !is_punct(left, PunctuatorId::Comma)
+                    && op_precedence(left->punct_id) > 0);
             bool left_has_cv = false;
             if (is_amp && i > 0) {
                 const Node* prev = peek(p, i, -1);
@@ -1104,7 +1116,7 @@ public:
                         default:
                             break;
                     }
-                } else if (after_amp
+                } else if (after_amp && !operand
                             && after_amp->kind == NodeKind::NameRef
                             && gt_idx + 3 < p.children.size()) {
                     // `Tmpl<args>&& name <term>` — only treat as a

@@ -14,12 +14,16 @@
 //   * a name the stream declares in template-declarations only denotes a
 //     template everywhere: every `<` after it opens a list.
 //
+// Behind `.` and `->` only members count, and the class of a dependent
+// object may stand further down: `a.at < b.at` is decided only when no class
+// of the whole file has another member `at`.
+//
 // A name declared both ways (`count` the algorithm and a local `count`) is
 // the template where lookup can find no other declaration (a parameter of
 // another function), and it is the variable where one is declared in an
 // enclosing block or parameter list of the same function: nothing stands
-// between it and the use. A name declared nowhere, and a name that stays undecided,
-// keep the heuristics of angle_disambig.h.
+// between it and the use. A name declared nowhere, and a name that stays
+// undecided, keep the heuristics of angle_disambig.h.
 //
 // `mark_angle_roles` runs on the raw tokens, before any group is folded, and
 // leaves the answer on them:

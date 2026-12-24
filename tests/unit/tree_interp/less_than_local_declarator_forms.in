@@ -1,0 +1,41 @@
+// The file has templates of these names; the variable in the block hides them
+// however it is declared.
+template<class T> T count(T a) { return a; }
+template<class T> T val(T t) { return t; }
+struct P { int a, b; };
+struct Q { int v; constexpr operator int() const { return v; } } constexpr cnt{3};
+template<class T> struct B { template<class U> U cnt(U u) { return u; } };
+template<class T> int pair(T) { return sizeof(T); }
+int f1() { struct I { int v; operator int() const { return v; } } count{3}; int y = 4, k = 0; for (int i = 0; count < y && i < 5; i++) k++; return count < y && k > (4); }
+int f2() { int (count) = 3; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r; }
+int f3() { int x0 = 1, count = 3; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + x0 - 1; }
+int f4() { int x0{1}, count{3}; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + x0 - 1; }
+int f5() { int x0(1), *px = &x0, count(3); int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + *px - 1; }
+int f6() { decltype(3) count = 3; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r; }
+int f7() { enum { count = 3 }; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r; }
+int f8() { enum E { e0, count = 3, e2 }; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + e0; }
+int f9() { auto [count, q0] = P{3, 4}; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + q0 - 4; }
+int f10() { int y = 4, z = 2; return cnt < y && z > (1); }
+int g1() { int val = 3; { using ::val; return val<int>(42) + 0; } return val; }
+int g2() { int y = 0; y = 1, count(3); return count<int>(41) + y; }
+int h1() { struct I { int v; operator int() const { return v; } } count{3}; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r; }
+int h2() { int volatile count = 3; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r; }
+int h3() { struct I { int v; operator int() const { return v; } } const *px = nullptr, count = {3}; int y = 4, z = 2; bool r[] = {count < y, z > (1)}; return sizeof r + (px ? 1 : 0); }
+int main() {
+    if (!f1()) return 50;
+    if (f2() != 2) return 51;
+    if (f3() != 2) return 52;
+    if (f4() != 2) return 53;
+    if (f5() != 2) return 54;
+    if (f6() != 2) return 55;
+    if (f7() != 2) return 56;
+    if (f8() != 2) return 57;
+    if (f9() != 2) return 58;
+    if (f10() != 1) return 59;
+    if (g1() != 42) return 60;
+    if (g2() != 42) return 61;
+    if (h1() != 2) return 62;
+    if (h2() != 2) return 63;
+    if (h3() != 2) return 64;
+    return 42;
+}

@@ -575,9 +575,10 @@ public:
         // Without scope info we can't tell `MyType * p` from `a * b` —
         // bias toward expression in these unambiguously-expression
         // positions.
+        // `return vt<21> * x;` and `return B<T>::v * x;` are no less so.
+        if (keyword_takes_expression_operand(i > 0 ? peek(p, i, -1) : nullptr)) return {};
         if (t->kind == NodeKind::NameRef && i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (keyword_takes_expression_operand(prev)) return {};
             // Member-access continuation: `o.v_ * helper()` —
             // the NameRef is the RHS slot of an in-flight `.` /
             // `->`, not a pointer declarator. Defer so member-

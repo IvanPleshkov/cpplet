@@ -1,0 +1,30 @@
+// The `[…]` behind the `)` of a header or of a cast starts a lambda: its `<`
+// opens a template-parameter-list. Behind a call it is a subscript.
+int g = 0;
+struct A { int v[3] = {1, 2, 3}; const int* operator()() const { return v; } };
+int main() {
+    bool c = true;
+    if (c) []<class T>(T x) { g = x; }(42);
+    if (g != 42) return 50;
+    if constexpr (true) []<bool b = true>() { static_assert(b); g = 43; }();
+    if (g != 43) return 51;
+    for (int i = 0; i < 3; ++i) []<class T>(T x) { g += x; }(1);
+    if (g != 46) return 52;
+    while (g < 50) [&]<typename T>(T x) { g += x; }(2);
+    if (g != 50) return 53;
+    (void)[]<class T>(T x) { g = x; }(7);
+    if (g != 7) return 54;
+    if (!c) g = 1; else []<int N>() { g = N; }.operator()<9>();
+    if (g != 9) return 55;
+    int k = 5;
+    if (c) [k]<class T>(T x) { g = x + k; }(1);
+    if (g != 6) return 56;
+    A a;
+    int i = 1;
+    bool r = a()[i] < 3;
+    if (!r || a()[2] < 3) return 57;
+    if (a()[i] < k && k > (a()[0])) g = 8;
+    if (g != 8) return 58;
+    if ((a())[i] < int(3) && k > (1)) g = 10;
+    return g == 10 ? 42 : 59;
+}

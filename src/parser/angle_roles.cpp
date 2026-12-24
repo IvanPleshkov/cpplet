@@ -311,9 +311,17 @@ private:
         const bool calls = is_punct(next, PunctuatorId::LeftParen)
             || is_punct(next, PunctuatorId::LeftBrace);
         if (is_id(prev)) return true;
+        // `const int constexpr x = 3;`: the specifiers stand in any order.
         if (is_type_keyword(prev) || is_kw(prev, KeywordId::Const)
-            || is_kw(prev, KeywordId::Volatile)) return true;
+            || is_kw(prev, KeywordId::Volatile) || is_kw(prev, KeywordId::Constexpr)
+            || is_kw(prev, KeywordId::Constinit) || is_kw(prev, KeywordId::Static)
+            || is_kw(prev, KeywordId::Extern) || is_kw(prev, KeywordId::Inline)
+            || is_kw(prev, KeywordId::ThreadLocal) || is_kw(prev, KeywordId::Mutable)
+            || is_kw(prev, KeywordId::Typedef)) return true;
         if (prev->kind != NodeKind::TokenPunct) return false;
+        // `struct S { … } x{3};`, not `} f(3);`
+        if (is_punct(prev, PunctuatorId::RightBrace))
+            return !calls || is_class_brace(match_[i - 1]);
         switch (prev->punct_id) {
             case PunctuatorId::Greater: case PunctuatorId::RightShift:
             case PunctuatorId::Star: case PunctuatorId::Amp:
@@ -323,7 +331,7 @@ private:
             case PunctuatorId::Comma:
                 return !stands_in_argument_list(i);
             case PunctuatorId::LeftParen: case PunctuatorId::LeftBracket:
-            case PunctuatorId::LeftBrace: case PunctuatorId::RightBrace:
+            case PunctuatorId::LeftBrace:
                 return !calls;
             default:
                 return false;
@@ -363,16 +371,73 @@ private:
         if (is_punct(at(i + 1), PunctuatorId::Greater)
             || is_punct(at(i + 1), PunctuatorId::RightShift)) return false;
         if (is_id(prev) || is_type_keyword(prev)) return true;
+        // `decltype(e) x = 1;`
+        if (is_punct(prev, PunctuatorId::RightParen)
+            && is_kw(before(match_[i - 1]), KeywordId::Decltype)) return true;
         const bool in_parens = open_[i] != kNone
             && is_punct(at(open_[i]), PunctuatorId::LeftParen);
         std::size_t k = i;
         while (is_punct(before(k), PunctuatorId::Amp) || is_punct(before(k), PunctuatorId::Star)
                || is_punct(before(k), PunctuatorId::LogicalAnd)
-               || is_kw(before(k), KeywordId::Const)) --k;
+               || is_kw(before(k), KeywordId::Const) || is_kw(before(k), KeywordId::Volatile)
+               || is_kw(before(k), KeywordId::Constexpr)) --k;
+        // `struct S { … } x{3};`
+        if (is_punct(before(k), PunctuatorId::RightBrace)) return is_class_brace(match_[k - 1]);
         if (k == i) return false;
         if (is_type_keyword(before(k))) return true;
         // `const T& x`
         return is_id(before(k)) && is_kw(before(k, 2), KeywordId::Const) && !in_parens;
+    }
+
+    // `enum { x }`, `auto [x, y]`, `int (x)`: the declaration at `d` stands in
+    // brackets of its own, and those directly in the block at `block`.
+    bool declared_inside_brackets(std::size_t d, std::size_t block) const {
+        const std::size_t o = open_[d];
+        if (o == kNone || open_[o] != block) return false;
+        if (is_punct(at(o), PunctuatorId::LeftBrace)) {
+            if (!is_punct(before(d), PunctuatorId::LeftBrace)
+                && !is_punct(before(d), PunctuatorId::Comma)) return false;
+            std::size_t k = o;     // `enum E : unsigned long {`, not `enum class`
+            while (is_id(before(k)) || is_type_keyword(before(k))
+                   || is_punct(before(k), PunctuatorId::Colon)
+                   || is_punct(before(k), PunctuatorId::ScopeResolution)) --k;
+            return is_kw(before(k), KeywordId::Enum);
+        }
+        std::size_t k = o;
+        while (is_punct(before(k), PunctuatorId::Amp) || is_punct(before(k), PunctuatorId::Star)
+               || is_punct(before(k), PunctuatorId::LogicalAnd)) --k;
+        if (is_punct(at(o), PunctuatorId::LeftBracket))
+            return is_kw(before(k), KeywordId::Auto);
+        return is_punct(at(o), PunctuatorId::LeftParen) && d + 1 == match_[o]
+            && is_type_keyword(before(k));
+    }
+
+    // `int a = 1, x = 2;`: a declarator that is not the first. `f(), x(2);`
+    // declares nothing.
+    bool declares_in_list(std::size_t d) const {
+        std::size_t k = d;
+        while (is_punct(before(k), PunctuatorId::Star) || is_punct(before(k), PunctuatorId::Amp)
+               || is_punct(before(k), PunctuatorId::LogicalAnd)) --k;
+        if (!is_punct(before(k), PunctuatorId::Comma)) return false;
+        while (k > 0) {
+            const Node* n = at(k - 1);
+            if (is_punct(n, PunctuatorId::Semicolon) || is_punct(n, PunctuatorId::RightBrace)) {
+                // The braces of `int a{1}, x{2};` belong to the statement.
+                if (is_punct(n, PunctuatorId::RightBrace) && is_class_brace(match_[k - 1]))
+                    return true;
+                if (is_punct(n, PunctuatorId::Semicolon)
+                    || !is_punct(at(k), PunctuatorId::Comma)) break;
+            }
+            if (match_[k - 1] != kNone) {
+                if (is_open_bracket(k - 1)) break;
+                k = match_[k - 1];
+            } else {
+                --k;
+            }
+        }
+        while (is_kw(at(k), KeywordId::Static) || is_kw(at(k), KeywordId::Const)
+               || is_kw(at(k), KeywordId::Constexpr)) ++k;
+        return is_type_keyword(at(k)) || (is_id(at(k)) && is_id(at(k + 1)));
     }
 
     enum class BraceKind {
@@ -489,7 +554,9 @@ private:
             auto d = std::lower_bound(it->second.begin(), it->second.end(), bracket,
                                       [](const Declared& e, std::size_t b) { return e.at < b; });
             for (; d != it->second.end() && d->at < i; ++d) {
+                if (block && declared_inside_brackets(d->at, bracket)) return true;
                 if (open_[d->at] != bracket) continue;
+                if (block && declares_in_list(d->at)) return true;
                 // Outside a block `int count(int);` may be one of several
                 // functions, a template among them.
                 if (surely_declares(d->at)
@@ -503,12 +570,29 @@ private:
                 if (declared_in(o, false)) return true;
                 continue;
             }
+            if (names_again(o, i)) return false;
             const Brace brace = brace_at(o);
             const std::size_t group = brace.group;
             const bool inside_function = brace.kind == BraceKind::Statement;
             if (declared_in(o, brace.kind != BraceKind::Other)) return true;
             if (group != kNone && declared_in(group, false)) return true;
             if (!inside_function) return false;
+        }
+        return false;
+    }
+
+    // Does a using-declaration in the block at `o` bring the name at `i`
+    // back, `{ using ::f; f<int>(1); }`? It may name the template.
+    bool names_again(std::size_t o, std::size_t i) const {
+        for (std::size_t k = o + 1; k < i; ++k) {
+            if (is_open_bracket(k)) {
+                if (match_[k] > i) return false;
+                k = match_[k];
+            } else if (is_kw(at(k), KeywordId::Using)) {
+                for (; k < i && !is_punct(at(k), PunctuatorId::Semicolon); ++k)
+                    if (is_id(at(k)) && at(k)->text == at(i)->text
+                        && is_punct(before(k), PunctuatorId::ScopeResolution)) return true;
+            }
         }
         return false;
     }
@@ -573,6 +657,39 @@ private:
         return false;
     }
 
+    // Does any class of the file have a member `name` that is no template?
+    bool something_else_in_a_class(std::string_view name) const {
+        const auto it = others_.find(name);
+        return it != others_.end()
+            && std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+                   return open_[d.at] != kNone && d.from < d.at && d.to == n_;
+               });
+    }
+
+    // Is the `[` at `open`, with a `<` at `less` behind its `]`, no subscript
+    // but the start of a lambda: `if (c) []<class T>(T) {}`, `(void)[x]<int N>`?
+    bool introduces_lambda(std::size_t open, std::size_t less) const {
+        const Node* inner = at(open + 1);
+        if (open + 1 == match_[open]) return true;
+        if (open + 2 == match_[open] && (is_punct(inner, PunctuatorId::Amp)
+                                         || is_punct(inner, PunctuatorId::Assign))) return true;
+        const Node* first = at(less + 1);
+        const Node* second = at(less + 2);
+        if (is_kw(first, KeywordId::Class) || is_kw(first, KeywordId::Typename)
+            || is_kw(first, KeywordId::Template) || is_kw(first, KeywordId::Auto)
+            || is_punct(first, PunctuatorId::Greater)) return true;
+        if (is_id(first) && is_id(second)) return true;    // `<C T>`
+        if (is_type_keyword(first) && !is_punct(second, PunctuatorId::LeftParen)
+            && !is_punct(second, PunctuatorId::LeftBrace)) return true;
+        // The `)` of a statement's header.
+        if (!is_punct(before(open), PunctuatorId::RightParen)) return false;
+        const std::size_t group = match_[open - 1];
+        return is_kw(before(group), KeywordId::If) || is_kw(before(group), KeywordId::For)
+            || is_kw(before(group), KeywordId::While) || is_kw(before(group), KeywordId::Switch)
+            || (is_kw(before(group), KeywordId::Constexpr)
+                && is_kw(before(group, 2), KeywordId::If));
+    }
+
     // ---- the roles -----------------------------------------------------
 
     Role role_of_less(std::size_t i) const {
@@ -585,6 +702,9 @@ private:
         if (is_literal(head)) return Role::Operator;
         if (is_id(head)) {
             if (is_kw(left, KeywordId::Template)) return Role::Opener;
+            // [basic.lookup.elab]: `struct B<1> b;` finds no variable `B`.
+            if (is_kw(left, KeywordId::Struct) || is_kw(left, KeywordId::Class)
+                || is_kw(left, KeywordId::Union)) return Role::Opener;
             if (left && left->kind == NodeKind::TokenStringLit) return Role::Unknown;
             const bool other = something_else_declared(i - 1);
             // After `.` and `->` only a member counts: `s.size < 2`. Not so
@@ -601,6 +721,8 @@ private:
                 return Role::Unknown;
             if (other && !tmpl)
                 return starts_member_declaration(i - 1) ? Role::Unknown : Role::Operator;
+            // The class of a dependent object may be declared further down.
+            if (maybe_member && something_else_in_a_class(head->text)) return Role::Unknown;
             if (tmpl && !something_else_found(i - 1)) return Role::Opener;
             if (tmpl && other && !maybe_member
                 && !is_punct(left, PunctuatorId::ScopeResolution)
@@ -616,6 +738,7 @@ private:
                 const Node* callee = before(open);
                 if (is_kw(callee, KeywordId::Operator)) return Role::Unknown;
                 if (is_punct(head, PunctuatorId::RightParen)) return Role::Operator;
+                if (introduces_lambda(open, i)) return Role::Opener;
                 if (is_id(callee) || is_literal(callee)
                     || is_punct(callee, PunctuatorId::RightParen)
                     || is_punct(callee, PunctuatorId::RightBracket)

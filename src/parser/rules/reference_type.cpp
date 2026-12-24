@@ -230,9 +230,10 @@ public:
         // claim on its priority turn; firing here would steal the
         // NameRef before member-access has a chance, leaving the
         // surrounding expression in an unparseable shape.
+        // `return vt<21> & x;` and `return B<T>::v && f(x);` are no less so.
+        if (keyword_takes_expression_operand(i > 0 ? peek(p, i, -1) : nullptr)) return {};
         if (t->kind == NodeKind::NameRef && i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (keyword_takes_expression_operand(prev)) return {};
             if (prev && (is_punct(prev, PunctuatorId::Dot)
                           || is_punct(prev, PunctuatorId::Arrow))) {
                 return {};

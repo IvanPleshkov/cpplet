@@ -1,0 +1,39 @@
+// The class of a dependent object may stand below the template that uses it:
+// a member template of the same name elsewhere proves nothing about
+// `a.at < b.at`, nor does a namespace's template about `r->lo < x`.
+struct Z {
+    template<int N> int at() { return N; }
+    template<class T> T val(T t) { return t; }
+};
+template<class T> T lo(T t) { return t; }
+template<class T> struct opt { T v; T* operator->() { return &v; } T& operator*() { return v; } };
+template<class S> bool lt(const S& a, const S& b) { return a.at < b.at; }
+template<class S> bool lt2(const S& a, const S& b) { return a.at < b.at || (a.at == b.at && a.k > b.k); }
+template<class S> bool gt(const S& a, const S& b) { return a.at < b.at ? false : a.at > b.at; }
+template<class S> int f(S s, Z z) { if (s.val < 4) return z.val<int>(42); return 50; }
+template<class S> int g(S s, Z z) { return s.val < 4 && 5 > (s.val) ? z.val<int>(42) : 50; }
+template<class S> int h(S s) {
+    int k = 0;
+    for (int i = 0; s.val > i; i++) ++k;
+    while (s.val < 40) ++s.val;
+    return s.val + k - 1;
+}
+template<class R> bool in(opt<R> r, int x) { return r->lo < x && x > (r->lo) && (*r).lo < x && (r.operator->())->lo < x; }
+template<class R> bool in2(R* r, int x) { return r[0].lo < x && r->lo < x && x > (r->lo) && (r + 0)->lo < x; }
+struct S { int at, k; };
+struct W { int val = 3; };
+struct Rg { int lo; };
+int main() {
+    if (!lt(S{1, 2}, S{2, 1})) return 50;
+    if (!lt2(S{1, 2}, S{2, 1}) || !lt2(S{1, 2}, S{1, 1}) || lt2(S{2, 1}, S{1, 3})) return 51;
+    if (!gt(S{2, 2}, S{1, 1}) || gt(S{1, 1}, S{2, 2})) return 52;
+    if (f(W{}, Z{}) != 42) return 53;
+    if (g(W{}, Z{}) != 42) return 54;
+    if (h(W{}) != 42) return 55;
+    if (!in(opt<Rg>{{1}}, 5)) return 56;
+    Rg r{1};
+    if (!in2(&r, 5)) return 57;
+    Z z;
+    if (z.at<7>() != 7 || lo<int>(3) != 3) return 58;
+    return 42;
+}

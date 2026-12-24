@@ -1,0 +1,54 @@
+// A template-id behind `return` is an operand: `return vt<21> * x;` is no
+// declaration of a pointer `x`, nor is `… & x` or `… && f(x)` one of a
+// reference. The same behind `case …:`, `if (…)` and in a lambda.
+template<int N> constexpr int vt = N;
+namespace n { template<class T> constexpr T pi_v = T(3); }
+template<class T> struct D { static constexpr int v = sizeof(T); };
+template<class T> constexpr bool is_int_v = false;
+template<> constexpr bool is_int_v<int> = true;
+template<class T> T circ(T r) { return n::pi_v<T> * r; }
+template<class T> bool both(bool b) { return is_int_v<T> && b; }
+template<class T> bool bits(bool b) { return is_int_v<T> & b; }
+template<class T> int dep(int r) { return D<T>::v * r; }
+template<class T> bool deps(bool b) { return D<T>::v && b; }
+bool yes(int x) { return x > 0; }
+template<class T> bool call(int x) { return D<T>::v && yes(x); }
+int one(int two) { return vt<21> * two; }
+int two(int x) { return vt<63> & x; }
+int three(double r) { return n::pi_v<double> * r; }
+int sw(int r) {
+    switch (r) {
+        case 1: return vt<3> * r;
+        case 2: return vt<21> * r;
+        default: return vt<6> & r;
+    }
+}
+int cond(int r) { if (r) return vt<21> * r; else return vt<5> * r; }
+int arr() { int two[2] = {2, 3}; return vt<21> * two[0]; }
+template<class T> bool assigned(bool b) { bool r; r = is_int_v<T> && b; bool q = is_int_v<T> & b; return r && q; }
+template<class T> bool negated(bool b) { return !is_int_v<T> && b; }
+template<class T> bool second(bool a, bool b) { return a || is_int_v<T> && b; }
+template<class T> int chosen(bool b, bool c) { return b ? is_int_v<T> && c : 7; }
+int main() {
+    if (circ(2) != 6) return 50;
+    if (!both<int>(true) || both<int>(false) || both<char>(true)) return 51;
+    if (!bits<int>(true) || bits<char>(true)) return 52;
+    if (dep<char>(7) != 7) return 53;
+    if (!deps<char>(true) || deps<char>(false)) return 54;
+    if (!call<char>(1) || call<char>(0)) return 55;
+    if (one(2) != 42) return 56;
+    if (two(42) != 42) return 57;
+    if (three(2.0) != 6) return 58;
+    if (sw(1) != 3 || sw(2) != 42 || sw(3) != 2) return 59;
+    if (cond(2) != 42) return 60;
+    if (arr() != 42) return 61;
+    auto l = [](int r) { return vt<21> * r; };
+    if (l(2) != 42) return 62;
+    auto m = [](bool b) -> bool { return is_int_v<int> && b; };
+    if (!m(true) || m(false)) return 63;
+    if (!assigned<int>(true) || assigned<int>(false)) return 64;
+    if (negated<int>(true) || !negated<char>(true)) return 65;
+    if (!second<int>(false, true) || second<char>(false, true)) return 66;
+    if (chosen<int>(true, true) != 1 || chosen<int>(false, true) != 7) return 67;
+    return 42;
+}
