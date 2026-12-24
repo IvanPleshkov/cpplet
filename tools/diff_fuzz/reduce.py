@@ -191,6 +191,33 @@ def cut(t, spans):
     return out + t[last:]
 
 
+def incomplete(t):
+    """What makes types incomplete: the classes that are named and nowhere
+    defined, and how many arrays have no bound. A smaller program must not
+    have more of them than the generated one, or it shows another fault."""
+    named, defined, arrays = set(), set(), 0
+    for i, x in enumerate(t[:-1]):
+        if x in ('struct', 'class', 'union') and WORD.match(t[i + 1][0]) and t[i - 1:i] != ['enum']:
+            j = i + 2
+            key = t[i + 1]
+            if t[j:j + 1] == ['<']:
+                d = 0
+                while j < len(t):
+                    d += (t[j] == '<') - (t[j] == '>')
+                    j += 1
+                    if not d:
+                        break
+                key += ' '.join(t[i + 2:j])
+            n = t[j] if j < len(t) else ''
+            if n in ('{', ':', 'final'):
+                defined.add(key)
+            elif n not in (',', '>', '=', '...'):
+                named.add(key)
+        if x == '[' and t[i + 1] == ']' and i and (WORD.match(t[i - 1][0]) or t[i - 1] == '>') and t[i + 2:i + 3] != ['{'] and t[i + 2:i + 3] != ['=']:
+            arrays += 1
+    return named - defined, arrays
+
+
 class Reducer:
     """`test(text, quick)`: does the program still show the defect? A quick
     answer may be wrong; a full one is asked after every pass, and the pass is
@@ -204,6 +231,7 @@ class Reducer:
         self.seen = set()
         self.quick = True
         self.lean = self.p.lean
+        self.incomplete = incomplete(self.p.toks)
 
     def late(self):
         return time.monotonic() > self.end
@@ -213,6 +241,9 @@ class Reducer:
         if text in self.seen or self.late():
             return False
         self.seen.add(text)
+        names, arrays = incomplete(toks)
+        if not names <= self.incomplete[0] or arrays > self.incomplete[1]:
+            return False
         self.tries += 1
         if not self.test(text, self.quick):
             return False
@@ -227,7 +258,7 @@ class Reducer:
         if self.lean and not self.test(self.p.text(lean=True), True):
             self.lean = False
         passes = [self.drop_includes, self.drop_statements, self.unwrap, self.drop_list_items, self.drop_parameters, self.simplify]
-        for _ in range(3):
+        for last in (False, True):
             while not self.late():
                 before = self.p.toks, self.p.includes
                 for f in passes:
@@ -235,7 +266,8 @@ class Reducer:
                 if (self.p.toks, self.p.includes) == before:
                     break
             before = self.p.toks
-            self.checked(self.windows)      # the many tries: only when nothing else helps
+            if not last:
+                self.checked(self.windows)      # most of the tries for few tokens: only once
             if self.p.toks == before or self.late():
                 break
         self.checked(lambda: self.simplify(last=True))
@@ -472,7 +504,7 @@ class Reducer:
 
     # -- any short run of tokens
     def windows(self):
-        for size in (6, 4, 3, 2, 1):
+        for size in (5, 3, 2, 1):
             i = 0
             while i + size <= len(self.p.toks) and not self.late():
                 t = self.p.toks
@@ -495,11 +527,11 @@ def balanced(w):
 
 
 def reduce_text(text, test, seconds):
-    """(reduced text, number of programs tried). The text itself when the
-    reducer cannot even write it in its own form."""
+    """(reduced text, number of programs tried, did it come to its end). The
+    text itself when the reducer cannot even write it in its own form."""
     r = Reducer(text, test, seconds)
     out = r.run()
-    return (out or text), r.tries
+    return (out or text), r.tries, bool(out) and not r.late()
 
 
 # -- signatures -------------------------------------------------------------

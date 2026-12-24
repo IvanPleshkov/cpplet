@@ -165,7 +165,7 @@ def traits(R):
     and what the traits and noexcept say of them."""
     inc = R.random() < .35
     from vocab import GLOBALS
-    decls = [GLOBALS, 'template <class T> T&& dv() noexcept; int ft(); int fn() noexcept; constexpr int fc() { return 3; }',
+    decls = [GLOBALS, 'template <class T> T&& dv() noexcept; int ft() { return 1; } int fn() noexcept { return 2; } constexpr int fc() { return 3; }',
              'struct Th { Th() {} Th(int) {} int k; };', 'struct No { No() noexcept {} No(int) noexcept {} int k; };', 'struct Dt { ~Dt() noexcept(false) {} int k; };',
              'struct Vi { virtual ~Vi() {} int k = 1; };', 'struct Dd { Dd(int = 3) {} int k; };', 'struct Dn { Dn(int = 3) noexcept {} int k; };', 'struct Df { Df() = delete; int k; };',
              'struct Ds { ~Ds() = delete; int k; };', 'struct Mo { Mo() = default; Mo(Mo&&) = default; };', 'struct Cc { Cc() = default; Cc(const Cc&) {} };',

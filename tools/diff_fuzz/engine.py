@@ -39,7 +39,9 @@ template <class... A> void pf(const char* f, A... a) { ((pf1(f), pv(a)), ...); p
 '''
 
 STD = '-std=c++23'
+UBSAN = ['-fsanitize=undefined', '-fsanitize-recover=undefined']
 MAX_OUTPUT = 256 * 1024
+UNDEFINED = 'checks that are undefined or stop the program'
 
 
 class Case:
@@ -291,6 +293,11 @@ class References:
             if rc:
                 raise SystemExit(f'diff-fuzz: the reference compiler {cc[0]} does not work')
             ids.append(' '.join(cc) + ' ' + out.split('\n')[0])
+        # A program that is ended by a signal must not take the output of the
+        # checks before it with it: the last marker says which check it was.
+        self.unbuffered = os.path.join(workdir, 'unbuffered.h')
+        with open(self.unbuffered, 'w') as f:
+            f.write('#include <cstdio>\nstatic const int unbuffered = setvbuf(stdout, nullptr, _IONBF, 0);\n')
         self.ident = STD + '|' + '|'.join(ids)
         self.lock = threading.Lock()
         self.counts = Counter()
@@ -398,13 +405,13 @@ class References:
         answers = {}
         outs = []
         for cc, stage in ((self.clang, 'syntax'), (self.gxx, 'syntax'), (self.clang, 'run'), (self.gxx, 'run')):
-            for _ in range(12):
+            for _ in range(40):
                 text, where = render(cases)
                 if not any(k[0] == 'c' for k in where.values()):
                     break
                 with Source(self.workdir, text) as path:
                     exe = path + '.exe'
-                    rc, err = self._errors(cc, path, ['-fsyntax-only'] if stage == 'syntax' else ['-o', exe])
+                    rc, err = self._errors(cc, path, ['-fsyntax-only'] if stage == 'syntax' else ['-include', self.unbuffered, '-o', exe] + (UBSAN if cc is self.gxx else []))
                     if rc == 0:
                         if stage == 'run':
                             try:
@@ -412,12 +419,14 @@ class References:
                             finally:
                                 os.unlink(exe)
                             done, last, end = split_output(r[1])
+                            if cc is self.gxx and drop_errors(cases, r[2], os.path.basename(path), where, counts, 'runtime error: '):
+                                continue        # undefined behaviour: ask again without it
                             if not end and last is None:
                                 drop_all(cases)
                                 break
                             if not end:     # this check ends the program: no valid one does
                                 cases[last[0]].dead_checks.add(last[1])
-                                counts['checks that stop the program'] += 1
+                                counts[UNDEFINED] += 1
                                 continue
                             outs.append(done)
                         break
@@ -451,7 +460,7 @@ def drop_all(cases):
         c.dead_checks = set(range(len(c.checks)))
 
 
-def drop_errors(cases, err, name, where, counts):
+def drop_errors(cases, err, name, where, counts, mark=r'(fatal )?error: |internal compiler error: '):
     """Reads the messages of g++ or clang++ and drops the checks they are
     about, or the declarations when no check is. False when nothing is."""
     groups, ctx, cur = [], [], None
@@ -461,7 +470,7 @@ def drop_errors(cases, err, name, where, counts):
         if not m:
             continue
         n = int(m.group(1))
-        if re.search(r': (fatal )?error: ', line):
+        if re.search(': (' + mark + ')', line):
             cur = [n] + ctx
             groups.append(cur)
             ctx = []
@@ -483,7 +492,7 @@ def drop_errors(cases, err, name, where, counts):
         for h in [h for h in hits if h[0] == 'c'] or hits[:1]:
             if h[0] == 'c' and h[2] not in cases[h[1]].dead_checks:
                 cases[h[1]].dead_checks.add(h[2])
-                counts['checks a compiler refuses'] += 1
+                counts['checks a compiler refuses' if 'runtime' not in mark else UNDEFINED] += 1
                 done += 1
             elif h[0] == 'd' and h[2] not in cases[h[1]].dead_decls:
                 cases[h[1]].dead_decls.add(h[2])
@@ -510,10 +519,11 @@ class Source:
             pass
 
 
-def failing_checks(compiler, workdir, cases, answers, backend, target, counts):
+def failing_checks(compiler, workdir, cases, answers, backend, target, counts, every=False):
     """The checks of a valid batch that `compiler` does not answer like the
     references: {(case, check): Outcome}. What a check does as a program of its
-    own is a question for later; this one is cheap."""
+    own is a question for later; this one is cheap. When the declarations of a
+    case are refused, one check speaks for all of them, or `every` one does."""
     bad = {}
     todo = [set(answers)]
     while todo:
@@ -525,50 +535,40 @@ def failing_checks(compiler, workdir, cases, answers, backend, target, counts):
         with Source(workdir, text) as path:
             r = compiler.run(path, backend, target)
         done, last, end = split_output(r.out)
-        for k in want:
-            if k in done and done[k] != answers[k]:
-                bad[k] = Outcome('ran', 42, done[k])
         if r.kind == 'ran' and end and r.rc == 42:
-            bad.update((k, Outcome('ran', 42, '')) for k in want if k not in done)
+            bad.update((k, Outcome('ran', 42, done.get(k, ''))) for k in want if done.get(k) != answers[k])
             continue
         if len(want) == 1:
             bad.update((k, r) for k in want)
             continue
-        if r.kind in ('trap', 'died', 'ran') and (done or last):
-            rest = want - set(done)
-            if last in rest:
-                bad[last] = r
-                rest.discard(last)
-            if len(rest) < len(want):
-                todo.append(rest)
-                continue
-        hit = {where[n] for n in message_lines(r.msg) if n in where}
-        checks = {(h[1], h[2]) for h in hit if h[0] == 'c'} & want
-        in_decl = {h[1] for h in hit if h[0] == 'd'}
-        if checks and checks != want:
-            todo += [{k} for k in checks]
-            todo.append(want - checks)
+        # One run per case costs little more than one run of the batch, and what
+        # stops one case then no longer costs the others a run.
+        ids = {k[0] for k in want}
+        if len(ids) > 1:
+            todo += [{k for k in want if k[0] == i} for i in ids]
             continue
-        owned = {k for k in want if k[0] in in_decl}
-        if owned and owned != want:
-            todo += [owned, want - owned]
+        bad.update((k, Outcome('ran', 42, done[k])) for k in want if k in done and done[k] != answers[k])
+        rest = want - set(done)
+        if last in rest:                # it stopped while it ran this one
+            bad[last] = r
+            rest.discard(last)
+        if len(rest) < len(want):
+            todo.append(rest)
             continue
-        case_ids = sorted({k[0] for k in want})
-        if len(case_ids) > 1:
-            half = set(case_ids[:len(case_ids) // 2])
-            todo += [{k for k in want if k[0] in half}, {k for k in want if k[0] not in half}]
+        hit = [where[n] for n in message_lines(r.msg) if n in where]
+        named = {(h[1], h[2]) for h in hit if h[0] == 'c'} & want
+        if named and named != want:
+            todo += [{k} for k in named] + [want - named]
             continue
-        # One case. When its declarations alone are refused, one check speaks for all.
-        if in_decl:
-            keep = min(want)
-            text, _ = render(cases, {keep})
-            with Source(workdir, text.replace(cases[keep[0]].checks[keep[1]], '')) as path:
-                r2 = compiler.run(path, backend, target)
-            counts['runs of cpplet'] += 1
-            if r2.kind != 'ran':
-                bad[keep] = r
-                counts['checks behind a refused declaration'] += len(want) - 1
-                continue
+        keep = min(want)
+        text, _ = render(cases, {keep})
+        with Source(workdir, text.replace(cases[keep[0]].checks[keep[1]], '')) as path:
+            bare = compiler.run(path, backend, target)
+        counts['runs of cpplet'] += 1
+        if bare.kind != 'ran':
+            bad.update((k, r) for k in (want if every else [keep]))
+            counts['checks behind a refused declaration'] += len(want) - 1
+            continue
         order = sorted(want)
         todo += [set(order[:len(order) // 2]), set(order[len(order) // 2:])]
     return bad
@@ -586,6 +586,7 @@ class Verdict:
     def __init__(self, name, backend, target, tip, base, interp, ref):
         self.name, self.backend, self.target = name, backend, target
         self.tip, self.base, self.interp, self.ref = tip, base, interp, ref
+        self.first_bad = None           # set by Bisection.find
 
     def message(self):
         if self.tip.kind == 'ran':
@@ -650,7 +651,58 @@ class Judge:
             return None
         if v.name == 'BACKENDS' and not interp.same_answer(ref):
             return None
-        return Verdict(v.name, v.backend, self.target, tip, base, interp, ref)
+        new = Verdict(v.name, v.backend, self.target, tip, base, interp, ref)
+        new.first_bad = v.first_bad
+        if v.first_bad and not quick and not v.first_bad.shows(self.workdir, text, new):
+            return None                 # another commit's fault: not the one that was found
+        return new
+
+
+class FirstBad:
+    """The neighbours `good` and `bad` in a series of binaries."""
+
+    def __init__(self, good, bad):
+        self.good, self.bad = good, bad
+        self.name = bad.name if bad else 'not in the series'
+
+    def shows(self, workdir, text, v):
+        return not self.bad or (is_bad(self.bad, workdir, text, v) and not is_bad(self.good, workdir, text, v))
+
+
+def is_bad(compiler, workdir, text, v):
+    with Source(workdir, text) as path:
+        r = compiler.run(path, v.backend, v.target)
+    if v.name == 'LOUD->SILENT':
+        return r.kind in ('ran', 'died') and not r.same_answer(v.ref)
+    return not r.same_answer(v.ref)
+
+
+class Bisection:
+    """A directory of binaries `<number>-<sha>/cpplet`, oldest first, each with
+    its std/ beside it."""
+
+    def __init__(self, directory, timeout):
+        self.series = []
+        names = [n for n in os.listdir(directory) if re.match(r'\d+-\w+$', n)]
+        for n in sorted(names, key=lambda n: int(n.split('-')[0])):
+            path = os.path.join(directory, n, 'cpplet')
+            if os.access(path, os.X_OK):
+                self.series.append(Compiler(n, path, timeout))
+        if len(self.series) < 2:
+            raise SystemExit(f'diff-fuzz: {directory} holds fewer than two binaries <number>-<sha>/cpplet')
+
+    def find(self, workdir, text, v):
+        lo, hi = 0, len(self.series) - 1
+        bad = lambda i: is_bad(self.series[i], workdir, text, v)
+        if bad(lo) or not bad(hi):
+            return FirstBad(None, None)
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if bad(mid):
+                hi = mid
+            else:
+                lo = mid
+        return FirstBad(self.series[lo], self.series[hi])
 
 
 def name_verdict(tip, base, interp, ref):
