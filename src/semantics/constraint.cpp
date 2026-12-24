@@ -1943,7 +1943,12 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 break;
                             }
                         }
-                        if (!any_match) return false;
+                        const bool names_data_member =
+                            std::all_of(hit->begin(), hit->end(), [](const Declaration* d) {
+                                return d && d->kind == DeclKind::Variable;
+                            });
+                        if (names_data_member ? !data_member_call_is_viable(st, e, eval_scope)
+                                              : !any_match) return false;
                         }
                     }
                 }

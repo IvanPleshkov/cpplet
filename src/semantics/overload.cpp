@@ -14103,6 +14103,22 @@ static bool collect_call_operators_of_type(
         const InstanceRegistry* registry,
         std::vector<const Declaration*>& functions);
 
+bool has_nested_template_head(const Node& type);
+
+// `Out<short>::In<long>`: the class a member class template of an instance
+// names. A path of plain names cannot spell it, and the last part of the name
+// says nothing of `Out<short>`. Null for every other type, a dependent one, and
+// one whose class is not known yet.
+static const Declaration* class_of_nested_template_id(
+        const Node& t, SymbolTable& st, const Scope* from,
+        const InstanceRegistry* registry) {
+    if (!has_nested_template_head(t)) return nullptr;
+    const Declaration* cls = class_decl_for_type(t, st, from, registry);
+    return cls && cls->kind == DeclKind::Type && !cls->is_template && !cls->is_dependent
+            && scope_pred::is_class(cls->introduced_scope)
+        ? cls : nullptr;
+}
+
 bool collect_object_call_operators(SymbolTable& st,
                                    const Declaration& d,
                                    const Scope* scope,
@@ -14204,8 +14220,10 @@ static bool collect_call_operators_of_type(
     // (`std::ranges::Cls<int> cl{1};`) sidesteps this because
     // the type slot is already a `QualifiedName` carrying
     // the path. CB-210.
-    const Declaration* pinned_type = nullptr;
-    {
+    const Declaration* const nested_instance =
+        class_of_nested_template_id(*t, st, from, registry);
+    const Declaration* pinned_type = nested_instance;
+    if (!nested_instance) {
         const Node* head_for_pin = t->kind == NodeKind::TemplateId && !t->children.empty()
             ? t->children[0].get() : t;
         // The pin of `r::Less` is on its last component or on the qualified
@@ -14308,7 +14326,7 @@ static bool collect_call_operators_of_type(
     // `operator()(const T&, const T&)`). Falls back to the
     // primary's scope when no spec matches.
     const Declaration* class_decl = cls;
-    if (t->kind == NodeKind::TemplateId) {
+    if (t->kind == NodeKind::TemplateId && !nested_instance) {
         if (const Declaration* spec = specialization_for_template_id(st, *cls, *t)) {
             class_decl = spec;
         }
@@ -14341,7 +14359,7 @@ static bool collect_call_operators_of_type(
     // base instances (an overload chain `using ov<Ts...>::operator();`
     // through `ov<T, Ts...>`). The pattern body stays the answer when
     // no instance is filed (an explicit specialisation is no instance).
-    if (registry) {
+    if (registry && !nested_instance) {
         const Node* tid = t;
         if (tid->kind == NodeKind::QualifiedName && !tid->children.empty()
             && tid->children.back()
@@ -14434,6 +14452,8 @@ static const Declaration* outer_class_instance_of_type(
         rt = rt->children.back().get();
     }
     if (!rt || rt->kind != NodeKind::TemplateId) return nullptr;
+    if (const Declaration* nested = class_of_nested_template_id(*rt, st, from, &registry))
+        return nested->is_specialization ? nested : nullptr;
     // Build the canonical from the bare class name (strip
     // any namespace prefix on the TemplateId head) — the
     // instance registry keys instances by their bare name
@@ -27598,8 +27618,10 @@ static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* sco
         if (!d || d->kind != DeclKind::Variable) return false;
         break;
     }
-    case NodeKind::TemplateId:
     case NodeKind::MemberAccess:
+        // `s.f(1)` with a data member `f` is a call through the object `s.f`.
+        return member_access_field_decl(*callee, st, scope, st.instance_registry()) != nullptr;
+    case NodeKind::TemplateId:
         return false;
     default:
         break;
@@ -28468,6 +28490,57 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     default:
         return false;
     }
+}
+
+// See overload.h.
+bool data_member_call_is_viable(SymbolTable& st, const Node& call, const Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
+        || !call.children[1] || call.children[1]->kind != NodeKind::ArgList
+        || tree_has_dependent_name_ref(call)) return false;
+    const Node* callee = ast_helpers::peel_parens(call.children[0].get());
+    const InstanceRegistry* registry = st.instance_registry();
+    const Declaration* field = callee->kind == NodeKind::MemberAccess
+        ? member_access_field_decl(*callee, st, scope, registry) : nullptr;
+    if (!field) return false;
+    const NodePtr type = infer_type(*callee, st, scope, registry);
+    if (!type || type_contains_auto_anchor(*type)) return false;
+    const Scope* from = field->owning_scope ? field->owning_scope : scope;
+    const Node* object = peel_object_type_alias(&strip_cv_ref(*type), st, from, registry);
+    std::vector<const Node*> args;
+    for (const NodePtr& a : call.children[1]->children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return false;
+        args.push_back(a.get());
+    }
+    const Node* function = object;
+    if (object->kind == NodeKind::PointerType && !object->children.empty() && object->children[0])
+        function = peel_type_alias_chain(object->children[0].get(), st, from, registry);
+    if (function && function->kind == NodeKind::FunctionType) {
+        const Node* params = function->children.size() >= 2 ? function->children[1].get() : nullptr;
+        if (!params || params->kind != NodeKind::ParamList
+            || params->children.size() != args.size()) return false;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const Node* p = params->children[i].get();
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
+                || !p->children[0]) return false;
+            const Node& to = *p->children[0];
+            const int as_function_set = rank_function_set_argument(*args[i], to, st, from, scope);
+            if (as_function_set == kRankExact) continue;
+            const NodePtr at = as_function_set == kRankIncompat
+                ? nullptr : infer_operand_type(*args[i], st, scope, registry);
+            if (!at || argument_standard_rank(*at, to, argument_value_category(*args[i], at.get(), st, scope),
+                                              st, scope, from) == kRankIncompat) return false;
+        }
+        return true;
+    }
+    std::vector<const Declaration*> operators;
+    if (!collect_call_operators_of_type(st, object, from, registry, operators)) return false;
+    ObjectArg object_arg;
+    const bool object_known = expression_object_arg(*callee, scope, object_arg, &st);
+    const PickResult pick = pick_best(operators, args, st, scope, nullptr, registry, nullptr,
+                                      object_known ? &object_arg : nullptr);
+    const Declaration* chosen = pick.template_decl ? pick.template_decl : pick.concrete;
+    return chosen && !decl_is_deleted(chosen) && chosen->access != Declaration::Access::Private
+        && chosen->access != Declaration::Access::Protected;
 }
 
 // #3068 — see overload.h.

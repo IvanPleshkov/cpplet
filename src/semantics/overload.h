@@ -443,6 +443,12 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
 bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
                                      const Scope* scope);
 
+// `s.f(args)` where `f` names a data member ([over.call.object], or a call
+// through a pointer or reference to function): does overload resolution choose
+// an `operator()` of its class for the arguments? False as well when the member
+// or its class is not known.
+bool data_member_call_is_viable(SymbolTable& st, const Node& call, const Scope* scope);
+
 // #3068 — `static_cast<T>(e)` (a NamedCast) where `T` is a (cv) scalar
 // type spelled structurally — a pointer, a pointer to member or a
 // fundamental type other than `void` — and `e` is of a complete

@@ -6224,9 +6224,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 op_arg_count = static_cast<int>(
                     n.children[1]->children.size());
             }
-            Function* op_call =
-                (field_callable_pin
-                 && field_callable_pin->owning_class == fcls)
+            // The pin may be a member of a base of the field's class: an
+            // inherited `operator()`, or one a using-declaration names.
+            bool pin_applies = field_callable_pin
+                && field_callable_pin->owning_class == fcls;
+            if (field_callable_pin && !pin_applies && field_callable_pin->owning_class) {
+                std::vector<std::size_t> base_path;
+                bool base_ambiguous = false;
+                pin_applies = path_to_subobject(fcls, field_callable_pin->owning_class,
+                                                base_path, base_ambiguous)
+                    && !base_ambiguous;
+            }
+            Function* op_call = pin_applies
                 ? field_callable_pin
                 : find_method(fcls, "operator()", op_ambig,
                               ast_receiver_is_const(callee),

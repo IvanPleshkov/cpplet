@@ -1,0 +1,114 @@
+// A call through an object of class type runs, and has the type of, the
+// operator() that overload resolution chooses in the class of the object
+// ([over.call.object]): a member class template of an instance (#2757), an
+// inherited or using-declared member template (#2759), and the same call in the
+// signature of a function template (#2739).
+template <class T> T&& dv();
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class X> struct Out {
+    template <class Y> struct In {
+        X operator()(Y a) const { return X(a + 1); }
+        template <class Z> Z operator()(Z z, int) const { return z; }
+    };
+    template <class Y> struct In<Y*> { Y operator()() const { return 5; } };
+};
+// A template of the same name outside the class is another one.
+template <class Y> struct Near { char operator()(Y) const { return 77; } };
+template <class X> struct Far {
+    template <class Y> struct Near { X operator()(Y a) const { return X(a + 1); } };
+};
+struct FromMember : Out<short>::In<int> {};
+template <class T> int in_template() {
+    typename Out<T>::template In<int> n;
+    auto v = n(1);
+    return same<decltype(n(1)), T>::v && sizeof(v) == sizeof(T) && v == 2;
+}
+
+struct BT { template <class T> T operator()(T x) const { return T(x + 4); } };
+struct DT : BT { using BT::operator(); int operator()(int) const { return 7; } };
+struct Inherits : BT {};
+struct Hides : BT { int operator()(int) const { return 7; } };
+template <class U> struct GT { template <class T> T operator()(T x) const { return T(x + 4); } };
+template <class U> struct GD : GT<U> {
+    using GT<U>::operator();
+    int operator()(int) const { return 7; }
+};
+template <class L> struct H {
+    L f;
+    long long inside() { return f(38LL); }
+    long long through_this() { return this->f(38LL); }
+};
+
+struct F { long long operator()(int) const { return 40; } };
+struct NoArgs { long long operator()() const { return 1; } };
+struct NonConst { char operator()(int) { return 1; } };
+struct Deleted { long long operator()(int) const = delete; };
+class Private { long long operator()(int) const { return 1; } };
+struct OneByte { template <class T> requires (sizeof(T) == 1) T operator()(T t) const { return t; } };
+template <class U> struct Nothing { U u; };
+using FP = long long (*)(int);
+
+template <class T> auto call(T& s) -> decltype(s.f(1)) { return s.f(1); }
+template <class T> char by_default(int, decltype(dv<T&>().f(1))* = nullptr) { return 1; }
+template <class T> int by_default(...) { return 2; }
+template <class T> auto by_return(int) -> decltype(dv<T&>().f(1), char()) { return 1; }
+template <class T> int by_return(...) { return 2; }
+template <class...> using vt = void;
+template <class T, class = void> struct by_spec { static constexpr bool v = false; };
+template <class T> struct by_spec<T, vt<decltype(dv<T&>().f(1))>> { static constexpr bool v = true; };
+template <class T> concept by_concept = requires(T& t) { t.f(1); };
+// 4 ways to ask, one bit each.
+template <class T> int asked() {
+    return (sizeof(by_default<T>(0)) == 1) + 2 * (sizeof(by_return<T>(0)) == 1)
+        + 4 * by_spec<T>::v + 8 * by_concept<T>;
+}
+
+int main() {
+    Out<short>::In<int> n;
+    if (!__is_same(decltype(n(1)), short)) return 50;
+    auto v = n(1);
+    if (sizeof(v) != sizeof(short) || v != 2) return 51;
+    if (!same<decltype(n(2.5, 0)), double>::v || n(2.5, 0) != 2.5) return 52;
+    Out<short>::In<long long*> p;
+    auto w = p();
+    if (!same<decltype(p()), long long>::v || sizeof(w) != 8 || w != 5) return 53;
+    using Alias = Out<long long>::In<int>;
+    const Alias a{};
+    if (!same<decltype(a(1)), long long>::v || a(1) != 2) return 54;
+    FromMember m;
+    if (!same<decltype(m(1)), short>::v || m(1) != 2) return 55;
+    if (!in_template<short>() || !in_template<long long>()) return 56;
+    H<Out<short>::In<int>> hn{};
+    if (!same<decltype(hn.f(1)), short>::v || hn.f(1) != 2) return 57;
+
+    Far<short>::Near<int> far;
+    if (!same<decltype(far(1)), short>::v || far(1) != 2) return 73;
+
+    H<DT> h{};
+    if (h.f(38LL) != 42 || h.f(1) != 7) return 58;
+    if (h.inside() != 42 || h.through_this() != 42) return 59;
+    H<Inherits> i{};
+    H<Inherits>* ip = &i;
+    if (i.f(41LL) != 45 || ip->f(41LL) != 45 || sizeof(ip->f('a')) != 1) return 60;
+    H<Hides> hides{};
+    if (hides.f(38LL) != 7) return 61;
+    H<GD<int>> g{};
+    if (g.f(38LL) != 42 || g.f(1) != 7) return 62;
+
+    H<F> hf{};
+    long long r = call(hf);
+    auto s = call(hf);
+    if (r != 40 || s != 40 || sizeof(s) != 8) return 63;
+    if (asked<H<F>>() != 15) return 64;
+    if (asked<H<int>>() != 0) return 65;
+    if (asked<H<NoArgs>>() != 0) return 66;
+    if (asked<H<Inherits>>() != 15 || asked<H<DT>>() != 15) return 67;
+    if (asked<H<NonConst>>() != 15 || asked<const H<NonConst>>() != 0) return 68;
+    if (asked<H<Deleted>>() != 0 || asked<H<Private>>() != 0) return 69;
+    if (asked<H<OneByte>>() != 0 || asked<H<Nothing<int>>>() != 0) return 70;
+    if (asked<H<FP>>() != 15 || asked<H<long long (*)(int*)>>() != 0) return 71;
+    if (asked<H<Out<short>::In<int>>>() != 15) return 72;
+    return 42;
+}
