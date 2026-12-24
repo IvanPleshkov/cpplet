@@ -4496,6 +4496,113 @@ NodePtr prvalue_cv_adjusted_type(const Node& t, SymbolTable& st,
     return deep_copy(*cur);
 }
 
+// [conv.qual] for a pointer whose pointee is a pointer itself, or an array of
+// pointers: only a type that differs in cv alone is reached, a level gains cv
+// where every level above it is `const`. Fewer added qualifiers rank better
+// ([over.ics.rank]/3.2.5). No value for a pointer to anything else and where
+// the two types cannot be compared.
+std::optional<int> nested_pointer_rank(const Node& from, const Node& to, SymbolTable& st,
+                                       const Scope* scope, const Scope* param_scope) {
+    if (!param_scope) param_scope = scope;
+    if (tree_has_dependent_name_ref(from) || tree_has_dependent_name_ref(to)) return std::nullopt;
+    const auto bare = [&](const Node* t, const Scope* at, unsigned& cv) -> const Node* {
+        cv = 0;
+        for (int hop = 0; t && hop < 16; ++hop) {
+            cv |= top_cv_quals(*t);
+            const Node* next = peel_type_alias_chain(ast_helpers::peel_cv(t), st, at,
+                                                     st.instance_registry());
+            if (!next || next == t) return next;
+            t = next;
+        }
+        return t;
+    };
+    const auto extent = [&](const Node& array) {
+        return array.children.size() > 1 && array.children[1]
+            ? semantics::nttp_value(*array.children[1], st.target_info()) : std::nullopt;
+    };
+    const auto compound = [](const Node& t) {
+        return t.kind == NodeKind::PointerType || t.kind == NodeKind::MemberPointerType
+            || t.kind == NodeKind::ArrayType;
+    };
+    const Node* a = from.children[0].get();
+    const Node* p = to.children[0].get();
+    bool nested = false, valid = true, const_so_far = true;
+    int added = 0;
+    const auto undecided = [&]() {
+        return nested && !valid ? std::optional<int>(kRankIncompat) : std::nullopt;
+    };
+    for (int level = 0; level < 16; ++level) {
+        unsigned ca = 0, cp = 0;
+        a = bare(a, scope, ca);
+        p = bare(p, param_scope, cp);
+        while (a && p && a->kind == NodeKind::ArrayType && p->kind == NodeKind::ArrayType) {
+            const auto na = extent(*a), np = extent(*p);
+            if (!na || !np) return undecided();
+            if (*na != *np) return kRankIncompat;
+            unsigned ea = 0, ep = 0;
+            a = bare(a->children[0].get(), scope, ea);
+            p = bare(p->children[0].get(), param_scope, ep);
+            ca |= ea;
+            cp |= ep;
+        }
+        if (!a || !p) return undecided();
+        if ((ca & ~cp) != 0 || (ca != cp && !const_so_far)) valid = false;
+        const_so_far = const_so_far && (cp & kCvConst) != 0;
+        for (unsigned bit : {kCvConst, kCvVolatile}) added += (cp & ~ca & bit) != 0;
+        if (a->kind == p->kind
+            && (a->kind == NodeKind::PointerType || a->kind == NodeKind::MemberPointerType)) {
+            nested = true;
+            if (a->kind == NodeKind::MemberPointerType) {
+                if (a->children.size() != 2 || p->children.size() != 2) return undecided();
+                const Declaration* const ac =
+                    class_instance_for_type(*a->children[1], st, scope, st.instance_registry());
+                const Declaration* const pc = class_instance_for_type(
+                    *p->children[1], st, param_scope, st.instance_registry());
+                if (!ac || !pc) return undecided();
+                if (ac != pc)
+                    return ac->template_decl_node || pc->template_decl_node
+                        ? undecided() : std::optional<int>(kRankIncompat);
+            }
+            a = a->children[0].get();
+            p = p->children[0].get();
+            continue;
+        }
+        const auto known = [](const Node& t) {
+            return is_concrete_referent(t)
+                && (t.kind != NodeKind::BuiltinType
+                    || (t.keyword_id != KeywordId::Auto && t.keyword_id != KeywordId::Decltype));
+        };
+        if (compound(*a) || compound(*p)) {
+            const auto shaped = [&](const Node& t) {
+                return compound(t) || t.kind == NodeKind::FunctionType || known(t);
+            };
+            return shaped(*a) && shaped(*p) ? std::optional<int>(kRankIncompat) : undecided();
+        }
+        if (!nested) return std::nullopt;
+        bool same = types_equal_with_identity(*a, *p, st.target_info()) || same_pinned_type(*a, *p)
+            || same_canonical_type(*a, *p, st.target_info());
+        if (!same) {
+            if (!known(*a) || !known(*p)) return undecided();
+            if (a->kind == NodeKind::BuiltinType && p->kind == NodeKind::BuiltinType) {
+                same = conversion_rank(*a, *p, st, scope, param_scope, /*allow_udc=*/false,
+                                       refbind::Category::Unknown) == kRankExact;
+                if (!same) return kRankIncompat;
+            } else {
+                const Declaration* const ac =
+                    class_instance_for_type(*a, st, scope, st.instance_registry());
+                const Declaration* const pc =
+                    class_instance_for_type(*p, st, param_scope, st.instance_registry());
+                if (!ac || !pc || ac->template_decl_node || pc->template_decl_node)
+                    return undecided();
+                if (ac != pc) return kRankIncompat;
+            }
+        }
+        if (!valid) return kRankIncompat;
+        return added == 0 ? kRankExact : kRankCvAdjust + std::min(added - 1, 4);
+    }
+    return std::nullopt;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -5632,6 +5739,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             return kRankIncompat;
         }
+        if (const std::optional<int> nested = nested_pointer_rank(a, p, st, scope, param_scope))
+            return *nested;
         // [conv.ptr]: object-pointer conversions are limited to
         // cv-qualification adjustment, derived→base, and T*→void*.
         // For BUILTIN pointees, a keyword/modifier mismatch is NOT
@@ -5826,20 +5935,12 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // ranks this as Exact Match per [over.ics.scs].
     if (a.kind == NodeKind::ArrayType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
-        const Node& a_pointee = strip_const(*a.children[0]);
-        const Node& p_pointee = strip_const(*p.children[0]);
-        if (is_void_builtin(*ast_helpers::peel_cv(&p_pointee))
-            && !is_void_builtin(*ast_helpers::peel_cv(&a_pointee))) {
-            // #885 — the element's cv must survive, as above.
-            if ((top_cv_quals(*a.children[0]) & ~top_cv_quals(*p.children[0]))
-                != 0) {
-                return kRankIncompat;
-            }
-            return kRankConversion + kSubConvPointerToVoid;
-        }
-        return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc,
-                                refbind::Category::Unknown);   // pointees
+        Node decayed;
+        decayed.kind = NodeKind::PointerType;
+        decayed.start_loc = a.start_loc;
+        decayed.children.push_back(deep_copy(*a.children[0]));
+        return conversion_rank(decayed, p, st, scope, param_scope, allow_udc,
+                               refbind::Category::Unknown);
     }
     // ArrayType-vs-ArrayType same-extent comparison with element-cv
     // adjust. Reaches here under a reference-binding parent (`const T

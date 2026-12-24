@@ -1,0 +1,118 @@
+// [conv.qual]: a pointer to a pointer converts only to a type that differs
+// in cv, and a level gains cv where every level above it is `const`;
+// `int**` is no `const int**`. Fewer added qualifiers are better.
+struct A { int a = 1; };
+struct B : A {};
+
+int a(const int**) { return 1; }
+int a(bool) { return 2; }
+int b(const int**) { return 1; }
+int b(void*) { return 2; }
+int c(const int**) { return 1; }
+int c(int* const*) { return 2; }
+int d(const int**) { return 1; }
+int d(...) { return 2; }
+int e(void**) { return 1; }
+int e(void*) { return 2; }
+int f(const int* (*)[2]) { return 1; }
+int f(bool) { return 2; }
+int g(A**) { return 1; }
+int g(bool) { return 2; }
+int h(const int A::**) { return 1; }
+int h(bool) { return 2; }
+int i(int B::**) { return 1; }
+int i(bool) { return 2; }
+int j(const int* const*) { return 1; }
+int j(int* const*) { return 2; }
+int k(const int* const*) { return 1; }
+int k(int**) { return 2; }
+int l(const int* const*) { return 1; }
+int l(bool) { return 2; }
+int m(int* const*) { return 1; }
+int m(bool) { return 2; }
+int n(const int*** ) { return 1; }
+int n(const int* const* const*) { return 2; }
+using IP = int*;
+typedef const IP CIP;
+int o(const IP*) { return 1; }
+int o(const int**) { return 2; }
+int p(CIP*) { return 1; }
+int p(bool) { return 2; }
+
+#define PAIR(N, X, Y) struct K##N { int g; K##N(X) : g(1) {} K##N(Y) : g(2) {} }
+PAIR(1, const int**, bool);
+PAIR(2, const int**, int* const*);
+PAIR(3, void**, void*);
+PAIR(4, const int A::**, bool);
+PAIR(5, const int* const*, int* const*);
+PAIR(6, int B::**, bool);
+PAIR(7, A**, bool);
+PAIR(9, const int* const*, bool);
+
+// An array argument decays first, and converts as the pointer does.
+int ra(long*) { return 1; }
+int ra(...) { return 2; }
+int rb(unsigned*) { return 1; }
+int rb(bool) { return 2; }
+int rd(int (*)[3]) { return 1; }
+int rd(bool) { return 2; }
+int re(int (*)[4]) { return 1; }
+int re(bool) { return 2; }
+int rf(int*) { return 1; }
+int rf(const int*) { return 2; }
+PAIR(10, long*, bool);
+
+int main() {
+    int* z = nullptr;
+    int** v = &z;
+    int*** y = &v;
+    int* w[2] = {};
+    B* q = nullptr;
+    int A::* u = &A::a;
+    if (a(v) != 2) return 50;
+    if (b(v) != 2) return 51;
+    if (c(v) != 2) return 52;
+    if (d(v) != 2) return 53;
+    if (e(v) != 2) return 54;
+    if (f(&w) != 2) return 55;
+    if (g(&q) != 2) return 56;
+    if (h(&u) != 2) return 57;
+    if (i(&u) != 2) return 58;
+    if (j(v) != 2) return 59;
+    if (k(v) != 2) return 60;
+    if (l(v) != 1) return 61;
+    if (m(y) != 2) return 62;
+    if (n(y) != 2) return 63;
+    if (o(v) != 1) return 64;
+    if (p(v) != 1) return 65;
+    if (a(w) != 2) return 66;
+    if (l(w) != 1) return 67;
+    K1 k1(v);
+    if (k1.g != 2) return 70;
+    K2 k2(v);
+    if (k2.g != 2) return 71;
+    K3 k3(v);
+    if (k3.g != 2) return 72;
+    K4 k4(&u);
+    if (k4.g != 2) return 73;
+    K5 k5(&z);
+    if (k5.g != 2) return 74;
+    K6 k6(&u);
+    if (k6.g != 2) return 75;
+    K7 k7(&q);
+    if (k7.g != 2) return 76;
+    K9 k9(v);
+    if (k9.g != 1) return 78;
+    int x[2] = {};
+    const int cx[2] = {};
+    int grid[2][3] = {};
+    if (ra(x) != 2) return 80;
+    if (rb(x) != 2) return 81;
+    if (rd(grid) != 1) return 83;
+    if (re(grid) != 2) return 84;
+    if (rf(x) != 1) return 85;
+    if (rf(cx) != 2) return 86;
+    K10 k10(x);
+    if (k10.g != 2) return 87;
+    return 42;
+}
