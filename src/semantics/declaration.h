@@ -196,6 +196,9 @@ struct Declaration {
     // The picker (or its caller) surfaces the reason in the
     // "deleted function selected" diagnostic.
     bool is_deleted = false;
+    // A template with a specialisation in the program (`SymbolTable::
+    // specializations_of`), whose members may be others than the ones here.
+    bool has_specialization = false;
     std::string_view deleted_reason;
     bool is_static_member = false;          // `static` member of a class
     bool is_static_local = false;           // `static`/`thread_local` local

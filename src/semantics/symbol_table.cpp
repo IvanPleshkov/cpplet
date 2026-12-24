@@ -325,6 +325,7 @@ Declaration* SymbolTable::make_specialization(std::string_view name,
     decls_.push_back(std::move(d));
     if (primary) {
         specializations_[primary].push_back(raw);
+        primary->has_specialization = true;
     }
     return raw;
 }

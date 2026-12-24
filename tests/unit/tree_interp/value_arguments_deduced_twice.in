@@ -1,0 +1,50 @@
+// #2825: `N` deduced from `K<3>*` and from `K<3u>*` is one value ([temp.deduct.type]/2),
+// for a call, for a specialisation and for a pack.
+template <int N> struct K { int e; };
+template <class T, int N> struct A { T e; };
+template <class T, T N> struct Ty { int e; };
+template <auto N> struct Au { int e; };
+template <int... N> struct Pk { int e; };
+template <class... T> struct Tp {};
+constexpr int k3 = 3;
+
+template <int N> int f(const K<N>*, const K<N>*) { return N; }
+int f(const void*, const void*) { return 9; }
+template <class T, T N> int t(const Ty<T, N>*, const Ty<T, N>*) { return N; }
+int t(const void*, const void*) { return 9; }
+template <auto N> int a(const Au<N>*, const Au<N>*) { return 3; }
+int a(const void*, const void*) { return 9; }
+template <int... N> int p(const Pk<N...>*, const Pk<N...>*) { return sizeof...(N); }
+int p(const void*, const void*) { return 9; }
+template <class... T> int q(const Tp<T...>*, const Tp<T...>*) { return sizeof...(T); }
+int q(const void*, const void*) { return 9; }
+template <class T> int one(const Ty<T, 1>*) { return 7; }
+
+template <class T, class U> struct B { static constexpr int v = 9; };
+template <class T, int N> struct B<A<T, N>*, const A<T, N>*> { static constexpr int v = N; };
+template <int... N> struct B<Pk<N...>*, const Pk<N...>*> { static constexpr int v = sizeof...(N); };
+template <auto N> struct B<Au<N>*, const Au<N>*> { static constexpr int v = 3; };
+template <class... T> struct B<Tp<T...>, Tp<T...>*> { static constexpr int v = sizeof...(T); };
+
+int main() {
+    K<3> k; K<3u> ku; K<4> k4;
+    if (f(&k, &ku) != 3 || f(&k, &k4) != 9) return 50;
+    Ty<short, 3> ts; Ty<short, k3> tk; Ty<int, 3> ti;
+    if (t(&ts, &tk) != 3 || t(&ts, &ti) != 9) return 51;
+    Au<3> a3; Au<3u> au; Au<k3> ak;
+    if (a(&a3, &ak) != 3 || a(&a3, &au) != 9) return 52;
+    Pk<1, 2, 3> p1; Pk<1u, 2, k3> p2; Pk<1, 2, 4> p3;
+    if (p(&p1, &p2) != 3 || p(&p1, &p3) != 9) return 53;
+    Tp<K<3>*, const K<4>> q1; Tp<K<3u>*, const K<4L>> q2; Tp<K<3u>*, const K<5>> q3;
+    if (q(&q1, &q2) != 2 || q(&q1, &q3) != 9) return 54;
+    Ty<short, 1u> t1;
+    if (one(&t1) != 7) return 55;
+    if (B<A<int, 3>*, const A<int, 3u>*>::v != 3) return 56;
+    if (B<A<int, 4>*, const A<int, 3>*>::v != 9) return 57;
+    if (B<Pk<1, 2, 3>*, const Pk<1, 2u, 3>*>::v != 3) return 58;
+    if (B<Pk<1, 2, 3>*, const Pk<1, 2u, 5>*>::v != 9) return 59;
+    if (B<Au<3>*, const Au<k3>*>::v != 3 || B<Au<3>*, const Au<3u>*>::v != 9) return 60;
+    if (B<Tp<K<3>*, const K<4>>, Tp<K<3u>*, const K<4L>>*>::v != 2) return 61;
+    if (B<Tp<K<3>*, const K<4>>, Tp<K<3u>*, const K<5>>*>::v != 9) return 62;
+    return 42;
+}

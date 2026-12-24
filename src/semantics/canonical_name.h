@@ -929,6 +929,15 @@ bool spell_nttp_argument(const Node& arg, const Node& param,
 // non-type parameter's type names (`T` of `T V`); SIZE_MAX for any
 // other parameter.
 std::size_t nttp_param_type_index(const Node* param, const Node* params);
+
+// Whether `x` and `y` are one argument of `param` ([temp.type]/1.3), `3u` and
+// `3` of `short N`: each is converted to the parameter's type
+// ([temp.arg.nontype]/1), and a placeholder keeps the argument's own. For a
+// `T N` the caller has compared the arguments of `T` (`type_binding`: one of
+// them). False = not proven.
+bool same_nttp_argument(const Node& x, const Node& y, const Node& param,
+                        const target::TargetInfo& ti,
+                        const Node* type_binding = nullptr);
 // #3143 r2 — THE rule for such a parameter, shared by the speller and
 // the specialisation matcher (specialize.cpp `match_once`): a `T V`
 // whose `T` is bound to an enumeration is a parameter of that

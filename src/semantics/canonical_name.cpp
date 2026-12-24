@@ -1,3 +1,4 @@
+#include "semantics/value_category.h"
 #include "semantics/canonical_name.h"
 #include "parser/literal_value.h"
 
@@ -3708,6 +3709,32 @@ bool spell_nttp_argument(const Node& arg, const Node& param,
                                      const target::TargetInfo& ti,
                                      const Node* type_binding) {
     return spell_integral_nttp(arg, &param, out, ti, type_binding);
+}
+
+bool same_nttp_argument(const Node& x, const Node& y, const Node& param,
+                        const target::TargetInfo& ti, const Node* type_binding) {
+    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
+        || !param.children[0]) return false;
+    std::string sx;
+    std::string sy;
+    if (spell_nttp_argument(x, param, sx, ti, type_binding)
+        && spell_nttp_argument(y, param, sy, ti, type_binding))
+        return !sx.empty() && sx == sy && sx.find("<expr>") == std::string::npos;
+    // `T N` of an enclosing template, `typename Id<T>::type N`: a type this
+    // does not name. No reference (it binds to no rvalue), and no class
+    // to deduce (`template<class U> struct F`, `F N`).
+    const Node* const type = ast_helpers::peel_cv(param.children[0].get());
+    if (semantics::nttp_identity_of_param(param) != semantics::NttpIdentity::Structural
+        || !type || (type->kind != NodeKind::NameRef && type->kind != NodeKind::QualifiedName
+                     && type->kind != NodeKind::DecltypeExpr)
+        || !value_category::is_rvalue_expr_shape_proven(x)
+        || !value_category::is_rvalue_expr_shape_proven(y)) return false;
+    const ::Declaration* d = type->resolved_decl;
+    if (!d && type->kind == NodeKind::QualifiedName && type->children.back())
+        d = type->children.back()->resolved_decl;
+    if (d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl) return false;
+    const auto vx = semantics::nttp_value(x, ti);
+    return vx && vx == semantics::nttp_value(y, ti);
 }
 
 const Node* nttp_type_binding(const Node& param, const Node* binding) {

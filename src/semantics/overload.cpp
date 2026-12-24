@@ -596,9 +596,23 @@ private:
         }
     }
 
+    // Two values of one parameter ([temp.type]/1.3), the arguments before
+    // them the same.
+    bool same_value(const Node& x, const Node& y, const Node* params,
+                    const Node& args, std::size_t i) const {
+        if (!params || params->kind != NodeKind::TemplateParamList
+            || params->children.empty()) return false;
+        const Node* const p = params->children[std::min(i, params->children.size() - 1)].get();
+        if (!p || (i >= params->children.size() && !p->is_pack)) return false;
+        const std::size_t t = canonical::nttp_param_type_index(p, params);
+        return canonical::same_nttp_argument(x, y, *p, ti_,
+                                             t < i ? args.children[t].get() : nullptr);
+    }
+
     // Two template argument lists, position by position: a type by
-    // structure, anything else (a value) only when written alike.
-    bool same_args(const Node& la, const Node& lb, int depth) {
+    // structure, a value of the parameter's type by value, anything else
+    // only when written alike.
+    bool same_args(const Node& la, const Node& lb, const Node* params, int depth) {
         if (la.children.size() != lb.children.size()) return false;
         for (std::size_t i = 0; i < la.children.size(); ++i) {
             const Node* x = la.children[i].get();
@@ -610,6 +624,7 @@ private:
             }
             // Nested classes of two instances are written alike.
             if (types_equal_with_identity(*x, *y, ti_)) continue;
+            if (same_value(*x, *y, params, la, i)) continue;
             if (type_shape(*x) && type_shape(*y)
                 && cmp(*x, 0, *y, 0, depth + 1)) {
                 continue;
@@ -635,7 +650,8 @@ private:
             || decl_in_template(*da)) {
             return false;
         }
-        if (same_args(*a.children[1], *b.children[1], depth)) return true;
+        const Node* const params = params_of(*da);
+        if (same_args(*a.children[1], *b.children[1], params, depth)) return true;
         if (a.children[1]->children.size()
             == b.children[1]->children.size()) {
             return false;
@@ -651,7 +667,7 @@ private:
             || !xa.children[1] || !xb.children[1]) {
             return false;
         }
-        return same_args(*xa.children[1], *xb.children[1], depth);
+        return same_args(*xa.children[1], *xb.children[1], params, depth);
     }
 
     // A member of a class-template INSTANCE, `Outer<int>::In` or
@@ -702,6 +718,28 @@ private:
         return m;
     }
 
+    static const Node* params_of(const Declaration& d) {
+        return d.template_decl_node && !d.template_decl_node->children.empty()
+            ? d.template_decl_node->children[0].get() : nullptr;
+    }
+
+    // The parameters of the member template `m` names: its pin's, else those
+    // of the template of that name in the class template before it, which no
+    // specialisation replaces.
+    static const Node* params_of_member(const MemberOfInstance& m) {
+        if (const Declaration* const d = m.name->resolved_decl; d && params_of(*d))
+            return params_of(*d);
+        const Declaration* const cls = leaf_decl(*m.owner->children[0]);
+        if (!cls || !cls->is_template || cls->has_specialization) return nullptr;
+        const Scope* const body = class_scope_of(*cls);
+        const auto* const found = body ? body->find_direct(m.name->text) : nullptr;
+        if (!found) return nullptr;
+        for (const Declaration* const d : *found)
+            if (d->is_template && class_or_enum(*d) && d->member_specializations.empty())
+                return params_of(*d);
+        return nullptr;
+    }
+
     // The named leaves: a class / enum by its pinned declaration; a
     // class-template-id by its template and its arguments; a member of
     // an instance by the instance and its name.
@@ -734,7 +772,7 @@ private:
             if (ma.args
                 && (ma.args->kind != NodeKind::TemplateArgList
                     || mb.args->kind != NodeKind::TemplateArgList
-                    || !same_args(*ma.args, *mb.args, depth))) {
+                    || !same_args(*ma.args, *mb.args, params_of_member(ma), depth))) {
                 return false;
             }
             return true;

@@ -2645,7 +2645,8 @@ bool try_match_spec_list(SymbolTable& st,
             // Another argument deduced the pack too: the same elements.
             if (it->second.size() != pack_elements[p].size()) return false;
             for (std::size_t i = 0; i < pack_elements[p].size(); ++i) {
-                if (!types_equal_with_identity(*it->second[i], *pack_elements[p][i], st.target_info())) return false;
+                if (!same_deduction(pack_names[p], *it->second[i], *pack_elements[p][i], st.target_info()))
+                    return false;
             }
         }
     }

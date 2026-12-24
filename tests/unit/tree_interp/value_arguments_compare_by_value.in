@@ -1,0 +1,100 @@
+// #2825: `A<int, 3u>` is `A<int, 3>` ([temp.type]/1): the argument is converted to
+// the type of the parameter, under const, behind a pointer, inside another argument.
+template <class T, unsigned long long N> struct A { T e[N]; };
+template <int N> struct K { int e; static int c; };
+template <int N> int K<N>::c = N;
+template <short N> struct Sh {};
+template <signed char N> struct Sc {};
+template <bool N> struct Bo {};
+enum E { ea, eb = 3 };
+enum class S { a, b = 3 };
+template <E N> struct En {};
+template <S N> struct Es {};
+template <int... N> struct Pack {};
+template <class T, T N> struct Typed {};
+template <class T, T... N> struct Seq {};
+template <class T> struct Id { using type = T; };
+template <class T, typename Id<T>::type N> struct Dep {};
+template <class T, int N = sizeof(T) - 1> struct Def {};
+template <int N> using Al = K<N + 1>;
+template <auto N> struct Au { static constexpr int s = sizeof(N); };
+template <class T> struct F { T a; constexpr F(T v) : a(v) {} };
+template <F N> struct Cl {};
+template <class T> struct O { template <T N> struct I {}; template <auto N> struct U {}; };
+template <class T> struct P { template <int N> struct I {}; };
+template <> struct P<char> { template <auto N> struct I {}; };
+using Ref = const int&;
+template <Ref N> struct Re {};
+constexpr int k3 = 3, z3 = 3;
+
+template <class T, class U> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+template <class T, class U> struct Sm { static constexpr bool v = false; };
+template <class T> struct Sm<T, T> { static constexpr bool v = true; };
+template <class T> bool in_template() { return Same<const A<T, 3u>, const A<T, 3>>; }
+
+int f(const A<int, 3u>* p) { return p->e[2]; }
+int g(const K<3>*) { return 7; }
+int g(const void*) { return 9; }
+int h(const K<3>&);
+template <class T> int two(T*, T*) { return 7; }
+template <class T, class U> int two(T*, U*) { return 9; }
+template <class T> struct Spec { static constexpr int v = 9; };
+template <> struct Spec<const K<3u>> { static constexpr int v = 7; };
+template <class T> int& count() { static int c = 0; return c; }
+
+int main() {
+    if (!Same<const A<int, 3u>, const A<int, 3>>) return 50;
+    if (!Sm<const A<int, 3u>, const A<int, 3>>::v) return 51;
+    if (!Same<A<int, 3u>*, A<int, 3>*>) return 52;
+    if (!Same<const A<int, 3ll>&, const A<int, 3>&>) return 53;
+    if (!Same<A<A<int, 3u>, 2>, A<A<int, 3>, 2u>>) return 54;
+    if (!Same<volatile A<int, 0x3>, volatile A<int, 3>>) return 55;
+    if (!in_template<int>()) return 56;
+    if (Same<const A<int, 3u>, A<int, 3>>) return 57;
+    if (Same<const A<int, 4u>, const A<int, 3>>) return 58;
+    const A<int, 3> a = {{1, 2, 7}};
+    if (f(&a) != 7) return 59;
+    K<5u>::c = 9;
+    if (K<5>::c != 9 || K<6>::c != 6) return 60;
+    // Narrow types, a character, an enumerator, a constant.
+    if (!Same<const Sh<3u>, const Sh<3>> || !Same<Sh<'\3'>*, Sh<k3>*>) return 61;
+    if (!Same<const Sc<-1>, const Sc<(signed char)-1>> || Same<const Sc<-1>, const Sc<1>>) return 62;
+    if (!Same<const Bo<1>, const Bo<true>> || Same<const Bo<0>, const Bo<true>>) return 63;
+    if (!Same<const K<eb>, const K<3>> || !Same<const K<k3>, const K<1 + 2>>) return 64;
+    if (!Same<const En<eb>, const En<E(3)>> || Same<const En<eb>, const En<ea>>) return 65;
+    if (!Same<const Es<S::b>, const Es<S(3)>> || Same<const Es<S::b>, const Es<S::a>>) return 66;
+    // A pack, a parameter of the type `T`, a default argument, an alias.
+    if (!Same<const Pack<1, 2u>, const Pack<1ll, 2>> || Same<const Pack<1, 2>, const Pack<1, 3>>) return 67;
+    if (!Same<const Typed<short, 3u>, const Typed<short, 3>>) return 68;
+    if (Same<const Typed<short, 3>, const Typed<int, 3>>) return 69;
+    if (!Same<const Seq<short, 3, 4u>, const Seq<short, 3u, k3 + 1>>) return 70;
+    if (!Same<const Dep<short, 3u>, const Dep<short, 3>>) return 71;
+    if (!Same<const Def<int>, const Def<int, 3>>) return 72;
+    if (!Same<const Al<2>, const K<3>> || Same<const Al<2>, const K<2>>) return 73;
+    // A member template, and one that a specialisation of its class replaces.
+    if (!Same<const O<int>::I<3>, const O<int>::I<3u>>) return 74;
+    if (!__is_same(O<int>::I<3>*, O<int>::I<3u>*)) return 75;
+    if (Same<const O<int>::I<3>, const O<short>::I<3>>) return 76;
+    if (Same<P<int>::I<3>*, P<int>::I<4>*>) return 77;
+    if (Same<P<char>::I<3>*, P<char>::I<3u>*>) return 78;
+    // Calls, specialisations and statics of one type.
+    const K<3u> k{5};
+    if (g(&k) != 7 || h(k) != 6) return 79;
+    K<3> k1{1};
+    K<3L> k2{2};
+    if (two(&k1, &k2) != 7) return 80;
+    if (Spec<const K<3>>::v != 7 || Spec<const K<4>>::v != 9) return 81;
+    count<const K<3>>() += 2;
+    count<const K<3u>>() += 3;
+    if (count<const K<'\3'>>() != 5) return 82;
+    // The type of the argument is the type of an `auto` parameter.
+    if (Same<Au<3ll>, Au<3>> || Au<3ll>::s != 8 || Au<3>::s != 4) return 83;
+    if (Same<const Au<3u>, const Au<3>> || Same<O<int>::U<3u>*, O<int>::U<3>*>) return 84;
+    // Two classes `F<int>` and `F<unsigned>`, two objects of one value.
+    if (Same<const Cl<3>, const Cl<3u>>) return 85;
+    if (Same<const Re<k3>, const Re<z3>>) return 86;
+    return 42;
+}
+
+int h(const K<1 + 2>& a) { return a.e + 1; }

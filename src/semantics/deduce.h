@@ -761,6 +761,12 @@ private:
     SymbolTable* prev_symbols_;   // for the type of a non-type argument
 };
 
+// Two deductions of the parameter `name` of the `TtpParamListScope` list
+// agree ([temp.deduct.type]/2): one type, or one value of it (`N` from
+// `A<int, 3>*` and from `A<int, 3u>*`).
+bool same_deduction(std::string_view name, const Node& a, const Node& b,
+                    const target::TargetInfo& ti);
+
 // [temp.deduct.type]/17, /20: `P<I>` deduces the non-type parameter `I` only
 // when its type is the type of the parameter it stands for — `template<int I>
 // struct P<I>` of `template<auto V> struct P` takes neither `P<true>` nor

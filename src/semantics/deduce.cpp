@@ -12002,12 +12002,22 @@ bool bind_deduced_pack(SubstitutionPackMap& packs, std::string_view name,
     if (bound.size() != first + elements.size()) return false;
     for (std::size_t j = 0; j < elements.size(); ++j) {
         const Node* had = bound[first + j];
-        if (!had || !elements[j] || !types_equal_with_identity(*had, *elements[j], ti)) return false;
+        if (!had || !elements[j] || !same_deduction(name, *had, *elements[j], ti)) return false;
     }
     return true;
 }
 thread_local SymbolTable* t_ttp_symbols = nullptr;
 }  // namespace
+
+bool same_deduction(std::string_view name, const Node& a, const Node& b,
+                    const target::TargetInfo& ti) {
+    if (types_equal_with_identity(a, b, ti) || same_canonical_type(a, b, ti)) return true;
+    if (t_ttp_param_list)
+        for (const auto& p : t_ttp_param_list->children)
+            if (p && ast_helpers::template_param_name(*p) == name)
+                return canonical::same_nttp_argument(a, b, *p, ti);
+    return false;
+}
 
 TtpParamListScope::TtpParamListScope(const Node* template_param_list, SymbolTable* symbols)
     : prev_(t_ttp_param_list), prev_symbols_(t_ttp_symbols) {
@@ -12612,8 +12622,7 @@ bool deduce_pattern(const Node& pattern,
             // #2209 — equal syntax can carry different nominal types inside
             // a synthesized function signature. Use the same pin-aware veto
             // as conversion ranking before accepting structural equality.
-            return types_equal_with_identity(*it->second, arg, ti)
-                || same_canonical_type(*it->second, arg, ti);
+            return same_deduction(pattern.text, *it->second, arg, ti);
         }
         return true;
     }
@@ -13533,9 +13542,13 @@ bool deduce_pattern(const Node& pattern,
                 auto sub = pack_mapping ? substitute(*pp, mapping, *pack_mapping, ti)
                                         : substitute(*pp, mapping, ti);
                 if (!by_value && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree)) {
+                    // `integral_constant<T, 1>` against `<int, 1u>`: `T V` has the
+                    // type given for `T`.
+                    const std::size_t t = canonical::nttp_param_type_index(&param, primary_params);
+                    const Node* const type = t < k ? a_args.children[t].get() : nullptr;
                     std::string ps, as;
-                    if (canonical::spell_nttp_argument(*sub.tree, param, ps, ti)
-                        && canonical::spell_nttp_argument(*ap, param, as, ti)) return ps == as;
+                    if (canonical::spell_nttp_argument(*sub.tree, param, ps, ti, type)
+                        && canonical::spell_nttp_argument(*ap, param, as, ti, type)) return ps == as;
                 }
                 if (by_value && sub.ok && sub.tree) {
                     const auto pv = semantics::nttp_value(*sub.tree, ti);
@@ -14925,8 +14938,7 @@ bool deduce_template_args(const Node& template_decl,
             if (explicit_mapping.count(binding.first)) continue;
             auto prior = out_mapping.find(binding.first);
             if (prior != out_mapping.end()
-                && !types_equal_with_identity(*prior->second, *binding.second, st.target_info())
-                && !same_canonical_type(*prior->second, *binding.second, st.target_info()))
+                && !same_deduction(binding.first, *prior->second, *binding.second, st.target_info()))
                 return false;
             out_mapping[binding.first] = binding.second;
         }
@@ -14966,9 +14978,7 @@ bool deduce_template_args(const Node& template_decl,
             if (out.size() != seq.size()) return false;
             for (std::size_t j = std::min(2 * k, seq.size()); j < seq.size(); ++j) {
                 if (!out[j] || !seq[j]) return false;
-                if (!types_equal_with_identity(*out[j], *seq[j], st.target_info())
-                    && !same_canonical_type(*out[j], *seq[j], st.target_info()))
-                    return false;
+                if (!same_deduction(name, *out[j], *seq[j], st.target_info())) return false;
             }
         }
         return true;
