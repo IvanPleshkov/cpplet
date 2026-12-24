@@ -4382,6 +4382,27 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             // own `this` is the closure's (#2300 T7d-4 review r2)
             || (inner->kind == NodeKind::ThisExpr && !inner->children.empty())))
         scope = decltype_expr.decltype_definition_scope;
+    // An alias template is a template by its parameters alone: around them its
+    // operand has a scope like any other, where the operators of a class are
+    // looked up.
+    if (!scope && (inner->kind == NodeKind::UnaryOp || inner->kind == NodeKind::BinaryOp
+                   || inner->kind == NodeKind::PostfixUnaryOp
+                   || inner->kind == NodeKind::SubscriptExpr)) {
+        const Scope* lexical = decltype_expr.decltype_definition_scope;
+        while (lexical && lexical->kind == ScopeKind::TemplateParams) lexical = lexical->parent;
+        const auto of_class = [&](const NodePtr& operand) {
+            const NodePtr t = operand ? infer_type(*operand, st, nullptr, registry) : nullptr;
+            if (!t) return false;
+            const Node* object = t->kind == NodeKind::ReferenceType && !t->children.empty()
+                ? t->children[0].get() : t.get();
+            // A specialisation with no instance yet is a class too.
+            return resolve_class_decl_for_type(t.get(), st, nullptr, registry) != nullptr
+                || (object && type_names_class_directly(*ast_helpers::peel_cv(object)));
+        };
+        if (lexical && !scope_inside_template(lexical) && !operand_is_type_dependent(*inner)
+            && std::any_of(inner->children.begin(), inner->children.end(), of_class))
+            scope = lexical;
+    }
     // w118 (#2136) — the operand is unevaluated: an unpinned call in
     // it answers through the one unevaluated ranker (see
     // `UnevaluatedOperand`).
@@ -4415,26 +4436,6 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             ? decltype_expr.decltype_definition_scope : scope;
         UnevaluatedOperandScope relexed(own);
         ty = infer_type(*inner, st, nullptr, registry);
-    }
-    // An alias template is a template by its parameters alone: around them its
-    // operand has a scope like any other, where an operator is looked up.
-    if (!ty && !scope
-        && (inner->kind == NodeKind::UnaryOp || inner->kind == NodeKind::BinaryOp
-            || inner->kind == NodeKind::PostfixUnaryOp
-            || inner->kind == NodeKind::SubscriptExpr)) {
-        const Scope* lexical = decltype_expr.decltype_definition_scope;
-        while (lexical && lexical->kind == ScopeKind::TemplateParams) lexical = lexical->parent;
-        // Of a class: no other operand has operators nobody found yet.
-        const auto of_class = [&](const NodePtr& operand) {
-            const NodePtr t = operand ? infer_type(*operand, st, nullptr, registry) : nullptr;
-            return t && resolve_class_decl_for_type(t.get(), st, nullptr, registry);
-        };
-        if (lexical && !scope_inside_template(lexical) && !operand_is_type_dependent(*inner)
-            && std::any_of(inner->children.begin(), inner->children.end(), of_class)) {
-            scope = lexical;
-            UnevaluatedOperandScope relexed(scope);
-            ty = infer_type(*inner, st, scope, registry);
-        }
     }
     // A bare name whose declaration `infer_type` could not reach (no
     // scope, no usable type slot) still has its declared type hanging

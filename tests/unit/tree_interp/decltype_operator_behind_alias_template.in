@@ -22,6 +22,13 @@ struct Tmpl {
     template <class U> U operator[](U) const { return U(v); }
     template <class U = long> U operator++() { return U(v); }
 };
+struct RefQ { int v; int operator*() const& { return v; } };
+template <class T> struct W { T v; T operator*() const { return v; } };
+template <class T> T& operator*(W<T>&);
+struct L {};
+long operator==(L, L);
+template <class T> using eq = decltype(dv<T>() == dv<T>());
+template <class T, class X = decltype(dv<T>() == dv<T>())> int size_of_eq(T) { return sizeof(X); }
 template <class I> using neg = decltype(-dv<I&>());
 template <class I> using deref = decltype(*dv<I&>());
 template <class I> using plus = decltype(dv<I&>() + 1L);
@@ -37,5 +44,8 @@ int main() {
     if (!same<no<Derived>, bool>::v) return 54;
     if (!same<inc<Tmpl>, long>::v) return 55;
     if (!same<neg<int>, int>::v || !same<deref<int*>, int&>::v || !same<inc<int>, int&>::v) return 56;
+    if (!same<deref<RefQ>, int>::v) return 57;
+    if (!same<deref<W<int>>, int&>::v) return 58;   // the non-member one takes a `W&`
+    if (!same<eq<L>, long>::v || size_of_eq(L{}) != sizeof(long)) return 59;
     return 42;
 }
