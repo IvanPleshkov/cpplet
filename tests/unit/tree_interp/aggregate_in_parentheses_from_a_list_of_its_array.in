@@ -1,0 +1,23 @@
+// `T t({{}, K(4)});` with `struct T { K f[2]; int y; };`: the list makes no `T` (`K(4)`
+// is no `int`), so the copy constructor does not take it and it initializes the
+// first element, the array ([dcl.init.general]/16.6.2.2).
+struct K { int b; K(int a = 6) : b(a) { } K(const K& o) : b(o.b) { } };
+struct T { K f[2]; int y; };
+struct M { T v; M() : v({{}, K(4)}) { } };
+struct B : T { B() : T({{}, K(4)}) { } };
+struct P { T v; P() : v({{}, K(4)}, 3) { } };
+int sum(const T& t) { return t.f[0].b * 100 + t.f[1].b * 10 + t.y; }
+int main() {
+    if (sum(M().v) != 640) return 50;
+    if (sum(B()) != 640) return 51;
+    if (sum(P().v) != 643) return 52;
+    T t({{}, K(4)});
+    if (sum(t) != 640) return 53;
+    T* p = new T({{}, K(4)});
+    if (sum(*p) != 640) return 54;
+    delete p;
+    if (sum(T({{}, K(4)})) != 640) return 55;
+    T u({{{}, K(4)}, 5});      // The whole object.
+    if (sum(u) != 645) return 56;
+    return 42;
+}

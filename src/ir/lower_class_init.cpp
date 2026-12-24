@@ -6376,7 +6376,9 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
             ? st->scope_for(fn.owning_class->ast_back) : nullptr;
         const TypePtr ir = fn.params[param_idx]->type;
         const TypePtr of = ir && ir->kind == TypeKind::Reference ? ir->pointee : ir;
-        if (of && (of->kind != TypeKind::Struct || callable_select::is_initializer_list_type(of))
+        // (Of the classes, the aggregate itself: `list_in_parentheses` reads its copy like that.)
+        if (of && (of->kind != TypeKind::Struct || callable_select::is_initializer_list_type(of)
+                   || (of->class_def == fn.owning_class && fn.owning_class && fn.owning_class->is_aggregate()))
             && list_provably_unconvertible(*lists[i], *t, *st, scope, at)) return BindingAnswer::Refuses;
         // `{}` and `{a, b}` make a temporary, which no `T&` binds
         // ([dcl.init.list]/3.10); `{x}` may stand for `x` itself (/3.9).
