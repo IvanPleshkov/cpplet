@@ -536,6 +536,13 @@ std::unique_ptr<Module> ModuleBuilder::run() {
     return std::move(out);
 }
 
+// The variables that are a part of the initialiser `n` of another one.
+static void for_each_part(const IrNode& n, const std::function<void(const ir::GlobalVar&)>& f) {
+    if (n.kind == IrKind::GlobalRef && n.global_ref && n.global_ref->part_of_initializer) f(*n.global_ref);
+    for (const auto& c : n.children)
+        if (c) for_each_part(*c, f);
+}
+
 // Constant initialisers are in the data already. Of the others, a
 // `constexpr` or `constinit` variable comes first, the rest by position
 // ([basic.start.dynamic]); one the lowering did not prove dynamic
@@ -545,14 +552,20 @@ void ModuleBuilder::build_init() {
     std::vector<InitStep> order;
     for (const auto& g : ir.globals)
         if (g && (g->is_constexpr || g->is_constinit)) initialise(*g, order);
-    for (const auto& g : ir.globals) {
-        if (!g) continue;
-        initialise(*g, order);
+    std::unordered_set<const ir::GlobalVar*> ended;
+    const std::function<void(const ir::GlobalVar&)> enter = [&](const ir::GlobalVar& g) {
+        if (!ended.insert(&g).second) return;
+        // The array of a list is there before what holds its address, also when
+        // that one is constant.
+        if (g.init) for_each_part(*g.init, enter);
+        initialise(g, order);
         // An object is destroyed in the reverse of this order, whenever its
         // bytes were set ([basic.start.term]/3).
         // (A thread's own are in its list.)
-        if (!g->is_thread_local && globals_.count(g.get()) != 0 && exit_entries_.count(g.get()) != 0) order.push_back({kNoReg, g.get()});
-    }
+        if (!g.is_thread_local && globals_.count(&g) != 0 && exit_entries_.count(&g) != 0) order.push_back({kNoReg, &g});
+    };
+    for (const auto& g : ir.globals)
+        if (g) enter(*g);
     Function shell;
     shell.name = "init";
     FunctionBuilder b(*this, std::move(shell));

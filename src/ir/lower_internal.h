@@ -2282,6 +2282,16 @@ private:
     // [dcl.init.list]/6 — the same for the arrays of the `initializer_list`
     // objects `init` initialises, a declared one or an init-capture.
     static std::vector<Variable*> extend_list_init_arrays(const IrNode& init);
+    // The exit-time destruction of the temporaries that live as long as a
+    // namespace-scope variable, to be filed behind the variable's own
+    // (`lower_global_dtors`).
+    std::vector<Module::StaticLocalDtor> extended_temp_dtors_;
+    // The destruction of the arrays behind the `initializer_list` arguments of
+    // the global initialiser being lowered, in creation order: they end with it.
+    std::vector<std::pair<const GlobalVar*, IrNodePtr>> global_list_arg_dtors_;
+    // `~T` for every element of the hidden array `arr` of a global's list, the
+    // last first; null when the elements need none.
+    IrNodePtr destroy_global_list_array(GlobalVar& arr, const Node& at);
     void note_ctor_built_temp(IrNode& root, Variable* v);
     // #1050 B7 / #1184 — THE closer: the ONE place a closed frame's
     // temporaries become destructor calls, so the stamping above and the

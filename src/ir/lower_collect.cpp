@@ -4472,6 +4472,8 @@ void Lowerer::lower_global_dtors() {
         }
         if (d) module_->static_local_dtors.push_back({nullptr, std::move(d), nullptr, gv});
     }
+    for (auto& d : extended_temp_dtors_) module_->static_local_dtors.push_back(std::move(d));
+    extended_temp_dtors_.clear();
 }
 
 namespace {
@@ -4528,6 +4530,27 @@ std::vector<Variable*> init_temps_to_destroy(const std::vector<Variable*>& temps
             && std::find(used.begin(), used.end(), *it) != used.end())
             rev.push_back(*it);
     return rev;
+}
+// Is `v` named where every evaluation of `n` gets to?
+bool always_evaluates(const IrNode& n, const Variable* v) {
+    if (n.var_ref == v) return true;
+    const bool first_only = n.kind == IrKind::Ternary
+        || (n.kind == IrKind::BinaryOp && (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr));
+    for (const auto& c : n.children) {
+        if (c && always_evaluates(*c, v)) return true;
+        if (first_only) break;
+    }
+    return false;
+}
+// Does the initialiser `n` use the hidden array `arr`, itself or in an element
+// of another such array? A route that declined leaves its array unused.
+bool reads_list_array(const IrNode& n, const GlobalVar& arr) {
+    if (n.kind == IrKind::GlobalRef && n.global_ref && n.global_ref->part_of_initializer
+        && (n.global_ref == &arr || (n.global_ref->init && reads_list_array(*n.global_ref->init, arr))))
+        return true;
+    for (const auto& c : n.children)
+        if (c && reads_list_array(*c, arr)) return true;
+    return false;
 }
 }  // namespace
 
@@ -4617,17 +4640,30 @@ void Lowerer::lower_global_initializers() {
                     // Extended, so their storage must outlive this
                     // evaluation's activation: static, as the reference
                     // route's own temporaries are (#2175).
-                    for (Variable* v : extend_aggregate_init_reference_temps(*g->init))
-                        v->is_static = true;
+                    std::vector<Variable*> kept = extend_aggregate_init_reference_temps(*g->init);
+                    for (Variable* v : extend_list_init_arrays(*g->init))
+                        if (std::find(kept.begin(), kept.end(), v) == kept.end()) kept.push_back(v);
+                    for (Variable* v : kept) v->is_static = true;
+                    // They end at exit, after `g` and the last made first. One
+                    // in an arm of a conditional may never have been made.
+                    for (auto v = kept.rbegin(); v != kept.rend(); ++v)
+                        if (always_evaluates(*g->init, *v))
+                            if (IrNodePtr d = lw.emit_local_dtor_call(*v, *g->ast_back))
+                                lw.extended_temp_dtors_.push_back({nullptr, std::move(d), nullptr, g});
                 }
                 std::vector<Variable*> temps = frame.close(extend);
-                if (temps.empty() || !g->init || g->init->kind == IrKind::Placeholder)
-                    return;
+                std::vector<std::pair<const GlobalVar*, IrNodePtr>> arrays =
+                    std::move(lw.global_list_arg_dtors_);
+                lw.global_list_arg_dtors_.clear();
+                if (!g->init || g->init->kind == IrKind::Placeholder) return;
+                std::vector<IrNodePtr> dtors;
                 std::vector<Variable*> rev = init_temps_to_destroy(temps, *g->init);
-                if (rev.empty()) return;
-                IrNode* roots[1] = {g->init.get()};
-                std::vector<IrNodePtr> dtors =
-                    lw.emit_frame_temp_dtors(rev, roots, roots + 1, *g->ast_back);
+                if (!rev.empty()) {
+                    IrNode* roots[1] = {g->init.get()};
+                    dtors = lw.emit_frame_temp_dtors(rev, roots, roots + 1, *g->ast_back);
+                }
+                for (auto a = arrays.rbegin(); a != arrays.rend(); ++a)
+                    if (reads_list_array(*g->init, *a->first)) dtors.push_back(std::move(a->second));
                 if (dtors.empty()) return;
                 auto blk = lw.make_node(IrKind::Block, *g->ast_back);
                 for (auto& d : dtors) blk->children.push_back(std::move(d));

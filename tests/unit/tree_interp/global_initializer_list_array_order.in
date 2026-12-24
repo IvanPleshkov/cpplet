@@ -1,0 +1,49 @@
+// The array of a namespace-scope `initializer_list` is initialised where the
+// list is declared, before the variables after it, and ends in the reverse order
+// ([basic.start.dynamic], [basic.start.term]/3). The array of a constructor's
+// `initializer_list` argument ends with the initialiser ([class.temporary]/4);
+// a temporary bound to a reference member ends with the aggregate (/6).
+#include <initializer_list>
+#include <cstdlib>
+int live = 0;
+int fail = 0;
+struct S {
+    int id;
+    S(int i) : id(i) { ++live; }
+    S(const S& o) : id(o.id) { ++live; }
+    ~S() { --live; id = -1; }
+};
+using IL = std::initializer_list<S>;
+struct Last { ~Last() { std::_Exit(fail ? fail : live == 0 ? 42 : 60); } } last;
+IL g1 = {S(1), S(2)};
+int a1 = live;
+struct Seen { int want; int code; ~Seen() { if (live != want && !fail) fail = code; } };
+Seen s1{2, 61};
+IL g2 = IL{S(3), S(4)};
+int a2 = live;
+Seen s2{4, 62};
+const IL& g3 = IL{S(5)};
+int a3 = live;
+auto g4 = [l = IL{S(6)}] { return l.begin()->id; };
+int a4 = live;
+Seen s4{6, 63};
+struct V { int k = 0; V(std::initializer_list<S> l) { for (const S& s : l) k = k * 10 + s.id; } ~V() { if (live != 6 && !fail) fail = 64; } };
+V g5 = {S(7), S(8)};
+int a5 = live;
+struct Rf { const S& a; int k; ~Rf() { if ((live != 7 || a.id != 9) && !fail) fail = 65; } };
+Rf g6{S(9), 1};
+int a6 = live;
+struct Vs { int k = 0; Vs(std::initializer_list<V> l) { for (const V& v : l) k = k * 100 + v.k; } };
+Vs g7 = {{S(1), S(2)}, {S(3), S(4)}};
+int a7 = live;
+int main() {
+    if (a1 != 2) return fail = 50;
+    if (a2 != 4) return fail = 51;
+    if (a3 != 5) return fail = 52;
+    if (a4 != 6) return fail = 53;
+    if (g1.begin()[1].id != 2 || g2.begin()[1].id != 4 || g3.begin()->id != 5 || g4() != 6) return fail = 54;
+    if (a5 != 6 || g5.k != 78) return fail = 55;
+    if (a6 != 7 || g6.a.id != 9) return fail = 56;
+    if (a7 != 7 || g7.k != 1234) return fail = 57;
+    return fail = 0;
+}

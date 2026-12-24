@@ -2641,14 +2641,37 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
 // interp's lazy global_place orders the two automatically: reading
 // the IL global's init dereferences GlobalRef(__il_garr), which
 // initialises the array on first touch.
+// The array of the list `build_global_il_object` made; null for an empty list.
+static GlobalVar* hidden_list_array(const IrNode& list) {
+    const IrNode* e = list.children.empty() ? nullptr : list.children[0].get();
+    while (e && (e->kind == IrKind::UnaryOp || e->kind == IrKind::Subscript) && !e->children.empty())
+        e = e->children[0].get();
+    return e && e->kind == IrKind::GlobalRef ? e->global_ref : nullptr;
+}
+
 IrNodePtr Lowerer::build_global_il_init(
         GlobalVar& gv, const Node& init_list,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
     Class* il_cls = gv.type ? gv.type->class_def : nullptr;
     IrNodePtr out = build_global_il_object(il_cls, init_list,
                                            pending_globals);
-    if (out) out->type = gv.type;
+    if (!out) return nullptr;
+    out->type = gv.type;
+    // The array lives as long as the list ([dcl.init.list]/6).
+    if (GlobalVar* arr = hidden_list_array(*out))
+        if (IrNodePtr d = destroy_global_list_array(*arr, init_list))
+            module_->static_local_dtors.push_back({nullptr, std::move(d), nullptr, arr});
     return out;
+}
+
+IrNodePtr Lowerer::destroy_global_list_array(GlobalVar& arr, const Node& at) {
+    if (!array_element_needs_dtor_call(arr.type)) return nullptr;
+    auto base = make_node(IrKind::GlobalRef, at);
+    base->global_ref = &arr;
+    base->type = arr.type;
+    auto seq = make_node(IrKind::Block, at);
+    emit_array_dtor_calls(*seq, *base, arr.type, at, nullptr, 0);
+    return seq->children.empty() ? nullptr : std::move(seq);
 }
 
 // See declaration in lower_internal.h.
@@ -2763,6 +2786,10 @@ IrNodePtr Lowerer::build_global_il_ctor_construct(
     IrNodePtr il_obj = build_global_il_object(il_cls, init_list,
                                               pending_globals);
     if (!il_obj) return nullptr;
+    // An argument's array ends with the full-expression ([class.temporary]/4).
+    if (GlobalVar* arr = hidden_list_array(*il_obj))
+        if (IrNodePtr d = destroy_global_list_array(*arr, init_list))
+            global_list_arg_dtors_.emplace_back(arr, std::move(d));
     // The init temp is what the interpreter constructs into before
     // the value lands in the global — same contract as
     // `build_global_ctor_construct`, whose `Construct` shape this
