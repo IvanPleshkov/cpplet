@@ -451,6 +451,10 @@ public:
     // how many reads of one through an object the resolver has re-spelled.
     std::unordered_set<std::string_view> member_variable_template_names;
     std::size_t member_variable_template_reads = 0;
+    // What `try_reduce_alias_template_id` answered, by the structure of the id,
+    // while the number of instances stays the same.
+    std::unordered_map<std::string, NodePtr> reduced_alias_ids;
+    std::size_t reduced_alias_ids_instances = 0;
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless

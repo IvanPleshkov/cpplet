@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 
+#include <string>
 #include <vector>
 
 class SymbolTable;
@@ -11,6 +12,9 @@ struct SpecMatch;
 struct EnclosingInstance;   // specialize.h
 
 namespace semantics {
+
+// Kind, text, value and pin of every node of `n`: equal for equal trees.
+void append_structural_key(const Node& n, std::string& out);
 
 // Inline-expand every reference to a variable template into the
 // template's substituted initializer. Variable templates parse as

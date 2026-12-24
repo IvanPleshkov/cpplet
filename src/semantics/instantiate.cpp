@@ -7536,6 +7536,21 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
         || tdecl.children.size() < 2) return nullptr;
     const Node& ad = *d->ast_node;
     if (ad.children.size() < 2 || !ad.children[1]) return nullptr;
+    // One id is asked about thousands of times (`iterator_t<const array&>`):
+    // a type found stays the type until another instance is known.
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::string key;
+    if (!allow_partial && registry && args_are_concrete(tid) && !subtree_has_decltype(tid)) {
+        if (st.reduced_alias_ids_instances != registry->entries().size()) {
+            st.reduced_alias_ids.clear();
+            st.reduced_alias_ids_instances = registry->entries().size();
+        }
+        key = (depth == 0 ? "0:" : "n:") + std::to_string(tid.tu_index) + ':';
+        semantics::append_structural_key(tid, key);
+        if (const auto known = st.reduced_alias_ids.find(key); known != st.reduced_alias_ids.end())
+            return deep_copy(*known->second);
+    }
+    const long undecided_before = g_undecided_alias_picks;
     // CB-212: own a private deep_copy of the input so the
     // mapping pointers we hand to `substitute` outlive any
     // transient caller node. `build_mapping` registers the
@@ -7600,6 +7615,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // by the VALUES its non-type arguments evaluate to (the pick's).
     if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
     if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) return nullptr;
+    if (!key.empty() && g_undecided_alias_picks == undecided_before && !g_alias_tid_depth_cut
+        && st.reduced_alias_ids_instances == registry->entries().size())
+        st.reduced_alias_ids.emplace(std::move(key), deep_copy(*sub.tree));
     return std::move(sub.tree);
 }
 

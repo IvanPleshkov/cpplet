@@ -2370,6 +2370,8 @@ bool is_member_of_instance(const Declaration& d) {
 
 }  // namespace
 
+void append_structural_key(const Node& n, std::string& out) { append_pick_fingerprint(n, out); }
+
 const Declaration* template_of_named_class(const Node& tid, SymbolTable& st) {
     const InstanceRegistry* registry = st.instance_registry();
     if (!registry || tid.children.empty() || !tid.children[0]) return nullptr;
