@@ -422,31 +422,6 @@ bool nested_nttp_arg_not_yet_a_value(
     return false;
 }
 
-bool any_dependent_name_ref(const Node& n);   // below
-
-// `S<double>::f()`, or a constexpr variable that has its value: the
-// instantiator evaluates it, once the class exists.
-bool calls_member_of_template_id(const Node& arg, int depth = 0) {
-    if (depth > 32 || arg.kind == NodeKind::DecltypeExpr || arg.kind == NodeKind::LambdaExpr) return false;
-    if (arg.kind == NodeKind::CallExpr && !arg.children.empty() && arg.children[0]
-        && arg.children[0]->kind == NodeKind::QualifiedName) {
-        const Node& callee = *arg.children[0];
-        for (std::size_t i = 0; i + 1 < callee.children.size(); ++i)
-            if (callee.children[i] && callee.children[i]->kind == NodeKind::TemplateId)
-                return !any_dependent_name_ref(arg);
-    }
-    if (arg.kind == NodeKind::NameRef) {
-        const Declaration* d = arg.resolved_decl;
-        return d && d->kind == DeclKind::Variable && d->is_constexpr && d->ast_node
-            && d->ast_node->kind == NodeKind::VarDecl && d->ast_node->children.size() > 2
-            && d->ast_node->children[2]
-            && calls_member_of_template_id(*d->ast_node->children[2], depth + 1);
-    }
-    for (const auto& c : arg.children)
-        if (c && calls_member_of_template_id(*c, depth + 1)) return true;
-    return false;
-}
-
 bool nttp_arg_not_yet_a_value(
         const Node& primary_tdecl,
         const std::vector<const Node*>& requested,
@@ -481,7 +456,7 @@ bool nttp_arg_not_yet_a_value(
         // member the fold does not inline) never becomes a literal
         // here, and declining would only lose the answer the primary
         // gave before — keep that behaviour for it.
-        if (!fold_pending(*a) && !calls_member_of_template_id(*a)) continue;
+        if (!fold_pending(*a)) continue;
         return true;
     }
     return false;
