@@ -1,0 +1,17 @@
+// The parameter of `R<T>::In<U>::In(U) {…}` has no name: no call of `In`.
+int g = 0;
+template<class T> struct R { template<class U> struct In { In(U); In(); ~In(); int m(U); }; struct P { P(T); }; };
+template<class T> template<class U> R<T>::In<U>::In(U) { g += 2; }
+template<class T> template<class U> R<T>::In<U>::In() : In(U(1)) { g += 40; }
+template<class T> template<class U> R<T>::In<U>::~In() { g += 100; }
+template<class T> template<class U> int R<T>::In<U>::m(U x) { return x; }
+template<class T> R<T>::P::P(T) { g += 1000; }
+int main() {
+    {
+        R<int>::In<char> i;
+        if (g != 42) return 50;
+        if (i.m(3) != 3) return 51;
+        R<int>::P p(1);
+    }
+    return g == 1142 ? 42 : 52;
+}

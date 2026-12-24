@@ -87,8 +87,12 @@ const Node* folded_vexing_ctor_param(const Node& n) {
     if (!args || args->kind != NodeKind::ArgList
         || args->children.size() != 1) return nullptr;
     const Node* inner = args->children[0].get();
-    // `M::M(void (T)) {}` (#3221) reads as a call the same way.
+    // `M::M(void (T)) {}` (#3221) reads as a call the same way, and so
+    // does the unnamed parameter of `R<T>::In<U>::In(U) {}`.
     return is_vexing_param_binop(inner) || is_function_param_call(inner)
+            || (inner && (inner->kind == NodeKind::NameRef
+                          || inner->kind == NodeKind::QualifiedName
+                          || inner->kind == NodeKind::TemplateId))
         ? inner : nullptr;
 }
 
@@ -214,6 +218,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             : fresh(NodeKind::ParamList, *call, *call);
         if (vexing_param && vexing_param->kind == NodeKind::CallExpr) {
             params->children.push_back(make_function_param_decl(*vexing_param));
+        } else if (vexing_param && vexing_param->kind != NodeKind::BinaryOp) {
+            auto pd = fresh(NodeKind::ParamDecl, *vexing_param, *vexing_param);
+            pd->children.push_back(std::move(call->children[1]->children[0]));
+            params->children.push_back(std::move(pd));
         }
         rep->children.push_back(std::move(call->children[0]));
         rep->children.push_back(std::move(params));
