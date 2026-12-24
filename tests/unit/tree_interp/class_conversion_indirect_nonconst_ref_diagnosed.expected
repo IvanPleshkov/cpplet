@@ -1,3 +1,1 @@
-cpplet: cps-interp: read of uninitialised memory: the `int` at offset 0 of a 16-byte frame allocation was never written (near 4:22)
-  #0 f called from 5:39
-  #1 main called from <entry>
+<unknown>:5:41: error: cannot bind reference parameter to result of 'operator B'

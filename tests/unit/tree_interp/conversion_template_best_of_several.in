@@ -1,0 +1,49 @@
+// Of several conversion function templates the more specialised one is called,
+// then the more constrained one ([over.match.best.general]/2.5-2.6), whatever
+// their order in the class.
+template <class T> concept Big = sizeof(T) >= 4;
+template <class T> concept Huge = Big<T> && sizeof(T) >= 8;
+int g;
+struct A {
+    template <class T> operator T() { return 1; }
+    template <class T> requires (sizeof(T) > 1) operator T() { return 2; }
+};
+struct B {
+    template <Huge T> operator T() { return 2; }
+    template <Big T> operator T() { return 1; }
+};
+struct P {
+    template <class T> operator T() const { return T(5); }
+    template <class T> operator T*() const { return (T*)&g; }
+};
+int f(int* p) { return p == &g; }
+struct X { int v; };
+struct C {
+    template <class T> operator T() { return T{1}; }
+    template <class T> requires (sizeof(T) == 4) operator T() { return T{2}; }
+};
+
+int main() {
+    A a;
+    int ai = a;
+    char ac = a;
+    if (ai != 2) return 50;
+    if (ac != 1) return 51;
+    B b;
+    int bi = b;
+    double bl = b;
+    if (bi != 1) return 52;
+    if (bl != 2) return 53;
+    P p;
+    int pi = p;
+    int* pp = p;
+    if (pi != 5) return 54;
+    if (pp != &g) return 55;
+    if (!f(p)) return 56;
+    C c;
+    X x = c;
+    X y{0};
+    y = c;
+    if (x.v != 2 || y.v != 2) return 57;
+    return 42;
+}

@@ -4042,6 +4042,18 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     if (Scope* class_scope = st_.scope_for(cls->ast_back)) {
         outer_inst = class_scope->owning_decl;
     }
+    // The templates that yield the destination, each with its arguments; the
+    // best of them is instantiated ([over.match.best.general]/2.5-2.6).
+    struct Candidate {
+        const Node* member;
+        NodePtr target;
+        SubstitutionMap mapping;
+        SubstitutionPackMap packs;
+        std::vector<NodePtr> defaults;
+        bool names_parameter;
+        const Declaration* decl;
+    };
+    std::vector<Candidate> candidates;
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
         const Node* w = template_wrapped_decl(*member);
@@ -4136,9 +4148,30 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             const Scope* const scope = current_scope_ ? current_scope_ : &st_.root();
             if (used_template_default_prunes(*member, mapping, pack_mapping, st_, scope)) continue;
         }
+        const Declaration* decl = st_.primary_for_template_decl(member.get());
+        if (decl && decl->associated_constraints()) {
+            const ConstraintResult met = evaluate_associated_constraints(
+                decl->associated_constraints(), mapping, pack_mapping, st_, decl->owning_scope);
+            if (!met.satisfied && !met.undecided) continue;
+        }
+        candidates.push_back({member.get(), std::move(target), std::move(mapping),
+                              std::move(pack_mapping), std::move(defaults),
+                              !tparam.empty(), decl});
+    }
+    const auto better = [&](const Candidate& a, const Candidate& b) {
+        if (conversion_template_more_specialized(*a.member, *b.member, st_.target_info()))
+            return true;
+        return a.decl && b.decl
+            && !conversion_template_more_specialized(*b.member, *a.member, st_.target_info())
+            && is_more_constrained(a.decl->associated_constraints(), {}, {},
+                                   b.decl->associated_constraints(), {}, {}, st_,
+                                   a.decl->owning_scope);
+    };
+    std::stable_sort(candidates.begin(), candidates.end(), better);
+    for (Candidate& c : candidates) {
         Function* f = instantiate_member_template_late(
-                *member, mapping, pack_mapping, cls, outer_inst, loc_src);
-        if (f && tparam.empty()) {
+                *c.member, c.mapping, c.packs, cls, outer_inst, loc_src);
+        if (f && !c.names_parameter) {
             TypePtr rt = f->return_type;
             if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
             const bool same = !want_ptr && rt
