@@ -21884,6 +21884,17 @@ const Declaration* select_by_target_core(SymbolTable& st,
                                   &member_target);
     }
     if (!ft) return nullptr;
+    // A template-id already identified is that one function: ranking asks for
+    // its type, `f<long>` is no `void (*)(int)`. Dropping `noexcept` is a
+    // conversion, which the type-based ranking orders.
+    if (const Declaration* d = x->resolved_decl;
+        !registry && !member_target && x->kind == NodeKind::TemplateId && d && d->ast_node
+        && d->kind == DeclKind::Function && !d->template_decl_node
+        && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)) {
+        if (d->ast_node->is_noexcept != ft->is_noexcept) return nullptr;
+        if (applies) *applies = true;
+        return signature_is(*d->ast_node, *ft, st) ? d : nullptr;
+    }
     // The name, the explicit arguments, the set.
     const Node* explicit_args = explicit_template_args_of(*x);
     Node* name = x;
@@ -22745,6 +22756,15 @@ void walk(SymbolTable& st,
         && declares_placeholder_type(*node.children[0])) {
         pin_single_specialization(st, registry, diagnostics, *node.children[2],
                                   here, /*allow_empty_pack=*/true);
+    }
+    // So is the initialiser of a declaration, `D d(f<long>);`, `D d = f<long>;`,
+    // and a clause of a list or of a mem-initializer.
+    if (node.kind == NodeKind::InitList || node.kind == NodeKind::ArgList
+        || node.kind == NodeKind::ParenExpr || node.kind == NodeKind::VarDecl) {
+        for (std::size_t i = node.kind == NodeKind::VarDecl ? 2 : 0; i < node.children.size(); ++i)
+            if (node.children[i] && node.children[i]->kind == NodeKind::TemplateId)
+                pin_single_specialization(st, registry, diagnostics, *node.children[i], here,
+                                          /*allow_empty_pack=*/false);
     }
     // w73 — an argument template-id that identifies ONE specialisation
     // has that specialisation's type before the call is ranked.

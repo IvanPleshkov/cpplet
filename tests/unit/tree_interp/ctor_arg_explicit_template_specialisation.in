@@ -1,0 +1,73 @@
+// A template-id that names one function specialisation has that function's
+// type wherever an object is initialised from it ([temp.arg.explicit]/4),
+// and it is no other specialisation: `f<long>` is no `void (*)(int)`.
+template <class T> void f(T) {}
+template <class T> void q(T) noexcept {}
+
+struct D {
+    int g;
+    D(void (*)(int)) : g(1) {}
+    D(void (*)(long)) : g(2) {}
+    D(void (*)(int), int) : g(3) {}
+    D(void (*)(long), int) : g(4) {}
+};
+struct N {
+    int g;
+    N(void (*)(int)) : g(1) {}
+    N(void (*)(int) noexcept) : g(2) {}
+};
+
+struct M {
+    D d;
+    M() : d(f<long>) {}
+    M(int) : d{f<int>} {}
+    M(int, int) : d(f<long>, 1) {}
+};
+struct E : D {
+    E() : D(f<long>) {}
+    E(int) : D{f<long>, 2} {}
+};
+struct P {
+    D d = f<long>;
+    D e{f<int>};
+};
+
+D g1{f<long>};
+D g2(f<long>, 1);
+
+int take(D d) { return d.g; }
+
+int main() {
+    D a(f<long>);
+    if (a.g != 2) return 50;
+    D b{f<long>};
+    if (b.g != 2) return 51;
+    D c = f<long>;
+    if (c.g != 2) return 52;
+    D d(&f<long>);
+    if (d.g != 2) return 53;
+    D e(f<long>, 1);
+    if (e.g != 4) return 54;
+    D h{f<int>, 1};
+    if (h.g != 3) return 55;
+    if (g1.g != 2 || g2.g != 4) return 56;
+    if (take(f<long>) != 2) return 57;
+    if (take({f<long>}) != 2) return 58;
+    if (take({&f<long>, 1}) != 4) return 59;
+    M m0, m1(1), m2(1, 1);
+    if (m0.d.g != 2 || m1.d.g != 1 || m2.d.g != 4) return 60;
+    E e0, e1(1);
+    if (e0.g != 2 || e1.g != 4) return 61;
+    P p;
+    if (p.d.g != 2 || p.e.g != 1) return 62;
+    D* n1 = new D(f<long>);
+    D* n2 = new D{f<long>, 1};
+    if (n1->g != 2 || n2->g != 4) return 63;
+    delete n1;
+    delete n2;
+    D ar[2] = {f<int>, f<long>};
+    if (ar[0].g != 1 || ar[1].g != 2) return 64;
+    N x(q<int>), y(f<int>);
+    if (x.g != 2 || y.g != 1) return 65;
+    return 42;
+}
