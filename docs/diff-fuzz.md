@@ -158,6 +158,30 @@ on the checks before it: reset what it counts.
 - A rare combination in a short run: a shape that one program in ten thousand has
   needs a night, not ten minutes.
 
+## Answers where cpplet follows the standard against both compilers
+
+The tool takes an answer on which g++ 13 and clang++ 18 agree for the right one. In
+these programs it is not, and the finding is no defect (wave d24):
+
+- **A temporary that a default member initializer binds, in an element of an array.**
+  `struct A { int n; const S& r = S(10); }; A v[2] = {{1}, {2}};` keeps both `S(10)`
+  until `v` ends: the initializer is used by the aggregate initialization of `v`, so the
+  temporary lives as long as the reference ([dcl.init.aggr]/5.1, [class.temporary]/6,
+  CWG 1815), and behind `new` until the end of the full-expression (/6.12). Both
+  compilers end it with its element, and clang++ warns that it does not support the
+  extension yet. Signatures 97799afd49, 37018e34aa, b2b44cae37.
+- **A temporary bound inside the prvalue that initialises an object.**
+  `A3 b = {A1{S(10), A0{make(14), S(15)}}};` ends the member 14 first, then 15 and 10.
+  The prvalue is the object itself ([dcl.init.general]/16.6.1), so `S(10)` and `S(15)`
+  live as long as `b`, and they end after `b`, which was complete after them
+  ([class.temporary]/7). g++ keeps them but ends them before `b`; clang++ ends them with
+  the full-expression. Where the program prints nothing in between, both print
+  `15 10 14` for different reasons. Signature 94ab39841e. To see it, print something
+  behind the declaration: then the two compilers disagree.
+
+Before a finding about the order of destructor calls goes to somebody, compare it with
+these two.
+
 ## What it finds, measured
 
 The base is main before wave d23 (7bcef323), 5 jobs on a busy machine, no answers in
