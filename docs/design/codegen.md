@@ -548,16 +548,16 @@ again.
 | 5t | **Landed.** Threads: the intrinsics and std/ changes of §6.3, OS threads | the threaded tests pass, also under `-fsanitize=thread` | M |
 | 6 | **Landed.** cpplet compiled by cpplet, as a native program | its unit suite passes; the bootstrap comparison holds | L |
 | 7 | **Landed.** i386 and aarch64 (under qemu): the std suite too, both in the gate. No WASM (decided 2026-12-23) | both corpora pass for both | S |
-| 8 | **Review:** should the interpreter run LIR? | a decision with numbers | – |
+| 8 | **Decided 2026-12-24: no** (§9.9). Should the interpreter run LIR? | a decision with numbers | – |
 
 Steps 1 and 2 carry the risk. **Stop and reconsider after step 1** if LIR needed
 C++ concepts to work, or if a test takes too long to build.
 
 Step 8 is worth asking because Miri, Rust's undefined-behaviour checker, runs
 Rust's mid-level IR and not its syntax tree. If the interpreter ran LIR, the
-2,500 lines of §1.2 would exist once. It is not proposed now: LIR would have to
+2,500 lines of §1.2 would exist once. Against it: LIR would have to
 carry lifetimes and provenance, and the interpreter is the oracle this work
-depends on. It should not move while we lean on it.
+depends on. §9.9 has the numbers and the decision.
 
 ### 9.1 What step 1 showed
 
@@ -748,6 +748,29 @@ depends on. It should not move while we lean on it.
 - **qemu proves less than hardware**: on an x86_64 host it hides most of
   aarch64's weaker memory order, so a missing barrier in the threads of the
   runtime could pass. Nothing here has run on a real aarch64 machine.
+
+### 9.9 What step 8 decided
+
+**The interpreter keeps running the Tree IR.** Measured on ed2ffed76:
+
+- **Two independent executions find bugs that one cannot.** Of the 567 valid
+  programs in the open issues, 242 are right in both backends and 17 behave
+  differently: 10 are right only as C, and in 7 one backend gives a wrong answer
+  where the other refuses the program. Comparing the two finds these without
+  another compiler. An interpreter of LIR would share the builder of src/lir/
+  with the generated C, and every mistake made there.
+- **It would not help with the rest.** 115 programs are silently wrong in both.
+  Those come from the front end, above both backends.
+- **The interpreter reports undefined behaviour.** 121 of the 126 known
+  differences in tests/backend-c.txt are programs it stops with a diagnostic and
+  C runs on. LIR has no lifetimes, no provenance and no classes, so each of these
+  checks would need new LIR operations that the C generator then ignores.
+- **The price of keeping both** is that a rule of §1.2 may exist twice. That is
+  bounded: the decisions were moved to src/ir/ in steps 2 to 5, and every
+  behavioural test runs in both backends.
+
+Look at this again if the interpreter's speed becomes the limit of a gate, or
+if rules start to be written twice.
 
 ## 10. Alternatives
 
