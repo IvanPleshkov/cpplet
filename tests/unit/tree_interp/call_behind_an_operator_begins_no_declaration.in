@@ -1,0 +1,58 @@
+// [stmt.ambig]: `q && f(1)` at the start of a statement can declare a function
+// `f` or a variable. With an operator, a member access, a call or a subscript
+// behind the parentheses it cannot, and is an expression.
+int log_ = 0;
+int note(int x) { log_ = log_ * 10 + x; return x; }
+struct Pair { int a, b; };
+struct R {
+    int get() const { return note(9); }
+    int operator[](int i) const { return note(i); }
+    R operator()(int i) const { note(i); return {}; }
+    const R* operator->() const { note(8); return this; }
+};
+bool f(Pair p) { return p.a + p.b > 0; }
+bool g(int a, int b = 0) { return note(a) > b; }
+R h(int a) { note(a); return {}; }
+int arr[3] = {1, 2, 3};
+
+bool was(int want) { const bool same = log_ == want; log_ = 0; return same; }
+
+Pair& declared(int) noexcept;
+
+int main() {
+    bool q = true;
+    int n = 3;
+    q && f({note(1), 2}) && f({note(3), 4});
+    if (!was(13)) return 50;
+    q && g(1) && g(3);
+    if (!was(13)) return 51;
+    q && g(1, 5) || g(3);
+    if (!was(13)) return 52;
+    q && h(1).get();
+    if (!was(19)) return 53;
+    q && h(1)[2];
+    if (!was(12)) return 54;
+    q && h(1)(2)->get();
+    if (!was(1289)) return 55;
+    n & note(1) | note(2);
+    if (!was(12)) return 56;
+    n * note(1) + note(2);
+    if (!was(12)) return 57;
+    n * note(1) == 3 ? note(2) : note(3);
+    if (!was(12)) return 58;
+    n * arr[1] == 6 && g(4);
+    if (!was(4)) return 59;
+
+    // These are declarations.
+    {
+        Pair p{7, 8};
+        Pair& w(p);
+        Pair* v(&p);
+        Pair *u(&p), &t(p);
+        Pair* a[2] = {&p, nullptr};
+        Pair& declared(int) noexcept;
+        if (w.a != 7 || v->b != 8 || u != &t || a[0]->a != 7 || declared(1).b != 6) return 60;
+    }
+    return 42;
+}
+Pair& declared(int) noexcept { static Pair s{5, 6}; return s; }

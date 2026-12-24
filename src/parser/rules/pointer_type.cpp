@@ -706,13 +706,13 @@ public:
                 // as likely the next call ARGUMENT (`f(a * fn(y), b)`).
                 right_ok = has_later_comma && !paren_arg_ambiguity;
             } else {
-                right_ok = true;
+                right_ok = !operand_follows_declarator_shape(p, i);
             }
         } else if (term && term->kind == NodeKind::BracketGroup) {
             // `int* aop[N];` — array of pointers. Fold pointer-type
             // first so the trailing brackets pair with the resulting
             // PointerType element via array-type next pass.
-            right_ok = true;
+            right_ok = !operand_follows_declarator_shape(p, i);
         } else if (!term && p.kind == NodeKind::ParenGroup) {
             // Inside a ParenGroup with no following terminator we
             // could be at the end of a single-param declarator (e.g.

@@ -2132,6 +2132,26 @@ inline bool block_proves_no_declaration(const Node& p) {
     return true;
 }
 
+// `[Name, op, name, (…) or […], after]` at `i` of a block, `op` one of `*`, `&`,
+// `&&`: does `after` prove `name(…)` an operand of an expression? Behind a
+// declarator with parentheses a block has `;`, `,` or a keyword (`noexcept`),
+// behind one with brackets an initializer as well; an operator, a member access,
+// a further call or subscript continue an expression (`q && f(1) && g(2);`).
+inline bool operand_follows_declarator_shape(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Block || !is_expr_kind(p.children[i]->kind)) return false;
+    const Node* const term = peek(p, i, 3);
+    const Node* const after = peek(p, i, 4);
+    if (!term || !after) return false;
+    const bool brackets = term->kind == NodeKind::BracketGroup;
+    if (after->kind == NodeKind::TokenPunct)
+        return after->punct_id != PunctuatorId::Semicolon && after->punct_id != PunctuatorId::Comma
+            && !(brackets && after->punct_id == PunctuatorId::Assign);
+    if (brackets) return after->kind == NodeKind::ParenGroup;
+    if (after->kind != NodeKind::BracketGroup) return after->kind == NodeKind::ParenGroup;
+    const Node* const inner = peek(*after, 0, 0);   // `[[…]]` is an attribute
+    return inner && inner->kind != NodeKind::BracketGroup;
+}
+
 // Is this ParenGroup the function-shape (empty, or single ParamList
 // child)? Used by func-def / func-decl / ctor-* / dtor-* to
 // distinguish a declarator from an expression-statement call.

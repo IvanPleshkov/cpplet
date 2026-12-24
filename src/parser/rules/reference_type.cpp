@@ -321,7 +321,7 @@ public:
                 // ARGUMENT (`f(a & fn(y), b)`).
                 right_ok = has_later_comma && !paren_arg_ambiguity;
             } else {
-                right_ok = true;
+                right_ok = !operand_follows_declarator_shape(p, i);
             }
         } else if (!term && p.kind == NodeKind::ParenGroup) {
             // Inside a ParenGroup with no following terminator: see
