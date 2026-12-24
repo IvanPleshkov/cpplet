@@ -1,6 +1,7 @@
 #include "parser/parser.h"
 
 #include "parser/angle_roles.h"
+#include "parser/specifier_order.h"
 
 #include "parser/angle_disambig.h"
 #include "parser/driver.h"
@@ -2250,6 +2251,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         }
     }
     angle::mark_angle_roles(leaves);
+    order_decl_specifiers(leaves);
     for (auto& leaf : leaves) root->children.push_back(std::move(leaf));
 
     // #298 — refuse over-nested input up front and hand back the flat

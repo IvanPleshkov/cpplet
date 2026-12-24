@@ -1,0 +1,43 @@
+// [dcl.spec.general]/1: `int static x;`, `struct S {} constexpr s{};`.
+struct Q { int v; } constexpr cq{3}; struct R { int v; } static rs{4}, rt{5}; enum E { e0, e1 } const static ev = e1;
+template<class T> struct B { T v; int static constexpr n = 7; T static inline s = 2; const T static constexpr c = 9; };
+int static f(int a) { return a; } int inline g() { return 1; } B<int> static bs{6}; unsigned long typedef UL; B<int> typedef BI; long long int constexpr ll = 8;
+template<class T> requires (sizeof(T) > 1) constexpr int rq(T) { return 1; } template<class T> concept C = sizeof(T) > 1;
+template<class T> requires C<T> constexpr int rq2(T) { return 2; } template<class T> requires C<T> && C<int> static int rq3(T) { return 3; }
+template<class T> T constexpr vt = T(4);
+template<class T> T static tf(T x) { return x; } struct M { int mutable m = 1; void m1() const { m = 2; } int virtual vf() { return 5; } M friend mf(M x) { return x; } Q static sq; B<int> inline static ib{3}; }; Q M::sq{11};
+int extern ext; int ext = 12; auto constexpr au = 13; decltype(au) static dt = 14; int thread_local tl = 15; int constinit ci = 16; char const constexpr *cs = "x";
+int main() {
+    M m; m.m1(); BI bi{1}; UL ul = 2; int static loc = 1; int constexpr arr[] = {1, 2}; auto static l2 = 3; for (int constexpr i = 3; bi.v < i; bi.v++) ; Q constexpr lq{4};
+    if (!(cq.v == 3)) return 50;
+    if (!(rs.v + rt.v == 9)) return 51;
+    if (!(ev == e1)) return 52;
+    if (!(B<int>::n == 7)) return 53;
+    if (!(B<int>::s == 2)) return 54;
+    if (!(B<int>::c == 9)) return 55;
+    if (!(f(1) == 1)) return 56;
+    if (!(g() == 1)) return 57;
+    if (!(bs.v == 6)) return 58;
+    if (!(ul == 2)) return 59;
+    if (!(ll == 8)) return 60;
+    if (!(rq(1) + rq2(1) + rq3(1) == 6)) return 61;
+    if (!(vt<int> == 4)) return 62;
+    if (!(tf(3) == 3)) return 63;
+    if (!(m.m == 2)) return 64;
+    if (!(m.vf() == 5)) return 65;
+    if (!(mf(m).m == 2)) return 66;
+    if (!(M::sq.v == 11)) return 67;
+    if (!(M::ib.v == 3)) return 68;
+    if (!(ext == 12)) return 69;
+    if (!(au == 13)) return 70;
+    if (!(dt == 14)) return 71;
+    if (!(tl == 15)) return 72;
+    if (!(ci == 16)) return 73;
+    if (!(*cs == 'x')) return 74;
+    if (!(loc == 1)) return 75;
+    if (!(arr[1] == 2)) return 76;
+    if (!(l2 == 3)) return 77;
+    if (!(bi.v == 3)) return 78;
+    if (!(lq.v == 4)) return 79;
+    return 42;
+}
