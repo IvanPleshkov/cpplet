@@ -1,0 +1,33 @@
+// A constraint names a function parameter in a `decltype`: `same<decltype(x)> auto y`,
+// where the template's head does not see `x`, and `decltype(x + 1LL)`.
+template <class T, class U> concept same = __is_same(T, U);
+int k(auto x, same<decltype(x)> auto y) { return x + y; }
+int k(...) { return 2; }
+int m(same<int> auto x, same<decltype(x)> auto y) requires (sizeof(y) == 4) { return 1; }
+int m(...) { return 2; }
+template <class T, class U> int n(T x, U y) requires same<decltype(x), decltype(y)> { return 1; }
+int n(...) { return 2; }
+template <class T> int o(T x) requires same<decltype(x + 1LL), long long> { return 1; }
+int o(...) { return 2; }
+template <class T> int r(T& x) requires same<decltype(x), T&> { return 1; }
+int r(...) { return 2; }
+template <class D> struct C {
+  int n(auto x, same<decltype(x)> auto y) { return 1; }
+  int n(...) { return 2; }
+};
+int only(auto x, same<decltype(x)> auto y) { return 1; }
+template <class F> concept both = requires(F f) { only(f, f); };
+template <class F> concept with_char = requires(F f) { only(f, 'c'); };
+
+int main() {
+  if (k(20, 22) != 42 || k(1, 'a') != 2) return 50;
+  if (m(20, 22) != 1 || m(1, 'a') != 2 || m('a', 'a') != 2) return 51;
+  if (n(20, 22) != 1 || n(1, 'a') != 2) return 52;
+  if (o(1) != 1 || o(1.0) != 2) return 53;
+  int i = 0;
+  if (r(i) != 1 || r(1) != 2) return 54;
+  C<int> c;
+  if (c.n(1, 2) != 1 || c.n(1, 'a') != 2) return 55;
+  if (!both<int> || with_char<int> || !with_char<char>) return 56;
+  return 42;
+}

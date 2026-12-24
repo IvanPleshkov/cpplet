@@ -355,6 +355,16 @@ bool replace_param_decltypes(NodePtr& n, const SubstitutionMap& mapping,
     if (!n) return false;
     if (n->kind == NodeKind::DecltypeExpr) {
         NodePtr t = param_decltype_through_mapping(*n, mapping, packs, st);
+        // `decltype(x + 1L)`: the operand over parameters of the substituted types.
+        if (!t && !mapping.empty()) {
+            const Scope* const params = parameter_scope_of_atom(*n, mapping, packs, st, nullptr);
+            SubstitutionResult sub = params ? substitute(*n, mapping, packs, st.target_info())
+                                            : SubstitutionResult{};
+            if (sub.ok && sub.tree) {
+                pin_parameters(*sub.tree, *params);
+                t = std::move(sub.tree);
+            }
+        }
         if (!t) return false;
         t->start_loc = n->start_loc;
         t->end_loc = n->end_loc;

@@ -1,0 +1,9 @@
+// #2715 — `requires obj<T> int g(T t) requires requires { t.v; }`: the trailing
+// clause names the function parameter `t` inside a requires-expression, where it
+// has the deduced type. The clause is conjoined with the head's.
+struct A { int v; };
+struct B { };
+template <class T> concept obj = __is_class(T);
+template <class T> requires obj<T> int g(T t) requires requires { t.v; } { return 2; }
+template <class T> int g(T) { return 1; }
+int main() { return g(A{}) * 10 + g(B{}); }

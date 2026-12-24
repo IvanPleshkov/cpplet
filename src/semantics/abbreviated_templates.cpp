@@ -4,6 +4,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -189,6 +190,29 @@ Node* modified_function(Node& n) {
     return n.children.back().get();
 }
 
+// Does `n` name a parameter of `params`?
+bool names_function_parameter(const Node& n, const Node& params) {
+    if (n.kind == NodeKind::NameRef
+        && std::any_of(params.children.begin(), params.children.end(), [&](const NodePtr& p) {
+               return p && p->kind == NodeKind::ParamDecl && p->children.size() >= 2
+                   && p->children[1] && p->children[1]->kind == NodeKind::NameRef
+                   && !n.text.empty() && p->children[1]->text == n.text;
+           })) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_function_parameter(*c, params);
+    });
+}
+
+// Conjoins `atom` with the trailing requires-clause of `fn`, before what is there.
+void add_trailing_constraint(Node& fn, NodePtr atom) {
+    for (auto& c : fn.children) {
+        if (!c || c->kind != NodeKind::RequiresClause || c->children.empty()) continue;
+        c->children[0] = make_logical_and(std::move(atom), std::move(c->children[0]));
+        return;
+    }
+    fn.children.push_back(make_requires_clause(std::move(atom)));
+}
+
 AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
     AbbrevHarvest out;
     const std::size_t params_idx = is_constructor(fn) ? 1 : 2;
@@ -235,7 +259,10 @@ AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
                 fold->children.push_back(std::move(atom));
                 atom = std::move(fold);
             }
-            if (out.extra_constraint) {
+            // `same_as<decltype(x)> auto y`: the head does not see `x`.
+            if (names_function_parameter(*atom, param_list)) {
+                add_trailing_constraint(fn, std::move(atom));
+            } else if (out.extra_constraint) {
                 out.extra_constraint = make_logical_and(
                     std::move(out.extra_constraint), std::move(atom));
             } else {
