@@ -24,7 +24,8 @@ verdicts() { python3 -c 'import json,sys; print(" ".join(sorted(f["verdict"] + (
 
 fuzz run --tip "${dir}/tip/cpplet" --base "${dir}/base/cpplet" --backend interp,c --count 1 --out "${dir}/r1" "${common[@]}" --reduce-seconds 8
 expect "a run with a regression: exit code" 1 $?
-expect "one finding per defect, with its verdict" "BACKENDS LOUD LOUD->SILENT REGRESSION REGRESSION SILENT" "$(verdicts "${dir}/r1")"
+expect "one finding per defect, with its verdict" "BACKENDS LOUD LOUD->SILENT REGRESSION REGRESSION REGRESSION SILENT" "$(verdicts "${dir}/r1")"
+expect "a check that is wrong only beside another one keeps it" 2 "$(cat $(grep -l 'mark_beside' "${dir}"/r1/*.cpp | grep -v orig) | grep -c 'neighbour = \|()); }')"
 expect "a crash is a regression with its message" 1 "$(grep -c '^## REGRESSION: ended by signal' "${dir}/r1/report.md")"
 expect "what a compiler refuses, answers differently or stops at is dropped" \
     "2 1 2" "$(for w in 'checks a compiler refuses' 'checks g++ and clang++ answer differently' 'checks that are undefined or stop the program'; do
@@ -40,7 +41,7 @@ expect "known signatures are not reported" "" "$(verdicts "${dir}/r3")"
 
 fuzz run --tip "${dir}/tip/cpplet" --count 1 --out "${dir}/r4" "${common[@]}"
 expect "without a base nothing is a regression: exit code" 0 $?
-expect "without a base" "CRASH LOUD SILENT" "$(verdicts "${dir}/r4")"
+expect "without a base" "CRASH LOUD SILENT SILENT" "$(verdicts "${dir}/r4")"
 fuzz run --tip "${dir}/good/cpplet" --base "${dir}/good/cpplet" --backend interp,c --count 1 --out "${dir}/r5" "${common[@]}"
 expect "a right compiler: exit code" 0 $?
 expect "a right compiler" "" "$(verdicts "${dir}/r5")"

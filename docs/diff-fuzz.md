@@ -44,6 +44,7 @@ A binary is used with the `std/` beside it, so OLD/ holds `cpplet` and `std/`
 | `--out DIR` | default `run/diff-fuzz/<time>` |
 | `--cache FILE` | the answers of g++ and clang++, default `~/.cache/cpplet-diff-fuzz/answers.db`, `''` for none |
 | `--reduce-seconds N` | at most this long per reduction, default 60 |
+| `--reduce-old`, `--no-reduce-old` | a run of an hour or more, or without a base, reduces old defects too; ask for it, or against it |
 | `--per-group N` | old defects: reduce at most N findings of one group, default 3 |
 
 Exit code: **0** nothing is worse than the base; **1** a REGRESSION or a
@@ -86,6 +87,14 @@ one. Every check that is worse than the base is then judged again as a program o
 its own, against what g++ and clang++ say about that very program, and must survive
 `-fsanitize=address,undefined` and `-O2`. The answers in a file of the report belong
 to the program in it.
+
+**Neighbours.** A check may be wrong only beside others: an instance was made earlier,
+an answer was kept, a name was found in another namespace. Then the other checks stay
+in the program and do not run, tip and base are asked this same program, and first
+the cases, then the checks that are not needed go. The report marks such a finding
+("right alone, wrong beside other declarations") and lists them after its index. The
+table of the batches is a first guess: there the base saw other neighbours than the
+tip did, and only the column "judged as a program" is a verdict.
 
 **Order.** All that is worse than the base is judged and reduced before any old
 defect; a run of less than an hour with a base often reduces no old one. With

@@ -70,6 +70,7 @@ class Finding:
         self.history = []                       # what the binaries of --bisect say, change by change
         self.confirmed = False                  # judged as a program of its own
         self.generated = None                   # the verdict then
+        self.together = False                   # right alone, wrong beside others of its batch
 
     def group(self):
         v = self.verdict
@@ -90,7 +91,7 @@ class Finding:
 
     def signature(self, phase):
         v = self.verdict
-        feats = reducer.features(self.reduced or self.text)
+        feats = reducer.features(self.reduced or self.text) + ['beside others'] * self.together
         return f'{v.name} | {self.family} | {phase} | {v.message()} | {", ".join(feats)}'
 
 
@@ -120,7 +121,7 @@ class Run:
         self.made, self.turns = Counter(), Counter()    # batches begun and turns taken, per family
         self.found = Counter()                  # findings worse than the base, per family and per kind
         self.exhausted = False
-        self.long = not a.base or (a.minutes or 0) >= 60    # old defects matter too
+        self.long = not a.base or a.reduce_old or (a.minutes or 0) >= 60    # old defects matter too
         os.makedirs(a.out, exist_ok=True)
         self.work = tempfile.mkdtemp(prefix='diff-fuzz-', dir=a.work or None)
 
@@ -188,8 +189,10 @@ class Run:
         brief = generating and not self.long
         yield self.ready, [f for f in self.ready if self.started[f.group()] < (1 if brief else 3)]
         if not brief:
+            new = [f for f in self.old if not self.started[f.group()]]
+            yield self.old, [f for f in new if f.verdict.name in ('CRASH', 'BACKENDS')]
             yield self.partial, self.partial
-            yield self.old, [f for f in self.old if not self.started[f.group()]]
+            yield self.old, new
             yield self.ready, self.ready
             yield self.old, self.old
 
@@ -207,7 +210,7 @@ class Run:
             return self.a.reduce_seconds
         left = max(1.0, self.hard - time.monotonic())
         if f.key:                                       # goes on: there is nothing else to do
-            return min(left, self.a.reduce_seconds * 2 ** f.rounds)
+            return min(left, self.a.reduce_seconds * f.rounds)
         if f.verdict.name not in BAD:
             return min(left, self.a.reduce_seconds)
         return min(left, self.a.reduce_seconds, 20.0, max(10.0, left * self.jobs / (len(self.ready) + 1)))
@@ -299,15 +302,13 @@ class Run:
                                          every=True)
             for k in sorted(set(bad) - seen):
                 seen.add(k)
-                rest = {q: answers[q] for q in answers if q == k or q not in bad}
-                self.suspect(family, seed, cases, rest, k, backend, bad[k], old.get(k), counts)
+                self.suspect(family, seed, cases, answers, set(bad), k, backend, bad[k], old.get(k), counts)
         with self.lock:
             self.counts.update(counts)
             self.per_family[family] += self_checks
 
-    def suspect(self, family, seed, cases, answers, k, backend, tip, base, counts):
-        """A check that is wrong in its batch: what is it as a program of its own?
-        `answers`: this check and those that are right."""
+    def suspect(self, family, seed, cases, answers, bad, k, backend, tip, base, counts):
+        """A check that is wrong in its batch: what is it as a program of its own?"""
         ref = engine.Outcome('ran', 42, answers[k])
         guess = engine.Verdict(engine.name_verdict(tip, (base or ref) if self.base else None, ref if backend != 'interp' else None, ref),
                                backend, self.a.target, tip, None, None, ref)
@@ -321,26 +322,46 @@ class Run:
                 return
         text, _ = render(cases, {k})
         f = Finding(family, f'{family}:{seed} check {k[0]}.{k[1]}', text, guess, check)
-        f.answer = engine.Outcome('ran', 42, f'\n@{k[0]}.{k[1]} {answers[k]}\n@end\n')
-        f.batch = lambda: self.around(cases, answers, k, backend)
+        f.answer = engine.expected(answers, {k})
+        f.batch = lambda: self.beside(cases, answers, bad, k, tip, backend)
         self.push(f)
 
-    def around(self, cases, answers, k, backend):
-        """The batch with only the checks that the base accepts: one that it
-        refuses would hide what it says about the check `k`."""
-        off = failing_checks(self.base, self.work, cases, answers, backend, self.a.target, Counter(), every=True) if self.base else {}
-        return render(cases, set(answers) - set(off) | {k})[0]
+    def beside(self, cases, answers, bad, k, tip, backend):
+        """(program, answer) with the check `k` among others of its batch, which
+        may be what makes it wrong: an instance made earlier, an answer kept.
+        The others are there and do not run: those of its own case, or all that
+        were beside it. What the base refuses would hide what it says about `k`."""
+        def base_without(checks, kinds):
+            off = failing_checks(self.base, self.work, cases, {q: answers[q] for q in checks}, backend, self.a.target, Counter(), every=True) \
+                if self.base else {}
+            return checks - {q for q, o in off.items() if o.kind in kinds} | {k}
+        right = engine.expected(answers, {k})
+
+        def verdict(checks):
+            v = self.judge.verdict(render(cases, checks, {k})[0], right)
+            return v and v.name
+        for near in ({q for q in tip.beside if q[0] == k[0]}, set(tip.beside)):
+            near = base_without(near, ('refused', 'crash'))
+            name = verdict(near)
+            if name:
+                near = smaller(near, k, lambda checks: verdict(checks) == name)
+                yield render(cases, near, {k})[0], right
+        near = base_without(set(answers) - bad | {k}, engine.LOUD_KINDS + ('ran', 'died'))
+        yield render(cases, near)[0], engine.expected(answers, near)
 
     def confirm(self, f):
-        """The verdict of the finding as a program of its own, or of its whole batch
-        when only that shows it, against what g++ and clang++ say about that very
-        program. False when there is none."""
-        v = self.judge.verdict(f.text, f.answer) and self.against_references(f)
+        """The verdict of the finding as a program of its own, or beside others of
+        its batch when only that shows it, against what g++ and clang++ say about
+        that very program. False when there is none."""
+        v = self.against_references(f.text, f.answer)
         if v is None:
             self.count('wrong in the batch, right alone')
-            f.text = f.batch()
-            f.origin += ' (only together with others of its batch)'
-            v = self.against_references(f)
+            for text, answer in f.batch():
+                w = self.against_references(text, answer)
+                if w and (v is None or w.name in BAD):
+                    v, f.text, f.together = w, text, True
+                if w and (w.name in BAD or f.verdict.name not in BAD):
+                    break
             if v is None:
                 self.count('wrong once, right when run again')
         if not v:
@@ -352,13 +373,16 @@ class Run:
             v.first_bad = self.bisection.find(self.work, f.text, v)
         return True
 
-    def against_references(self, f):
-        """The verdict, None when tip is right, False when the program proves nothing."""
-        ref = self.refs.answer(f.text, strict=True)
+    def against_references(self, text, answer):
+        """The verdict, None when tip is right, False when the program proves
+        nothing. `answer`: what it should print, from the batch, to ask tip first."""
+        if self.judge.verdict(text, answer) is None:
+            return None
+        ref = self.refs.answer(text, strict=True)
         if ref is None:
             self.count('findings the sanitizers or -O2 object to')
             return False
-        return self.judge.verdict(f.text, ref)
+        return self.judge.verdict(text, ref)
 
     def work_on(self, f):
         old = f.verdict.name not in BAD
@@ -401,7 +425,7 @@ class Run:
             if self.is_known(sig, f.finished):
                 self.known_hits[sig] += len(same)
                 return
-            if f.finished or f.verdict.name not in BAD or not self.hard or f.rounds > 4:
+            if f.finished or f.verdict.name not in BAD or not self.hard or f.rounds > 2:
                 pass
             elif f.key or (first_bad(f), sig) not in self.reports:  # one of a signature goes on
                 self.partial.append(f)
@@ -504,7 +528,7 @@ class Run:
         names = Counter()
         for _, _, b, _ in rows:
             names[b.verdict.name] += 1
-        L += ['| verdict | failing checks in the batches | judged alone | signatures reported |', '|---|---|---|---|']
+        L += ['| verdict | failing checks in the batches (first guess) | judged as a program | signatures reported |', '|---|---|---|---|']
         L += [f'| {n} | {self.counts["wrong in a batch: " + n]} | {self.counts[n]} | {names[n]} |' for n in engine.SEVERITY]
         L += ['', '| count | |', '|---|---|']
         merged = self.counts + self.refs.counts
@@ -528,6 +552,9 @@ class Run:
             L += [f'| {sig_id(w + s)} | {b.verdict.name} | {b.family} | {len(fs)} | {b.verdict.message().replace("|", " / ")[:110]} | '
                   f'{len(reducer.tokens(reducer.body_of(b.reduced or b.text)))} |' for w, s, b, fs in rows]
             L.append('')
+        together = [(w, s) for w, s, b, fs in rows if any(f.together for f in fs)]
+        if together:
+            L += ['Right as a program of their own, wrong beside other declarations of the batch: ' + ', '.join(sig_id(w + s) for w, s in together) + '.', '']
         last = None
         for where, sig, b, fs in rows:
             if where and where != last and b.verdict.name in BAD:
@@ -536,6 +563,7 @@ class Run:
             v = b.verdict
             L += [f'## {v.name}: {v.message()} ({sig_id(where + sig)})', '', f'`{sig}`', '',
                   f'{len(fs)} finding(s); first {fs[0].origin}; '
+                  + ('**right alone, wrong beside other declarations**; ' if b.together else '')
                   + ('reduced' if b.finished else 'reduced as far as the time allowed' if b.reduced else 'NOT reduced') + f' in {b.tries} tries', '', '```cpp',
                   reducer.body_of(b.reduced or b.text), '```', '',
                   '```', f'g++, clang++: rc={v.ref.rc} {short(v.ref.out)!r}', f'tip  ({v.backend}): {describe(v.tip)}']
@@ -604,6 +632,25 @@ class Run:
         if waiting:
             print(f'{waiting} findings worse than the base were not reduced in time: see the end of the report')
         return 1 if new or waiting else 0
+
+
+def smaller(checks, k, test):
+    """The checks without the cases, then without the checks, that `test` does
+    not need; `k` stays."""
+    for part in (lambda q: q[0], lambda q: q):
+        parts = sorted({part(q) for q in checks} - {part(k)})
+        size = len(parts)
+        while size and parts:
+            i = 0
+            while i < len(parts):
+                rest = parts[:i] + parts[i + size:]
+                fewer = {q for q in checks if part(q) in rest or part(q) == part(k)}
+                if test(fewer):
+                    parts, checks = rest, fewer
+                else:
+                    i += size
+            size //= 2
+    return checks
 
 
 def first_bad(f):
@@ -779,6 +826,7 @@ def main():
     q.add_argument('--save-known', help='append the signatures of this run to the file')
     q.add_argument('--per-group', type=int, default=3, help='reduce so many findings of one group of old defects (what is worse than the base has no limit)')
     q.add_argument('--no-reduce-old', action='store_true', help='reduce regressions only')
+    q.add_argument('--reduce-old', action='store_true', help='look at old defects also in a run of less than an hour with a base')
     for name in ('judge', 'reduce'):
         q = sub.add_parser(name)
         common(q)

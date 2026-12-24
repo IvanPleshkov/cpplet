@@ -11,6 +11,7 @@ def cases(seed):
     out = [Case(NOISE + [f'int mark_{m}() {{ return 777; }}'], ['pf("%d", twice(4));', f'A b(3); int k = b.a; pf("%d", mark_{m}());', 'pf("%d", A(5).a);']) for m in (MARKS if seed != 2 else ['hang'])]
     if seed == 2:
         return out
+    out.append(Case(NOISE + ['int mark_beside() { return 777; }'], ['int neighbour = 3; pf("%d", twice(neighbour));', 'pf("%d", mark_beside());', 'pf("%d", A(6).a);']))
     out.append(Case(NOISE + ['int broken() { return undeclared_name; }'], [
         'pf("%d", 1);',
         'pf("%d", also_undeclared);',                                   # refused

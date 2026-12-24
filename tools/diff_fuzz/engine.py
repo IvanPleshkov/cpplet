@@ -66,9 +66,9 @@ def one_line(s):
     return ' '.join(s.split('\n')).strip()
 
 
-def render(cases, only=None):
-    """The program of `cases`. `only` = a set of (case, check) to keep.
-    Returns (text, where), where[line] = ('d' | 'c', case, index)."""
+def render(cases, only=None, call=None):
+    """The program of `cases`. `only` = a set of (case, check) to keep, `call` =
+    those of them that main runs (all). Returns (text, where), where[line] = ('d' | 'c', case, index)."""
     inc = []
     for ci, c in enumerate(cases):
         if not any(only is None or (ci, j) in only for j in c.live()):
@@ -90,7 +90,8 @@ def render(cases, only=None):
         for j in checks:
             lines.append(f'void t{j}() {{ {c.checks[j]} }}')
             where[len(lines)] = ('c', ci, j)
-            calls.append(f'  pf("\\n@{ci}.{j} "); k{ci}::t{j}();')
+            if call is None or (ci, j) in call:
+                calls.append(f'  pf("\\n@{ci}.{j} "); k{ci}::t{j}();')
         lines.append('}')
     lines.append('int main() {')
     lines += calls
@@ -114,6 +115,11 @@ def split_output(out):
     return done, last, False
 
 
+def expected(answers, calls):
+    """What the program of a batch prints when it runs these checks."""
+    return Outcome('ran', 42, ''.join(f'\n@{c}.{j} {answers[c, j]}' for c, j in sorted(calls)) + '\n@end\n')
+
+
 class Outcome:
     """How one program went. kind:
     ran      it ran and returned `rc`
@@ -121,12 +127,13 @@ class Outcome:
     trap     it stopped while running, with a message of cpplet
     died     the compiled C program was ended by a signal
     todo     the C generator does not support something
-    crash    cpplet itself died, hung, or reported an internal error"""
+    crash    cpplet itself died, hung, or reported an internal error
+    `beside`: the checks of the program that showed it, for one check of a batch."""
 
-    __slots__ = ('kind', 'rc', 'out', 'msg')
+    __slots__ = ('kind', 'rc', 'out', 'msg', 'beside')
 
     def __init__(self, kind, rc, out, msg=''):
-        self.kind, self.rc, self.out, self.msg = kind, rc, out, msg
+        self.kind, self.rc, self.out, self.msg, self.beside = kind, rc, out, msg, frozenset()
 
     def __repr__(self):
         return f'{self.kind} rc={self.rc} {short(self.out)!r}' + (f' {self.msg[:200]!r}' if self.msg else '')
@@ -526,6 +533,10 @@ def failing_checks(compiler, workdir, cases, answers, backend, target, counts, e
     own is a question for later; this one is cheap. When the declarations of a
     case are refused, one check speaks for all of them, or `every` one does."""
     bad = {}
+
+    def put(k, outcome):
+        outcome.beside = frozenset(want)
+        bad[k] = outcome
     todo = [set(answers)]
     while todo:
         want = todo.pop()
@@ -537,10 +548,12 @@ def failing_checks(compiler, workdir, cases, answers, backend, target, counts, e
             r = compiler.run(path, backend, target)
         done, last, end = split_output(r.out)
         if r.kind == 'ran' and end and r.rc == 42:
-            bad.update((k, Outcome('ran', 42, done.get(k, ''))) for k in want if done.get(k) != answers[k])
+            for k in want:
+                if done.get(k) != answers[k]:
+                    put(k, Outcome('ran', 42, done.get(k, '')))
             continue
         if len(want) == 1:
-            bad.update((k, r) for k in want)
+            put(min(want), r)
             continue
         # One run per case costs little more than one run of the batch, and what
         # stops one case then no longer costs the others a run.
@@ -548,10 +561,12 @@ def failing_checks(compiler, workdir, cases, answers, backend, target, counts, e
         if len(ids) > 1:
             todo += [{k for k in want if k[0] == i} for i in ids]
             continue
-        bad.update((k, Outcome('ran', 42, done[k])) for k in want if k in done and done[k] != answers[k])
+        for k in want & set(done):
+            if done[k] != answers[k]:
+                put(k, Outcome('ran', 42, done[k]))
         rest = want - set(done)
         if last in rest:                # it stopped while it ran this one
-            bad[last] = r
+            put(last, r)
             rest.discard(last)
         if len(rest) < len(want):
             todo.append(rest)
@@ -567,7 +582,8 @@ def failing_checks(compiler, workdir, cases, answers, backend, target, counts, e
             bare = compiler.run(path, backend, target)
         counts['runs of cpplet'] += 1
         if bare.kind != 'ran':
-            bad.update((k, r) for k in (want if every else [keep]))
+            for k in want if every else [keep]:
+                put(k, r)
             counts['checks behind a refused declaration'] += len(want) - 1
             continue
         order = sorted(want)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A `cpplet` for tools/diff-fuzz-selftest.sh: g++ behind cpplet's command
 line, wrong in known ways. A program that calls `mark_<defect>` meets the
-defect; the role (tip, base, good or a number) says who has it."""
+defect, `mark_beside` only when it also has a `neighbour`; the role (tip, base, good or a number) says who has it."""
 import hashlib
 import os
 import pickle
@@ -41,7 +41,7 @@ if tip and 'crash' in marks:
     os.kill(os.getpid(), signal.SIGSEGV)
 if tip and 'hang' in marks:
     time.sleep(1000)
-wrong = tip and marks & {'regression', 'later'} or flawed and 'silent' in marks or flawed and backend == 'c' and 'backend' in marks \
+wrong = tip and marks & {'regression', 'later'} or tip and 'beside' in marks and 'neighbour' in text or flawed and 'silent' in marks or flawed and backend == 'c' and 'backend' in marks \
     or number is not None and number >= 3 and 'regression' in marks
 
 # Tip and base are asked the same: g++ answers a text once.
