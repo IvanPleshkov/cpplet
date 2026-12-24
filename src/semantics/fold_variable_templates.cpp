@@ -6015,7 +6015,14 @@ const Declaration* declare_var_template_object(
                 && primary_tdecl.children[0]->kind
                        == NodeKind::TemplateParamList
             ? primary_tdecl.children[0].get() : nullptr;
+    // Each translation unit has its own `static` one, or one of an unnamed
+    // namespace; they share the scope under `--program`.
     std::string name = owner + std::string(primary->name);
+    bool own_of_tu = owner.empty() && has_modifier(&primary_tdecl, KeywordId::Static);
+    for (const Scope* s = scope; s && !own_of_tu; s = s->parent)
+        own_of_tu = s->is_unnamed_namespace;
+    if (own_of_tu && primary_tdecl.tu_index != 0)
+        name = "$tu" + std::to_string(primary_tdecl.tu_index) + "::" + name;
     name += '<';
     for (std::size_t i = 0; i < requested.size(); ++i) {
         if (!requested[i]) return nullptr;

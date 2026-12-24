@@ -1,0 +1,27 @@
+// A `static` variable template, and one of an unnamed namespace, is a variable
+// of its own translation unit ([basic.link]/3, /4): the other file's `v<int>`
+// is another object with another initialiser.
+template <class T> static int v = sizeof(T);
+template <class T> static constexpr int c = sizeof(T);
+template <class T> static int l = [] { return int(sizeof(T)); }();
+template <class T> inline int shared = 1;
+namespace { template <class T> constexpr int hidden = 3; }
+
+int other_v();
+int other_c();
+int other_l();
+int other_hidden();
+int other_shared();
+int* other_address();
+
+int main() {
+    if (v<int> != 4 || other_v() != 104) return 50;
+    if (*&c<int> != 4 || other_c() != 104) return 51;
+    if (l<int> != 4 || other_l() != 104) return 52;
+    if (*&hidden<int> != 3 || other_hidden() != 103) return 53;
+    v<int> = 9;
+    if (other_v() != 105 || v<int> != 9 || other_address() == &v<int>) return 54;
+    shared<int> = 7;
+    if (other_shared() != 7) return 55;
+    return 42;
+}
