@@ -7202,6 +7202,18 @@ StandardSequence sequence_from_result(const Node& result, const Node& param, Sym
     if (!to) return s;
     const bool from_class = from->levels.size() == 1 && from->is_class;
     const bool to_class = to->levels.size() == 1 && to->is_class;
+    // The result of a call is no null pointer constant but a `std::nullptr_t`, which
+    // converts to a pointer and to no number ([conv.ptr]/1), nor implicitly to `bool`
+    // ([conv.bool]/1).
+    const bool from_null = from->builtin(KeywordId::Nullptr), to_null = to->builtin(KeywordId::Nullptr);
+    if (from_null && to->pointer()) {
+        s.state = StandardSequence::State::Viable;
+        s.rank = kRankConversion;
+    } else if ((from_null && to->scalar_core() && !to_null)
+               || (!from_null && !from_class && !from->builtin(KeywordId::Void)
+                   && (to_null || (from->scalar_core() && to->pointer())))) {
+        s.state = StandardSequence::State::NotViable;
+    }
     if ((from_class || to_class)
         && !(from_class && to_class
              && (same_shape_core(*from, *to, st) || class_derives(from->named, to->named, st)
@@ -13423,11 +13435,14 @@ struct ConversionTarget {
     SymbolTable& st;
     const Scope* scope;
     bool const_object = false;   // for a member that is not `const`: not callable
+    bool no_null = false;        // instead of `param`: anything but a `nullptr_t`
     mutable bool uncallable = false, refused = false;   // what was met
 
     // A class with uncallable ones only is the lowering's to name.
     bool proven() const { return refused || !uncallable; }
 };
+
+bool names_nullptr_type(const Node& t, SymbolTable& st, const Scope* scope);
 
 bool class_has_no_conversion_function(const Declaration& cls, int depth,
         SymbolTable* st = nullptr, const InstanceRegistry* registry = nullptr,
@@ -13469,9 +13484,11 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
                 }
                 if (!to || d->is_template || !d->ast_node || d->ast_node->children.empty()
                     || !d->ast_node->children[0]
-                    || sequence_from_result(*d->ast_node->children[0], to->param, to->st,
-                                            d->owning_scope, to->scope).state
-                           != StandardSequence::State::NotViable) return false;
+                    || (to->no_null
+                        ? !names_nullptr_type(*d->ast_node->children[0], to->st, d->owning_scope)
+                        : sequence_from_result(*d->ast_node->children[0], to->param, to->st,
+                                               d->owning_scope, to->scope).state
+                              != StandardSequence::State::NotViable)) return false;
                 to->refused = true;
             }
         }
@@ -27152,7 +27169,7 @@ const Declaration* written_namespace_enum(const Node& t) {
 }
 
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
-                                      const Scope* scope);
+                                      const Scope* scope, bool takes_null = true);
 
 // `decltype(nullptr)`, also through an alias (`std::nullptr_t`).
 bool names_nullptr_type(const Node& t, SymbolTable& st, const Scope* scope) {
@@ -28714,9 +28731,10 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 // A complete non-template class with no conversion function in itself or
 // any base: no built-in operator candidate ([over.built] — every one
 // takes only fundamental, enumeration and pointer parameters) can take
-// an operand of this type ([over.best.ics]/6, [over.ics.user]).
+// an operand of this type ([over.best.ics]/6, [over.ics.user]). Nor, unless the
+// operator `takes_null`, for one that converts to `std::nullptr_t` alone.
 bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
-                                      const Scope* scope) {
+                                      const Scope* scope, bool takes_null) {
     const RefCvShape s = peel_ref_cv(type);
     if (!s.core || (s.core->kind != NodeKind::NameRef
                     && s.core->kind != NodeKind::QualifiedName
@@ -28725,12 +28743,14 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
     }
     const InstanceRegistry* registry = st.instance_registry();
     const Declaration* cls = class_decl_for_type(*s.core, st, scope, registry);
+    ConversionTarget number{type, st, scope};
+    number.no_null = true;
     return cls && cls->kind == DeclKind::Type && !cls->is_template
         && !cls->template_decl_node && cls->ast_node
         && cls->ast_node->kind == NodeKind::ClassDecl
         && !verdict_is_closure_class(cls)
         && !class_has_unfolded_operator_member(cls)
-        && class_has_no_conversion_function(*cls, 0, &st, registry);
+        && class_has_no_conversion_function(*cls, 0, &st, registry, takes_null ? nullptr : &number);
 }
 
 // An arithmetic or pointer type, behind a reference and cv; an enumeration with `enums`.
@@ -29171,9 +29191,11 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
     // at all, [over.match.oper]/3.3, but fall back to the built-in
     // meaning when no function is viable — handled below.)
     if (!builtin_fallback) {
+        const bool takes_null = name == "operator==" || name == "operator!=" || name == "operator!"
+            || name == "operator&&" || name == "operator||" || name == "operator=" || name == "operator()";
         bool blocked = false;
         for (const NodePtr& t : types)
-            if (type_reaches_no_builtin_operator(st, *t, scope)) { blocked = true; break; }
+            if (type_reaches_no_builtin_operator(st, *t, scope, takes_null)) { blocked = true; break; }
         if (!blocked) return false;
     }
     bool any_deleted = false;

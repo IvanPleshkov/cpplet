@@ -2628,14 +2628,19 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     return false;
                 };
-                auto has_conversion_function = [](const Scope& cs) {
+                // Conversion functions key as `operator <type>` (a space after
+                // the keyword); punctuation operators do not. Of the built-in
+                // operators only `==` and `!=` take a `std::nullptr_t`.
+                auto converts_to_operand = [&e](std::string_view key) {
+                    constexpr std::string_view null = "decltype(nullptr)";
+                    return key.size() > 9 && key.substr(0, 9) == "operator "
+                        && (e.punct_id == PunctuatorId::Equal || e.punct_id == PunctuatorId::NotEqual
+                            || key.size() < null.size()
+                            || key.substr(key.size() - null.size()) != null);
+                };
+                auto has_conversion_function = [&](const Scope& cs) {
                     for (const auto& kv : cs.by_name) {
-                        // Conversion functions key as `operator <type>`
-                        // (a space after the keyword); punctuation
-                        // operators do not.
-                        if (kv.first.size() > 9
-                            && kv.first.substr(0, 9) == "operator "
-                            && !kv.second.empty()) return true;
+                        if (converts_to_operand(kv.first) && !kv.second.empty()) return true;
                     }
                     return false;
                 };
@@ -2646,12 +2651,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // there ([over.match.copy]/1.2, [over.match.conv]/1.1) —
                 // `explicit operator bool()` gives `c <=> c` / `c < c` no
                 // built-in reading. One not stamped `explicit` counts.
-                auto has_implicit_conversion_function = [](const Scope& cs) {
+                auto has_implicit_conversion_function = [&](const Scope& cs) {
                     for (const auto& kv : cs.by_name) {
-                        if (kv.first.size() <= 9
-                            || kv.first.substr(0, 9) != "operator ") {
-                            continue;
-                        }
+                        if (!converts_to_operand(kv.first)) continue;
                         for (const Declaration* d : kv.second) {
                             if (!d || !d->is_explicit) return true;
                         }

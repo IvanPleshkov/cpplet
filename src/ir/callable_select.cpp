@@ -1208,6 +1208,16 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         // Nothing converts to an enumeration but itself.
         if (dst->enum_of && yt->enum_of != dst->enum_of) return;
         int r = second_standard_conversion_rank(q.ti, yt, dst);
+        // `std::nullptr_t` lowers to the type of `void*`, but converts to every pointer
+        // ([conv.ptr]/1).
+        if (r <= 0 && dst->kind == TypeKind::Pointer) {
+            const Node* t = m->ret_type_ast;
+            while (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
+                   && !t->children.empty()) {
+                t = t->children[0].get();
+            }
+            if (is_nullptr_t_type_ast(t)) r = kScalarConvConversion;
+        }
         if (r <= 0) return;
         if (r == kScalarConvExact
             && std::find(q.not_exact.begin(), q.not_exact.end(), m)

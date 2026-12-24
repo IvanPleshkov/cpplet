@@ -1076,6 +1076,10 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         if (t->is_noexcept) out += " noexcept";
         return true;
     }
+    if (t->kind == NodeKind::NullPtrLit) {   // `operator decltype(nullptr)()`
+        out += "nullptr";
+        return true;
+    }
     if (t->kind == NodeKind::DecltypeExpr) {
         if (t->children.size() != 1 || !t->children[0]) return false;
         out += "decltype(";

@@ -1,0 +1,69 @@
+// [over.ics.user]/3, [class.conv.fct]: the result of a conversion function goes on by a
+// standard conversion, to a parameter by value and to a reference; `operator
+// decltype(nullptr)()` is a conversion function like any other.
+struct A { int a; }; struct B : A { int b; };
+int gi = 5; char gc = 7; B gb;
+struct Null { operator decltype(nullptr)() const { return nullptr; } };
+struct NullCv { operator const decltype(nullptr)() { return nullptr; } };
+struct NullOut { operator decltype(nullptr)() const; };
+NullOut::operator decltype(nullptr)() const { return nullptr; }
+template <class T> struct Conv { T t; operator T() const { return t; } };
+struct Boo { operator bool() const { return true; } };
+struct Cp { operator char*() const { return &gc; } };
+struct Bp { operator B*() const { return &gb; } };
+struct Sh { operator short() const { return -3; } };
+
+int v1(int* p) { return p ? 1 : 2; }          int r1(int* const& p) { return p ? 1 : 2; }     int x1(int*&& p) { return p ? 1 : 2; }
+int v2(const void* p) { return p ? 1 : 2; }   int r2(const void* const& p) { return p ? 1 : 2; }
+int v3(decltype(nullptr) p) { return p == nullptr ? 2 : 1; }  int r3(const decltype(nullptr)& p) { return p == nullptr ? 2 : 1; }
+int v4(int i) { return i; }                   int r4(const long& i) { return (int)i; }        int x4(double&& d) { return (int)d; }
+int v5(void* p) { return p == &gc; }          int r5(const void* const& p) { return p == &gc; }
+int v6(A* p) { return p == &gb; }             int r6(const A* const& p) { return p == &gb; }
+
+// The number is no candidate for a `nullptr_t`, the pointer none for a number.
+int o1(int) { return 1; } int o1(int*) { return 2; }
+int o2(bool) { return 1; } int o2(const char* const&) { return 2; }
+int o3(long) { return 1; } int o3(void* const&) { return 2; }
+struct P { int k; P(int*) : k(2) {} P(int) : k(1) {} };
+using NT = decltype(nullptr);
+struct NullOrInt { operator NT() const { return nullptr; } operator int*() const { return &gi; } };
+int fp(int (*f)(int)) { return f ? 1 : 2; } int fr(int (*const& f)(int)) { return f ? 1 : 2; }
+struct Two { int* a; const char* b; Two(Null n) : a(n), b(n) {} };
+template <class T, class = decltype(v4(T()))> int num(int) { return 1; }
+template <class T> int num(long) { return 2; }
+template <class T, class = decltype(r1(T()))> int ptr(int) { return 1; }
+template <class T> int ptr(long) { return 2; }
+
+// Of the built-in operators only `==` and `!=` take a `nullptr_t`.
+template <class T> concept Plus = requires (T t) { t + 1; };
+template <class T> concept Eq = requires (T t) { t == nullptr; };
+struct NoPlus { operator NT() const { return nullptr; } friend int operator+(NoPlus, int) = delete; };
+
+int main() {
+    const Null cn{}; Null n; NullCv nc; NullOut no;
+    if (v1(cn) != 2 || r1(cn) != 2 || x1(cn) != 2) return 50;
+    if (v1(n) != 2 || r1(n) != 2 || x1(n) != 2) return 51;
+    if (v2(n) != 2 || r2(n) != 2) return 52;
+    if (v3(n) != 2 || r3(n) != 2) return 53;
+    if (v1(nc) != 2 || r1(nc) != 2) return 54;
+    if (v1(no) != 2 || r1(no) != 2) return 55;
+    Conv<short> tn{-3}; if (v4(tn) != -3 || r4(tn) != -3) return 56;
+    int* p = n; if (p) return 57;
+    if (v4(Boo{}) != 1 || r4(Boo{}) != 1 || x4(Boo{}) != 1) return 58;
+    if (v5(Cp{}) != 1 || r5(Cp{}) != 1) return 59;
+    if (v6(Bp{}) != 1 || r6(Bp{}) != 1) return 60;
+    if (v4(Sh{}) != -3 || r4(Sh{}) != -3 || x4(Sh{}) != -3) return 61;
+    if (o1(n) != 2 || o1(Sh{}) != 1 || o1(cn) != 2) return 62;
+    if (o2(n) != 2 || o2(Boo{}) != 1) return 63;
+    if (o3(n) != 2 || o3(Boo{}) != 1 || o3(Cp{}) != 2) return 64;
+    P q(n), qs(Sh{}); if (q.k != 2 || qs.k != 1) return 65;
+    if (num<Null>(0) != 2 || num<Sh>(0) != 1 || num<Cp>(0) != 2) return 66;
+    if (ptr<Null>(0) != 1 || ptr<Sh>(0) != 2 || ptr<Boo>(0) != 2) return 67;
+    NullOrInt ni; if (v1(ni) != 1 || v2(static_cast<const char*>(ni)) != 2) return 68;
+    if (fp(n) != 2 || fr(n) != 2) return 69;
+    Two two(n); if (two.a || two.b) return 70;
+    int i = 3; int* a[2] = {n, &i}; if (a[0] || !a[1]) return 71;
+    p = &i; p = n; if (p) return 72;
+    if (Plus<Null> || !Eq<Null> || !Plus<Sh> || Plus<NoPlus>) return 73;
+    return 42;
+}
