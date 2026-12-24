@@ -54,10 +54,15 @@
       (IfStmt
         (NameRef a)
         (ExprStmt
-          (BinaryOp +
-            (ParenExpr
-              (NameRef x))
-            (IntegerLit 1))))
+          (Ambiguous
+            (CastExpr
+              (NameRef x)
+              (UnaryOp +
+                (IntegerLit 1)))
+            (BinaryOp +
+              (ParenExpr
+                (NameRef x))
+              (IntegerLit 1)))))
       (IfStmt
         (NameRef a)
         (ExprStmt

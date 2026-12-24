@@ -167,6 +167,14 @@ bool group_is_pending_builtin_cast(const Node& p, std::size_t g) {
              || is_kw(before, KeywordId::Alignas));
 }
 
+// The same for a name: `(T)(U) * p`, or a call, `(f)(a) * p`.
+bool group_is_pending_named_cast(const Node& p, std::size_t g) {
+    const Node* grp = peek(p, g);
+    return grp && grp->kind == NodeKind::ParenGroup && grp->children.size() == 1
+        && grp->children[0] && is_named_type_spelling(*grp->children[0])
+        && paren_group_may_start_cast(p, g);
+}
+
 bool sign_group_left_context_ok(const Node& p, std::size_t g) {
     const Node* before = peek(p, g, -1);
     if (before && before->kind == NodeKind::TokenKw
@@ -242,8 +250,11 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
         // (`(A)(B)-1`), which keeps its pre-existing behaviour — unless
         // the outer group holds a keyword-only type (`(int)(u8)-1`),
         // which is neither silhouette.
+        // The `*` / `&` arm of the rule takes the double named cast.
         if (before && before->kind == NodeKind::ParenGroup
-            && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -1))) {
+            && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -1))
+            && !(is_pointer_punct(op->punct_id)
+                 && group_is_pending_named_cast(p, index_alive_offset(p, i, -1)))) {
             return false;
         }
     }
@@ -431,6 +442,17 @@ public:
                     && is_kw(callee, KeywordId::Decltype)) {
                     return {};
                 }
+            }
+            // `(*f)(a) * 2`, `(c ? f : g)(a) & 1`: the parentheses to the left
+            // hold a value, which is called.
+            if (before
+                && (before->kind == NodeKind::ParenExpr || before->kind == NodeKind::ParenGroup)
+                && before->children.size() == 1 && before->children[0]
+                && is_expr_kind(before->children[0]->kind)
+                && (before->kind == NodeKind::ParenExpr
+                    || !is_named_type_spelling(*before->children[0]))
+                && paren_group_may_start_cast(p, index_alive_offset(p, i, -1))) {
+                return {};
             }
             // #1985 — after `decltype` / `noexcept` / `sizeof` /
             // `alignof` / `typeid` / `alignas` the parens are that
@@ -641,6 +663,11 @@ bool cast_named_type_defers_to_pending_prefix_operand(const Node& p,
     if (named_type_group_before_prefix(p, i, is_pointer_punct, true)
         && (sign_operand_tail_pending(p, i, false)
             || (peek(p, i, 2) && !is_expr_kind(peek(p, i, 2)->kind)))) return true;
+    // `(T)(f)(a) * n::g(b)`: `(T)` and `(f)` wait with `(a)`.
+    const Node* next = peek(p, i, 1);
+    if (next && next->kind == NodeKind::ParenGroup && group_is_pending_named_cast(p, i)
+        && cast_named_type_defers_to_pending_prefix_operand(p, index_alive_offset(p, i, 1)))
+        return true;
     return named_type_group_before_prefix(p, i, is_unary_only_punct, true);
 }
 

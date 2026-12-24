@@ -1,0 +1,87 @@
+// `(X)(a) * y`, `(X)(a) & y`: with a function for X a call and an operator, with
+// a type for X and a value for `a` a cast and an operator, with two types two
+// casts of `*y`, `&y` ([expr.cast], [expr.call]). All in one statement each.
+using T = int; using L = long; using PI = int*;
+int twice(int a) { return 2 * a; }
+int f(int x) { return x + 5; }
+typedef int (*Fn)(int);
+Fn pick(int) { return twice; }
+namespace n {
+template <class X> int b(X a) { return a + 1; }
+template <int N> int t(int a) { return a * N; }
+int c(int x) { return x + 2; }
+int arr[3] = {7, 8, 9};
+struct P { int m; int* q; };
+P p{4, arr};
+using U = short;
+int* ptr() { return arr; }
+}
+struct M {
+    int* v;
+    int operator()(int k) const { return k + v[0]; }
+    int twice_and(int k) const { return (*this)(k) * n::c(k); }
+};
+template <class X> int in_template(X a) { int (*g)(X) = twice; return (g)(a) * n::c(a) + (X)(a) * n::c(a); }
+int zero;
+
+int main() {
+    int (*pf_)(int) = twice;
+    int a = 1, b = 5;
+    int* pa = &b;
+    int* pb[2] = {&a, &b};
+    double x = 2.5;
+    M m{&b};
+    // a call and an operator
+    int r[] = {b > (pf_)(a) * n::b(a), (pf_)(a) * n::c(a), (T)(a) * n::c(a), (f)(a) & n::b(a)};
+    if (sizeof r / sizeof(int) != 4 || r[0] != 1 || r[1] != 6 || r[2] != 3 || r[3] != 2) return 50;
+    if ((pf_)(a) * n::c(a) != 6) return 51;
+    if ((pf_)(a) * b != 10) return 52;
+    if ((pf_)(a) * n::arr[1] % 7 != 2) return 53;
+    if ((pf_)(a) * n::p.m != 8) return 54;
+    if (((pf_)(a) & n::c(a)) != 2) return 55;
+    if (((pf_)(a) & b | 1) != 1) return 56;
+    if (b + (pf_)(a) * n::c(a) != 11) return 57;
+    if (100 / (pf_)(a) * 3 != 150) return 58;
+    if (100 - (pf_)(a) * 3 * b != 70) return 59;
+    if (-(pf_)(a) * n::c(a) != -6) return 60;
+    if (~(pf_)(a) * n::c(a) != -9) return 61;
+    if ((n::b<int>)(a) * n::b<int>(a) != 4) return 62;
+    if ((n::c)(a) * n::b(a) != 6) return 63;
+    if ((pf_)(a) * n::c(a) + (pf_)(b) * n::c(b) != 76) return 64;
+    if ((pf_)(a) * (pf_)(b) * (pf_)(a) != 40) return 65;
+    if ((pick)(a)(b) * n::c(a) != 30) return 66;
+    if ((m)(a) * *pa != 30) return 67;
+    if (m.twice_and(a) != 18) return 68;
+    if ((pf_)(a) * x != 5) return 69;
+    int v = (T)(a) * n::c(a), w = (pf_)(a) * n::c(a), u = (pf_)(w) * n::ptr()[1];
+    if (v != 3 || w != 6 || u != 96) return 70;
+    int w2((pf_)(a) * n::c(a));
+    if (w2 != 6) return 71;
+    if ([&] { return (pf_)(a) * n::c(a); }() != 6) return 72;
+    if (f((pf_)(a) * n::c(a)) != 11) return 73;
+    if (in_template(3) != 45) return 74;
+    if (zero) (pf_)(a) * n::c(a);
+    while (zero) (f)(a) * n::c(a);
+    // the callee is no name
+    if ((*pf_)(a) * n::c(a) != 6) return 75;
+    if ((&twice)(a) * 3 != 6) return 76;
+    if (((zero ? f : twice)(a) & n::c(a)) != 2) return 77;
+    // a template-id behind the operator, in a member function of a local class
+    struct Local { int m(int a, int b) { (f)(b) & n::t<(3)>(a); (f)(b) * n::t<(3)>(a); return (f)(b) & n::t<(3)>(a); } };
+    if (Local().m(a, b) != 2) return 78;
+    if ((f)(b) * n::t<(1 + 2)>(a) != 30) return 79;
+    // a cast of a value and an operator
+    if ((T)(x) * x != 5) return 80;
+    if ((T)(L)(x) * x != 5) return 81;
+    if ((T)(pf_)(a) * n::c(a) != 6) return 82;
+    if ((T)(T)(a) * n::c(a) != 3) return 83;
+    if ((T)(T)(pf_)(a) * n::c(a) != 6) return 84;
+    // casts of `*y` and `&y`
+    if ((L)(T)*pa != 5) return 85;
+    if ((L)(T)*pb[1] != 5) return 86;
+    if ((L)(n::U)*n::ptr() != 7) return 87;
+    if ((n::U)(T)*n::p.q != 7) return 88;
+    if ((L)(T)(n::U)*n::ptr() != 7) return 89;
+    if (*(PI)(PI)&b != 5) return 90;
+    return 42;
+}

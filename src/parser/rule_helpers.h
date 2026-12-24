@@ -3547,6 +3547,7 @@ inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
     if (before->kind == NodeKind::Block) return block_ends_statement(p, bi);
     if (is_stmt_kind(before->kind)) return true;
     if (is_punct(before, PunctuatorId::Greater) && greater_closes_nothing(p, bi)) return true;
+    if (opens_braceless_body(p, g, -1)) return true;   // `while (c) (T)x;`, `(c)` folded
     return paren_group_may_start_cast(before);
 }
 

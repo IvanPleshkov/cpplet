@@ -87,9 +87,14 @@ bool rule_would_match(const Node& p, std::size_t i) {
 // `(NAME)(v)[1]`: the operand is `(v)[1]` when NAME is a type, and the
 // subscript is of the call `(NAME)(v)` when it is a function ([expr.post],
 // [expr.cast]). Turns a copy of the first reading's operand into the second.
+// `(NAME)(v) * x` likewise: there the operand is the ambiguity of `(v) * x`,
+// and beside a function `v` is a value.
 NodePtr call_at_the_base(const Node& operand, const Node& group) {
-    NodePtr whole = deep_copy(operand);
-    NodePtr* base = &whole;
+    const bool product = operand.kind == NodeKind::Ambiguous && operand.children.size() == 2
+        && operand.children[1] && operand.children[1]->kind == NodeKind::BinaryOp
+        && operand.children[1]->children.size() == 2 && operand.children[1]->children[0];
+    NodePtr whole = deep_copy(product ? *operand.children[1] : operand);
+    NodePtr* base = product ? &whole->children[0] : &whole;
     while (((*base)->kind == NodeKind::SubscriptExpr
             || (*base)->kind == NodeKind::MemberAccess
             || (*base)->kind == NodeKind::CallExpr)
