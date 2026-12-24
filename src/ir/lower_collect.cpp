@@ -874,7 +874,7 @@ void Lowerer::flatten_one_class(Class* cls) {
                                && !element->children.empty())
                             element = element->children[0].get();
                         f.is_const = !saw_mutable
-                            && value_category::is_const_qualified_type(element);
+                            && is_const_type(element);
                         // A BitFieldDecl's children are
                         // `[Type, Name, Width, Init?]` — one slot MORE
                         // than a plain member, so the default-member

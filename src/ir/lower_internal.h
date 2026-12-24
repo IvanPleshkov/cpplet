@@ -4246,7 +4246,10 @@ private:
     // ReferenceType layer because `const T&` stores const on the
     // pointee, but the receiver bound through such a reference is
     // const-qualified for overload-resolution purposes.
-    static bool decl_ast_type_is_const(const Node& decl_ast);
+    bool decl_ast_type_is_const(const Node& decl_ast);
+    // Is `t` a const type (or a reference to one), also as `pick<true, const S&,
+    // S&>`, an alias template no pin leads through?
+    bool is_const_type(const Node* t);
     // #2586 — a variable declared `decltype(e)` (or `decltype(e)&`)
     // whose DENOTED type is const; needs `infer_decltype_type`.
     bool decltype_declared_type_is_const(const Declaration& d);
@@ -4269,7 +4272,7 @@ private:
     // mutable variable, a non-VarDecl, and a `volatile`-qualified one
     // (a volatile read is disqualified from a constant expression by
     // [expr.const] no matter how constant its initializer looks).
-    static bool decl_usable_in_constant_expr(const Declaration& d);
+    bool decl_usable_in_constant_expr(const Declaration& d);
 
     // Pointee-const probe for an AST pointer expression: returns
     // true when the static type of the pointed-to object carries a

@@ -1,0 +1,43 @@
+// A member whose const comes out of an alias template is const:
+// the const overload is called on it, and it is copied, not moved.
+template<bool C, class T, class F> struct Choose { using type = T; };
+template<class T, class F> struct Choose<false, T, F> { using type = F; };
+template<bool C, class T, class F> using pick = typename Choose<C, T, F>::type;
+
+struct S { int f() { return 5; } int f() const { return 42; } };
+
+template<bool C> struct Ref { using A = pick<C, const S&, S&>; A r; int f() const { return r.f(); } };
+template<bool C> struct Direct { pick<C, const S&, S&> r; int f() const { return r.f(); } };
+template<bool C> struct Val { using A = pick<C, const S, S>; A r; int f() { return r.f(); } };
+template<bool C> struct Arr { using A = pick<C, const S, S>; A r[2]; int f() { return r[1].f(); } };
+template<bool C> struct Stat { static inline pick<C, const S, S> r{}; };
+
+int copies = 0, moves = 0;
+struct M { M() {} M(const M&) { ++copies; } M(M&&) { ++moves; } };
+template<bool C> struct Hold { pick<C, const M, M> m; };
+
+int main() {
+    S s;
+    Ref<true> a{s};
+    if (a.f() != 42) return 50;
+    Ref<false> b{s};
+    if (b.f() != 5) return 51;
+    Direct<true> c{s};
+    if (c.f() != 42) return 52;
+    Val<true> d{s};
+    if (d.f() != 42) return 53;
+    Val<false> e{s};
+    if (e.f() != 5) return 54;
+    Arr<true> g{};
+    if (g.f() != 42) return 55;
+    if (Stat<true>::r.f() != 42) return 56;
+    if (Stat<false>::r.f() != 5) return 57;
+    if (a.r.f() != 42) return 58;
+    Hold<true> h{};
+    Hold<true> i(static_cast<Hold<true>&&>(h));
+    if (copies != 1 || moves != 0) return 59;
+    Hold<false> j{};
+    Hold<false> k(static_cast<Hold<false>&&>(j));
+    if (copies != 1 || moves != 1) return 60;
+    return 42;
+}

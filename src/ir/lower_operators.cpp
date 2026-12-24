@@ -3888,6 +3888,12 @@ bool Lowerer::member_decl_is_ref_or_pointer(const Declaration& d) {
     return t && (t->kind == TypeKind::Reference || t->kind == TypeKind::Pointer);
 }
 
+bool Lowerer::is_const_type(const Node* t) {
+    return value_category::is_const_qualified_type(t, [this](const Node& tid) -> NodePtr {
+        return try_reduce_alias_template_id(tid, st_);
+    });
+}
+
 bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
     if (decl_ast.children.empty() || !decl_ast.children[0]) return false;
     const Node* ty = decl_ast.children[0].get();
@@ -3904,7 +3910,7 @@ bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
     // (`volatile const S`): the one cv predicate walks both. Read
     // syntactically, `CS s` was a NON-const object and a non-const
     // conversion function / member overload ran on a const one.
-    return value_category::is_const_qualified_type(ty);
+    return is_const_type(ty);
 }
 
 // #2586 — a variable DECLARED with a `decltype` type (`decltype(c) y`,
