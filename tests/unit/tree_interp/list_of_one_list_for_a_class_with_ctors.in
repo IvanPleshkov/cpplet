@@ -1,0 +1,47 @@
+// `T t({{{1}}})` and `T t{{{1}}}`: a list of one list makes no object of `T` for a
+// constructor of `T` to copy ([over.best.ics.general]/4), one level down as at the
+// top. So `{{{1}}}` converts to `T` and not to `K`, and `{{{1}}}` as the whole
+// initializer goes to the first parameter, a `K`. No temporary `T` is left over.
+int live, copies;
+struct K {
+    int k;
+    K(int a = 9) : k(a) { ++live; }
+    K(const K& o) : k(o.k) { ++live; ++copies; }
+    ~K() { --live; }
+};
+class T { int p = 3; public: K c; int y; T(K k = 2, int b = 5) : c(k), y(b) { } int priv() const { return p; } };
+T global{{{7}}};
+T global_copy = {{{8}}};
+T global_paren({{{6}}});
+struct Dflt { T v{{{4}}}; T w = {{{5}}}; };
+struct Member { T v; Member() : v({{{1}}}) { } };
+struct Listed { T v; Listed() : v{{{1}}} { } };
+struct Base : T { Base() : T({{{1}}}) { } };
+struct Virt : virtual T { Virt() : T({{{1}}}) { } };
+T two() { return {{1}, {2}}; }
+T one() { return {{{6}}}; }
+T empty() { return {{}, {}}; }
+T half() { return {{}, {1}}; }
+int f(T t) { return t.c.k; }
+int main() {
+    const int l0 = live, c0 = copies;
+    if (global.c.k != 7 || global_copy.c.k != 8 || global_paren.c.k != 6 || global.priv() != 3) return 50;
+    if (l0 != 3) return 51;
+    // (`T(T&&)` runs for `global_paren`; g++ and clang++ leave that move out.)
+    if (c0 != 3 && c0 != 4) return 52;
+    { Dflt s; if (s.v.c.k != 4 || s.w.c.k != 5 || copies - c0 != 2) return 53; }
+    if (live != l0) return 54;
+    two(); if (live != l0) return 55;
+    if (two().c.k != 1 || two().y != 2) return 56;
+    if (one().c.k != 6 || one().y != 5) return 57;
+    if (empty().c.k != 9 || empty().y != 0) return 58;
+    if (half().c.k != 9 || half().y != 1) return 59;
+    if (live != l0) return 60;
+    if (Member().v.c.k != 1 || Listed().v.c.k != 1) return 61;
+    if (Base().c.k != 1 || Virt().c.k != 1) return 62;
+    { T t({{{1}}}); if (t.c.k != 1 || t.y != 5 || t.priv() != 3) return 63; }
+    { T* p = new T({{{2}}}); if (p->c.k != 2 || p->priv() != 3) return 64; delete p; }
+    if (f({{{3}}}) != 3) return 65;
+    if (live != l0) return 66;
+    return 42;
+}

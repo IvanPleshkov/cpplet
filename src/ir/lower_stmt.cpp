@@ -3004,8 +3004,9 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // `initializer_list<P>` (nested brace elements, which the
             // predicate above exempts) is that constructor's call, as
             // the declaration `T t{{1, 2}, {3, 4}};` already is.
+            // A list with a list in it is asked of the constructors as well.
             Class* ret_il_cls = nullptr;
-            if (brace_list_is_ctor_selection(ret_t->class_def, operand)
+            if ((class_has_declared_ctor(ret_t->class_def) && !operand.children.empty())
                 || select_il_ctor(ret_t->class_def, operand,
                                   /*arg_types=*/nullptr, ret_il_cls)) {
                 expr = build_class_init_prvalue(operand, operand, ret_t);

@@ -4368,8 +4368,12 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     for (const Node* a : args) {
         if (a) synth_holder.children.push_back(deep_copy(*a));
     }
+    const bool of_list = site.kind == NodeKind::InitList && args.size() == 1
+        && site.children.size() == 1 && site.children[0].get() == args[0];
+    const Node* const outer_holder = std::exchange(list_args_holder_, of_list ? &synth_holder : nullptr);
     InitCtorPick pick = select_init_ctor(cls, arg_types, arg_irs,
                                          synth_holder, site, init_ctx);
+    list_args_holder_ = outer_holder;
     Function* ctor = pick.ctor;
     // #1071's diagnosis reaches the declared-object sites too: a global
     // or NSDMI whose only viable ctor is `explicit` is ill-formed, and

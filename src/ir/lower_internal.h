@@ -8820,6 +8820,8 @@ private:
     // "associated constraints are not satisfied" verdict waits for it
     // (`std::variant<int, std::string> v({5})` is valid). Null outside.
     const Node* brace1_copy_list_holder_ = nullptr;
+    // The argument list that `build_global_ctor_construct` made of an initializer `{…}`.
+    const Node* list_args_holder_ = nullptr;
     // #2383 — the type `clause_elides_into_class`'s speculative probe
     // found for a clause, so each clause is lowered for it once: the
     // planner runs at every route entry, and a class prvalue's probe

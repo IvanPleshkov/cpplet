@@ -6376,10 +6376,7 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
             ? st->scope_for(fn.owning_class->ast_back) : nullptr;
         const TypePtr ir = fn.params[param_idx]->type;
         const TypePtr of = ir && ir->kind == TypeKind::Reference ? ir->pointee : ir;
-        // (Of the classes, the aggregate itself: `list_in_parentheses` reads its copy like that.)
-        if (of && (of->kind != TypeKind::Struct || callable_select::is_initializer_list_type(of)
-                   || (of->class_def == fn.owning_class && fn.owning_class && fn.owning_class->is_aggregate()))
-            && list_provably_unconvertible(*lists[i], *t, *st, scope, at)) return BindingAnswer::Refuses;
+        if (of && list_provably_unconvertible(*lists[i], *t, *st, scope, at)) return BindingAnswer::Refuses;
         // `{}` and `{a, b}` make a temporary, which no `T&` binds
         // ([dcl.init.list]/3.10); `{x}` may stand for `x` itself (/3.9).
         if (lists[i]->children.size() == 1 || t->kind != NodeKind::ReferenceType
@@ -7364,13 +7361,15 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         veto = &veto_store;
     }
     bool tied = false;   // #2593
+    const bool list_of_one_list =
+        (args_holder.kind == NodeKind::InitList || &args_holder == list_args_holder_)
+        && brace_elems && brace_elems->size() == 1
+        && ((*brace_elems)[0] > 1
+            || (brace1_kinds && (*brace1_kinds)[0] == callable_select::Brace1Elem::BracedList));
     out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
         brace_elems, /*arg_is_const=*/nullptr, veto, &tied, brace1_kinds,
-        /*list_of_one_list=*/args_holder.kind == NodeKind::InitList
-            && brace_elems && brace_elems->size() == 1
-            && ((*brace_elems)[0] > 1
-                || (brace1_kinds && (*brace1_kinds)[0] == callable_select::Brace1Elem::BracedList)));
+        list_of_one_list);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -7621,7 +7620,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
             &arg_is_null, brace_elems, arg_is_const, veto, &udc_tied,
-            brace1_kinds);
+            brace1_kinds, list_of_one_list);
         out.needs_conversion = out.ctor != nullptr;
         tied = tied || udc_tied;
     } else if (!out.ctor) {

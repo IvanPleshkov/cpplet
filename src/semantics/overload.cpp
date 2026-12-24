@@ -12052,6 +12052,15 @@ ListConversion list_conversion(const Node& list, const Node& target,
         list_phase = false;
         args.clear();
         for (const auto& a : list.children) args.push_back(a.get());
+        // The list in `X{{…}}` makes no object of `X` for a constructor to copy
+        // ([over.best.ics.general]/4).
+        if (args.size() == 1 && args[0] && args[0]->kind == NodeKind::InitList)
+            ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+                const Node* p = param_type_at(*c, 0);
+                if (p && p->kind == NodeKind::ReferenceType && !p->children.empty()) p = p->children[0].get();
+                return p && !c->is_template && class_of(*p, c->owning_scope) == cls;
+            }), ctors.end());
+        if (ctors.empty()) return ListConversion{};
         probe = PickProbe{};
         pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
         if (probe.undecided) return unknown;
