@@ -1749,7 +1749,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // (FuncDef's name slot etc.) are skipped — they
                 // introduce the Declaration rather than refer to it.
                 const Declaration* d = res.candidates.front();
-                const bool of_namespace = d->owning_scope
+                // `::It` is no member of a class ([basic.lookup.qual]).
+                const bool of_namespace = d->owning_scope && !node.is_global_qualified
                     && (d->owning_scope->kind == ScopeKind::Namespace
                         || d->owning_scope->kind == ScopeKind::Global);
                 if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
@@ -1765,7 +1766,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     // A member of the dependent scope the declaration names.
                     node.is_dependent = true;
                 } else if (!d->is_dependent
-                    && !((d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator
+                    && !(!node.is_global_qualified
+                         && (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator
                           || (of_namespace && !wrong_scope_for_this_name))
                          && uninstantiated_base_may_hide(st, here, *d, node.text))) {
                     node.resolved_decl = d;

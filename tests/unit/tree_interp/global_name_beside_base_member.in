@@ -1,0 +1,82 @@
+// #3257 #3222 - `::It` is looked up in the global namespace only
+// ([basic.lookup.qual]): no member of a base, or of `using T::S;`, hides it.
+struct It { int g = 1; };
+using V = char;
+template <class T> struct Tm { int g = 1; };
+enum { en = 1 };
+int var = 1;
+int fn() { return 1; }
+int fn2(int) { return 1; }
+namespace n { struct It { int g = 3; }; }
+template <class C> struct TT {
+    struct It { int g = 2; };
+    using V = int;
+    template <class T> struct Tm { int g = 2; };
+    enum { en = 2 };
+    static constexpr int var = 2;
+    static int fn() { return 2; }
+};
+struct A : TT<char> {
+    ::It i;
+    ::Tm<int> t;
+    It own;
+    int brace() { return ::It{}.g; }
+    int body() { ::It x; const ::It* p = &x; return p->g; }
+    int alias(::V x) { return int(sizeof(x) + sizeof(::V)); }
+    int tm() { return ::Tm<int>{}.g * 10 + Tm<int>{}.g; }
+    int values() { return ::en * 100 + ::var * 10 + ::fn(); }
+    int members() { return en * 100 + var * 10 + fn(); }
+    int in_lambda() { return [&] { return ::It{}.g * 10 + ::fn(); }(); }
+    int other() { return ::n::It{}.g * 10 + n::It{}.g; }
+};
+struct B : TT<char>, It { int f() { return ::It{}.g; } };
+struct S { int fn2(int) { return 2; } static int fn() { return 2; } struct It { int g = 2; }; int var = 2; };
+template <class T> struct U : T {
+    using T::fn2;
+    using T::fn;
+    using T::var;
+    int f() { return ::fn2(0) * 100 + ::fn() * 10 + ::var; }
+    int g() { return fn2(0) * 100 + fn() * 10 + var; }
+    int h() { return [&] { return ::fn2(0) * 100 + ::fn() * 10 + ::var; }(); }
+    static int s() { return [] { return ::fn() * 10 + fn(); }(); }
+};
+struct Ca { int k; Ca(int x) : k(x) {} };
+template <class T> struct Ct { T k; Ct(T x) : k(x) {} };
+struct Fs { int Ca(int) { return 3; } int Ct(int) { return 2; } };
+template <class T> struct W : TT<T> { int f() { return ::It{}.g * 10 + ::Tm<T>{}.g; } };
+namespace casts {
+template <class T> struct U : T {
+    using T::Ca;
+    using T::Ct;
+    int a() { return ::Ca(4).k; }
+    int b() { return ::Ct<int>(5).k * 10 + ::Ct(6).k; }
+    int c() { return [&] { return ::Ca(7).k; }(); }
+    int d() { return Ca(4) * 10 + Ct(5); }
+    ::Ca e(::Ca x) { return x; }
+};
+}
+int main() {
+    A a;
+    if (a.i.g != 1 || a.t.g != 1 || a.own.g != 2) return 50;
+    if (a.brace() != 1 || a.body() != 1) return 51;
+    if (a.alias(1) != 2) return 52;
+    if (a.tm() != 12) return 53;
+    if (a.values() != 111) return 54;
+    if (a.members() != 222) return 55;
+    if (a.in_lambda() != 11) return 56;
+    if (a.other() != 33) return 57;
+    if (B{}.f() != 1) return 58;
+    U<S> u;
+    if (u.f() != 111) return 59;
+    if (u.g() != 222) return 60;
+    if (u.h() != 111) return 61;
+    if (U<S>::s() != 12) return 62;
+    if (W<int>{}.f() != 11) return 63;
+    casts::U<Fs> c;
+    if (c.a() != 4) return 64;
+    if (c.b() != 56) return 65;
+    if (c.c() != 7) return 66;
+    if (c.d() != 32) return 67;
+    if (c.e(8).k != 8) return 68;
+    return 42;
+}
