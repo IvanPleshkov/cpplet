@@ -1,0 +1,23 @@
+// #1308 — `::ns::Q` in a lambda is the global one, also when the class
+// around the lambda has a member `ns`.
+namespace ns { struct Q { int x; long y; }; int f() { return 1; } template<class T> struct V { T a; long b; }; }
+struct K { static int g() { return 3; } int a; };
+struct Outer {
+    struct ns { struct Q { char a; char b; }; static int f() { return 2; } template<class T> struct V { char a; char b; }; };
+    struct K { static int g() { return 4; } char a; };
+    static int binding() { auto l = []() -> int { auto [c, d] = ::ns::Q{2, 400}; return d == 400 ? 42 : 50; }; return l(); }
+    static int object() { auto l = [] { ::ns::Q q{2, 400}; return q.y == 400 ? 42 : 51; }; return l(); }
+    static int call() { return [] { return ::ns::f() == 1 && ns::f() == 2 ? 42 : 52; }(); }
+    static int instance() { return [] { ::ns::V<int> v{2, 400}; return v.b == 400 ? 42 : 53; }(); }
+    static int member() { return [] { return ::K::g() == 3 && K::g() == 4 ? 42 : 54; }(); }
+    int captures(int n) { return [this, n] { auto [c, d] = ::ns::Q{n, 400}; ns::Q own{1, 2}; return d + c + own.b + z == 409 ? 42 : 55; }(); }
+    static int parameter() { return [](const ::ns::Q& q) { return q.y == 400 ? 42 : 56; }(::ns::Q{1, 400}); }
+    static int own() { return [] { ns::Q q{1, 2}; return sizeof(q) == 2 && sizeof(::K) == 4 && sizeof(K) == 1 ? 42 : 57; }(); }
+    int z = 5;
+};
+int main() {
+    int r[] = {Outer::binding(), Outer::object(), Outer::call(), Outer::instance(), Outer::member(), Outer{}.captures(2),
+               Outer::parameter(), Outer::own()};
+    for (int x : r) if (x != 42) return x;
+    return 42;
+}

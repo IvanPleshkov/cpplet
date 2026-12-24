@@ -921,8 +921,10 @@ struct StaticMemberQualifier {
             // member TYPE of the enclosing class (`Colour::Green` for
             // a nested `enum class Colour`) is exactly as unreachable
             // from the hoisted closure as the bare name would be.
-            // Re-root it; every other qualified path is untouched.
-            if (!node->children.empty() && node->children[0]
+            // Re-root it; every other qualified path is untouched, one
+            // written `::ns::Q` first of all (#1308).
+            if (!is_global_qualified_name(*node)
+                && !node->children.empty() && node->children[0]
                 && node->children[0]->kind == NodeKind::NameRef
                 && !is_hidden(*node->children[0])
                 && class_member_is_type(outer_class_scope,
