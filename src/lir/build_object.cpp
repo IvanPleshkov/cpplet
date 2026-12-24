@@ -535,12 +535,19 @@ void FunctionBuilder::aggregate(const Place& p, const IrNode& n) {
     if (ir::class_data_size(mb_.tg, c) < 0) unsupported(&n, "an object of a class without a layout");
     const std::vector<AggregatePart> parts = ir::aggregate_parts(n);
     std::vector<Cleanup> steps;
+    // (those made before the first part end behind it, in the order of
+    // their scopes)
+    bool part_built = false;
+    const auto scopes_order_them = [&] { return !part_built && !in_two_scopes(steps); };
     for (const AggregatePart& part : parts) {
-        if (!steps.empty() && part.kind == AggregatePart::Child)
+        if (part.kind == AggregatePart::Child)
             for (Cleanup& t : temporaries_of(*ir::result_lend::construct_arg(n, part.child))) steps.push_back(std::move(t));
         if (!destroyed_alone(c, part.field)) continue;
+        if (scopes_order_them()) steps.clear();
+        part_built = true;
         steps.emplace_back().run = [this, p, c, &n, i = part.field] { destroy(member(p, c, i, &n, true), &n); };
     }
+    if (scopes_order_them()) steps.clear();
     guarded_steps(std::move(steps), [&](const Done& done) {
     std::size_t built = 0;
     for (const AggregatePart& part : parts) {
@@ -597,15 +604,17 @@ void FunctionBuilder::initialise(const Place& p, const IrNode& init, const ir::V
             each_element(array, elem, from, to, false, &init, [&](const Place& e) { defaults(e, NsdmiMode::Eager, false, &init); });
         }
     };
-    if (!destroyed) { elements(); return; }
+    const auto with_temporaries = [&] {
+        std::vector<Cleanup> steps;
+        if (init.children.size() > 1) steps = temporaries_of(init);
+        if (steps.empty() || (!destroyed && !in_two_scopes(steps))) { elements(); return; }
+        guarded_steps(std::move(steps), [&](const Done&) { elements(); });
+    };
+    if (!destroyed) { with_temporaries(); return; }
     guarded([&] {
         const Reg array = address_of(p);
         destroy_elements(array, elem, constant(pint, 0), made, &init);
-    }, [&] {
-        // (all elements end behind the temporaries)
-        if (init.children.size() < 2) { elements(); return; }
-        guarded_steps(temporaries_of(init), [&](const Done&) { elements(); });
-    });
+    }, with_temporaries);   // (all elements end behind the temporaries)
 }
 
 // The object a function returns, at the address its caller gave. The slot

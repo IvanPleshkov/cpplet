@@ -80,8 +80,10 @@ struct BlockOrder {
     std::unordered_map<const Variable*, std::uint32_t> decls;
 };
 BlockOrder block_order(const IrNode& block);
-// The variables built within `n`, an initializer: its temporaries and the arrays of its lists.
-std::unordered_set<const Variable*> objects_made_in(const IrNode& n);
+// The variables built within `n`, an initializer: its temporaries and the
+// arrays of its lists, each with its rank in the reverse of the order in which
+// they are complete (0: the last).
+std::unordered_map<const Variable*, std::uint32_t> objects_made_in(const IrNode& n);
 
 // [class.dtor]/8: destroying an object of `c` does nothing.
 bool class_trivially_destructible(const Class* c);

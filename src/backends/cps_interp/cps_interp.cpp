@@ -6659,18 +6659,35 @@ private:
     // full-expression whose cleanup they stand in.
     void end_temporaries_made_in(const IrNode* init) {
         if (!init) return;
-        const std::unordered_set<const Variable*> made = ir::objects_made_in(*init);
+        const auto made = ir::objects_made_in(*init);
         if (made.empty()) return;
+        std::vector<std::pair<std::uint32_t, const IrNode*>> due;   // (its rank, its cleanup)
         for (std::size_t i = ctrl_.size(); i-- > 0 && ctrl_[i].tag != Ctrl::FActivation;) {
             const IrNode* frame = ctrl_[i].node;
-            if (!frame || (ctrl_[i].tag != Ctrl::FScope && ctrl_[i].tag != Ctrl::KInitCleanup)) continue;
-            for (const auto& c : ctrl_[i].tag == Ctrl::FScope ? frame->cleanup : frame->children) {
-                Variable* v = c ? cleanup_target(c.get()) : nullptr;
-                if (!v || !made.count(v) || !cleanup_live(c.get()) || !end_now(*c, /*run=*/false)) continue;
-                end_now(*c, /*run=*/true);
-                if (!asks_progress(*c)) envs_.back().live.erase(v);
+            const bool scope = ctrl_[i].tag == Ctrl::FScope;
+            if (ctrl_[i].tag == Ctrl::FTry) frame = unwind_cleanup_of(frame);
+            else if (!scope && ctrl_[i].tag != Ctrl::KInitCleanup) continue;
+            if (!frame) continue;
+            for (const auto& c : scope ? frame->cleanup : frame->children) {
+                const auto v = made.find(c ? cleanup_target(c.get()) : nullptr);
+                if (v == made.end() || !end_now(*c, /*run=*/false)) continue;
+                // (an object in static storage is not one of the activation)
+                if (asks_progress(*c) || cleanup_live(c.get())) due.emplace_back(v->second, c.get());
             }
         }
+        std::stable_sort(due.begin(), due.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [rank, c] : due) {
+            end_now(*c, /*run=*/true);
+            if (!asks_progress(*c)) envs_.back().live.erase(cleanup_target(c));
+        }
+    }
+    // The Block that an exception out of `n`, a Try, runs on its way
+    // (`kUnwindCleanupCatch`); null: `n` has handlers.
+    static const IrNode* unwind_cleanup_of(const IrNode* n) {
+        if (!n || n->children.size() != 2 || !n->children[1] || n->children[1]->int_value != kUnwindCleanupCatch
+            || n->children[1]->children.empty())
+            return nullptr;
+        return n->children[1]->children[0].get();
     }
     static bool asks_progress(const IrNode& n) {
         return n.ctor_progress_guard
@@ -6754,6 +6771,7 @@ private:
                                boom_fail());
             destroy_bytes(s, ft);
         }
+        if (!array && !slots.empty()) end_temporaries_made_in(construct_arg(n, 0));
     }
     void unwind_new_init(const IrNode& blk, std::size_t done,
                          std::optional<std::uint64_t> placement_count,
@@ -9240,6 +9258,8 @@ private:
                         end_temporaries_made_in(construct_arg(*c.node, parts[k + 1].child));
                     destroy_element(c.node->class_ref, parts[k].field, c.place.gaddr());
                 }
+                if (!parts.empty() && parts[0].kind == AggregatePart::Child)
+                    end_temporaries_made_in(construct_arg(*c.node, parts[0].child));
             }
             if (c.flag) gmem().release(c.place.gaddr());
         }
@@ -10494,6 +10514,11 @@ private:
                 begin_throw(n);
                 break;
             case IrKind::Try:
+                // (nothing of a static object is built yet: a pass before
+                // this one may have been left by an exception)
+                if (const IrNode* cleanup = unwind_cleanup_of(&n))
+                    for (const auto& c : cleanup->children)
+                        if (c && c->ctor_progress_guard) clear_ctor_progress(*c);
                 push_node(Ctrl::FTry, &n);
                 push_node(Ctrl::ExecStmt, n.children[0].get());
                 break;

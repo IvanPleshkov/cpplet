@@ -467,6 +467,7 @@ private:
     void guarded_steps(std::vector<Cleanup> steps, const std::function<void(const Done&)>& body);
     // What destroys the temporaries that `init` makes, the first made first.
     std::vector<Cleanup> temporaries_of(const IrNode& init);
+    bool in_two_scopes(const std::vector<Cleanup>& temporaries) const;
     bool needs_destruction(TypePtr t);
     Reg own_flag();
     void result_exists();

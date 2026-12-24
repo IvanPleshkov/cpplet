@@ -1,0 +1,55 @@
+// An exception leaves the initialisation of an array in static storage, or of an
+// object there with a list: the temporaries end, then the elements that are built,
+// the last first ([except.ctor]/3), and the next pass through the declaration
+// builds all of them ([stmt.dcl]/4). clang++ prints these traces, and g++ 13 all but
+// that of the array of arrays, where it ends two elements twice.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x == 99) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() { put('d', v); }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+struct A { S a; IL l; };
+struct B { IL l; int k; };
+struct P { S a, b; };
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+#define TWICE(...) for (int i = 1; i >= 0; --i) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(static S v[3]{val(S(2)) + 5, 4, 99}); if (!is("c2 c7 c4 Td2 d4 d7 E99 ")) return 50;
+    TRY(static S v[3]{5, val(S(2)), 99}); if (!is("c5 c2 c2 Td2 d2 d5 E99 ")) return 51;
+    TRY(static S v[3] = {5, 4, 99}); if (!is("c5 c4 Td4 d5 E99 ")) return 52;
+    TRY(static S v[3] = {5, 4, S(val(6) + 93)}); if (!is("c5 c4 c6 Td6 d4 d5 E99 ")) return 53;
+    TRY(static S v[2][2] = {{5, 4}, {val(6) + 1, 99}}); if (!is("c5 c4 c6 c7 Td6 d7 d4 d5 E99 ")) return 54;
+    TRY(static P v[2]{{val(S(1)), 2}, {3, 99}}); if (!is("c1 c1 c2 c3 Td3 d1 d2 d1 E99 ")) return 55;
+    TRY(static A v{S(1), {val(S(2)) + 1, 4, 99}}); if (!is("c1 c2 c3 c4 Td2 d4 d3 d1 E99 ")) return 56;
+    TRY(static A v{S(1), {4, 99}}); if (!is("c1 c4 Td4 d1 E99 ")) return 57;
+    TRY(static B v{{4, 99}, 5}); if (!is("c4 Td4 E99 ")) return 58;
+    TRY(static B v{{val(4), 5, 99}, 6}); if (!is("c4 c4 c5 Td4 d5 d4 E99 ")) return 59;
+    TRY(static IL v{val(S(2)), 4, 99}); if (!is("c2 c2 c4 Td2 d4 d2 E99 ")) return 60;
+    TRY(static const IL& v = {val(S(2)), 4, 99}); if (!is("c2 c2 c4 Td2 d4 d2 E99 ")) return 61;
+    TRY(thread_local S v[3]{val(S(2)) + 5, 4, 99}); if (!is("c2 c7 c4 Td2 d4 d7 E99 ")) return 62;
+    TRY(thread_local A v{S(1), {val(S(2)) + 1, 4, 99}}); if (!is("c1 c2 c3 c4 Td2 d4 d3 d1 E99 ")) return 63;
+    TRY(TWICE(static S v[2]{val(S(i)) + 5, i ? 99 : 7})); if (!is("c1 c6 Td1 d6 E99 c0 c5 c7 d0 ||")) return 64;
+    TRY(TWICE(static S v[3]{i ? 99 : 7, 8, 9})); if (!is("TE99 c7 c8 c9 ||")) return 65;
+    TRY(TWICE(static A v{val(S(i)) + 5, {8, i ? 99 : 7}}));
+    if (!is("c1 c6 c8 Td8 d6 d1 E99 c0 c5 c8 c7 d0 ||")) return 66;
+    TRY(TWICE(static IL v{val(S(i)) + 5, i ? 99 : 7})); if (!is("c1 c6 Td1 d6 E99 c0 c5 c7 d0 ||")) return 67;
+    TRY(TWICE(static P v[2]{{val(S(i)) + 5, 7}, {8, i ? 99 : 9}}));
+    if (!is("c1 c6 c7 c8 Td8 d1 d7 d6 E99 c0 c5 c7 c8 c9 d0 ||")) return 68;
+    TRY(for (int i = 2; i >= 0; --i) try { static S v[3]{5, i == 1 ? 99 : 6, i ? 99 : 7}; put('|'); } catch (int e) { put('E', e); });
+    if (!is("c5 c6 Td6 d5 E99 c5 Td5 E99 c5 c6 c7 ||")) return 69;
+    return 42;
+}

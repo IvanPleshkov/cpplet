@@ -1,0 +1,63 @@
+// An exception leaves the initialisation of an object: the temporaries that end
+// with the full-expression and those whose lifetime a reference or a list extends
+// end together with the parts, in the reverse of the order in which they were made
+// ([except.ctor]/3). The traces are those of clang++; g++ 13 agrees, but forgets
+// the object that a reference member of an automatic object extends.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x == 99) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() { put('d', v); }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+int bad(int k) { put('B'); throw k; }
+S make(int k) { return S(k); }
+struct A { int k; IL l; };
+struct R { int k; const S& r; int m; };
+struct N { R r; int m; };
+struct Q { R r[2]; };
+struct M { int k; const S& r; S s; int m; };
+int one = 1;
+int f(M&& m) { return m.k; }
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(A v = {val(S(1)), {S(2), S(99)}}); if (!is("c1 c2 Td2 d1 E99 ")) return 50;
+    TRY(A v = {val(S(1)), {2, 3, 99}}); if (!is("c1 c2 c3 Td3 d2 d1 E99 ")) return 51;
+    TRY(A v = {one ? val(S(1)) : 0, {2, 99}}); if (!is("c1 c2 Td2 d1 E99 ")) return 52;
+    TRY(A v = {val(one ? make(1) : S(7)), {S(val(2) + 1), 99}}); if (!is("c1 c2 c3 Td2 d3 d1 E99 ")) return 53;
+    TRY(A v = {val(S(1)), {2, val(3) + 1, 99}}); if (!is("c1 c2 c3 c4 Td3 d4 d2 d1 E99 ")) return 54;
+    TRY(A v[2] = {{val(S(1)), {2}}, {val(S(3)), {4, 99}}}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 55;
+    TRY(const A& v = {val(S(1)), {2, 99}}); if (!is("c1 c2 Td2 d1 E99 ")) return 56;
+    TRY(R v = {val(S(1)), S(2), bad(3)}); if (!is("c1 c2 Bd2 d1 E3 ")) return 57;
+    TRY(R v = {val(S(1)), one ? S(2) : make(7), bad(3)}); if (!is("c1 c2 Bd2 d1 E3 ")) return 58;
+    TRY(R v = {val(S(1)), S(val(S(2)) + 1), bad(4)}); if (!is("c1 c2 c3 Bd3 d2 d1 E4 ")) return 59;
+    TRY(R v[2] = {{val(S(1)), S(2), 5}, {bad(3), S(4), 5}}); if (!is("c1 c2 Bd2 d1 E3 ")) return 60;
+    TRY(R v[2] = {{val(S(1)), S(2), 5}, {val(S(3)), S(4), bad(5)}}); if (!is("c1 c2 c3 c4 Bd4 d3 d2 d1 E5 ")) return 61;
+    TRY(N v = {{val(S(1)), S(2), 5}, bad(3)}); if (!is("c1 c2 Bd2 d1 E3 ")) return 62;
+    TRY(Q v = {{{val(S(1)), S(2), 5}, {bad(3), S(4), 5}}}); if (!is("c1 c2 Bd2 d1 E3 ")) return 63;
+    TRY(M v = {val(S(1)), S(2), S(3), bad(4)}); if (!is("c1 c2 c3 Bd3 d2 d1 E4 ")) return 64;
+    TRY(M v = {val(S(1)), S(2), 99, 5}); if (!is("c1 c2 Td2 d1 E99 ")) return 65;
+    TRY(M v = {val(S(1)), S(2), val(3) + 1, val(5) + bad(6)}); if (!is("c1 c2 c3 c4 c5 Bd5 d4 d3 d2 d1 E6 ")) return 66;
+    TRY(const M& v = {val(S(1)), S(2), 3, val(S(4)) + bad(5)}); if (!is("c1 c2 c3 c4 Bd4 d3 d2 d1 E5 ")) return 67;
+    TRY(const R (&v)[2] = {{val(S(1)), S(2), 5}, {bad(3), S(4), 5}}); if (!is("c1 c2 Bd2 d1 E3 ")) return 68;
+    TRY(auto v = new R[2]{{val(S(1)), S(2), 5}, {bad(3), S(4), 5}}); if (!is("c1 c2 Bd2 d1 E3 ")) return 69;
+    TRY(auto v = new M{val(S(1)), S(2), 3, bad(4)}); if (!is("c1 c2 c3 Bd3 d2 d1 E4 ")) return 70;
+    TRY(f({val(S(1)), S(2), 3, bad(4)})); if (!is("c1 c2 c3 Bd3 d2 d1 E4 ")) return 71;
+    TRY(for (int k = 0; k < 2; ++k) M v = {val(S(k)), S(2), 3, k ? bad(4) : 5});
+    if (!is("c0 c2 c3 d0 d3 d2 c1 c2 c3 Bd3 d2 d1 E4 ")) return 72;
+    TRY(M v = {val(S(1)), S(2), 3, 4}; R w = {val(S(5)), S(6), bad(7)});
+    if (!is("c1 c2 c3 d1 c5 c6 Bd6 d5 d3 d2 E7 ")) return 73;
+    return 42;
+}

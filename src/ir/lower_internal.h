@@ -2654,11 +2654,10 @@ private:
     IrNodePtr build_aggregate_array_init(Variable* v_ptr, const Node& init_list, const Node& n);
     // The `Block` that declares the array `v_ptr` and list-initialises it
     // from `init_list`: storage, one constructing statement per element the
-    // list reaches, the default constructor for the rest. `element_marks`:
-    // the scope-exit destruction of `v_ptr` follows which elements are
-    // complete (`ladder_aggregate_init`). The caller registers `v_ptr`.
-    IrNodePtr build_array_list_init(Variable* v_ptr, const Node& init_list,
-                                    const Node& n, bool element_marks);
+    // list reaches, the default constructor for the rest. The
+    // scope-exit destruction of `v_ptr` follows which elements are complete
+    // (`ladder_aggregate_init`). The caller registers `v_ptr`.
+    IrNodePtr build_array_list_init(Variable* v_ptr, const Node& init_list, const Node& n);
     // A temporary array of type `arr_type` (its bound known) list-
     // initialised from `list`: its place, in an `ExprBlock` that declares
     // it, one slot whose elements are built in place and destroyed with it.
@@ -3912,9 +3911,7 @@ private:
     bool ladder_aggregate_init(IrNode& block, std::size_t first, Variable* v,
                                const Node& src, bool element_marks = false,
                                const IrNode* root = nullptr);
-    // #1145 — ladder the element stores of the promoted backing array
-    // `arr` found under `n` (lower_stmt.cpp, `wrap_static_local_once`).
-    bool ladder_promoted_array_init(IrNode& n, Variable* arr, const Node& src);
+    void end_built_elements(IrNode& seq, Variable* v, const Node& src);
     // #2431 — the AGGREGATE initialisation of a DECLARED object
     // (`A a{1};`, `A a = {1};`, `A a(1);`): the prvalue's own
     // `Construct` (`lower_class_construct`) the variable is lent to,

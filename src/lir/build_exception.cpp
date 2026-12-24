@@ -205,6 +205,11 @@ void FunctionBuilder::guarded_steps(std::vector<Cleanup> steps, const std::funct
     s.depth = conditional_;
     s.unwind_only = true;
     s.items.assign(std::make_move_iterator(steps.rbegin()), std::make_move_iterator(steps.rend()));
+    for (const Cleanup& c : s.items)
+        if (c.shared)
+            for (Scope& outer : scopes_)
+                for (Cleanup& other : outer.items)
+                    if (other.built == c.built) other.shared = true;
     std::vector<std::size_t> parts;
     for (std::size_t i = s.items.size(); i-- > 0;)
         if (s.items[i].run) parts.push_back(i);
@@ -226,29 +231,46 @@ void FunctionBuilder::guarded_steps(std::vector<Cleanup> steps, const std::funct
 // between the parts.
 std::vector<Cleanup> FunctionBuilder::temporaries_of(const IrNode& init) {
     std::vector<Cleanup> out;
-    if (std::none_of(scopes_.begin(), scopes_.end(), [](const Scope& s) { return !s.unwind_only && !s.items.empty(); }))
-        return out;
-    const std::unordered_set<const ir::Variable*> made = ir::objects_made_in(init);
+    const auto theirs = [](const Scope& s, const Cleanup& c) {
+        if (!c.target || c.run || c.built == kNoReg || (s.unwind_only && c.shared)) return false;
+        // (the array of a static list ends here only by an exception)
+        return c.progress || !(s.unwind_only || c.target->is_static || c.target->is_thread_local);
+    };
+    const auto any = [&](const Scope& s) {
+        return std::any_of(s.items.begin(), s.items.end(), [&](const Cleanup& c) { return theirs(s, c); });
+    };
+    if (std::none_of(scopes_.begin(), scopes_.end(), any)) return out;
+    const auto made = ir::objects_made_in(init);
     if (made.empty()) return out;
-    for (std::size_t d = scopes_.size(); d-- > 0;) {
-        if (scopes_[d].unwind_only) continue;
+    for (std::size_t d = scopes_.size(); d-- > 0;)
         for (const Cleanup& c : scopes_[d].items) {
-            if (!c.target || c.target->is_static || c.target->is_thread_local || c.run || c.built == kNoReg
-                || !made.count(c.target))
-                continue;
+            if (!theirs(scopes_[d], c) || !made.count(c.target)) continue;
             Cleanup copy = c;
             copy.state = Cleanup::State::No;
             copy.tested[0] = copy.tested[1] = false;
             copy.shared = true;
             out.push_back(std::move(copy));
         }
-    }
-    for (const Cleanup& c : out)
-        for (Scope& s : scopes_)
-            for (Cleanup& other : s.items)
-                if (other.built == c.built) other.shared = true;
+    std::stable_sort(out.begin(), out.end(), [&](const Cleanup& a, const Cleanup& b) {
+        return made.at(a.target) < made.at(b.target);
+    });
     std::reverse(out.begin(), out.end());
     return out;
+}
+
+// A temporary whose lifetime a reference extends stands in the scope of the
+// declaration, behind all those of the full-expression that made it.
+bool FunctionBuilder::in_two_scopes(const std::vector<Cleanup>& temporaries) const {
+    if (temporaries.size() < 2) return false;
+    for (const Scope& s : scopes_) {
+        const auto here = std::count_if(temporaries.begin(), temporaries.end(), [&](const Cleanup& t) {
+            return std::any_of(s.items.begin(), s.items.end(), [&](const Cleanup& c) {
+                return c.built == t.built && !(s.unwind_only && c.shared);
+            });
+        });
+        if (here) return static_cast<std::size_t>(here) != temporaries.size();
+    }
+    return false;
 }
 
 bool FunctionBuilder::needs_destruction(TypePtr t) {

@@ -180,14 +180,16 @@ BlockOrder block_order(const IrNode& block) {
     return bo;
 }
 
-std::unordered_set<const Variable*> objects_made_in(const IrNode& n) {
-    std::unordered_set<const Variable*> made;
+std::unordered_map<const Variable*, std::uint32_t> objects_made_in(const IrNode& n) {
+    std::unordered_map<const Variable*, std::uint32_t> made;
+    // (a node before its children and these from the last to the first: the
+    // reverse of the order in which they are evaluated)
     std::vector<const IrNode*> todo{&n};
     while (!todo.empty()) {
         const IrNode* at = todo.back();
         todo.pop_back();
         if (at->var_ref && (at->kind == IrKind::VarDecl || at->kind == IrKind::Materialize || at->kind == IrKind::Construct))
-            made.insert(at->var_ref);
+            made.emplace(at->var_ref, static_cast<std::uint32_t>(made.size()));
         for (const auto& c : at->children)
             if (c) todo.push_back(c.get());
     }
