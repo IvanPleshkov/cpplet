@@ -12082,45 +12082,60 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     });
     std::vector<const Node*> args{&arg};
     PickProbe probe;
-    PickResult pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
+    const PickResult pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
     if (probe.undecided) { result.known = false; return result; }
-    const Declaration* winner = pick.concrete ? pick.concrete : pick.template_decl;
+    // Only a standard conversion sequence precedes a converting constructor
+    // ([over.best.ics.general]/4). No value: it is not known.
+    const auto takes = [&](const PickResult& chosen) -> std::optional<bool> {
+        const Declaration* const ctor = chosen.concrete ? chosen.concrete : chosen.template_decl;
+        NodePtr signature;
+        const Node* param = chosen_param_type(chosen, 0, st, signature);
+        if (!param) return std::nullopt;
+        NodePtr reduced;
+        if (chosen.template_decl) {
+            reduced = deep_copy(*param);
+            reduce_inferred_alias_ids(reduced, st);
+            param = reduced.get();
+        }
+        const NodePtr source = infer_operand_type(arg, st, scope, registry);
+        if (!source) return std::nullopt;
+        // `0` where the constructor takes a pointer.
+        const Node* const null = null_pointer_constant_for(arg, *param, st, ctor->owning_scope, registry)
+            ? nullptr_t_builtin_node() : nullptr;
+        const auto category = arg_category(arg, source.get(), st, scope);
+        const StandardSequence sequence =
+            standard_sequence(arg, *source, category, *param, st, scope, ctor->owning_scope);
+        if (sequence.state == StandardSequence::State::NotViable) return false;
+        const Node* a = null ? null : source.get();
+        const Node* p = param;
+        by_value_param_views(a, p);
+        const int copy_rank = sequence.state == StandardSequence::State::Viable ? sequence.rank
+            : conversion_rank(*a, *p, st, scope, ctor->owning_scope, false, category);
+        // The legacy reference ranker can return an invalid-binding penalty
+        // (99 for an incompatible lvalue bound to a class-template T&&),
+        // which is not proof that the constructor accepts the expression.
+        return copy_rank >= kRankExact && copy_rank < kRankUserConversion;
+    };
+    const Declaration* const winner = pick.concrete ? pick.concrete : pick.template_decl;
     if (!winner) {
-        if (probe.viable > 0) {
+        // A tie of constructors that take the argument by its own conversion function is none.
+        const bool any = probe.viable > 0
+            && std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+                   PickProbe one;
+                   const PickResult alone = pick_best({d}, args, st, scope, nullptr, registry, &one);
+                   return one.undecided
+                       || ((alone.concrete || alone.template_decl) && takes(alone).value_or(true));
+               });
+        if (any) {
             if (inherits) { result.known = false; return result; }
             result.rank = kRankUserConversion;
             result.error = "ambiguous conversion in a braced argument";
         }
         return result;
     }
-    NodePtr signature;
-    const Node* param = chosen_param_type(pick, 0, st, signature);
-    if (!param) { result.known = false; return result; }
-    NodePtr reduced;
-    if (pick.template_decl) {
-        reduced = deep_copy(*param);
-        reduce_inferred_alias_ids(reduced, st);
-        param = reduced.get();
-    }
-    NodePtr source = infer_operand_type(arg, st, scope, registry);
-    if (!source) { result.known = false; return result; }
-    // `0` where the constructor takes a pointer.
-    const Node* const null = null_pointer_constant_for(arg, *param, st, winner->owning_scope, registry)
-        ? nullptr_t_builtin_node() : nullptr;
-    const auto category = arg_category(arg, source.get(), st, scope);
-    const StandardSequence sequence =
-        standard_sequence(arg, *source, category, *param, st, scope, winner->owning_scope);
-    if (sequence.state == StandardSequence::State::NotViable) return result;
-    const Node* a = null ? null : source.get();
-    const Node* p = param;
-    by_value_param_views(a, p);
-    const int copy_rank = sequence.state == StandardSequence::State::Viable ? sequence.rank
-        : conversion_rank(*a, *p, st, scope, winner->owning_scope, false, category);
-    // Only a standard sequence may precede this converting constructor.
-    // The legacy reference ranker can return an invalid-binding penalty
-    // (99 for an incompatible lvalue bound to a class-template T&&),
-    // which is not proof that the constructor accepts the expression.
-    if (copy_rank < kRankExact || copy_rank >= kRankUserConversion) return result;
+    const std::optional<bool> taken = takes(pick);
+    if (!taken) { result.known = false; return result; }
+    if (!*taken) return result;
     result.rank = kRankUserConversion;
     if (winner->is_deleted) result.error = "deleted constructor in a braced argument";
     return result;

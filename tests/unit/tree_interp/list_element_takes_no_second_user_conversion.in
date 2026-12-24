@@ -1,0 +1,34 @@
+// [over.best.ics.general]/4: where a class object is copy-initialized by a converting constructor,
+// the argument reaches the parameter of that constructor by a standard conversion alone. Two
+// constructors that would need the argument's own conversion function are no ambiguity but none:
+// the element does not convert, and the `initializer_list` constructor is not viable.
+#include <initializer_list>
+struct Od { operator double() const = delete; };
+struct Oi { operator int() const { return 1; } };
+struct Ob { operator int() const { return 1; } operator long() const { return 1; } };
+struct Ba { }; struct De : Ba { operator int() const { return 1; } };
+struct C { int a = 1; C(const double&) : a(2) { } C(short) : a(3) { } };
+struct L { int a = 1; L(double) : a(2) { } L(long) : a(3) { } };
+struct M { int a = 1; M(const Ba&) : a(2) { } M(double) : a(3) { } M(long) : a(4) { } };
+template <class X> struct V {
+    int n;
+    V(std::initializer_list<X> l) : n(l.begin()->a) { }
+    template <class T> V(T, T) : n(9) { }
+};
+int f(C) { return 2; }
+int f(...) { return 3; }
+int g(const L&) { return 2; }
+int g(...) { return 3; }
+int main() {
+    Od od; Oi oi; Ob ob; De de;
+    if (V<C> v{ od, od }; v.n != 9) return 50;
+    if (V<C> v{ oi, oi }; v.n != 9) return 51;
+    if (V<L> v{ oi, oi }; v.n != 9) return 52;
+    if (V<L> v{ ob, ob }; v.n != 9) return 53;
+    if (V<M> v{ de, de }; v.n != 2) return 54;
+    if (V<L> v{ 1.5f, 2.5f }; v.n != 2) return 55;
+    if (f(od) != 3) return 56;
+    if (g(oi) != 3) return 57;
+    if (g(od) != 3) return 58;
+    return 42;
+}
