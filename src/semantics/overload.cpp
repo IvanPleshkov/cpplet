@@ -25329,6 +25329,8 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
     return true;
 }
 
+bool initializer_proven_nothrow(const Node& e, SymbolTable& st, const Scope* scope, bool* undecided);
+
 // The implicit default constructor of `cls`, or one defaulted on its first
 // declaration, throws exactly when the constructor of a base or member or the
 // initializer of a member may ([except.spec]/7). `unproven` is the answer where
@@ -25381,7 +25383,11 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
         question.end_loc = value.end_loc;
         question.children.push_back(deep_copy(value));
         const auto no = semantics::evaluate_instance_exception_condition(question, st, scope);
-        return no ? !*no : !unproven;
+        if (no == false) return true;
+        // Nothing seen that throws is no proof: an operator or a conversion may be a function.
+        bool waits = false;
+        if (initializer_proven_nothrow(value, st, scope, &waits)) return false;
+        return waits ? !unread() : !unproven;
     };
     // `Declaration::bases` holds the template of a base that is a specialisation.
     const auto bases = concrete_member_bases(cls, st, st.instance_registry());
@@ -25411,8 +25417,11 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool unpr
             return false;
         }
         // The constructor or conversion that takes the value is not read here.
-        if (!unproven && class_decl_for_type(*field->children[0], st, member->owning_scope,
-                                             st.instance_registry())) return false;
+        const Node* element = field->children[0].get();
+        while (element->kind == NodeKind::ArrayType && !element->children.empty() && element->children[0])
+            element = element->children[0].get();
+        if (!unproven && !enum_decl_of_type_node(element, true, st, member->owning_scope)
+            && class_decl_for_type(*element, st, member->owning_scope, st.instance_registry())) return false;
     }
     return true;
 }
@@ -27289,6 +27298,112 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
         && !verdict_is_closure_class(cls)
         && !class_has_unfolded_operator_member(cls)
         && class_has_no_conversion_function(*cls, 0, &st, registry);
+}
+
+// An arithmetic or pointer type, behind a reference and cv; an enumeration with `enums`.
+bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bool enums) {
+    for (int hop = 0; type && hop < 16; ++hop) {
+        const Node* const target = peel_type_alias_chain(type, st, scope, st.instance_registry());
+        const Node* const core = target ? peel_ref_cv(*target).core : nullptr;
+        if (!core || core == type) break;
+        type = core;
+    }
+    if (!type) return false;
+    if (type->kind == NodeKind::BuiltinType)
+        return type->keyword_id != KeywordId::Auto && type->keyword_id != KeywordId::Decltype
+            && type->keyword_id != KeywordId::Void;
+    return type->kind == NodeKind::PointerType || type->kind == NodeKind::MemberPointerType
+        || (enums && enum_decl_of_type_node(type, true, st, scope));
+}
+
+// The initializer `e` provably cannot throw ([expr.unary.noexcept]/3): literals, objects of
+// scalar type, built-in operators on them, and calls whose every candidate is `noexcept`
+// and takes and returns scalars. A class in it may bring a conversion function or an
+// overloaded operator.
+bool initializer_proven_nothrow(const Node& e, SymbolTable& st, const Scope* scope, bool* undecided) {
+    const auto parts = [&](const Node& n, std::size_t from) {
+        return std::all_of(n.children.begin() + static_cast<std::ptrdiff_t>(std::min(from, n.children.size())),
+                           n.children.end(), [&](const NodePtr& c) {
+                               return c && initializer_proven_nothrow(*c, st, scope, undecided);
+                           });
+    };
+    const auto scalar = [&](const Node& n, bool enums) {
+        const NodePtr type = infer_operand_type(n, st, scope, st.instance_registry());
+        return type && names_scalar_type(type.get(), st, scope, enums);
+    };
+    const auto built_in = [&](const Node& n) {
+        return std::all_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+            return c && scalar(*c, /*enums=*/false);
+        });
+    };
+    // An object that no call produced: `g`, `this`, `g.k`, `p->k`.
+    const std::function<bool(const Node&)> object = [&](const Node& n) {
+        if (n.kind == NodeKind::ThisExpr) return true;
+        if (n.kind == NodeKind::ParenExpr) return n.children.size() == 1 && n.children[0] && object(*n.children[0]);
+        if (n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName) {
+            const Declaration* const d = n.resolved_decl ? n.resolved_decl
+                : n.children.empty() || !n.children.back() ? nullptr : n.children.back()->resolved_decl;
+            return d && d->kind == DeclKind::Variable;
+        }
+        return n.kind == NodeKind::MemberAccess && !n.children.empty() && n.children[0] && object(*n.children[0])
+            && (n.punct_id != PunctuatorId::Arrow || n.children[0]->kind == NodeKind::ThisExpr
+                || scalar(*n.children[0], false));
+    };
+    switch (e.kind) {
+    case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit: case NodeKind::BoolLit:
+    case NodeKind::StringLit: case NodeKind::NullPtrLit: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+    case NodeKind::NoexceptExpr:
+        return true;
+    case NodeKind::ParenExpr: case NodeKind::InitList:
+        return parts(e, 0);
+    case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::MemberAccess: {
+        const Declaration* const d = e.resolved_decl;
+        if (d && (d->kind == DeclKind::Enumerator || (d->kind == DeclKind::Function && e.kind != NodeKind::MemberAccess)))
+            return true;
+        return object(e) && scalar(e, /*enums=*/true);
+    }
+    case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr:
+    case NodeKind::CommaExpr:
+        return parts(e, 0) && built_in(e) && scalar(e, false);
+    case NodeKind::SubscriptExpr: {
+        if (e.children.size() != 2 || !e.children[0] || !e.children[1] || !object(*e.children[0])
+            || !initializer_proven_nothrow(*e.children[1], st, scope, undecided)
+            || !scalar(*e.children[1], false)) return false;
+        const NodePtr type = infer_operand_type(*e.children[0], st, scope, st.instance_registry());
+        const Node* const array = type ? peel_type_alias_chain(type.get(), st, scope, st.instance_registry()) : nullptr;
+        const Node* const core = array ? peel_ref_cv(*array).core : nullptr;
+        return core && (core->kind == NodeKind::ArrayType || core->kind == NodeKind::PointerType)
+            && scalar(e, /*enums=*/true);
+    }
+    case NodeKind::CastExpr: case NodeKind::CallExpr:
+        break;
+    default:
+        return false;
+    }
+    if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return false;
+    const Node& callee = *e.children[0];
+    if (!parts(e.kind == NodeKind::CastExpr ? e : *e.children[1], e.kind == NodeKind::CastExpr ? 1 : 0)) return false;
+    if (e.kind == NodeKind::CastExpr || callee.kind == NodeKind::BuiltinType)
+        return names_scalar_type(&callee, st, scope, true);
+    std::vector<const Declaration*> candidates;
+    if (callee.kind == NodeKind::MemberAccess) {
+        if (callee.children.empty() || !callee.children[0] || !object(*callee.children[0])) return false;
+        MemberCallSet set;
+        if (!read_member_call_set(e, st, scope, set)) return false;
+        candidates = set.raw;
+    } else {
+        CallCandidates set;
+        if (!collect_call_candidates(st, callee, const_cast<Scope*>(scope), *e.children[1], nullptr, set)) return false;
+        candidates = set.functions;
+    }
+    return !candidates.empty() && std::all_of(candidates.begin(), candidates.end(), [&](const Declaration* d) {
+        if (!d || d->kind != DeclKind::Function || d->is_template || !d->ast_node
+            || param_count(*d) != static_cast<int>(e.children[1]->children.size())
+            || !names_scalar_type(value_category::decl_return_slot(*d), st, d->owning_scope, true)) return false;
+        for (int i = 0; i < param_count(*d); ++i)
+            if (!names_scalar_type(param_type_at(*d, i), st, d->owning_scope, true)) return false;
+        return function_is_nothrow(*d->ast_node, st, d->owning_scope, undecided);
+    });
 }
 
 // ── member call `recv.m(args)` / `p->m(args)` ───────────────────────

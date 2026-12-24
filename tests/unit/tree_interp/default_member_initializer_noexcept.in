@@ -1,0 +1,73 @@
+// [except.spec]/7: `D() = default;` does not throw when no member initializer may. A conversion
+// function and an overloaded operator are calls ([expr.unary.noexcept]/3) that no call syntax shows.
+struct Cv { operator int() const { return 1; } };
+struct Cn { operator int() const { return 1; } int f() const noexcept { return 1; } int h() const { return 1; } int k = 2; };
+struct Op { int operator[](int) const { return 1; } int operator+(int) const { return 1; } int operator-() const { return 1; } };
+struct Pc { int f(const Cv&) const noexcept { return 1; } int f2(int) const noexcept { return 1; } };
+struct Sv { Sv(const Cv&) {} };
+enum En { e0, e1 }; int operator+(En, En) { return 1; }
+Cv g; Cn n; Op o; Pc pc; Cv* p = &g; int i = 1; int a[3]; En en = e1; const int& r = i;
+int fn(int) noexcept; int ft(int); int fv(Sv) noexcept; Cv fc() noexcept; int two(int) noexcept; int two(long);
+int fn(int x) noexcept { return x; }
+struct D0 { D0() = default; int m = Cv(); };
+struct D1 { D1() = default; int m = g; };
+struct D2 { D2() = default; long k{g}; };
+struct D3 { D3() = default; bool m = g ? true : false; };
+struct D4 { D4() = default; int m = o[1]; };
+struct D5 { D5() = default; int m = o + 1; };
+struct D6 { D6() = default; int m = -o; };
+struct D7 { D7() = default; int m = *p; };
+struct D8 { D8() = default; int m = (int)g; };
+struct D9 { D9() = default; int m = n.h(); };
+struct E0 { E0() = default; int m = fn(g); };
+struct E1 { E1() = default; int m = fv(g); };
+struct E2 { E2() = default; int m = fc(); };
+struct E3 { E3() = default; int m = e0 + e1; };
+struct E4 { E4() = default; int m[2] = {1, g}; };
+struct E5 { E5() = default; int m = (1, Cv()); };
+struct E6 { E6() = default; int m : 4 = g; };
+struct E7 { E7() = default; int m = int(g); };
+struct E8 { E8() = default; bool m = !g; };
+struct E9 { E9() = default; int m = 1 + ft(2); };
+struct F0 { F0() = default; int m = n.f(); };
+struct F1 { F1() = default; int m = i + 2 * a[1] - n.k; };
+struct F2 { F2() = default; long m{i}; double d = 1.5; const char* s = "x"; int* q = nullptr; char c = 'c'; };
+struct F3 { F3() = default; int m = fn(i); int k = r; };
+struct F4 { F4() = default; int m[2] = {1, i}; bool b = i > 0 ? true : false; };
+struct F5 { F5() = default; int m = (int)1.5; int k = int(2.5) + -i; };
+struct F6 { F6() = default; int m = 1; int k = m; };
+struct F7 { F7() = default; En m = e1; int k = e0; unsigned s = sizeof(Cv); };
+struct F8 { F8() = default; int m = pc.f2(3); int b : 3 = i; };
+#define NC(T) __is_nothrow_constructible(T)
+int main() {
+  if (NC(D0)) return 50;
+  if (NC(D1)) return 51;
+  if (NC(D2)) return 52;
+  if (NC(D3)) return 53;
+  if (NC(D4)) return 54;
+  if (NC(D5)) return 55;
+  if (NC(D6)) return 56;
+  if (NC(D7)) return 57;
+  if (NC(D8)) return 58;
+  if (NC(D9)) return 59;
+  if (NC(E0)) return 60;
+  if (NC(E1)) return 61;
+  if (NC(E2)) return 62;
+  if (NC(E3)) return 63;
+  if (NC(E4)) return 64;
+  if (NC(E5)) return 65;
+  if (NC(E6)) return 66;
+  if (NC(E7)) return 67;
+  if (NC(E8)) return 68;
+  if (NC(E9)) return 69;
+  if (!NC(F0)) return 70;
+  if (!NC(F1)) return 71;
+  if (!NC(F2)) return 72;
+  if (!NC(F3)) return 73;
+  if (!NC(F4)) return 74;
+  if (!NC(F5)) return 75;
+  if (!NC(F6)) return 76;
+  if (!NC(F7)) return 77;
+  if (!NC(F8)) return 78;
+  return 42;
+}
