@@ -694,9 +694,10 @@ bool deduce_template_args(const Node& template_decl,
 // prefers the template without a trailing pack over the one whose pack
 // went unused. SIZE_MAX (the default) = not a call — [over.over]
 // address-of, a deduction from a target type — and orders on the
-// whole parameter list.
+// whole parameter list. `pack_elements_ranked` = false: the conversions to the elements of a
+// pack were not compared, so two packs of references are not ordered by /9 either.
 bool is_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti,
-                         std::size_t call_args = SIZE_MAX);
+                         std::size_t call_args = SIZE_MAX, bool pack_elements_ranked = true);
 
 // refbind S2 — true iff partial ordering PROVES the pair unordered:
 // each template is at least as specialised as the other

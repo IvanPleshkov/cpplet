@@ -1,0 +1,95 @@
+// [over.match.funcs.general]/2, [temp.deduct.call]/1: the parameters of a function template with a
+// pack are those of its specialization, one for each argument. So the conversions to the elements
+// are compared as those to any parameter ([over.ics.rank]/3), `T&...` takes no rvalue and
+// `const T&&...` no lvalue, and [temp.deduct.partial]/9 orders `const T&...` before `T&&...`.
+struct Y { int a = 0; };
+Y y; const Y cy; int x = 1; const int c = 1; int* p = &x; const int* cp = &x;
+Y&& xy() { return static_cast<Y&&>(y); }
+template <class... T> int f(T&&...) { return 2; }
+template <class... T> int f(const T&...) { return 3; }
+template <class... T> int g(T&...) { return 2; }
+template <class... T> int g(const T&...) { return 3; }
+template <class... T> int h(T&&...) { return 2; }
+template <class T> int h(const T&) { return 3; }
+template <class... T> int k(T&...) { return 2; }
+template <class... T> int k(T&&...) { return 3; }
+template <class U, class... T> int m(U, T&...) { return 2; }
+template <class U, class... T> int m(U, const T&...) { return 3; }
+template <class... T> int n(const T&...) { return 2; }
+template <class... T> int n(const T&&...) { return 3; }
+template <class T, class... U> int q(T&, U&&...) { return 2; }
+template <class T, class... U> int q(const T&, const U&...) { return 3; }
+template <class... T> int r(T*...) { return 2; }
+template <class... T> int r(const T*...) { return 3; }
+template <class... T> int s(T&&...) { return 2; }
+int s(const Y&) { return 3; }
+template <class T> int o(T&) { return 2; }
+template <class T> int o(T&&) { return 3; }
+template <class T> int z(T&&) { return 2; }
+template <class T> int z(const T&) { return 3; }
+// Found by the class of the argument, beside a function that takes everything.
+namespace a {
+struct V { } v;
+template <class... T> int by_class(T&&...) { return 2; }
+template <class... T> int by_class(const T&...) { return 3; }
+}
+int by_class(...) { return 90; }
+struct Any {
+    int n;
+    template <class... T> Any(T&&...) : n(2) { }
+    template <class... T> Any(int, const T&...) : n(3) { }
+};
+int main() {
+    if (f(x) != 2) return 50;
+    if (f(c) != 3) return 51;
+    if (f(y) != 2) return 52;
+    if (f(Y()) != 2) return 53;
+    if (f(cy) != 3) return 54;
+    if (f(y, x) != 2) return 55;
+    if (f(y, c) != 2) return 56;
+    if (f(cy, c) != 3) return 57;
+    if (f(1, y) != 2) return 58;
+    if (g(x) != 2) return 59;
+    if (g(c) != 3) return 60;
+    if (g(x, x) != 2) return 61;
+    if (g(x, c) != 2) return 62;
+    if (g(c, c) != 3) return 63;
+    if (h(x) != 2) return 64;
+    if (h(c) != 3) return 65;
+    if (h(y) != 2) return 66;
+    if (h(Y()) != 2) return 67;
+    if (k(x) != 2) return 68;
+    if (k(1) != 3) return 69;
+    if (k(x, 1) != 3) return 70;
+    if (m(0, x) != 2) return 71;
+    if (m(0, c) != 3) return 72;
+    if (n(x) != 2) return 73;
+    if (n(1) != 3) return 74;
+    if (n(xy()) != 3) return 75;
+    if (q(x, x) != 2) return 76;
+    if (q(c, c) != 3) return 77;
+    if (q(x, 1) != 2) return 78;
+    if (r(p) != 2) return 79;
+    if (r(cp) != 3) return 80;
+    if (s(y) != 2) return 81;
+    if (s(cy) != 3) return 82;
+    if (s(Y()) != 2) return 83;
+    if (f(0) != 2) return 84;
+    if (k(0) != 3) return 85;
+    if (o(0) != 3) return 86;
+    if (z(0) != 2) return 87;
+    if (f(0, 0) != 2) return 88;
+    if (f(nullptr) != 2) return 89;
+    if (f("a") != 3) return 90;
+    if (z("a") != 3) return 91;
+    int a[2] = {1, 2}; const int ca[2] = {1, 2};
+    if (f(a) != 2) return 92;
+    if (f(ca) != 3) return 93;
+    if (k(a) != 2) return 94;
+    if (by_class(a::v) != 2) return 95;
+    if (by_class(a::V()) != 2) return 96;
+    if (by_class(static_cast<const a::V&>(a::v), 1) != 2) return 97;
+    if (Any(1, x).n != 2) return 98;
+    if (Any(1, c).n != 3) return 99;
+    return 42;
+}

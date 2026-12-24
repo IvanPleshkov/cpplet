@@ -1,0 +1,41 @@
+// [temp.deduct.call]/1: each argument of a pack deduces its element as the argument of a parameter
+// does. The type of an expression is no reference ([expr.type]/1), and the cv that the pattern
+// writes is not part of the element: `T` of `const T&...` is `int` for a `const int`.
+struct Y { int a = 0; };
+Y y; const Y cy;
+Y&& xy() { return static_cast<Y&&>(y); }
+const Y&& cxy() { return static_cast<const Y&&>(cy); }
+template <class T> constexpr int kind = 0;
+template <class T> constexpr int kind<T&> = 1;
+template <class T> constexpr int kind<T&&> = 2;
+template <class T> constexpr int kind<const T> = 3;
+template <class T> constexpr int kind<volatile T> = 4;
+template <class... T> int n(const T&...) { return (kind<T> + ... + 0); }
+template <class... T> int m(const T&&...) { return (kind<T> + ... + 0); }
+template <class... T> int l(T&&...) { return (kind<T> + ... + 0); }
+template <class... T> int v(T...) { return (kind<T> + ... + 0); }
+template <class... T> int r(T&...) { return (kind<T> + ... + 0); }
+const int c = 1;
+volatile int vi = 1;
+const int* const p = &c;
+int main() {
+    if (n(xy()) != 0) return 50;
+    if (m(xy()) != 0) return 51;
+    if (l(xy()) != 0) return 52;
+    if (v(xy()) != 0) return 53;
+    if (n(cxy()) != 0) return 54;
+    if (m(cxy()) != 0) return 55;
+    if (l(cxy()) != 3) return 56;
+    if (v(cxy()) != 0) return 57;
+    if (r(cxy()) != 3) return 58;
+    if (n(c) != 0) return 59;
+    if (n(c, cy, xy()) != 0) return 60;
+    if (n(vi) != 4) return 61;
+    if (r(c) != 3) return 62;
+    if (r(vi) != 4) return 63;
+    if (v(c) != 0) return 64;
+    if (n(p) != 0) return 65;
+    if (r(p) != 3) return 66;
+    if (l(c) != 1) return 67;
+    return 42;
+}

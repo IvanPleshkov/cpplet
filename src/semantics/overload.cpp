@@ -7162,7 +7162,12 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
                                    SymbolTable& st, const Scope* scope,
                                    const Scope* param_scope) {
     const Node* e = ast_helpers::peel_parens(&arg);
-    if (!e || e->kind == NodeKind::InitList || ast_helpers::is_zero_literal(*e)) return {};
+    if (!e || e->kind == NodeKind::InitList) return {};
+    if (ast_helpers::is_zero_literal(*e)) {
+        // A null pointer constant where the parameter is no `int` ([conv.ptr]/1).
+        const Node* const to = refbind::peel_ref_and_cv(&param);
+        if (!to || to->kind != NodeKind::BuiltinType || to->keyword_id != KeywordId::Int) return {};
+    }
     NodePtr literal;
     const Node* at = &arg_type;
     if (e->kind == NodeKind::StringLit) {
@@ -9864,11 +9869,33 @@ int rank_template_candidate(const Declaration& cand,
                 total += r;
             }
             out_storage.push_back(std::move(expanded.tree));
-        } else if (out_ranks) {
+        } else {
+            // [dcl.init.ref]/5: `T&...` takes no rvalue, unless `T` is const, and `const T&&...`
+            // no lvalue. `T&&...` and `const T&...` take each argument they deduce `T` from.
+            const Node* const written = param_decls[pack_idx]->children.empty()
+                ? nullptr : param_decls[pack_idx]->children[0].get();
+            const Node* const referent = written && written->kind == NodeKind::ReferenceType
+                && !written->children.empty() ? written->children[0].get() : nullptr;
+            const bool rvalue_ref = written && written->punct_id == PunctuatorId::LogicalAnd;
+            const bool is_const = referent && referent->kind == NodeKind::QualifiedType;
+            const auto elements = pack_core && referent && rvalue_ref == is_const
+                ? out_pack_mapping.find(pack_core->text) : out_pack_mapping.end();
+            for (std::size_t i = head_count; elements != out_pack_mapping.end() && i < pack_end; ++i) {
+                const std::size_t e = i - head_count;
+                if (e >= elements->second.size() || !elements->second[e] || !args[i]) break;
+                const NodePtr inferred = infer_operand_type(*args[i], st, scope);
+                const SubstitutionMap element{{elements->first, elements->second[e]}};
+                const SubstitutionResult param = substitute(*written, element, {}, st.target_info());
+                if (inferred && param.ok && param.tree
+                    && standard_sequence(*args[i], *inferred,
+                                         arg_category(*args[i], inferred.get(), st, scope),
+                                         *param.tree, st, scope, scope).state
+                        == StandardSequence::State::NotViable) return kRankIncompat;
+            }
             // Ordinary deduced pack positions carry the same historical
             // exact rank as their scalar total, but must occupy a slot
             // in the per-argument vector used for pairwise comparison.
-            for (std::size_t i = head_count; i < pack_end; ++i)
+            for (std::size_t i = head_count; out_ranks && i < pack_end; ++i)
                 out_ranks->push_back(kRankExact);
         }
     }
@@ -10259,6 +10286,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> storage;
+        bool pack_elements_ranked = true;   // the conversion to each element of a pack is known
     };
     std::vector<Candidate> survivors;
     bool undecided = false;
@@ -10906,16 +10934,44 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
     // The standard conversion sequences that are read whole; two of them are
     // compared by [over.ics.rank] itself, not by their ranks.
     std::vector<std::vector<StandardSequence>> sequences(survivors.size());
+    // The parameters of a template with a pack, one for each element of it.
+    const auto expanded_parameters = [&](const Candidate& c) -> const Node* {
+        const auto& parts = c.decl->ast_node->children;
+        const auto list = std::find_if(parts.begin(), parts.end(), [](const NodePtr& p) {
+            return p && p->kind == NodeKind::ParamList;
+        });
+        if (!c.is_template || list == parts.end()) return nullptr;
+        Node signature;
+        signature.kind = NodeKind::FunctionType;
+        signature.children.push_back(deep_copy(**list));
+        SubstitutionResult sub = substitute(signature, c.mapping, c.pack_mapping, st.target_info());
+        if (!sub.ok || !sub.tree || sub.tree->children.empty()) return nullptr;
+        substituted_params.push_back(std::move(sub.tree));
+        const Node* const params = substituted_params.back()->children[0].get();
+        const bool one_each = params && params->children.size() >= args.size()
+            && std::all_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+                   return p && p->kind == NodeKind::ParamDecl && !p->is_pack && !p->children.empty()
+                       && p->children[0] && p->children[0]->kind != NodeKind::PackExpansion;
+               });
+        return one_each ? params : nullptr;
+    };
     for (std::size_t k = 0; survivors.size() > 1 && k < survivors.size(); ++k) {
-        const Candidate& c = survivors[k];
-        if (c.ranks.size() != args.size() + object_offset
-            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
+        Candidate& c = survivors[k];
+        if (c.ranks.size() != args.size() + object_offset || !c.decl->ast_node) continue;
+        const std::size_t pack = pack_position(*c.decl);
+        const Node* const expanded = pack != SIZE_MAX ? expanded_parameters(c) : nullptr;
+        if (pack != SIZE_MAX) c.pack_elements_ranked = expanded != nullptr;
+        if (pack != SIZE_MAX && !expanded) continue;
         sequences[k].resize(args.size());
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (c.ranks[i + object_offset] >= kRankUserConversion || !args[i]
-                || !cached_arg_types[i]) continue;
-            const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
-            if (pt && c.is_template) {
+                || !cached_arg_types[i]) {
+                if (i >= pack) c.pack_elements_ranked = false;
+                continue;
+            }
+            const Node* pt = expanded ? expanded->children[i]->children[0].get()
+                                      : param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
+            if (pt && c.is_template && !expanded) {
                 SubstitutionResult sub = substitute(*pt, c.mapping, c.pack_mapping,
                                                     st.target_info());
                 pt = sub.ok ? sub.tree.get() : nullptr;
@@ -10926,6 +10982,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 *args[i], *cached_arg_types[i],
                 arg_category(*args[i], cached_arg_types[i].get(), st, scope), *pt, st, scope,
                 c.decl->owning_scope);
+            if (i >= pack && sequences[k][i].state != StandardSequence::State::Viable)
+                c.pack_elements_ranked = false;
         }
     }
 
@@ -11260,7 +11318,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 const Node* td_t = survivors[t].decl->template_decl_node;
                 if (!td_t || td_t == prim_td) continue;
                 if (is_more_specialized(*td_t, *prim_td, st.target_info(),
-                                        static_cast<std::size_t>(n_args))) {
+                                        static_cast<std::size_t>(n_args),
+                                        survivors[t].pack_elements_ranked)) {
                     return true;
                 }
             }
@@ -11300,7 +11359,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                     if (!td_b
                         || !is_more_specialized(
                                *td_a, *td_b, st.target_info(),
-                               static_cast<std::size_t>(n_args))) {
+                               static_cast<std::size_t>(n_args),
+                               survivors[a].pack_elements_ranked && survivors[b].pack_elements_ranked)) {
                         dominates_all_others = false;
                         break;
                     }

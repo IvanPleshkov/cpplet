@@ -15456,6 +15456,20 @@ bool deduce_template_args(const Node& template_decl,
                 }
                 inferred = std::move(bound);
             }
+            if (!pack_is_forwarding_ref) {
+                // [expr.type]/1: the type of an expression is no reference. And the cv the pattern
+                // writes is not deduced again: `T` of `const T&...` is `int` for a `const int`.
+                if (inferred->kind == NodeKind::ReferenceType && !inferred->children.empty()
+                    && inferred->children[0]) inferred = deep_copy(*inferred->children[0]);
+                const Node* w = &written_pack_type;
+                if (w->kind == NodeKind::ReferenceType) w = w->children[0].get();
+                for (; w->kind == NodeKind::QualifiedType && !w->children.empty() && w->children[0];
+                     w = w->children[0].get()) {
+                    if (inferred->kind == NodeKind::QualifiedType && inferred->keyword_id == w->keyword_id
+                        && !inferred->children.empty() && inferred->children[0])
+                        inferred = deep_copy(*inferred->children[0]);
+                }
+            }
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
         }
@@ -15971,7 +15985,8 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                     bool a_trailing_pack = false,
                     bool b_trailing_pack = false,
                     bool func_partial_order = false,
-                    bool one_sided_ref_strip = false) {
+                    bool one_sided_ref_strip = false,
+                    bool pack_elements_ranked = false) {
     // A trailing pack absorbs any number of surplus positions, so the
     // two lists may legitimately differ in length (`f(T)` vs
     // `f(T, R...)`). Only the fixed prefixes have to line up; the
@@ -16167,6 +16182,11 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
     if (a_pack) {
         const Node* a_elem_p = pack_element(a_param_types.back());
         if (!a_elem_p) return false;
+        // /9 for the elements of two packs: `f(const T&...)` before `f(T&&...)`.
+        const Node* const p_ref = top_level_reference(pack_element(b_param_types.back()));
+        const Node* const a_ref = top_level_reference(a_elem_p);
+        if (pack_elements_ranked && p_ref && a_ref && !ref_is_rvalue(p_ref) && ref_is_rvalue(a_ref))
+            return false;
         if (!elem_matches(a_elem_p)) return false;
     }
     return true;
@@ -16261,7 +16281,8 @@ void collect_nttp_placeholders(const Node& n, const Node& params,
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
 // [temp.deduct.partial]/9 for two lists that absorb each other: where both have a reference,
-// the referent of `a` has more cv-qualifiers at some position and fewer at none.
+// the referent of `a` has more cv-qualifiers at some position and fewer at none. A trailing
+// pack is one position.
 bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::vector<const Node*>& b) {
     const auto quals = [](const Node* ref) {
         unsigned q = 0;
@@ -16272,8 +16293,12 @@ bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::
     };
     bool more = false;
     for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
-        const Node* const ar = top_level_reference(a[i]);
-        const Node* const br = top_level_reference(b[i]);
+        const auto reference = [](const Node* n) {
+            const bool pack = n && n->kind == NodeKind::PackExpansion && !n->children.empty();
+            return top_level_reference(pack ? n->children[0].get() : n);
+        };
+        const Node* const ar = reference(a[i]);
+        const Node* const br = reference(b[i]);
         if (!ar || !br) continue;
         const unsigned aq = quals(ar), bq = quals(br);
         if ((bq & ~aq) != 0) return false;
@@ -16283,7 +16308,8 @@ bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::
 }
 
 PartialOrder partial_order(const Node& a, const Node& b,
-                           std::size_t call_args, const target::TargetInfo& ti, bool conversion = false) {
+                           std::size_t call_args, const target::TargetInfo& ti, bool conversion = false,
+                           bool pack_elements_ranked = true) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
@@ -16325,7 +16351,7 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // pack left unordered (H3), not to re-decide ones that resolved
     // before.
     if (trimmed) {
-        const PartialOrder whole = partial_order(a, b, SIZE_MAX, ti);
+        const PartialOrder whole = partial_order(a, b, SIZE_MAX, ti, false, pack_elements_ranked);
         if (whole == PartialOrder::AMore || whole == PartialOrder::BMore) {
             return whole;
         }
@@ -16336,9 +16362,9 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // parameters get NO such rule: `f(T*, int = 0)` vs `f(T*, long = 0)`
     // stays unordered (g++ / clang: ambiguous).
     auto both_absorb_verdict = [&]() {
-        // The ranking before this one does not compare the elements of a pack: `f(const T&...)`
-        // beside `f(T&&...)`, which an lvalue prefers, stays equivalent.
-        if (!a_var && !b_var) {
+        // Where the ranking before this one could not compare the elements of a pack, `f(const T&...)`
+        // beside `f(T&...)` stays equivalent: the argument may prefer the second.
+        if (pack_elements_ranked || (!a_var && !b_var)) {
             if (more_cv_qualified_references(a_params, b_params)) return PartialOrder::AMore;
             if (more_cv_qualified_references(b_params, a_params)) return PartialOrder::BMore;
         }
@@ -16389,11 +16415,13 @@ PartialOrder partial_order(const Node& a, const Node& b,
     const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp, ti,
                                             a_var, b_var,
                                             /*func_partial_order=*/true,
-                                            /*one_sided_ref_strip=*/true);
+                                            /*one_sided_ref_strip=*/true,
+                                            pack_elements_ranked);
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp, ti,
                                             b_var, a_var,
                                             /*func_partial_order=*/true,
-                                            /*one_sided_ref_strip=*/true);
+                                            /*one_sided_ref_strip=*/true,
+                                            pack_elements_ranked);
     if (b_absorbs_a && a_absorbs_b) return both_absorb_verdict();
     if (b_absorbs_a) return PartialOrder::AMore;
     if (a_absorbs_b) return PartialOrder::BMore;
@@ -16418,8 +16446,9 @@ bool nttp_types_more_specialized(const Node& a_params, const Node& a_pattern,
 }
 
 bool is_more_specialized(const Node& a, const Node& b,
-                         const target::TargetInfo& ti, std::size_t call_args) {
-    return partial_order(a, b, call_args, ti) == PartialOrder::AMore;
+                         const target::TargetInfo& ti, std::size_t call_args,
+                         bool pack_elements_ranked) {
+    return partial_order(a, b, call_args, ti, false, pack_elements_ranked) == PartialOrder::AMore;
 }
 
 bool partial_order_equivalent(const Node& a, const Node& b,
