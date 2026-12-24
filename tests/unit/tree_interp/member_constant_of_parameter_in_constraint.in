@@ -17,6 +17,17 @@ template <class V> requires V::b int f(V) { return 1; }
 template <class V> requires (!V::b) int f(V) { return 2; }
 template <class V> int value() { return V::t::b; }
 
+// Inside a requires-expression the missing member is what is asked.
+template <bool B> concept Is = B;
+template <class V> constexpr bool none = !requires { V::b; };
+template <class V> requires (requires { V::b; } == false) struct X1 {};
+template <class V> requires Is<!requires { V::b; }> struct X2 {};
+template <class V> requires (requires { V::b; } ? false : true) struct X3 {};
+template <class V> requires (none<V> == true) struct X4 {};
+template <class V> concept Lacks = Is<!requires { V::b; }>;
+template <class V> int g(X1<V>*, X2<V>*, X3<V>*, X4<V>*) { return 1; }
+template <class V> int g(...) { return 2; }
+
 int main() {
     if (!Four<Own> || Four<Five> || !Four<Der>) return 50;
     if (Four<No> || Four<int>) return 51;
@@ -29,5 +40,8 @@ int main() {
     if (!Nested<Own> || Nested<Five>) return 58;
     if (f(Own{}) != 1 || f(Five{}) != 2) return 59;
     if (value<Own>() != 4 || value<Five>() != 5) return 60;
+    if (g<int>(0, 0, 0, 0) != 1 || g<No>(0, 0, 0, 0) != 1) return 61;
+    if (g<Own>(0, 0, 0, 0) != 2 || g<W<int>>(0, 0, 0, 0) != 2) return 62;
+    if (!Lacks<int> || !Lacks<No> || Lacks<Own>) return 63;
     return 42;
 }

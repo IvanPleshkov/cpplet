@@ -517,6 +517,39 @@ const Scope* this_typing_scope(const Node& args, const Scope* scope) {
 // `PackExpansion` argument — the shape a `C<T, A...>` reference
 // written inside another variadic template presents — into N
 // arguments before the parameters are matched against them.
+ConstraintResult eval_requires_expr(const Node& re, const SubstitutionMap& mapping,
+                                      const SubstitutionPackMap& pack_mapping,
+                                      SymbolTable& st, const Scope* scope);
+
+bool has_requires_expression(const Node& n) {
+    return n.kind == NodeKind::RequiresExpr
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && has_requires_expression(*c); });
+}
+
+// `Is<!requires { V::b; }>`: a requires-expression in an argument is a value,
+// and what it asks fails there, not the substitution.
+bool replace_requires_expressions(NodePtr& n, const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& packs,
+                                  SymbolTable& st, const Scope* scope) {
+    if (!n) return false;
+    if (n->kind == NodeKind::RequiresExpr) {
+        const ConstraintResult r = eval_requires_expr(*n, mapping, packs, st, scope);
+        if (r.undecided) return false;
+        auto lit = std::make_unique<Node>();
+        lit->kind = NodeKind::BoolLit;
+        lit->keyword_id = r.satisfied ? KeywordId::True : KeywordId::False;
+        lit->start_loc = n->start_loc;
+        lit->end_loc = n->end_loc;
+        lit->tu_index = n->tu_index;
+        n = std::move(lit);
+        return true;
+    }
+    bool changed = false;
+    for (auto& c : n->children) changed |= replace_requires_expressions(c, mapping, packs, st, scope);
+    return changed;
+}
+
 bool build_concept_arg_mapping(const Declaration& concept_d,
                                  const Node& args,
                                  const SubstitutionMap& outer_mapping,
@@ -538,6 +571,13 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     if (!outer_mapping.empty() && has_decltype(args)) {
         args_pre = deep_copy(args);
         if (replace_param_decltypes(args_pre, outer_mapping, outer_packs, st)) {
+            args_in = args_pre.get();
+        }
+    }
+    if (!outer_mapping.empty() && has_requires_expression(args)) {
+        NodePtr folded = deep_copy(*args_in);
+        if (replace_requires_expressions(folded, outer_mapping, outer_packs, st, scope)) {
+            args_pre = std::move(folded);
             args_in = args_pre.get();
         }
     }
@@ -1195,6 +1235,8 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
 // Does `n` name a member of a template parameter whose argument is no class
 // (`V::b` with `int`)? Substitution fails there ([temp.deduct.general]/8).
 bool names_member_of_scalar(const Node& n, const SubstitutionMap& mapping) {
+    // There the missing member is the answer (`!requires { V::b; }`).
+    if (n.kind == NodeKind::RequiresExpr) return false;
     if (n.kind == NodeKind::QualifiedName && n.children.size() >= 2 && n.children[0]
         && n.children[0]->kind == NodeKind::NameRef) {
         const auto it = mapping.find(n.children[0]->text);
@@ -1212,6 +1254,7 @@ bool names_member_of_scalar(const Node& n, const SubstitutionMap& mapping) {
 }
 
 bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
+    if (n.kind == NodeKind::RequiresExpr) return false;
     if (n.kind == NodeKind::QualifiedName)
         return member_is_named(n, /*type=*/false, st, scope, nullptr) == Named::No;
     return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
