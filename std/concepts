@@ -98,7 +98,7 @@ struct __swap_fn {
         __swap_adl::__call(static_cast<T&&>(t), static_cast<U&&>(u));
     }
     template<class T, class U, size_t N>
-        requires is_invocable_v<const __swap_fn&, T&, U&>
+        requires requires(const __swap_fn& f, T& t, U& u) { f(t, u); }
     constexpr void operator()(T (&t)[N], U (&u)[N]) const
         noexcept(noexcept(declval<const __swap_fn&>()(*t, *u))) {
         for (size_t i = 0; i < N; ++i) (*this)(t[i], u[i]);
@@ -116,20 +116,18 @@ inline constexpr __swap_fn swap{};
 }  // namespace __swap_cpo
 }  // namespace ranges
 
-// Asked as `is_invocable_v`, the same question as `requires { f(a, b); }`:
-// in a requires-expression cpplet does not look at the constraints of a
-// call operator. BLOCKED: `swappable<int[2][3]>` is false, because
-// `is_invocable_v` answers "no" for a `T (&)[N]` parameter and an array of
-// arrays; `ranges::swap` itself accepts one.
 // https://en.cppreference.com/w/cpp/concepts/swappable
 template<class T>
-concept swappable = is_invocable_v<const ranges::__swap_fn&, T&, T&>;
+concept swappable = requires(T& a, T& b) { ranges::swap(a, b); };
 
 // https://en.cppreference.com/w/cpp/concepts/swappable
 template<class T, class U>
-concept swappable_with = common_reference_with<T, U>
-    && is_invocable_v<const ranges::__swap_fn&, T, T> && is_invocable_v<const ranges::__swap_fn&, U, U>
-    && is_invocable_v<const ranges::__swap_fn&, T, U> && is_invocable_v<const ranges::__swap_fn&, U, T>;
+concept swappable_with = common_reference_with<T, U> && requires(T&& t, U&& u) {
+    ranges::swap(static_cast<T&&>(t), static_cast<T&&>(t));
+    ranges::swap(static_cast<U&&>(u), static_cast<U&&>(u));
+    ranges::swap(static_cast<T&&>(t), static_cast<U&&>(u));
+    ranges::swap(static_cast<U&&>(u), static_cast<T&&>(t));
+};
 
 template<class B>
 concept __boolean_testable_impl = convertible_to<B, bool>;

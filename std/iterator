@@ -217,10 +217,8 @@ inline namespace __iter_cpos {
 struct __iter_swap_fn {
     // [iterator.cust.swap]/4: `iter_swap(E1, E2)` found by ADL; else
     // `ranges::swap(*E1, *E2)`; else an exchange through `iter_move`.
-    // BLOCKED: the deleted `iter_swap` above makes a call that also finds
-    // `std::iter_swap` ambiguous, i.e. "not found by ADL"; cpplet answers
-    // "found" then, and the call below is an error for an iterator class of
-    // `std` in a program that includes <algorithm>.
+    // The deleted `iter_swap` above makes a call that also finds
+    // `std::iter_swap` ambiguous, i.e. "not found by ADL".
     template<class X, class Y>
         requires __iter_swap_adl::__has_adl_iter_swap<X, Y>
     constexpr void operator()(X&& x, Y&& y) const

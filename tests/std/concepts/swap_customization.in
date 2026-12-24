@@ -5,7 +5,7 @@
 #include <utility>
 struct NM { NM(NM&&) = delete; };
 struct FS { int v; FS(int x) : v(x) {} FS(FS&&) = delete; friend void swap(FS& a, FS& b) { int t = a.v; a.v = b.v; b.v = t + 10; } };
-static_assert(std::swappable<int[2]> && !std::swappable<NM[2]> && !std::swappable<const int[3]> && std::swappable<FS[2]>);
+static_assert(std::swappable<int[2]> && std::swappable<int[2][3]> && !std::swappable<NM[2][3]> && !std::swappable<NM[2]> && !std::swappable<const int[3]> && std::swappable<FS[2]>);
 static_assert(!std::swappable<NM> && !std::swappable<const int> && !std::swappable<const FS> && std::swappable<FS>);
 static_assert(!std::swappable_with<int&, long&> && std::swappable_with<int&, int&> && !std::swappable_with<int, int>);
 static_assert(std::movable<int> && !std::movable<FS> && !std::movable<NM>);
