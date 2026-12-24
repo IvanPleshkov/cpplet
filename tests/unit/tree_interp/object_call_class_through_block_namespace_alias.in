@@ -1,0 +1,25 @@
+// The class of a function object may be spelled through a namespace alias of
+// the calling block ([namespace.alias]); a template that receives the object
+// finds the class's template `operator()`.
+namespace A { namespace B {
+struct Less { template<class T, class U> bool operator()(T&& t, U&& u) const { return t < u; } };
+template<class V> struct Add { V by; template<class T> V operator()(T t) const { return by + t; } };
+struct Outer { struct In { template<class T> int operator()(T t) const { return t * 2; } }; };
+} }
+struct Less { template<class T, class U> bool operator()(T&&, U&&) const { return true; } };
+template<class C> bool call(C&& c, int a, int b) { return static_cast<C&&>(c)(a, b); }
+template<class C> bool mid(C c, int a, int b) { return call(c, a, b); }
+template<class C> auto one(C c, int a) { return c(a); }
+int main() {
+    namespace r = A::B;
+    if (mid(r::Less{}, 2, 1) || !mid(r::Less{}, 1, 2)) return 50;
+    r::Less l;
+    if (call(l, 2, 1) || !call(l, 1, 2)) return 51;
+    if (one(r::Add<int>{3}, 4) != 7) return 52;
+    if (one(r::Outer::In{}, 4) != 8) return 53;
+    { namespace r = A; if (mid(r::B::Less{}, 2, 1)) return 54; }
+    if (!mid(Less{}, 2, 1)) return 55;
+    using L = r::Less;
+    if (mid(L{}, 2, 1)) return 56;
+    return 42;
+}

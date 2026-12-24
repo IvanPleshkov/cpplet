@@ -14192,22 +14192,15 @@ static bool collect_call_operators_of_type(
     // the path. CB-210.
     const Declaration* pinned_type = nullptr;
     {
-        const Node* head_for_pin = nullptr;
-        if (t->kind == NodeKind::NameRef) {
-            head_for_pin = t;
-        } else if (t->kind == NodeKind::TemplateId
-                   && !t->children.empty()
-                   && t->children[0]) {
-            head_for_pin = t->children[0].get();
-            if (head_for_pin->kind == NodeKind::QualifiedName
-                && !head_for_pin->children.empty()
-                && head_for_pin->children.back()) {
-                head_for_pin = head_for_pin->children.back().get();
-            }
-        } else if (t->kind == NodeKind::QualifiedName
-                   && !t->children.empty()
-                   && t->children.back()) {
-            head_for_pin = t->children.back().get();
+        const Node* head_for_pin = t->kind == NodeKind::TemplateId && !t->children.empty()
+            ? t->children[0].get() : t;
+        // The pin of `r::Less` is on its last component or on the qualified
+        // name itself; `r` may name a namespace alias of another block.
+        if (head_for_pin && head_for_pin->kind == NodeKind::QualifiedName
+            && !head_for_pin->children.empty() && head_for_pin->children.back()
+            && (head_for_pin->children.back()->resolved_decl
+                || head_for_pin->children.back()->kind != NodeKind::NameRef)) {
+            head_for_pin = head_for_pin->children.back().get();
         }
         if (head_for_pin
             && head_for_pin->resolved_decl
