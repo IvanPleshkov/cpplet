@@ -1,0 +1,81 @@
+// The commas behind a `return` separate the operands of a comma expression
+// ([stmt.return]/1, [expr.comma]), never declarators: `return f(), W{2};`.
+// What stands behind the `.` of a member access is no statement of its own.
+// The type of a comma of three or more operands is that of the last one where
+// no `operator,` takes a pair of them.
+#include <cstdio>
+#include <cstring>
+
+char trace[512];
+int at = 0;
+void note(const char* what, int v) {   // `v` has one digit
+    while (*what) trace[at++] = *what++;
+    trace[at++] = static_cast<char>('0' + v);
+    trace[at++] = ' ';
+    trace[at] = 0;
+}
+bool saw(const char* expected) {
+    const bool same = std::strcmp(trace, expected) == 0;
+    if (!same) std::printf("[%s] not [%s]\n", trace, expected);
+    at = 0;
+    trace[0] = 0;
+    return same;
+}
+
+struct L {
+    int v;
+    L(int x) : v(x) { note("+", v); }
+    L(const L& o) : v(o.v) { note("copy", v); }
+    ~L() { note("-", v); }
+};
+struct R { L s; };
+struct P { int k; };
+struct Q { int n; };
+struct Sum { int t; };
+Sum operator,(P a, Q b) { return Sum{a.k * 10 + b.n}; }
+
+int f() { note("f", 0); return 1; }
+void g(int k) { note("g", k); }
+
+R one() { return f(), R{L(5)}; }
+R number() { return f(), R{6}; }
+R two() { return f(), g(1), R{L(7)}; }
+R listed() { return R{L(1)}, R{L(2)}; }
+R from_void() { return static_cast<void>(f()), R{8}; }
+L direct() { return g(2), L{9}; }
+int member() { return f(), R{L(3)}.s.v; }
+int called(P p) { return f(), P{p}.k; }
+int scalar() { return f(), int{4}; }
+
+auto deduced() { return f(), g(3), Q{5}; }
+auto user_comma() { return f(), P{2}, Q{3}; }
+auto none_taken() { return Q{1}, P{2}, P{4}; }
+template <class T> auto dependent(T t) { return f(), g(4), T{t}; }
+
+int main() {
+    { R r = one(); if (r.s.v != 5) return 50; }
+    if (!saw("f0 +5 -5 ")) return 51;
+    { R r = number(); if (r.s.v != 6) return 52; }
+    if (!saw("f0 +6 -6 ")) return 53;
+    { R r = two(); if (r.s.v != 7) return 54; }
+    if (!saw("f0 g1 +7 -7 ")) return 55;
+    { R r = listed(); if (r.s.v != 2) return 56; }
+    if (!saw("+1 +2 -1 -2 ")) return 57;
+    { R r = from_void(); if (r.s.v != 8) return 58; }
+    if (!saw("f0 +8 -8 ")) return 59;
+    { L l = direct(); if (l.v != 9) return 60; }
+    if (!saw("g2 +9 -9 ")) return 61;
+    if (member() != 3) return 62;
+    if (!saw("f0 +3 -3 ")) return 63;
+    if (called(P{11}) != 11 || scalar() != 4) return 64;
+    if (!saw("f0 f0 ")) return 65;
+    if (deduced().n != 5) return 66;
+    if (!saw("f0 g3 ")) return 67;
+    if (user_comma().t != 23 || none_taken().k != 4) return 68;
+    if (dependent(Q{6}).n != 6) return 69;
+    if (!saw("f0 f0 g4 ")) return 70;
+    int x = 0;
+    x = 1, R{L(2)}.s;
+    if (!saw("+2 -2 ") || x != 1) return 71;
+    return 42;
+}

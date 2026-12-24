@@ -7144,11 +7144,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         user_operator_possible = true;
                     }
                 }
-                if (user_operator_possible) {
-                    if (expr.children.size() != 2) return nullptr;
+                // Of `a, b, c` each operand is asked with the one before it,
+                // the pairs `resolve_comma_operators` splits the list by.
+                for (std::size_t i = 1; user_operator_possible && i < expr.children.size(); ++i) {
                     const OperatorCandidates cands = operator_candidates(
-                        st, std::vector<const Node*>{expr.children[0].get(),
-                                                     expr.children[1].get()},
+                        st, std::vector<const Node*>{expr.children[i - 1].get(),
+                                                     expr.children[i].get()},
                         scope, "operator,", registry);
                     // #2741 r2 — scope-less (the key hook typing a
                     // decltype early), `operator_candidates` ranks a LOCAL

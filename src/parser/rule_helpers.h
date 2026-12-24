@@ -3772,7 +3772,8 @@ inline bool declares_parenthesised_operator(const Node& p, std::size_t t,
 // Does the `,` at raw index `comma` separate operands of an EXPRESSION
 // statement: is every item back to the statement's start a folded
 // expression? A declaration has its type in front of the first declarator
-// (`W a{1}, b{2};`), so its first item never starts the statement.
+// (`W a{1}, b{2};`), so its first item never starts the statement. Behind a
+// `return` there are no declarators: `return f(), W{2};`.
 inline bool comma_in_expression_statement(const Node& p, std::size_t comma) {
     for (long off = 1; ; off += 2) {
         const std::size_t idx = index_alive_offset(p, comma, -off);
@@ -3780,9 +3781,9 @@ inline bool comma_in_expression_statement(const Node& p, std::size_t comma) {
         const Node* item = p.children[idx].get();
         if (!item || !is_expr_kind(item->kind)) return false;
         if (type_starts_statement(p, idx)) return true;
-        if (!is_punct(peek(p, comma, -(off + 1)), PunctuatorId::Comma)) {
-            return false;
-        }
+        const Node* before = peek(p, comma, -(off + 1));
+        if (is_kw(before, KeywordId::Return) || is_kw(before, KeywordId::CoReturn)) return true;
+        if (!is_punct(before, PunctuatorId::Comma)) return false;
     }
 }
 

@@ -126,7 +126,8 @@ public:
         // still to be folded: `B<1 | 2> a, b;`.
         if (follows_comma_after_raw_list(p, i)) return {};
         // Don't claim an `Expr ;` whose preceding live sibling is a
-        // binary-op punctuator (`+`, `-`, `*`, …). The current Expr
+        // binary-op punctuator (`+`, `-`, `*`, …) or that of a member
+        // access (`return f(), W{2}.m;`). The current Expr
         // is the right operand of a not-yet-folded binary-op chain;
         // stealing it as a standalone stmt strands the operator and
         // its left operand. `binary-op` folds left-to-right, so
@@ -169,7 +170,16 @@ public:
                         case PunctuatorId::CaretAssign:
                         case PunctuatorId::LeftShiftAssign:
                         case PunctuatorId::RightShiftAssign:
+                        case PunctuatorId::Dot:
+                        case PunctuatorId::DotStar:
+                        case PunctuatorId::ArrowStar:
                             return {};
+                        // (`{ a < b } -> C;` is a requirement.)
+                        case PunctuatorId::Arrow: {
+                            const Node* object = peek_prev_alive(p, j);
+                            if (object && is_expr_kind(object->kind)) return {};
+                            break;
+                        }
                         default:
                             break;
                     }
