@@ -112,7 +112,7 @@ const ir::Function* ModuleBuilder::destructor(const ir::Class* c) const {
 }
 
 // Does `e`, or anything it calls, ask whether it is being evaluated at
-// compile time?
+// compile time, or call what only such an evaluation has?
 bool ModuleBuilder::asks_constant_evaluated(const IrNode& e) {
     std::unordered_set<const ir::Function*> seen;
     std::vector<const IrNode*> work{&e};
@@ -120,6 +120,7 @@ bool ModuleBuilder::asks_constant_evaluated(const IrNode& e) {
         const IrNode* n = work.back();
         work.pop_back();
         if (n->kind == IrKind::IsConstantEvaluated) return true;
+        if (n->callee && n->callee->is_consteval && !n->callee->body) return true;   // `std::meta::is_class`
         if (n->callee && n->callee->body && seen.insert(n->callee).second) work.push_back(n->callee->body.get());
         for (const auto& c : n->children) if (c) work.push_back(c.get());
     }

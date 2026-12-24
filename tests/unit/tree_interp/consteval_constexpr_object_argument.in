@@ -1,0 +1,33 @@
+// [expr.const]/4, /5.9: a `constexpr` object is usable in a constant expression, so
+// an immediate invocation may take it by value, by reference, by its address, or
+// take a subobject of it.
+struct P { int a, b; };
+constexpr P gp{3, 4};
+consteval int im(const P& p) { return p.a * 10 + p.b; }
+consteval int im2(P p) { return p.a + p.b; }
+consteval int ip(const P* p) { return p->a; }
+consteval int ar(const int (&a)[3]) { return a[0] + a[1] + a[2]; }
+struct Q { int v; consteval int get() const { return v; } consteval int with(const Q& o) const { return v * 10 + o.v; } };
+template <int N> int tf() { static constexpr P p{N, 2}; return im(p); }
+int main() {
+    static constexpr P p{1, 2};
+    constexpr P q{5, 6};
+    static constexpr int arr[3] = {1, 2, 3};
+    static constexpr Q o{7};
+    if (im(p) != 12) return 50;
+    if (im(gp) != 34) return 51;
+    if (im2(q) != 11) return 52;
+    if (im2(p) != 3) return 53;
+    if (im(P{7, 8}) != 78) return 54;
+    if (ip(&p) != 1) return 56;
+    if (ar(arr) != 6) return 57;
+    if (o.get() != 7) return 58;
+    if (o.with(o) != 77) return 59;
+    if (tf<9>() != 92) return 60;
+    if (im(q) != 56) return 62;
+    constexpr int k = im(p); if (k != 12) return 63;
+    static_assert(im(p) == 12);
+    { static constexpr P p{8, 9}; if (im(p) != 89) return 65; }
+    auto l = [] { static constexpr P p{4, 1}; return im(p); }; if (l() != 41) return 66;
+    return 42;
+}

@@ -1,0 +1,25 @@
+// [expr.const]/14: each immediate invocation below reads an object that is not
+// usable in constant expressions, or calls a function or a constructor that is not
+// constexpr, so each is rejected.
+struct S { int v; constexpr S(int x) : v(x) {} constexpr int g() const { return v; } };
+struct R { int v; R(int x) : v(x) {} };
+struct P { int a, b; };
+P rt(int a) { return P{a, a + 1}; }
+consteval int len(const char* s) { int n = 0; while (s[n]) ++n; return n; }
+consteval int cs(S s) { return s.g(); }
+consteval int cr(const S& s) { return s.g(); }
+consteval int rr(const R& s) { return 1; }
+consteval int ri(const int& x) { return x + 1; }
+consteval int im(const P& p) { return p.a * 10 + p.b; }
+int main(int argc, char** argv) {
+    int n = 5; const char* s = "q"; P p{1, 2}; const P cp{1, 2}; S o(4); P* pp = &p; int arr[2] = {};
+    int t = len(s);
+    t += cs(S(n)); t += cs(o); t += cs(n);
+    t += cr(n); t += cr(o); t += rr(R(1));
+    t += ri(n); t += ri(arr[0]);
+    t += im(rt(1)); t += im(p); t += im(cp); t += im(*pp);
+    t += im(P{n, 1});
+    t += len(n ? "a" : "b");
+    t += ri(n = 4); t += ri(++n);
+    return t;
+}

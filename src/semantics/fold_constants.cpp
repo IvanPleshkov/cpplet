@@ -7115,34 +7115,110 @@ NodePtr enum_typed_consteval_result(NodePtr lit, const Node& call,
 
 bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth);
 
-// wave d21 r2 — is `a` a constant AGGREGATE prvalue the fold's own lowering
-// (`lower_for_fold`, scalars only) cannot represent: `C{1}`, `D{0}`,
-// `C{{1, 2}, 3}` — an aggregate class initialised from operands that are
-// constant expressions the fold can lower. Aggregate initialisation runs
-// no constructor, so such an argument is a constant expression whenever
-// its operands are ([expr.const]).
-bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
-    if (depth > 8) return false;
-    if (a.kind == NodeKind::InitList) {
-        for (const auto& c : a.children)
-            if (!c || !constant_operand_for_fold(*c, m, depth + 1)) return false;
-        return true;
+// Does the name `a` denote a `constexpr` variable — its initialisation was a
+// constant expression, so it may be read or bound by reference inside one
+// ([expr.const]/4, /5.9) — or a function? With `address`, also a variable of
+// static storage duration: a pointer to one is a constant ([expr.const]/13).
+bool names_constant_object(const Node& a, bool address = false) {
+    if (a.kind != NodeKind::NameRef && a.kind != NodeKind::QualifiedName) return false;
+    const Declaration* d = constant_name_decl(a);
+    if (!d) return false;
+    if (d->kind == DeclKind::Function) return true;
+    const Node* var = d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.empty()) return false;
+    if (address && (d->is_static_local || d->is_static_member
+                    || (d->owning_scope
+                        && (d->owning_scope->kind == ScopeKind::Namespace
+                            || d->owning_scope->kind == ScopeKind::Global)))) return true;
+    return d->is_constexpr && !volatile_object_type(var->children[0].get());
+}
+
+// Can a constant expression run a constructor of `cls` with arguments: an
+// aggregate runs none, another class has to declare a constexpr one (a
+// constructor template counts, whatever it declares).
+bool has_constexpr_construction(const Declaration* cls) {
+    const Node* body = class_body_of(cls);
+    if (!body) return false;
+    if (is_aggregate_class(cls)) return true;
+    for (const auto& m : body->children) {
+        const Node* member = m ? peel_member(m.get()) : nullptr;
+        if (!member) continue;
+        if (member->kind == NodeKind::TemplateDecl && template_wraps_ctor(*member)) return true;
+        if (!is_ctor_node(*member) || m->kind != NodeKind::DeclModifierList) continue;
+        for (const auto& c : m->children)
+            if (c && c->kind == NodeKind::TokenKw
+                && (c->keyword_id == KeywordId::Constexpr
+                    || c->keyword_id == KeywordId::Consteval)) return true;
     }
-    if (a.kind != NodeKind::CallExpr || a.children.size() < 2
-        || !a.children[0] || !a.children[1]
-        || a.children[1]->kind != NodeKind::InitList) return false;
-    const Node& head = *a.children[0];
-    if (head.kind != NodeKind::NameRef && head.kind != NodeKind::QualifiedName)
-        return false;
-    const Declaration* d = head.resolved_decl;
-    if (!d || d->kind != DeclKind::Type || !d->ast_node
-        || d->ast_node->kind != NodeKind::ClassDecl || !is_aggregate_class(d))
-        return false;
-    return constant_aggregate_operand(*a.children[1], m, depth + 1);
+    return false;
+}
+
+// wave d21 r2 — is `a` a constant expression the fold's own lowering
+// (`lower_for_fold`, scalars only) cannot represent: a prvalue of class type
+// made from constant operands (`C{1}`, `S(1)`, `mk(1)`), a `constexpr` object
+// of any type, a subobject of one, an address, a string literal, a function,
+// a lambda without captures. The value stays unknown, so what a constexpr
+// function or constructor does with its arguments is not judged here.
+bool constant_aggregate_operand(const Node& a, ir::Module& m, int depth) {
+    if (depth > 16) return false;
+    const auto operands = [&](std::size_t from) {
+        for (std::size_t i = from; i < a.children.size(); ++i)
+            if (!a.children[i] || !constant_operand_for_fold(*a.children[i], m, depth + 1))
+                return false;
+        return a.children.size() > from;
+    };
+    switch (a.kind) {
+        case NodeKind::StringLit:
+        case NodeKind::NullPtrLit:
+        case NodeKind::FloatLit:
+            return true;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return names_constant_object(a);
+        case NodeKind::LambdaExpr:
+            return !a.children.empty() && a.children[0]
+                && a.children[0]->kind == NodeKind::CaptureList && a.children[0]->children.empty()
+                && a.children[0]->keyword_id == KeywordId::Invalid
+                && a.children[0]->punct_id == PunctuatorId::Invalid;
+        case NodeKind::InitList:
+        case NodeKind::ArgList:
+            return a.children.empty() || operands(0);
+        case NodeKind::ParenExpr:
+        case NodeKind::BinaryOp:
+        case NodeKind::TernaryExpr:
+        case NodeKind::SubscriptExpr:
+            return !rules::is_assign_punct(a.punct_id) && operands(0);
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            return operands(1);
+        case NodeKind::UnaryOp:
+            if (a.punct_id == PunctuatorId::Amp && a.children.size() == 1 && a.children[0]
+                && names_constant_object(*a.children[0], /*address=*/true)) return true;
+            return a.punct_id != PunctuatorId::PlusPlus && a.punct_id != PunctuatorId::MinusMinus
+                && operands(0);
+        case NodeKind::MemberAccess:   // `q.p`, `r->p`: a member of a constant object
+            return !a.children.empty() && a.children[0]
+                && constant_aggregate_operand(*a.children[0], m, depth + 1);
+        case NodeKind::CallExpr: {
+            if (a.children.size() < 2 || !a.children[0] || !a.children[1]
+                || !constant_aggregate_operand(*a.children[1], m, depth + 1)) return false;
+            const Node& head = *a.children[0];
+            const Declaration* d = a.resolved_decl && a.resolved_decl->kind == DeclKind::Function
+                ? a.resolved_decl : constant_name_decl(head);
+            if (head.kind == NodeKind::MemberAccess
+                && !constant_aggregate_operand(head, m, depth + 1)) return false;
+            if (d && d->kind == DeclKind::Function) return d->is_constexpr || d->is_consteval;
+            return has_constexpr_construction(plain_class_of(&head));
+        }
+        default:
+            return false;
+    }
 }
 
 bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth) {
-    return lower_for_fold(a, m, 0, /*call_operand=*/true) != nullptr
+    // The fold lowers the call of any function (#708); not here.
+    return (a.kind != NodeKind::CallExpr
+            && lower_for_fold(a, m, 0, /*call_operand=*/true) != nullptr)
         || constant_aggregate_operand(a, m, depth);
 }
 
@@ -7156,11 +7232,21 @@ bool constant_operand_for_fold(const Node& a, ir::Module& m, int depth) {
 bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
     if (call.children.size() < 2 || !call.children[1]
         || call.children[1]->kind != NodeKind::ArgList) return false;
+    const Declaration* callee = call.children[0] ? call.children[0]->resolved_decl : nullptr;
+    const ir::Function* fn = callee ? find_function_by_ast(m, callee->ast_node) : nullptr;
     bool aggregate = false;
+    std::size_t index = 0;
     for (const auto& a : call.children[1]->children) {
         if (!a) return false;
-        if (lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
-        if (!constant_aggregate_operand(*a, m, 0)) return false;
+        // A reference is bound to an object, and a parameter of class type is
+        // one: the fold builds neither.
+        const std::size_t i = index++;
+        const ir::TypePtr pt = fn && i < fn->params.size() && fn->params[i]
+            ? fn->params[i]->type : nullptr;
+        const bool object = pt && (pt->kind == ir::TypeKind::Reference
+                                   || pt->kind == ir::TypeKind::Struct);
+        if (!object && lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
+        if (!constant_operand_for_fold(*a, m, 0)) return false;
         aggregate = true;
     }
     return aggregate;

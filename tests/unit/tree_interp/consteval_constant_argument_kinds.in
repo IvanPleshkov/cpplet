@@ -1,0 +1,50 @@
+// [expr.const]: arguments of an immediate invocation that are constant expressions
+// of class, pointer and array type: string literals, constructor and function calls,
+// functions, lambdas without captures, conversions, addresses of static objects.
+#include <string_view>
+struct S { int v; constexpr S(int x) : v(x) {} constexpr int g() const { return v; } };
+struct P { int a, b; };
+constexpr P mk(int a) { return P{a, a + 1}; }
+template <class T> constexpr T twice_of(T x) { return x + x; }
+consteval int len(const char* s) { int n = 0; while (s[n]) ++n; return n; }
+consteval int sv(std::string_view s) { return (int)s.size(); }
+consteval int cs(S s) { return s.g(); }
+consteval int cr(const S& s) { return s.g(); }
+consteval int ri(const int& x) { return x + 1; }
+consteval int im(const P& p) { return p.a * 10 + p.b; }
+consteval int wrap(const P& p) { return im(p) + 1; }
+consteval int cf(int (*f)(int)) { return f(3); }
+constexpr int twice(int x) { return 2 * x; }
+struct Q { P p; int arr[2]; };
+struct F { const char* t; consteval F(const char* s) : t(s) {} };
+int use(F f) { return len("ab") + (f.t[0] == 'x'); }
+static constexpr Q q{{1, 2}, {3, 4}};
+constexpr int k = 6;
+int main() {
+    if (len("abc") != 3) return 50;
+    if (sv("abc") != 3) return 51;
+    if (cs(S(4)) != 4) return 52;
+    if (cr(S{4}) != 4) return 53;
+    if (cr(4) != 4) return 54;
+    if (ri(4) != 5) return 55;
+    if (ri(k) != 7) return 56;
+    if (im(mk(1)) != 12) return 57;
+    if (wrap(P{1, 2}) != 13) return 58;
+    if (cf(twice) != 6) return 59;
+    if (cf(&twice) != 6) return 60;
+    if (im(q.p) != 12) return 61;
+    if (ri(q.arr[1]) != 5) return 62;
+    if (use("xy") != 3) return 63;
+    if (cf([](int x) { return x + 1; }) != 4) return 65;
+    if (im({1, 2}) != 12) return 66;
+    constexpr S s(5); if (cs(s) != 5 || cr(s) != 5) return 67;
+    constexpr S t[2] = {1, 2}; if (cr(t[1]) != 2) return 68;
+    constexpr const P& r = q.p; if (im(r) != 12) return 69;
+    constexpr const P* z = &q.p; if (im(*z) != 12 || ri(z->a) != 2) return 70;
+    if (cf(true ? twice : twice) != 6) return 71;
+    if (ri(twice_of(4)) != 9 || ri(twice_of<int>(2)) != 5) return 72;
+    if (ri(s.g()) != 6) return 73;
+    if (len(static_cast<const char*>("four")) != 4) return 74;
+    if (len("abc" + 1) != 2) return 75;
+    return 42;
+}

@@ -1,0 +1,14 @@
+// [expr.const]/13: an immediate invocation may yield the address of an object of
+// static storage duration, whatever the object holds.
+struct P { int a, b; };
+consteval const int* addr(const P& p) { return &p.b; }
+consteval const int* ad(const int* p) { return p; }
+static int gi = 5;
+int main() {
+    static constexpr P p{1, 2};
+    static int li = 6;
+    if (addr(p) != &p.b || *addr(p) != 2) return 50;
+    if (*ad(&gi) != 5) return 51;
+    if (ad(&li) != &li) return 52;
+    return 42;
+}

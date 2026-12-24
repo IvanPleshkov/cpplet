@@ -822,7 +822,7 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
             mb_.scalar(result) == Ty::None ? std::nullopt : mb_.constant(n, result);
         if (bits) return constant_value(result, *bits);
         // Evaluated when the program runs, unless that shows.
-        if ((f.is_consteval && mb_.scalar(result) != Ty::None) || mb_.asks_constant_evaluated(n))
+        if (mb_.asks_constant_evaluated(n))
             unsupported(&n, "an immediate invocation whose value is no number");
     }
     // (An operation the front end itself calls has no parameters declared.)
