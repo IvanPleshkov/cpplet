@@ -1,0 +1,46 @@
+// [dcl.init.aggr]/5: a clause, `{}` too, replaces the default member
+// initializer of the member it initialises, in the list of a mem-initializer
+// as in that of a declaration. What the clause leaves out is value-initialised.
+struct Q { int a; int b; };
+struct Own { int a = 9; int b = 8; };
+struct Text { int n[3]; const char* s[3]; };
+struct Rows { int n; Q q[2] = {{1, 2}, {3, 4}}; };
+struct One { int n; Q q = {1, 2}; };
+struct Nested { int n; Text t[2] = {{{7}, {"s"}}}; };
+struct Inner { int n; Own o = {1, 2}; };
+struct Kept { int n; Q q = {1, 2}; int k = 5; };
+
+struct M1 { Rows v; M1() : v{1, {{}, {}}} {} };
+struct M2 { One v; M2() : v{1, {}} {} };
+struct M3 { Nested v; M3() : v{{}, {{}, {}}} {} };
+struct M4 { Inner v; M4() : v{1, {}} {} };
+struct M5 { Rows v[2]; M5() : v{{1, {{}, {6}}}, {2}} {} };
+struct M6 { Kept v; M6() : v{1} {} };
+struct M7 { Kept v; M7() : v{1, {}} {} };
+struct B1 : Rows { B1() : Rows{1, {{}, {}}} {} };
+struct B2 : Nested { int last; B2() : Nested{{}, {{}, {}}}, last(4) {} };
+struct B3 : One { B3() : One{1} {} };
+template <class T> struct Tm { T v; Tm() : v{1, {{}, {}}} {} };
+
+bool is(const Q& q, int a, int b) { return q.a == a && q.b == b; }
+
+int main() {
+    if (M1 m; m.v.n != 1 || !is(m.v.q[0], 0, 0) || !is(m.v.q[1], 0, 0)) return 50;
+    if (M2 m; m.v.n != 1 || !is(m.v.q, 0, 0)) return 51;
+    if (M3 m; m.v.t[0].n[0] != 0 || m.v.t[0].s[0] || m.v.t[1].s[2]) return 52;
+    if (M4 m; m.v.o.a != 9 || m.v.o.b != 8) return 53;
+    if (M5 m; !is(m.v[0].q[0], 0, 0) || !is(m.v[0].q[1], 6, 0)) return 54;
+    if (M5 m; !is(m.v[1].q[0], 1, 2) || !is(m.v[1].q[1], 3, 4)) return 55;
+    if (M6 m; !is(m.v.q, 1, 2) || m.v.k != 5) return 56;
+    if (M7 m; !is(m.v.q, 0, 0) || m.v.k != 5) return 57;
+    if (B1 b; b.n != 1 || !is(b.q[0], 0, 0) || !is(b.q[1], 0, 0)) return 58;
+    if (B2 b; b.t[0].n[0] != 0 || b.t[0].s[0] || b.last != 4) return 59;
+    if (B3 b; b.n != 1 || !is(b.q, 1, 2)) return 60;
+    if (Tm<Rows> m; m.v.n != 1 || !is(m.v.q[0], 0, 0) || !is(m.v.q[1], 0, 0)) return 61;
+    static M1 at_exit;
+    if (!is(at_exit.v.q[0], 0, 0)) return 62;
+    M1* p = new M1;
+    const bool zero = is(p->v.q[0], 0, 0);
+    delete p;
+    return zero ? 42 : 63;
+}

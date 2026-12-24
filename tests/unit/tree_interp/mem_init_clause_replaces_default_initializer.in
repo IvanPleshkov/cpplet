@@ -1,0 +1,85 @@
+// [dcl.init.aggr]/4 and /5: a member whose clause is written in the list of a mem-initializer is
+// initialized from the clause alone. What the clause leaves out has the default member
+// initializer of its own class or zero, not a part of the value `Q f0 = {1, 2}` gives the member.
+namespace one {
+struct Q { int a, b; };
+struct B { };
+struct A2 : B { Q f0 = { 1, 2 }; };
+struct A3 { int k; Q f0 = { 1, 2 }; };
+struct Z { A2 v; Z() : v { { }, { } } { } };
+struct Z3 { A3 v; Z3() : v { { }, { } } { } };
+struct Z4 { A2 v[2]; Z4() : v { { { }, { } } } { } };
+struct Z5 { A3 v[2]; Z5() : v { { { }, { } } } { } };
+struct Z6 { A3 v; Z6() : v { 1, { } } { } };
+struct Z7 { A3 v = { 1, { } }; };
+struct A8 { int k; Q f0[2] = { { 1, 2 }, { 3, 4 } }; };
+struct Z8 { A8 v; Z8() : v { 1, { } } { } };
+struct A9 { Q x; Q f0 = { 1, 2 }; };
+struct Z9 { A9 v; Z9() : v { { }, { } } { } };
+}
+namespace two {
+int calls = 0;
+int next() { return ++calls; }
+struct P { int a; int b = 7; };
+struct A { int k; P f0 = { 1, 2 }; };
+struct Za { A v; Za() : v { 1, { } } { } };
+struct Zb { A v; Zb() : v { 1, { 5 } } { } };
+struct Zc { A v; Zc() : v { .k = 1, .f0 = { 5 } } { } };
+struct B { int k; P f0[2] = { { 1, 2 }, { 3, 4 } }; };
+struct Zd { B v; Zd() : v { 1, { } } { } };
+struct Ze { B v; Ze() : v { 1, { { 5 } } } { } };
+struct N { int a; int b = next(); };
+struct C { int k; N f0 = { 1, 2 }; };
+struct Zf { C v; Zf() : v { 1, { } } { } };
+struct D { ~D() { calls += 100; } int a; int b = 3; };
+struct E { int k; D f0 = { 1, 2 }; };
+struct Zg { E v; Zg() : v { 1, { } } { } };
+struct F { int k; int f0[3] = { 1, 2, 3 }; };
+struct Zh { F v; Zh() : v { 1, { } } { } };
+struct Zi { F v; Zi() : v { 1, { 4 } } { } };
+struct G { int k; struct { int x, y; } f0 = { 1, 2 }; };
+struct Zj { G v; Zj() : v { 1, { 4 } } { } };
+struct H { int k; A f0 = { 3, { 4, 5 } }; };
+struct Zk { H v; Zk() : v { 1, { 2 } } { } };
+struct Zl { H v; Zl() : v { 1, { 2, { } } } { } };
+struct Zm { H v[2]; Zm() : v { { 1, { 2, { } } }, { 1 } } { } };
+struct Zn : A { Zn() : A { 1, { } } { } };
+struct Zo { int s = 9; A v; Zo() : v { 1, { s } } { } };
+}
+int main() {
+  {
+    using namespace one;
+  { Z z; if (z.v.f0.b != 0) return 50; }
+  { Z3 z; if (z.v.f0.b != 0) return 51; }
+  { Z4 z; if (z.v[0].f0.b != 0) return 52; if (z.v[1].f0.b != 2) return 53; }
+  { Z5 z; if (z.v[0].f0.b != 0) return 54; if (z.v[1].f0.b != 2) return 55; }
+  { Z6 z; if (z.v.f0.b != 0) return 56; }
+  { Z7 z; if (z.v.f0.b != 0) return 57; }
+  { Z8 z; if (z.v.f0[0].b != 0 || z.v.f0[1].b != 0) return 58; }
+  { Z9 z; if (z.v.f0.b != 0) return 59; }
+  { A2 v { { }, { } }; if (v.f0.b != 0) return 60; }
+  { A2 v[2] { { { }, { } } }; if (v[0].f0.b != 0) return 61; }
+  { A2* v = new A2 { { }, { } }; if (v->f0.b != 0) return 62; delete v; }
+  { A9 v = { { }, { } }; if (v.f0.b != 0) return 63; }
+  { A8 v = { 1, { } }; if (v.f0[0].b != 0) return 64; }
+  }
+  {
+    using namespace two;
+  { Za z; if (z.v.f0.a != 0 || z.v.f0.b != 7) return 65; }
+  { Zb z; if (z.v.f0.a != 5 || z.v.f0.b != 7) return 66; }
+  { Zc z; if (z.v.f0.a != 5 || z.v.f0.b != 7) return 67; }
+  { Zd z; if (z.v.f0[0].a != 0 || z.v.f0[0].b != 7 || z.v.f0[1].a != 0 || z.v.f0[1].b != 7) return 68; }
+  { Ze z; if (z.v.f0[0].a != 5 || z.v.f0[0].b != 7 || z.v.f0[1].a != 0 || z.v.f0[1].b != 7) return 69; }
+  { calls = 0; Zf z; if (z.v.f0.a != 0 || z.v.f0.b != 1 || calls != 1) return 70; }
+  { calls = 0; { Zg z; if (z.v.f0.a != 0 || z.v.f0.b != 3) return 71; } if (calls != 100) return 72; }
+  { Zh z; if (z.v.f0[0] != 0 || z.v.f0[2] != 0) return 73; }
+  { Zi z; if (z.v.f0[0] != 4 || z.v.f0[1] != 0 || z.v.f0[2] != 0) return 74; }
+  { Zj z; if (z.v.f0.x != 4 || z.v.f0.y != 0) return 75; }
+  { Zk z; if (z.v.f0.k != 2 || z.v.f0.f0.a != 1 || z.v.f0.f0.b != 2) return 76; }
+  { Zl z; if (z.v.f0.k != 2 || z.v.f0.f0.a != 0 || z.v.f0.f0.b != 7) return 77; }
+  { Zm z; if (z.v[0].f0.f0.b != 7 || z.v[1].f0.k != 3 || z.v[1].f0.f0.b != 5) return 78; }
+  { Zn z; if (z.f0.a != 0 || z.f0.b != 7) return 79; }
+  { Zo z; if (z.v.f0.a != 9 || z.v.f0.b != 7) return 80; }
+  }
+  return 42;
+}

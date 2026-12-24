@@ -10534,6 +10534,33 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         fa->type = field_type;
         fa->children.push_back(clone_lvalue_ir(base_lvalue, *elem));
 
+        // The storage build gave the member the value of its default initializer. The clause
+        // replaces it whole: what the clause leaves out has the value of the member's own
+        // initializers or zero ([dcl.init.aggr]/5), as in `T m = {…}`.
+        TypePtr member_leaf = field_type;
+        while (member_leaf && member_leaf->kind == TypeKind::Array) member_leaf = member_leaf->array.elem;
+        if (!slot_is_base && value_ast->kind == NodeKind::InitList
+            && field_idx < cls->field_init_ast.size() && cls->field_init_ast[field_idx]
+            && !(storage_skips_nsdmi && cls->nsdmi_ctor_owned) && member_leaf
+            && member_leaf->kind == TypeKind::Struct && member_leaf->class_def
+            && member_leaf->class_def->is_aggregate() && !class_needs_destruction(member_leaf->class_def)
+            && !type_may_hold_binding(field_type)) {
+            FullExprFrame tried(*this, FrameKind::Speculative);
+            IrNodePtr value = default_member_initializer_value(cls, field_idx, *value_ast);
+            if (value && value->kind != IrKind::Placeholder) {
+                tried.commit();
+                auto store = make_node(IrKind::Assign, *elem);
+                store->type = field_type;
+                store->children.push_back(std::move(fa));
+                store->children.push_back(std::move(value));
+                auto stmt = make_node(IrKind::ExprStmt, *elem);
+                stmt->children.push_back(std::move(store));
+                block.children.push_back(std::move(stmt));
+                continue;
+            }
+            tried.drop();
+        }
+
         // Nested array-field init: `T xs[N]` field with an
         // `InitList` value. Expand element-wise as
         // `Subscript(FieldAccess(v, i), k) = value_ast[k]`
