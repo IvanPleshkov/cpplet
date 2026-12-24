@@ -1,0 +1,45 @@
+// [class.member.lookup]: the member type `D<T>::type` of a class template with
+// several bases is the one its base declares; the same type reached through two
+// bases is one type, and a hidden one is not read.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+struct V { using st = int; struct N { int q; }; enum E { e }; };
+struct K {};
+struct L : virtual V {};
+struct R : virtual V {};
+struct NL : V {};
+struct NR : V {};
+template <class T> struct Tr { using type = T*; };
+template <class T> struct Dia : L, R {};
+template <class T> struct Two : NL, NR {};
+template <class T> struct First : V, K {};
+template <class T> struct Second : K, V {};
+struct X : K, V {};
+template <class T> struct Plain : X {};
+template <class T> struct Dep : K, Tr<T> {};
+template <class T> struct Dep2 : Tr<T>, First<T> {};
+template <class T> struct Own : V, K { using st = char; };
+template <class T> struct Hides : Own<T>, K {};
+
+template <class T> int in_template() {
+    if (!same<typename Dia<T>::st, int>::v) return 1;
+    if (!same<typename Two<T>::st, int>::v) return 2;
+    if (!same<typename Dep<T>::type, T*>::v) return 3;
+    if (!same<typename Dep2<T>::st, int>::v) return 4;
+    if (!same<typename Hides<T>::st, char>::v) return 5;
+    return 0;
+}
+
+int main() {
+    if (!same<Dia<char>::st, int>::v) return 50;
+    if (!same<First<char>::st, int>::v) return 51;
+    if (!same<Second<char>::st, int>::v) return 52;
+    if (!same<Plain<char>::st, int>::v) return 53;
+    if (!same<Dep<char>::type, char*>::v) return 54;
+    if (!same<Dep2<char>::type, char*>::v) return 55;
+    if (same<Hides<char>::st, int>::v) return 56;
+    if (in_template<long>()) return 57;
+    if (!same<Plain<char>::N, V::N>::v || !same<First<char>::E, V::E>::v) return 58;
+    if (!same<Dia<char>::N, V::N>::v) return 59;
+    return 42;
+}

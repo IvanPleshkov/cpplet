@@ -2199,11 +2199,16 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
         // keeps `type` on a BASE. Substitute each base spec with the
         // instance mapping and retry the same reduction against the
         // synthetic `Base<Concrete>::member` shape.
+        std::vector<const Node*> bases;
         for (const auto& m : body_class->children) {
-            if (!m || m->kind != NodeKind::BaseSpec
-                || m->children.empty() || !m->children[0]) {
-                continue;
-            }
+            if (m && m->kind == NodeKind::BaseSpec) bases.push_back(m.get());
+            if (m && m->kind == NodeKind::BaseSpecList)
+                for (const auto& b : m->children)
+                    if (b && b->kind == NodeKind::BaseSpec) bases.push_back(b.get());
+        }
+        NodePtr found;
+        for (const Node* m : bases) {
+            if (m->children.empty() || !m->children[0]) continue;
             SubstitutionResult bs =
                 substitute(*m->children[0], mapping, pack_mapping, st.target_info());
             if (!bs.ok || !bs.tree) continue;
@@ -2218,11 +2223,22 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
             lf->start_loc = leaf.start_loc;
             lf->end_loc = leaf.end_loc;
             qn->children.push_back(std::move(lf));
-            if (NodePtr again = try_reduce_qname_member(*qn, st)) {
-                return again;
-            }
+            NodePtr again = try_reduce_qname_member(*qn, st);
+            // A class or an enumeration nested in a plain base is `Base::N`.
+            const Declaration* base = !again && qn->children[0]->kind == NodeKind::NameRef
+                ? qn->children[0]->resolved_decl : nullptr;
+            if (base && base->kind == DeclKind::Type && !base->is_template && base->introduced_scope)
+                if (const auto* hit = base->introduced_scope->find_direct(leaf.text);
+                    hit && hit->size() == 1 && hit->front()->kind == DeclKind::Type
+                    && !hit->front()->is_template) {
+                    qn->children[1]->resolved_decl = hit->front();
+                    again = std::move(qn);
+                }
+            // Two bases with a member of that name: one type or ambiguous.
+            if (again && found && !types_equal(*again, *found)) return nullptr;
+            if (again) found = std::move(again);
         }
-        return nullptr;
+        return found;
     }
     // c6f1p-k2 — the target is carried OUT of the class: it is
     // spliced where `Head::member` was written (a default template
