@@ -8824,8 +8824,25 @@ void Lowerer::lower_member_initializers() {
                         // One bound by the default member initializer of an
                         // element the list leaves out ends here: nothing
                         // destroys it at the constructor's exit.
-                        for (Variable* v : extend_aggregate_init_reference_temps(*c->field_init_ir[slot]))
-                            if (lw.omitted_element_temps_.count(v)) v->lives_with_declaration = false;
+                        const Variable* lost = nullptr;
+                        for (Variable* v : extend_aggregate_init_reference_temps(*c->field_init_ir[slot])) {
+                            if (lw.omitted_element_temps_.count(v)) {
+                                v->lives_with_declaration = false;
+                                continue;
+                            }
+                            TypePtr e = v->type;
+                            const bool array = e && e->kind == TypeKind::Array;
+                            while (e && e->kind == TypeKind::Array) e = e->array.elem;
+                            if (array && e && e->kind == TypeKind::Struct
+                                && lw.class_needs_destruction(e->class_def))
+                                lost = v;
+                        }
+                        // The elements of a list are destroyed there as well
+                        // ([dcl.init.list]/6), which nothing does: refused.
+                        if (lost)
+                            c->field_init_ir[slot] = lw.hard_placeholder(
+                                src, "default member initializer: the array of an initializer_list "
+                                     "that lives until the constructor exits");
                     }
                     std::vector<Variable*> temps = frame.close();
                     if (temps.empty() || slot >= c->field_init_ir.size()
@@ -8835,6 +8852,11 @@ void Lowerer::lower_member_initializers() {
                     std::vector<Variable*> rev =
                         init_temps_to_destroy(temps, *c->field_init_ir[slot]);
                     if (rev.empty()) return;
+                    // What an omitted element binds outlives the other
+                    // temporaries of its initializer.
+                    std::stable_partition(rev.begin(), rev.end(), [&](Variable* v) {
+                        return !lw.omitted_element_temps_.count(v);
+                    });
                     IrNode* roots[1] = {c->field_init_ir[slot].get()};
                     std::vector<IrNodePtr> dtors =
                         lw.emit_frame_temp_dtors(rev, roots, roots + 1, src);
@@ -9071,7 +9093,10 @@ void Lowerer::lower_member_initializers() {
                 // arithmetic conversion.
                 // (`P b = A{1};` with `A::operator P()`: first, as at a
                 // declared object.)
-                IrNodePtr e = to_rvalue(convert_class_to_class(lower_expr(*ast), field_t, *ast));
+                IrNodePtr e = convert_class_to_class(lower_expr(*ast), field_t, *ast);
+                if (e && field_cls && xvalue_of_temporary(*e))
+                    e = own_aggregate_element(std::move(e), field_t, *ast);
+                e = to_rvalue(std::move(e));
                 // #1914 — a CLASS operand at a SCALAR member (`long m =
                 // S{};` with `operator T()`, `int f = Conv{8};`): the
                 // conversion function runs, as on every other scalar

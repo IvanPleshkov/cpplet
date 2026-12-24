@@ -1,0 +1,69 @@
+// [dcl.init.general]/16.6: an object initialised with an xvalue is constructed
+// from the object that names, a temporary of the expression included, which ends
+// with the full-expression ([class.temporary]/4): two objects, two destructors.
+// `S` has the implicit copy constructor, `P` one of its own. And of the
+// temporaries under a reference to an aggregate the array of a list and what a
+// reference member binds are extended (/6, [dcl.init.list]/6), nothing else. Each
+// line is what g++ and clang++ print.
+#include <initializer_list>
+char lg[200]; int ln = 0;
+void put(char c) { if (ln < 199) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S { int v; ~S() { put('d', v); } };
+struct P {
+    int v;
+    P(int x) : v(x) { put('c', v); }
+    P(const P& o) : v(o.v + 10) { put('p', v); }
+    ~P() { put('e', v); }
+};
+using IS = std::initializer_list<S>;
+using IP = std::initializer_list<P>;
+S make(int k) { return S(k); }
+int val(const S& s) { return s.v; }
+S&& same(S&& s) { return static_cast<S&&>(s); }
+struct L { L(IS) { put('L'); } };
+struct A { S a; S b; };
+struct D { S a = static_cast<S&&>(make(6)); };
+struct Pr { P a; P b; };
+struct AL { S s; IS l[2]; };
+struct RL { const S& r; IS l[2]; };
+S ret() { return static_cast<S&&>(make(5)); }
+void par(S) { put('p'); }
+int one = 1;
+
+int main() {
+    { S x{static_cast<S&&>(make(1))}; put('|'); }                      if (!is("d1 |d1 ")) return 50;
+    { A x{static_cast<S&&>(make(1)), make(2)}; put('|'); }             if (!is("d1 |d2 d1 ")) return 51;
+    { S x[2] = {static_cast<S&&>(make(1)), make(2)}; put('|'); }       if (!is("d1 |d2 d1 ")) return 52;
+    { ret(); put('|'); }                                               if (!is("d5 d5 |")) return 53;
+    { par(static_cast<S&&>(make(1))); put('|'); }                      if (!is("pd1 d1 |")) return 54;
+    { D x; put('|'); }                                                 if (!is("d6 |d6 ")) return 55;
+    { S* p = new S(static_cast<S&&>(make(1))); put('|'); delete p; }   if (!is("d1 |d1 ")) return 56;
+    { S x = one ? static_cast<S&&>(make(1)) : make(2); put('|'); }     if (!is("d1 |d1 ")) return 57;
+    { auto l = [q = static_cast<S&&>(make(1))] {}; put('|'); }         if (!is("d1 |d1 ")) return 58;
+    { try { throw static_cast<S&&>(make(1)); } catch (S&) { put('|'); } }
+    if (!is("d1 |d1 ")) return 59;
+    // An element of an initializer_list.
+    { L x{static_cast<S&&>(make(1)), make(2)}; put('|'); }             if (!is("Ld2 d1 d1 |")) return 60;
+    { L x{S{4}, (static_cast<S&&>(make(3)))}; put('|'); }              if (!is("Ld3 d4 d3 |")) return 61;
+    { L x{same(make(1)), S(same(S{2}))}; put('|'); }                   if (!is("Ld2 d1 d2 d1 |")) return 62;
+    { IS x = {static_cast<S&&>(make(1)), S(same(make(2)))}; put('|'); }
+    if (!is("d2 d1 |d2 d1 ")) return 63;
+    { for (auto& e : {static_cast<S&&>(S{1}), S{2}}) put('v', e.v); put('|'); }
+    if (!is("d1 v1 v2 d2 d1 |")) return 64;
+    // Under a reference to an aggregate.
+    { const auto& [x, y] = Pr{P(1), P(static_cast<P&&>(P(2)))}; put('|'); }
+    if (!is("c1 c2 p12 e2 |e12 e1 ")) return 65;
+    { const P& x = P(static_cast<P&&>(P(2))); put('|'); }              if (!is("c2 p12 e2 |e12 ")) return 66;
+    { AL&& x = AL{S(1), {{S{val(S{2})}}}}; put('|'); }                    if (!is("d2 |d1 d2 ")) return 67;
+    { const AL& x = AL{make(1), {{}, {S(same(S{2})), one ? S{3} : S{4}}}}; put('|'); }
+    if (!is("d2 |d1 d3 d2 ")) return 68;
+    { const RL& x = RL{S(1), {{S{2}, make(val(S{3}))}}}; put('|'); }   if (!is("d3 |d3 d2 d1 ")) return 69;
+    return 42;
+}

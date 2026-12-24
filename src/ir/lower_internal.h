@@ -420,6 +420,12 @@ std::vector<Variable*> reference_bound_temps(const IrNode* init);
 // reference, an `initializer_list`, or something unknown.
 bool type_may_hold_binding(TypePtr t, int depth = 0);
 
+// `static_cast<S&&>(make(1))`, `std::move`-like: the address of a temporary the
+// expression built. An object initialised with it is another object. Behind
+// `peel_forwarded_addrof` or `to_rvalue` it reads as the prvalue itself, to be
+// built in place.
+bool xvalue_of_temporary(const IrNode& e);
+
 // Whether a default member initializer of `c`, or of a class it holds, names
 // `this`: not to be run for a value that has yet to get its place.
 bool default_initializer_names_this(const Class* c, int depth = 0);

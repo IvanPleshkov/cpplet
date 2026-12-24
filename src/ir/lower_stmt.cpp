@@ -4240,9 +4240,15 @@ static bool not_an_object(TypePtr t) {
 }
 
 // The array of the `std::initializer_list` that `block` builds from `{…}`:
-// a temporary the block declares ([dcl.init.list]/6). False when there is none.
+// a temporary the block declares ([dcl.init.list]/6). False when there is none,
+// unless the list is an empty one, built by its default constructor.
 static bool list_arrays_of(const IrNode& block, std::vector<Variable*>& out) {
-    bool found = false;
+    bool found = block.children.size() == 2 && block.children[0]
+        && block.children[0]->kind == IrKind::ExprStmt && !block.children[0]->children.empty()
+        && block.children[0]->children[0]
+        && block.children[0]->children[0]->kind == IrKind::Construct
+        && block.children[0]->children[0]->callee
+        && result_lend::construct_arg_count(*block.children[0]->children[0]) == 0;
     for (const auto& c : block.children)
         if (c && c->kind == IrKind::VarDecl && c->var_ref && c->var_ref->is_temp && c->var_ref->type
             && c->var_ref->type->kind == TypeKind::Array) {
@@ -4394,9 +4400,10 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
 // out of their storage: the temporaries among them are bound to its
 // parameters and end with the full-expression ([class.temporary]/6.9). A
 // copy or move constructor's source may be the object the source program
-// has only one of, a copy the IR did not elide, but not a source of a derived
-// class (`B(D(3))`) or a member or an element (`B(W{…}.b)`), which is an object
-// of its own ([dcl.init.general]/16.6.1).
+// has only one of, a copy the IR did not elide, which matters where that object
+// holds a binding: what it is bound to lives on with the copy. Not a source of a
+// derived class (`B(D(3))`) or a member or an element (`B(W{…}.b)`), which is an
+// object of its own ([dcl.init.general]/16.6.1).
 static bool is_constructor_call(const IrNode& n) {
     return n.kind == IrKind::Call && n.callee && n.callee->is_constructor && !n.children.empty();
 }
@@ -4408,7 +4415,8 @@ static bool constructs_from_another_object(const IrNode& construct) {
     if (p && p->kind == TypeKind::Reference) p = p->pointee;
     if (!p) return false;
     if (p->kind != TypeKind::Struct
-        || (p->class_def && f->owning_class && p->class_def != f->owning_class))
+        || (p->class_def && f->owning_class && p->class_def != f->owning_class)
+        || !type_may_hold_binding(p))
         return true;
     const IrNode* arg = !call ? result_lend::construct_arg(construct, 0)
                               : construct.children.size() > 1 ? construct.children[1].get() : nullptr;

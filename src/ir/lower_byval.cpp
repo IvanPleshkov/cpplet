@@ -1514,6 +1514,13 @@ Variable* prvalue_slot_built_in_place(const IrNode& raw, TypePtr target) {
 
 }  // namespace
 
+// Contract in lower_internal.h.
+bool xvalue_of_temporary(const IrNode& e) {
+    return e.kind == IrKind::UnaryOp && e.un_op == UnOp::AddrOf && e.type
+        && e.type->kind == TypeKind::Reference && !e.children.empty() && e.children[0]
+        && classify_arg(*e.children[0]) == ArgShape::Prvalue;
+}
+
 // ---------------------------------------------------------------------
 // #1050 B2 — the one funnel. See lower_internal.h for the vocabulary.
 // Reading order below IS the D2 table: is this a class slot at all →
@@ -1795,7 +1802,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // Carry what the peel took off, past both peel points and past
     // `slice_to_base_subobject`, and let it decide the category.
     TypePtr peeled_ref_t = nullptr;   // `TypePtr` is a RAW pointer
-    if (tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
+    // The slot is another object, constructed from the one named.
+    const bool names_temporary = xvalue_of_temporary(*raw);
+    if (tr.peel_early && !names_temporary) peel_forwarded_addrof(raw, &peeled_ref_t);
     // #475 at a by-value parameter, #1013 at an aggregate element: a
     // DERIVED argument at a base-class slot narrows to its base
     // subobject FIRST, so the copy below sees a real `cls` object.
@@ -2038,7 +2047,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
-    if (!tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
+    if (!tr.peel_early && !names_temporary) peel_forwarded_addrof(raw, &peeled_ref_t);
     // #1050 B5 — under a NAMED slot, an untyped value that elided
     // nothing declines back to the declaration's own tail (C5's rule:
     // the `Yes` half only is armed; an untyped operand is producer debt).
@@ -3263,6 +3272,7 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
             auto mat = make_node(IrKind::Materialize, src);
             mat->var_ref = copy;
             mat->type = param_t;
+            peel_forwarded_addrof(arg);
             mat->children.push_back(to_rvalue(std::move(arg)));
             return mat;
         }
