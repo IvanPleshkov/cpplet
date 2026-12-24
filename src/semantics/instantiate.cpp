@@ -7747,7 +7747,12 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // #2171 (N1) — a class template-id the reduction produced is keyed
     // by the VALUES its non-type arguments evaluate to (the pick's).
     if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
-    if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) return nullptr;
+    if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) {
+        // #1720 — `Wrap<id_t<long>>`: the arguments name aliases of their own.
+        if (sub.tree->kind != NodeKind::TemplateId || sub.tree->children.size() < 2) return nullptr;
+        for (auto& a : sub.tree->children[1]->children) reduce_inferred_alias_ids(a, st);
+        if (!tree_is_fully_reduced(*sub.tree)) return nullptr;
+    }
     if (!key.empty() && g_undecided_alias_picks == undecided_before && !g_alias_tid_depth_cut
         && st.reduced_alias_ids_instances == registry->entries().size())
         st.reduced_alias_ids.emplace(std::move(key), deep_copy(*sub.tree));

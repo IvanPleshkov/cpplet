@@ -1,0 +1,40 @@
+// #1720: `wrap_t<T>` for `Wrap<id_t<T>>` as the type of an expression in a `decltype`.
+template<class T> T&& dv() noexcept;
+template<class T> struct id { using type = T; };
+template<class T> using id_t = typename id<T>::type;
+template<class T> struct Wrap {
+    T* p;
+    T& operator*() const { return *p; }
+    T& get() const { return *p; }
+    T& operator[](int) const { return *p; }
+};
+template<class T> using wrap_t = Wrap<id_t<T>>;
+template<class T> using deep_t = Wrap<id_t<id_t<typename id<T>::type>>>;
+template<class A, class B> struct Two { A a; B b; A& first() { return a; } };
+template<class A, class B> using two_t = Two<id_t<A>, Wrap<id_t<B>>>;
+template<class T> struct M {
+    Wrap<T> w;
+    decltype(*dv<wrap_t<T>&>()) star() const { return *w; }
+    decltype(dv<wrap_t<T>&>().get()) get() const { return *w; }
+    decltype(dv<wrap_t<T>>()[0]) at() const { return *w; }
+    decltype(*dv<deep_t<T>&>()) deep() const { return *w; }
+    decltype(*dv<two_t<char, T>&>().b) two() const { return *w; }
+};
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct Cnt { static int n; };
+template<class T> int Cnt<T>::n = 0;
+int main() {
+    long L = 1;
+    M<long> m{Wrap<long>{&L}};
+    m.star() = 5; if (L != 5) return 50;
+    m.get() = 6; if (L != 6) return 51;
+    m.at() = 7; if (L != 7) return 52;
+    m.deep() = 8; if (L != 8) return 53;
+    m.two() = 9; if (L != 9) return 54;
+    if (!same<wrap_t<int>, Wrap<int>>::v || !same<two_t<int, char>, Two<int, Wrap<char>>>::v) return 55;
+    Cnt<deep_t<short>>::n = 3;
+    if (Cnt<Wrap<short>>::n != 3) return 56;
+    if (!same<decltype(dv<two_t<int, char>&>().first()), int&>::v) return 57;
+    return 42;
+}
