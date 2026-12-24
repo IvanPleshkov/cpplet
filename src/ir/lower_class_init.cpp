@@ -6033,7 +6033,9 @@ SemanticBindingVeto Lowerer::binding_veto(
         TypePtr t = ir ? ir->type
             : (types && k < types->size() ? (*types)[k] : TypePtr{});
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (t) {
+        if (t && t->member_of) {
+            shape.kind = IrOperandShape::Kind::MemberPointer;
+        } else if (t) {
             switch (t->kind) {
             case TypeKind::Struct:
                 if (t->class_def && t->class_def->ast_back) {

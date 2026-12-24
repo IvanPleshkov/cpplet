@@ -472,7 +472,7 @@ const char* call_braced_initialization_error(SymbolTable& st,
 // `IrOperandShape` is the shape of the LOWERED operand the caller will
 // pass: its class's ClassDecl, or its scalar kind.
 struct IrOperandShape {
-    enum class Kind { Unknown, Class, Integer, Bool, Floating, Pointer };
+    enum class Kind { Unknown, Class, Integer, Bool, Floating, Pointer, MemberPointer };
     Kind kind = Kind::Unknown;
     const Node* class_ast = nullptr;   // Kind::Class: the class's ClassDecl
 };

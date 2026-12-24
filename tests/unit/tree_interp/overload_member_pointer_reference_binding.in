@@ -1,0 +1,104 @@
+// A pointer to member converted to one of a derived class ([conv.mem]) is
+// a new value: `int B::*&` cannot bind it, `int B::*&&` can, from an
+// lvalue too ([dcl.init.ref]/5). Of two conversions to one class the one
+// that adds fewer qualifiers is better ([over.ics.rank]/3.2.5).
+struct A { int a = 1; void m() {} };
+struct B : A {};
+struct C : B {};
+template<class T> struct TB { int n = 1; void tm() {} };
+struct T1 : TB<int> {};
+struct T2 : T1 {};
+
+int l(int B::*&) { return 1; }
+int l(bool) { return 2; }
+int e(int B::*&) { return 1; }
+int e(...) { return 2; }
+int n(int B::*&) { return 1; }
+int n(int C::*) { return 2; }
+int r(int C::*) { return 1; }
+int r(int B::*&&) { return 2; }
+int c(int B::* const&) { return 1; }
+int c(int B::*&&) { return 2; }
+int fn(void (B::*&)()) { return 1; }
+int fn(void (C::*)()) { return 2; }
+int fr(void (B::* const&)()) { return 1; }
+int fr(void (B::*&&)()) { return 2; }
+
+int l(int T1::*&, int) { return 1; }
+int l(bool, int) { return 2; }
+int e(int T1::*&, int) { return 1; }
+int tr(int T2::*) { return 1; }
+int tr(int T1::*&&) { return 2; }
+int tc(int T2::* const&) { return 1; }
+int tc(int T1::*&&) { return 2; }
+int tq(const int T1::*) { return 1; }
+int tq(int T1::*&&) { return 2; }
+int tf(void (T1::*&)()) { return 1; }
+int tf(void (T2::*)()) { return 2; }
+
+int q(const int B::*) { return 1; }
+int q(int B::*) { return 2; }
+int w(const volatile int B::*) { return 1; }
+int w(const int B::*) { return 2; }
+int k(const int B::*) { return 1; }
+int k(int C::*) { return 2; }
+int p(const int T1::*) { return 1; }
+int p(int T1::* const&) { return 2; }
+int x(const int B::*&&) { return 1; }
+int x(int B::* const&) { return 2; }
+
+// The same class: the binding is direct where no qualifier is added.
+int s(int A::*&) { return 1; }
+int s(...) { return 2; }
+int sr(int A::*&&) { return 1; }
+int sr(...) { return 2; }
+int sq(const int A::*&) { return 1; }
+int sq(...) { return 2; }
+int sc(const int A::* const&) { return 1; }
+int sc(...) { return 2; }
+
+struct Q {
+    int g;
+    Q(int B::*&) : g(1) {}
+    Q(bool) : g(2) {}
+};
+struct R {
+    int g;
+    R(int C::*) : g(1) {}
+    R(int B::*&&) : g(2) {}
+};
+
+int main() {
+    int A::* ma = &A::a;
+    void (A::*mm)() = &A::m;
+    int TB<int>::* mt = &TB<int>::n;
+    void (TB<int>::*mu)() = &TB<int>::tm;
+    if (l(ma) != 2) return 50;
+    if (e(ma) != 2) return 51;
+    if (n(ma) != 2) return 52;
+    if (r(ma) != 2) return 53;
+    if (c(ma) != 2) return 54;
+    if (fn(mm) != 2) return 55;
+    if (fr(mm) != 2) return 56;
+    if (l(mt, 0) != 2) return 57;
+    if (e(mt, 0) != 2) return 58;
+    if (tr(mt) != 2) return 59;
+    if (tc(mt) != 2) return 60;
+    if (tq(mt) != 2) return 61;
+    if (tf(mu) != 2) return 62;
+    if (q(ma) != 2) return 63;
+    if (q(&A::a) != 2) return 64;
+    if (w(ma) != 2) return 65;
+    if (k(ma) != 1) return 66;
+    if (p(&TB<int>::n) != 2) return 67;
+    if (x(ma) != 2) return 74;
+    if (s(ma) != 1) return 68;
+    if (sr(ma) != 2) return 69;
+    if (sq(ma) != 2) return 70;
+    if (sc(ma) != 1) return 71;
+    Q o(ma);
+    if (o.g != 2) return 72;
+    R z(ma);
+    if (z.g != 2) return 73;
+    return 42;
+}

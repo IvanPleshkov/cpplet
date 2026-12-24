@@ -1824,6 +1824,15 @@ bool is_concrete_referent(const Node& t) {
         && x->children[0]) {
         return is_concrete_referent(*x->children[0]);
     }
+    if (x->kind == NodeKind::MemberPointerType && x->children.size() == 2
+        && x->children[0] && x->children[1]) {
+        const Node* member = ast_helpers::peel_cv(x->children[0].get());
+        const bool compound = member->kind == NodeKind::FunctionType
+            || member->kind == NodeKind::ArrayType;
+        return is_concrete_referent(*x->children[1])
+            && (compound ? !tree_has_dependent_name_ref(*member)
+                         : is_concrete_referent(*member));
+    }
     // #1385 — a class-template SPECIALISATION is as concrete a referent
     // as a plain class once its arguments are, and [dcl.init.ref]/5
     // applies to it identically: `const vector<int>` must not bind
@@ -2093,6 +2102,28 @@ RefBinding classify_reference_binding(const Node& arg_type,
         if (x->kind == NodeKind::PointerType && y->kind == NodeKind::PointerType
             && !x->children.empty() && !y->children.empty()
             && x->children[0] && y->children[0]) {
+            x = peel_cv(x->children[0].get(), cv2);
+            y = peel_cv(y->children[0].get(), cv1);
+            if (!x || !y) return RefBinding::Unknown;
+            ++level;
+            continue;
+        }
+        if (x->kind == NodeKind::MemberPointerType && y->kind == NodeKind::MemberPointerType
+            && x->children.size() == 2 && y->children.size() == 2) {
+            const Declaration* const xc =
+                class_instance_for_type(*x->children[1], st, scope, st.instance_registry());
+            const Declaration* const yc =
+                class_instance_for_type(*y->children[1], st, param_scope ? param_scope : scope,
+                                        st.instance_registry());
+            if (!xc || !yc) return RefBinding::Unknown;
+            if (xc != yc) {
+                // [conv.qual]/2: members of two classes are never similar;
+                // `int B::*` from an `int A::*` is a new value.
+                if (level > 1) break;
+                return conversion_rank(*x, *y, st, scope, param_scope, /*allow_udc=*/false,
+                                       refbind::Category::Unknown) == kRankConversion
+                           ? RefBinding::Unrelated : RefBinding::Unknown;
+            }
             x = peel_cv(x->children[0].get(), cv2);
             y = peel_cv(y->children[0].get(), cv1);
             if (!x || !y) return RefBinding::Unknown;
@@ -9767,6 +9798,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         const Declaration* from = nullptr;
         const Declaration* to = nullptr;
         bool member = false;   // a pointer-to-member conversion (reversed)
+        unsigned member_cv = 0;   // and the cv of the member type it leads to
         // A reference binding: +1 an rvalue reference, -1 an lvalue one,
         // and whether the argument is an rvalue — what /3.2.3 compares
         // when the two classes are unrelated.
@@ -9842,6 +9874,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 bc.to = class_of(pt->children[1].get(), owner);
                 bc.from = class_of(at->children[1].get(), scope);
                 bc.member = true;
+                bc.member_cv = top_cv_quals(*pt->children[0]);
             } else {
                 bc.to = class_of(pt, owner);
                 bc.from = class_of(at, scope);
@@ -10066,6 +10099,20 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                     if (ca.rvalue_arg) return ca.ref > cb.ref ? -1 : 1;
                     return 0;
                 }
+            }
+        }
+        // [over.ics.rank]/3.2.5: of two conversions to a member of one class
+        // the one that adds fewer qualifiers is better, whatever references
+        // bind the results (g++ and clang compare this before /3.2.3).
+        if (!base_conversions[a].empty() && !base_conversions[b].empty()) {
+            const BaseConversion& ca = base_conversions[a][pos];
+            const BaseConversion& cb = base_conversions[b][pos];
+            if (ca.member && cb.member && ca.to && ca.to == cb.to && ca.from == cb.from
+                && ca.member_cv != cb.member_cv) {
+                reference_comparison_refined = true;
+                if ((ca.member_cv & ~cb.member_cv) == 0) return -1;
+                if ((cb.member_cv & ~ca.member_cv) == 0) return 1;
+                return 0;
             }
         }
         const bool both_user = x == kRankUserConversion && y == kRankUserConversion;
@@ -16834,6 +16881,9 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         // #2593 — a `nullptr` operand lowers to a pointer (`Pointer(Void)`,
         // #1314) and the ranker types it `BuiltinType(Nullptr)`.
         agrees = x->kind == NodeKind::PointerType || kw == KeywordId::Nullptr;
+        break;
+    case IrOperandShape::Kind::MemberPointer:
+        agrees = x->kind == NodeKind::MemberPointerType;
         break;
     case IrOperandShape::Kind::Unknown:
         break;
