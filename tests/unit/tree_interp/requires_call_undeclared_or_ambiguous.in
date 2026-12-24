@@ -1,0 +1,83 @@
+// [expr.prim.req.simple]: a requirement that calls a name nothing declares, or whose call
+// is ambiguous, is not satisfied.
+struct Any { template <class T> Any(const T&) {} };
+struct ToU { operator unsigned() const { return 1; } };
+struct ToUT { operator unsigned() const { return 1; } template <class T> ToUT(T&) {} };
+struct Plain {}; struct ToP { operator Plain() const { return {}; } };
+
+// Nothing is named `nowhere`; `hidden` and `fr` are found by the arguments alone.
+namespace n { struct X {}; void hidden(X); struct Y { friend void fr(Y) {} }; }
+template <class T> concept No = requires(T&& t) { nowhere(static_cast<T&&>(t)); };
+template <class T> concept NoP = requires(T t) { nowhere((t)); };
+template <class T> concept NoT = requires(T t) { nowhere<int>(t, 1); };
+template <class T> concept Hid = requires(T t) { hidden(t); };
+template <class T> concept Fr = requires(T t) { fr(t); };
+
+// Names that are declared, but by no function: a parameter, a type, a member of a base.
+struct Fn { int operator()(int) const { return 1; } };
+template <class F, class T> int tr(F fn, T t) requires requires { fn(t); } { return 1; }
+template <class F, class T> int tr(F, T) { return 2; }
+template <class F, class T> auto dr(F fn, T t) -> decltype(fn(t)) { return fn(t); }
+int dr(...) { return 2; }
+template <class F, class T> int in(F fn, T t) { if constexpr (requires { fn(t); }) return 1; else return 2; }
+template <class T> int loc(T t) { auto l = [](int x) { return x; }; if constexpr (requires { l(t); }) return 1; else return 2; }
+template <class T> concept Ty = requires(T t) { T(t); int(t); };
+template <class T> struct Bx { Bx(T) {} };
+template <template <class> class C, class T> concept Tt = requires(T t) { C<T>(t); };
+template <class T> concept Ct = requires(T t) { Bx(t); };
+template <class T> concept Bi = requires(T t) { __builtin_expect(t, 1); };
+struct Inb { static int inb(int) { return 0; } };
+struct Drv : Inb { template <class U> static constexpr bool ok = requires(U u) { inb(u); }; };
+
+// Two functions no rule orders.
+namespace a { struct Z {}; int f(Any) { return 1; } int f(Any&&) { return 2; } int g(Any) { return 1; } int g(Any&&, int = 0) { return 2; } }
+namespace b { struct Z { operator int() const { return 1; } }; int f(Any) { return 1; } int f(const Any&) { return 2; } int f(Any&) = delete;
+              struct K {}; int f(K) { return 1; } int f(const K&) { return 2; } }
+template <class T> concept Af = requires(T&& t) { a::f(static_cast<T&&>(t)); };
+template <class T> concept Bf = requires(T&& t) { b::f(static_cast<T&&>(t)); };
+template <class T> int p(const T&) requires requires(T t) { t + 1; } { return 1; }
+template <class T> int p(T) { return 2; }
+template <class T> int q(const T&) requires (sizeof(T) > 100) { return 1; }
+template <class T> int q(T) { return 2; }
+template <class T> int r(T) { return 1; }
+template <class T> int r(T&&) requires requires(T t) { t + 1; } { return 2; }
+template <class T> int s(const T&) requires requires(T t) { t + 1; } { return 1; }
+template <class T> int s(const T&) { return 2; }
+template <class T> concept Pc = requires(T&& t) { p(static_cast<T&&>(t)); };
+template <class T> concept Qc = requires(T&& t) { q(static_cast<T&&>(t)); };
+template <class T> concept Rc = requires(T&& t) { r(static_cast<T&&>(t)); };
+template <class T> concept Sc = requires(T&& t) { s(static_cast<T&&>(t)); };
+
+// The result of a conversion function is no null pointer constant.
+int u1(const void* const&) { return 1; } int u2(decltype(nullptr)) { return 1; } int u3(const decltype(nullptr)&&) { return 1; }
+int u4(int* const&) { return 1; } int u5(const long&) { return 1; }
+template <class T> concept U1 = requires(T t) { u1(t); };
+template <class T> concept U2 = requires(T t) { u2(t); };
+template <class T> concept U3 = requires(T t) { u3(t); };
+template <class T> concept U4 = requires(T t) { u4(t); };
+template <class T> concept U5 = requires(T t) { u5(t); };
+
+int main() {
+    if (No<int> || No<n::X> || No<Plain&> || NoP<int> || NoP<const char*>) return 50;
+    if (NoT<int> || NoT<n::X>) return 51;
+    if (!Hid<n::X> || !Hid<const n::X&> || Hid<int> || Hid<n::Y> || Hid<Plain>) return 52;
+    if (!Fr<n::Y> || !Fr<n::Y&> || Fr<int> || Fr<n::X>) return 53;
+    if (tr(Fn{}, 1) != 1 || tr(1, 1) != 2) return 54;
+    if (dr(Fn{}, 1) != 1) return 55;
+    if (in(Fn{}, 1) != 1 || in(1, 1) != 2) return 56;
+    if (loc(1) != 1 || loc(n::X{}) != 2) return 57;
+    if (!Ty<int> || !Tt<Bx, int> || !Ct<int> || !Bi<int>) return 58;
+    if (!Drv::ok<int> || Drv::ok<Plain>) return 59;
+    if (Af<a::Z> || Af<int> || Af<int&>) return 60;
+    if (Bf<b::Z> || Bf<int> || Bf<b::K>) return 61;
+    if (Pc<int> || Pc<int&> || Pc<const char*&>) return 62;
+    if (!Pc<Plain>) return 63;                    // the constraint leaves one
+    if (!Qc<int> || !Qc<Plain&>) return 64;
+    if (Rc<int> || Rc<int&>) return 65;
+    if (!Sc<int> || !Sc<Plain>) return 66;         // one signature: the constrained one
+    if (U1<ToU> || U1<ToUT> || U1<ToP> || U1<int> || !U1<int*>) return 67;
+    if (U2<ToU> || U2<ToUT> || U3<ToU> || U3<ToUT> || !U2<decltype(nullptr)>) return 68;
+    if (U4<ToU> || U4<ToUT> || U4<ToP> || !U4<int*>) return 69;
+    if (!U5<ToU> || !U5<ToUT> || U5<ToP> || U5<int*>) return 70;
+    return 42;
+}
