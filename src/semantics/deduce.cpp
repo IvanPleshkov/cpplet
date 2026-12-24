@@ -11785,13 +11785,16 @@ struct ExplicitPacksScope {
 bool bind_deduced_pack(SubstitutionPackMap& packs, std::string_view name,
                        const std::vector<const Node*>& elements, bool in_call,
                        const target::TargetInfo& ti) {
-    const auto given = t_explicit_packs ? t_explicit_packs->find(name) : SubstitutionPackMap::const_iterator{};
-    const bool is_explicit = in_call && t_explicit_packs && given != t_explicit_packs->end();
-    const std::size_t first = is_explicit ? given->second.size() : 0;
+    const std::vector<const Node*>* given = nullptr;   // the explicit elements
+    if (in_call && t_explicit_packs) {
+        const auto e = t_explicit_packs->find(name);
+        if (e != t_explicit_packs->end()) given = &e->second;
+    }
+    const std::size_t first = given ? given->size() : 0;
     const auto [it, fresh] = packs.emplace(name, elements);
     if (fresh) return true;
     std::vector<const Node*>& bound = it->second;
-    if (is_explicit && bound.size() == first) {
+    if (given && bound.size() == first) {
         bound.insert(bound.end(), elements.begin(), elements.end());
         return true;
     }
