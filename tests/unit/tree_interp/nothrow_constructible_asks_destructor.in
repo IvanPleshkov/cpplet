@@ -1,0 +1,28 @@
+// [meta.unary.prop]/9: the variable `T t(args...);` is destroyed, so a destructor that may throw
+// or is deleted answers for `__is_nothrow_constructible`; a reference is not destroyed.
+struct D1 { D1() = default; ~D1() noexcept(false) {} };
+struct Dt { ~Dt() noexcept(false) {} };
+struct D2 : Dt { D2() = default; };
+struct D3 { D3() = default; Dt d; };
+struct Del { ~Del() = delete; };
+struct D4 { D4() = default; Dt d[2]; };
+struct D5 { ~D5() noexcept(false) {} };
+struct D6 { D6() noexcept {} ~D6() noexcept(false) {} };
+struct D7 { D7() = default; ~D7() {} int x = 1; };
+struct D8 : Dt { };
+#define NC(T) __is_nothrow_constructible(T)
+int main() {
+  if (NC(D1)) return 50;
+  if (NC(D2)) return 51;
+  if (NC(D3)) return 52;
+  if (NC(D4)) return 53;
+  if (NC(D5)) return 54;
+  if (NC(D6)) return 55;
+  if (!NC(D7)) return 56;
+  if (NC(D8)) return 57;
+  if (NC(Del)) return 58;
+  if (__is_nothrow_constructible(D6, const D6&)) return 59;
+  if (!__is_nothrow_constructible(D1&, D1&)) return 60;
+  if (noexcept(D1())) return 61;
+  return 42;
+}

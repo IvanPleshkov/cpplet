@@ -5495,6 +5495,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (constructor == false) return make_bool_lit(false, call);
         }
+        // The variable `T t(args...);` is destroyed too ([meta.unary.prop]/9).
+        if (!undecided && value && nothrow) {
+            const std::optional<bool> destroys =
+                type_nothrow_destructible(*target, st, enclosing_scope, 0, false);
+            if (destroys == false) return make_bool_lit(false, call);
+            if (!destroys && !t_final_fold) return nullptr;
+        }
         return undecided ? nullptr : make_bool_lit(value, call);
     }
     // #2872 / #780 — [meta.rel]: whether INVOKE(declval<Fn>(),
