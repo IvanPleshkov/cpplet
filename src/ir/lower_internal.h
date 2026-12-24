@@ -2680,7 +2680,7 @@ private:
     // node carrying the call-side argument children (an `InitList` for
     // `A a{4, 5}`, an `ArgList` for `A a(4, 5)`).
     // Pick a constructor whose first non-default param has IR
-    // type `Struct(initializer_list<E>)`. Returns the ctor and
+    // type `Struct(initializer_list<E>)` or a reference to it. Returns the ctor and
     // sets `out_il_cls` to the initializer_list class instance
     // (so callers can find its `begin_` / `size_` fields). Multi-
     // param IL ctors are allowed if the trailing params have
@@ -2690,6 +2690,7 @@ private:
     // pairing this with a hand-picked subset of the remaining checks
     // is exactly what made the four list-init sites disagree (#860).
     Function* pick_il_constructor(Class* cls, Class*& out_il_cls);
+    IrNodePtr pass_list_object(IrNodePtr list, const Function& ctor, const Node& src);
 
     // #853 — the element half of [over.match.list]/1 that
     // `pick_il_constructor` deliberately skips: can every element of

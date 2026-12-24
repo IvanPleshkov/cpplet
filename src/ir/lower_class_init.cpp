@@ -2137,8 +2137,11 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
         if (m->params.size() < 2) continue;  // [this, il, …]
         Variable* il_param = m->params[1].get();
         if (!il_param || !il_param->type) continue;
-        if (il_param->type->kind != TypeKind::Struct) continue;
-        Class* il_c = il_param->type->class_def;
+        // [dcl.init.list]/2 — "or a reference to" one.
+        const TypePtr il_t = il_param->type->kind == TypeKind::Reference
+            ? il_param->type->pointee : il_param->type;
+        if (!il_t || il_t->kind != TypeKind::Struct) continue;
+        Class* il_c = il_t->class_def;
         if (!il_c) continue;
         if (!callable_select::is_initializer_list_type(il_param->type)) continue;
         // #3034 — [over.match.list]/1.1: the initializer-list
@@ -2153,6 +2156,18 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
         out_il_cls = il_c;
     }
     return match;
+}
+
+// The object an `initializer_list` constructor is called with, as its first
+// parameter takes it: a value, or the address of the object (a reference).
+IrNodePtr Lowerer::pass_list_object(IrNodePtr list, const Function& ctor,
+                                    const Node& src) {
+    const TypePtr pt = ctor.params.size() > 1 && ctor.params[1]
+        ? ctor.params[1]->type : nullptr;
+    if (pt && pt->kind == TypeKind::Reference)
+        return bind_ref(std::move(list), pt, src, RefBind::Initialise,
+                        /*dest_type_ast=*/nullptr);
+    return to_rvalue(std::move(list));
 }
 
 // See declaration in lower_internal.h.
@@ -2843,10 +2858,7 @@ IrNodePtr Lowerer::build_global_il_ctor_construct(
     cn->callee = il_ctor;
     cn->var_ref = tmp;
     cn->type = target_type;
-    // `pick_il_constructor` only ever accepts a BY-VALUE
-    // `initializer_list<E>` param, so `to_rvalue` is always the right
-    // binding — same as `build_il_ctor_call_block`'s Call.
-    cn->children.push_back(to_rvalue(std::move(il_obj)));
+    cn->children.push_back(pass_list_object(std::move(il_obj), *il_ctor, init_list));
     append_ctor_default_args(*cn, *il_ctor, 1);
     return cn;
 }
@@ -2882,10 +2894,7 @@ IrNodePtr Lowerer::build_il_ctor_construct_expr(TypePtr target_type,
     cn->callee = il_ctor;
     cn->var_ref = tmp;
     cn->type = target_type;
-    // `pick_il_constructor` only ever accepts a BY-VALUE
-    // `initializer_list<E>` param — same binding as the two builders
-    // above.
-    cn->children.push_back(to_rvalue(std::move(il_obj)));
+    cn->children.push_back(pass_list_object(std::move(il_obj), *il_ctor, init_list));
     append_ctor_default_args(*cn, *il_ctor, 1);
     return cn;
 }
@@ -3159,7 +3168,7 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
         call->callee = ctor;
         call->type = ctor->return_type;
         call->children.push_back(std::move(this_addr));
-        call->children.push_back(to_rvalue(std::move(il_vr)));
+        call->children.push_back(pass_list_object(std::move(il_vr), *ctor, init_list));
         append_ctor_default_args(*call, *ctor, 1);
         auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
         stmt->children.push_back(std::move(call));
@@ -3209,11 +3218,7 @@ IrNodePtr Lowerer::build_il_new_block(const Node& n, IrNodePtr& new_node,
     // consume.
     new_node->int_value = mode;
     new_node->callee = il_ctor;
-    // `pick_il_constructor` only ever accepts a BY-VALUE
-    // `initializer_list<E>` param (it requires `TypeKind::Struct`),
-    // so `to_rvalue` is always the right binding here — same as
-    // `build_il_ctor_call_block`'s Call.
-    new_node->children.push_back(to_rvalue(std::move(il_lvalue)));
+    new_node->children.push_back(pass_list_object(std::move(il_lvalue), *il_ctor, init_list));
     append_ctor_default_args(*new_node, *il_ctor, 1);
     // #689 — a class-scope `operator new` still owns the storage.
     // A no-op for the placement mode, which allocates nothing.
@@ -9243,7 +9248,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                 call->callee = il_ctor;
                 call->type = il_ctor->return_type;
                 call->children.push_back(std::move(this_addr));
-                call->children.push_back(to_rvalue(std::move(il_arg)));
+                call->children.push_back(pass_list_object(std::move(il_arg), *il_ctor, init_list));
                 append_ctor_default_args(*call, *il_ctor, 1);
                 auto stmt = make_node(IrKind::ExprStmt, init_list);
                 stmt->children.push_back(std::move(call));

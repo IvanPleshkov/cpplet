@@ -1,0 +1,27 @@
+// [dcl.init.list]/2: a constructor whose first parameter is a reference to an
+// `initializer_list` is an initializer-list constructor too ([over.match.list]/1.1).
+#include <initializer_list>
+struct S { int v; S(int x) : v(x) {} S(const S& o) : v(o.v) {} };
+using IL = std::initializer_list<S>;
+struct Y { int n; Y(const IL& l) : n(0) { for (const S& s : l) n += s.v; } };
+struct Z { int n; Z(std::initializer_list<int>&& l, int k = 7) : n(k) { for (int s : l) n += s; } };
+struct M { Y y{1, 2}; Z z; M() : z{3, 4} {} };
+Y g{1, 2, 3}; Z h = {1, 2};
+int f(Y v) { return v.n; }
+Y r() { return {4, 5}; }
+int main() {
+    if (g.n != 6) return 50;
+    if (h.n != 10) return 51;
+    Y a{1, 2}; if (a.n != 3) return 53;
+    Z b = {1, 2}; if (b.n != 10) return 54;
+    if (f({1, 2, 3}) != 6) return 55;
+    if (Y{1, 2}.n != 3) return 56;
+    Y* p = new Y{1, 2}; if (p->n != 3) return 57; delete p;
+    Y c[2] = {{1, 2}, {1, 2, 3}}; if (c[0].n != 3 || c[1].n != 6) return 58;
+    M m; if (m.y.n != 3 || m.z.n != 14) return 59;
+    if (r().n != 9) return 60;
+    Y one{S(5)}; if (one.n != 5) return 61;
+    IL l{S(1), S(4)}; Y t(l); if (t.n != 5) return 62;
+    Y e{}; if (e.n != 0) return 63;
+    return 42;
+}
