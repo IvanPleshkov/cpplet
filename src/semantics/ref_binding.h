@@ -76,6 +76,7 @@ enum class Reason {
     VolatileLrefFromRvalue,// an rvalue to `[const] volatile T&` (/5.2)
     RelatedLvalueToRref,   // related lvalue to `T&&` (/5.4.4)
     LvalueToRref,          // compatible lvalue to `T&&` (/5.4.4)     [soft]
+    ConvertedLvalueToRref, // what a conversion function returns, to `T&&` (/5.4.1)
                            //   — the same class, or (S3) a base of it
     RvalueToNonConstLref,  // proven rvalue to a non-const `T&` (/5.2) [soft]
     ArrayExtent,           // two known, different array extents

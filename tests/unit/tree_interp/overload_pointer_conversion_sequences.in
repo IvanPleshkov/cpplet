@@ -1,0 +1,86 @@
+// [over.ics.rank]/3.2 and /4 for an argument that is a pointer, an array, a
+// function or a string literal: which parameters it converts to, which of two is
+// the better one.
+using F = int (*)(int);
+using IP = int*;
+int fn(int a) { return a; }
+F gfp = fn;
+int gi = 1;
+const int gci = 2;
+char gc = 'c';
+int ga[3];
+const int gca[3] = {1, 2, 3};
+int grid[2][3];
+struct A {};
+struct B : A {};
+struct D : B {};
+D gd;
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+namespace n1 { int f(const void*) { return 1; } int f(void*) { return 2; } }
+namespace n2 { int f(const void*) { return 1; } int f(const void*&&) { return 2; } int f(void*) { return 3; } }
+namespace n3 { int f(const F&) { return 1; } int f(F&&) { return 2; } }
+namespace n4 { int f(F&) { return 1; } int f(F) { return 2; } }
+namespace n5 { int f(F&) { return 1; } int f(int (&)(int)) { return 2; } }
+namespace n6 { int f(F&) { return 1; } int f(bool) { return 2; } }
+namespace n7 { int f(int*&) { return 1; } int f(bool) { return 2; } }
+namespace n8 { int f(const IP&) { return 1; } int f(int*&&) { return 2; } int f(const int* const&) { return 3; } }
+namespace n9 { int f(const int* const&) { return 1; } int f(const int*&&) { return 2; } }
+namespace n10 { int f(void* const&) { return 1; } int f(int*&&) { return 2; } }
+namespace n11 { int f(const A*&&) { return 1; } int f(A* const&) { return 2; } }
+namespace n12 { int f(const B*) { return 1; } int f(A* const&) { return 2; } int f(B* const&) { return 3; } }
+namespace n13 { int f(void*) { return 1; } int f(const void* const&) { return 2; } }
+namespace n14 { int f(int (*)[3]) { return 1; } int f(const int (*)[3]) { return 2; } }
+namespace n15 { int f(int*&) { return 1; } int f(const int*) { return 2; } int f(void*) { return 3; } int f(bool) { return 4; } }
+namespace n16 { int f(int (&)[3]) { return 1; } int f(const IP&) { return 2; } }
+namespace n17 { template<class U> int f(const U&) { return 1; } int f(const char* const&) { return 2; } int f(const void*) { return 3; } }
+namespace n18 { template<class U> int f(const U&&) { return 1; } int f(bool) { return 2; } }
+namespace n19 { template<class U> int f(U*) { return 1; } template<class U> int f(const U*) { return 2; } }
+namespace n20 { template<class U> int f(U&) { return 1; } template<class U> int f(const U&) { return 2; } }
+namespace n21 { int f(void* const&) { return 1; } template<class U> int f(U&&) { return 2; } }
+namespace n22 { int f(const char*, int (&)(int)) { return 1; } int f(const char*, bool) { return 2; } int f(void*, bool) { return 3; } }
+
+struct M {
+    int f(void*) const { return 1; }
+    int f(const void*) const { return 2; }
+    int g(F&, int) { return 1; }
+    int g(const void*, int = 0) { return 2; }
+    int g(int (*)(int), int = 0) { return 3; }
+};
+
+int main() {
+    void* vp = &gi;
+    M m;
+    if (n1::f(&gi) != 2) return 50;
+    if (n1::f(&gci) != 1) return 51;
+    if (n1::f(&gd) != 2) return 52;
+    if (n2::f(&gi) != 3) return 53;
+    if (n3::f(fn) != 2) return 54;
+    if (n3::f(&fn) != 2) return 55;
+    if (n3::f(gfp) != 1) return 56;
+    if (n4::f(&fn) != 2) return 57;
+    if (n5::f(fn) != 2) return 58;
+    if (n5::f(gfp) != 1) return 59;
+    if (n6::f(fn) != 2) return 60;
+    if (n6::f(&fn) != 2) return 61;
+    if (n7::f(ga) != 2) return 62;
+    if (n8::f(ga) != 2) return 63;
+    if (n9::f(gca) != 2) return 64;
+    if (n10::f(ga) != 2) return 65;
+    if (n11::f(&gd) != 2) return 66;
+    if (n12::f(&gd) != 3) return 67;
+    if (n13::f(&gc) != 1) return 68;
+    if (n14::f(grid) != 1) return 69;
+    if (n15::f(ga) != 2) return 70;
+    if (n16::f(nullptr) != 2) return 71;
+    if (n17::f("ab") != 2) return 72;
+    if (n18::f("ab") != 2) return 73;
+    if (n19::f(gfp) != 1) return 74;
+    if (n20::f(fn) != 2) return 75;
+    if (n21::f(vp) != 2) return 76;
+    if (n22::f("ab", &fn) != 2) return 77;
+    if (m.f(&gi) != 1) return 78;
+    if (m.g(&fn) != 3) return 79;
+    if (m.g(fn, 7) != 3) return 80;
+    return 42;
+}

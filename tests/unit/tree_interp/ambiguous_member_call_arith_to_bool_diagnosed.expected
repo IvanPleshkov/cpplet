@@ -1,1 +1,1 @@
-<unknown>:15:12: error: ambiguous member 'f' in 'S' — non-virtual inheritance yields multiple subobjects
+<unknown>:15:14: error: call to member function 'f' is ambiguous (the implicit object argument and the arguments rank no candidate best)

@@ -284,16 +284,10 @@ inline float hypot(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_h
 // operand comes out WITHOUT its sign; the result is `a * sqrt(...)`
 // scaled by the largest magnitude, not correctly rounded. Measured by
 // tools/nan-oracle.sh on every target (#2300 T6 S2 review).
+// Defined after the overloads of the extended floating-point types, which it
+// calls: no lookup at the instantiation finds one of those.
 template <class _Tp>
-inline _Tp __hypot3(_Tp x, _Tp y, _Tp z) {
-    x = fabs(x);
-    y = fabs(y);
-    z = fabs(z);
-    const _Tp a = x < y ? (y < z ? z : y) : (x < z ? z : x);
-    if (a != _Tp(0))   // a NaN is not zero
-        return a * sqrt((x / a) * (x / a) + (y / a) * (y / a) + (z / a) * (z / a));
-    return _Tp(0);
-}
+inline _Tp __hypot3(_Tp x, _Tp y, _Tp z);
 inline long double hypot(long double x, long double y, long double z) { return __hypot3<long double>(x, y, z); }
 inline double hypot(double x, double y, double z) { return __hypot3<double>(x, y, z); }
 inline float hypot(float x, float y, float z) { return __hypot3<float>(x, y, z); }
@@ -1193,6 +1187,17 @@ __CPPLET_CMATH_EXTENDED(_Float64)
 __CPPLET_CMATH_EXTENDED(_Float128)
 #endif
 #undef __CPPLET_CMATH_EXTENDED
+
+template <class _Tp>
+inline _Tp __hypot3(_Tp x, _Tp y, _Tp z) {
+    x = fabs(x);
+    y = fabs(y);
+    z = fabs(z);
+    const _Tp a = x < y ? (y < z ? z : y) : (x < z ? z : x);
+    if (a != _Tp(0))   // a NaN is not zero
+        return a * sqrt((x / a) * (x / a) + (y / a) * (y / a) + (z / a) * (z / a));
+    return _Tp(0);
+}
 
 // [cmath.syn]/3: "sufficient additional overloads" for arithmetic
 // arguments (#2572 round 2). Every integer argument is treated as

@@ -1,4 +1,3 @@
-<unknown>:14:10: error: cannot bind reference parameter to result of 'operator B'
-<unknown>:15:11: error: cannot bind reference parameter to result of 'operator B'
-<unknown>:16:10: error: cannot bind reference parameter to result of 'operator const B'
-<unknown>:17:11: error: cannot bind reference parameter to result of 'operator B'
+<unknown>:14:5: error: no matching function for call to 'vref' with argument types (C); candidates: vref(volatile B&) [argument 1: cannot bind non-const lvalue reference 'volatile B&' to a value of type 'C']
+<unknown>:15:5: error: no matching function for call to 'cvref' with argument types (C); candidates: cvref(const volatile B&) [argument 1: cannot bind volatile lvalue reference 'const volatile B&' to a value of type 'C']
+<unknown>:16:5: error: no matching function for call to 'rref' with argument types (CC); candidates: rref(B&&) [argument 1: cannot bind rvalue reference 'B&&' to what the conversion function of 'CC' returns]

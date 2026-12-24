@@ -1,0 +1,36 @@
+// [expr.prim.paren]/1: `("ab")` is the string literal itself, an lvalue array,
+// at every parameter whose reference keeps the array ([temp.deduct.call]/2).
+#include <type_traits>
+
+struct M {
+    template <class T> int operator+(T&) { return std::is_same_v<T, const char[3]> ? 1 : 0; }
+    template <class T> int f(T&) { return std::is_same_v<T, const char[3]> ? 1 : 0; }
+    template <class T> int g(T&&) { return std::is_same_v<T, const char(&)[3]> ? 1 : 0; }
+    template <class T> int h(const T&) { return std::is_same_v<T, char[3]> ? 1 : 0; }
+    template <class T> int v(T) { return std::is_same_v<T, const char*> ? 1 : 0; }
+};
+template <class T, unsigned long N> int extent(T (&)[N]) { return N; }
+template <class T> int which(T&) { return 1; }
+template <class T> int which(const T&) { return 2; }
+template <class T> int free_ref(T& t) { return sizeof(t); }
+int plain(const char (&a)[3]) { return a[1]; }
+int plain(int) { return 7; }
+int only(const char (&a)[3]) { return a[0]; }
+
+int main() {
+    if ((M() + "ab") != 1) return 50;
+    if ((M() + ("ab")) != 1) return 51;
+    if (M().f(("ab")) != 1) return 52;
+    if (M().g(("ab")) != 1) return 53;
+    if (M().h((("ab"))) != 1) return 54;
+    if (M().v(("ab")) != 1) return 55;
+    if (extent(("ab")) != 3) return 56;
+    if (extent((("a" "bc"))) != 4) return 57;
+    if (which("ab") != 2) return 58;
+    if (which(("ab")) != 2) return 59;
+    if (free_ref(("abcde")) != 6) return 60;
+    if (plain(("ab")) != 'b') return 61;
+    if (only(("ab")) != 'a') return 62;
+    if (extent((L"ab")) != 3) return 63;
+    return 42;
+}

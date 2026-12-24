@@ -1,2 +1,2 @@
 <unknown>:13:14: error: cannot bind reference parameter to result of 'operator B'
-<unknown>:5:47: error: cannot bind reference parameter to result of 'operator B'
+<unknown>:5:45: error: no matching function for call to 'f': no candidate can accept the arguments

@@ -1,0 +1,1 @@
+<unknown>:6:21: error: no matching function for call to 'f' with argument types (const int*); candidates: f(int*) [argument 1: cannot convert 'const int*' to 'int*': it drops the pointee's qualifiers], f(int[3]&) [argument 1: no implicit conversion from 'const int*' to 'int[3]&'], f(int*&&) [argument 1: no implicit conversion from 'const int*' to 'int*&&']

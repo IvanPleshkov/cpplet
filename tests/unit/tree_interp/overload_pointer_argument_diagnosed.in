@@ -1,0 +1,6 @@
+// No standard conversion takes the pointer to any of the parameters.
+const int gci = 2;
+int f(int*) { return 1; }
+int f(int (&)[3]) { return 2; }
+int f(int*&&) { return 3; }
+int main() { return f(&gci); }

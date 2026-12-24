@@ -1,0 +1,63 @@
+// [over.ics.rank]/3.3: two conversions by one conversion function are compared by
+// what follows it; [dcl.init.ref]/5: what a reference binds of its result.
+struct A { int a = 1; };
+struct S : A { int s = 2; };
+struct D : S { int d = 3; };
+using CS = const S;
+using CI = const int;
+struct ToPtr { int* p = nullptr; operator int*() const { return p; } };
+struct ToS { operator S() const { return S(); } };
+struct ToInt { int i = 1; operator int() const { return i; } operator const int*() const { return &i; } };
+struct ToRef { int i = 1; operator int&() { return i; } operator int() const { return i; } };
+struct FromS { FromS(const S&) {} };
+ToPtr gp;
+const ToInt ci;
+const ToRef cr;
+char gc;
+volatile int gvi = 1;
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+namespace n1 { int f(void* const&) { return 1; } int f(const void*&&) { return 2; } }
+namespace n2 { int f(int*) { return 1; } int f(int*&) { return 2; } }
+namespace n3 { int f(const A&, int = 0) { return 1; } int f(CS&) { return 2; } }
+namespace n4 { int f(const FromS&) { return 1; } int f(const D&&) { return 2; } int f(CS&) { return 3; } }
+namespace n5 { int f(int**) { return 1; } int f(const int*&&) { return 2; } }
+namespace n6 { int f(const void*&&) { return 1; } int f(const int*&&) { return 2; } int f(int*) { return 3; } }
+namespace n7 { int f(bool) { return 1; } int f(const int&) { return 2; } int f(int&&) { return 3; } }
+namespace n8 { int f(const void*, int&&) { return 1; } int f(bool, int) { return 2; } }
+namespace n9 { int f(int*&, const int&) { return 1; } int f(void*, const int&) { return 2; } }
+namespace n10 { int f(volatile int&&) { return 1; } int f(unsigned) { return 2; } }
+namespace n11 { int f(const volatile int&) { return 1; } int f(const long long&) { return 2; } }
+// An object is no argument for a parameter of no class without a conversion
+// function that can be called for it ([over.match.funcs]/4).
+struct ForMutable { template<class T> operator T() { return T(); } };
+struct ForMutable1 { operator int() { return 3; } };
+struct M { int f(int*&&) { return 1; } int f(A) volatile { return 2; } };
+const ForMutable cfm;
+const ForMutable1 cfm1;
+ForMutable1 fm1;
+A ga;
+const A cga;
+M m;
+namespace n12 { int f(int) { return 1; } int f(...) { return 2; } }
+
+int main() {
+    if (n1::f(ToPtr()) != 1) return 50;
+    if (n2::f(gp) != 1) return 51;
+    if (n3::f(ToS()) != 2) return 52;
+    if (n4::f(ToS()) != 3) return 53;
+    if (n5::f(ci) != 2) return 54;
+    if (n6::f(ci) != 2) return 55;
+    if (n7::f(cr) != 3) return 56;
+    if (n8::f(&gc, ToRef()) != 2) return 57;
+    if (n9::f(gp, 1) != 2) return 58;
+    if (n10::f(cr) != 1) return 59;
+    if (n11::f(mv(gvi)) != 2) return 60;
+    if (n12::f(cfm) != 2) return 61;
+    if (n12::f(cfm1) != 2) return 62;
+    if (n12::f(fm1) != 1) return 63;
+    if (n12::f(ga) != 2) return 64;
+    if (m.f(ga) != 2) return 65;
+    if (m.f(cga) != 2) return 66;
+    return 42;
+}

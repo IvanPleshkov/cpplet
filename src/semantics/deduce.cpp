@@ -13903,7 +13903,9 @@ bool deduce_from_derived_base(
 // Declared in deduce.h, which carries the rule and the scope note.
 NodePtr undecayed_string_literal_arg(const Node& arg,
                                       const Node& param_type) {
-    if (arg.kind != NodeKind::StringLit) return nullptr;
+    // `("a")` is the literal itself ([expr.prim.paren]/1).
+    const Node* const lit = ast_helpers::peel_parens(&arg);
+    if (!lit || lit->kind != NodeKind::StringLit) return nullptr;
     // `T (&)[N]` — written (`const T (&)[N]`, cv on the element) or
     // substituted (`const char (&)[6]`). Anything else keeps the
     // decayed pointer; see the header for why a bare `const T&` is
@@ -13918,7 +13920,7 @@ NodePtr undecayed_string_literal_arg(const Node& arg,
         inner = inner->children[0].get();
     }
     if (!inner || inner->kind != NodeKind::ArrayType) return nullptr;
-    return string_literal_array_type(arg);
+    return string_literal_array_type(*lit);
 }
 
 // The type of the string literal `arg` itself, before any decay:
@@ -14017,7 +14019,8 @@ static NodePtr adjust_arg_for_param(
                 undecayed_string_literal_arg(arg, *param_type)) {
             return undecayed;
         }
-        if (type_param_names && arg.kind == NodeKind::StringLit) {
+        const Node* const lit = ast_helpers::peel_parens(&arg);
+        if (type_param_names && lit && lit->kind == NodeKind::StringLit) {
             std::vector<NodePtr> storage;
             const Node* fwd = nullptr;
             const ReferenceParamKind k = classify_reference_param(
@@ -14035,7 +14038,7 @@ static NodePtr adjust_arg_for_param(
                 && deducible_parameter_name(*referent, *type_param_names);
             if ((k == ReferenceParamKind::Forwarding && fwd)
                 || bare_lvalue_ref) {
-                return string_literal_array_type(arg);
+                return string_literal_array_type(*lit);
             }
         }
         return inferred;
@@ -14209,7 +14212,8 @@ NodePtr adjusted_parameter_pattern(const Node& written) {
 // lvalue ([expr.prim.literal]/1). Decayed, it is the pointer prvalue the
 // array-to-pointer conversion yields, and the shape rule's answer stands.
 static bool literal_is_array_lvalue(const Node& arg, const Node* adjusted) {
-    return arg.kind == NodeKind::StringLit && adjusted
+    const Node* const lit = ast_helpers::peel_parens(&arg);
+    return lit && lit->kind == NodeKind::StringLit && adjusted
         && adjusted->kind == NodeKind::ArrayType;
 }
 
