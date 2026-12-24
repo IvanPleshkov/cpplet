@@ -719,10 +719,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     auto collect_meminit_args = [&](const Node* mem_init,
                                      std::vector<IrNodePtr>& arg_irs,
                                      std::vector<TypePtr>& arg_types,
-                                     std::vector<const Node*>& arg_asts)
+                                     std::vector<const Node*>& arg_asts,
+                                     const Class* of = nullptr)
                                     -> bool {
         if (!mem_init || mem_init->children.size() < 2) return true;
-        const Node& args_n = *mem_init->children[1];
+        const Node& args_n = list_in_parentheses(*mem_init->children[1], of);
         // #872 — a brace mem-init arrives as an InitList; its children
         // are the elements, read exactly like an ArgList's.
         if (args_n.kind != NodeKind::ArgList
@@ -1433,11 +1434,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     vb_block->children.push_back(std::move(stmt));
                 continue;
             }
-            if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts)) {
+            if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts, vb)) {
                 continue;
             }
-            const Node* const written = mi && mi->children.size() >= 2
-                ? mi->children[1].get() : nullptr;
+            const Node* const written = mi && mi->children.size() >= 2 && mi->children[1]
+                ? &list_in_parentheses(*mi->children[1], vb) : nullptr;
             if (written && written->kind == NodeKind::InitList
                 && aggregate_base_init(*vb_block, vb, find_base_slot(vb), *written, *src))
                 continue;
@@ -1523,8 +1524,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // constructor the list selects (a copy from one same-class
         // element), else the positional aggregate stores. It was DROPPED
         // (no constructor to call), and a reference member stayed unbound.
-        const Node* const written = mem_init && mem_init->children.size() >= 2
-            ? mem_init->children[1].get() : nullptr;
+        const Node* const written = mem_init && mem_init->children.size() >= 2 && mem_init->children[1]
+            ? &list_in_parentheses(*mem_init->children[1], base) : nullptr;
         if (written && written->kind == NodeKind::InitList
             && aggregate_base_init(*block, base, base_stamp_slot, *written, *src_for_call))
             continue;
@@ -1534,7 +1535,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 block->children.push_back(std::move(stmt));
             continue;
         }
-        if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
+        if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts, base)) {
             continue;
         }
         InitCtorPick base_pick;
@@ -1916,9 +1917,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             continue;
         }
         const Node* c = mi;   // source node for the emitted IR below
-        const Node& args_n = *mi->children[1];
         const std::uint32_t field_idx = static_cast<std::uint32_t>(fi);
         TypePtr field_type = cls->fields[fi].type;
+        const Node& args_n = list_in_parentheses(
+            *mi->children[1], field_type && field_type->kind == TypeKind::Struct ? field_type->class_def : nullptr);
         if (args_n.kind != NodeKind::ArgList
             && args_n.kind != NodeKind::InitList) continue;
         // CB-126: when the field is class-typed and the mem-init

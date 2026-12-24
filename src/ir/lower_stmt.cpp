@@ -6316,6 +6316,25 @@ void Lowerer::flag_conditional_bound_temps(
 }
 
 // Contract in lower_internal.h.
+const Node& Lowerer::list_in_parentheses(const Node& args, const Class* cls) {
+    if ((args.kind != NodeKind::ArgList && args.kind != NodeKind::ParenExpr) || !cls || !cls->is_aggregate()
+        || !cls->ast_back) return args;
+    const Node* only = nullptr;
+    for (const NodePtr& c : args.children) {
+        if (!c) continue;
+        if (only) return args;
+        only = c.get();
+    }
+    const Scope* const members = only && only->kind == NodeKind::InitList ? st_.scope_for(cls->ast_back) : nullptr;
+    if (!members || !members->owning_decl) return args;
+    Node type;
+    type.kind = NodeKind::NameRef;
+    type.text = members->owning_decl->name;
+    type.resolved_decl = members->owning_decl;
+    return list_provably_unconvertible(*only, type, st_, current_scope_, members) ? args : *only;
+}
+
+// Contract in lower_internal.h.
 bool Lowerer::lone_element_is_object_of(const Node& list, TypePtr target) {
     if (list.children.size() != 1 || !list.children[0]
         || list.children[0]->kind == NodeKind::InitList

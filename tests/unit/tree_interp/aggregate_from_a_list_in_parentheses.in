@@ -1,0 +1,35 @@
+// [dcl.init.general]/16.6.2: `P({a, b})` copies a `P` made of the list, the object `P{a, b}`; the
+// list is the first element only where it makes no `P`.
+struct P { int a = 7; int b = 5; }; struct Q { P p; int c = 1; }; struct S { P p; };
+struct M { int k; M(int k = 9) : k(k) {} M(const M& o) : k(o.k) {} ~M() {} }; struct R { M m; int z = 4; };
+struct V2 { int x; V2(int, int) : x(3) {} }; struct W { V2 v; int z = 8; };
+template<class T> struct H0 { T v; H0() : v({}) {} };
+template<class T> struct H1 { T v; H1() : v({1}) {} };
+template<class T> struct H2 { T v; H2() : v({1, 2}) {} };
+template<class T> struct G0 : T { G0() : T({}) {} };
+template<class T> struct G1 : T { G1() : T({1}) {} };
+template<class T> struct G2 : virtual T { G2() : T({1, 2}) {} };
+P mk(P p) { return p; }
+P g0({}), g1({3}); static Q g2({{4}, 6});
+int main() {
+    if (H0<P>().v.a != 7 || H0<P>().v.b != 5) return 50;
+    if (H1<P>().v.a != 1 || H1<P>().v.b != 5) return 51;
+    if (H2<P>().v.a != 1 || H2<P>().v.b != 2) return 52;
+    if (H0<Q>().v.p.a != 7 || H0<Q>().v.c != 1) return 53;
+    if (H1<Q>().v.p.a != 1 || H1<Q>().v.p.b != 5 || H1<Q>().v.c != 1) return 54;
+    if (H2<Q>().v.p.a != 1 || H2<Q>().v.p.b != 2 || H2<Q>().v.c != 1) return 55;
+    if (H0<R>().v.m.k != 9 || H0<R>().v.z != 4 || H2<R>().v.m.k != 1 || H2<R>().v.z != 2) return 56;
+    if (H2<W>().v.v.x != 3 || H2<W>().v.z != 8 || G2<W>().v.x != 3) return 57;
+    if (H0<S>().v.p.a != 7 || H1<S>().v.p.a != 1 || H2<S>().v.p.b != 2) return 58;
+    if (G0<P>().a != 7 || G1<P>().b != 5 || G2<P>().b != 2) return 59;
+    if (G0<Q>().p.a != 7 || G1<Q>().p.b != 5 || G2<Q>().c != 1) return 60;
+    if (G0<R>().m.k != 9 || G2<R>().z != 2 || G0<S>().p.a != 7) return 61;
+    P v({}), w({.b = 2}); if (v.a != 7 || v.b != 5 || w.a != 7 || w.b != 2) return 62;
+    P* p = new P({}); if (p->a != 7 || P({}).a != 7 || P({4, 6}).b != 6 || mk({}).a != 7) return 63;
+    delete p;
+    P n{{}}; if (n.a != 0 || n.b != 5) return 64;
+    R* r = new R({4, 5}); if (r->m.k != 4 || r->z != 5 || R({8, 9}).z != 9) return 65;
+    delete r;
+    static P s({}); if (s.a != 7 || g0.a != 7 || g1.a != 3 || g1.b != 5 || g2.p.a != 4 || g2.p.b != 5 || g2.c != 6) return 66;
+    return 42;
+}

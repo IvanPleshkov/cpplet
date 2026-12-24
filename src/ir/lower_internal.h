@@ -2656,6 +2656,9 @@ private:
     // of `target` (a class, or one derived from it; an array): its type is
     // that, or is not known. The element is lowered and dropped.
     bool lone_element_is_object_of(const Node& list, TypePtr target);
+    // `T({a, b})` copies a `T` made of the list ([dcl.init.general]/16.6.2), for an aggregate the
+    // object `T{a, b}` is: that list, else `args`. A list that makes no `T` is the first element.
+    const Node& list_in_parentheses(const Node& args, const Class* cls);
     // The declaration of an array of aggregates: the array's value in its
     // declaration, so that the elements are initialised in place and in order
     // ([dcl.init.list]/4), each default member initializer runs once, for the

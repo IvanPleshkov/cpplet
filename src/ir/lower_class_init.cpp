@@ -1516,6 +1516,8 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   Class* cls,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
+    if (const Node& list = list_in_parentheses(init_list, cls); &list != &init_list)
+        return lower_class_construct(list, cls, cls_type);
     // #2383 — a brace-elided list reads as the braced one it means.
     const std::size_t temps_before = registered_temps();
     normalize_brace_elision(init_list, cls_type ? cls_type
@@ -10144,6 +10146,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            bool nsdmi_applied,
                                            bool storage_skips_nsdmi) {
     if (!cls) return false;
+    if (const Node& list = list_in_parentheses(init_list, cls); &list != &init_list)
+        return emit_class_aggregate_assigns(block, cls, base_lvalue, list, sibling_covered, nsdmi_applied,
+                                            storage_skips_nsdmi);
     // #2383 — a brace-elided list reads as the braced one it means.
     normalize_brace_elision(init_list, module_->types.struct_of(cls));
     // [dcl.init.list]/3.2 first: `: P{o}`, `m{p}`, `Agg a{other}` with

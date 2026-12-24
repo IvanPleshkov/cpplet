@@ -3026,6 +3026,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                                      TypePtr cls_type,
                                      bool allow_il_ctor) {
     if (!cls_type || !cls_type->class_def) return nullptr;
+    if (const Node& list = list_in_parentheses(args, cls_type->class_def); &list != &args)
+        return build_class_init_prvalue(n, list, cls_type, allow_il_ctor);
     // [dcl.init.list]/3.7 — `std::initializer_list<E>{a, b}` is the list's
     // own object over its backing array, the one an argument builds.
     if (args.kind == NodeKind::InitList && !args.children.empty()
