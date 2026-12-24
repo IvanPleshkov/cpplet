@@ -4380,6 +4380,11 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // `const char (&)[2]` ([dcl.type.decltype]/1.5). `infer_type`
     // reports the decayed pointer.
     if (NodePtr lit = string_literal_lvalue_type(operand)) return lit;
+    // The member of a closure stands for the variable captured: `decltype(x)`
+    // is what `x` is declared as, by whatever way it is held.
+    if (operand.kind == NodeKind::NameRef && operand.resolved_decl && operand.resolved_decl->ast_node)
+        if (NodePtr entity = ast_helpers::captured_entity_type(*operand.resolved_decl->ast_node);
+            entity && !type_contains_auto_anchor(*entity)) return entity;
     // `infer_type` has no ParenExpr arm; peel every layer for the
     // INFERENCE only — `((x))` is still a parenthesised lvalue.
     const Node* inner = &operand;
@@ -4556,6 +4561,13 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             work.pop_back();
             if (!cur) continue;
             if (ast_helpers::is_auto_builtin(*cur)) return nullptr;
+            // So is `decltype(n)` of a capture whose member is not typed yet.
+            const Declaration* named = cur->kind == NodeKind::DecltypeExpr && cur->children.size() == 1
+                    && cur->children[0] && cur->children[0]->kind == NodeKind::NameRef
+                ? cur->children[0]->resolved_decl : nullptr;
+            if (named && named->ast_node && named->ast_node->kind == NodeKind::VarDecl
+                && !named->ast_node->children.empty() && named->ast_node->children[0]
+                && type_contains_auto_anchor(*named->ast_node->children[0])) return nullptr;
             for (const auto& c : cur->children) work.push_back(c.get());
         }
     }

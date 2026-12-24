@@ -990,6 +990,19 @@ void collect_param_names(const Node& le,
 
 }  // namespace
 
+// See bind_capture_types.h.
+void note_captured_as(Node& field, const Node& declared, const Declaration* entity) {
+    using As = Node::CapturedAs;
+    const As outer = entity && entity->ast_node ? entity->ast_node->captured_as : As::None;
+    // The `&` of `auto& [c, n] = m;` is the hidden variable's, not `c`'s.
+    const Node* own = &declared;
+    if (own->kind == NodeKind::ReferenceType && entity && structured_binding_declares_reference(*entity)
+        && !own->children.empty() && own->children[0]) own = own->children[0].get();
+    field.captured_as = outer != As::None ? outer
+        : own->kind != NodeKind::ReferenceType ? As::Object
+        : own->punct_id == PunctuatorId::LogicalAnd ? As::RvalueRef : As::LvalueRef;
+}
+
 // True for a hoisted closure class (`__lambda_N`) — an enclosing
 // lambda's frame rather than a user class. Exported (bind_capture_types.h)
 // for `mark_superseded_pattern_closures` (instantiate.cpp, c6f5).
@@ -2113,6 +2126,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         // destroyed) and `[&r]` a `ReferenceType(ReferenceType(T))`
         // field. Peel the outer reference once so both shapes are
         // built from the referent type. #395.
+        note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
             && !outer_t->children.empty() && outer_t->children[0]) {
             outer_t = outer_t->children[0].get();
@@ -2133,6 +2147,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             && by_ref_capture_names_const_copy(cap_name.text, outer_d,
                                                enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
+            field.captured_as = Node::CapturedAs::None;   // the const is the copy's
         }
         Node& field_type = *field.children[0];
         if (is_auto_builtin(field_type)) {
@@ -2748,6 +2763,7 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so
         // a captured reference contributes its REFERENT type.
+        note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
             && !outer_t->children.empty() && outer_t->children[0]) {
             outer_t = outer_t->children[0].get();
@@ -2771,6 +2787,7 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             && by_ref_capture_names_const_copy(cap_name.text, outer_d,
                                                enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
+            field.captured_as = Node::CapturedAs::None;   // the const is the copy's
         }
         // A by-REFERENCE capture wears a `ReferenceType` the peeled
         // outer type no longer has: that node is the CAPTURE's, not

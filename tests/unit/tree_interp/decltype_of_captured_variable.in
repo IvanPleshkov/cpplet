@@ -1,0 +1,106 @@
+// [expr.prim.id.unqual]/3, [dcl.type.decltype]/1: in a lambda `decltype(x)` is
+// what the captured `x` is declared as, however the closure holds it, and a
+// variable declared with it is as const as `x`.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+struct S {
+    int f() & { return 1; }
+    int f() const & { return 2; }
+};
+struct M { S c; int n; };
+
+template <class T> int in_template(T t) {
+    const T k{};
+    auto l = [&] {
+        decltype(k) y{};
+        decltype(t) z{};
+        return y.f() * 10 + z.f() + (same<decltype(y), const T>::v ? 100 : 0);
+    };
+    return l();
+}
+
+int main() {
+    const S k{};
+    const int i = 1;
+    int j = 2;
+    int& r = j;
+    int&& rr = 5;
+    const M m{};
+    auto& [c, n] = m;
+
+    decltype(k) k1{};
+    if (k1.f() != 2) return 50;
+    using K = decltype(k);
+    K k2{};
+    if (k2.f() != 2) return 51;
+
+    auto by_ref = [&] {
+        decltype(i) a = 3;
+        decltype(k) b{};
+        using X = decltype(k);
+        X d{};
+        int bad = 0;
+        if (!same<decltype(i), const int>::v) bad |= 1;
+        if (!same<decltype(a), const int>::v) bad |= 2;
+        if (!same<decltype((i)), const int&>::v) bad |= 4;
+        if (!same<decltype(j), int>::v) bad |= 8;
+        if (!same<decltype(r), int&>::v) bad |= 16;
+        if (!same<decltype(rr), int&&>::v) bad |= 32;
+        if (b.f() != 2 || d.f() != 2) bad |= 64;
+        if (!same<decltype((rr)), int&>::v) bad |= 128;
+        return bad;
+    };
+    if (by_ref()) return 52;
+
+    auto by_copy = [=]() mutable {
+        decltype(i) a = 3;
+        decltype(k) b{};
+        int bad = 0;
+        if (!same<decltype(i), const int>::v) bad |= 1;
+        if (!same<decltype(a), const int>::v) bad |= 2;
+        if (!same<decltype(r), int&>::v) bad |= 4;
+        if (!same<decltype(rr), int&&>::v) bad |= 8;
+        if (b.f() != 2) bad |= 16;
+        return bad;
+    };
+    if (by_copy()) return 53;
+
+    auto binding = [&] {
+        decltype(n) a = 3;
+        decltype(c) b{};
+        using X = decltype(c);
+        X d{};
+        int bad = 0;
+        if (!same<decltype(n), const int>::v) bad |= 1;
+        if (!same<decltype(a), const int>::v) bad |= 2;
+        if (!same<decltype((n)), const int&>::v) bad |= 4;
+        if (b.f() != 2 || d.f() != 2) bad |= 8;
+        return bad;
+    };
+    if (binding()) return 54;
+
+    auto outer = [&] {
+        auto inner = [&] {
+            decltype(i) a = 3;
+            int bad = 0;
+            if (!same<decltype(a), const int>::v) bad |= 1;
+            if (!same<decltype(r), int&>::v) bad |= 2;
+            if (!same<decltype(j), int>::v) bad |= 4;
+            return bad;
+        };
+        return inner();
+    };
+    if (outer()) return 55;
+
+    // The object of a cast is as const as `decltype(k)` says.
+    S w{};
+    if (static_cast<decltype(k)&>(w).f() != 2) return 56;
+
+    if (in_template(S{}) != 121) return 57;
+
+    // A reference declared with it still writes to the variable.
+    auto write = [&] { decltype(r) w = j; w = 9; };
+    write();
+    if (j != 9) return 58;
+    return 42;
+}

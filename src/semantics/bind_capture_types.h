@@ -82,6 +82,11 @@ void sync_closure_init_resolutions(SymbolTable& st, Node& root);
 // bind REMOVES the `auto` anchor, so a field can fire at most once.
 int resolve_capture_auto_types(SymbolTable& st, Node& root);
 
+// Records on a closure's member `field` what the variable it captures is
+// declared as, which `decltype(x)` in the body names (`Node::captured_as`).
+// `entity` is that variable, or the member of an enclosing closure for it.
+void note_captured_as(Node& field, const Node& declared, const Declaration* entity);
+
 // #870 — the closure `operator()` body rewrite of `resolve_for_lambda`
 // (static members → `Cls::m` when `qualify_statics`; with a this-capture
 // `m` / `this` / `this->m` → through the `__this` field), exported so the

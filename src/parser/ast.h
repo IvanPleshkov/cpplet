@@ -1593,6 +1593,10 @@ struct NodePayload {
     // specification, distinct from an actual unnamed namespace.
     bool is_linkage_spec = false;
     bool is_c_linkage_spec = false;
+    // On the member of a closure for a simple capture: what the captured
+    // variable is declared as, which `decltype(x)` in the body names.
+    enum class CapturedAs : std::uint8_t { None, Object, LvalueRef, RvalueRef };
+    CapturedAs captured_as = CapturedAs::None;
     // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
     // build_scopes) — the context its requirements' access checks belong
     // to. A payload field, so every substituted copy keeps it.

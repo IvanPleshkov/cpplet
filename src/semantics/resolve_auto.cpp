@@ -241,6 +241,11 @@ bool operand_type_is_class_or_enum(const Node& operand,
             && pin->ast_node->kind == NodeKind::EnumDecl) {
             return true;
         }
+        // `It<int*>` whose class is not filed yet.
+        const Declaration* head = d->kind == NodeKind::TemplateId && !d->children.empty() && d->children[0]
+            ? d->children[0]->resolved_decl : nullptr;
+        if (head && head->is_template && head->ast_node
+            && head->ast_node->kind == NodeKind::ClassDecl) return true;
         const Node* u =
             peel_type_alias_chain(d, *ctx.st, ctx.scope, ctx.registry);
         if (!u || u == d) return false;
@@ -861,7 +866,15 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
             hoist_child(inferred, 0);
     }
     inferred = qualify_member_expression_type(std::move(inferred), e, ctx);
-    if (inferred->kind == NodeKind::ReferenceType) return inferred;
+    if (inferred->kind == NodeKind::ReferenceType) {
+        // The name of a variable is an lvalue: `decltype((rr))` of an
+        // `int&& rr` is `int&`.
+        const Node* named = ast_helpers::peel_parens(&e);
+        if (named->kind == NodeKind::NameRef && named->resolved_decl
+            && named->resolved_decl->kind == DeclKind::Variable)
+            inferred->punct_id = PunctuatorId::Amp;
+        return inferred;
+    }
     PunctuatorId spelling;
     if (is_xvalue_expr(e, ctx)) {
         spelling = PunctuatorId::LogicalAnd;

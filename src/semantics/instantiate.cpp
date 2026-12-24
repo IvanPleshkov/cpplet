@@ -10534,6 +10534,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         NodePtr field_t = src_is_entity_type
             ? capture_field_type(*src_type, e.by_ref)
             : deep_copy(*src_type);
+        if (src_is_entity_type) note_captured_as(*vd, *src_type, src_decl_real);
         if (src_is_entity_type && e.by_ref && src_automatic && field_t
             && field_t->kind == NodeKind::ReferenceType
             && !field_t->children.empty() && field_t->children[0]
@@ -10554,6 +10555,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             q->end_loc = field_t->children[0]->end_loc;
             q->children.push_back(std::move(field_t->children[0]));
             field_t->children[0] = std::move(q);
+            vd->captured_as = Node::CapturedAs::None;   // the const is the copy's
         }
         vd->children.push_back(std::move(field_t));
         auto fn = std::make_unique<Node>();

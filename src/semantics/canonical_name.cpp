@@ -3502,6 +3502,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     // authority deduces through the initializer, or
                     // declines a placeholder).
                     if (!spells_placeholder_type(*dn.children[0])) {
+                        if (const NodePtr entity = ast_helpers::captured_entity_type(dn))
+                            return spell_impl(*entity, out, c, pos);
                         return spell_impl(*dn.children[0], out, c, pos);
                     }
                 }

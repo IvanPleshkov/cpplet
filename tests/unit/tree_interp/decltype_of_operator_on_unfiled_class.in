@@ -1,0 +1,32 @@
+// [dcl.type.decltype]/1: `decltype(*m)` of a class whose `operator*` is a
+// function template returning by value is no reference, also when the operand
+// is the first use of `mi<int*>`; `decltype((rr))` of a variable is `T&`.
+template <class T> struct kind { static constexpr int v = 0; };
+template <> struct kind<char> { static constexpr int v = 1; };
+template <> struct kind<char&> { static constexpr int v = 2; };
+template <> struct kind<int&> { static constexpr int v = 3; };
+template <> struct kind<int&&> { static constexpr int v = 4; };
+template <class T> struct al { using pointer = T*; };
+template <class T, class A = al<T>> struct vec { using iterator = typename A::pointer; };
+template <class I> struct mi { I cur; };
+template <class I> constexpr char operator*(const mi<I>&) { return 'c'; }
+template <class I> struct ri { I cur; };
+template <class I> constexpr auto operator*(const ri<I>& x) -> decltype(*x.cur) { return *x.cur; }
+template <class I> constexpr char operator++(const mi<I>&) { return 'd'; }
+
+int main() {
+    int v[3] = {1, 2, 3};
+    mi<int*> m{v};
+    if (kind<decltype(*m)>::v != 1) return 50;
+    mi<vec<int>::iterator> m0{v};
+    using R = decltype(*m0);
+    if (kind<R>::v != 1) return 51;
+    ri<int*> r{v};
+    if (kind<decltype(*r)>::v != 3) return 52;
+    if (kind<decltype(++m)>::v != 1) return 53;
+    int&& rr = 5;
+    if (kind<decltype((rr))>::v != 3 || kind<decltype(rr)>::v != 4) return 54;
+    auto l = [&] { return kind<decltype((rr))>::v * 10 + kind<decltype(rr)>::v; };
+    if (l() != 34) return 55;
+    return 42;
+}

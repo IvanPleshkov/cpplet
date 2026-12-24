@@ -15216,6 +15216,27 @@ RecvCv declared_receiver_cv(const Node* t, bool pointee, SymbolTable* st) {
         reduce_inferred_operand_type(reduced, *st);
         t = reduced.get();
     }
+    // `decltype(c) y;`, `X y;` for `using X = decltype(c)`, `decltype(c)&& y`:
+    // a const `c` makes `y` const.
+    const Node* behind = t;
+    for (int hops = 0; behind && hops < 16; ++hops) {
+        if (behind->kind == NodeKind::NameRef)
+            behind = value_category::alias_hop_through_pin(behind);
+        else if (behind->kind == NodeKind::ReferenceType && !behind->children.empty())
+            behind = behind->children[0].get();
+        else break;
+    }
+    if (behind && st && behind->kind == NodeKind::DecltypeExpr) {
+        t = behind;
+        // The scope of a pattern would find the pattern's `k`, a `const T`.
+        const Scope* at = t->decltype_definition_scope;
+        NodePtr named = infer_decltype_type(*t, *st, scope_inside_template(at) ? nullptr : at,
+                                            st->instance_registry());
+        if (named && !tree_has_dependent_name_ref(*named)) {
+            reduced = std::move(named);
+            t = reduced.get();
+        }
+    }
     return pointee ? pointee_type_cv(t) : type_node_cv(t);
 }
 

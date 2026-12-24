@@ -447,4 +447,25 @@ inline bool has_explicit_object_parameter(const Node& fn) {
     return false;
 }
 
+// What the variable that the closure member `field` captures is declared as
+// (`Node::captured_as`): `const int` for a `const int&` member of `[&k]`,
+// `T&` for the `T` member of `[=]` over a reference. Null for any other node.
+inline NodePtr captured_entity_type(const Node& field) {
+    if (field.captured_as == Node::CapturedAs::None || field.children.empty() || !field.children[0])
+        return nullptr;
+    const Node* held = field.children[0].get();
+    if (held->kind == NodeKind::ReferenceType && !held->children.empty() && held->children[0])
+        held = held->children[0].get();
+    NodePtr entity = deep_copy(*held);
+    if (field.captured_as == Node::CapturedAs::Object) return entity;
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->start_loc = held->start_loc;
+    ref->end_loc = held->end_loc;
+    ref->punct_id = field.captured_as == Node::CapturedAs::LvalueRef ? PunctuatorId::Amp
+                                                                     : PunctuatorId::LogicalAnd;
+    ref->children.push_back(std::move(entity));
+    return ref;
+}
+
 }  // namespace ast_helpers
