@@ -1,0 +1,20 @@
+// #3239: a member of a member alias as a non-type template argument.
+#include <array>
+template<int N> struct Val { static constexpr int v = N; };
+template<int N> struct TN { using Vu = Val<N>; using W2 = TN<N + 1>; };
+template<class T, int N> struct Arr { T a[N]; };
+template<int K = TN<3>::Vu::v> struct D { static constexpr int k = K; };
+template<class T> struct H { int arr[TN<2>::Vu::v]; T b[TN<sizeof(T)>::Vu::v]; std::array<T, TN<4>::Vu::v> s; };
+template<class T, int N = TN<sizeof(T)>::Vu::v> struct G { T a[N]; };
+int main() {
+  if (D<>::k != 3) return 50;
+  Arr<int, TN<3>::Vu::v> ar{};
+  if (sizeof(ar.a) != 3 * sizeof(int)) return 51;
+  if (sizeof(H<int>::arr) != 2 * sizeof(int)) return 52;
+  if (sizeof(H<int>::b) != 16 || sizeof(H<char>::b) != 1) return 53;
+  if (sizeof(H<int>::s) != 16) return 54;
+  std::array<int, TN<3>::Vu::v> sa{};
+  if (sa.size() != 3) return 55;
+  if (sizeof(G<short>) != 4) return 56;
+  return 42;
+}

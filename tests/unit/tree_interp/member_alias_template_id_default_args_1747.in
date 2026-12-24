@@ -1,0 +1,22 @@
+// #1747: a template-id of a member alias template, or of a template template
+// parameter, is the class it names, default arguments filled.
+template<class T, class A = int> struct V2 { T x; A a; };
+template<class T> struct S { static constexpr int v = 0; };
+template<template<class, class...> class Tm, class T, class... R> struct S<Tm<T, R...>> { static constexpr int v = 1 + sizeof...(R); };
+template<class Q> struct Box { template<class U> using Al = V2<U, Q>; static constexpr int w = S<Al<int>>::v; int f() { return S<Al<Q>>::v; } int arr[S<Al<int>>::v]; };
+template<template<class, class...> class C> struct Use { static constexpr int v = S<C<int>>::v; int f() { return S<C<char>>::v; } };
+template<class T> struct One {};
+template<class T, class U> struct sm { static constexpr bool v = false; };
+template<class T> struct sm<T, T> { static constexpr bool v = true; };
+template<class Q> struct B2 { template<class U> using Al = V2<U, Q>; static constexpr bool a = sm<Al<int>, V2<int, Q>>::v, b = sm<Al<int>, V2<Q, int>>::v; };
+template<template<class> class C> struct U1 { static constexpr int v = S<C<int>>::v; static constexpr bool e = sm<C<int>, One<int>>::v; };
+int main() {
+  if (Box<char>::w != 2) return 50;
+  if (Use<V2>::v != 2) return 51;
+  if (Box<char>{}.f() != 2) return 52;
+  if (sizeof(Box<char>::arr) != 8) return 53;
+  if (Use<V2>{}.f() != 2) return 54;
+  if (!B2<char>::a || B2<char>::b || !B2<int>::b) return 55;
+  if (U1<One>::v != 1 || !U1<One>::e) return 56;
+  return 42;
+}
