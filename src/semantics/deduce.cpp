@@ -6040,7 +6040,10 @@ static NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st) {
         || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
         || fn->children.size() < 3 || !fn->children[0] || !fn->children[2]
         || fn->children[2]->kind != NodeKind::ParamList || !fn->children[2]->children.empty()
-        || type_contains_auto_anchor(*fn->children[0])) return nullptr;
+        || type_contains_auto_anchor(*fn->children[0])
+        // Written `auto`: what the pattern's body gave is not what each
+        // instance's gives (a lambda has a closure type per instance).
+        || st.deduced_returns.count(fn)) return nullptr;
     SubstitutionMap mapping;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* p = params.children[i].get();

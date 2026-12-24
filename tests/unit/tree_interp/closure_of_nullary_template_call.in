@@ -1,0 +1,29 @@
+// `auto f = g<int>();`, where `g` returns a lambda: the closure is the one of
+// `g<int>`, not of the pattern.
+template <class T> auto g() { return [](T x) { return (int)(x + sizeof(T)); }; }
+template <class T> auto named() { auto l = [](T x) { return (int)x; }; return l; }
+template <class T> auto capturing() { T k{2}; return [k](T x) { return (int)x + k; }; }
+template <class T> auto generic() { return [](auto x) { return (int)(x + sizeof(T)); }; }
+template <int N> auto adder() { return [](int x) { return x + N; }; }
+auto global = g<int>();
+struct S { static inline auto member = g<int>(); };
+template <class T> int inside() { auto f = g<T>(); return f(1); }
+
+int main() {
+    auto f = g<int>();
+    auto h = g<char>();
+    if (f(1) != 5 || h(1) != 2) return 50;
+    if (global(1) != 5 || S::member(1) != 5) return 51;
+    auto& r = global;
+    if (r(2) != 6) return 52;
+    auto n = named<int>();
+    auto c = capturing<int>();
+    auto a = generic<int>();
+    if (n(7) != 7 || c(40) != 42 || a(1) != 5) return 53;
+    static auto s = g<int>();
+    if (s(1) != 5 || inside<int>() != 5 || inside<char>() != 2) return 54;
+    const auto p = adder<40>();
+    auto through = [=](int y) { return f(y); };
+    if (p(2) != 42 || through(1) != 5) return 55;
+    return 42;
+}
