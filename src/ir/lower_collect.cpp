@@ -2147,6 +2147,9 @@ SameParams same_ctor_parameters(const Function& a, const Function& b,
     }
     const Function& da = callable_select::declared_constructor(a);
     const Function& db = callable_select::declared_constructor(b);
+    if (a.params.size() == 1
+        && callable_select::ctor_has_c_ellipsis(da) != callable_select::ctor_has_c_ellipsis(db))
+        return SameParams::No;   // `B()` and `B(...)`
     if (da.is_template_instance || db.is_template_instance
         || callable_select::ctor_has_c_ellipsis(da)
         || callable_select::ctor_has_c_ellipsis(db))
@@ -8153,7 +8156,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (!callable_select::ctor_has_runtime_body(bc)) continue;
                 const std::size_t np = bc->params.size() >= 1
                                          ? bc->params.size() - 1 : 0;
-                if (np == 0) continue;              // default ctor
+                if (np == 0 && !callable_select::ctor_has_c_ellipsis(*bc))
+                    continue;                       // default ctor
                 if (np == 1 && bc->params[1]
                     && ctor_param_is_selfref(*bc->params[1], base)) {
                     continue;                       // copy / move ctor
@@ -8550,8 +8554,8 @@ void Lowerer::mark_nsdmi_ctor_owned() {
             if (!m || !m->is_constructor || m->owning_class != c
                 || !callable_select::ctor_has_runtime_body(m))
                 continue;
-            if (m->params.size() == 1) { c->member_nsdmi_ctor_owned = true; break; }
             if (m->inherited_from) continue;
+            if (m->params.size() == 1) { c->member_nsdmi_ctor_owned = true; break; }
             if (ctor_may_copy_or_move(*m, c)) continue;   // a copy or move constructor
             c->member_nsdmi_ctor_owned = true;
             break;

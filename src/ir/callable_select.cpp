@@ -99,7 +99,14 @@ std::size_t ctor_trailing_defaults(const Function& ctor) {
     return trailing;
 }
 
+// The forwarder of an inherited `B(...)`: no parameter can name what it is
+// passed, so nothing is forwarded.
+static bool forwards_ellipsis_only(const Function& ctor) {
+    return ctor.is_constructor && ctor.inherited_from && ctor.params.size() == 1;
+}
+
 bool ctor_has_c_ellipsis(const Function& ctor) {
+    if (forwards_ellipsis_only(ctor)) return true;
     const Node* ast = ctor.ast_back;
     if (!ast || (ast->kind != NodeKind::CtorDef && ast->kind != NodeKind::CtorDecl)
         || ast->children.size() < 2 || !ast->children[1]) return false;
@@ -114,6 +121,8 @@ bool ctor_has_c_ellipsis(const Function& ctor) {
 
 bool ctor_accepts_arity(const Function& ctor, std::size_t count) {
     const std::size_t fixed = ctor.params.empty() ? 0 : ctor.params.size() - 1;
+    // `B(...)` is a default constructor of B, and those are not inherited.
+    if (count == 0 && forwards_ellipsis_only(ctor)) return false;
     return count > fixed ? ctor_has_c_ellipsis(ctor)
                          : fixed - count <= ctor_trailing_defaults(ctor);
 }
@@ -5029,7 +5038,7 @@ bool class_not_const_default_constructible(const Class* c, int depth) {
     if (!c || depth > 32 || c->incomplete) return false;
     for (const Function* m : c->methods) {
         if (!m || !m->is_constructor || m->owning_class != c) continue;
-        if (m->params.size() != 1 && !ctor_accepts_arity(*m, 0)) continue;
+        if (!ctor_accepts_arity(*m, 0)) continue;
         // `N<T>::N() = default;` outside the class is user-provided
         // ([dcl.fct.def.default]/5), and an instance's constructor does not
         // say where its `= default` was written: silent.
@@ -5083,8 +5092,7 @@ bool class_lacks_default_ctor(const Class* c, int depth) {
     // trapped on an uninitialized read).
     for (const Function* m : c->methods) {
         if (!m || !m->is_constructor || m->owning_class != c) continue;
-        if (m->params.size() == 1
-            || ctor_accepts_arity(*m, 0)) {
+        if (ctor_accepts_arity(*m, 0)) {
             if (!dflt || m->params.size() == 1) dflt = m;
         } else if (m->ast_back && (m->ast_back->kind == NodeKind::CtorDef
                                    || m->ast_back->kind == NodeKind::CtorDecl))

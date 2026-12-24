@@ -1,0 +1,31 @@
+// `using P::P;` inherits `P(...)` as well; g++ does not implement the call
+// ("passing arguments to ellipsis of inherited constructor"), clang does.
+struct P {
+    int g;
+    P(...) : g(42) {}
+};
+struct Q : P { using P::P; };
+struct Q1 : Q {
+    using Q::Q;
+    int k = 1;
+};
+struct V : P {
+    using P::P;
+    V(int*) : P(1) { g = 5; }
+};
+int main() {
+    Q a(5), b(5, "a"), c{7}, d;
+    if (a.g != 42) return 50;
+    if (b.g != 42) return 51;
+    if (c.g != 42) return 52;
+    if (d.g != 42) return 53;
+    d.g = 3;
+    Q e(d);
+    if (e.g != 3) return 54;
+    Q1 r(1.5);
+    if (r.g != 42 || r.k != 1) return 55;
+    int i = 0;
+    V v(&i), w(1, 2);
+    if (v.g != 5 || w.g != 42) return 56;
+    return 42;
+}
