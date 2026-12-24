@@ -4171,7 +4171,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
         }
     }
     if (expr.kind == NodeKind::RequiresExpr) {
-        return eval_requires_expr(expr, mapping, pack_mapping, st, scope);
+        return eval_requires_expr(expr, mapping, pack_mapping, st,
+                                  parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope));
     }
     // Trait-style CallExpr (`__is_integral(T)` and friends) used as a
     // concept's whole body. Substitute against the mapping so a

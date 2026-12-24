@@ -1,0 +1,57 @@
+// A requirement `f(x)` holds only when a candidate's own constraints do
+// ([over.match.viable]/3): a member template, a call operator, a closure.
+struct O {
+  template <class T> int g(T) const requires (sizeof(T) == 4) { return 1; }
+  template <class T> int h(T u) const requires (sizeof(u) == 4) { return 1; }
+  template <class T> int operator()(T) const requires (sizeof(T) == 4) { return 1; }
+};
+struct Two {
+  template <class T> int g(T) const requires (sizeof(T) == 4) { return 1; }
+  int g(long long) const { return 2; }
+};
+template <class T> concept MemberCall = requires(T t, O o) { o.g(t); };
+template <class T> concept MemberCallOfParameter = requires(T t, O o) { o.h(t); };
+template <class T> concept ObjectCall = requires(T t, O o) { o(t); };
+template <class T> concept OtherOverload = requires(T t, Two o) { o.g(t); };
+template <class F, class T> concept Callable = requires(F f, T t) { f(t); };
+
+// The clause names a parameter of the function.
+template <class T> int f(T u) requires (sizeof(u) == 4) { return 1; }
+template <class T> int k(T u) requires requires { u.x; } { return 1; }
+int k(...) { return 2; }
+struct X { int x; };
+template <class T> concept FreeCall = requires(T t) { f(t); };
+
+// Members of a class template and closures of a function template.
+template <class T> struct A {
+  int g(int) requires (sizeof(T) == 4) { return 1; }
+  int operator()(int) requires (sizeof(T) == 4) { return 1; }
+};
+template <class T> bool in_instance(T) {
+  A<T> a;
+  auto l = [](int) -> int requires (sizeof(T) == 4) { return 1; };
+  auto m = [](auto) -> int requires (sizeof(T) == 4) { return 1; };
+  const bool r = requires { a.g(1); };
+  if (r != requires { a(1); }) throw 1;
+  if (r != requires { l(1); }) throw 2;
+  if (r != requires { m(1); }) throw 3;
+  return r;
+}
+
+int main() {
+  O o;
+  if (o.g(1) + o.h(1) + o(1) != 3) return 50;   // their instances are no candidates
+  if (!MemberCall<int> || MemberCall<long long>) return 51;
+  if (!MemberCallOfParameter<int> || MemberCallOfParameter<long long>) return 52;
+  if (!ObjectCall<int> || ObjectCall<long long>) return 53;
+  if (!OtherOverload<int> || !OtherOverload<long long>) return 54;
+  auto l = []<class U>(U) requires (sizeof(U) == 4) { return 1; };
+  if (l(1) != 1) return 55;
+  if (!Callable<decltype(l), int> || Callable<decltype(l), long long>) return 56;
+  if (f(1) != 1 || !FreeCall<int> || FreeCall<long long>) return 57;
+  if (k(X()) != 1 || k(1) != 2) return 58;
+  try {
+    if (!in_instance(1) || in_instance(1LL)) return 59;
+  } catch (int e) { return 59 + e; }
+  return 42;
+}

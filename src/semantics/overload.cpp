@@ -6536,6 +6536,9 @@ struct PickProbe {
     // Associated constraints PROVEN not satisfied
     // (`unsatisfied_constraint_is_proof`).
     int constrained_out = 0;
+    // Associated constraints that evaluated to false, those included: enough
+    // to refuse the candidate in a requirement, not for an error.
+    int constraint_false = 0;
     // #2043 r2 — the pick returned "no unique best" because two maximal
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
@@ -8011,7 +8014,8 @@ int rank_template_candidate(const Declaration& cand,
                              bool* undecided = nullptr,
                              bool* braced_non_deduced_failure = nullptr,
                              bool* constraint_undecided = nullptr,
-                             bool* constraint_failure = nullptr) {
+                             bool* constraint_failure = nullptr,
+                             bool* constraint_false = nullptr) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
@@ -8276,6 +8280,7 @@ int rank_template_candidate(const Declaration& cand,
         }
         if (cr.undecided && constraint_undecided) *constraint_undecided = true;
         if (!cr.satisfied) {
+            if (!cr.undecided && constraint_false) *constraint_false = true;
             if (!cr.undecided && constraint_failure
                 && unsatisfied_constraint_is_proof(cand.associated_constraints(),
                                                    out_mapping, out_pack_mapping,
@@ -9246,15 +9251,16 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             std::vector<NodePtr> storage;
             std::vector<int> ranks;
             bool braced_non_deduced_failure = false;
-            bool constraint_failure = false;
+            bool constraint_failure = false, constraint_false = false;
             int r = rank_template_candidate(*d, args, st, scope,
                                              explicit_template_args,
                                              mapping, pack_mapping, storage,
                                              &ranks, registry, &undecided,
                                              &braced_non_deduced_failure,
                                              /*constraint_undecided=*/nullptr,
-                                             &constraint_failure);
+                                             &constraint_failure, &constraint_false);
             if (r == kRankIncompat) {
+                if (probe && constraint_false) ++probe->constraint_false;
                 if (probe && constraint_failure) ++probe->constrained_out;
                 if (probe && braced_non_deduced_failure)
                     ++probe->braced_non_deduced;
@@ -9303,6 +9309,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                                  d->associated_constraints().first()->start_loc.column, (int)cr.satisfied);
                 }
                 if (!cr.satisfied) {
+                    if (probe && !cr.undecided) ++probe->constraint_false;
                     if (probe && !cr.undecided
                         && unsatisfied_constraint_is_proof(
                                d->associated_constraints(), {}, {},
@@ -12944,12 +12951,31 @@ const Declaration* sole_function_named(
     return sole;
 }
 
+// An instance or a specialisation of a function template that is in `set` too.
+bool instance_beside_its_template(const Declaration* d,
+                                  const std::vector<const Declaration*>& set) {
+    return d->is_specialization && d->specialization_of
+        && std::find(set.begin(), set.end(), d->specialization_of) != set.end();
+}
+
 // Every candidate the arity admits has associated constraints that are
 // PROVEN not satisfied ([temp.constr.decl], [over.match.viable]/3).
 bool every_candidate_constrained_out(const PickProbe& probe) {
     return !probe.undecided && !probe.ambiguous && probe.viable == 0
         && probe.constrained_out > 0
         && probe.constrained_out == probe.arity_matches;
+}
+
+// Candidate `d` takes the arguments but for its associated constraints, which
+// evaluate to false.
+bool candidate_constraints_false(SymbolTable& st, const Declaration* d,
+                                 const std::vector<const Node*>& args, const Scope* scope,
+                                 const Node* explicit_template_args = nullptr) {
+    if (!d || !d->associated_constraints()) return false;
+    PickProbe probe;
+    (void)pick_best({d}, args, st, scope, explicit_template_args, nullptr, &probe);
+    return !probe.undecided && probe.viable == 0 && probe.arity_matches == 1
+        && probe.constraint_false == 1;
 }
 
 // #1518 — nothing was picked for that reason: `k(1)` for the sole
@@ -25742,6 +25768,9 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (d->is_deleted) continue;            // viable or not: ill-formed
+        if (instance_beside_its_template(d, cc.functions)) continue;
+        if (candidate_constraints_false(st, d, args_v, scope,
+                                        explicit_template_args_of(callee))) continue;
         if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) return false;
         // An explicit object parameter shifts every position.
         if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
@@ -26097,9 +26126,12 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
         ranker_proof && operator_args_fully_read(st, m.args, scope);
     for (const Declaration* d : m.raw) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+        // Its template, which is in the set too, answers for an instance.
+        if (instance_beside_its_template(d, m.raw)) continue;
         if (deleted_or_inaccessible(d, access_from)) { any_deleted = true; continue; }
         if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
                                         scope)
+            && !candidate_constraints_false(st, d, m.args, scope)
             && (!ranker_proof
                 || operator_candidate_may_be_viable(st, d, false, m.args,
                                                     args_read, scope)))
@@ -26428,13 +26460,11 @@ static bool closure_call_provably_not_viable(SymbolTable& st,
     }
     const std::vector<const Declaration*> raw(ops->begin(), ops->end());
     for (const Declaration* d : raw) {
-        if (!d || d->kind != DeclKind::Function || d->is_template
-            || d->template_decl_node || decl_is_deleted(d)) {
-            return false;
-        }
-        if (!candidate_refused_by_proof(st, d, args, types, raw, scope)) {
-            return false;
-        }
+        if (!d || d->kind != DeclKind::Function || decl_is_deleted(d)) return false;
+        if (instance_beside_its_template(d, raw)) continue;
+        if (candidate_constraints_false(st, d, args, scope)) continue;
+        if (d->is_template || d->template_decl_node
+            || !candidate_refused_by_proof(st, d, args, types, raw, scope)) return false;
     }
     return true;
 }
@@ -26833,6 +26863,16 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     if (callee->is_dependent || tree_has_dependent_name_ref(*callee)) {
         return false;
     }
+    // Overload resolution has pinned the name to the call operator it chose.
+    NodePtr object_name;
+    if (callee->kind == NodeKind::NameRef && callee->resolved_decl
+        && callee->resolved_decl->kind == DeclKind::Function
+        && callee->text != callee->resolved_decl->name
+        && callee->resolved_decl->name.find("operator()") != std::string_view::npos) {
+        object_name = deep_copy(*callee);
+        object_name->resolved_decl = nullptr;
+        callee = object_name.get();
+    }
     if (!callee_is_object(st, *callee, scope)) return false;
     const InstanceRegistry* registry = st.instance_registry();
     NodePtr t = infer_type(*callee, st, scope, registry);
@@ -26957,6 +26997,20 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     // the object converts to no function that could stand in for it, and an
     // argument cannot reach its parameter (`requires(F f, int& x) { f(x); }`
     // for a lambda taking `int&&`): the verdict an evaluated call gets.
+    // Every call operator of the class is constrained and its constraints are false.
+    auto constraints_refuse = [&](const Declaration* cls) -> bool {
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->ast_node
+            || verdict_is_closure_class(cls) || class_has_unfolded_operator_member(cls)
+            || !class_has_no_conversion_function(*cls, 0, &st, registry)) return false;
+        const Scope* cs = class_scope_of(*cls);
+        const auto* ops = cs ? cs->find_direct("operator()") : nullptr;
+        if (!ops || !read_arguments()) return false;
+        const std::vector<const Declaration*> found(ops->begin(), ops->end());
+        return std::all_of(found.begin(), found.end(), [&](const Declaration* d) {
+            return d && (instance_beside_its_template(d, found)
+                         || candidate_constraints_false(st, d, args, scope));
+        });
+    };
     auto sole_operator_refuses = [&](const Declaration* cls) -> bool {
         if (!cls || cls->kind != DeclKind::Type || cls->is_template
             || !cls->ast_node || class_has_unfolded_operator_member(cls)
@@ -26994,8 +27048,10 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         && (object->kind == NodeKind::NameRef
             || object->kind == NodeKind::QualifiedName
             || object->kind == NodeKind::TemplateId)
-        && sole_operator_refuses(
-               class_decl_for_type(*object, st, scope, registry))) {
+        && (sole_operator_refuses(
+                class_decl_for_type(*object, st, scope, registry))
+            || constraints_refuse(
+                class_decl_for_type(*object, st, scope, registry)))) {
         return true;
     }
     switch (v->kind) {

@@ -10264,6 +10264,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                              class_scope, op_fd_for_decl);
         op_decl->is_const_method = op_fd_for_decl->keyword_id == KeywordId::Const;
         op_decl->is_noexcept = op_fd_for_decl->is_noexcept;
+        for (const auto& c : op_fd_for_decl->children)
+            if (c && c->kind == NodeKind::RequiresClause) op_decl->trailing_constraint_holder = c.get();
         // The lowering of operator()'s body reads `current_scope_`
         // via `scope_for(fn_ast)` — without a bound scope it falls
         // through to a "no enclosing scope" placeholder. Build a
