@@ -1,0 +1,6 @@
+// The base `S` of `T` has one element and its list has two clauses
+// ([dcl.init.aggr]/8): ill-formed, whoever holds the list.
+struct S { int s; };
+struct T : S { int a[2]; };
+struct Z : T { Z() : T{{{}, 2}, 4} { } };
+int main() { Z z; return z.a[0]; }

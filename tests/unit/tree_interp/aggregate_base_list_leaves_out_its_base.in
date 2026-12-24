@@ -1,0 +1,42 @@
+// `struct Z : T { Z() : T{.m = 9} { } };`: a base of the aggregate `T` that the
+// clauses do not reach is initialized from `{}` ([dcl.init.aggr]/5), once. No
+// default constructor of `T` has built it before.
+int made, copied, gone;
+struct K { int b; int c = 3; K(int a = 6) : b(a) { ++made; } K(const K& o) : b(o.b), c(o.c) { ++copied; } ~K() { ++gone; } };
+struct T : K { int m = 4; };
+struct D : K { int m = 4; ~D() { } };
+struct U { T t; int z; };
+struct V : T { int y; };
+struct L { int n = 5; };
+struct W : L { int y; };
+struct X : W { int x; ~X() { } };
+int of(const T& t) { return t.b + t.c + t.m; }
+struct Ba : T { Ba() : T{.m = 9} { } };
+struct Bd : D { Bd() : D({.m = 9}) { } };
+struct Bu : U { Bu() : U{{.m = 9}, 2} { } };
+struct Bv : V { Bv() : V{{.m = 9}, 2} { } };
+struct Bv0 : V { Bv0() : V{.y = 2} { } };
+struct Bx : X { Bx() : X{.x = 2} { } };
+struct Bn : T { Bn() : T{.m = of(T{.m = 1})} { } };
+struct Bl : T { Bl() : T{.m = [] { T t{.m = 2}; return of(t); }()} { } };
+int q(const T& t) { return t.b * 100 + t.c * 10 + t.m; }
+int q(const D& t) { return t.b * 100 + t.c * 10 + t.m; }
+bool ran(int m) { bool r = made == m && copied == 0 && gone == m; made = copied = gone = 0; return r; }
+int main() {
+    { Ba a; if (q(a) != 639) return 50; }
+    if (!ran(1)) return 51;
+    { Bd b; if (q(b) != 639) return 52; }
+    ran(1);   // (g++ makes one object, clang++ copies a temporary.)
+    { Bu e; if (q(e.t) != 639 || e.z != 2) return 54; }
+    if (!ran(1)) return 55;
+    { Bv h; if (q(h) != 639 || h.y != 2) return 56; }
+    if (!ran(1)) return 57;
+    { Bv0 h; if (q(h) != 634 || h.y != 2) return 58; }
+    if (!ran(1)) return 59;
+    { Bx x; if (x.n != 5 || x.y != 0 || x.x != 2) return 60; }
+    { Bn n; if (q(n) != 630 + 10) return 61; }
+    if (!ran(2)) return 62;
+    { Bl n; if (q(n) != 630 + 11) return 63; }
+    if (!ran(2)) return 64;
+    return 42;
+}

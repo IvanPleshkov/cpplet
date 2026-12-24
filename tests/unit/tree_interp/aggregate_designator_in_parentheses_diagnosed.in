@@ -1,0 +1,5 @@
+// A designator names a direct member of the aggregate ([dcl.init.aggr]/3.1).
+struct S { int s; };
+struct T : S { int a[2]; };
+T t({.m = 4});
+int main() { return t.s; }

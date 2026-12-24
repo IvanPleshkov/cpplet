@@ -9216,10 +9216,12 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     std::vector<const IrNode*> emitted;
     std::vector<const IrNode*>* saved_sink = aggr_nsdmi_emitted_;
     aggr_nsdmi_emitted_ = &emitted;
+    const bool outer_unbuilt = std::exchange(base_elements_unbuilt_, false);
     const bool ok = emit_class_aggregate_assigns(
         *block, cls, *base, init_list, &sibling_covered, false,
         /*storage_skips_nsdmi=*/true);
     aggr_nsdmi_emitted_ = saved_sink;
+    base_elements_unbuilt_ = outer_unbuilt;
     if (!ok) return nullptr;
     // #704 — only when EVERY sibling-reading slot was either supplied
     // by the list or got its re-emit assign may the storage build
@@ -10395,9 +10397,15 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             const Node& fname = *elem->children[0];
             if (fname.kind != NodeKind::NameRef) return false;
             // Designators name direct non-static data MEMBERS
-            // ([dcl.init.list]/3.1) — never a base subobject.
+            // ([dcl.init.list]/3.1) — never a base subobject. Without such
+            // a member the list initialises nothing, whoever asks.
             if (!own_field_index(fname.text, field_idx, field_type)) {
-                return false;
+                auto ph_stmt = make_node(IrKind::ExprStmt, fname);
+                ph_stmt->children.push_back(hard_placeholder(
+                    fname, "no member named '" + std::string(fname.text) + "' in '"
+                               + std::string(cls->name) + "'"));
+                block.children.push_back(std::move(ph_stmt));
+                return true;
             }
             value_ast = elem->children[1].get();
         } else {
@@ -10898,7 +10906,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (fi < cls->field_origin.size() && cls->field_origin[fi] != cls) {
             const auto slot = std::find(positional_slots.begin(), positional_slots.end(), fi);
             if (slot == positional_slots.end() || static_cast<std::size_t>(slot - positional_slots.begin()) < pos
-                || !empty_list_builds_elements(cls))
+                || !(empty_list_builds_elements(cls) || base_elements_unbuilt_))
                 continue;
         }
         if (cls->is_union_shadow_slot(fi)) continue;

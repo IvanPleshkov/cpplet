@@ -704,9 +704,19 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // constructor-owned base's initialisers are the list's to apply.
         emit_zero_fill(into, clone_lvalue_ir(*blv, src), src, 1);   // omitted members
         const std::size_t agg_first = into.children.size();
-        if (!emit_class_aggregate_assigns(into, base, *blv, list, nullptr, false,
-                                          /*storage_skips_nsdmi=*/true))
-            return false;
+        const bool outer_unbuilt = std::exchange(base_elements_unbuilt_, true);
+        const bool stored = emit_class_aggregate_assigns(into, base, *blv, list, nullptr, false,
+                                                         /*storage_skips_nsdmi=*/true);
+        base_elements_unbuilt_ = outer_unbuilt;
+        if (!stored) {
+            // (No constructor takes over what the elements could not.)
+            auto stmt = make_node(IrKind::ExprStmt, src);
+            stmt->children.push_back(hard_placeholder(
+                src, "mem-initializer: the list does not fit the elements of base '"
+                         + std::string(base->name) + "'"));
+            into.children.push_back(std::move(stmt));
+            return true;
+        }
         // C03 r2 — [except.ctor]/3: `D(int x) : P{T(1), T(x)}` whose `T(x)`
         // throws destroys the base's `a` (the member form's ladder, over the
         // base's lvalue).

@@ -2524,8 +2524,10 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
     auto base = make_node(IrKind::VarRef, init_list);
     base->var_ref = tmp;
     base->type = ret_t;
-    if (!emit_class_aggregate_assigns(*block, ret_t->class_def, *base,
-                                      init_list)) {
+    const bool outer_unbuilt = std::exchange(base_elements_unbuilt_, false);
+    const bool stored = emit_class_aggregate_assigns(*block, ret_t->class_def, *base, init_list);
+    base_elements_unbuilt_ = outer_unbuilt;
+    if (!stored) {
         // Leave the half-built block behind rather than the local:
         // the caller emits a Placeholder and nothing reads either.
         return nullptr;

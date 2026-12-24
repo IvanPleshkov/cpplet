@@ -4943,6 +4943,12 @@ void Lowerer::lower_global_initializers() {
                         gv->init = std::move(out);
                         continue;
                     }
+                    // (The tail would drop what the list says.)
+                    if (&list_in_parentheses(*holder, gv->type->class_def) != holder) {
+                        gv->init = hard_placeholder(*holder, "the list does not fit the elements of '"
+                                                                 + std::string(gv->type->class_def->name) + "'");
+                        continue;
+                    }
                 }
             }
         }

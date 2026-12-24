@@ -3990,6 +3990,9 @@ private:
     // array's storage build skips its elements' default member
     // initialisers when their class is constructor-owned.
     bool array_storage_skips_nsdmi_ = false;
+    // The elements stored are those of a base subobject (`: B{…}`): no default
+    // constructor has built the bases that the clauses do not reach.
+    bool base_elements_unbuilt_ = false;
     IrNodePtr build_returned_aggregate(const Node& init_list, TypePtr ret_t);
 
     // #702 — after the supplied elements have been assigned, every OWN
