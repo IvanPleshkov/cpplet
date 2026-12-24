@@ -1,0 +1,105 @@
+// [class.base.init]/9, [class.dtor]/14, [except.ctor]/3: a member that is an
+// array of more than 4096 objects is built element by element and ended in the
+// reverse order, by a loop and not by one call per element.
+constexpr int N = 5000;
+
+int live = 0;
+int next_ = 0;
+int throw_at = -1;
+int last_ended = -1;
+bool in_order = true;
+
+struct E {
+    int id;
+    const E* self;
+    E() : id(next_++), self(this) {
+        if (id == throw_at) throw id;
+        ++live;
+    }
+    E(const E& o) : id(o.id), self(this) {
+        if (id == throw_at) throw id;
+        ++live;
+    }
+    ~E() {
+        in_order = in_order && self == this && (last_ended < 0 || id == last_ended - 1);
+        last_ended = id;
+        --live;
+    }
+};
+struct Default { int v; Default(int x = 7) : v(x) { ++live; } ~Default() { --live; } };
+struct Initialised { int a = 3; int b = a + 1; };
+struct Thrower { Thrower() { if (throw_at == -2) throw 1; } };
+
+struct Implicit { E a[N]; };
+struct Written { int head; E a[N]; int tail; Written() : head(1), tail(2) {} ~Written() {} };
+struct Grid { E a[50][100]; };
+struct Later { E a[N]; Thrower t; Later() {} };
+struct WithDefault { Default a[N]; WithDefault() {} };
+struct WithInitialisers { Initialised a[N]; WithInitialisers() {} };
+struct Derived : Implicit { E b[N]; };
+
+void reset(int t) { live = 0; next_ = 0; throw_at = t; last_ended = -1; in_order = true; }
+
+template <class T> bool built(const T& t, int first) {
+    for (int i = 0; i < N; ++i)
+        if (t.a[i].id != first + i || t.a[i].self != &t.a[i]) return false;
+    return true;
+}
+
+int main() {
+    reset(-1);
+    { Implicit* x = new Implicit; if (live != N || !built(*x, 0)) return 50; delete x; }
+    if (live != 0 || !in_order || last_ended != 0) return 51;
+
+    reset(-1);
+    { Written* x = new Written; if (live != N || !built(*x, 0) || x->head + x->tail != 3) return 52; delete x; }
+    if (live != 0 || !in_order || last_ended != 0) return 53;
+
+    reset(-1);
+    {
+        Grid* x = new Grid;
+        if (live != N || x->a[0][99].id != 99 || x->a[1][0].id != 100 || x->a[49][99].id != N - 1) return 54;
+        delete x;
+    }
+    if (live != 0 || !in_order || last_ended != 0) return 55;
+
+    reset(4500);
+    try { delete new Written; return 56; } catch (int k) { if (k != 4500) return 57; }
+    if (live != 0 || !in_order || last_ended != 0) return 58;
+    reset(0);
+    try { delete new Implicit; return 59; } catch (int) {}
+    if (live != 0 || last_ended != -1) return 60;
+
+    reset(-2);
+    try { delete new Later; return 61; } catch (int) {}
+    if (live != 0 || !in_order || last_ended != 0) return 62;
+
+    reset(-1);
+    {
+        Written* x = new Written;
+        Written* y = new Written(*x);
+        if (live != 2 * N || !built(*y, 0) || y->tail != 2) return 63;
+        delete y;
+        if (live != N || !in_order || last_ended != 0) return 64;
+        throw_at = 4097;
+        last_ended = -1;
+        try { delete new Written(*x); return 65; } catch (int) {}
+        if (live != N || !in_order || last_ended != 0) return 66;
+        last_ended = -1;
+        delete x;
+    }
+    if (live != 0 || !in_order) return 67;
+
+    reset(-1);
+    { WithDefault* x = new WithDefault; if (live != N || x->a[0].v != 7 || x->a[N - 1].v != 7) return 68; delete x; }
+    if (live != 0) return 69;
+    { WithInitialisers* x = new WithInitialisers; if (x->a[0].b != 4 || x->a[N - 1].a != 3 || x->a[N - 1].b != 4) return 70; delete x; }
+
+    reset(-1);
+    { Derived* x = new Derived; if (live != 2 * N || x->a[N - 1].id != N - 1 || x->b[0].id != N) return 71; delete x; }
+    if (live != 0 || !in_order || last_ended != 0) return 72;
+    reset(N + 4200);
+    try { delete new Derived; return 73; } catch (int) {}
+    if (live != 0 || !in_order || last_ended != 0) return 74;
+    return 42;
+}

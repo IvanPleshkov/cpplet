@@ -1668,17 +1668,14 @@ private:
 
     // #1012 — THE predicate for "the lowerer, not the interpreter's
     // eager storage build, initialises the elements of `c`'s own
-    // member `i`, an array of class type". Every emitter that would unroll
-    // per-element ctor / dtor calls asks it, and
-    // `mark_array_fields_ctor_owned` stamps its answer on the class so
-    // the interpreter's #787 carve-out asks the SAME question. The
-    // unroll bound lives here and nowhere else — a class whose array
-    // members are too large, or whose element type has no callable
-    // default ctor, answers false and stays on the eager path.
-    // DESTRUCTION is a separate question (`T a[2]` with a
-    // brace-initialised, non-default-constructible `T` still has to be
-    // destroyed), so `emit_member_array_dtor_calls` shares only the
-    // bound, not this predicate.
+    // member `i`, an array of class type". Every emitter of per-element
+    // ctor calls asks it, and `mark_array_fields_ctor_owned` stamps its
+    // answer on the class so the storage build asks the SAME question. A
+    // class whose element type has no callable default ctor answers false
+    // and stays on the eager path. DESTRUCTION is a separate question
+    // (`T a[2]` with a brace-initialised, non-default-constructible `T`
+    // still has to be destroyed). An array of more elements than
+    // `kArrayMemberUnrollLimit` gets a loop, not a call per element (#1161).
     static constexpr std::size_t kArrayMemberUnrollLimit = 4096;
     bool array_field_lowerable(Class* c, std::size_t i);
     void stamp_array_fields_ctor_owned(Class* c);
@@ -1886,7 +1883,17 @@ private:
     // element type has no destructor.
     // #3171 — `progress_owner` set: each element's destruction is
     // guarded by its #696 progress mark at `progress_base + flat`.
-    IrNodePtr emit_member_array_dtor_calls(Variable* this_var, Class* cls,
+    Variable* element_counter(Function& fn, const Node& src);
+    IrNodePtr counter_value(Variable* n, const Node& src);
+    IrNodePtr with_counter(BinOp op, Variable* n, std::size_t k, const Node& src);
+    IrNodePtr step_counter(UnOp op, Variable* n, const Node& src);
+    IrNodePtr element_at(const std::function<IrNodePtr()>& array, Variable* n, const Node& src);
+    IrNodePtr destroy_elements_in_loop(const std::function<IrNodePtr()>& array, TypePtr type, Variable* n,
+                                       std::size_t from, const Node& src);
+    IrNodePtr build_elements_in_loop(Function& fn, const std::function<IrNodePtr()>& array, TypePtr type,
+                                     const std::function<IrNodePtr(Variable*)>& one, const Node& src);
+    static bool builds_elements_in_loop(const IrNode& stmt);
+    IrNodePtr emit_member_array_dtor_calls(Function& fn, Variable* this_var, Class* cls,
                                            std::size_t field_idx,
                                            Variable* progress_owner = nullptr,
                                            std::size_t progress_base = 0);

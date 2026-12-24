@@ -1645,7 +1645,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
         TypePtr elem_ptr = module_->types.pointer_to(elem);
-        for (std::size_t f = 0; f < total; ++f) {
+        const auto array = [&]() -> IrNodePtr {
             auto this_ref = make_node(IrKind::VarRef, mem_init_list);
             this_ref->var_ref = this_param;
             this_ref->type = this_param->type;
@@ -1653,11 +1653,34 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             deref->un_op = UnOp::Deref;
             deref->type = module_->types.struct_of(cls);
             deref->children.push_back(std::move(this_ref));
-            IrNodePtr cur = make_node(IrKind::FieldAccess, mem_init_list);
-            cur->class_ref = cls;
-            cur->field_index = static_cast<std::uint32_t>(fi);
-            cur->type = ft;
-            cur->children.push_back(std::move(deref));
+            IrNodePtr fa = make_node(IrKind::FieldAccess, mem_init_list);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(fi);
+            fa->type = ft;
+            fa->children.push_back(std::move(deref));
+            return fa;
+        };
+        const auto construct = [&](IrNodePtr element) {
+            auto addr = make_node(IrKind::UnaryOp, mem_init_list);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = elem_ptr;
+            addr->children.push_back(std::move(element));
+            auto call = make_node(IrKind::Call, mem_init_list);
+            call->callee = fd;
+            call->type = module_->types.void_t();
+            call->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
+            stmt->children.push_back(std::move(call));
+            return with_ctor_default_args(std::move(stmt), mem_init_list);   // #2300 T7d-2a
+        };
+        if (total > kArrayMemberUnrollLimit) {   // #1161
+            block->children.push_back(build_elements_in_loop(
+                *current_fn_, array, ft,
+                [&](Variable* n) { return construct(element_at(array, n, mem_init_list)); }, mem_init_list));
+            return true;
+        }
+        for (std::size_t f = 0; f < total; ++f) {
+            IrNodePtr cur = array();
             std::size_t rest = f;
             std::vector<std::size_t> ix(dims.size());
             for (std::size_t d = dims.size(); d > 0; --d) {
@@ -1677,18 +1700,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 subs->children.push_back(std::move(k));
                 cur = std::move(subs);
             }
-            auto addr = make_node(IrKind::UnaryOp, mem_init_list);
-            addr->un_op = UnOp::AddrOf;
-            addr->type = elem_ptr;
-            addr->children.push_back(std::move(cur));
-            auto call = make_node(IrKind::Call, mem_init_list);
-            call->callee = fd;
-            call->type = module_->types.void_t();
-            call->children.push_back(std::move(addr));
-            auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
-            stmt->children.push_back(std::move(call));
-            block->children.push_back(
-                with_ctor_default_args(std::move(stmt), mem_init_list));   // #2300 T7d-2a
+            block->children.push_back(construct(std::move(cur)));
         }
         return true;
     };
