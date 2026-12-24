@@ -1,0 +1,64 @@
+// [class.base.init]/7, [over.match.list]/1: a braced mem-initializer of a base,
+// of a virtual base and of the class itself asks the list constructors first.
+#include <initializer_list>
+
+int live = 0;
+struct S {
+    int k;
+    S(int x) : k(x) { ++live; }
+    S(const S& o) : k(o.k) { ++live; }
+    ~S() { --live; }
+};
+int i = 1;
+struct V {
+    int n;
+    V(std::initializer_list<int> l) : n(10 + (int)l.size()) {}
+    V(int, int) : n(1) {}
+    V(int*) : n(2) {}
+};
+struct NoDefault { int n; NoDefault(const std::initializer_list<S> l) : n(20 + (int)l.size()) {} };
+struct ByRvalue { int n; ByRvalue(std::initializer_list<S>&& l) : n(30 + l.begin()->k) {} };
+struct WithDefault { int n; WithDefault() : n(3) {} WithDefault(std::initializer_list<S>) : n(4) {} };
+
+struct A : V { int z; A() : V{1, 2}, z(7) {} A(int) : V{i} {} A(char) : V{} {} A(int*) : V{&i} {} A(bool) : V({1, 2, 3}) {} A(double) : V(1, 2) {} };
+struct B : NoDefault { B() : NoDefault{} {} B(int) : NoDefault{S(1), 2} {} B(char) : NoDefault({}) {} };
+struct C : ByRvalue { C() : ByRvalue{5, S(6)} {} };
+struct D : WithDefault { D() : WithDefault{} {} D(int) : WithDefault{1} {} };
+struct E : virtual V { E() : V{1, 2} {} };
+struct F : E { F() : V{1, 2, 3} {} F(int) : V(1, 2) {} };
+struct G {
+    int n;
+    G(std::initializer_list<int> l) : n(40 + (int)l.size()) {}
+    G(int, int) : n(5) {}
+    G() : G{1, 2} {}
+    G(char) : G({1, 2, 3}) {}
+    G(double) : G(1, 2) {}
+};
+template <class T> struct H : T { H() : T{1, 2} {} };
+struct M { NoDefault d; M() : d({}) {} };
+
+int main() {
+    if (A().n != 12 || A().z != 7) return 50;
+    if (A(1).n != 11) return 51;
+    if (A('a').n != 10) return 52;
+    if (A(&i).n != 2) return 53;
+    if (A(true).n != 13) return 54;
+    if (A(1.5).n != 1) return 55;
+    if (B().n != 20) return 56;
+    if (B(1).n != 22) return 57;
+    if (B('a').n != 20) return 58;
+    if (C().n != 35) return 59;
+    if (D().n != 3) return 60;
+    if (D(1).n != 4) return 61;
+    if (E().n != 12) return 62;
+    if (F().n != 13) return 63;
+    if (F(1).n != 1) return 64;
+    if (G().n != 42) return 65;
+    if (G('a').n != 43) return 66;
+    if (G(1.5).n != 5) return 67;
+    if (H<V>().n != 12) return 68;
+    if (H<NoDefault>().n != 22) return 69;
+    if (M().d.n != 20) return 70;
+    if (live != 0) return 71;
+    return 42;
+}

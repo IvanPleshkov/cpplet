@@ -483,7 +483,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                     std::vector<IrNodePtr>&& arg_irs,
                                     const std::vector<const Node*>& arg_asts,
                                     const Node& src,
-                                    bool needs_conversion) -> IrNodePtr {
+                                    bool needs_conversion,
+                                    bool list_argument = false) -> IrNodePtr {
         // #1111 (the fifth route of #1106) — a DECLARED-ONLY base ctor
         // (`B(int, int);` defined in another TU, or never): declining
         // it below DROPPED `: B(1, 2)` and the base subobject ran
@@ -538,10 +539,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // prologue runs with `block_locals_` empty (#1001), so
             // that temp is not destroyed yet — a leak, not a
             // use-after-free.
+            const Node& asrc = i < arg_asts.size() && arg_asts[i] ? *arg_asts[i] : src;
             call->children.push_back(
-                pass_arg(std::move(arg_irs[i]), pt,
-                         i < arg_asts.size() && arg_asts[i]
-                             ? *arg_asts[i] : src));
+                list_argument ? pass_list_object(std::move(arg_irs[i]), *base_ctor, asrc)
+                              : pass_arg(std::move(arg_irs[i]), pt, asrc));
         }
         // #2300 T7d-2a — the base constructor's trailing default
         // arguments (`B(int u = 7)` reached by an omitted or empty
@@ -550,6 +551,25 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
         return stmt;
+    };
+    // `: V{a, b}` asks the list constructors of `V` first ([over.match.list]/1);
+    // the list is the one argument of the one that takes it. So it is in
+    // `: V({a, b})`, better there than any conversion to another parameter
+    // ([over.ics.rank]/3.1).
+    auto pick_list_ctor = [&](Class* target, const Node* mem_init, std::vector<IrNodePtr>& arg_irs,
+                              std::vector<const Node*>& arg_asts) -> Function* {
+        const Node* list = mem_init && mem_init->children.size() >= 2
+            ? mem_init->children[1].get() : nullptr;
+        if (list && list->kind == NodeKind::ArgList && list->children.size() == 1)
+            list = list->children[0].get();
+        if (!list || list->kind != NodeKind::InitList) return nullptr;
+        Class* il_cls = nullptr;
+        Function* const ctor = select_il_ctor(target, *list, /*arg_types=*/nullptr, il_cls);
+        IrNodePtr arg = ctor ? build_il_call_arg_block(*list, module_->types.struct_of(il_cls)) : nullptr;
+        if (!arg) return nullptr;
+        arg_irs.push_back(std::move(arg));
+        arg_asts.push_back(list);
+        return ctor;
     };
     // #2593 — the base twin of the member route's refusal: the pick TIED
     // ([over.match.best]/2), and constructing nothing would leave the
@@ -1133,10 +1153,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
         std::vector<const Node*> arg_asts;
-        if (collect_meminit_args(delegating_mi, arg_irs, arg_types,
-                                 arg_asts)) {
-            const InitCtorPick dpick = select_meminit_ctor(
-                cls, delegating_mi, arg_types, arg_irs, *delegating_mi);
+        Function* const list_target = pick_list_ctor(cls, delegating_mi, arg_irs, arg_asts);
+        if (list_target || collect_meminit_args(delegating_mi, arg_irs, arg_types, arg_asts)) {
+            InitCtorPick dpick;
+            if (list_target) dpick.ctor = list_target;
+            else dpick = select_meminit_ctor(cls, delegating_mi, arg_types, arg_irs, *delegating_mi);
             Function* target = dpick.ctor;
             // #2730 — the delegating twin of #1488's direct-init leg:
             // `X(const S& s, int) : X(s) {}` with `s` of an UNRELATED
@@ -1316,10 +1337,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // `bind_ref` / `to_rvalue` fork; a by-value class
                     // parameter of the delegated-to ctor now gets its
                     // D2 temp (undestroyed here — #1001).
+                    const Node& asrc = i < arg_asts.size() && arg_asts[i]
+                        ? *arg_asts[i] : *delegating_mi;
                     call->children.push_back(
-                        pass_arg(std::move(arg_irs[i]), pt,
-                                 i < arg_asts.size() && arg_asts[i]
-                                     ? *arg_asts[i] : *delegating_mi));
+                        list_target ? pass_list_object(std::move(arg_irs[i]), *target, asrc)
+                                    : pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(std::move(call));
@@ -1376,10 +1398,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
             std::vector<const Node*> arg_asts;
+            const Node* src = mi ? mi : &mem_init_list;
+            if (Function* const lc = pick_list_ctor(vb, mi, arg_irs, arg_asts)) {
+                if (auto stmt = emit_base_ctor_call(vb, lc, std::move(arg_irs), arg_asts, *src,
+                                                    /*needs_conversion=*/false, /*list_argument=*/true))
+                    vb_block->children.push_back(std::move(stmt));
+                continue;
+            }
             if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts)) {
                 continue;
             }
-            const Node* src = mi ? mi : &mem_init_list;
             const Node* const written = mi && mi->children.size() >= 2
                 ? mi->children[1].get() : nullptr;
             if (written && written->kind == NodeKind::InitList
@@ -1472,6 +1500,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (written && written->kind == NodeKind::InitList
             && aggregate_base_init(*block, base, base_stamp_slot, *written, *src_for_call))
             continue;
+        if (Function* const lc = pick_list_ctor(base, mem_init, arg_irs, arg_asts)) {
+            if (auto stmt = emit_base_ctor_call(base, lc, std::move(arg_irs), arg_asts, *src_for_call,
+                                                /*needs_conversion=*/false, /*list_argument=*/true))
+                block->children.push_back(std::move(stmt));
+            continue;
+        }
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
         }
@@ -2065,7 +2099,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // were flattened to an argument list and a class with only an
         // initializer_list ctor and an (int, int) ctor got NO
         // constructor call for three elements.
-        if (field_cls && args_n.kind == NodeKind::InitList) {
+        // `: h({})` of a class without a default constructor is the same call.
+        const Node* const sole = args_n.kind == NodeKind::ArgList && args_n.children.size() == 1
+            ? args_n.children[0].get() : nullptr;
+        Class* il_cls = nullptr;
+        const bool empty_list_arg = field_cls && sole && sole->kind == NodeKind::InitList
+            && sole->children.empty()
+            && select_il_ctor(field_cls, *sole, /*arg_types=*/nullptr, il_cls);
+        if (field_cls && (args_n.kind == NodeKind::InitList || empty_list_arg)) {
             auto this_ref = make_node(IrKind::VarRef, *c);
             this_ref->var_ref = this_param;
             this_ref->type = this_param->type;
@@ -2078,7 +2119,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             fa->field_index = field_idx;
             fa->type = field_type;
             fa->children.push_back(std::move(deref));
-            if (emit_member_ctor_call(*block, field_cls, *fa, args_n,
+            if (emit_member_ctor_call(*block, field_cls, *fa, empty_list_arg ? *sole : args_n,
                                       /*check_access=*/true)) {
                 continue;
             }
