@@ -5,12 +5,14 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/constraint.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <string>
@@ -552,107 +554,288 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     return true;
 }
 
-// #3090 — `o.vt<21>`: a static member VARIABLE template named through
+// Evaluating `e` does nothing: a name, or a member of one.
+bool names_only(const Node& e) {
+    switch (e.kind) {
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName:
+        return true;
+    case NodeKind::ThisExpr:
+        return e.children.empty();
+    case NodeKind::ParenExpr:
+    case NodeKind::MemberAccess:
+        return !e.children.empty() && e.children[0] && names_only(*e.children[0]);
+    default:
+        return false;
+    }
+}
+
+// The name `v`, a static member of a class that is no template, has from the
+// global namespace; null when a scope on the way has no name there.
+NodePtr spell_from_global(const Declaration& v, const Node& at) {
+    std::vector<std::string_view> names{v.name};
+    for (const Scope* s = v.owning_scope; s && s->kind != ScopeKind::Global;
+         s = s->parent) {
+        if (s->kind == ScopeKind::Namespace) {
+            const Node* named = s->ast_node && !s->ast_node->children.empty()
+                ? s->ast_node->children[0].get() : nullptr;
+            if (!named || named->kind != NodeKind::NameRef || named->text.empty())
+                return nullptr;
+            names.push_back(named->text);
+            continue;
+        }
+        if (s->kind != ScopeKind::Class || !s->owning_decl || s->owning_decl->name.empty()
+            || s->owning_decl->is_template || s->owning_decl->is_specialization) {
+            return nullptr;
+        }
+        names.push_back(s->owning_decl->name);
+    }
+    if (names.size() < 2) return nullptr;
+    auto qn = std::make_unique<Node>();
+    qn->kind = NodeKind::QualifiedName;
+    qn->start_loc = at.start_loc;
+    qn->end_loc = at.end_loc;
+    qn->tu_index = at.tu_index;
+    qn->is_global_qualified = true;
+    for (auto it = names.rbegin(); it != names.rend(); ++it) {
+        auto n = std::make_unique<Node>();
+        n->kind = NodeKind::NameRef;
+        n->text = *it;
+        n->start_loc = at.start_loc;
+        n->end_loc = at.end_loc;
+        n->tu_index = at.tu_index;
+        qn->children.push_back(std::move(n));
+    }
+    return qn;
+}
+
+// The class (template) the type name `n` is pinned to.
+const Declaration* pinned_class(const Node& n) {
+    const Node* h = &n;
+    if (h->kind == NodeKind::TemplateId && !h->children.empty()) h = h->children[0].get();
+    if (!h) return nullptr;
+    const Declaration* d = h->resolved_decl;
+    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty() && h->children.back())
+        d = h->children.back()->resolved_decl;
+    return d && d->kind == DeclKind::Type && d->introduced_scope && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl
+        ? d : nullptr;
+}
+
+// [temp.local]/1, [class.qual]: `D<int>::B` where the class `D<int>` declares no
+// `B` and `B<int>` is a base of it names that base: the injected-class-name is a
+// member of its class. Null when that is not proven: `cls_type` is no pinned
+// class, a base is not one, two bases answer, or a specialisation may be meant.
+NodePtr class_injected_name(const Node& cls_type, std::string_view name,
+                            const SymbolTable& st, int depth) {
+    const Declaration* cls = pinned_class(cls_type);
+    if (!cls || depth > 16) return nullptr;
+    if (const auto* hit = cls->introduced_scope->find_direct(name); hit && !hit->empty()) {
+        // `using X = B;` in `B`.
+        const Declaration* d = depth > 0 && hit->size() == 1 ? hit->front() : nullptr;
+        const Node* target = d && d->ast_node && !d->is_template
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        return target && target->kind == NodeKind::NameRef && target->text == cls->name
+                && (!target->resolved_decl || target->resolved_decl == cls)
+            ? deep_copy(cls_type) : nullptr;
+    }
+    if (cls->name == name) return deep_copy(cls_type);
+    SubstitutionMap args;
+    if (cls_type.kind == NodeKind::TemplateId) {
+        const Node* tdecl = cls->template_decl_node;
+        if (!tdecl || tdecl->children.empty() || !tdecl->children[0]
+            || cls_type.children.size() < 2 || !cls_type.children[1]
+            || !st.specializations_of(cls).empty()) return nullptr;
+        const auto& params = tdecl->children[0]->children;
+        const auto& given = cls_type.children[1]->children;
+        if (params.size() != given.size()) return nullptr;
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            if (!params[i] || !given[i] || params[i]->is_pack
+                || given[i]->kind == NodeKind::PackExpansion) return nullptr;
+            const std::string_view p = ast_helpers::template_param_name(*params[i]);
+            if (!p.empty()) args[p] = given[i].get();
+        }
+    }
+    NodePtr found;
+    for (const auto& c : cls->ast_node->children) {
+        if (!c || c->kind != NodeKind::BaseSpec) continue;
+        const Node* base = nullptr;
+        for (const auto& b : c->children) {
+            if (b && (b->kind == NodeKind::NameRef || b->kind == NodeKind::QualifiedName
+                      || b->kind == NodeKind::TemplateId)) base = b.get();
+        }
+        const Declaration* bd = base ? pinned_class(*base) : nullptr;
+        if (!bd || c->is_pack) return nullptr;
+        // Named as the base clause means it, wherever this is read.
+        NodePtr type = deep_copy(*base);
+        NodePtr& head = type->kind == NodeKind::TemplateId ? type->children[0] : type;
+        if (NodePtr named = spell_from_global(*bd, *head)) head = std::move(named);
+        head->resolved_decl = bd;
+        if (!args.empty()) {
+            SubstitutionResult sub = substitute(*type, args, {}, st.target_info());
+            if (!sub.ok || !sub.tree) return nullptr;
+            type = std::move(sub.tree);
+            NodePtr& h = type->kind == NodeKind::TemplateId ? type->children[0] : type;
+            h->resolved_decl = bd;
+        }
+        if (NodePtr hit = class_injected_name(*type, name, st, depth + 1)) {
+            if (found && !types_equal(*found, *hit)) return nullptr;
+            found = std::move(hit);
+        }
+    }
+    return found;
+}
+
+// A type name (under any `*`, `&`, `const`, `[]`) of that form is the class.
+void name_injected_class(NodePtr& type, const SymbolTable& st) {
+    if (!type) return;
+    switch (type->kind) {
+    case NodeKind::PointerType:
+    case NodeKind::ReferenceType:
+    case NodeKind::QualifiedType:
+    case NodeKind::ArrayType:
+        if (!type->children.empty()) name_injected_class(type->children[0], st);
+        return;
+    case NodeKind::QualifiedName:
+        break;
+    default:
+        return;
+    }
+    if (type->children.size() != 2 || !type->children[0] || !type->children[1]
+        || type->children[1]->kind != NodeKind::NameRef || type->is_global_qualified) return;
+    NodePtr named =
+        class_injected_name(*type->children[0], type->children[1]->text, st, 0);
+    if (!named) return;
+    named->start_loc = type->start_loc;
+    named->end_loc = type->end_loc;
+    named->tu_index = type->tu_index;
+    type = std::move(named);
+}
+
+// #3090, #3128 — `o.vt<21>`: a static member VARIABLE template named through
 // an object. [expr.ref]/7.1: `E1.E2` where E2 is a static data member
 // designates that member. The parser has no lookup, so it folds
 // `MemberAccess(o, TemplateId(vt, args))`, which nothing downstream reads
-// as a variable ("member-access name not NameRef"). Here the scopes exist.
-// When the object is a plain name declared with a non-template class type
-// (`O o;`, `const O& r`), and `O::vt` names only variable templates, the
-// node is rewritten IN PLACE to the `O::vt<args>` spelling that
-// `fold_variable_templates` folds:
-// `TemplateId(QualifiedName(O, vt), args)`. Evaluating a plain name has
-// no effect, so dropping the object loses nothing. Any other object
-// (a call, a pointer, a dependent or template-id type) keeps the node.
-bool try_static_member_var_template(Node& ma, Scope* current,
-                                    const SymbolTable& st) {
-    if (ma.kind != NodeKind::MemberAccess || ma.punct_id != PunctuatorId::Dot
-        || ma.children.size() != 2 || !ma.children[0] || !ma.children[1])
+// as a variable ("member-access name not NameRef"). Where the type of the
+// object is known and its class declares `vt` as a variable template, the node
+// becomes the spelling `fold_variable_templates` folds, `::O::vt<args>`: the
+// member of the class the object has, whatever `O` means here. An object
+// whose evaluation does something is evaluated first.
+bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
+    if (ma.kind != NodeKind::MemberAccess || ma.children.size() != 2
+        || (ma.punct_id != PunctuatorId::Dot && ma.punct_id != PunctuatorId::Arrow)
+        || !ma.children[0] || !ma.children[1])
         return false;
     const Node& obj = *ma.children[0];
     Node& tid = *ma.children[1];
-    if (obj.kind != NodeKind::NameRef || tid.kind != NodeKind::TemplateId
+    if (tid.kind != NodeKind::TemplateId
         || tid.children.size() != 2 || !tid.children[0] || !tid.children[1]
         || tid.children[0]->kind != NodeKind::NameRef
         || tid.children[1]->kind != NodeKind::TemplateArgList) return false;
-    LookupRequest oreq;
-    oreq.path = {obj.text};
-    oreq.from_scope = current;
-    oreq.kind = LookupKind::Ordinary;
-    oreq.tu = obj.tu_index;
-    LookupResult ores = lookup(st, oreq);
-    if (ores.candidates.size() != 1 || ores.is_ambiguous) return false;
-    const Declaration* od = ores.candidates[0];
-    if (!od || od->kind != DeclKind::Variable || !od->ast_node) return false;
-    const Node& vd = *od->ast_node;
-    if ((vd.kind != NodeKind::VarDecl && vd.kind != NodeKind::ParamDecl)
-        || vd.children.empty() || !vd.children[0]) return false;
-    const Node* type = vd.children[0].get();
-    while (type && (type->kind == NodeKind::QualifiedType
-                    || type->kind == NodeKind::ReferenceType)
-           && !type->children.empty())
-        type = type->children[0].get();
-    if (!type || (type->kind != NodeKind::NameRef
-                  && type->kind != NodeKind::QualifiedName)) return false;
-    auto path = path_of(*type);
-    if (path.empty()) return false;
-    // Review of cce9c203 — the rewrite re-spells the object's class at
-    // the USE site, so that spelling must name there the class it names
-    // where the object was DECLARED: `O go;` read as `go.vt<1>` inside a
-    // `namespace inner { struct O {…}; }` (or a member of a class with a
-    // nested `O`) would otherwise silently read `inner::O::vt`. The
-    // class is looked up from the declaration's own scope and again from
-    // here, a leading `::` rooting both at the global scope; any difference — or a spelling
-    // that does not pin one type — declines, leaving the node loud.
-    const bool global = is_global_qualified_name(*type);
-    const auto pin_type = [&](Scope* from) -> const Declaration* {
-        LookupRequest treq;
-        treq.path = path;
-        treq.from_scope = from;
-        treq.kind = LookupKind::Ordinary;
-        treq.tu = type->tu_index;
-        apply_global_qualifier(st, *type, treq);
-        LookupResult tres = lookup(st, treq);
-        if (tres.candidates.size() != 1 || tres.is_ambiguous) return nullptr;
-        const Declaration* td = tres.candidates[0];
-        return td && td->kind == DeclKind::Type ? td : nullptr;
-    };
-    if (!od->owning_scope) return false;
-    const Declaration* declared = pin_type(od->owning_scope);
-    if (!declared || pin_type(current) != declared) return false;
-    // A type the declaring scope only declares AFTER the object (`O o;
-    // struct O {…};` in one namespace) is not the one `O` meant there.
-    const Node* tdn = declared->ast_node;
-    if (tdn && tdn->tu_index == vd.tu_index && vd.tu_order != 0
-        && tdn->tu_order > vd.tu_order) return false;
-    path.push_back(tid.children[0]->text);
-    LookupRequest req;
-    req.path = path;
-    req.from_scope = current;
-    req.kind = LookupKind::Ordinary;
-    req.tu = tid.tu_index;
-    if (global) apply_global_qualifier(st, *type, req);
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return false;
-    for (const Declaration* c : res.candidates)
-        if (!c || c->kind != DeclKind::Variable || !c->is_template) return false;
-    auto qn = std::make_unique<Node>();
-    qn->kind = NodeKind::QualifiedName;
-    qn->start_loc = tid.start_loc;
-    qn->end_loc = tid.children[0]->end_loc;
-    qn->tu_index = tid.tu_index;
-    // `::O o` → `::O::vt`: the parser stamps a global qualifier on the
-    // QualifiedName itself, so the rewrite does too.
-    qn->is_global_qualified = global;
-    if (type->kind == NodeKind::QualifiedName) {
-        for (const auto& c : type->children) qn->children.push_back(deep_copy(*c));
+    const std::string_view name = tid.children[0]->text;
+    const bool own = obj.kind == NodeKind::ThisExpr;
+    // The object's type is asked only where some class has such a member.
+    if (!st.member_variable_template_names.count(name)) return false;
+    NodePtr type;
+    const Node* t = nullptr;
+    const Declaration* cls = nullptr;
+    if (own) {
+        const Scope* s = current;
+        while (s && s->kind != ScopeKind::Class) s = s->parent;
+        cls = s ? s->owning_decl : nullptr;
     } else {
-        qn->children.push_back(deep_copy(*type));
+        type = infer_type(obj, st, current, st.instance_registry());
+        t = type.get();
+        for (int hop = 0; t && hop < 16; ++hop) {
+            if ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
+                && !t->children.empty()) {
+                t = t->children[0].get();
+                continue;
+            }
+            const Node* target =
+                peel_type_alias_chain(t, st, current, st.instance_registry());
+            if (!target || target == t) break;
+            t = target;
+        }
+        if (t && ma.punct_id == PunctuatorId::Arrow) {
+            t = t->kind == NodeKind::PointerType && !t->children.empty()
+                ? ast_helpers::peel_cv(t->children[0].get()) : nullptr;
+        }
+        if (!t) return false;
+        // A name nothing has bound is not looked up from here.
+        if ((t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName)
+            && !t->resolved_decl
+            && (t->children.empty() || !t->children.back()->resolved_decl))
+            return false;
+        cls = class_decl_for_type(*t, st, current, st.instance_registry());
     }
-    if (global) qn->children[0]->is_global_qualified = false;
-    qn->children.push_back(std::move(tid.children[0]));
-    tid.children[0] = std::move(qn);
-    collapse_to(ma, std::move(ma.children[1]));
+    if (!cls || !cls->introduced_scope) return false;
+    const auto look = [&](Scope* from) -> const Declaration* {
+        LookupRequest req;
+        req.path = {name};
+        req.from_scope = from;
+        req.kind = LookupKind::Ordinary;
+        req.tu = tid.tu_index;
+        const LookupResult r = lookup(st, req);
+        if (r.candidates.size() != 1 || r.is_ambiguous) return nullptr;
+        const Declaration* d = r.candidates[0];
+        return d && d->kind == DeclKind::Variable && d->is_template && d->owning_scope
+                && d->owning_scope->kind == ScopeKind::Class
+            ? d : nullptr;
+    };
+    const Declaration* v = look(cls->introduced_scope);
+    if (!v) return false;
+    NodePtr head;
+    if (own && look(current) == v) {
+        head = std::move(tid.children[0]);
+    } else if (NodePtr named = spell_from_global(*v, *tid.children[0])) {
+        head = std::move(named);
+    } else if (t && t->kind == NodeKind::TemplateId) {
+        head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->start_loc = tid.start_loc;
+        head->end_loc = tid.children[0]->end_loc;
+        head->tu_index = tid.tu_index;
+        head->children.push_back(deep_copy(*t));
+        head->children.push_back(std::move(tid.children[0]));
+    } else {
+        // A class with no name outside its block, named as it is from here.
+        if (!t || t->kind != NodeKind::NameRef || !current) return false;
+        LookupRequest req;
+        req.path = {t->text};
+        req.from_scope = current;
+        req.kind = LookupKind::Ordinary;
+        const LookupResult r = lookup(st, req);
+        if (r.candidates.size() != 1 || r.is_ambiguous || r.candidates[0] != cls)
+            return false;
+        head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->start_loc = tid.start_loc;
+        head->end_loc = tid.children[0]->end_loc;
+        head->tu_index = tid.tu_index;
+        head->children.push_back(deep_copy(*t));
+        head->children.push_back(std::move(tid.children[0]));
+    }
+    tid.children[0] = std::move(head);
+    ++st.member_variable_template_reads;
+    if (names_only(obj)) {
+        collapse_to(ma, std::move(ma.children[1]));
+        return true;
+    }
+    auto none = std::make_unique<Node>();
+    none->kind = NodeKind::BuiltinType;
+    none->keyword_id = KeywordId::Void;
+    none->start_loc = obj.start_loc;
+    none->end_loc = obj.end_loc;
+    auto discarded = std::make_unique<Node>();
+    discarded->kind = NodeKind::CastExpr;
+    discarded->start_loc = obj.start_loc;
+    discarded->end_loc = obj.end_loc;
+    discarded->children.push_back(std::move(none));
+    discarded->children.push_back(std::move(ma.children[0]));
+    ma.kind = NodeKind::CommaExpr;
+    ma.punct_id = PunctuatorId::Comma;
+    ma.children[0] = std::move(discarded);
     return true;
 }
 
@@ -1142,6 +1325,15 @@ bool rel_run_covers_child(const Node& n, std::size_t i) {
 // already settled; read (and cleared) on entry.
 thread_local bool t_rel_run_covered = false;
 
+// The names of the tree are bound (`mark_walk` has been over it), so the type
+// a declaration was written with is the entity it means there.
+thread_local bool t_names_bound = false;
+struct NamesBound {
+    bool saved = t_names_bound;
+    NamesBound() { t_names_bound = true; }
+    ~NamesBound() { t_names_bound = saved; }
+};
+
 // Rebuild the run rooted at `n` in place when it holds a relational
 // chain. `n` keeps its address (scope maps and parents point at it).
 void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st) {
@@ -1201,8 +1393,23 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     // own children: that IS the "template-argument" position the rule
     // names, and nothing outside it may be re-read as a type.
     // #3090 — `o.vt<21>` names the static member variable template.
-    if (node.kind == NodeKind::MemberAccess) {
+    if (t_names_bound && node.kind == NodeKind::MemberAccess) {
         try_static_member_var_template(node, here, st);
+    }
+    if (t_names_bound) {
+        if (node.kind == NodeKind::TemplateArgList) {
+            for (auto& c : node.children) name_injected_class(c, st);
+        } else if ((node.kind == NodeKind::VarDecl || node.kind == NodeKind::ParamDecl)
+                   && !node.children.empty()) {
+            name_injected_class(node.children[0], st);
+        } else if (node.kind == NodeKind::UsingAliasDecl && node.children.size() >= 2) {
+            name_injected_class(node.children[1], st);
+        } else if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+                   && node.children[0] && node.children[1]
+                   && node.children[0]->kind == NodeKind::NameRef
+                   && node.children[0]->text.substr(0, 5) == "__is_") {
+            for (auto& c : node.children[1]->children) name_injected_class(c, st);
+        }
     }
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {
@@ -2320,6 +2527,7 @@ void mark_dependent_names(SymbolTable& st, Node& root) {
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
     // Instantiation/alias expansion can supply the evidence missing in
     // PRE. Resolve through the same chain reassociation walk (#2402).
+    const NamesBound bound;
     walk(st, root, &st.root());
 }
 
@@ -2328,7 +2536,11 @@ void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
     // Instantiation/alias expansion can supply the evidence missing in
     // PRE. Resolve through the same chain reassociation walk (#2402).
+    const NamesBound bound;
+    const std::size_t reads = st.member_variable_template_reads;
     walk(st, root, &st.root());
+    if (st.member_variable_template_reads != reads)   // #3128
+        semantics::fold_variable_templates_in(root, {&root}, &st);
     mark_dependent_names_in_registry_tail(st, registry, 0);
 }
 
@@ -2359,6 +2571,10 @@ void mark_dependent_names_in_registry_tail(SymbolTable& st,
             start = inst->decl->owning_scope;
         }
         mark_walk(st, *inst->tree, start, NodeKind::Root, 0);
+        const NamesBound bound;
+        const std::size_t reads = st.member_variable_template_reads;
         walk(st, *inst->tree, start);
+        if (st.member_variable_template_reads != reads && registry.root_ast())
+            semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
     }
 }

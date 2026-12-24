@@ -1,0 +1,63 @@
+// [temp.local]/1, [class.qual]: `D<int>::B` and `typename D::B` are the base
+// class of `D` the name was injected into (#2819).
+template <class T> struct Key { static inline int hits = 0; };
+template <class T> int counter = 40;
+
+template <class T> struct B { using type = T; T v{}; };
+template <class T> struct D : B<T> {
+    using Base = typename D::B;
+    using V = typename Base::type;
+    void run() {
+        Key<typename D::B*>::hits += 1;
+        Key<typename D::B>::hits += 2;
+        Key<typename D::D*>::hits += 3;
+        counter<typename D::B*> += 2;
+        using X = typename D::B;
+        Key<const X&>::hits += 4;
+    }
+    bool same() {
+        typename D::B* p = this;
+        return p == this;
+    }
+};
+
+namespace far {
+template <class T> struct B {};
+template <class T> struct D : B<T*> {};
+}
+
+template <class T> struct Middle : B<T> {};
+template <class T> struct Deep : Middle<T*> {};
+template <class T, class U = int> struct Two {};
+template <class T> struct UsesTwo : Two<T> {};
+
+struct Plain { int v = 2; };
+struct Child : Plain {
+    Child() : Plain() {}
+    int read() { Child::Plain x; return x.v; }
+};
+struct Hides : Plain { struct Plain {}; };
+
+int main() {
+    D<int> d;
+    d.run();
+    if (Key<B<int>*>::hits != 1) return 50;
+    if (Key<B<int>>::hits != 2) return 51;
+    if (Key<D<int>*>::hits != 3) return 52;
+    if (counter<B<int>*> != 42) return 53;
+    if (Key<const B<int>&>::hits != 4) return 54;
+    if (!d.same() || !__is_same(D<int>::V, int)) return 55;
+    Key<far::D<int>::B>::hits += 1;
+    if (Key<far::B<int*>>::hits != 1) return 56;
+    Key<Deep<int>::B>::hits += 1;
+    if (Key<B<int*>>::hits != 1) return 57;
+    Key<UsesTwo<char>::Two>::hits += 1;
+    if (Key<Two<char, int>>::hits != 1) return 58;
+    Key<Child::Plain>::hits += Child().read();
+    if (Key<Plain>::hits != 2) return 59;
+    Key<Hides::Plain>::hits += 5;
+    if (Key<Plain>::hits != 2) return 60;
+    if (!__is_same(typename D<int>::B, B<int>)) return 61;
+    if (__is_same(D<int>::B, B<long>)) return 62;
+    return 42;
+}

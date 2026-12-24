@@ -5,6 +5,7 @@
 #include "semantics/scope.h"
 #include "target/target.h"
 
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -221,9 +222,16 @@ public:
     std::vector<PendingVarTemplateObject>& pending_var_template_objects() {
         return pending_var_template_objects_;
     }
-    // True while `ir::lower_to_ir` runs: no new object may be declared
-    // (lowering has already collected the tree's globals), so a use
-    // whose object does not exist yet keeps the value fold.
+    // Lowering has collected the tree's globals when it instantiates its own
+    // templates; it asks to be told of an object declared after that (#2819).
+    void set_late_object_sink(std::function<void(const Node& decl, Scope* scope)> f) {
+        late_object_sink_ = std::move(f);
+    }
+    const std::function<void(const Node&, Scope*)>& late_object_sink() const {
+        return late_object_sink_;
+    }
+    // True while `ir::lower_to_ir` runs: without a sink no new object may be
+    // declared, so a use whose object does not exist yet keeps the value fold.
     bool var_template_objects_closed() const {
         return var_template_objects_closed_;
     }
@@ -437,6 +445,10 @@ public:
     // an object somewhere (`&v<int>`, `const int& r = v<int>;`).
     std::unordered_set<std::string_view> addressed_variable_templates;
 
+    // #3128 — the names of the variable templates declared in classes, and
+    // how many reads of one through an object the resolver has re-spelled.
+    std::unordered_set<std::string_view> member_variable_template_names;
+    std::size_t member_variable_template_reads = 0;
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless
@@ -476,6 +488,7 @@ private:
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
     std::vector<NodePtr> synth_nodes_;
     std::vector<PendingVarTemplateObject> pending_var_template_objects_;
+    std::function<void(const Node&, Scope*)> late_object_sink_;
     bool var_template_objects_closed_ = false;
     bool operator_pins_final_ = false;
     bool operator_typing_deferred_ = false;

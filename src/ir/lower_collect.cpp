@@ -4444,7 +4444,7 @@ void Lowerer::lower_global_dtors() {
     // Sized before the loop: nothing here adds a global, but the vector
     // is the module's and an index walk is the house pattern (#2201).
     const std::size_t n = module_->globals.size();
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t i = destroyed_globals_; i < n; ++i) {
         GlobalVar* gv = module_->globals[i].get();
         if (!gv || !gv->ast_back || !gv->type) continue;
         const Node& src = *gv->ast_back;
@@ -4474,6 +4474,7 @@ void Lowerer::lower_global_dtors() {
     }
     for (auto& d : extended_temp_dtors_) module_->static_local_dtors.push_back(std::move(d));
     extended_temp_dtors_.clear();
+    destroyed_globals_ = n;
 }
 
 namespace {
@@ -4569,7 +4570,7 @@ void Lowerer::lower_global_initializers() {
     CmpGlobalReset cmp_global_reset{cmp_current_global_};
     // #2201: lowering an initializer can discover a constexpr member
     // object. Its allocation stays stable when the globals vector grows.
-    for (std::size_t i = 0; i < module_->globals.size(); ++i) {
+    for (std::size_t i = lowered_globals_; i < module_->globals.size(); ++i) {
         GlobalVar* gv = module_->globals[i].get();
         cmp_current_global_ = gv;
         if (!gv || !gv->ast_back || gv->init) continue;
@@ -5067,6 +5068,7 @@ void Lowerer::lower_global_initializers() {
     for (auto& p : pending_il_globals) {
         module_->globals.push_back(std::move(p));
     }
+    lowered_globals_ = module_->globals.size();
 }
 
 // [basic.start.static]/2 + [basic.start.dynamic]/2 — a namespace-scope

@@ -139,8 +139,12 @@ public:
             // named through an object ([expr.ref]/7.1) takes no call.
             // The call-tail gate guards `->` against a deduction
             // guide's trailing `-> S<T>`; nothing declares after `.`.
+            // Nor does it after a name: `p->vt<2>`, `this->vt<2>`.
             const bool dot_template_id = member->kind == NodeKind::TemplateId
-                && op->punct_id == PunctuatorId::Dot;
+                && (op->punct_id == PunctuatorId::Dot
+                    || obj->kind == NodeKind::NameRef
+                    || obj->kind == NodeKind::ThisExpr
+                    || obj->kind == NodeKind::MemberAccess);
             if (!whole_paren_group && !dot_template_id
                 && (!after_member
                     || (after_member->kind != NodeKind::ParenGroup

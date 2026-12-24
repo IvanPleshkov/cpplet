@@ -12822,6 +12822,7 @@ Instance* materialize_one(const Node& template_decl,
         return false;
     };
     const bool redo_arg_reductions = has_dependent_decltype(*inst->tree);
+    const std::size_t member_reads = st.member_variable_template_reads;
     mark_dependent_names(st, *inst->tree);
     const ClassInstancesForLayout sizes(registry, diagnostics);
     if (redo_arg_reductions) {
@@ -12832,6 +12833,11 @@ Instance* materialize_one(const Node& template_decl,
             semantics::materialize_var_template_objects_in(   // #2791
                 *inst->tree, st, registry.root_ast());
         }
+    }
+    // `x.template vt<4>` has just become a name (#3128).
+    if (st.member_variable_template_reads != member_reads && registry.root_ast()) {
+        semantics::fold_variable_templates_in(
+            *inst->tree, {registry.root_ast()}, &st);
     }
     // #3337 — `vt<long>` in this instance of `R` names the member variable
     // template's specialisation placed in THIS class (`template <> template

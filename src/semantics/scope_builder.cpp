@@ -5613,6 +5613,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         return;
     }
     d->is_template = true;
+    if (d->kind == DeclKind::Variable && d->owning_scope
+        && d->owning_scope->kind == ScopeKind::Class) {
+        st.member_variable_template_names.insert(d->name);
+    }
     if (inner_decl.kind == NodeKind::ClassDecl) {
         retire_pattern_friend_declarations(d);
     }

@@ -1,0 +1,89 @@
+// #3128 — `o.vt<N>` is the member of the class `o` has, whatever its name
+// means here; the object expression is evaluated.
+struct O;
+extern O early;
+struct O {
+    template <int N> static constexpr int vt = N;
+    template <class T> static inline T held = T(3);
+    template <int N> int call() { return N; }
+    void set() { this->held<int> = 5; }
+    int get() { return this->held<int>; }
+};
+O early;
+O go;
+
+namespace inner {
+struct O { template <int N> static constexpr int vt = N * 100; };
+O mine;
+int outer() { return go.vt<1>; }
+}
+struct H {
+    struct O { template <int N> static constexpr int vt = N * 1000; };
+    int outer() { return go.vt<2>; }
+};
+
+template <class T> struct C {
+    template <int N> static constexpr int vt = N * sizeof(T);
+};
+template <class T, int K> struct D {
+    template <class U> static constexpr T vt = K + sizeof(U);
+};
+template <class T> struct S { template <int N> static constexpr int vt = N * sizeof(T); };
+template <> struct S<char> { template <int N> static constexpr int vt = N * 100; };
+
+template <class X> int through(X x) { return x.template vt<4>; }
+template <class U> int named() { return C<U>::template vt<2>; }
+template <class T> struct W {
+    O o;
+    T t;
+    int sum() { return o.vt<3> + t.template vt<4>; }
+};
+struct P { O m; O* q = &m; O& r() { return m; } };
+struct Derived : O {};
+
+int made = 0;
+O make() { ++made; return {}; }
+O& pick() { ++made; return go; }
+template <int N> constexpr int call = 99;
+
+int main() {
+    if (inner::outer() != 1) return 50;
+    if (H{}.outer() != 2) return 51;
+    if (inner::mine.vt<1> != 100) return 52;
+    if (early.vt<6> != 6) return 53;
+
+    C<int> c;
+    if (c.vt<2> != 8 || C<int>::vt<2> != 8 || C<char>::vt<2> != 2) return 54;
+    if (through(O{}) != 4 || through(c) != 16) return 55;
+    if (named<int>() != 8 || named<char>() != 2) return 56;
+    if (W<O>{}.sum() != 7) return 57;
+    using A = D<char, 300>;
+    A a;
+    if (A::vt<int> != char(304) || sizeof(a.vt<int>) != 1) return 58;
+    S<int> si;
+    S<char> sc;
+    if (si.vt<1> != 4 || sc.vt<1> != 100) return 59;
+    if (S<int>::vt<2> != 8 || S<char>::vt<2> != 200) return 60;
+
+    int r = make().vt<7>;
+    if (r != 7 || made != 1) return 61;
+    pick().held<int> = 8;
+    if (made != 2 || O::held<int> != 8) return 62;
+    go.set();
+    if (early.get() != 5) return 63;
+
+    P p;
+    if (p.m.vt<7> + p.q->vt<3> + p.r().vt<4> != 14) return 64;
+    O* ptr = &p.m;
+    auto copy = *ptr;
+    O arr[2];
+    const O& ref = arr[1];
+    if (ptr->vt<7> + copy.vt<1> + arr[0].vt<2> + ref.vt<3> != 13) return 65;
+    if (Derived{}.vt<9> != 9) return 66;
+    if (go.call<5>() != 5) return 67;
+    int bound[go.vt<3>] = {};
+    static_assert(go.vt<4> == 4);
+    if (sizeof(bound) != 3 * sizeof(int)) return 68;
+    if (&go.vt<11> != &O::vt<11>) return 69;
+    return 42;
+}

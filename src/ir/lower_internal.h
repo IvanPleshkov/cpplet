@@ -1044,6 +1044,9 @@ public:
                                                // out-of-line definition of a
                                                // NON-template class member
                                                // keeps owning its GlobalVar.
+        st_.set_late_object_sink([this](const Node& decl, Scope* scope) {
+            collect_globals_inner(decl, scope, false);
+        });
         complete_synthesized_ctor_calls();     // the default arguments the
                                                // implicit constructors pass
         lower_bodies();
@@ -1075,6 +1078,14 @@ public:
         // implicit default constructor, instantiated only now that the
         // bodies naming it are lowered; theirs are lowered in turn.
         while (complete_pending_default_ctors()) lower_bodies();
+        // #2819 — the variable-template objects those bodies named first.
+        while (lowered_globals_ < module_->globals.size()) {
+            lower_global_initializers();
+            stamp_ordered_dynamic_init();
+            lower_global_dtors();
+            lower_bodies();
+            while (complete_pending_default_ctors()) lower_bodies();
+        }
         finish_unlowered_static_locals();      // #3152 — after the LAST
                                                // body drain: a static a
                                                // closure named whose
@@ -1531,6 +1542,10 @@ private:
     // plain rvalue rather than a Block of assigns; for V1 we just
     // store the InitList as `Construct` if the type is a class).
     void lower_global_initializers();
+    // The globals `lower_global_initializers` and `lower_global_dtors` have
+    // been over; a later one is a global found since (#2819).
+    std::size_t lowered_globals_ = 0;
+    std::size_t destroyed_globals_ = 0;
     // [basic.start.term]/1 (#2385) — one `Module::static_local_dtors`
     // entry (`global` set) per namespace-scope object with a destructor
     // to run: a class object, or an array of them (last element first).
