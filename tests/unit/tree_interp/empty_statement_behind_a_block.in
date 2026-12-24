@@ -1,0 +1,79 @@
+// [stmt.expr]/1: a `;` with nothing in front of it is a statement, behind a
+// block too. `{ f(); };` in front of anything was "unsupported statement
+// kind: TokenPunct", and so was a second `;` behind a declaration.
+int n = 0;
+void f() { ++n; }
+
+struct P { int x, y; };
+
+namespace ns { int z = 5; }
+
+struct Members {
+    int v = 1;
+    int get() { return v; };
+    static int two() { { }; return 2; };
+};
+
+template <class T> int in_template(T k) {
+    { f(); };
+    if (k) { f(); };
+    { { f(); }; };
+    return n;
+};
+
+int blocks(int y) {
+    n = 0;
+    { f(); };
+    { };
+    { f(); } { f(); };
+    { { f(); }; };
+    f(); { f(); }; f();
+    if (y) { f(); };
+    if (!y) { f(); } else { f(); };
+    for (int i = 0; i < 2; ++i) { f(); };
+    while (n < 12) { f(); };
+    do { f(); } while (n < 14);;
+    switch (y) { case 1: { f(); }; case 2: { f(); }; break; default: { }; };
+    try { f(); } catch (...) { };
+    goto out;
+    { n = 100; };
+out: { f(); };
+    return n;
+}
+
+int declarations() {
+    struct S { int a; };;
+    enum E { a, b };;
+    using I = int;;
+    typedef int J;;
+    using ns::z;;
+    static_assert(true);;
+    void h();;
+    static int s = 1;;
+    P p{1, 2};;
+    P q = {3, 4}; { p.x = 5; };
+    int arr[] = {1, 2}; { arr[0] = 6; };
+    auto l = [] { return 7; };;
+    auto [u, w] = q;;
+    { p.y = 8; }; P r{9, 10}; { q.x = 11; };
+    I i = b; J j = s;;
+    return p.x + p.y + q.x + arr[0] + l() + u + w + r.x + r.y + z + i + j + S{1}.a;
+}
+
+int expressions() {
+    int x = 0;
+    { x = 1; }; x + 1; { }; -x; { }; *&x += 2; { x += 4; }; ++x; { };
+    [&] { x += 8; }(); { };
+    P{1, 2}; { x += 16; };
+    return x;
+}
+
+int main() {
+    if (blocks(1) != 18) return 50;
+    n = 0;
+    if (in_template(1) != 3) return 51;
+    if (declarations() != 5 + 8 + 11 + 6 + 7 + 3 + 4 + 9 + 10 + 5 + 1 + 1 + 1) return 52;
+    if (expressions() != 32) return 53;
+    if (Members{}.get() + Members::two() != 3) return 54;
+    return 42;
+}

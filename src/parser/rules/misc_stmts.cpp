@@ -97,10 +97,11 @@ public:
 // The "already folded in front of it" test is what keeps this rule from
 // stealing a terminator some other rule is still waiting for: `return 0
 // ;` only reaches here once `return 0` is an unfolded fragment, and an
-// `IntegerLit` predecessor is rejected. `Block` is deliberately NOT an
-// accepted predecessor even though `is_stmt_kind` accepts it — a folded
-// Block also appears mid-declaration (`auto f = []{ … };`, `enum E { …
-// };`), where the trailing `;` still belongs to the enclosing rule.
+// `IntegerLit` predecessor is rejected. A `Block` in front counts only
+// where it is itself a statement, that is behind a finished statement or
+// at the beginning (`{ f(); };`): it also stands mid-declaration (`auto
+// f = []{ … };`, `enum E { … };`), where the trailing `;` still belongs
+// to the enclosing rule.
 //
 // The BODY position needs its own leg (#654). In `while (a--) ;`,
 // `for (…) ;`, `if (a) ; else ;` and `do ; while (c);` the null
@@ -120,15 +121,21 @@ public:
         const Node* sc = peek(p, i);
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
         const Node* prev = peek_prev_alive(p, i);
-        if (prev && prev->kind != NodeKind::EmptyStmt
-            && (prev->kind == NodeKind::Block || !is_stmt_kind(prev->kind))
-            && !body_position(p, i, prev)) {
+        if (prev && !finished_statement(p, i, prev) && !body_position(p, i, prev)) {
             return {};
         }
         return {1, fresh(NodeKind::EmptyStmt, *sc, *sc)};
     }
 
 private:
+    static bool finished_statement(const Node& p, std::size_t i, const Node* prev) {
+        const bool after_block = prev->kind == NodeKind::Block;
+        for (long off = -2; prev && prev->kind == NodeKind::Block; --off) prev = peek(p, i, off);
+        // A function in front of the block may be the one whose body it is.
+        return !prev || is_header_stmt(prev)
+            || (is_declaration_statement(*prev) && !(after_block && prev->kind == NodeKind::FuncDecl));
+    }
+
     // True when the `;` at `i` sits in a statement BODY slot, i.e. its
     // left context is a just-folded loop/if head.
     static bool body_position(const Node& p, std::size_t i, const Node* prev) {
