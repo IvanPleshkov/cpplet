@@ -534,11 +534,14 @@ void FunctionBuilder::aggregate(const Place& p, const IrNode& n) {
     const ir::Class* c = n.class_ref;
     if (ir::class_data_size(mb_.tg, c) < 0) unsupported(&n, "an object of a class without a layout");
     const std::vector<AggregatePart> parts = ir::aggregate_parts(n);
-    std::vector<std::function<void()>> undo;
-    for (const AggregatePart& part : parts)
-        if (destroyed_alone(c, part.field))
-            undo.push_back([this, p, c, &n, i = part.field] { destroy(member(p, c, i, &n, true), &n); });
-    guarded_parts(std::move(undo), [&](const Done& done) {
+    std::vector<Cleanup> steps;
+    for (const AggregatePart& part : parts) {
+        if (!steps.empty() && part.kind == AggregatePart::Child)
+            for (Cleanup& t : temporaries_of(*ir::result_lend::construct_arg(n, part.child))) steps.push_back(std::move(t));
+        if (!destroyed_alone(c, part.field)) continue;
+        steps.emplace_back().run = [this, p, c, &n, i = part.field] { destroy(member(p, c, i, &n, true), &n); };
+    }
+    guarded_steps(std::move(steps), [&](const Done& done) {
     std::size_t built = 0;
     for (const AggregatePart& part : parts) {
         switch (part.kind) {
@@ -598,7 +601,11 @@ void FunctionBuilder::initialise(const Place& p, const IrNode& init, const ir::V
     guarded([&] {
         const Reg array = address_of(p);
         destroy_elements(array, elem, constant(pint, 0), made, &init);
-    }, elements);
+    }, [&] {
+        // (all elements end behind the temporaries)
+        if (init.children.size() < 2) { elements(); return; }
+        guarded_steps(temporaries_of(init), [&](const Done&) { elements(); });
+    });
 }
 
 // The object a function returns, at the address its caller gave. The slot
@@ -892,11 +899,13 @@ Val FunctionBuilder::braced_new_array(const IrNode& n) {
             free_array(*a, p, count);
         };
         guarded(undo, [&] {
-            for (std::size_t i = 1; i + 1 < n.children.size(); ++i) {
-                if (n.children[i]) stmt(*n.children[i]);
-                if (destroyed) emit(Op::Const, pint, made).imm = Wide::from_u64(i);
-            }
-            if (class_of(element_of(t))) array_tail(*a, first, count);
+            guarded_steps(destroyed ? temporaries_of(n) : std::vector<Cleanup>{}, [&](const Done&) {
+                for (std::size_t i = 1; i + 1 < n.children.size(); ++i) {
+                    if (n.children[i]) stmt(*n.children[i]);
+                    if (destroyed) emit(Op::Const, pint, made).imm = Wide::from_u64(i);
+                }
+                if (class_of(element_of(t))) array_tail(*a, first, count);
+            });
         });
     }
     jump(done);

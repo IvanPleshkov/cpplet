@@ -1,0 +1,75 @@
+// When the initializer of a part of an object exits by an exception, the parts
+// built before it and the temporaries of their initializers end in the reverse of
+// the order in which they were made ([except.ctor]/3): the parts of a class object
+// one by one, the elements of an array together, behind the temporaries. Each line
+// is what g++ and clang++ both print.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S {
+    int v;
+    S(int x) : v(x) { if (x == 99) { put('T'); throw x; } put('c', v); }
+    S(const S& o) : v(o.v + 10) { put('p', v); }
+    ~S() { put('d', v); }
+};
+using IL = std::initializer_list<S>;
+int val(const S& s) { return s.v; }
+struct R { const S& r; };
+struct P { S s; int k; };
+struct M { S a, b, c; };
+struct N { M m; S d; };
+struct A1 { M m = {val(1) + 1, val(3) + 1, 99}; A1() {} };
+struct A2 { S m[3] = {val(1) + 1, val(3) + 1, 99}; A2() {} };
+struct A3 { M m = {val(1) + 1, val(3) + 1, 99}; };
+struct A4 { S m[3]; A4() : m{val(1) + 1, val(3) + 1, 99} {} };
+struct A5 { S a = 1; R r = {S(2)}; S b = val(3) + 1; P p[2] = {{5, val(6)}, {99, 1}}; };
+struct I { S a = val(1) + 1; S b = 3; S c = val(4) + 95; };
+int bad(int k) { put('B'); throw k; }
+void f(M) {}
+M g() { return {val(1) + 1, val(3) + 1, 99}; }
+#define TRY(...) try { __VA_ARGS__; put('|'); } catch (int e) { put('E', e); }
+
+int main() {
+    TRY(M v = {val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 50;
+    TRY(S v[3] = {val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td3 d1 d4 d2 E99 ")) return 51;
+    TRY(P v[2] = {{val(1) + 1, val(3)}, {99, 1}}); if (!is("c1 c2 c3 Td3 d1 d2 E99 ")) return 52;
+    TRY(P v[2] = {{S(6), val(12)}, {{99}, 1}}); if (!is("c6 c12 Td12 d6 E99 ")) return 53;
+    TRY(N v = {{val(1) + 1, val(3) + 1, 99}, 7}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 54;
+    TRY(A1 v); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 55;
+    TRY(A2 v); if (!is("c1 c2 c3 c4 Td3 d1 d4 d2 E99 ")) return 56;
+    TRY(A3 v); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 57;
+    TRY(A4 v); if (!is("c1 c2 c3 c4 Td3 d1 d4 d2 E99 ")) return 58;
+    TRY(A5 v); if (!is("c1 c2 c3 c4 d3 c5 c6 Td6 d5 d4 d2 d1 E99 ")) return 59;
+    TRY(I v); if (!is("c1 c2 d1 c3 c4 Td4 d3 d2 E99 ")) return 60;
+    TRY(I v = {5, val(6) + 1}); if (!is("c5 c6 c7 c4 Td4 d7 d6 d5 E99 ")) return 61;
+    TRY(f({val(1) + 1, val(3) + 1, 99})); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 62;
+    TRY(f(M{val(1) + 1, val(3) + 1, 99})); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 63;
+    TRY(g()); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 64;
+    TRY(auto v = new M{val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 65;
+    TRY(auto v = new S[3]{val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td3 d1 d4 d2 E99 ")) return 66;
+    TRY(static M v = {val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 67;
+    TRY(P v = {val(1) + 1, bad(val(3))}); if (!is("c1 c2 c3 Bd3 d2 d1 E3 ")) return 68;
+    TRY(const M& v = {val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 69;
+    TRY(M v[2] = {{val(1) + 1, val(3) + 1, 5}, {val(6) + 1, 99, 5}});
+    if (!is("c1 c2 c3 c4 c5 c6 c7 Td7 d6 d3 d1 d5 d4 d2 E99 ")) return 70;
+    TRY(auto l = [v = M{val(1) + 1, val(3) + 1, 99}] {}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 71;
+    TRY(M v = {S(val(1) + 1), S(val(3) + 1), S(99)}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 72;
+    TRY(throw M{val(1) + 1, val(3) + 1, 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 73;
+    TRY(M v = {.a = val(1) + 1, .b = val(3) + 1, .c = 99}); if (!is("c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 74;
+    TRY(M v = {ln ? val(1) + 1 : 5, val(3) + 1, 99}); if (!is("c5 c3 c4 Td4 d3 d5 E99 ")) return 75;
+    TRY(for (int k = 0; k < 2; ++k) M v = {val(k) + 1, val(3) + 1, k ? 99 : 5});
+    if (!is("c0 c1 c3 c4 c5 d3 d0 d5 d4 d1 c1 c2 c3 c4 Td4 d3 d2 d1 E99 ")) return 76;
+    TRY(M v = {1, 2, 3}, w = {val(4) + 1, 6, 99}); if (!is("c1 c2 c3 c4 c5 c6 Td6 d5 d4 d3 d2 d1 E99 ")) return 77;
+    TRY(int q = val(M{val(1) + 1, val(3) + 1, 5}.b) + val(M{val(6) + 1, val(8) + 1, 99}.b));
+    if (!is("c1 c2 c3 c4 c5 c6 c7 c8 c9 Td9 d8 d7 d6 d5 d4 d2 d3 d1 E99 ")) return 78;
+    TRY(M v = {val(1) + 1, val(3) + 1, 5}; M w = {v.a, val(v.b) + 1, 99});
+    if (!is("c1 c2 c3 c4 c5 d3 d1 p12 c5 Td5 d12 d5 d4 d2 E99 ")) return 79;
+    return 42;
+}

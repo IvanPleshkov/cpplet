@@ -195,23 +195,60 @@ void FunctionBuilder::guarded(std::function<void()> undo, const std::function<vo
 
 void FunctionBuilder::guarded_parts(std::vector<std::function<void()>> undo,
                                     const std::function<void(const Done&)>& body) {
+    std::vector<Cleanup> steps(undo.size());
+    for (std::size_t k = 0; k < undo.size(); ++k) steps[k].run = std::move(undo[k]);
+    guarded_steps(std::move(steps), body);
+}
+
+void FunctionBuilder::guarded_steps(std::vector<Cleanup> steps, const std::function<void(const Done&)>& body) {
     Scope s;
     s.depth = conditional_;
     s.unwind_only = true;
-    for (std::size_t k = undo.size(); k-- > 0;) {
-        Cleanup c;
-        c.run = std::move(undo[k]);
-        s.items.push_back(std::move(c));
-    }
-    const std::size_t at_depth = scopes_.size(), n = s.items.size();
+    s.items.assign(std::make_move_iterator(steps.rbegin()), std::make_move_iterator(steps.rend()));
+    std::vector<std::size_t> parts;
+    for (std::size_t i = s.items.size(); i-- > 0;)
+        if (s.items[i].run) parts.push_back(i);
+    const std::size_t at_depth = scopes_.size();
     scopes_.push_back(std::move(s));
     try {
-        body([&](std::size_t k) { scopes_[at_depth].items[n - 1 - k].state = Cleanup::State::Yes; });
+        body([&](std::size_t k) { scopes_[at_depth].items[parts[k]].state = Cleanup::State::Yes; });
     } catch (const NeverReached&) {
         close_scope();
         throw;
     }
     close_scope();
+}
+
+// [except.ctor]/3: when the initialisation of an object is left by an
+// exception, its parts and the temporaries of their initialisers end in the
+// reverse of the order in which they were made. The temporaries stand in the
+// scope of the full-expression; this is the same cleanup once more, to stand
+// between the parts.
+std::vector<Cleanup> FunctionBuilder::temporaries_of(const IrNode& init) {
+    std::vector<Cleanup> out;
+    if (std::none_of(scopes_.begin(), scopes_.end(), [](const Scope& s) { return !s.unwind_only && !s.items.empty(); }))
+        return out;
+    const std::unordered_set<const ir::Variable*> made = ir::objects_made_in(init);
+    if (made.empty()) return out;
+    for (std::size_t d = scopes_.size(); d-- > 0;) {
+        if (scopes_[d].unwind_only) continue;
+        for (const Cleanup& c : scopes_[d].items) {
+            if (!c.target || c.target->is_static || c.target->is_thread_local || c.run || c.built == kNoReg
+                || !made.count(c.target))
+                continue;
+            Cleanup copy = c;
+            copy.state = Cleanup::State::No;
+            copy.tested[0] = copy.tested[1] = false;
+            copy.shared = true;
+            out.push_back(std::move(copy));
+        }
+    }
+    for (const Cleanup& c : out)
+        for (Scope& s : scopes_)
+            for (Cleanup& other : s.items)
+                if (other.built == c.built) other.shared = true;
+    std::reverse(out.begin(), out.end());
+    return out;
 }
 
 bool FunctionBuilder::needs_destruction(TypePtr t) {

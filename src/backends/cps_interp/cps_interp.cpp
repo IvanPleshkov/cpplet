@@ -6653,13 +6653,79 @@ private:
     void destroy_element(const Class* c, std::size_t i, GuestAddr object) {
         if (const TypePtr t = element_to_destroy(c, i)) destroy_bytes(element_at(c, i, object), t);
     }
+    // An exception leaves the initialisation of an object: the temporaries that
+    // `init`, the initializer of a part of it, made and that still exist end now,
+    // before the parts built earlier ([except.ctor]/3), and not with the
+    // full-expression whose cleanup they stand in.
+    void end_temporaries_made_in(const IrNode* init) {
+        if (!init) return;
+        const std::unordered_set<const Variable*> made = ir::objects_made_in(*init);
+        if (made.empty()) return;
+        for (std::size_t i = ctrl_.size(); i-- > 0 && ctrl_[i].tag != Ctrl::FActivation;) {
+            const IrNode* frame = ctrl_[i].node;
+            if (!frame || (ctrl_[i].tag != Ctrl::FScope && ctrl_[i].tag != Ctrl::KInitCleanup)) continue;
+            for (const auto& c : ctrl_[i].tag == Ctrl::FScope ? frame->cleanup : frame->children) {
+                Variable* v = c ? cleanup_target(c.get()) : nullptr;
+                if (!v || !made.count(v) || !cleanup_live(c.get()) || !end_now(*c, /*run=*/false)) continue;
+                end_now(*c, /*run=*/true);
+                if (!asks_progress(*c)) envs_.back().live.erase(v);
+            }
+        }
+    }
+    static bool asks_progress(const IrNode& n) {
+        return n.ctor_progress_guard
+               || std::any_of(n.children.begin(), n.children.end(),
+                              [](const auto& c) { return c && asks_progress(*c); });
+    }
+    // Runs the cleanup statement `n` of a temporary at once. Without `run`: is
+    // it one of the statements this knows, destructor calls on a variable or on
+    // elements of it at constant places?
+    bool end_now(const IrNode& n, bool run) {
+        if (run && ctor_progress_blocks(n)) return true;
+        if (n.kind == IrKind::Block) {
+            for (const auto& c : n.children)
+                if (c && !end_now(*c, run)) return false;
+        } else {
+            const IrNode* call = n.kind == IrKind::ExprStmt && n.children.size() == 1 ? n.children[0].get() : nullptr;
+            if (!call || call->kind != IrKind::Call || !call->callee || !call->callee->is_destructor
+                || call->children.size() != 1 || !call->children[0] || call->children[0]->kind != IrKind::UnaryOp
+                || call->children[0]->un_op != UnOp::AddrOf || call->children[0]->children.empty())
+                return false;
+            GuestAddr at;
+            const IrNode& object = *call->children[0]->children[0];
+            if (!object.type || !constant_place(object, at)) return false;
+            if (run) destroy_bytes(at, object.type);
+        }
+        if (run && n.ctor_progress_guard && n.ctor_progress_var)
+            envs_.back().constructed.erase({n.ctor_progress_var, n.ctor_progress_index});
+        return true;
+    }
+    bool constant_place(const IrNode& n, GuestAddr& out) {
+        if (n.kind == IrKind::VarRef) {
+            Place p;
+            if (!var_bytes(n.var_ref, p) || p.bit_width) return false;
+            out = p.gaddr();
+            return true;
+        }
+        if (n.kind != IrKind::Subscript || n.children.size() != 2 || !n.children[0] || !n.children[1] || !n.type
+            || !n.children[0]->type || n.children[0]->type->kind != TypeKind::Array
+            || n.children[1]->kind != IrKind::IntConst || !constant_place(*n.children[0], out))
+            return false;
+        out.addr += static_cast<std::uint64_t>(n.children[1]->int_value * type_byte_size(module_->target, n.type));
+        return true;
+    }
     void unwind_aggregate_elements(const IrNode& n, const std::vector<Value>& done) {
         TypePtr at = n.type;
         const Class* cls = n.class_ref;
         const bool array = !cls && at && at->kind == TypeKind::Array;
         if (!cls && !array) return;
         const std::vector<int> slots = aggregate_child_slots(n);
+        // The elements of a class object and the temporaries of their
+        // initializers end in the reverse of the order in which they were
+        // made; an array's elements all end behind the temporaries.
+        if (array) end_temporaries_made_in(&n);
         for (std::size_t k = std::min(done.size(), slots.size()); k-- > 0;) {
+            if (!array && k + 1 < slots.size()) end_temporaries_made_in(construct_arg(n, k + 1));
             if (slots[k] < 0) continue;
             TypePtr ft = nullptr;
             if (array) {
@@ -6696,6 +6762,7 @@ private:
         if (!var_bytes(blk.var_ref, bp) || bp.bit_width) return;
         const Value pv = gmem().load(blk.var_ref->type, bp.gaddr(), boom_fail());
         if (!is_gptr(pv) || !blk.type || !blk.type->pointee) return;
+        end_temporaries_made_in(&blk);
         TypePtr pe = blk.type->pointee;
         const GuestAddr g = ir::get<GuestAddr>(pv.payload);
         // #2512 — storage the class's `operator new[]` returned (the
@@ -9168,8 +9235,11 @@ private:
             // [except.ctor]/3 — the elements before the one that threw.
             if (uw_.kind == Unwind::Throw) {
                 const std::vector<AggregatePart>& parts = ordered_parts(*c.node);
-                for (std::size_t k = c.idx; k-- > 0;)
+                for (std::size_t k = c.idx; k-- > 0;) {
+                    if (k + 1 < parts.size() && parts[k + 1].kind == AggregatePart::Child)
+                        end_temporaries_made_in(construct_arg(*c.node, parts[k + 1].child));
                     destroy_element(c.node->class_ref, parts[k].field, c.place.gaddr());
+                }
             }
             if (c.flag) gmem().release(c.place.gaddr());
         }

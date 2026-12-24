@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ir/ir.h"
@@ -79,6 +80,8 @@ struct BlockOrder {
     std::unordered_map<const Variable*, std::uint32_t> decls;
 };
 BlockOrder block_order(const IrNode& block);
+// The variables built within `n`, an initializer: its temporaries and the arrays of its lists.
+std::unordered_set<const Variable*> objects_made_in(const IrNode& n);
 
 // [class.dtor]/8: destroying an object of `c` does nothing.
 bool class_trivially_destructible(const Class* c);

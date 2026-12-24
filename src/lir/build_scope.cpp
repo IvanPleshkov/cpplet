@@ -78,7 +78,7 @@ void FunctionBuilder::built(const ir::Variable* v) {
     if (!v) return;
     for (Scope& s : scopes_)
         for (Cleanup& c : s.items)
-            if (c.target == v && !c.progress && !s.unwind_only) set_built(s, c);
+            if (c.target == v && !c.progress && (!s.unwind_only || c.shared)) set_built(s, c);
 }
 
 void FunctionBuilder::completed(const IrNode& n) {
@@ -208,7 +208,7 @@ BlockId FunctionBuilder::leave(std::size_t keep, BlockId to, bool unwinding) {
         while (first < s.items.size() && s.items[first].state == Cleanup::State::No) ++first;
         if (first == s.items.size()) continue;
         for (std::size_t i = first; i < s.items.size(); ++i)
-            if (s.items[i].state != Cleanup::State::Yes) {
+            if (s.items[i].state != Cleanup::State::Yes || (unwinding && s.items[i].shared)) {
                 if (s.items[i].built == kNoReg) unsupported(nullptr, "internal: a cleanup that may not be due");
                 s.items[i].tested[unwinding] = true;
             }

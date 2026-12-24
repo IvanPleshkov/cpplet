@@ -176,6 +176,20 @@ BlockOrder block_order(const IrNode& block) {
     return bo;
 }
 
+std::unordered_set<const Variable*> objects_made_in(const IrNode& n) {
+    std::unordered_set<const Variable*> made;
+    std::vector<const IrNode*> todo{&n};
+    while (!todo.empty()) {
+        const IrNode* at = todo.back();
+        todo.pop_back();
+        if (at->var_ref && (at->kind == IrKind::VarDecl || at->kind == IrKind::Materialize || at->kind == IrKind::Construct))
+            made.insert(at->var_ref);
+        for (const auto& c : at->children)
+            if (c) todo.push_back(c.get());
+    }
+    return made;
+}
+
 bool class_trivially_destructible(const Class* c) {
     if (!c) return true;
     for (const Function* m : c->methods) {

@@ -99,6 +99,10 @@ struct Cleanup {
     Reg returned = kNoReg;   // it is the result of the `return` in progress
     bool tested[2] = {false, false};   // some [jump, exception] that leaves
                                        // the scope finds it not built
+    // It stands in two scopes that share `built`: in that of the
+    // full-expression, and among the parts of an object whose initialiser
+    // makes it (`temporaries_of`).
+    bool shared = false;
 };
 struct Scope {
     const IrNode* block = nullptr;            // the statement it spans; null:
@@ -459,6 +463,10 @@ private:
     // one, the last built first; `body` calls `done(k)` when it is built.
     using Done = std::function<void(std::size_t)>;
     void guarded_parts(std::vector<std::function<void()>> undo, const std::function<void(const Done&)>& body);
+    // (`steps`: in the order in which they are built; `done` counts those that have a `run`)
+    void guarded_steps(std::vector<Cleanup> steps, const std::function<void(const Done&)>& body);
+    // What destroys the temporaries that `init` makes, the first made first.
+    std::vector<Cleanup> temporaries_of(const IrNode& init);
     bool needs_destruction(TypePtr t);
     Reg own_flag();
     void result_exists();
