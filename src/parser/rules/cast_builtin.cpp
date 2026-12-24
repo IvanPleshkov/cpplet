@@ -12,6 +12,7 @@ namespace {
 bool is_type_spec_leaf(const Node& n) {
     switch (n.kind) {
         case NodeKind::BuiltinType:
+        case NodeKind::DecltypeExpr:
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:

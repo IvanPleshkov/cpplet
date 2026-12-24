@@ -112,9 +112,9 @@ inline bool is_type_kind(NodeKind k) {
 // first two kept private copies until the third consumer, the double
 // cast `(int)(u8)-1`, came along). `(void*)v`, `(const char*)"x"`,
 // `(int[3])` qualify; `(MyClass*)p` does not — it is cast-builtin's
-// decorated-named-type path.
+// decorated-named-type path. `decltype(e)` is a type whatever `e` names.
 inline bool is_pure_builtin_type_spec(const Node& n) {
-    if (n.kind == NodeKind::BuiltinType) return true;
+    if (n.kind == NodeKind::BuiltinType || n.kind == NodeKind::DecltypeExpr) return true;
     if (n.kind == NodeKind::QualifiedType
         || n.kind == NodeKind::PointerType
         || n.kind == NodeKind::ArrayType) {

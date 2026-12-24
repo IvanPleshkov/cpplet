@@ -1,0 +1,33 @@
+// [expr.cast]: `(decltype(a))(x) * y` converts `x`; `decltype(…)` is a type
+// whatever stands in it ([dcl.type.decltype]).
+int f(int x) { return x + 1; }
+template <class T> T twice(T t, double x) { return (decltype(t))(x) * 2; }
+
+int main() {
+    int a = 3, y = 5;
+    double x = 2.5;
+    int r = (decltype(a))(x) * y;
+    if (r != 10) return 50;
+    r = (decltype(a))x * y;
+    if (r != 10) return 51;
+    r = (decltype(a))(x);
+    if (r != 2) return 52;
+    r = (decltype(a))(x) + y;
+    if (r != 7) return 53;
+    r = 1 - (decltype(a))(x) - y;
+    if (r != -6) return 54;
+    r = -(decltype(a))(x) * -y;
+    if (r != 10) return 55;
+    if (*(decltype(a)*)(&a) * y != 15 || (decltype(a)*)(&a) != &a) return 56;
+    (decltype(a)&)(a) = 4;
+    if (a != 4) return 57;
+    r = (decltype(f(1)))(x) * f(y);
+    if (r != 12) return 58;
+    r = (decltype(a))(f)(a) * y;
+    if (r != 25) return 59;
+    r = (decltype(a))(int)x * y;
+    if (r != 10) return 60;
+    if (twice(1, 2.5) != 4 || twice(1.0, 2.5) != 5.0) return 61;
+    if (sizeof(decltype(a)) * 2 != 2 * sizeof(int)) return 62;
+    return 42;
+}
