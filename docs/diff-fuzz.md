@@ -40,7 +40,7 @@ A binary is used with the `std/` beside it, so OLD/ holds `cpplet` and `std/`
 | `--families a,b` | default: all |
 | `--seed S` | the first seed; `today` makes one from the date |
 | `--bisect DIR` | binaries `<number>-<sha>/cpplet`, oldest first: names the first bad one and groups the report by it; for `--backend c` they need `build/rt/` too |
-| `--known FILE`, `--save-known FILE` | signatures not to report; append the ones of this run |
+| `--known FILE`, `--save-known FILE` | signatures not to report; append the ones of this run (one file may be both) |
 | `--out DIR` | default `run/diff-fuzz/<time>` |
 | `--cache FILE` | the answers of g++ and clang++, default `~/.cache/cpplet-diff-fuzz/answers.db`, `''` for none |
 | `--reduce-seconds N` | at most this long per reduction, default 60 |
@@ -169,7 +169,8 @@ the cache.
   `--seed 1` and 3 with `--seed 5000`. Six of the 8 come from `concept` alone in 40
   of its batches: **name the families that the change touches.**
 - What d23 landed (ed2ffed76), 15 minutes with `--bisect`: 137 checks worse than the
-  base, traced to 9 commits; 25 more minutes added 3 commits.
+  base, traced to 9 commits; about an hour more of runs, half of it with generated C,
+  made it 16.
 
 ## Self-test
 

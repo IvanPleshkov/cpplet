@@ -109,7 +109,7 @@ class Run:
         self.started = Counter()                # reductions begun, per family and per group
         self.groups = Counter()                 # findings seen per group
         self.reports = {}                       # signature -> list of findings
-        self.known = read_known(a.known)
+        self.known = set() if a.known == a.save_known and a.known and not os.path.exists(a.known) else read_known(a.known)
         self.known_hits = Counter()
         self.reducing = 0
         self.active = 0
@@ -708,6 +708,8 @@ def write_if_new(path, text):
 def read_known(path):
     if not path:
         return set()
+    if not os.path.isfile(path):
+        raise SystemExit(f'diff-fuzz: no file {path}')
     with open(path) as fd:
         return {l.rstrip('\n') for l in fd if l.strip() and not l.startswith('#')}
 
