@@ -21,6 +21,9 @@ enum class NsdmiMode {
     None,         // nobody: what follows writes the whole object
 };
 
+// The mode of a `VarDecl` that has no initialiser.
+NsdmiMode declared_storage_mode(const IrNode& var_decl);
+
 // The default initialisation of field `i` of an object of class `c`, whose
 // bytes are set already (indeterminate or zero).
 struct MemberDefault {

@@ -4243,6 +4243,12 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     if (arg_irs.size() == 1 && arg_irs[0]
         && at0 && at0->kind == TypeKind::Struct
         && at0->class_def == cls) {
+        const auto built_by_funnel = [&] {
+            const Node& src = args[0] ? *args[0] : site;
+            return own_into(std::move(arg_irs[0]), type, src,
+                            ConsumerKind::AssignRhs, SlotPolicy::ConsumerOwns)
+                .as_value(*this, src);
+        };
         switch (arg_irs[0]->kind) {
             case IrKind::VarRef:
             case IrKind::GlobalRef:
@@ -4274,13 +4280,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 // to the funnel of a mem-initializer's constructing store
                 // (`: m(c ? … : …)`, `ConsumerOwns`), which builds every
                 // arm in the one slot the object's storage is lent to.
-                if (same_class_prvalue(arg_irs, cls)) {
-                    const Node& src = args[0] ? *args[0] : site;
-                    return own_into(std::move(arg_irs[0]), type, src,
-                                    ConsumerKind::AssignRhs,
-                                    SlotPolicy::ConsumerOwns)
-                        .as_value(*this, src);
-                }
+                if (same_class_prvalue(arg_irs, cls)) return built_by_funnel();
                 // A GLVALUE conditional (`L p = c ? s1 : s2;`) names an
                 // object: the pick below copies (or moves) from it, as a
                 // declaration's does, where the tail stored its image.
@@ -4296,6 +4296,9 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 if (ternary_arm_category(*arg_irs[0])
                     != TernaryArmCategory::PRValue)
                     break;
+                // `L m = (f(), L(2));` — its right operand is (above).
+                if (comma_prvalue_tail(*arg_irs[0]) && same_class_prvalue(arg_irs, cls))
+                    return built_by_funnel();
                 return nullptr;         // prvalue — elide
         }
     }

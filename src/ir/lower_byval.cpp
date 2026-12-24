@@ -1025,8 +1025,11 @@ ArgShape classify_arg(const IrNode& n) {
             // [expr.cond]/4-6: a prvalue conditional. Both arms prvalues
             // (`c ? T(1) : T(2)`) — the chosen arm's object is the
             // parameter; an lvalue arm was read to a value image.
-            return value_aliases_glvalue(n) ? ArgShape::AliasImage
-                                                     : ArgShape::Prvalue;
+            // One copied into a temporary of its own (`own_conditional_arm`)
+            // is an object, whatever read wraps it.
+            return value_aliases_glvalue(n) && !ternary_arms_all_elidable(n, n.type)
+                       ? ArgShape::AliasImage
+                       : ArgShape::Prvalue;
         case IrKind::Assign:
             // #1183 — [expr.ass]/1: an assignment is an LVALUE designating
             // its left operand (a placement store is a construction, not
@@ -1855,12 +1858,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
             // the replaced cells — the execute rung's `Value val = (i <
             // args.size()) ? args[i] : default_value(p);` read every
             // guest parameter as 0.
-            IrNode* tern = raw.get();
-            while (tern && tern->kind == IrKind::LValueToRValue
-                   && tern->children.size() == 1 && tern->children[0])
-                tern = tern->children[0].get();
-            if (tern && tern->kind == IrKind::Ternary)
-                materialize_call_arms_into(*tern, into, target, src);
+            IrNode& tern = prvalue_behind_commas(*raw);
+            if (tern.kind == IrKind::Ternary)
+                materialize_call_arms_into(tern, into, target, src);
             // EVERY registration of an elided temp goes, in every frame
             // (what the #662 leg did): a converting-ctor route's temp can
             // sit in the statement's full-expression frame as well as
@@ -2295,34 +2295,26 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // So is a new-expression's object and a member's (or a
         // delegated-to object's) constructing store, `AssignRhs` under
         // `ConsumerOwns`: `new T(c ? T(4) : T(5))` and `: m(c ? T(7) :
-        // throw 5)` build the chosen arm in the object, once.
+        // throw 5)` build the chosen arm in the object, once. And the
+        // exception object: `throw c ? T(1) : T(2)` destroyed the arm's
+        // temporary at the throw and its image in the handler.
         const bool elide_cond = tr.elide_conditional
             || ((kind == ConsumerKind::AggregateElement
                  || kind == ConsumerKind::NewInit
+                 || kind == ConsumerKind::ThrowObject
                  || kind == ConsumerKind::AssignRhs)
                 && policy == SlotPolicy::ConsumerOwns);
-        if (elide_cond && raw->kind == IrKind::Ternary) {
+        IrNode& built_by = prvalue_behind_commas(*raw);
+        if (elide_cond && built_by.kind == IrKind::Ternary) {
             if (Variable* slot = elide_conditional_into_slot(
-                    *raw, target, src, /*reg=*/policy == SlotPolicy::FullExpr)) {
-                auto blk = make_node(IrKind::ExprBlock, src);
-                blk->type = target;
-                auto vd = make_node(IrKind::VarDecl, src);
-                vd->var_ref = slot;
-                blk->children.push_back(std::move(vd));
-                auto stmt = make_node(IrKind::ExprStmt, src);
-                stmt->children.push_back(std::move(raw));
-                blk->children.push_back(std::move(stmt));
-                auto tref = make_node(IrKind::VarRef, src);
-                tref->var_ref = slot;
-                tref->type = target;
+                    built_by, target, src, /*reg=*/policy == SlotPolicy::FullExpr)) {
+                IrNodePtr blk = yield_conditional_slot(std::move(raw), slot, src);
                 // An element's slot (`ConsumerOwns`) is read ONCE, as the
                 // relocating read `as_value` makes of a bare `VarRef` tail
                 // (`Variable::relocated_by_read`): the element IS the slot's
                 // object, built in place when its storage is lent.
-                if (policy == SlotPolicy::ConsumerOwns)
-                    blk->children.push_back(std::move(tref));
-                else
-                    blk->children.push_back(to_rvalue(std::move(tref)));
+                if (policy != SlotPolicy::ConsumerOwns)
+                    blk->children.back() = to_rvalue(std::move(blk->children.back()));
                 slot->owned_by_funnel = true;
                 return OwnedValue(std::move(blk), target, slot,
                                   OwnDecision::Elided, policy, kind);
@@ -2441,6 +2433,13 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
             return lw.promote_integral_if_needed(
                 target_, lw.to_rvalue(std::move(node_)), src);
         case OwnDecision::Elided:
+            // `(f(), T(1))` hands over what its right operand does.
+            if (slot_ && policy_ == SlotPolicy::ConsumerOwns && node_)
+                if (IrNodePtr* tail = comma_prvalue_tail(*node_)) {
+                    OwnedValue right(std::move(*tail), target_, slot_, decision_, policy_, kind_);
+                    *tail = right.as_value(lw, src);
+                    return std::move(node_);
+                }
             // w61 — a constructor call building the prvalue IN its
             // result slot, unregistered under `ConsumerOwns`: the
             // consumer takes that object, so the value form is the
@@ -3453,7 +3452,41 @@ IrNodePtr Lowerer::own_discarded_value(IrNodePtr val, const Node& src) {
     // asks for has to be minted here. `make_materialize` is the one
     // minter and registers the slot with the enclosing
     // `FullExprFrame`, which is what emits the `Cleanup` at the `;`.
-    return make_materialize(std::move(out), target, src);
+    return give_prvalue_a_slot(std::move(out), src);
+}
+
+IrNodePtr Lowerer::yield_conditional_slot(IrNodePtr cond, Variable* slot, const Node& src) {
+    auto blk = make_node(IrKind::ExprBlock, src);
+    blk->type = slot->type;
+    auto vd = make_node(IrKind::VarDecl, src);
+    vd->var_ref = slot;
+    vd->bare_storage = true;
+    blk->children.push_back(std::move(vd));
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(cond));
+    blk->children.push_back(std::move(stmt));
+    auto tref = make_node(IrKind::VarRef, src);
+    tref->var_ref = slot;
+    tref->type = slot->type;
+    blk->children.push_back(std::move(tref));
+    return blk;
+}
+
+IrNodePtr Lowerer::own_assigned_value(IrNodePtr val, const Node& src) {
+    if (!val || !val->type || val->type->kind != TypeKind::Struct
+        || !val->type->class_def || !class_needs_destruction(val->type->class_def)
+        || classify_arg(*val) != ArgShape::Prvalue || prvalue_result_slot(*val))
+        return val;
+    return give_prvalue_a_slot(std::move(val), src);
+}
+
+IrNodePtr Lowerer::give_prvalue_a_slot(IrNodePtr val, const Node& src) {
+    const TypePtr t = val->type;
+    IrNode& built_by = prvalue_behind_commas(*val);
+    if (built_by.kind == IrKind::Ternary)
+        if (Variable* slot = elide_conditional_into_slot(built_by, t, src, /*reg=*/true))
+            return yield_conditional_slot(std::move(val), slot, src);
+    return make_materialize(std::move(val), t, src);
 }
 
 // #1050 B6 — see lower_internal.h. The new-expression entry: `New`

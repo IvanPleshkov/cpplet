@@ -1,0 +1,99 @@
+// [expr.comma]/1, [expr.cond]/7, [dcl.init.general]/16.6.1: a class prvalue
+// behind a comma or in an arm of a conditional is the object it initialises:
+// no copy is made of it, and it is destroyed once, by whoever owns that object
+// ([class.temporary]/4 when nobody does). Each line is what clang++ prints; a
+// `!` is a destructor that runs on another object than the constructor did.
+char lg[200]; int ln = 0;
+void put(char c) { if (ln < 199) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+int f(int n) { put('f', n); return n; }
+struct S {
+    int v; const void* me = this;
+    S(int x) : v(x) { put('c', v); if (v == 9) throw v; }
+    S(const S& o) : v(o.v) { put('p', v); }
+    ~S() { if (me != this) put('!'); put('d', v); }
+};
+struct A { S a; int k = f(8); };              // an aggregate, no constructor
+struct D { int v; D(int x) : v(x) { put('C', v); } ~D() { put('D', v); } };
+struct P { S a; A b; };
+struct T { int v; T(int x) : v(x) { put('c', v); if (v == 9) throw v; } T(const T& o) : v(o.v) { put('p', v); } ~T() { put('d', v); } };
+struct B { T a; int k = f(8); };              // its assignment copies the members
+B mkB(int i) { return B{T(i), 0}; }
+S mkS(int i) { return S(i); }
+A mkA(int i) { return A{S(i), 0}; }
+D mkD(int i) { return D(i); }
+void byval(S s) { put('t', s.v); }
+void byval(A s) { put('t', s.a.v); }
+int one = 1;
+S rs(int i) { return (f(i), i == 1 ? S(3) : mkS(4)); }
+A ra(int i) { return i == 1 ? A{S(3), 0} : mkA(4); }
+struct MS { S m; MS(int i) : m((f(i), S(i))) { put('b'); } MS(S& s) : m((f(2), one == 1 ? s : mkS(3))) {} };
+struct MA { A m; MA(int i) : m(i == 1 ? A{S(1), 0} : A{S(2)}) {} };
+struct DS { S m = (f(5), S(6)); A n = one == 1 ? A{S(7)} : mkA(1); };
+
+S g1 = (f(1), S(41));
+S g2 = (f(2), one == 1 ? mkS(42) : S(2));
+A g3 = one == 1 ? A{S(43), 0} : mkA(3);
+
+int main() {
+    if (!is("f1 c41 f2 c42 c43 ") || g1.me != &g1 || g2.me != &g2 || g3.a.me != &g3.a) return 50;
+    // Behind a comma.
+    { S x = (f(1), S(2)); put('|'); }                             if (!is("f1 c2 |d2 ")) return 51;
+    { S x((f(1), S(2))); put('|'); }                              if (!is("f1 c2 |d2 ")) return 52;
+    { S x{(f(1), (f(3), S(2)))}; put('|'); }                      if (!is("f1 f3 c2 |d2 ")) return 53;
+    { S x = S((f(1), one == 1 ? S(2) : S(3))); put('|'); }        if (!is("f1 c2 |d2 ")) return 54;
+    { S x[2] = {(f(1), S(2)), (f(3), one == 1 ? S(4) : S(5))}; put('|'); }
+    if (!is("f1 c2 f3 c4 |d4 d2 ")) return 55;
+    { P x{(f(1), S(2)), (f(3), A{S(4), 0})}; put('|'); }          if (!is("f1 c2 f3 c4 |d4 d2 ")) return 56;
+    { const P& x = P{(f(1), one == 1 ? S(2) : S(3)), mkA(4)}; put('|'); } if (!is("f1 c2 c4 |d4 d2 ")) return 57;
+    { S* x = new S((f(1), one == 1 ? S(2) : S(3))); put('|'); delete x; } if (!is("f1 c2 |d2 ")) return 58;
+    { S* x = new S{(f(1), S(2))}; put('|'); delete x; }           if (!is("f1 c2 |d2 ")) return 59;
+    { MS x(1); put('|'); }                                        if (!is("f1 c1 b|d1 ")) return 60;
+    { S s(1); MS x(s); put('|'); }                                if (!is("c1 f2 p1 |d1 d1 ")) return 61;
+    { DS x{}; put('|'); }                                         if (!is("f5 c6 c7 f8 |d7 d6 ")) return 62;
+    { S x = rs(1); S y = rs(2); put('|'); }                       if (!is("f1 c3 f2 c4 |d4 d3 ")) return 63;
+    { S s(1); S x((f(1), one == 1 ? s : mkS(4))); put('|'); }     if (!is("c1 f1 p1 |d1 d1 ")) return 64;
+    // A conditional with an arm `A{…}`, which has no constructor to run.
+    { A x = one == 1 ? A{S(2), 0} : mkA(3); put('|'); }           if (!is("c2 |d2 ")) return 65;
+    { A x(one == 2 ? A{S(2), 0} : A{S(3)}); put('|'); }           if (!is("c3 f8 |d3 ")) return 66;
+    { A x = ra(1); A y = ra(2); put('|'); }                       if (!is("c3 c4 |d4 d3 ")) return 67;
+    { A* x = new A(one == 2 ? A{S(2), 0} : mkA(3)); put('|'); delete x; } if (!is("c3 |d3 ")) return 68;
+    { MA x(1); MA y(2); put('|'); }                               if (!is("c1 c2 f8 |d2 d1 ")) return 69;
+    { P x{S(1), one == 1 ? A{S(2), 0} : A{S(3), 0}}; put('|'); if (x.b.a.me != &x.b.a) return 70; }
+    if (!is("c1 c2 |d2 d1 ")) return 71;
+    { A s{S(1), 0}; byval(one == 2 ? A{S(2), 0} : s); put('|'); } if (!is("c1 p1 t1 d1 |d1 ")) return 72;
+    // A conditional in an arm of another one, beside an object.
+    { S s(1); S x = one == 1 ? s : (one == 1 ? s : S(2)); put('|'); }        if (!is("c1 p1 |d1 d1 ")) return 73;
+    { S s(1); S&& x = one == 2 ? (one == 2 ? s : mkS(2)) : s; put('|'); }    if (!is("c1 p1 |d1 d1 ")) return 74;
+    { S s(1); one == 2 ? (one == 2 ? s : mkS(2)) : s; put('|'); }            if (!is("c1 p1 d1 |d1 ")) return 75;
+    { D s(1); D* x = new D(one == 1 ? s : mkD(2)); put('|'); delete x; }     if (!is("C1 |D1 D1 ")) return 76;
+    { D s(1); D x[2] = {one == 1 ? s : mkD(2), D(3)}; put('|'); }            if (!is("C1 C3 |D3 D1 D1 ")) return 77;
+    // The object of a throw-expression.
+    try { throw one == 1 ? S(2) : S(3); } catch (S& s) { put('k', s.v); }    if (!is("c2 k2 d2 ")) return 78;
+    { S s(1); try { throw (f(1), one == 1 ? s : S(3)); } catch (S& s) { put('k', s.v); } }
+    if (!is("c1 f1 p1 k1 d1 d1 ")) return 79;
+    try { throw one == 2 ? A{S(2), 0} : A{S(3)}; } catch (A& s) { put('k', s.a.v); }
+    if (!is("c3 f8 k3 d3 ")) return 80;
+    // The right operand of an assignment, and a discarded one: temporaries.
+    { B x{T(1), 0}; x = B{T(2), 0}; put('|'); }                   if (!is("c1 c2 d2 |d2 ")) return 81;
+    { B x{T(1), 0}; x = mkB(2); put('|'); }                       if (!is("c1 c2 d2 |d2 ")) return 82;
+    { B x{T(1), 0}; x = one == 2 ? mkB(2) : B{T(3)}; put('|'); if (x.k != 8) return 83; }
+    if (!is("c1 c3 f8 d3 |d3 ")) return 84;
+    { (f(1), one == 1 ? mkS(2) : S(3)); put('|'); }               if (!is("f1 c2 d2 |")) return 85;
+    { (void)(one == 2 ? A{S(2), 0} : A{S(3)}); put('|'); }        if (!is("c3 f8 d3 |")) return 86;
+    // An arm that throws, or whose constructor does, leaves nothing to end.
+    try { one == 1 ? throw 7 : S(1); } catch (int e) { put('E', e); }                 if (!is("E7 ")) return 87;
+    try { (void)(f(1), one == 1 ? (one == 2 ? S(1) : throw 7) : mkS(1)); } catch (int e) { put('E', e); }
+    if (!is("f1 E7 ")) return 88;
+    try { B x{T(1), 0}; x = one == 1 ? B{T(9), 0} : mkB(1); } catch (int e) { put('E', e); }
+    if (!is("c1 c9 d1 E9 ")) return 89;
+    try { throw one == 1 ? S(9) : S(1); } catch (int e) { put('E', e); }              if (!is("c9 E9 ")) return 90;
+    try { byval((f(1), one == 1 ? throw 7 : S(1))); } catch (int e) { put('E', e); }  if (!is("f1 E7 ")) return 91;
+    return 42;
+}

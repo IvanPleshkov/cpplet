@@ -767,7 +767,7 @@ static Variable* expr_block_owned_temp(const IrNode& n) {
 // prvalue is that prvalue ([expr.comma]/1): its place in the block, behind the
 // `to_rvalue` wrapper. Null for a block that owns its slot, and for one that
 // yields anything but a built object.
-static IrNodePtr* comma_prvalue_tail(IrNode& n) {
+IrNodePtr* comma_prvalue_tail(IrNode& n) {
     if (n.kind != IrKind::ExprBlock || n.children.empty() || expr_block_owned_temp(n))
         return nullptr;
     IrNodePtr* t = &n.children.back();
@@ -780,6 +780,17 @@ static IrNodePtr* comma_prvalue_tail(IrNode& n) {
             return t;
         default:
             return nullptr;
+    }
+}
+
+IrNode& prvalue_behind_commas(IrNode& n) {
+    IrNode* e = &n;
+    for (;;) {
+        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1 && e->children[0])
+            e = e->children[0].get();
+        IrNodePtr* tail = comma_prvalue_tail(*e);
+        if (!tail) return *e;
+        e = tail->get();
     }
 }
 
@@ -840,6 +851,12 @@ void Lowerer::elide_prvalue_into(IrNode& init, Variable* dst,
     }
 }
 
+// `T{…}` of an aggregate: a class object assembled from its elements, in no
+// slot of this lowering.
+static bool is_aggregate_prvalue(const IrNode& n) {
+    return n.kind == IrKind::Construct && !n.callee && !n.var_ref && n.class_ref;
+}
+
 // #1000 — is EVERY arm of this conditional a class prvalue that
 // `elide_prvalue_into` can retarget at one destination slot of type
 // `t`? Only then may a `return`'s conditional operand be rewritten to
@@ -859,6 +876,9 @@ bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
             && ternary_arms_all_elidable(*n.children[2], t);
     }
     if (n.kind == IrKind::Construct || n.kind == IrKind::Materialize) {
+        // An aggregate's `T{…}` names no slot: like a call's result object it
+        // is put INTO the shared one (`materialize_call_arms_into`).
+        if (is_aggregate_prvalue(n)) return n.type == t;
         return n.var_ref && n.var_ref->is_temp && n.var_ref->type == t;
     }
     if (n.kind == IrKind::ExprBlock) {
@@ -935,7 +955,8 @@ void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
             materialize_call_arms_into(*arm, slot, t, src);
             continue;
         }
-        if ((arm->kind != IrKind::Call && arm->kind != IrKind::VirtualCall) || arm->type != t) continue;
+        if ((arm->kind != IrKind::Call && arm->kind != IrKind::VirtualCall
+             && !is_aggregate_prvalue(*arm)) || arm->type != t) continue;
         auto mat = make_node(IrKind::Materialize, src);
         mat->var_ref = slot;
         mat->type = t;
@@ -3901,6 +3922,21 @@ static IrNode* in_place_ctor_statement(IrNode& block, const Variable* v) {
     return stmt;
 }
 
+// The conditional every arm of which builds slot `v`, in the block that
+// declares it (`Lowerer::yield_conditional_slot`): the object exists when the
+// arm that runs has built it, never at the declaration.
+static IrNode* conditional_into_declared_slot(IrNode& block, const Variable* v) {
+    if (block.kind != IrKind::ExprBlock || block.children.size() != 3) return nullptr;
+    const IrNode* decl = block.children[0].get();
+    IrNode* stmt = block.children[1].get();
+    if (!decl || decl->kind != IrKind::VarDecl || decl->var_ref != v || !decl->bare_storage
+        || !stmt || stmt->kind != IrKind::ExprStmt || stmt->children.size() != 1
+        || !stmt->children[0]
+        || prvalue_behind_commas(*stmt->children[0]).kind != IrKind::Ternary)
+        return nullptr;
+    return stmt->children[0].get();
+}
+
 // #1184 — see lower_internal.h. The walk stays inside the
 // full-expression's own tree: `cleanup` lists hold destruction, never
 // construction, and a nested frame that already closed carries its own
@@ -3931,6 +3967,7 @@ void Lowerer::note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
             fills.push_back(built);
             return;
         }
+        if (IrNode* cond = conditional_into_declared_slot(n, v)) return self(self, *cond);
         if (unstampable_fill_of(n, v)) { unstampable = true; return; }
         if (n.var_ref == v
             && (construct_calls_ctor(n) || n.kind == IrKind::Materialize)) {

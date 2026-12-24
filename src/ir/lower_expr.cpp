@@ -2870,8 +2870,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // copy constructor was handed a struct where it
                 // expected a reference).
                 if (is_glvalue_ternary_arm_leaf(*arm)) return true;
-                if (arm->kind == IrKind::Ternary) return true;
-                return false;
+                // A nested conditional is what ITS arms make it: with a
+                // prvalue one (`c ? (d ? S(1) : S(2)) : o`) the other arm of
+                // this conditional is copied, not named.
+                return is_glvalue_ternary(*arm);
             };
             const bool then_is_lv =
                 !then_throws && arm_is_glvalue(then_lv.get());

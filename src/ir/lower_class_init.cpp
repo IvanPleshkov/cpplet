@@ -8405,10 +8405,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     };
     auto prvalue_conditional = [&] {
         if (arg_irs.size() != 1 || !arg_irs[0]) return false;
-        const IrNode* e = arg_irs[0].get();
-        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1
-               && e->children[0])
-            e = e->children[0].get();
+        const IrNode* e = &prvalue_behind_commas(*arg_irs[0]);
         return e->kind == IrKind::Ternary && e->type
             && e->type->kind == TypeKind::Struct && e->type->class_def == cls
             && !is_glvalue_ternary(*e) && arms_fit_funnel(*e);

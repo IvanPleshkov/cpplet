@@ -1413,6 +1413,10 @@ struct IrNodePayload {
     // of a store destroys the elements built and frees the storage
     // ([expr.new]/26).
     bool new_array_init_block = false;
+    // On a `VarDecl` with no initializer: the storage of an object the next
+    // statement builds whole (the arms of a conditional,
+    // `Lowerer::yield_conditional_slot`): nothing is initialised here.
+    bool bare_storage = false;
     // [except.ctor]/2 (#696) — construction-progress tracking for
     // block-scope objects. A constructor-call STATEMENT carries
     // `(ctor_progress_var, ctor_progress_index)` with

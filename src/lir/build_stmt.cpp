@@ -278,7 +278,7 @@ void FunctionBuilder::var_decl(const IrNode& n) {
             if (!failure.empty()) { trap(failure); return; }
         }
         if (n.requires_constant_init && is_object(v.type)) unsupported(&n, "a block-scope `constinit` class object");
-        const ir::NsdmiMode mode = n.ctor_init_storage ? ir::NsdmiMode::CtorOwned : ir::NsdmiMode::Eager;
+        const ir::NsdmiMode mode = ir::declared_storage_mode(n);
         const bool dynamic = init ? !mb_.constant_data(*init, v.type, id) : mb_.has_defaults(v.type, mode);
         const bool ends = mb_.exit_function(&v) != kNoReg;
         if (!dynamic && !ends) return;
@@ -336,7 +336,7 @@ void FunctionBuilder::var_decl(const IrNode& n) {
         initialise(p, *init, ir::construct_calls_ctor(*init) ? init->var_ref : nullptr);
     } else {
         const bool zeroed = !n.children.empty() || n.bool_value || zero_filled_.count(&v) != 0;
-        set_storage(p, n.ctor_init_storage ? ir::NsdmiMode::CtorOwned : ir::NsdmiMode::Eager, zeroed, &n);
+        set_storage(p, ir::declared_storage_mode(n), zeroed, &n);
     }
     built(&v);
     completed(n);

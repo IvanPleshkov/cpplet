@@ -2033,8 +2033,7 @@ private:
     // exception on to the caller, retried on the next pass.
     void init_bytes_nsdmi_block_scope(const IrNode& n, GuestAddr g, TypePtr t) {
         try {
-            init_bytes_nsdmi(g, t, n.ctor_init_storage ? NsdmiMode::CtorOwned
-                                                       : NsdmiMode::Eager);
+            init_bytes_nsdmi(g, t, ir::declared_storage_mode(n));
         } catch (const NestedThrow&) {
             undo_block_scope_init(n.var_ref);
             throw;
@@ -10262,8 +10261,7 @@ private:
                     // initialisers (the rest of it stays indeterminate,
                     // or zero when value-initialised).
                     init_bytes_nsdmi(bp.gaddr(), bp.btype(),
-                                     n.ctor_init_storage ? NsdmiMode::CtorOwned
-                                                         : NsdmiMode::Eager);
+                                     ir::declared_storage_mode(n));
                 } else if (n.var_ref && !n.var_ref->type) {
                     // An untyped declaration has no storage (see KVarBind).
                 } else if (Place sp; is_binding(n.var_ref)

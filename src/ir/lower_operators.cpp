@@ -2113,6 +2113,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                                 *n.children[0]));
             }
         }
+        if (!n.is_init_assign && assign_cls)
+            rhs = own_assigned_value(std::move(rhs), *n.children[1]);
         IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
         // The trivial copy this arm emits for a class left operand the
         // leg above did not route a call for reads its right operand as

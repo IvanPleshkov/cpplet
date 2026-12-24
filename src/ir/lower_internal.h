@@ -255,6 +255,12 @@ bool is_glvalue_ternary(const IrNode& n);
 // The gate of `elide_conditional_into_slot`, and of a conditional in
 // `same_class_prvalue`.
 bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t);
+// The right operand of a comma that is a built object, in place (null for any
+// other block), and the initializer behind every such comma and read:
+// `(f(), S(3))` and `(f(), c ? S(1) : S(2))` ARE their right operand
+// ([expr.comma]/1), so whoever asks what builds the object asks it.
+IrNodePtr* comma_prvalue_tail(IrNode& n);
+IrNode& prvalue_behind_commas(IrNode& n);
 
 // #1890 — the ONE leaf rule for "this conditional ARM is a glvalue"
 // ([expr.cond]/4): an lvalue kind, a `Deref`, or a REFERENCE-typed
@@ -3225,14 +3231,11 @@ private:
         // runs — so `new T(c ? s : mk())` and `: m(c ? s : mk())` stored
         // `s` as a bitwise image when the lvalue arm ran: no copy
         // constructor, `this` not the object's.
-        const IrNode* e = &a;
-        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1
-               && e->children[0])
-            e = e->children[0].get();
-        if (e->kind == IrKind::Ternary)
-            return ternary_arms_all_elidable(*e, a.type);
+        const IrNode& e = prvalue_behind_commas(*args[0]);
+        if (e.kind == IrKind::Ternary)
+            return ternary_arms_all_elidable(e, a.type);
         return result_lend::has_producer(&a, a.type)
-            || builds_own_result_slot(a);
+            || builds_own_result_slot(e);
     }
     static bool builds_own_result_slot(const IrNode& a) {
         const IrNode* e = &a;
@@ -4762,6 +4765,17 @@ private:
     // temporary ([class.temporary]/4), so only the `Prvalue` row of the
     // funnel may fire and every other shape declines untouched.
     IrNodePtr own_discarded_value(IrNodePtr val, const Node& src);
+    // The right operand of an assignment that is a plain store. A class
+    // PRVALUE there is a temporary the full-expression destroys
+    // ([expr.ass]/2, [class.temporary]/4): one that names no slot (a call's
+    // result, `T{…}` of an aggregate, a conditional of prvalues) gets one.
+    IrNodePtr own_assigned_value(IrNodePtr val, const Node& src);
+    // A class prvalue that names no slot, in a temporary the full-expression
+    // destroys.
+    IrNodePtr give_prvalue_a_slot(IrNodePtr val, const Node& src);
+    // `ExprBlock{ VarDecl slot; ExprStmt(cond); slot }`: the conditional every
+    // arm of which `elide_conditional_into_slot` pointed at `slot`.
+    IrNodePtr yield_conditional_slot(IrNodePtr cond, Variable* slot, const Node& src);
     // #2984 — `fd` is a member of a lambda closure written inside an
     // uninstantiated template primary (lower_byval.cpp).
     bool member_of_primary(const Node& fd) const;

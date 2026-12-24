@@ -25,6 +25,11 @@ bool has_initialiser(const Class* c, std::size_t i) {
 
 }  // namespace
 
+NsdmiMode declared_storage_mode(const IrNode& n) {
+    if (n.bare_storage) return NsdmiMode::None;
+    return n.ctor_init_storage ? NsdmiMode::CtorOwned : NsdmiMode::Eager;
+}
+
 MemberDefault member_default(const Class* c, std::size_t i, NsdmiMode mode) {
     MemberDefault d;
     d.mode = mode;

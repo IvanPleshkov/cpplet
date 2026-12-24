@@ -117,16 +117,19 @@
           (BoolConst true))
         (Block
           (ExprStmt
-            (Materialize
-              (Ternary
-                (LValueToRValue
-                  (VarRef c))
-                (Materialize
-                  (Call heavy
-                    (IntConst 1)))
-                (Materialize
-                  (Call heavy
-                    (IntConst 2))))))
+            (ExprBlock
+              (VarDecl __tmp_2)
+              (ExprStmt
+                (Ternary
+                  (LValueToRValue
+                    (VarRef c))
+                  (Materialize
+                    (Call heavy
+                      (IntConst 1)))
+                  (Materialize
+                    (Call heavy
+                      (IntConst 2)))))
+              (VarRef __tmp_2)))
           (Cleanup
             (ExprStmt
               (Call ~H
