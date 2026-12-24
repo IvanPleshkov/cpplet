@@ -11,6 +11,12 @@ struct Pt { Pt(int*) {} };
 struct Pb { Pb(bool) {} };
 struct Y { Y(int, int) {} explicit Y(int) {} };
 struct Ag { int a; };
+struct Pn { Pn() {} Pn(int*) {} };
+struct Cv { operator int() const { return 7; } };
+struct Pr { Pr* self() { return this; } private: int k = 0; };   // implicit constructors only
+struct Tm { template<class T> Tm(T) {} };
+struct Se { Se(Ec) {} };
+struct Sl { Sl(long) {} };
 template<class A, class B> struct L {   // the second list as written: `B`
     int n;
     L(std::initializer_list<A>) : n(1) {}
@@ -42,6 +48,18 @@ int main() {
     L<Ec, CR<Y>> k{Ec::x};            if (k.n != 1) return 58;
     N<Ec, int> l{1, 2};               if (l.n != 3) return 59;
     N<Eu, int> m{1, 2};               if (m.n != 3) return 60;
+    M<int*, CR<Cv>, Pn> aa{0};        if (aa.n != 1) return 70;
+    M<int*, CR<Pr>, Pn> ab{0};        if (ab.n != 1) return 71;
+    M<int*, CR<Pr>, Pn> ac{nullptr};  if (ac.n != 1) return 72;
+    L<Pn, CR<Sl>> ad{&i};             if (ad.n != 1) return 73;
+    L<Sl, CR<Pn>> ae{1};              if (ae.n != 1) return 74;
+    L<Sl, CR<Se>> af{1, 2};           if (af.n != 1) return 75;
+    L<Sl, CR<Se>> ag{Ec::x};          if (ag.n != 2) return 76;
+    L<Sl, CR<Se>> ah{p};              if (ah.n != 1) return 77;
+    N<Pr, int> ai{1, 0};              if (ai.n != 3) return 78;
+    N<int, Ec> aj{Ec::x, Ec::y};      if (aj.n != 3) return 79;
+    N<Tm, int*> ak{&i, &i};           if (ak.n != 1) return 80;
+    L<Ec, CR<Eb>> al{Eb::no};         if (al.n != 2) return 81;
     // The elements convert:
     L<double, CR<Ec>> r{Ec::x, Ec::y};    if (r.n != 2) return 61;
     N<Eu, int> s{p, q};               if (s.n != 1) return 62;

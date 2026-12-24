@@ -2359,6 +2359,15 @@ IrNodePtr Lowerer::pass_list_object(IrNodePtr list, const Function& ctor,
 
 static bool element_provably_not(const TypePtr& e, const Node& elem, const TypePtr& a);
 
+// A null pointer constant that is written as one ([conv.ptr]/1).
+static bool null_pointer_literal(const Node& elem) {
+    const Node* lit = &elem;
+    while (lit->kind == NodeKind::ParenExpr && !lit->children.empty() && lit->children[0])
+        lit = lit->children[0].get();
+    return lit->kind == NodeKind::NullPtrLit
+        || (lit->kind == NodeKind::IntegerLit && lit->int_value == 0);
+}
+
 // See declaration in lower_internal.h.
 bool Lowerer::il_elems_convertible(const Node& args,
                                    const std::vector<TypePtr>& arg_types,
@@ -7514,6 +7523,7 @@ Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
     auto standard = [&](const TypePtr& t) {
         if (a == t) return true;
         if (arith(a) && arith(t)) return true;
+        if (t->kind == TypeKind::Pointer && null_pointer_literal(elem)) return true;
         if (!ptr || t->kind != TypeKind::Pointer || t->member_of) return false;
         const TypePtr from = a->kind == TypeKind::Array ? a->array.elem : a->pointee;
         const TypePtr& at = t->pointee;
@@ -7522,8 +7532,6 @@ Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
     };
     if (!e) {
         if (standard(to)) return ElemConv::Yes;
-        if (elem.kind == NodeKind::NullPtrLit && to->kind == TypeKind::Pointer && !to->member_of)
-            return ElemConv::Yes;
         if (arith(to) && to->kind != TypeKind::Bool
             && (ptr || (a->kind == TypeKind::Struct && a->class_def
                         && !class_may_convert(a->class_def)))) {
@@ -7647,8 +7655,9 @@ static bool ctor_param_provably_unviable(const Function& m, std::size_t i,
 // reason about: every constructor the class body declares has its
 // `Function` (#2580: a late class's user ctor), none is inherited
 // (`using B::B;` — modelled by a synthesis these proofs do not audit),
-// and there is no constructor template.
-static bool ctor_set_complete(const Class* cls) {
+// and there is no constructor template. `or_empty`: a class that declares
+// none counts too, it has the implicit ones.
+static bool ctor_set_complete(const Class* cls, bool or_empty = false) {
     if (!cls || !cls->ast_back
         || callable_select::class_declares_ctor_template(cls)) {
         return false;
@@ -7682,7 +7691,7 @@ static bool ctor_set_complete(const Class* cls) {
             ++lowered;
         }
     }
-    return declared != 0 && lowered == declared;
+    return (declared != 0 || or_empty) && lowered == declared;
 }
 
 // Is there provably no implicit conversion of `elem`, of type `a`, to `e`, an
@@ -7692,15 +7701,20 @@ static bool element_provably_not(const TypePtr& e, const Node& elem, const TypeP
         return !t->member_of && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
                                  || t->kind == TypeKind::Bool);
     };
-    // No number converts to an enumeration.
-    if (number(e)) return e->enum_of && number(a) && !a->enum_of;
+    if (number(e)) {
+        // No number and no other enumeration converts to an enumeration, and a
+        // scoped one ([dcl.enum]/10) converts to no number.
+        if (!number(a) || e->enum_of == a->enum_of) return false;
+        const auto* from = static_cast<const Node*>(a->enum_of);
+        const auto* to = static_cast<const Node*>(e->enum_of);
+        if (!from) return true;
+        if (!to) return from->keyword_id == KeywordId::Class || from->keyword_id == KeywordId::Struct;
+        const Node* fn = ast_helpers::enum_decl_parts(*from).name;
+        const Node* tn = ast_helpers::enum_decl_parts(*to).name;
+        return fn && tn && fn->text != tn->text;
+    }
     if (e->kind == TypeKind::Pointer && !e->member_of) {
-        if (number(a)) {
-            const Node* lit = &elem;
-            while (lit->kind == NodeKind::ParenExpr && !lit->children.empty() && lit->children[0])
-                lit = lit->children[0].get();
-            return lit->kind != NodeKind::IntegerLit || lit->int_value != 0;
-        }
+        if (number(a)) return !null_pointer_literal(elem);
         if (a->kind == TypeKind::Struct) return a->class_def && !class_may_convert(a->class_def);
         const TypePtr from = a->kind == TypeKind::Pointer && !a->member_of ? a->pointee
                            : a->kind == TypeKind::Array ? a->array.elem : nullptr;
@@ -7717,7 +7731,7 @@ static bool element_provably_not(const TypePtr& e, const Node& elem, const TypeP
     const bool ptr = (a->kind == TypeKind::Pointer && !a->member_of) || a->kind == TypeKind::Array;
     if (!number(a) && !ptr) return false;
     if (e->class_def->is_aggregate()) return true;
-    if (!ctor_set_complete(e->class_def)) return false;
+    if (!ctor_set_complete(e->class_def, /*or_empty=*/true)) return false;
     for (const Function* f : ctors_accepting(e->class_def, 1)) {
         if (!f || f->is_explicit) continue;
         const TypePtr p = f->params.size() > 1 && f->params[1] ? f->params[1]->type : nullptr;
