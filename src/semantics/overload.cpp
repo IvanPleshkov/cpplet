@@ -11928,10 +11928,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
                     if (!arg && part.has_initializer) continue;
                     Node empty;
                     empty.kind = NodeKind::InitList;
-                    const Node* core = arg && arg->kind != NodeKind::InitList && arg->kind != NodeKind::StringLit
+                    const Node* core = arg && arg->kind != NodeKind::InitList
                         ? list_type_core(part.type, st, part.scope, registry) : nullptr;
                     ListConversion next;
-                    if (core && core->kind == NodeKind::ArrayType) {
+                    if (core && core->kind == NodeKind::ArrayType && arg->kind != NodeKind::StringLit) {
                         next = consume(consume, *core, part.scope, list, pos);
                     } else {
                         next = element(arg ? *arg : empty, *part.type, part.scope);
@@ -12068,6 +12068,17 @@ ListConversion list_conversion(const Node& list, const Node& target,
     return result;
 }
 
+// Is the constructor template `td` declared `explicit(c)`?
+static bool has_explicit_condition(const Node& td) {
+    for (const NodePtr& child : td.children)
+        for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
+             mods = mods->children.empty() ? nullptr : mods->children.back().get())
+            for (std::size_t k = 0; k + 2 < mods->children.size(); ++k)
+                if (const Node* const kw = mods->children[k].get();
+                    kw && kw->kind == NodeKind::TokenKw && kw->keyword_id == KeywordId::Explicit) return true;
+    return false;
+}
+
 ListConversion copy_class_conversion(const Node& arg, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry) {
@@ -12079,13 +12090,30 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
         class_constructor_candidates(*cls, &st, 0, &complete);
     if (!complete) { result.known = false; return result; }
     drop_inherited_ctors_hidden_by_own(ctors, *cls, st, 1);
-    ctors.erase(std::remove_if(ctors.begin(), ctors.end(),
-                               [](const Declaration* d) { return d->is_explicit; }),
-                ctors.end());
+    std::vector<const Node*> args{&arg};
+    // `explicit(c)` counts where `c` is true for this argument ([dcl.fct.spec]/4).
+    bool unread_explicit = false;
+    const Node* const body = semantics::class_body_of(cls);
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        if (!d->is_explicit) return false;
+        bool undecided = false, is_explicit = true;
+        if (d->is_template && d->template_decl_node) {
+            if (!has_explicit_condition(*d->template_decl_node)) return true;
+            PickProbe one;
+            const PickResult alone = pick_best({d}, args, st, scope, nullptr, registry, &one);
+            if (!alone.template_decl) { unread_explicit |= one.undecided; return true; }
+            is_explicit = template_specialization_is_explicit(
+                *d->template_decl_node, /*written_explicit=*/true, alone.template_mapping,
+                alone.template_pack_mapping, st, d->owning_scope, &undecided);
+        } else if (body) {
+            is_explicit = member_constructor_is_explicit(*body, *d, st, &undecided);
+        }
+        unread_explicit |= undecided;
+        return undecided || is_explicit;
+    }), ctors.end());
     const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
         return d->owning_scope != cls->introduced_scope;
     });
-    std::vector<const Node*> args{&arg};
     PickProbe probe;
     const PickResult pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
     if (probe.undecided) { result.known = false; return result; }
@@ -12135,11 +12163,13 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
             if (inherits) { result.known = false; return result; }
             result.rank = kRankUserConversion;
             result.error = "ambiguous conversion in a braced argument";
+        } else if (unread_explicit) {
+            result.known = false;
         }
         return result;
     }
     const std::optional<bool> taken = takes(pick);
-    if (!taken) { result.known = false; return result; }
+    if (!taken || (!*taken && unread_explicit)) { result.known = false; return result; }
     if (!*taken) return result;
     result.rank = kRankUserConversion;
     if (winner->is_deleted) result.error = "deleted constructor in a braced argument";

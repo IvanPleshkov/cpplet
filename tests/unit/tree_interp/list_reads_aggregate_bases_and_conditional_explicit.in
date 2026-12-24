@@ -1,0 +1,33 @@
+// [over.ics.list]: a string literal reaches the part of a base it initialises, and a constructor
+// `explicit(c)` converts where `c` is false.
+struct A0 { const char* p; }; struct A1 : A0 { }; struct B0 { char p[3]; }; struct B1 : B0 { int k = 3; }; struct C1 : A1, B1 { };
+A1 g[] { { "s" } };
+A1 g1[2] = { { "s" }, { { "t" } } };
+B1 g2[] = { { "ab" }, { { "cd" }, 4 } };
+C1 g3[1] = { { "q", "rs", 5 } };
+template<class U, class T> constexpr bool conv = requires (void (*p)(T), U u) { p(static_cast<U&&>(u)); };
+template<class T> struct Opt {
+    T v; bool h = false;
+    Opt() : v() {}
+    Opt(const Opt&) = default;
+    template<class U = T> requires (!__is_same(__remove_cvref(U), Opt)) explicit(!conv<U, T>) Opt(U&& u) : v(static_cast<U&&>(u)), h(true) {}
+};
+struct E { int k; explicit E(int k) : k(k) {} };
+struct Cfg { int k; Opt<int> o; int d = 4; };
+struct Ce { int k; Opt<E> o; };
+struct App { Cfg c; App(int s) : c({s, 5}) {} };
+template<bool B> struct X { int k; explicit(B) X(int k) : k(k) {} };
+int f(Cfg) { return 1; } int f(const char*, int) { return 2; }
+int h(Ce) { return 1; } int h(...) { return 2; }
+int x(X<true>) { return 1; } int x(X<false>) { return 2; }
+int main() {
+    if (*g[0].p != 's' || *g1[1].p != 't') return 50;
+    if (g2[0].p[1] != 'b' || g2[0].k != 3 || g2[1].p[0] != 'c' || g2[1].k != 4) return 51;
+    if (*g3[0].A0::p != 'q' || g3[0].B0::p[0] != 'r' || g3[0].k != 5) return 52;
+    static A1 s[] { { "s" } }; A1 l[] { { "u" } }; if (*s[0].p != 's' || *l[0].p != 'u') return 53;
+    App a(1); if (a.c.k != 1 || a.c.o.v != 5 || !a.c.o.h || a.c.d != 4) return 54;
+    if (f({1, 5}) != 1) return 55;
+    if (h({1, E(2)}) != 1) return 56;
+    if (x(5) != 2) return 57;
+    return 42;
+}
