@@ -5676,23 +5676,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
             Class* ec = elem->class_def;
             Class* il_cls = nullptr;
             IrNodePtr ir;
-            // A designated initializer anywhere in the clause stays a loud
-            // refusal: the static value route packs an omitted member's
-            // null slot positionally (`{.b = 9}` would store 9 into `a`),
-            // a pre-existing defect of that route — refusing keeps the
-            // prefix's loud answer instead of a silent wrong value.
-            std::function<bool(const Node&)> has_designator =
-                [&](const Node& n) {
-                    if (n.kind == NodeKind::DesignatedInit) return true;
-                    for (const auto& c : n.children)
-                        if (c && has_designator(*c)) return true;
-                    return false;
-                };
-            if (has_designator(*clause)) {
-                ir = placeholder(*clause, "array element: designated "
-                                          "initializer in a static or member "
-                                          "initializer not yet supported");
-            } else if (IrNodePtr list = lower_list_element(*clause, elem)) {
+            if (IrNodePtr list = lower_list_element(*clause, elem)) {
                 ir = std::move(list);
             } else if (Function* il_ctor =
                            select_il_ctor(ec, *clause, /*arg_types=*/nullptr, il_cls)) {
@@ -6422,10 +6406,7 @@ IrNodePtr Lowerer::build_aggregate_array_init(Variable* v_ptr, const Node& init_
     TypePtr element = v_ptr->type;
     while (element && element->kind == TypeKind::Array) element = element->array.elem;
     Class* cls = element && element->kind == TypeKind::Struct ? element->class_def : nullptr;
-    if (!cls || !cls->is_aggregate() || cls->nsdmi_ctor_owned || default_initializer_names_this(cls)
-        || std::none_of(cls->field_init_ast.begin(), cls->field_init_ast.end(),
-                        [](const Node* init) { return init != nullptr; }))
-        return nullptr;
+    if (!cls || !cls->is_aggregate()) return nullptr;
     normalize_brace_elision(init_list, v_ptr->type);
     FullExprFrame tried(*this, FrameKind::Speculative);
     std::size_t clause_pos = 0;
@@ -6435,7 +6416,7 @@ IrNodePtr Lowerer::build_aggregate_array_init(Variable* v_ptr, const Node& init_
             && std::all_of(e.children.begin(), e.children.end(),
                            [&](const IrNodePtr& c) { return !c || lowered(*c); });
     };
-    if (!value || !lowered(*value) || aggregate_init_may_leak_on_throw(*value)) {
+    if (!value || !lowered(*value)) {
         tried.drop();
         return nullptr;
     }

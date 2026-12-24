@@ -128,6 +128,22 @@ std::vector<AggregatePart> aggregate_parts(const IrNode& n) {
     return out;
 }
 
+bool runs_member_initialisers(TypePtr t) {
+    t = element_of(t);
+    const Class* c = class_of(t);
+    return c && runs_member_initialisers(c);
+}
+
+bool runs_member_initialisers(const Class* c) {
+    if (c->member_initialisers_memo >= 0) return c->member_initialisers_memo == 1;
+    c->member_initialisers_memo = 0;   // a class does not contain itself
+    bool any = false;
+    for (std::size_t i = 0; !any && i < c->fields.size(); ++i)
+        any = has_initialiser(c, i) || runs_member_initialisers(c->fields[i].type);
+    c->member_initialisers_memo = any ? 1 : 0;
+    return any;
+}
+
 const IrNode* new_array_element_ctor(const IrNode& array_new) {
     return array_new.kind == IrKind::New && array_new.var_ref ? array_new.children.back().get() : nullptr;
 }

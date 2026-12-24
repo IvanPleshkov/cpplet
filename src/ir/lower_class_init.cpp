@@ -469,7 +469,8 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
         return empty_list_runs_ctor(c);
     if (empty_list_builds_elements(c)) return true;
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
-        if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
+        // (A base is an element as well.)
+        if (i >= c->field_origin.size()) continue;
         if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
         if (i < c->field_init_ast.size() && c->field_init_ast[i]) continue;
         if (omitted_element_needs_init(c->fields[i].type, depth + 1)) return true;
@@ -481,6 +482,19 @@ static bool names_this(const Node& n) {
     return n.kind == NodeKind::ThisExpr
         || std::any_of(n.children.begin(), n.children.end(),
                        [](const NodePtr& c) { return c && names_this(*c); });
+}
+
+// Contract in lower_internal.h.
+bool list_is_aggregate_elements(const Class* cls, const Node& list) {
+    if (!cls || !cls->is_aggregate() || list.kind != NodeKind::InitList) return false;
+    std::size_t clauses = 0;
+    bool elements = false;
+    for (const auto& c : list.children) {
+        if (!c) continue;
+        elements = ++clauses > 1 || c->kind == NodeKind::DesignatedInit || c->kind == NodeKind::InitList;
+        if (elements) break;
+    }
+    return elements;
 }
 
 // Contract in lower_internal.h.
@@ -683,6 +697,15 @@ Function* sole_ctor_for_arity(Class* c, std::size_t argc) {
     if (!c || c->aggregate_verdict <= 1) return nullptr;
     std::vector<Function*> cands = ctors_accepting(c, argc);
     if (cands.size() != 1) return nullptr;
+    // A list that is not empty may be the argument of an initializer_list
+    // constructor, which comes first ([over.match.list]/1.1); `{}` runs the
+    // default constructor ([dcl.init.list]/3.5).
+    if (argc > 0) for (const Function* m : c->methods) {
+        if (!m || !m->is_constructor || m->params.size() < 2 || !m->params[1]) continue;
+        TypePtr p = m->params[1]->type;
+        if (p && p->kind == TypeKind::Reference) p = p->pointee;
+        if (callable_select::is_initializer_list_type(p)) return nullptr;
+    }
     Function* ctor = cands.front();
     if (!ctor) return nullptr;
     if (ctor->ast_back) {
@@ -847,26 +870,13 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (list_init_needs_call(target->class_def, val_ast)) {
-                // In a function body every caller of this value route
-                // has a BLOCK route to decline to (`build_class_brace_
-                // init_block` / `emit_member_ctor_call`), which runs the
-                // constructor on the member itself. A namespace-scope
-                // initializer is not in one even though `current_fn_`
-                // still names the last body job there (#1092), hence
-                // the second test.
-                if (current_fn_ && !cmp_current_global_) return nullptr;
-                // #2635 — at namespace scope and in a default member
-                // initializer there is none: declining left `V w{1, {1,
-                // 2, 3}};` zero-initialised, `struct H { V m{1, {1, 2,
-                // 3}}; };` the same, and a global array of such
-                // aggregates a Placeholder. The element is copy-
-                // initialised from the list ([dcl.init.aggr]/4.2), i.e.
-                // list-initialisation of the member's class
-                // ([over.match.list] picks the constructor): built as
-                // the element's own prvalue — the shape a spelled
+                // #2635 — the element is copy-initialised from the list
+                // ([dcl.init.aggr]/4.2), i.e. list-initialisation of the
+                // member's class ([over.match.list] picks the constructor):
+                // built as the element's own prvalue, the shape a spelled
                 // `C{…}` element and an omitted one
-                // (`build_omitted_element`, #2431) already take there —
-                // and handed to the element funnel.
+                // (`build_omitted_element`, #2431) take, and handed to the
+                // element funnel.
                 IrNodePtr built = build_class_init_prvalue(
                     val_ast, val_ast, target, /*allow_il_ctor=*/true);
                 if (!built || built->kind == IrKind::Placeholder) return nullptr;
@@ -1730,6 +1740,25 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = cls;
     out->type = cls_type;
+    // A designated list names no base ([dcl.init.list]/3.1): each is an
+    // omitted element too.
+    if (cls->virtual_subobjects.empty()
+        && std::all_of(init_list.children.begin(), init_list.children.end(),
+                       [](const NodePtr& e) { return !e || e->kind == NodeKind::DesignatedInit; })) {
+        std::vector<TypePtr> bases;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i)
+            if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
+                bases.push_back(cls->fields[i].type);
+        if (std::any_of(bases.begin(), bases.end(),
+                        [&](TypePtr t) { return omitted_element_needs_init(t); })) {
+            out->construct_covers_bases = true;
+            for (TypePtr t : bases) {
+                out->children.push_back(omitted_element_needs_init(t)
+                                            ? build_omitted_element(t, init_list) : nullptr);
+                if (!out->children.back() && omitted_element_needs_init(t)) return nullptr;
+            }
+        }
+    }
     for (auto& a : arg_irs) {
         out->children.push_back(a ? std::move(a) : nullptr);
     }
@@ -1932,12 +1961,11 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         ++cursor;
     }
     if (cursor < elems.size()) return nullptr;   // too many elements
-    // `X{}` value-initialises every element; the legacy path already
-    // builds that (empty `Construct`, all slots defaulted), but for a base or
-    // a member that runs an `initializer_list` constructor.
-    if (vals.empty() && !empty_list_builds_elements(cls)) return nullptr;
+    // The elements the list leaves out ([dcl.init.aggr]/5), a base among
+    // them, where `{}` runs a constructor. An `X{}` with none is left to the
+    // legacy path (empty `Construct`, all slots defaulted).
     vals.resize(slots.size());
-    for (std::size_t s = 0; s < slots.size() && empty_list_builds_elements(cls); ++s) {
+    for (std::size_t s = 0; s < slots.size(); ++s) {
         TypePtr t = cls->fields[slots[s]].type;
         if (vals[s] || (slots[s] < cls->field_init_ast.size() && cls->field_init_ast[slots[s]])
             || !omitted_element_needs_init(t))
@@ -2812,10 +2840,8 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
         auto vd = make_node(IrKind::VarDecl, loc_ast);
         vd->var_ref = arr_var;
         // #3213 — every element is copy-initialised below ([dcl.init.list]
-        // /6), a complete object of its own, so the array's storage does
-        // not apply a constructor-owned element class's default member
-        // initialisers first (as in `T a[2] = {…}`).
-        vd->ctor_init_storage = array_elem_nsdmi_ctor_owned(arr_type);
+        // /6), a complete object of its own.
+        vd->bare_storage = true;
         container.children.push_back(std::move(vd));
     }
     const std::uint32_t n_elems =
@@ -8856,78 +8882,6 @@ IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
 // variable (the lend `own_declared_object` sets up). The order is the
 // prvalue route's own (lower_call.cpp: `lower_class_construct`, then the
 // block only on a decline), so the two spellings stay one initialisation.
-// #2431 — see build_declared_aggregate_init: walk the aggregate
-// `Construct`'s initialisations in the order the executor runs them (its
-// children, a nested aggregate element's own children first, then the
-// default member initializers `assemble_construct` evaluates) and answer
-// whether one that can throw (any call, construction by a constructor,
-// `new` or `throw`) runs after an element whose type needs destruction.
-static bool ir_may_throw(const IrNode* n) {
-    if (!n) return false;
-    if (n->kind == IrKind::Call || n->kind == IrKind::VirtualCall
-        || n->kind == IrKind::New || n->kind == IrKind::Throw
-        || (n->kind == IrKind::Construct && n->callee))
-        return true;
-    for (const auto& c : n->children)
-        if (ir_may_throw(c.get())) return true;
-    return false;
-}
-
-bool Lowerer::aggregate_init_may_leak_on_throw(const IrNode& agg) {
-    bool built_needs_dtor = false;
-    bool leak = false;
-    auto needs_dtor = [&](TypePtr t) {
-        while (t && t->kind == TypeKind::Array) t = t->array.elem;
-        return t && t->kind == TypeKind::Struct && t->class_def
-               && class_needs_destruction(t->class_def);
-    };
-    std::function<void(const IrNode&, TypePtr)> walk = [&](const IrNode& e, TypePtr t) {
-        if (leak) return;
-        const bool aggregate = e.kind == IrKind::Construct && !e.callee
-                               && (e.class_ref || (e.type && e.type->kind == TypeKind::Array));
-        if (!aggregate) {
-            if (built_needs_dtor && ir_may_throw(&e)) { leak = true; return; }
-            if (needs_dtor(t)) built_needs_dtor = true;
-            return;
-        }
-        const std::vector<int> slots = result_lend::aggregate_child_slots(e);
-        std::vector<bool> taken;
-        if (e.class_ref) taken.assign(e.class_ref->fields.size(), false);
-        for (std::size_t k = 0; k < slots.size(); ++k) {
-            const IrNode* ch = result_lend::construct_arg(e, k);
-            if (!ch) continue;
-            TypePtr ct = nullptr;
-            if (e.class_ref) {
-                if (slots[k] < 0) continue;
-                const std::size_t i = static_cast<std::size_t>(slots[k]);
-                if (i < taken.size()) taken[i] = true;
-                if (i < e.class_ref->fields.size()) ct = e.class_ref->fields[i].type;
-            } else {
-                ct = e.type->array.elem;
-            }
-            walk(*ch, ct);
-        }
-        // The default member initializers run after every child.
-        if (const Class* c = e.class_ref) {
-            for (std::size_t i = 0; i < c->fields.size() && !leak; ++i) {
-                if (i < taken.size() && taken[i]) continue;
-                if (i < c->field_init_ast.size() && c->field_init_ast[i]) {
-                    const IrNode* ni = i < c->field_init_ir.size()
-                                           ? c->field_init_ir[i].get() : nullptr;
-                    // Not lowered yet: any initializer may throw.
-                    if (built_needs_dtor && (!ni || ir_may_throw(ni))) leak = true;
-                    if (needs_dtor(c->fields[i].type)) built_needs_dtor = true;
-                }
-            }
-        }
-        // The aggregate element itself, once built, needs destruction
-        // when its class does (a user destructor of its own).
-        if (needs_dtor(t)) built_needs_dtor = true;
-    };
-    walk(agg, agg.type);
-    return leak;
-}
-
 IrNodePtr Lowerer::build_declared_aggregate_init(const Node& var_decl_ast,
                                                  Variable* v_ptr,
                                                  const Node& args_holder) {
@@ -8944,14 +8898,6 @@ IrNodePtr Lowerer::build_declared_aggregate_init(const Node& var_decl_ast,
     // The temporaries of a `Construct` that is not used are never built.
     FullExprFrame tried(*this, FrameKind::Speculative);
     IrNodePtr built = lower_class_construct(args_holder, cls, v_ptr->type);
-    // The `Construct` builds its elements in order but cannot unwind
-    // them: an element that throws after a sibling needing destruction
-    // was built leaves that sibling undestroyed. The block route's
-    // per-member statements carry construction progress (#1184), so an
-    // initialisation that can throw AFTER such an element keeps that
-    // route (the prvalue spelling's leak is the open residue).
-    if (built && built->kind != IrKind::Placeholder && aggregate_init_may_leak_on_throw(*built))
-        built.reset();
     if (built) tried.commit();
     else tried.drop();
     if (built) {

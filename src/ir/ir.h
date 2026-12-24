@@ -1886,6 +1886,7 @@ struct Class {
     // #2300 T7d-4 review r1 B1 — memo of `result_lend::default_init_
     // needs_place` (-1 not asked yet, 0 no, 1 yes); a cache, never input.
     mutable std::int8_t default_init_needs_place_memo = -1;
+    mutable std::int8_t member_initialisers_memo = -1;   // `runs_member_initialisers`
     // #787 — TRUE when every constructor of this class that a run can
     // reach initialises the class's own default member initializers
     // itself: a user-written ctor through the `IrKind::NsdmiInit`

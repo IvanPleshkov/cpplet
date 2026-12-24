@@ -1,0 +1,99 @@
+// [dcl.init.aggr]/5, /7: the elements of an aggregate are initialised in order,
+// everything about one before the next, a default member initializer and a
+// member or base the list leaves to `{}` in their places among the written
+// ones; and [except.ctor]/3: one that throws destroys exactly the elements
+// before it. The same for every spelling: a declaration, a prvalue, `new`, an
+// array, a default member initializer, an `initializer_list`. Each line is
+// what g++ and clang++ print; a `!` is a destructor that runs on another
+// object than the constructor did.
+#include <initializer_list>
+#include <new>
+char lg[200]; int ln = 0;
+void put(char c) { if (ln < 199) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+int f(int n) { put('f', n); return n; }
+int thr(int n) { put('t', n); throw n; }
+struct S {
+    int v; const void* me = this;
+    S(int x) : v(x) { put('c', v); if (v >= 90) throw v; }
+    S(const S& o) : v(o.v) { put('p', v); }
+    ~S() { if (me != this) put('!'); put('d', v); }
+};
+struct D { int v = f(70); D() { put('C', v); } D(int x) : v(x) { put('C', v); } ~D() { put('D', v); } };
+struct C0 { int v; C0() : v(f(60)) {} };
+struct Emp {};
+struct A { S a = 1; S b = 2; S c; S d = 4; };
+struct C { int p; int a = f(1); C0 c; int z = f(3); };
+struct B { int a; D d; };
+struct X : B { int k = f(1); C0 p; };             // an aggregate base
+struct Y : Emp { int m; D d[2]; };
+struct V : X { int q; D e; };
+struct Z : D { int m = f(2); };                   // a base with a constructor
+struct W { D d = {3}; int k; };
+struct EB : W, Emp { int n; };                    // Emp lies on W's first byte
+struct U { int k; union { int i; char c; }; int z = 3; };
+struct T { S s = 1; S t = 2; S u = 3; };
+struct Q { S a; int k = S(7).v + thr(8); };       // its temporary ends with it
+struct R { S a = 5; Q q = {6}; S z = 7; };
+T gt[2] = {{.t = 5}, {.s = 4, .u = 6}};
+U gu[2] = {{.k = 1, .c = 'x'}, {.i = 7}};
+struct DM { T m[2] = {{.t = 8}, {.u = 9}}; int k = f(5); };
+template <class F> int caught(F g) { try { g(); } catch (int e) { return e; } return 0; }
+
+int main() {
+    if (!is("c1 c5 c3 c4 c2 c6 ") || gt[1].t.me != &gt[1].t) return 50;
+    if (gu[0].k != 1 || gu[0].c != 'x' || gu[0].z != 3 || gu[1].k != 0 || gu[1].i != 7) return 51;
+    // A member left to its initializer, between written ones.
+    { A x{.c = 3}; put('|'); }                              if (!is("c1 c2 c3 c4 |d4 d3 d2 d1 ")) return 52;
+    { A x = A{.b = 5, .c = 3}; put('|'); }                  if (!is("c1 c5 c3 c4 |d4 d3 d5 d1 ")) return 53;
+    { C x = {.p = f(7), .z = f(9)}; put('|'); }             if (!is("f7 f1 f60 f9 |")) return 54;
+    { C* x = new C{.p = f(7), .z = f(9)}; delete x; }       if (!is("f7 f1 f60 f9 ")) return 55;
+    { C x[2] = {{.p = f(7), .z = f(9)}, {f(8)}}; put('|'); }
+    if (!is("f7 f1 f60 f9 f8 f1 f60 f3 |")) return 56;
+    { const C& x = C{.p = f(7), .z = f(9)}; put('|'); }     if (!is("f7 f1 f60 f9 |")) return 57;
+    { static T x[2] = {{.t = 5}, {.s = 4, .u = 6}}; }       if (!is("c1 c5 c3 c4 c2 c6 ")) return 58;
+    { T* x = new T[2]{{.t = 5}, {.s = 4, .u = 6}}; put('|'); delete[] x; }
+    if (!is("c1 c5 c3 c4 c2 c6 |d6 d2 d4 d3 d5 d1 ")) return 59;
+    { std::initializer_list<T> x = {{.t = 5}, {.s = 4, .u = 6}}; put('|'); }
+    if (!is("c1 c5 c3 c4 c2 c6 |d6 d2 d4 d3 d5 d1 ")) return 60;
+    { DM x; put('|'); }                                     if (!is("c1 c8 c3 c1 c2 c9 f5 |d9 d2 d1 d3 d8 d1 ")) return 61;
+    // One that throws.
+    if (caught([] { A x{.c = 99}; put('|'); }) != 99 || !is("c1 c2 c99 d2 d1 ")) return 62;
+    if (caught([] { A x{.b = thr(5), .c = 9}; put('|'); }) != 5 || !is("c1 t5 d1 ")) return 63;
+    if (caught([] { const A& x = A{.b = 7, .c = 8, .d = 99}; put('|'); }) != 99 || !is("c1 c7 c8 c99 d8 d7 d1 ")) return 64;
+    if (caught([] { T x[2] = {{.t = 5}, {.t = 99}}; put('|'); }) != 99 || !is("c1 c5 c3 c1 c99 d1 d3 d5 d1 ")) return 65;
+    if (caught([] { A* x = new A{.b = 5, .c = 99}; delete x; }) != 99 || !is("c1 c5 c99 d5 d1 ")) return 66;
+    if (caught([] { Q x{4}; put('|'); }) != 8 || !is("c4 c7 t8 d7 d4 ")) return 67;
+    if (caught([] { R x{}; put('|'); }) != 8 || !is("c5 c6 c7 t8 d7 d6 d5 ")) return 68;
+    if (caught([] { R x; put('|'); }) != 8 || !is("c5 c6 c7 t8 d7 d6 d5 ")) return 69;
+    // A member or base left to `{}` that has a constructor to run.
+    { X x{{1}}; put('|'); }                                 if (!is("f70 C70 f1 f60 |D70 ")) return 70;
+    { X x = X{{1, {}}, 3}; put('|'); }                      if (!is("f70 C70 f60 |D70 ")) return 71;
+    { X x{.k = f(5)}; put('|'); }                           if (!is("f70 C70 f5 f60 |D70 ")) return 72;
+    { Y x{{}, 3}; put('|'); }                               if (!is("f70 C70 f70 C70 |D70 D70 ")) return 73;
+    { Z x{.m = f(3)}; put('|'); }                           if (!is("f70 C70 f3 |D70 ")) return 74;
+    { V x{{{}, 4}}; put('|'); }                             if (!is("f70 C70 f60 f70 C70 |D70 D70 ")) return 75;
+    { V x[2] = {{.q = f(4)}}; put('|'); }
+    if (!is("f70 C70 f1 f60 f4 f70 C70 f70 C70 f1 f60 f70 C70 |D70 D70 D70 D70 ")) return 76;
+    { auto l = []() -> V { return {}; }; V x = l(); put('|'); }
+    if (!is("f70 C70 f1 f60 f70 C70 |D70 D70 ")) return 77;
+    // The list of a new-expression is for the elements.
+    { X* x = new X{{1, 5}, 3}; put('|'); delete x; }        if (!is("C5 f60 |D5 ")) return 78;
+    { T* x = new T{{8}}; put('|'); delete x; }              if (!is("c8 c2 c3 |d3 d2 d8 ")) return 79;
+    { alignas(T) char m[sizeof(T)]; T* x = ::new (m) T{{8}, S(9)}; put('|'); x->~T(); }
+    if (!is("c8 c9 c3 |d3 d9 d8 ")) return 80;
+    // An empty base ends without touching the member it shares a byte with.
+    { EB x{}; put('|'); }                                   if (!is("C3 |D3 ")) return 81;
+    { EB x[2] = {{}, {{4}, {}}}; put('|'); }                if (!is("C3 C4 |D4 D3 ")) return 82;
+    // `{}` runs the default constructor beside one that takes a list.
+    { struct L { int n; L() : n(1) {} L(std::initializer_list<int>) : n(2) {} };
+      auto f = [](int i) -> L { if (i) return {}; return {i}; };
+      if (f(1).n * 10 + f(0).n != 12) return 83; }
+    return 42;
+}

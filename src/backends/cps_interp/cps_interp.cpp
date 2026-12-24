@@ -379,7 +379,7 @@ struct Ctrl {
         KTernaryPlace, KCallArg,
         KFieldBase, KMemPtrObj, KMemPtrMember,
         KSubIndex, KSubBase, KSubStep, KMaterialize, KDerefPlace, KReadPlace,
-        KConstructArg, KConstructFinish,
+        KConstructArg, KConstructFinish, KAggregatePart, KInitCleanup,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
         KNewArrayCtor, KNewArrayPlace, KNewInitGuard, KNewInitProgress,
         KDelete, KCallTarget,
@@ -1084,6 +1084,9 @@ public:
                 refuse_variable(self_var);
             envs_.back().live.insert(self_var);
         }
+        // [except.ctor]/3 — a default member initializer exited by an
+        // exception destroys the temporaries it has made.
+        if (cleanup && self_at) push_node(Ctrl::KInitCleanup, cleanup);
         push_node(Ctrl::EvalRV, &expr);
         trampoline();
         Value r = reg_;
@@ -1143,6 +1146,7 @@ private:
     // pre-order (source-order) position of every Label in its subtree and
     // of the declaration of each of its cleanup targets.
     std::unordered_map<const IrNode*, BlockOrder> block_order_;
+    std::unordered_map<const IrNode*, std::vector<AggregatePart>> ordered_parts_;
     // #2116 — the next `envs_` / `ctrl_` sizes that print a
     // CPPLET_HEAP_STATS trajectory line (`enter_function`).
     std::size_t stat_envs_next_ = 4096;
@@ -2052,6 +2056,18 @@ private:
         return c && i < c->field_init_cleanup.size()
                    ? c->field_init_cleanup[i].get() : nullptr;
     }
+    // The value of the default member initializer of member `i` for the object
+    // of class `c` at `self`; `at`: the member's bytes, null for a bit-field.
+    // The member is the result object of its initializer's producers (#2300
+    // T7c-2c review r1 F2).
+    Value member_initialiser(const Class* c, std::size_t i, const GuestAddr& self,
+                             const GuestAddr* at) {
+        Machine sub(*this, Nested{});
+        Value v = sub.eval_standalone(*c->field_init_ir[i], c->field_init_this, &self, at,
+                                      c->fields[i].type, field_init_cleanup(c, i));
+        propagate_nested_throw(sub);   // #2508
+        return v;
+    }
     void terminate_if_init_threw(const Machine& sub) {
         if (sub.terminated_by_throw()) terminate_after_throw(sub.uncaught_throw_type());
     }
@@ -2411,8 +2427,8 @@ private:
         }
         if (t->kind != TypeKind::Struct || !t->class_def) return;
         Class* c = t->class_def;
-        for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();
-             ++i) {
+        const std::size_t first = as_base ? c->virtual_subobjects.size() : 0;
+        for (std::size_t i = first; i < c->fields.size(); ++i) {
             const std::int64_t fo = field_byte_offset(module_->target, c, i);
             if (fo < 0) continue;
             GuestAddr fg = g;
@@ -2422,14 +2438,16 @@ private:
             switch (d.kind) {
                 case MemberDefault::Nothing: break;
                 case MemberDefault::Initialiser: {
-                    Machine sub(*this, Nested{});
-                    // #2300 T7c-2c review r1 F2 — the member is the result
-                    // object of its initializer's producers.
-                    Value fv = sub.eval_standalone(*c->field_init_ir[i],
-                                                   c->field_init_this, &g,
-                                                   f.bit_width < 0 ? &fg : nullptr,
-                                                   f.type, field_init_cleanup(c, i));
-                    propagate_nested_throw(sub);   // #2508
+                    Value fv;
+                    try {
+                        fv = member_initialiser(c, i, g, f.bit_width < 0 ? &fg : nullptr);
+                    } catch (const NestedThrow&) {
+                        // [except.ctor]/3 — the members built before it.
+                        for (std::size_t j = i; j-- > first;)
+                            if (member_default(c, j, mode).kind == MemberDefault::Initialiser)
+                                destroy_element(c, j, g);
+                        throw;
+                    }
                     Place fp = byte_place(fg, f.type);
                     if (f.bit_width > 0) {
                         fp.bit_shift = static_cast<std::uint8_t>(
@@ -4828,6 +4846,8 @@ private:
             // it); a base subobject's ends its non-virtual part only.
             end.idx = static_cast<std::size_t>(most_derived ? gmem().data_size(end.type)
                                                             : lifetime_size(end.type));
+            // An empty one has no value bytes: its byte may be a sibling's.
+            if (fn.owning_class->layout.record.empty) end.idx = 0;
             push(std::move(end));
         }
         // [expr.const]/20 — every invocation of an immediate function is
@@ -5214,7 +5234,9 @@ private:
     // A variable's initializer `init` is about to run: if the variable is
     // a class object in bytes, its producers build in it.
     void lend_result_of(const Variable* v, const IrNode* init) {
-        if (!v || !init || !v->type || v->type->kind != TypeKind::Struct) return;
+        if (!v || !init || !v->type
+            || (v->type->kind != TypeKind::Struct && v->type->kind != TypeKind::Array))
+            return;
         Place bp;
         if (!var_bytes(v, bp) || bp.bit_width) return;
         collect_lends(init, bp.gaddr(), v->type);
@@ -5394,106 +5416,158 @@ private:
                               static_cast<std::uint64_t>(type_byte_align(module_->target, agg_t)),
                               mem::BlockKind::Heap, agg_t);
         const AssemblyBlock block(gmem(), self_at, self_lent == nullptr);
-        auto member_at = [&](std::size_t i) {
-            const std::int64_t fo = field_byte_offset(module_->target, cls, i);
-            if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
-            GuestAddr fa = self_at;
-            fa.addr += static_cast<std::uint64_t>(fo);
-            return fa;
-        };
-        // A member initialised from the value `fv` (a supplied element, a
-        // default member initializer's result).
-        auto store_member = [&](std::size_t i, Value fv) {
-            const Field& fd = cls->fields[i];
-            const GuestAddr fa = member_at(i);
-            if (fd.bit_width >= 0) {
-                const std::int64_t sh = field_bit_shift(module_->target, cls, i);
-                gmem().store_bits(fd.type, fa, static_cast<unsigned>(sh < 0 ? 0 : sh),
-                                  static_cast<unsigned>(fd.bit_width),
-                                  narrow_arith(fv, fd.type), afail);
-                return;
-            }
-            // A REFERENCE member (a by-reference capture, a `T&` member)
-            // holds the address it binds, never its referent's value.
-            if (fd.type && fd.type->kind == TypeKind::Reference) {
-                gmem().store(fd.type, fa, fv, afail);
-                return;
-            }
-            store_object(fd.type, fa, fv);
-        };
-        // A member (or base subobject) the list does not reach and that has
-        // no default member initializer: copy-initialised from `{}`
-        // ([dcl.init.aggr]/5.2) — value-initialised (zero, then its own
-        // default member initializers); a base the same ([dcl.init.aggr]/5).
-        auto value_init_member = [&](std::size_t i, bool as_base) {
-            TypePtr ft = cls->fields[i].type;
-            if (cls->fields[i].bit_width >= 0) {
-                Value z = scalar_default(ft);
-                store_member(i, std::move(z));
-                return;
-            }
-            const GuestAddr fa = member_at(i);
-            if (as_base) {
-                // Its MEMBERS only: an empty base shares its address with a
-                // sibling, and a base's tail padding may hold a derived
-                // member — neither is the base's to write.
-                gmem().zero_members(fa, ft, afail, /*as_base=*/true);
-                init_bytes_nsdmi(fa, ft, NsdmiMode::Eager, /*as_base=*/true);
-            } else {
-                default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
-            }
-        };
         // w61 — the children are this construct's to consume: each is
         // MOVED into its field (see KLToR's relocating read).
         for (const AggregatePart& part : aggregate_parts(n)) {
-            const std::size_t i = part.field;
-            switch (part.kind) {
-                case AggregatePart::Child:
-                    store_member(i, std::move(childVals[part.child]));
-                    break;
-                case AggregatePart::Initialiser: {
-                    // #2300 T7c-2c review r1 F2 — the member is the result
-                    // object of its default initializer's producers.
-                    const GuestAddr fat = member_at(i);
-                    const bool bit = cls->fields[i].bit_width >= 0;
-                    Machine sub(*this, Nested{});
-                    Value fv = sub.eval_standalone(
-                        *cls->field_init_ir[i], cls->field_init_this, &self_at,
-                        bit ? nullptr : &fat, cls->fields[i].type,
-                        field_init_cleanup(cls, i));
-                    propagate_nested_throw(sub);   // #2508
-                    store_member(i, std::move(fv));
-                    break;
-                }
-                case AggregatePart::ValueInit:
-                    value_init_member(i, /*as_base=*/false);
-                    break;
-                case AggregatePart::BaseValueInit:
-                    value_init_member(i, /*as_base=*/true);
-                    break;
-            }
+            if (part.kind == AggregatePart::Child)
+                store_element(cls, part.field, self_at, std::move(childVals[part.child]));
+            else
+                init_omitted_element(cls, part, self_at);
         }
+        return assembled_object(n, agg_t, self_at, self_lent != nullptr);
+    }
+    // The bytes of member `i` of the object of class `c` at `object`.
+    GuestAddr element_at(const Class* c, std::size_t i, GuestAddr object) {
+        const std::int64_t fo = field_byte_offset(module_->target, c, i);
+        if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
+        object.addr += static_cast<std::uint64_t>(fo);
+        return object;
+    }
+    // Member `i` of the aggregate at `object` initialised from the value `v`
+    // (a supplied element, a default member initializer's result).
+    void store_element(const Class* c, std::size_t i, GuestAddr object, Value v) {
+        const Field& fd = c->fields[i];
+        const GuestAddr fa = element_at(c, i, object);
+        if (fd.bit_width >= 0) {
+            const std::int64_t sh = field_bit_shift(module_->target, c, i);
+            gmem().store_bits(fd.type, fa, static_cast<unsigned>(sh < 0 ? 0 : sh),
+                              static_cast<unsigned>(fd.bit_width),
+                              narrow_arith(v, fd.type), boom_fail());
+            return;
+        }
+        // A REFERENCE member (a by-reference capture, a `T&` member)
+        // holds the address it binds, never its referent's value.
+        if (fd.type && fd.type->kind == TypeKind::Reference) {
+            gmem().store(fd.type, fa, v, boom_fail());
+            return;
+        }
+        store_object(fd.type, fa, v);
+    }
+    // A member (or base subobject) the list does not reach: its default member
+    // initializer, or copy-initialised from `{}` ([dcl.init.aggr]/5.2) —
+    // value-initialised (zero, then its own default member initializers); a
+    // base the same ([dcl.init.aggr]/5).
+    void init_omitted_element(const Class* c, const AggregatePart& part, GuestAddr object) {
+        const std::size_t i = part.field;
+        const TypePtr ft = c->fields[i].type;
+        const bool bits = c->fields[i].bit_width >= 0;
+        const GuestAddr fa = element_at(c, i, object);
+        if (part.kind == AggregatePart::Initialiser) {
+            store_element(c, i, object, member_initialiser(c, i, object, bits ? nullptr : &fa));
+        } else if (bits) {
+            store_element(c, i, object, scalar_default(ft));
+        } else if (part.kind == AggregatePart::BaseValueInit) {
+            // Its MEMBERS only: an empty base shares its address with a
+            // sibling, and a base's tail padding may hold a derived
+            // member — neither is the base's to write.
+            gmem().zero_members(fa, ft, boom_fail(), /*as_base=*/true);
+            init_bytes_nsdmi(fa, ft, NsdmiMode::Eager, /*as_base=*/true);
+        } else {
+            default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
+        }
+    }
+    // The value of the aggregate `n` assembled at `self_at`, its result object
+    // when `lent`.
+    Value assembled_object(const IrNode& n, TypePtr agg_t, GuestAddr self_at, bool lent) {
+        const FailFn& afail = boom_fail();
         // `T()` of a class without a user-provided default constructor
         // (`bool_value`) is value-initialisation, i.e. ZERO-initialisation
         // ([dcl.init]/9 → /6): its padding is zero too, so every byte of
         // the object is initialised. (`T{}` is aggregate initialisation:
         // its padding stays indeterminate — a temporary's never written; a
         // lent destination's cleared below.)
-        if (self_lent) uninit_padding(self_at, cls);
+        if (lent) uninit_padding(self_at, n.class_ref);
         if (n.bool_value) {
             gmem().null_member_ptrs(self_at, agg_t, true, afail);   // #2300 T7c-2a
-            gmem().zero_uninit(self_at, asz, afail);
+            gmem().zero_uninit(self_at,
+                               static_cast<std::uint64_t>(type_byte_size(module_->target, agg_t)),
+                               afail);
         }
         Value out = load_object(agg_t, self_at);
         // A lent destination IS the result object: its image names it.
-        if (self_lent) get_image_if(&out.payload)->built_at = self_at.addr;
+        if (lent) get_image_if(&out.payload)->built_at = self_at.addr;
         return out;
+    }
+    // #2821 / #3192 — the parts of the aggregate `n` one by one: the elements
+    // are initialised in order, everything about one before the next
+    // ([dcl.init.aggr]/7, [dcl.init.list]/4), so a member the list leaves to
+    // code of its class (a default member initializer) runs between the
+    // elements written before and after it. Empty when no member is: the
+    // elements are then evaluated first and stored together
+    // (`KConstructArg`).
+    const std::vector<AggregatePart>& ordered_parts(const IrNode& n) {
+        const auto [it, fresh] = ordered_parts_.try_emplace(&n);
+        if (!fresh) return it->second;
+        std::vector<AggregatePart> parts = aggregate_parts(n);
+        const auto runs_code = [&](const AggregatePart& p) {
+            return p.kind == AggregatePart::Initialiser
+                   || (p.kind != AggregatePart::Child
+                       && ir::runs_member_initialisers(n.class_ref->fields[p.field].type));
+        };
+        if (std::any_of(parts.begin(), parts.end(), runs_code)) it->second = std::move(parts);
+        return it->second;
+    }
+    bool begin_aggregate(const IrNode& n) {
+        if (n.callee || !n.class_ref || !ir::runs_member_initialisers(n.class_ref)
+            || ordered_parts(n).empty())
+            return false;
+        // (The object's type is its class's: a discarded `(void)T{}` stamps
+        // the node itself `void`.)
+        const TypePtr t = n.type && n.type->kind == TypeKind::Struct ? n.type
+                                                                     : struct_type_of(n.class_ref);
+        refuse_if_no_layout(t);
+        const GuestAddr* lent = aggregate_lend_of(n);
+        Ctrl c = mk(Ctrl::KAggregatePart);
+        c.node = &n;
+        c.type = t;
+        c.flag = lent == nullptr;   // the block is this evaluation's
+        c.place = byte_place(lent ? *lent
+                                  : gmem().allocate(
+                                        static_cast<std::uint64_t>(type_byte_size(module_->target, t)),
+                                        static_cast<std::uint64_t>(type_byte_align(module_->target, t)),
+                                        mem::BlockKind::Heap, t), t);
+        continue_aggregate(std::move(c));
+        return true;
+    }
+    // `c.idx`: the part to initialise next, everything before it is built.
+    void continue_aggregate(Ctrl c) {
+        const IrNode& n = *c.node;
+        const std::vector<AggregatePart>& parts = ordered_parts(n);
+        const GuestAddr at = c.place.gaddr();
+        for (; c.idx < parts.size(); ++c.idx) {
+            const AggregatePart& part = parts[c.idx];
+            if (part.kind == AggregatePart::Child) {
+                push(std::move(c));
+                push_node(Ctrl::EvalRV, construct_arg(n, part.child));
+                return;
+            }
+            // On the stack meanwhile: an exception out of the initializer
+            // unwinds the parts before it (`unwind_one`).
+            push(std::move(c));
+            init_omitted_element(n.class_ref, part, at);
+            c = std::move(ctrl_.back());
+            ctrl_.pop_back();
+        }
+        const AssemblyBlock block(gmem(), at, c.flag);
+        reg_ = assembled_object(n, c.type, at, !c.flag);
     }
     // The bytes of a class object at `g` that no member or base subobject
     // occupies — its padding — are uninitialised ([basic.indet]/1): an
     // aggregate assembled at a destination that held an object before (a
     // loop's previous pass) must not leave that object's bytes there.
     void uninit_padding(GuestAddr g, const Class* c) {
+        // An empty one may lie on a sibling's bytes (`struct D : B, Empty`).
+        if (c->layout.record.empty) return;
         const std::uint64_t n = static_cast<std::uint64_t>(
             type_byte_size(module_->target, struct_type_of(const_cast<Class*>(c))));
         std::vector<bool> used(n, false);
@@ -6560,6 +6634,34 @@ private:
     // `ObjectImage::built_at`) is destroyed where it was built; one that
     // is only a value (a nested aggregate assembled in its own released
     // block) is destroyed in a scratch copy of its bytes.
+    // The type of member `i` of `cls` when it is an object a half-built `cls`
+    // destroys on its own; null when it is not.
+    static TypePtr element_to_destroy(const Class* cls, std::size_t i) {
+        if (i >= cls->fields.size() || cls->fields[i].bit_width >= 0
+            || cls->is_union_shadow_slot(i)
+            || (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0))
+            return nullptr;   // a union's element is no object to destroy here
+        // A non-own slot: a direct non-virtual BASE slot (filed
+        // with the base itself as its origin) is an element,
+        // destroyed whole through the base's destructor — no
+        // virtual base anywhere, so the complete destructor runs
+        // exactly the base-object one. A base subobject's
+        // flattened member is destroyed with its base's
+        // destructor, which this positional view cannot name: left
+        // alone (a leak, never a double destruction).
+        if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
+            const Class* o = cls->field_origin[i];
+            const TypePtr& bt = cls->fields[i].type;
+            if (!o || !bt || bt->kind != TypeKind::Struct || bt->class_def != o
+                || !cls->virtual_subobjects.empty()
+                || !o->virtual_subobjects.empty())
+                return nullptr;
+        }
+        return cls->fields[i].type;
+    }
+    void destroy_element(const Class* c, std::size_t i, GuestAddr object) {
+        if (const TypePtr t = element_to_destroy(c, i)) destroy_bytes(element_at(c, i, object), t);
+    }
     void unwind_aggregate_elements(const IrNode& n, const std::vector<Value>& done) {
         TypePtr at = n.type;
         const Class* cls = n.class_ref;
@@ -6572,28 +6674,7 @@ private:
             if (array) {
                 ft = at->array.elem;
             } else {
-                const std::size_t i = static_cast<std::size_t>(slots[k]);
-                if (i >= cls->fields.size() || cls->fields[i].bit_width >= 0
-                    || cls->is_union_shadow_slot(i)
-                    || (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0))
-                    continue;   // a union's element is no object to destroy here
-                // A non-own slot: a direct non-virtual BASE slot (filed
-                // with the base itself as its origin) is an element,
-                // destroyed whole through the base's destructor — no
-                // virtual base anywhere, so the complete destructor runs
-                // exactly the base-object one. A base subobject's
-                // flattened member is destroyed with its base's
-                // destructor, which this positional view cannot name: left
-                // alone (a leak, never a double destruction).
-                if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
-                    const Class* o = cls->field_origin[i];
-                    const TypePtr& bt = cls->fields[i].type;
-                    if (!o || !bt || bt->kind != TypeKind::Struct || bt->class_def != o
-                        || !cls->virtual_subobjects.empty()
-                        || !o->virtual_subobjects.empty())
-                        continue;
-                }
-                ft = cls->fields[i].type;
+                ft = element_to_destroy(cls, static_cast<std::size_t>(slots[k]));
             }
             if (!ft || (ft->kind != TypeKind::Struct && ft->kind != TypeKind::Array))
                 continue;
@@ -7667,6 +7748,15 @@ private:
                     }
                     break;
                 }
+                case Ctrl::KAggregatePart: {
+                    const AggregatePart& part = ordered_parts(*c.node)[c.idx];
+                    store_element(c.node->class_ref, part.field, c.place.gaddr(), std::move(reg_));
+                    ++c.idx;
+                    continue_aggregate(std::move(c));
+                    break;
+                }
+                case Ctrl::KInitCleanup:
+                    break;   // the initializer completed
                 case Ctrl::KConstructFinish:
                     // Ctor returned (void); yield the constructed temp.
                     // #1184 — the object now EXISTS, so arm its slot's
@@ -8985,6 +9075,10 @@ private:
     // flight suspended under it (`KResumeUnwind`), as `FScope` runs a
     // scope's cleanup for an exception.
     void run_cleanup_under_throw(const IrNode* stmt) {
+        suspend_throw();
+        push_stmt(stmt, kStmtUnwindCleanup);
+    }
+    void suspend_throw() {
         Ctrl resume = mk(Ctrl::KResumeUnwind);
         resume.idx = static_cast<std::size_t>(Unwind::Throw);
         resume.held = std::move(uw_.value);
@@ -8993,7 +9087,6 @@ private:
         uw_.exc = nullptr;
         unwinding_ = false;
         push(std::move(resume));
-        push_stmt(stmt, kStmtUnwindCleanup);
     }
 
     void unwind_one() {
@@ -9082,7 +9175,25 @@ private:
         if (c.tag == Ctrl::KConstructArg && c.node && !c.node->callee
             && uw_.kind == Unwind::Throw && !c.args.empty())
             unwind_aggregate_elements(*c.node, c.args);
+        if (c.tag == Ctrl::KAggregatePart) {
+            // [except.ctor]/3 — the elements before the one that threw.
+            if (uw_.kind == Unwind::Throw) {
+                const std::vector<AggregatePart>& parts = ordered_parts(*c.node);
+                for (std::size_t k = c.idx; k-- > 0;)
+                    destroy_element(c.node->class_ref, parts[k].field, c.place.gaddr());
+            }
+            if (c.flag) gmem().release(c.place.gaddr());
+        }
         switch (c.tag) {
+            case Ctrl::KInitCleanup:
+                if (uw_.kind == Unwind::Throw) {
+                    const IrNode& dtors = *c.node;
+                    suspend_throw();
+                    for (auto it = dtors.children.rbegin(); it != dtors.children.rend(); ++it)
+                        if (*it && cleanup_live(it->get()))
+                            push_stmt(it->get(), kStmtUnwindCleanup);
+                }
+                break;
             case Ctrl::KResumeUnwind:
                 // #2433 — the cleanup a scope runs while an exception
                 // unwinds it exited by another exception: std::terminate
@@ -10376,16 +10487,8 @@ private:
                     const GuestAddr g = ir::get<GuestAddr>(thisv->payload);
                     const Place fpl = field_place_bytes(g, c, fi, &n);
                     const GuestAddr fat = fpl.gaddr();
-                    Machine sub(*this, Nested{});
-                    // #2300 T7c-2c review r1 F2 — the member is the result
-                    // object of its initializer's producers.
-                    Value fv = sub.eval_standalone(*c->field_init_ir[fi],
-                                                   c->field_init_this, &g,
-                                                   fpl.bit_width ? nullptr : &fat,
-                                                   c->fields[fi].type,
-                                                   field_init_cleanup(c, fi));
-                    propagate_nested_throw(sub);   // #2508
-                    store_place(fpl, std::move(fv));
+                    store_place(fpl, member_initialiser(c, fi, g,
+                                                        fpl.bit_width ? nullptr : &fat));
                     break;
                 }
                 // #2300 T7d-4 — `this` is a byte address (above) or null:
@@ -10703,6 +10806,7 @@ private:
                 return;
             }
             case IrKind::Construct: {
+                if (begin_aggregate(n)) return;
                 if (construct_arg_count(n) == 0) {
                     std::vector<Value> none;
                     construct_enter(n, none);

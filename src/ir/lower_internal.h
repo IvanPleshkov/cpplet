@@ -423,6 +423,10 @@ bool type_may_hold_binding(TypePtr t, int depth = 0);
 // Whether a default member initializer of `c`, or of a class it holds, names
 // `this`: not to be run for a value that has yet to get its place.
 bool default_initializer_names_this(const Class* c, int depth = 0);
+// Does the braced list initialise the elements of the aggregate `cls` with no
+// constructor to ask ([dcl.init.list]/3.4): more than one clause, a designator,
+// a nested list (#3304)? A lone expression may be a whole object (/3.2).
+bool list_is_aggregate_elements(const Class* cls, const Node& list);
 // Whether `n` names the variable `v`.
 bool ir_uses_var(const IrNode& n, const Variable* v);
 // `c ? W{D{1}, D{2}}.a : D{3}` copies the member into the conditional's
@@ -2601,11 +2605,12 @@ private:
     // of `target` (a class, or one derived from it; an array): its type is
     // that, or is not known. The element is lowered and dropped.
     bool lone_element_is_object_of(const Node& list, TypePtr target);
-    // The declaration of an array of aggregates whose default member initializers no
-    // constructor applies: the array's value in its declaration, so that each
-    // initializer runs once, for the element that leaves its member out, and a
-    // temporary it binds lives as long as the array. Null for another array and
-    // when an initializer names `this`.
+    // The declaration of an array of aggregates: the array's value in its
+    // declaration, so that the elements are initialised in place and in order
+    // ([dcl.init.list]/4), each default member initializer runs once, for the
+    // element that leaves its member out, and a temporary it binds lives as
+    // long as the array. Null for another array and for a list this value does
+    // not lower.
     IrNodePtr build_aggregate_array_init(Variable* v_ptr, const Node& init_list, const Node& n);
     // The `Block` that declares the array `v_ptr` and list-initialises it
     // from `init_list`: storage, one constructing statement per element the
@@ -3877,9 +3882,6 @@ private:
     // block (`build_class_brace_init_block`) remain, as for the prvalue.
     IrNodePtr build_declared_aggregate_init(const Node& var_decl_ast, Variable* v_ptr,
                                             const Node& args_holder);
-    // Can an initialisation in the aggregate `Construct` `agg` throw after
-    // an element needing destruction was built (which it would leak)?
-    bool aggregate_init_may_leak_on_throw(const IrNode& agg);
 
     // Append the per-member `Assign` statements of an aggregate
     // brace-init into `block`. `base_lvalue` is the lvalue IR of the

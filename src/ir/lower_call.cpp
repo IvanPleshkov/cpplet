@@ -1292,6 +1292,35 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                      && args_holder->children.empty())
                 || (args_holder->kind == NodeKind::ParenExpr
                      && args_holder->children.empty());
+            // `*p = init` as the construction of the object at `p`, not an
+            // assignment (#1050: the census exempts the funnel's declined
+            // bitwise store only for a trivially copy-constructible class,
+            // ir.h `trivial_bitwise`); yields `p`.
+            auto placement_store = [&](IrNodePtr init_rv) -> IrNodePtr {
+                auto deref = make_node(IrKind::UnaryOp, n);
+                deref->un_op = UnOp::Deref;
+                deref->type = pointee;
+                deref->children.push_back(std::move(place_ir));
+                auto assign = make_node(IrKind::Assign, n);
+                assign->type = pointee;
+                assign->children.push_back(std::move(deref));
+                assign->children.push_back(std::move(init_rv));
+                assign->trivial_bitwise = 3;
+                auto wrap = make_node(IrKind::ExprStmt, n);
+                wrap->children.push_back(std::move(assign));
+                auto eb = make_node(IrKind::ExprBlock, n);
+                eb->type = ptr_t;
+                eb->children.push_back(std::move(wrap));
+                eb->children.push_back(place_again());
+                return eb;
+            };
+            if (args_holder && list_is_aggregate_elements(cls, *args_holder)) {
+                if (auto init_rv = own_new_init(
+                        build_class_init_prvalue(n, *args_holder, pointee,
+                                                 /*allow_il_ctor=*/false),
+                        pointee, n))
+                    return placement_store(std::move(init_rv));
+            }
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
             // D3 — each argument's own AST node, for `pass_arg`'s
@@ -1564,27 +1593,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     auto init_rv = own_new_init(
                         std::move(arg_irs[0]), pointee,
                         !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
-                    auto deref = make_node(IrKind::UnaryOp, n);
-                    deref->un_op = UnOp::Deref;
-                    deref->type = pointee;
-                    deref->children.push_back(std::move(place_ir));
-                    auto assign = make_node(IrKind::Assign, n);
-                    assign->type = pointee;
-                    assign->children.push_back(std::move(deref));
-                    assign->children.push_back(std::move(init_rv));
-                    // #1050 — a construction, not an assignment: the
-                    // census exempts the funnel's declined bitwise
-                    // store only for a trivially copy-constructible
-                    // class (ir.h `trivial_bitwise`).
-                    assign->trivial_bitwise = 3;
-                    IrNodePtr place_ret = place_again();
-                    auto wrap = make_node(IrKind::ExprStmt, n);
-                    wrap->children.push_back(std::move(assign));
-                    auto eb = make_node(IrKind::ExprBlock, n);
-                    eb->type = ptr_t;
-                    eb->children.push_back(std::move(wrap));
-                    eb->children.push_back(std::move(place_ret));
-                    return eb;
+                    return placement_store(std::move(init_rv));
                 }
             }
             // #118 — aggregate brace-init: `::new (p) T{1, 2}` where
@@ -1604,27 +1613,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         build_class_init_prvalue(n, *args_holder, pointee,
                                                  /*allow_il_ctor=*/false),
                         pointee, n)) {
-                    auto deref = make_node(IrKind::UnaryOp, n);
-                    deref->un_op = UnOp::Deref;
-                    deref->type = pointee;
-                    deref->children.push_back(std::move(place_ir));
-                    auto assign = make_node(IrKind::Assign, n);
-                    assign->type = pointee;
-                    assign->children.push_back(std::move(deref));
-                    assign->children.push_back(std::move(init_rv));
-                    // #1050 — a construction, not an assignment: the
-                    // census exempts the funnel's declined bitwise
-                    // store only for a trivially copy-constructible
-                    // class (ir.h `trivial_bitwise`).
-                    assign->trivial_bitwise = 3;
-                    IrNodePtr place_ret = place_again();
-                    auto wrap = make_node(IrKind::ExprStmt, n);
-                    wrap->children.push_back(std::move(assign));
-                    auto eb = make_node(IrKind::ExprBlock, n);
-                    eb->type = ptr_t;
-                    eb->children.push_back(std::move(wrap));
-                    eb->children.push_back(std::move(place_ret));
-                    return eb;
+                    return placement_store(std::move(init_rv));
                 }
             }
             // #493 — constructor-TEMPLATE fallback. `pick_constructor`
@@ -1690,23 +1679,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 auto init_rv = own_new_init(
                     std::move(arg_irs[0]), pointee,
                     !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
-                auto deref = make_node(IrKind::UnaryOp, n);
-                deref->un_op = UnOp::Deref;
-                deref->type = pointee;
-                deref->children.push_back(std::move(place_ir));
-                auto assign = make_node(IrKind::Assign, n);
-                assign->type = pointee;
-                assign->children.push_back(std::move(deref));
-                assign->children.push_back(std::move(init_rv));
-                assign->trivial_bitwise = 3;   // a construction (#1050)
-                IrNodePtr place_ret = place_again();
-                auto wrap = make_node(IrKind::ExprStmt, n);
-                wrap->children.push_back(std::move(assign));
-                auto eb = make_node(IrKind::ExprBlock, n);
-                eb->type = ptr_t;
-                eb->children.push_back(std::move(wrap));
-                eb->children.push_back(std::move(place_ret));
-                return eb;
+                return placement_store(std::move(init_rv));
             }
             // #3230 — the PARENTHESISED form of an aggregate, C++20
             // [dcl.init.general]/16.6.2.2 (P0960), as the heap twin's
@@ -1724,23 +1697,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         build_class_init_prvalue(n, *args_holder, pointee,
                                                  /*allow_il_ctor=*/false),
                         pointee, n)) {
-                    auto deref = make_node(IrKind::UnaryOp, n);
-                    deref->un_op = UnOp::Deref;
-                    deref->type = pointee;
-                    deref->children.push_back(std::move(place_ir));
-                    auto assign = make_node(IrKind::Assign, n);
-                    assign->type = pointee;
-                    assign->children.push_back(std::move(deref));
-                    assign->children.push_back(std::move(init_rv));
-                    assign->trivial_bitwise = 3;   // a construction (#1050)
-                    IrNodePtr place_ret = place_again();
-                    auto wrap = make_node(IrKind::ExprStmt, n);
-                    wrap->children.push_back(std::move(assign));
-                    auto eb = make_node(IrKind::ExprBlock, n);
-                    eb->type = ptr_t;
-                    eb->children.push_back(std::move(wrap));
-                    eb->children.push_back(std::move(place_ret));
-                    return eb;
+                    return placement_store(std::move(init_rv));
                 }
             }
             if (ok && ctor) {
@@ -2421,18 +2378,22 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     return eb;
                 }
             }
-            // An aggregate with such a member: its elements are built one by one.
-            if (args_n.kind == NodeKind::InitList && cls->is_aggregate()
-                && (empty_list_builds_elements(cls) || !class_needs_ctor_call(cls, 0))
-                && omitted_element_needs_init(pointee)) {
-                if (auto agg = own_new_init(
-                        build_class_init_prvalue(n, args_n, pointee, /*allow_il_ctor=*/false),
-                        pointee, n)) {
-                    out->int_value = 5;
-                    out->class_ref = cls;
-                    out->children.push_back(std::move(agg));
-                    return apply_class_operator_new(std::move(out), n);
-                }
+        }
+        // An aggregate's list is for its elements ([dcl.init.list]/3.4); an
+        // empty one where an element needs code to be built.
+        if (args_holder
+            && (args_holder->children.empty()
+                    ? args_n.kind == NodeKind::InitList && cls->is_aggregate()
+                          && (empty_list_builds_elements(cls) || !class_needs_ctor_call(cls, 0))
+                          && omitted_element_needs_init(pointee)
+                    : list_is_aggregate_elements(cls, args_n))) {
+            if (auto agg = own_new_init(
+                    build_class_init_prvalue(n, args_n, pointee, /*allow_il_ctor=*/false),
+                    pointee, n)) {
+                out->int_value = 5;
+                out->class_ref = cls;
+                out->children.push_back(std::move(agg));
+                return apply_class_operator_new(std::move(out), n);
             }
         }
         if (args_holder && !args_holder->children.empty()) {
@@ -3083,12 +3044,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             break;
         }
     }
-    // `T{{…}}` of an aggregate: the inner list is for its first element
-    // ([dcl.init.list]/3.4), not for the copy constructor (#3304).
-    const bool elementwise = args.kind == NodeKind::InitList && args.children.size() == 1
-        && args.children[0] && args.children[0]->kind == NodeKind::InitList
-        && cls_type->class_def->is_aggregate();
-    if (!has_designated && !elementwise
+    if (!has_designated && !list_is_aggregate_elements(cls_type->class_def, args)
         && !(args.kind == NodeKind::InitList && args.children.empty()
              && empty_list_builds_elements(cls_type->class_def))) {
         std::vector<IrNodePtr> arg_irs;

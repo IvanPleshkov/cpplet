@@ -60,29 +60,22 @@
   (Function g
     (Returns (Struct R))
     (Local __tmp_0 (Struct M))
-    (Local __retagg_1 (Struct R))
-    (Local __tmp_2 (Struct M))
+    (Local __tmp_1 (Struct M))
     (Body
       (Block
         (Return
-          (ExprBlock
-            (VarDecl __retagg_1)
-            (ExprStmt
-              (Assign
-                (FieldAccess R.a
-                  (VarRef __retagg_1))
-                (ExprBlock
-                  (ExprStmt
-                    (Construct M
-                      (IntConst 2)))
-                  (LValueToRValue
-                    (VarRef __tmp_2)))))
-            (ExprStmt
-              (Call M
-                (UnaryOp AddrOf
-                  (FieldAccess R.b
-                    (VarRef __retagg_1)))))
-            (VarRef __retagg_1))))))
+          (Construct R
+            (ExprBlock
+              (ExprStmt
+                (Construct M
+                  (IntConst 2)))
+              (LValueToRValue
+                (VarRef __tmp_0)))
+            (ExprBlock
+              (ExprStmt
+                (Construct M))
+              (LValueToRValue
+                (VarRef __tmp_1))))))))
   (Function R::R
     (Returns (Void))
     (Param this (Pointer (Struct R)))

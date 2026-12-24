@@ -54,6 +54,11 @@ struct AggregatePart {
 };
 std::vector<AggregatePart> aggregate_parts(const IrNode& construct);
 
+// Does the initialisation of a `t` from `{}` run a default member initialiser,
+// its own or one of a subobject's?
+bool runs_member_initialisers(TypePtr t);
+bool runs_member_initialisers(const Class* c);
+
 // #3354 — an array `New` whose constructor has parameters: `var_ref` is a
 // pointer variable, and this is the statement (the last child) that
 // constructs the element it points to, `Block{ callee(var_ref, the default
