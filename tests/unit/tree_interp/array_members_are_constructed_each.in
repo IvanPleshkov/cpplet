@@ -1,0 +1,52 @@
+// [class.base.init]/9, [dcl.init.aggr]/5: every array member no initializer
+// names has its elements default-initialised, whatever another array member of
+// the class is made of: elements with no constructor to call, with no default
+// constructor, or an initializer of its own.
+#include <initializer_list>
+char lg[300]; int ln = 0;
+void put(char c) { if (ln < 299) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct K { int k; K(int a = 7) : k(a) { put('c', k); } ~K() { put('d', k); } };
+struct P { int x, y; };                       // no constructor to call
+struct N { int n; N(int a) : n(a) {} };       // no default constructor
+struct I { int v = 5; };
+struct A { P p[2]; K k[2]; };
+struct B { K k[2] = {1, 2}; K l[2]; };
+struct C { N n[2] = {1, 2}; K k[2]; I i[2]; };
+struct D { P p[2]; K k[2][2]; K m; D() {} };
+struct E { N n[2]; K k[2]; P p[2]; E() : n{3, 4} {} };
+struct F { P p[2]; K k[2]; int z; F(int a) : p{{1, 2}, {0, 4}}, z(a) {} };
+struct G : A { K l[2]; };
+struct H { P p[2]; K k[2]; K l[2]; H() : l{8} {} };
+struct J { P p[2]; I i[3]; J() {} };
+template <class T, class U> struct Two { T t[2]; U u[2]; int n = 3; };
+
+int main() {
+    { A x; put('|'); }                         if (!is("c7 c7 |d7 d7 ")) return 50;
+    { A x{}; put('|'); }                       if (!is("c7 c7 |d7 d7 ")) return 51;
+    { A x[2] = {}; put('|'); }                 if (!is("c7 c7 c7 c7 |d7 d7 d7 d7 ")) return 52;
+    { A* x = new A; delete x; }                if (!is("c7 c7 d7 d7 ")) return 53;
+    { A x{{{1, 2}}}; put('|', x.p[0].y); }     if (!is("c7 c7 |2 d7 d7 ")) return 54;
+    { B x; put('|'); }                         if (!is("c1 c2 c7 c7 |d7 d7 d2 d1 ")) return 55;
+    { C x; put('|', x.n[1].n + x.i[1].v); }    if (!is("c7 c7 |7 d7 d7 ")) return 56;
+    { D x; put('|'); }                         if (!is("c7 c7 c7 c7 c7 |d7 d7 d7 d7 d7 ")) return 57;
+    { E x; put('|', x.n[1].n); }               if (!is("c7 c7 |4 d7 d7 ")) return 58;
+    { F x(9); put('|', x.p[0].y + x.p[1].x + x.z); }
+    if (!is("c7 c7 |11 d7 d7 ")) return 59;
+    { G x; put('|'); }                         if (!is("c7 c7 c7 c7 |d7 d7 d7 d7 ")) return 60;
+    { H x; put('|'); }                         if (!is("c7 c7 c8 c7 |d7 d8 d7 d7 ")) return 61;
+    { J x; put('|', x.i[2].v); }               if (!is("|5 ")) return 62;
+    { Two<P, K> x; put('|', x.n); }            if (!is("c7 c7 |3 d7 d7 ")) return 63;
+    { Two<K, P> x{}; put('|', x.n + x.u[1].x); }
+    if (!is("c7 c7 |3 d7 d7 ")) return 64;
+    { A x; ln = 0; A y = x; put('|'); }        if (!is("|d7 d7 d7 d7 ")) return 65;
+    { static A x[2]; put('|', x[1].k[1].k); }  if (!is("c7 c7 c7 c7 |7 ")) return 66;
+    ln = 0;
+    return 42;
+}

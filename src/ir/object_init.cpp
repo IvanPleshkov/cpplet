@@ -70,7 +70,7 @@ MemberDefault member_default(const Class* c, std::size_t i, NsdmiMode mode) {
         if (!member_ctor_owns_nsdmi(mc)) d.mode = NsdmiMode::Eager;
     } else if (f.type && f.type->kind == TypeKind::Array) {
         const Class* ec = class_of(element_of(f.type));
-        if (!(c->array_fields_ctor_owned && ec && ec->nsdmi_ctor_owned)) d.mode = NsdmiMode::Eager;
+        if (!(c->array_field_owned_by_ctor(i) && ec && ec->nsdmi_ctor_owned)) d.mode = NsdmiMode::Eager;
     }
     return d;
 }

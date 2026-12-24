@@ -1942,18 +1942,20 @@ struct Class {
     // viable operator — never the member-wise copy of an implicit one.
     bool copy_assign_constrained_out = false;
     bool move_assign_constrained_out = false;
-    // #1012 — the LOWERER owns the elements of this class's own
-    // class-typed ARRAY members: every ctor prologue emits one element
-    // constructor call per slot and the destructor emits the matching
-    // per-element destructions. The interpreter's #787 eager storage
-    // build reads THIS to decide whether it must initialise those
-    // elements itself; the two sides must never disagree, so both the
-    // emitters and this stamp go through the single predicate
-    // `Lowerer::array_fields_lowerable` (which owns the unroll bound)
-    // and any emitter that still could not emit raises the sticky veto
-    // below. False keeps the pre-#1012 eager behaviour.
-    bool array_fields_ctor_owned = false;
-    bool array_fields_ctor_declined = false;
+    // #1012 — the constructors of this class construct the elements of its own
+    // member `i`, an array of class objects, one call per element; otherwise
+    // the storage build initialises them (`object_init::member_default`). The
+    // one predicate is `Lowerer::array_field_lowerable`; an emitter that still
+    // could not emit the calls vetoes the member below. A question per member:
+    // `struct { Point p[2]; std::string s[2]; }` has one of each kind.
+    std::vector<bool> array_field_ctor_owned;
+    std::vector<bool> array_field_ctor_declined;
+    bool array_field_owned_by_ctor(std::size_t i) const {
+        return i < array_field_ctor_owned.size() && array_field_ctor_owned[i];
+    }
+    bool array_field_declined(std::size_t i) const {
+        return i < array_field_ctor_declined.size() && array_field_ctor_declined[i];
+    }
     // By-value parameter convention for this class
     // (docs/design/by-value-param-ownership.md, D2). -1 = never asked;
     // 0 = a by-value parameter of this class is a plain `Value` copy

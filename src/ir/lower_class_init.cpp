@@ -10386,7 +10386,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                    && cls->field_init_ast[fa->field_index];
             const bool elem_skips =
                 storage_skips_nsdmi
-                && (own_nsdmi ? cls->nsdmi_ctor_owned : cls->array_fields_ctor_owned);
+                && (own_nsdmi ? cls->nsdmi_ctor_owned : cls->array_field_owned_by_ctor(fa->field_index));
             struct SkipScope {
                 bool& flag;
                 const bool saved;

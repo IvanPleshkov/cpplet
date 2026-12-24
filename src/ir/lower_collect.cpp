@@ -6237,7 +6237,7 @@ void Lowerer::synthesize_implicit_constructors() {
         for (const auto& f : c->fields) {
             // #1012 — peel array extents: `N a[2]` depends on `N`'s
             // implicit ctors exactly as a plain `N a` does, and
-            // `array_fields_lowerable` asks about them from inside
+            // `array_field_lowerable` asks about them from inside
             // this pass. Without the peel the element class was still
             // unsynthesized when the enclosing class was built, so the
             // predicate answered differently here and in the stamp.
@@ -6882,7 +6882,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 // how much IR to EMIT, never about what C++ means.
                 const bool within_bound =
                     !zero_dim && extents <= kArrayMemberUnrollLimit;
-                const bool gate = kind == 0 ? array_fields_lowerable(c)
+                const bool gate = kind == 0 ? array_field_lowerable(c, fidx)
                                             : !zero_dim;
                 const bool const_src = kind != 0 && fidx < c->fields.size()
                     && c->fields[fidx].is_const && !c->fields[fidx].is_mutable;
@@ -6898,7 +6898,10 @@ void Lowerer::synthesize_implicit_constructors() {
                     // answer the stamp cannot re-derive. A copy/move
                     // decline just falls back to the blanket bitwise
                     // Assign, which is correct either way.
-                    if (kind == 0) c->array_fields_ctor_declined = true;
+                    if (kind == 0) {
+                        c->array_field_ctor_declined.resize(c->fields.size());
+                        c->array_field_ctor_declined[fidx] = true;
+                    }
                     return false;
                 }
                 std::size_t total = 1;
@@ -6944,7 +6947,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 // &other.a[k0][k1]);`. Same element order, same
                 // constructor, same number of calls as the unrolled
                 // form — only the IR is O(dims) instead of O(extents).
-                // (kind 0 never reaches here: `array_fields_lowerable`
+                // (kind 0 never reaches here: `array_field_lowerable`
                 // still enforces the bound for the default body, whose
                 // prologue the interpreter's eager fill mirrors.)
                 if (!within_bound) {
@@ -8472,59 +8475,33 @@ void Lowerer::synthesize_implicit_constructors() {
 //
 // Runs after ctor synthesis and before body lowering, so the
 // prologues in Phase C already see the final answer.
-// #1012 — THE predicate. "Does the LOWERER initialise the elements of
-// `c`'s own class-typed array members, or does the interpreter's #787
-// eager storage build?" Three emitters unroll those per-element calls
-// (`emit_implicit_array_field_default` in the ctor prologue,
-// `array_member_calls` in the memberwise bodies, and
-// `emit_member_array_dtor_calls` in the destructor) and the
-// interpreter's `build_struct_fields_m` decides whether to fill the
-// elements itself. Round 1 of this fix let the emitters decline on
-// their own (a size bound, a missing element ctor) while the
-// interpreter only asked whether the ELEMENT class owned its
-// initialisers — so above the bound NOBODY initialised the elements
-// and a `N a[5000]` member came out zeroed where the pre-#1012
-// compiler had it right. So the question is asked ONCE, here, and the
-// answer is stamped on the class for the interpreter to read.
-//
-// Answering false is always safe: it is the pre-#1012 eager path.
-// Answering true obliges every one of the three emitters to fire, so
-// this is the AND of all their preconditions, and the unroll bound
-// (`kArrayMemberUnrollLimit`) exists only in this function.
-bool Lowerer::array_fields_lowerable(Class* c) {
-    if (!c) return false;
-    bool any = false;
-    for (std::size_t i = 0; i < c->fields.size(); ++i) {
-        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
-        TypePtr ft = c->fields[i].type;
-        if (!ft || ft->kind != TypeKind::Array) continue;
-        std::size_t total = 1;
-        TypePtr elem = ft;
-        while (elem && elem->kind == TypeKind::Array) {
-            if (elem->array.size == 0) return false;
-            total *= static_cast<std::size_t>(elem->array.size);
-            elem = elem->array.elem;
-        }
-        // A non-class element (`int b[3]`) is nobody's construction
-        // problem — the interpreter's carve-out leaves those eager
-        // whatever this says, so they neither enable nor veto.
-        if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
-            continue;
-        }
-        if (total == 0 || total > kArrayMemberUnrollLimit) return false;
-        // The default ctor the prologue emitters would call. #1052 D5
-        // — this used to AND the shared predicate with a hand-rolled
-        // `spelled_callable` spelled out right above the call to it;
-        // the two agree on every input (the copy could only differ on
-        // "deleted AND has a body", where it said true and the shared
-        // one false, so the conjunction was the shared one anyway).
-        Function* fd = pick_constructor(elem->class_def,
-                                        std::vector<TypePtr>{});
-        if (!fd) return false;
-        if (!callable_select::ctor_has_runtime_body(fd)) return false;
-        any = true;
+// #1012 — THE predicate: do the constructors of `c` construct the elements of
+// its own member `i`, an array of class objects, one call each? Asked by the
+// emitters (`emit_implicit_array_field_default` in the constructor prologue,
+// `array_member_calls` in the memberwise bodies) and stamped on the class for
+// the storage build, which leaves such a member alone and applies the element
+// class's default member initializers to every other. Above the unroll bound,
+// which exists only here, it answers no.
+bool Lowerer::array_field_lowerable(Class* c, std::size_t i) {
+    if (!c || i >= c->fields.size()) return false;
+    if (i < c->field_origin.size() && c->field_origin[i] != c) return false;
+    TypePtr elem = c->fields[i].type;
+    if (!elem || elem->kind != TypeKind::Array) return false;
+    std::size_t total = 1;
+    while (elem && elem->kind == TypeKind::Array) {
+        total *= static_cast<std::size_t>(elem->array.size);
+        elem = elem->array.elem;
     }
-    return any;
+    if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) return false;
+    if (total == 0 || total > kArrayMemberUnrollLimit) return false;
+    return callable_select::ctor_has_runtime_body(
+        pick_constructor(elem->class_def, std::vector<TypePtr>{}));
+}
+
+void Lowerer::stamp_array_fields_ctor_owned(Class* c) {
+    c->array_field_ctor_owned.assign(c->fields.size(), false);
+    for (std::size_t i = 0; i < c->fields.size(); ++i)
+        c->array_field_ctor_owned[i] = !c->array_field_declined(i) && array_field_lowerable(c, i);
 }
 
 std::vector<Class*> Lowerer::template_default_subobjects(Class* c) {
@@ -8580,7 +8557,7 @@ bool Lowerer::complete_pending_default_ctors() {
     }
     for (const auto& [c, fn] : due) {
         rebuild_default_ctors_[c] = fn;
-        c->array_fields_ctor_declined = false;
+        c->array_field_ctor_declined.clear();
     }
     synthesize_implicit_constructors();
     rebuild_default_ctors_.clear();
@@ -8599,8 +8576,7 @@ bool Lowerer::complete_pending_default_ctors() {
             }
         }
         if (only_implicit) {
-            c->array_fields_ctor_owned =
-                !c->array_fields_ctor_declined && array_fields_lowerable(c);
+            stamp_array_fields_ctor_owned(c);
         }
     }
     return true;
@@ -8615,8 +8591,7 @@ void Lowerer::mark_array_fields_ctor_owned() {
         if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {
             continue;
         }
-        c->array_fields_ctor_owned =
-            !c->array_fields_ctor_declined && array_fields_lowerable(c);
+        stamp_array_fields_ctor_owned(c);
     }
 }
 
@@ -10237,7 +10212,7 @@ IrNodePtr Lowerer::emit_member_array_dtor_calls(Variable* this_var,
     // ownership: `struct Pair { T a[2]; }` where `T` has no default
     // ctor is brace-initialised (or filled eagerly by the storage
     // build) and still has to be destroyed, so this side must not ask
-    // `array_fields_lowerable`. What it does share is the one named
+    // `array_field_lowerable`. What it does share is the one named
     // unroll bound — and, through that shared constant plus the
     // predicate's own `find_dtor` term, the guarantee that the stamp
     // never promises construction this side cannot undo.

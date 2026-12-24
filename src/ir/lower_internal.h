@@ -1655,7 +1655,7 @@ private:
 
     // #1012 — THE predicate for "the lowerer, not the interpreter's
     // eager storage build, initialises the elements of `c`'s own
-    // class-typed array members". Every emitter that would unroll
+    // member `i`, an array of class type". Every emitter that would unroll
     // per-element ctor / dtor calls asks it, and
     // `mark_array_fields_ctor_owned` stamps its answer on the class so
     // the interpreter's #787 carve-out asks the SAME question. The
@@ -1667,9 +1667,10 @@ private:
     // destroyed), so `emit_member_array_dtor_calls` shares only the
     // bound, not this predicate.
     static constexpr std::size_t kArrayMemberUnrollLimit = 4096;
-    bool array_fields_lowerable(Class* c);
+    bool array_field_lowerable(Class* c, std::size_t i);
+    void stamp_array_fields_ctor_owned(Class* c);
 
-    // Stamp `Class::array_fields_ctor_owned` from the predicate above
+    // Stamp `Class::array_field_ctor_owned` from the predicate above
     // and the sticky vetoes emitters raised. Must run AFTER
     // `synthesize_implicit_constructors` (whose memberwise bodies are
     // one of the emitters) and AFTER `synthesize_implicit_destructors`

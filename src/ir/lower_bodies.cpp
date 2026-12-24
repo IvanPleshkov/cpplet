@@ -1574,7 +1574,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // cannot disagree. A private copy of the unroll bound here is
         // exactly how round 1 left a 5000-element member initialised
         // by nobody.
-        if (!cls || !cls->array_fields_ctor_owned) return false;
+        if (!cls || !cls->array_field_owned_by_ctor(fi)) return false;
         Function* fd = default_ctor_or_template(elem->class_def, mem_init_list);
         if (!callable_select::ctor_has_runtime_body(fd)) return false;
         std::size_t total = 1;
@@ -2009,7 +2009,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 // replaced wholesale (`None`).
                 const bool saved_skips = array_storage_skips_nsdmi_;
                 array_storage_skips_nsdmi_ =
-                    cls->array_fields_ctor_owned
+                    cls->array_field_owned_by_ctor(field_idx)
                     || (member_own_nsdmi && cls->nsdmi_ctor_owned);
                 emit_array_assigns(*block, *elem_ast, std::move(subscript),
                                    elem_type, *c);
