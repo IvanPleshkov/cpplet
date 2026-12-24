@@ -8772,6 +8772,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         && !d->children.empty()) {
                         return deep_copy(*d->children[0]);
                     }
+                    if (d->kind == NodeKind::FunctionType) return deep_copy(*d);   // [conv.func]
                     // #729 — CLASS operand: `*it` on an iterator
                     // dispatches the member `operator*`; its return
                     // type (class-scope aliases chased) is the
@@ -15435,7 +15436,6 @@ bool deduce_template_args(const Node& template_decl,
         }
         if (!pack_param_type
             || pack_param_type->kind != NodeKind::NameRef) return false;
-        (void)pack_via_ref;
         const std::string_view pack_name = pack_param_type->text;
         if (!pack_template_names.count(pack_name)) return false;
         // Forwarding-reference pack: the written type is exactly
@@ -15550,6 +15550,15 @@ bool deduce_template_args(const Node& template_decl,
                     if (inferred->kind == NodeKind::QualifiedType && inferred->keyword_id == w->keyword_id
                         && !inferred->children.empty() && inferred->children[0])
                         inferred = deep_copy(*inferred->children[0]);
+                }
+                // [temp.deduct.call]/2.2: `f` at a `T...` that is no reference is a pointer.
+                if (!pack_via_ref && inferred->kind == NodeKind::FunctionType) {
+                    auto pointer = std::make_unique<Node>();
+                    pointer->kind = NodeKind::PointerType;
+                    pointer->start_loc = call_arg.start_loc;
+                    pointer->end_loc = call_arg.end_loc;
+                    pointer->children.push_back(std::move(inferred));
+                    inferred = std::move(pointer);
                 }
             }
             owned_storage.push_back(std::move(inferred));

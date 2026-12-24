@@ -1,0 +1,33 @@
+// [temp.deduct.call]/2.2 — a function given to `T... t` deduces a pointer to function, as it does
+// for `T t`; `const T&...` and `T&&...` take the function itself.
+// [expr.unary.op]/1, [conv.func]: `*fn` is `fn`.
+template<class T, class U> struct Same { static constexpr bool v = false; };
+template<class T> struct Same<T, T> { static constexpr bool v = true; };
+int fn(int a) { return a + 1; }
+long gn(long a, long b) { return a * b; }
+template<class... T> int f(T... t) { return (t(3) + ...); }
+template<class A, class... T> int f2(A a, T... t) { return a(1) * 10 + (t(3, 4) + ...); }
+template<class T> int g(T t) { return t(7); }
+template<class... T> int h(const T&... t) { return (t(5) + ...); }
+template<class... T> int k(T&&... t) { return (t(6) + ...); }
+template<class... T> constexpr bool ptr(T...) { return (Same<T, int (*)(int)>::v && ...); }
+template<class... T> constexpr bool ref(T&&...) { return (Same<T, int (&)(int)>::v && ...); }
+template<class... T> constexpr bool cref(const T&...) { return (Same<T, int(int)>::v && ...); }
+int seen(bool) { return 1; }
+template<class... T> int seen(T...) { return 2; }
+int main() {
+  if (f(fn) != 4) return 50;
+  if (f(fn, &fn, *fn) != 12) return 51;
+  if (f2(fn, gn) != 32) return 52;
+  if (h(fn) != 6) return 53;
+  if (k(fn, fn) != 14) return 54;
+  if (!ptr(fn, &fn)) return 55;
+  if (!ref(fn, fn)) return 56;
+  if (!cref(fn)) return 57;
+  if (seen(fn) != 2) return 58;
+  if (g(*fn) != 8 || g(**fn) != 8) return 59;
+  auto p = *fn;
+  if (p(8) != 9 || !Same<decltype(p), int (*)(int)>::v) return 60;
+  if (!Same<decltype(*fn), int (&)(int)>::v) return 61;
+  return 42;
+}
