@@ -1986,12 +1986,22 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         while (member_leaf && member_leaf->kind == TypeKind::Array) member_leaf = member_leaf->array.elem;
         if (args_n.kind == NodeKind::InitList && !storage_applies_initializer(cls, fi) && member_leaf
             && member_leaf->kind == TypeKind::Struct && member_leaf->class_def
-            && member_leaf->class_def->is_aggregate() && !type_may_hold_binding(field_type)
+            && member_leaf->class_def->is_aggregate()
             && !lone_element_is_object_of(args_n, field_type)) {   // `v{A{}}` copies or elides
             FullExprFrame tried(*this, FrameKind::Speculative);
             IrNodePtr value = default_member_initializer_value(cls, fi, args_n);
             if (value && value->kind != IrKind::Placeholder) {
                 tried.commit();
+                // What a member of it binds lives until the constructor exits
+                // ([class.temporary]/6); g++ and clang++ end it earlier for
+                // the elements of an array that have no clause of their own.
+                std::vector<Variable*> bound;
+                for (Variable* v : extend_aggregate_init_reference_temps(*value)) {
+                    if (field_type->kind == TypeKind::Array && omitted_element_temps_.count(v))
+                        v->lives_with_declaration = false;
+                    else
+                        bound.push_back(v);
+                }
                 auto self = make_node(IrKind::VarRef, *c);
                 self->var_ref = this_param;
                 self->type = this_param->type;
@@ -2010,6 +2020,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 store->children.push_back(std::move(value));
                 auto stmt = make_node(IrKind::ExprStmt, *c);
                 stmt->children.push_back(std::move(store));
+                std::vector<Variable*> kept;
+                for (auto it = block_locals_.back().rbegin(); it != block_locals_.back().rend(); ++it)
+                    if (std::find(bound.begin(), bound.end(), *it) != bound.end()) kept.push_back(*it);
+                IrNode* roots[1] = {stmt.get()};
+                std::vector<IrNodePtr> ends = emit_frame_temp_dtors(kept, roots, roots + 1, *c);
+                if (!ends.empty()) constructor_exits_[current_fn_].push_back({stmt.get(), std::move(ends)});
                 block->children.push_back(std::move(stmt));
                 continue;
             }

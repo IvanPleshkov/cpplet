@@ -1,0 +1,64 @@
+// [class.temporary]/6, [dcl.init.list]/6: what the default member initializers
+// of an aggregate member bind (`: m{}`) lives until the constructor exits, and
+// the values of a base's initializers are there as well.
+#include <initializer_list>
+int log_[64], n = 0, live = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { log_[n++] = x; ++live; if (x == 9) { --live; throw 1; } }
+    S(const S& o) : v(o.v) { log_[n++] = 1000 + v; ++live; }
+    ~S() { log_[n++] = -v; --live; }
+};
+bool is(std::initializer_list<int> want) {
+    bool ok = static_cast<int>(want.size()) == n;
+    int i = 0;
+    for (int w : want) { if (i < n && log_[i] != w) ok = false; ++i; }
+    n = 0;
+    return ok && live == 0;
+}
+using IL = std::initializer_list<S>;
+struct A0 { int f1; IL f2; };
+struct A2 { A0 f1 = { 13, { S(18) } }; };
+struct A3 : A2 {};
+struct A4 { int z; A3 y; };
+struct A6 : A3 { S z{ 4 }; };
+
+struct M1 { A3 m; int seen; M1() : m{}, seen(m.f1.f1 * 100 + m.f1.f2.begin()->v) { log_[n++] = 500; } };
+struct M2 { A3 m; M2() : m{ {} } { log_[n++] = 500; } };
+struct M3 { A2 m; int seen; M3() : m{}, seen(m.f1.f1 * 100 + m.f1.f2.begin()->v) { log_[n++] = 500; } };
+struct M4 { A4 m; int seen; M4() : m{ 5 }, seen(m.z * 100 + m.y.f1.f1) { log_[n++] = 500; } };
+struct M5 { A3 m; M5() : m() { log_[n++] = 500; } };          // the constructor of A3 ends it
+struct M6 { A3 m = {}; int seen; M6() : seen(m.f1.f1) { log_[n++] = 500; } };
+template <int K> struct M7 {
+    S a; A6 m; S b;
+    M7() : a(1), m{}, b(K) { log_[n++] = 500 + m.f1.f1 + static_cast<int>(m.f1.f2.size()); }
+};
+struct M8 { A3 m[2]; int seen; M8() : m{}, seen(m[0].f1.f1 + m[1].f1.f1) {} };
+struct D : M1 { A3 m2; D() : M1{}, m2{} { log_[n++] = 600; } };
+
+int main() {
+    { M1 a; if (a.seen != 1318) return 50; }
+    if (!is({ 18, 500, -18 })) return 51;
+    { M2 a; if (a.m.f1.f1 != 13) return 52; }
+    if (!is({ 18, 500, -18 })) return 53;
+    { M3 a; if (a.seen != 1318) return 54; }
+    if (!is({ 18, 500, -18 })) return 55;
+    { M4 a; if (a.seen != 513) return 56; }
+    if (!is({ 18, 500, -18 })) return 57;
+    { M5 a; if (a.m.f1.f1 != 13) return 58; }
+    if (!is({ 18, -18, 500 })) return 59;
+    { M6 a; if (a.seen != 13) return 60; }
+    if (!is({ 18, 500, -18 })) return 61;
+    { M7<3> a; if (a.m.z.v != 4) return 62; }
+    if (!is({ 1, 18, 4, 3, 514, -18, -3, -4, -1 })) return 63;
+    try { M7<9> a; return 64; } catch (int) {}
+    if (!is({ 1, 18, 4, 9, -4, -18, -1 })) return 65;
+    { M8 a; if (a.seen != 26) return 66; }
+    if (n != 4 || live != 0) return 67;
+    n = 0;
+    { D a; if (a.seen != 1318 || a.m2.f1.f1 != 13) return 68; }
+    if (!is({ 18, 500, -18, 18, 600, -18 })) return 69;
+    { M1* p = new M1; if (p->m.f1.f1 != 13) return 70; delete p; }
+    if (!is({ 18, 500, -18 })) return 71;
+    return 42;
+}
