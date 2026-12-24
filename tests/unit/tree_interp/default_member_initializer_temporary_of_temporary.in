@@ -1,0 +1,44 @@
+// [class.temporary]/4, /6: the temporary a default member initializer binds
+// lives as long as the object of the list: of an object that is a temporary
+// itself, until the end of the full-expression.
+#include <cstdio>
+#include <initializer_list>
+void out(const char* s) { while (*s) std::putchar(*s++); }
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct S { int v; S(int x) : v(x) { out('c', v); } S(const S& o) : v(o.v) { out('p', v); } ~S() { out('d', v); } };
+struct N { int x; const S& r = S(5); };
+struct L { int x; std::initializer_list<S> l = {S(7)}; };
+struct Q { N n; int k = 1; };
+struct C { int k = N{4}.r.v; int j; C(int) : j(1) {} C() : j(N{2}.r.v + 1) { out("body "); } };
+int gg = N{4}.r.v, gl = L{1}.l.begin()->v;
+int f(N n) { return n.r.v; }
+int g(const N& n, int k) { out('n', n.r.v); out('k', k); return k; }
+int r() { return N{1}.r.v; }
+int main() {
+    out("| namespace scope\n");
+    (void)N{4}.r.v; out("| statement\n");
+    int k = N{4}.r.v + 1; out("| variable\n");
+    k += N{1}.r.v; out("| assignment\n");
+    if (N{1}.r.v == 5) out("in | if\n");
+    while (N{1}.r.v != 5) {}
+    out("| while\n");
+    switch (N{2}.r.v) { case 5: out("in | switch\n"); }
+    for (int i = 0; i < 2; ++i) { (void)N{i}.r.v; out("| loop\n"); }
+    { N* p = new N{4}; out("| new\n"); delete p; }
+    static int s = N{2}.r.v; out("| static\n");
+    k = k > 0 ? N{1}.r.v : 3; out("| conditional\n");
+    k += Q{{1}}.n.r.v; out("| nested\n");
+    k += L{1}.l.begin()->v; out("| list\n");
+    k += f(N{4}) + g(N{1}, N{2}.r.v); out("| arguments\n");
+    k += r(); out("| return\n");
+    int a[2] = {N{1}.r.v, N{2}.r.v}; out("| array\n");
+    auto h = [c = N{1}.r.v] { return c; }; out("| capture\n");
+    C c(1); out("| member\n");
+    C d; out("| members\n");
+    // `n` is the object the prvalue initializes.
+    { N n = N{4}; out('v', n.r.v); auto m = N{3}; out('v', m.r.v); L l = L{1}; out('v', l.l.begin()->v); }
+    out("| elided\n");
+    { N n{4}; out('v', n.r.v); const N& m = N{3}; out('v', m.r.v); }
+    out("| declared\n");
+    return k == 32 && gg + gl + s + a[1] + h() + c.k + d.k + d.j == 43 ? 42 : 50;
+}

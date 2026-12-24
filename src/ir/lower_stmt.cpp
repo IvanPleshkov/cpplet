@@ -94,7 +94,10 @@ void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool stat
     if (!ref_decl) {
         extend_aggregate_reference_member_temps(out, vd);   // #2504
         extend_closure_reference_capture_temps(out);        // #2743
-        if (const IrNode* init = initializer_of_declared_object(out)) (void)extend_list_init_arrays(*init);
+        if (const IrNode* init = initializer_of_declared_object(out)) {
+            (void)extend_list_init_arrays(*init);
+            extend_omitted_element_temps(*init);
+        }
         // The array of a declared list is a variable of the declaration; its
         // elements may bind temporaries too.
         const Variable* obj = declared_object_of(out);
@@ -4549,10 +4552,36 @@ static void mark_element_temps(const IrNode* ch, TypePtr ft, const Variable* obj
     }
 }
 
-bool Lowerer::element_extends_temps(const IrNode& value, TypePtr type) {
-    std::vector<Variable*> marked;
+static void collect_extended_temps(const IrNode& e, std::vector<Variable*>& out) {
+    if (e.var_ref && e.var_ref->lives_with_declaration) out.push_back(e.var_ref);
+    for (const auto& c : e.children)
+        if (c) collect_extended_temps(*c, out);
+}
+
+bool Lowerer::element_extends_temps(const IrNode& value, TypePtr type,
+                                    std::vector<Variable*>* temps) {
+    std::vector<Variable*> before, marked;
+    collect_extended_temps(value, before);
     mark_element_temps(&value, type, nullptr, marked);
+    // Only a question here: whether the object the element belongs to outlives
+    // the full-expression is known to its declaration, which marks them itself.
+    for (Variable* v : marked)
+        if (std::find(before.begin(), before.end(), v) == before.end())
+            v->lives_with_declaration = false;
+    if (temps) temps->insert(temps->end(), marked.begin(), marked.end());
     return !marked.empty();
+}
+
+// Contract in lower_internal.h.
+void Lowerer::extend_omitted_element_temps(const IrNode& init) {
+    if (omitted_element_temps_.empty()) return;
+    std::vector<Variable*> before, marked;
+    collect_extended_temps(init, before);
+    mark_value_temps(&init, nullptr, marked);
+    for (Variable* v : marked)
+        if (!omitted_element_temps_.count(v)
+            && std::find(before.begin(), before.end(), v) == before.end())
+            v->lives_with_declaration = false;
 }
 
 std::vector<Variable*> Lowerer::extend_reference_init_temps(const IrNode* init) {

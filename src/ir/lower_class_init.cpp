@@ -783,6 +783,7 @@ void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std:
     if (!any) return;
     FullExprFrame tried(*this, FrameKind::Speculative);
     std::vector<IrNodePtr> built(values.size());
+    std::vector<Variable*> temps;
     bool extends = false;
     for (std::size_t s = 0; s < values.size(); ++s) {
         if (!omitted(s)) continue;
@@ -790,10 +791,11 @@ void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std:
         // One that names `this` stays with the executor, which has the object.
         if (!built[s] && names_this(*cls->field_init_ast[fields[s]])) continue;
         if (!built[s]) { extends = false; break; }
-        extends = element_extends_temps(*built[s], cls->fields[fields[s]].type) || extends;
+        extends = element_extends_temps(*built[s], cls->fields[fields[s]].type, &temps) || extends;
     }
     if (!extends) return tried.drop();
     tried.commit();
+    omitted_element_temps_.insert(temps.begin(), temps.end());
     for (std::size_t s = 0; s < values.size(); ++s)
         if (built[s]) values[s] = std::move(built[s]);
 }

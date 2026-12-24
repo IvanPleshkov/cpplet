@@ -2314,8 +2314,14 @@ private:
     // those its own elements bind. A temporary follows what ends after it.
     static std::vector<Variable*> extend_reference_init_temps(const IrNode* init);
     // Whether the element of type `type` that `value` initialises extends the
-    // life of a temporary; those are marked.
-    static bool element_extends_temps(const IrNode& value, TypePtr type);
+    // life of a temporary, when its object is a declared one: added to `temps`.
+    static bool element_extends_temps(const IrNode& value, TypePtr type,
+                                      std::vector<Variable*>* temps = nullptr);
+    // The temporaries the default member initializers of omitted elements bind,
+    // of every aggregate built so far. `N n = N{3};` declares the object the
+    // prvalue initialises, so those of `init` live as long as `n`.
+    std::unordered_set<const Variable*> omitted_element_temps_;
+    void extend_omitted_element_temps(const IrNode& init);
     // The exit-time destruction of the temporaries that live as long as a
     // namespace-scope variable, to be filed behind the variable's own
     // (`lower_global_dtors`).

@@ -1,0 +1,22 @@
+c5 d5 c7 d7 | namespace scope
+c5 d5 | statement
+c5 d5 | variable
+c5 d5 | assignment
+c5 d5 in | if
+c5 d5 | while
+c5 d5 in | switch
+c5 d5 | loop
+c5 d5 | loop
+c5 d5 | new
+c5 d5 | static
+c5 d5 | conditional
+c5 d5 | nested
+c7 d7 | list
+c5 c5 c5 n5 k5 d5 d5 d5 | arguments
+c5 d5 | return
+c5 c5 d5 d5 | array
+c5 d5 | capture
+c5 d5 | member
+c5 d5 c5 d5 body | members
+c5 v5 c5 v5 c7 v7 d7 d5 d5 | elided
+c5 v5 c5 v5 d5 d5 | declared

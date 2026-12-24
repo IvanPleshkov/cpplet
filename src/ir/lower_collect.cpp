@@ -8813,7 +8813,11 @@ void Lowerer::lower_member_initializers() {
                     // not done.
                     if (slot < c->field_init_ir.size() && c->field_init_ir[slot]
                         && c->field_init_ir[slot]->kind != IrKind::Placeholder) {
-                        (void)extend_aggregate_init_reference_temps(*c->field_init_ir[slot]);
+                        // One bound by the default member initializer of an
+                        // element the list leaves out ends here: nothing
+                        // destroys it at the constructor's exit.
+                        for (Variable* v : extend_aggregate_init_reference_temps(*c->field_init_ir[slot]))
+                            if (lw.omitted_element_temps_.count(v)) v->lives_with_declaration = false;
                     }
                     std::vector<Variable*> temps = frame.close();
                     if (temps.empty() || slot >= c->field_init_ir.size()
