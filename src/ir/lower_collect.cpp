@@ -4627,6 +4627,11 @@ void Lowerer::lower_global_initializers() {
         if (auto it = constexpr_member_scopes_.find(gv);
             it != constexpr_member_scopes_.end() && it->second) {
             current_scope_ = it->second;
+        } else if (const Declaration* var = access_declaration_of(*gv->ast_back);
+                   var && var->owning_scope) {
+            // Its names are looked up where it is declared, not in the last
+            // body that was lowered ([basic.lookup.unqual]/4).
+            current_scope_ = var->owning_scope;
         }
         global_init_scope_ = current_scope_;   // #2940
         // [class.temporary]/4 — the initializer is a full-expression,

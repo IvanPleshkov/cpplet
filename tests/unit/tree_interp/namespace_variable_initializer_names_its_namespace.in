@@ -1,0 +1,35 @@
+// [basic.lookup.unqual]/4: the names in the initializer of a variable of a
+// namespace are those of the namespace, also where the constructor is chosen.
+double other = 2;
+namespace k {
+    int* p = nullptr;
+    double other = 1;
+    struct C { int n; template<class T> C(T&) : n(42) {} C(int) : n(1) {} };
+    C a(p);
+    C b{p};
+    C c = p;
+    C d = C(p);
+    C e = C{other};
+    int take(C x) { return x.n; }
+    int r = take(C(p));
+    namespace in { char* p = nullptr; struct D { int n; D(char*) : n(2) {} D(int*) : n(3) {} D(bool) : n(4) {} }; D a(p); }
+    struct S { static C s; static int* q; };
+    int* S::q = nullptr;
+    C S::s = C(q);
+}
+k::C outside = k::C(other);
+int local(int p) { return p; }
+
+int main() {
+    if (k::a.n != 42) return 50;
+    if (k::b.n != 42) return 51;
+    if (k::c.n != 42) return 52;
+    if (k::d.n != 42) return 53;
+    if (k::e.n != 42) return 54;
+    if (k::r != 42) return 55;
+    if (k::in::a.n != 2) return 56;
+    if (k::S::s.n != 42) return 57;
+    if (outside.n != 42) return 58;
+    if (local(3) != 3) return 59;
+    return 42;
+}
