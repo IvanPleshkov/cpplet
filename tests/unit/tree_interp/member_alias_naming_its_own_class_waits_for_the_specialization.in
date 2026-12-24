@@ -1,0 +1,72 @@
+// A partial specialisation is chosen by the VALUE of a non-type argument
+// ([temp.spec.partial.match]/2). `S<In<3>::v, In<3>>` is `S<3, In<3>>`, so its
+// member `type` is the specialisation's, also where the primary template's
+// `type` is the class itself (the injected-class-name, [temp.local]/1).
+template <class, class> constexpr int same = 0;
+template <class A> constexpr int same<A, A> = 1;
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+
+template <int N> struct In { static constexpr int v = N; };
+template <int N> constexpr int in_v = N;
+constexpr int three = 3;
+
+template <int, class> struct S { using type = S; };
+template <int N> struct S<N, In<N>> { using type = int; };
+template <int, class> struct P { using type = P*; };
+template <int N> struct P<N, In<N>> { using type = long; };
+template <int, class> struct R { using type = const R&; };
+template <int N> struct R<N, In<N>> { using type = char; };
+template <class T> struct Box {};
+template <int, class> struct B { using type = Box<B>; };
+template <int N> struct B<N, In<N>> { using type = Box<int>; };
+template <int> struct F { using type = F; };
+template <> struct F<3> { using type = double; };
+template <bool, class> struct C { using type = C; };
+template <class T> struct C<true, T> { using type = T; };
+template <int, class> struct Td { typedef Td type; };
+template <int N> struct Td<N, In<N>> { typedef int type; };
+template <int N, class T> using S_t = typename S<N, T>::type;
+template <int, class> struct G { using type = char; };
+template <int N> struct G<N, In<N>> { using type = int; };
+template <int, class = In<3>> struct D { using type = D; };
+template <int N> struct D<N, In<N>> { using type = int; };
+
+template <class T> int dependent() { return same<typename S<T::v, T>::type, int>; }
+template <class T> int dependent_other() { return same<typename S<T::v + 1, T>::type, int>; }
+
+static_assert(same<S<In<3>::v, In<3>>::type, int>);
+static_assert(is_same<S<In<3>::v, In<3>>::type, int>::value);
+static_assert(same<G<In<3>::v, In<3>>::type, int>);
+static_assert(same<G<In<4>::v, In<3>>::type, char>);
+static_assert(!is_same<S<In<4>::v, In<3>>::type, int>::value);
+
+int main() {
+    if (same<S<In<3>::v, In<3>>::type, int> != 1) return 50;
+    if (same<S<3, In<3>>::type, int> != 1) return 51;
+    if (same<S<three, In<3>>::type, int> != 1) return 52;
+    if (same<S<in_v<3>, In<3>>::type, int> != 1) return 53;
+    if (same<S<In<3>::v, In<3>>::type, S<3, In<3>>> != 0) return 54;
+    if (same<int, S<In<3>::v, In<3>>::type> != 1) return 55;
+    if (same<P<In<3>::v, In<3>>::type, long> != 1) return 56;
+    if (same<R<In<3>::v, In<3>>::type, char> != 1) return 57;
+    if (same<B<In<3>::v, In<3>>::type, Box<int>> != 1) return 58;
+    if (same<F<In<3>::v>::type, double> != 1) return 59;
+    if (same<C<is_same<int, int>::value, int>::type, int> != 1) return 60;
+    if (same<Td<In<3>::v, In<3>>::type, int> != 1) return 61;
+    if (same<S_t<In<3>::v, In<3>>, int> != 1) return 62;
+    if (same<D<In<3>::v>::type, int> != 1) return 63;
+    if (same<S<In<3>::v, In<3>>::type*, int*> != 1) return 64;
+    if (dependent<In<3>>() != 1) return 65;
+    // The primary template.
+    if (same<S<In<4>::v, In<3>>::type, S<4, In<3>>> != 1) return 66;
+    if (same<S<In<4>::v, In<3>>::type, int> != 0) return 67;
+    if (same<P<In<4>::v, In<3>>::type, P<4, In<3>>*> != 1) return 68;
+    if (same<R<In<4>::v, In<3>>::type, const R<4, In<3>>&> != 1) return 69;
+    if (same<B<In<4>::v, In<3>>::type, Box<B<4, In<3>>>> != 1) return 70;
+    if (same<F<In<4>::v>::type, F<4>> != 1) return 71;
+    if (same<C<is_same<int, long>::value, int>::type, C<false, int>> != 1) return 72;
+    if (same<D<In<4>::v>::type, D<4>> != 1) return 73;
+    if (dependent_other<In<3>>() != 0) return 74;
+    return 42;
+}

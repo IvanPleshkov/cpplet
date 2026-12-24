@@ -1012,6 +1012,14 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
     }
     if (n.kind != NodeKind::TemplateArgList && !intrinsic_args) return;
     Node& arg_holder = intrinsic_args ? *n.children[1] : n;
+    // `R<A<int>::v, int>::type` read from the primary template because `A<int>::v`
+    // is not a value yet: the argument stays as written for the fold that decides.
+    auto put = [&](NodePtr& slot, NodePtr rep, long guesses) {
+        if (!rep || undecided_alias_pick_count() != guesses) return;
+        rep->start_loc = slot->start_loc;
+        rep->end_loc = slot->end_loc;
+        slot = std::move(rep);
+    };
     for (auto& a : arg_holder.children) {
         if (!a) continue;
         // #2033 — a NON-TYPE argument written as an EXPRESSION
@@ -1044,11 +1052,8 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
         // fold matches specializations against the arg NODES —
         // reduce in place so both agree (#494 concepts cluster).
         if (a->kind == NodeKind::TemplateId && args_are_concrete(*a)) {
-            if (NodePtr rep = try_reduce_alias_template_id(*a, st)) {
-                rep->start_loc = a->start_loc;
-                rep->end_loc = a->end_loc;
-                a = std::move(rep);
-            }
+            const long guesses = undecided_alias_pick_count();
+            put(a, try_reduce_alias_template_id(*a, st), guesses);
             continue;
         }
         // Plain NameRef naming an alias whose chain ends in a
@@ -1058,20 +1063,14 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
         // fold matches specializations against (#494), which the
         // engine's C-5a leg cannot do for it.
         if (a->kind == NodeKind::NameRef) {
-            if (NodePtr rep = try_reduce_alias_nameref_arg(*a, st)) {
-                rep->start_loc = a->start_loc;
-                rep->end_loc = a->end_loc;
-                a = std::move(rep);
-            }
+            const long guesses = undecided_alias_pick_count();
+            put(a, try_reduce_alias_nameref_arg(*a, st), guesses);
             continue;
         }
         if (a->kind != NodeKind::QualifiedName) continue;
         if (!args_are_concrete(*a)) continue;
-        if (NodePtr rep = try_reduce_qname_member(*a, st)) {
-            rep->start_loc = a->start_loc;
-            rep->end_loc = a->end_loc;
-            a = std::move(rep);
-        }
+        const long guesses = undecided_alias_pick_count();
+        put(a, try_reduce_qname_member(*a, st), guesses);
     }
 }
 

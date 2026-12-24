@@ -8069,8 +8069,10 @@ bool nested_nttp_arg_wants_evaluation(const Node& arg,
 }
 
 // The type `arg` names through a member alias, where that type is one
-// `nested_nttp_arg_wants_evaluation` asks for; null otherwise.
+// `nested_nttp_arg_wants_evaluation` asks for; null otherwise, and where the
+// member was read from a primary template on a guess.
 NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st) {
+    const long guesses = undecided_alias_pick_count();
     NodePtr type;
     if (arg.kind == NodeKind::QualifiedName) {
         type = member_alias_type_as_written(arg, st);
@@ -8087,7 +8089,9 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st) {
         type->children[0] = std::move(inner);
         return type;
     }
-    return type && nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0) ? std::move(type) : nullptr;
+    if (!type || undecided_alias_pick_count() != guesses
+        || !nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0)) return nullptr;
+    return type;
 }
 }  // namespace
 
