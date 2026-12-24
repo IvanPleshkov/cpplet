@@ -3484,7 +3484,7 @@ IrNodePtr Lowerer::yield_conditional_slot(IrNodePtr cond, Variable* slot, const 
 
 IrNodePtr Lowerer::own_assigned_value(IrNodePtr val, const Node& src) {
     if (!val || !val->type || val->type->kind != TypeKind::Struct
-        || !val->type->class_def || !class_needs_destruction(val->type->class_def)
+        || !val->type->class_def || !class_passed_by_address(val->type->class_def)
         || classify_arg(*val) != ArgShape::Prvalue || prvalue_result_slot(*val))
         return val;
     return give_prvalue_a_slot(std::move(val), src);

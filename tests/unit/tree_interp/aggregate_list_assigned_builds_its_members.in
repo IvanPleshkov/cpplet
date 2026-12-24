@@ -1,0 +1,38 @@
+// [expr.ass]/9: `v = {…}` assigns from an object made of the list, whose members are
+// constructed in it.
+int made, wrong;
+struct K {
+    K* self; int b;
+    K(int a = 0) : self(this), b(a) { ++made; }
+    K(const K& o) : self(this), b(o.b) { ++made; }
+    K& operator=(const K& o) { if (o.self != &o) ++wrong; b = o.b; return *this; }
+};
+struct P { int b; P(int a = 0) : b(a) { } P(const P& o) : b(o.b) { } };
+struct A { P k; short s; };
+struct B : A { int t[2]; };
+struct C { K k; int s; };
+
+int main() {
+    A v = {};
+    v = {{}, 25};
+    if (v.k.b != 0 || v.s != 25) return 50;
+    v = {7, 26};
+    if (v.k.b != 7 || v.s != 26) return 51;
+    v = A{{}, 27};
+    if (v.k.b != 0 || v.s != 27) return 52;
+    v = {P(3), 28};
+    if (v.k.b != 3 || v.s != 28) return 53;
+    B w = {};
+    w = {{{}, 25}, {1, 2}};
+    if (w.k.b != 0 || w.s != 25 || w.t[1] != 2) return 54;
+    w = {{4}};
+    if (w.k.b != 4 || w.s != 0 || w.t[0] != 0) return 55;
+    C c = {};
+    made = 0;
+    c = {{}, 5};
+    if (c.s != 5 || c.k.b != 0) return 56;
+    if (made != 1 || wrong != 0 || c.k.self != &c.k) return 57;
+    c = C{8, 6};
+    if (c.s != 6 || c.k.b != 8 || made != 2 || wrong != 0) return 58;
+    return 42;
+}
