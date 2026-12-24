@@ -1,0 +1,67 @@
+// `typename T::t` in a requires-expression ([expr.prim.req.type]) is looked up in the
+// class `T` names: through aliases, in the specialisation the arguments select and in
+// its bases, component by component, with access checked.
+struct Empty {};
+using Alias = Empty;
+template <class T> struct Li { using value_type = T; };
+template <class T> struct C { using it = Li<T>; using plain = int; };
+template <class T> using Al = Li<T>;
+using L = C<int>::it;
+template <class I> concept has_t = requires { typename I::t; };
+template <class I> concept has_value = requires { typename I::value_type; };
+template <class I> concept has_element = requires { typename I::element_type; };
+
+template <class T> struct Sp {};
+template <> struct Sp<int> { using t = int; };
+template <class T> struct Sp<T*> { using t = int; };
+template <class T> struct Sp<const T> : Sp<T> {};
+template <class I> concept sp_t = requires { typename Sp<I>::t; };
+
+struct Outer { struct N { using t = int; }; int v; void f(); };
+template <class T> struct OuterT { struct N { using t = T; }; };
+template <class I> concept nested_t = requires { typename I::N::t; };
+template <class I> concept nested_u = requires { typename I::N::u; };
+template <class I> concept no_nested = requires { typename I::M::u; };
+template <class I> concept data = requires { typename I::v; };
+template <class I> concept function = requires { typename I::f; };
+
+class Private { using t = int; };
+template <class T> class PrivateT { using t = int; };
+struct A { using t = int; };
+
+template <class T> struct Re { template <class U> struct rebind { using other = Re<U>; }; };
+template <class P, class U> concept rebinds = requires { typename P::template rebind<U>; };
+template <class P, class U> concept rebinds_other = requires { typename P::template rebind<U>::other; };
+template <class P, class U> concept rebinds_that = requires { typename P::template rebind<U>::that; };
+
+template <class T> struct Declared;
+template <class T> concept declared_t = requires { typename Declared<T>::t; };
+
+template <class T> struct S0 {};
+template <class T> struct S1 { static void f(const T&); };
+template <class T> struct S2 : S1<T> {};
+template <class T> struct S3 : S0<T> {};
+template <class C, class P> concept calls_f = requires(const P& p) { C::f(p); };
+
+template <class T> int pick(T) { return 1; }
+template <has_value T> int pick(T) { return 2; }
+
+int main() {
+  if (has_t<Alias> || has_t<int> || has_t<int*>) return 50;
+  if (has_element<L> || has_element<C<int>::it> || has_element<Al<int>>) return 51;
+  if (!has_value<L> || !has_value<C<int>::it> || !has_value<Al<int>>) return 52;
+  if (!sp_t<int> || !sp_t<char*> || sp_t<char>) return 53;
+  if (!sp_t<int* const> || sp_t<const char>) return 54;
+  if (!nested_t<Outer> || nested_u<Outer> || no_nested<Outer>) return 55;
+  if (!nested_t<OuterT<int>> || nested_u<OuterT<int>> || no_nested<OuterT<int>>) return 56;
+  if (data<Outer> || function<Outer>) return 57;
+  if (has_t<Private> || has_t<PrivateT<int>>) return 58;
+  if (!has_t<A> || !has_t<const A> || has_t<A&>) return 59;
+  if (!rebinds<Re<int>, char> || rebinds<Li<int>, char>) return 60;
+  if (!rebinds_other<Re<int>, char> || rebinds_that<Re<int>, char>) return 61;
+  if (declared_t<int>) return 62;
+  if (calls_f<S0<int>, int> || calls_f<S3<int>, int>) return 63;
+  if (!calls_f<S1<int>, int> || !calls_f<S2<int>, int>) return 64;
+  if (pick(C<int>::it()) != 2 || pick(C<int>::plain()) != 1) return 65;
+  return 42;
+}

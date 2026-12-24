@@ -994,6 +994,132 @@ bool compound_operand_known_throwing(const Node& expr) {
 // compound requirement's trailing `-> Concept` clause runs the
 // expression's inferred type through that concept — see
 // `check_compound_result_type` and `synthesise_req_param_scope`.
+// Does `name`, `A::B::m`, name a member of the class before the last `::`, looked for in
+// that class (an instance, through aliases) and its bases? With `type`, one that is a type
+// and accessible from `from` ([expr.prim.req.type], [temp.deduct.general]/8). Undecided
+// while the class has no instance, and for a class this cannot read.
+enum class Named { Yes, No, Undecided, Waiting };
+Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope* scope,
+                      const Scope* from) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    // `P::template rebind<U>` is a template-id with a qualified head.
+    if (name.kind == NodeKind::TemplateId && name.children.size() == 2 && name.children[0]
+        && name.children[0]->kind == NodeKind::QualifiedName
+        && !name.children[0]->children.empty() && !tree_has_dependent_name_ref(name)) {
+        const NodePtr moved = deep_copy(*name.children[0]);
+        auto id = std::make_unique<Node>();
+        id->kind = NodeKind::TemplateId;
+        id->resolved_decl = moved->children.back()->resolved_decl;
+        id->children.push_back(std::move(moved->children.back()));
+        id->children.push_back(deep_copy(*name.children[1]));
+        moved->children.back() = std::move(id);
+        return member_is_named(*moved, type, st, scope, from);
+    }
+    const std::size_t n = name.children.size();
+    if (name.kind != NodeKind::QualifiedName || n < 2 || tree_has_dependent_name_ref(name))
+        return Named::Undecided;
+    const auto class_body = [](const Declaration* d) -> const Scope* {
+        const Scope* body = d && d->kind == DeclKind::Type && !d->is_template
+                && !d->template_decl_node ? d->introduced_scope : nullptr;
+        return body && body->kind == ScopeKind::Class && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl ? body : nullptr;
+    };
+    Named answer = Named::Undecided;
+    const Declaration* member = nullptr;   // what the components before name
+    for (std::size_t i = 1; i < n; ++i) {
+        // The type before `::`.
+        NodePtr owned;
+        const Node* prefix = name.children[0].get();
+        if (i > 1) {
+            owned = std::make_unique<Node>();
+            owned->kind = NodeKind::QualifiedName;
+            for (std::size_t k = 0; k < i; ++k)
+                owned->children.push_back(deep_copy(*name.children[k]));
+            if (member && !owned->children.back()->resolved_decl
+                && owned->children.back()->kind == NodeKind::NameRef)
+                owned->children.back()->resolved_decl = const_cast<Declaration*>(member);
+            owned->resolved_decl = owned->children.back()->resolved_decl;
+            prefix = owned.get();
+        }
+        while (prefix && prefix->kind == NodeKind::QualifiedType && !prefix->children.empty())
+            prefix = prefix->children[0].get();
+        const Node* const last = name.children[i].get();
+        NodePtr denoted;
+        if (prefix && prefix->kind == NodeKind::DecltypeExpr) {
+            denoted = reduce_decltype_template_arg(*prefix, st, scope);
+            prefix = denoted.get();
+            while (prefix && prefix->kind == NodeKind::QualifiedType && !prefix->children.empty())
+                prefix = prefix->children[0].get();
+        }
+        if (!prefix || !last) return Named::Undecided;
+        const Node* const peeled = peel_type_alias_chain(prefix, st, scope, registry);
+        switch (peeled ? peeled->kind : prefix->kind) {
+        case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::ReferenceType:
+        case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::MemberPointerType:
+            return Named::No;
+        default:
+            break;
+        }
+        const Declaration* const pin = prefix->resolved_decl;
+        if (pin && pin->kind == DeclKind::Namespace) continue;
+        const Declaration* const cls = class_body(member) ? member
+            : class_instance_for_type(*prefix, st, scope, registry);
+        const Scope* const body = class_body(cls);
+        if (!body) {
+            for (const Node* t : {prefix, peeled})
+                if (t && t->kind == NodeKind::TemplateId && request_class_instance(*t, st))
+                    return Named::Waiting;
+            return Named::Undecided;
+        }
+        const Node* leaf = last;
+        if (leaf->kind == NodeKind::TemplateId && !leaf->children.empty())
+            leaf = leaf->children[0].get();
+        if (!leaf || leaf->kind != NodeKind::NameRef || leaf->text.empty()
+            || leaf->text == cls->name) return Named::Undecided;
+        // Class member lookup: a name in a class hides its bases'.
+        std::vector<const Declaration*> level{cls};
+        const std::vector<Declaration*>* hit = nullptr;
+        bool unknown = false;
+        for (int depth = 0; !hit && !level.empty() && depth < 32; ++depth) {
+            std::vector<const Declaration*> next;
+            for (const Declaration* c : level) {
+                const Scope* const members = class_body(c);
+                if (!members) { unknown = true; continue; }
+                const auto* found = members->find_direct(
+                    conversion_function_member_key(members, *leaf, st.target_info()));
+                if (found && !found->empty()) { hit = found; break; }
+                if (c->ast_node)
+                    for (const auto& b : c->ast_node->children)
+                        if (b && b->kind == NodeKind::BaseSpecList
+                            && b->children.size() != c->bases.size()) unknown = true;
+                for (const Declaration* b : concrete_member_bases(c, st, registry))
+                    next.push_back(b);
+            }
+            level = std::move(next);
+        }
+        if (!hit) return unknown ? Named::Undecided : Named::No;
+        const bool must_be_type = type || i + 1 < n;
+        answer = Named::Yes;
+        if (!must_be_type) continue;
+        const Declaration* found = nullptr;
+        for (const Declaration* d : *hit)
+            if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) found = d;
+        if (!found) {
+            // `using B::t;` names what the base declares.
+            const bool functions_or_data = std::all_of(hit->begin(), hit->end(),
+                [](const Declaration* d) {
+                    return d && (d->kind == DeclKind::Function || d->kind == DeclKind::Variable);
+                });
+            return functions_or_data ? Named::No : Named::Undecided;
+        }
+        if (from && selected_conversion_provably_inaccessible(*found, from)) return Named::No;
+        if (last->kind == NodeKind::TemplateId && !found->is_template
+            && !found->template_decl_node) return Named::No;
+        member = found;
+    }
+    return answer;
+}
+
 ConstraintResult eval_requires_expr(const Node& re,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -2719,6 +2845,9 @@ ConstraintResult eval_requires_expr(const Node& re,
         // (resolver-pinned, not a template) with no bases and no
         // direct member `m`. Class templates, classes with bases and
         // unresolvable names keep the permissive default.
+        if (e.kind == NodeKind::QualifiedName
+            && member_is_named(e, /*type=*/false, st, eval_scope, nullptr) == Named::No)
+            return false;
         if (e.kind == NodeKind::QualifiedName && e.children.size() == 2
             && e.children[0] && e.children[1]
             && e.children[1]->kind == NodeKind::NameRef
@@ -2872,8 +3001,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // #2150 — an alias-template-id whose expansion is
                 // provably ill-formed (a `decltype` of a call with no
                 // viable candidate) names no type.
-                if (sub.tree->kind == NodeKind::TemplateId
-                    && !tree_has_dependent_name_ref(*sub.tree)
+                if (!tree_has_dependent_name_ref(*sub.tree)
                     && type_provably_ill_formed(*sub.tree, st, eval_scope)) {
                     return {false, next};
                 }
@@ -2884,8 +3012,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // when the base isn't a recognised class — e.g. a
                 // dependent / template-id receiver whose scope we
                 // can't yet introspect.
-                if (sub.tree->kind == NodeKind::QualifiedName
-                    && sub.tree->children.size() >= 2
+                const Named named = member_is_named(*sub.tree, /*type=*/true, st, eval_scope,
+                                                    definition_scope);
+                if (named == Named::No) return {false, next};
+                if (named == Named::Waiting) req_undecided = true;
+                if (named == Named::Undecided
+                    && sub.tree->kind == NodeKind::QualifiedName
+                    && sub.tree->children.size() == 2
                     && sub.tree->children.back()
                     && sub.tree->children.back()->kind == NodeKind::NameRef) {
                     const Node* base = sub.tree->children[0].get();

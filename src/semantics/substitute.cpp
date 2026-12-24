@@ -1157,6 +1157,12 @@ NodePtr walk(const Node& subtree,
     // SFINAE detector: a QualifiedName's qualifier slots must contain
     // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {
+        // `T::t` with `T = const A` names `A::t`.
+        while (!out->children.empty() && out->children[0]->kind == NodeKind::QualifiedType
+               && !out->children[0]->children.empty() && out->children[0]->children[0]) {
+            NodePtr unqualified = std::move(out->children[0]->children[0]);
+            out->children[0] = std::move(unqualified);
+        }
         for (std::size_t i = 0; i < out->children.size(); ++i) {
             const Node& c = *out->children[i];
             if (i == 0) {
