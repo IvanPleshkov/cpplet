@@ -3729,13 +3729,14 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
 }
 
 // Split every structured binding of a statement list that can hold a
-// suspend point (a block with a co_* in it — the only blocks flattening
-// splices into the frame-spilled top level) and of the init-statement of
+// suspend point (a block with a co_* in it, or `branch`: a substatement of a
+// statement with one — the blocks flattening splices into the frame-spilled
+// top level) and of the init-statement of
 // an `if` / `switch` that does (`if (auto [a, b] = p; a < b) { co_yield … }`
 // — the header Block becomes `{ E __sb_K = p; auto& [a, b] = __sb_K; }`,
 // which `header_is_flattenable` lifts as a whole).
 void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
-                               int& counter) {
+                               int& counter, bool branch = false) {
     switch (n.kind) {
         case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
         case NodeKind::DtorDef: case NodeKind::ClassDecl:
@@ -3757,7 +3758,8 @@ void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
             }
         }
     };
-    if (n.kind == NodeKind::Block && body_has_co(n)) split_list(n);
+    const bool suspends = body_has_co(n);
+    if (n.kind == NodeKind::Block && (suspends || branch)) split_list(n);
     // The parser parks a structured-binding init-statement in a Block.
     if ((n.kind == NodeKind::IfStmt || n.kind == NodeKind::SwitchStmt)
         && !n.children.empty() && n.children[0]
@@ -3794,7 +3796,8 @@ void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
                 c = std::move(around);
             }
         }
-        split_structured_bindings(st, *c, func_scope, counter);
+        split_structured_bindings(st, *c, func_scope, counter,
+                                  suspends && n.kind != NodeKind::Block);
     }
 }
 
