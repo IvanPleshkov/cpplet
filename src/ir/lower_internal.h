@@ -1541,6 +1541,11 @@ private:
         const Node& site, TypePtr type,
         const std::vector<const Node*>& args,
         ConvInit init_ctx = ConvInit::Direct);
+    // The `Construct` that builder answers, as an ELEMENT of an array value:
+    // the element is the object the constructor builds (its slot is read
+    // once, by the relocating read), never an image of it — one that
+    // carries a vptr may not be copied into place (#2464).
+    IrNodePtr own_constructed_element(IrNodePtr built, TypePtr elem, const Node& src);
 
     void synthesize_implicit_destructors();
     void decide_implicit_destructor_exception_specs();   // #2633

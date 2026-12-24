@@ -1,0 +1,55 @@
+// The elements a braced list does not reach are initialised from `{}` ([dcl.init.aggr]/5):
+// the default member initialisers of an aggregate apply to each, once, and a member with
+// a constructor or a virtual function is built where it lives (#2464).
+int counter, live;
+int next() { return ++counter; }
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct E : B { int v = 7; int f() const override { return v; } };
+struct Holder { E e{}; int z = 5; };
+struct Row { Holder a[3]; };
+struct Member { Holder a[2] = {}; int k; Member() : k(1) {} };
+struct Counted { Counted() { ++live; } Counted(const Counted&) { ++live; } ~Counted() { --live; } };
+struct Numbered { Counted c; int z = next(); };
+struct Copied { int v = 1; Copied() {} Copied(const Copied& o) : v(o.v) {} };
+struct Plain { Copied c{}; int z = 5; };
+struct Self { Self* self; Self() : self(this) {} Self(const Self&) : self(this) {} };
+struct Selves { Self a[3] = {Self()}; };
+int third() { if (next() == 3) throw 1; return counter; }
+struct Throwing { Counted c; int z = third(); };
+
+Holder global[2] = {};
+Holder partial[3] = {{{}, 4}};
+E direct[3] = {E{}};
+Self selves[3] = {Self()};
+Selves nested;
+
+int main() {
+  if (global[1].e.f() != 7 || global[1].z != 5) return 50;
+  if (partial[0].z != 4 || partial[2].z != 5 || partial[2].e.f() != 7) return 51;
+  if (direct[2].f() != 7) return 52;
+  if (selves[0].self != &selves[0] || selves[2].self != &selves[2]) return 53;
+  if (nested.a[0].self != &nested.a[0] || nested.a[1].self != &nested.a[1]) return 54;
+
+  Row rows[2] = {{{Holder{}}}};
+  if (rows[0].a[2].e.f() != 7 || rows[1].a[1].e.f() != 7 || rows[1].a[2].z != 5) return 55;
+  Member m;
+  if (m.a[1].e.f() != 7 || m.a[0].z != 5) return 56;
+  Plain p[3] = {Plain{}};
+  if (p[2].z != 5 || p[2].c.v != 1 || p[1].z != 5) return 57;
+  Holder grid[2][2] = {{Holder{}}};
+  if (grid[0][1].e.f() != 7 || grid[1][1].e.f() != 7 || grid[1][0].z != 5) return 58;
+  {
+    Numbered n[2][2] = {{{Counted(), 9}}};
+    if (n[0][0].z != 9 || n[0][1].z != 1 || n[1][0].z != 2 || n[1][1].z != 3) return 59;
+    if (counter != 3 || live != 4) return 60;
+  }
+  if (live != 0) return 61;
+  counter = 0;
+  try {
+    Throwing t[4] = {{}};
+    return 62;
+  } catch (int) {
+  }
+  if (live != 0) return 63;
+  return 42;
+}

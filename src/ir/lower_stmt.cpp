@@ -5274,7 +5274,8 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 std::vector<const Node*> args;
                 for (const auto& a : clause->children)
                     if (a) args.push_back(a.get());
-                ir = build_global_ctor_construct(*clause, elem, args);
+                ir = own_constructed_element(
+                    build_global_ctor_construct(*clause, elem, args), elem, *clause);
             } else {
                 ir = lower_aggregate_element(*clause, elem, /*decl_type=*/nullptr);
             }
@@ -5307,7 +5308,8 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 out->children.push_back(build_array_value(empty, none, elem, src));
                 continue;
             }
-            auto ctor = build_global_ctor_construct(src, elem, {});
+            auto ctor = own_constructed_element(
+                build_global_ctor_construct(src, elem, {}), elem, src);
             if (!ctor)
                 ctor = placeholder(src, "array element: no default constructor "
                                         "to value-initialise it ([dcl.init.aggr]/5)");
@@ -5506,10 +5508,16 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     }
     if (!innermost
         || innermost->kind != TypeKind::Struct
-        || !innermost->class_def
-        || !class_needs_ctor_call(innermost->class_def, 0)) {
+        || !innermost->class_def)
         return false;
-    }
+    // An aggregate has no constructor to run, but where the storage build
+    // skips its default member initialisers (`array_storage_skips_nsdmi_`)
+    // each element is initialised from `{}` like a written clause
+    // ([dcl.init.aggr]/5.2).
+    const bool by_ctor = class_needs_ctor_call(innermost->class_def, 0);
+    if (!by_ctor
+        && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned))
+        return false;
     const Node& empty_init = synth_empty_init_list(src);
     // (#696) The local this element chain belongs to, so each emitted
     // ctor statement can stamp its slot for the scope-exit guard.
@@ -5527,6 +5535,9 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         if (elem->kind == TypeKind::Array) {
             any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
                                             linear_base + k * stride);
+        } else if (!by_ctor) {
+            emit_array_assigns(block, empty_init, std::move(subscript), elem, src);
+            any = true;
         } else {
             // [class.temporary]/5 — a default argument's temporaries die
             // before the next element is constructed.
@@ -5993,6 +6004,14 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
     array_storage_skips_nsdmi_ = true;
     const std::size_t reached = emit_array_elements(
         *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
+    // The elements the list leaves to `{}`, when they are aggregates: built
+    // member by member too, so inside the ladder below.
+    TypePtr innermost = v_ptr->type;
+    while (innermost && innermost->kind == TypeKind::Array) innermost = innermost->array.elem;
+    const bool aggregate_tail =
+        innermost && innermost->kind == TypeKind::Struct && innermost->class_def
+        && !class_needs_ctor_call(innermost->class_def, 0)
+        && emit_array_default_ctors(*block, *make_var_ref(), v_ptr->type, reached, n);
     array_storage_skips_nsdmi_ = saved_skips;
     // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
     // member by member (`P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}`)
@@ -6010,7 +6029,7 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
     //    both leave the tail to this loop (#629).
     {
         const std::size_t covered = reached;
-        const bool ctored = emit_array_default_ctors(
+        const bool ctored = aggregate_tail || emit_array_default_ctors(
             *block, *make_var_ref(), v_ptr->type, covered, n);
         // #787 — the tail elements get a real ctor call, which
         // applies their default member initialisers itself, and

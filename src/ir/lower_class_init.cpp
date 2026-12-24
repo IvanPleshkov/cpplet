@@ -2831,7 +2831,8 @@ IrNodePtr Lowerer::build_global_list_init_element(
         for (const auto& c : elem_ast.children) {
             if (c) args.push_back(c.get());
         }
-        if (auto out = build_global_ctor_construct(elem_ast, elem, args)) {
+        if (auto out = own_constructed_element(
+                build_global_ctor_construct(elem_ast, elem, args), elem, elem_ast)) {
             return out;
         }
     }
@@ -9801,6 +9802,21 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             && field_type->kind == TypeKind::Array) {
             const std::uint32_t arr_len = field_type->array.size;
             TypePtr arr_elem_type = field_type->array.elem;
+            // #3173 — the interpreter's array arm: the elements of a
+            // member array keep the skipping mode only when the class's
+            // constructors own its array members (or its own initializer,
+            // when it has one).
+            const bool own_nsdmi = fa->field_index < cls->field_init_ast.size()
+                                   && cls->field_init_ast[fa->field_index];
+            const bool elem_skips =
+                storage_skips_nsdmi
+                && (own_nsdmi ? cls->nsdmi_ctor_owned : cls->array_fields_ctor_owned);
+            struct SkipScope {
+                bool& flag;
+                const bool saved;
+                SkipScope(bool& f, bool v) : flag(f), saved(f) { f = v; }
+                ~SkipScope() { flag = saved; }
+            } skip_scope(array_storage_skips_nsdmi_, elem_skips);
             for (std::size_t kk = 0;
                  kk < value_ast->children.size() && kk < arr_len;
                  ++kk) {
@@ -9822,6 +9838,12 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                                 arr_elem_type, *str_lit);
                     continue;
                 }
+                // A row of an array of arrays.
+                if (el->kind == NodeKind::InitList && arr_elem_type
+                    && arr_elem_type->kind == TypeKind::Array) {
+                    emit_array_assigns(block, *el, std::move(subs), arr_elem_type, *el);
+                    continue;
+                }
                 // An array of aggregates (`Inner xs[2] = {{1,2},…}`)
                 // decomposes one more level (#272).
                 if (el->kind == NodeKind::InitList
@@ -9837,19 +9859,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                         }
                         continue;
                     }
-                    // #3173 — the interpreter's array arm: the elements
-                    // of a member array keep the skipping mode only when
-                    // the class's constructors own its array members (or
-                    // its own initializer, when it has one).
-                    const bool own_nsdmi =
-                        fa->field_index < cls->field_init_ast.size()
-                        && cls->field_init_ast[fa->field_index];
                     if (!emit_class_aggregate_assigns(
                             block, arr_elem_type->class_def, *subs, *el,
-                            nullptr, false,
-                            storage_skips_nsdmi
-                                && (own_nsdmi ? cls->nsdmi_ctor_owned
-                                              : cls->array_fields_ctor_owned))) {
+                            nullptr, false, elem_skips)) {
                         return false;
                     }
                     continue;
@@ -9878,6 +9890,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 st->children.push_back(std::move(assn));
                 block.children.push_back(std::move(st));
             }
+            // The elements the list leaves to `{}` (#2464).
+            if (value_ast->children.size() < arr_len)
+                emit_array_default_ctors(block, *fa, field_type,
+                                         value_ast->children.size(), *value_ast);
             continue;
         }
 

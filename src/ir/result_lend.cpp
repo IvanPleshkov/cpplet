@@ -74,7 +74,7 @@ bool has_producer(const IrNode* e, TypePtr dt) {
             // default initialisation naming `this` are built in its bytes.
             if (dt->kind == TypeKind::Array
                 && slots.size() < static_cast<std::size_t>(dt->array.size)
-                && default_init_names_this(dt->array.elem))
+                && default_init_needs_place(dt->array.elem))
                 return true;
             // A member the list leaves to its default member initializer
             // (`assemble_construct`'s own_init) is a producer's result
@@ -92,7 +92,7 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                     // (`assemble_construct`).
                     if (!taken[i] && !c->is_element_gap(i)
                         && (i >= c->field_init_ir.size() || !c->field_init_ir[i])
-                        && default_init_names_this(c->fields[i].type))
+                        && default_init_needs_place(c->fields[i].type))
                         return true;
                     if (taken[i] || i >= c->field_init_ir.size() || !c->field_init_ir[i]
                         || i >= c->field_origin.size() || c->field_origin[i] != c)
@@ -124,26 +124,33 @@ bool has_producer(const IrNode* e, TypePtr dt) {
     return false;
 }
 
-bool default_init_names_this(TypePtr t) {
+bool default_init_needs_place(TypePtr t) {
     while (t && t->kind == TypeKind::Array) t = t->array.elem;
     return t && t->kind == TypeKind::Struct && t->class_def
-           && default_init_names_this(t->class_def);
+           && default_init_needs_place(t->class_def);
 }
 
-bool default_init_names_this(const Class* c) {
+bool default_init_needs_place(const Class* c) {
     if (!c) return false;
-    if (c->default_init_names_this_memo >= 0) return c->default_init_names_this_memo == 1;
-    c->default_init_names_this_memo = 0;   // a class does not contain itself
+    if (c->default_init_needs_place_memo >= 0) return c->default_init_needs_place_memo == 1;
+    c->default_init_needs_place_memo = 0;   // a class does not contain itself
     bool yes = c->field_init_this != nullptr;
     for (std::size_t i = 0; !yes && i < c->fields.size(); ++i) {
         const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
         // An own member with a default member initializer is initialised
         // by it (asked above through `field_init_this`), not by its type's
-        // default initialisation.
-        if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) continue;
-        yes = default_init_names_this(c->fields[i].type);
+        // default initialisation; a constructor call or another producer
+        // there builds the member where it lives (#2464).
+        if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) {
+            const IrNode* init = c->field_init_ir[i].get();
+            yes = has_producer(init, c->fields[i].type)
+                  || (init->kind == IrKind::Construct && init->callee
+                      && init->type == c->fields[i].type);
+            continue;
+        }
+        yes = default_init_needs_place(c->fields[i].type);
     }
-    c->default_init_names_this_memo = yes ? 1 : 0;
+    c->default_init_needs_place_memo = yes ? 1 : 0;
     return yes;
 }
 

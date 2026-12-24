@@ -3344,6 +3344,17 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     return owned.as_value(*this, src);
 }
 
+// See lower_internal.h.
+IrNodePtr Lowerer::own_constructed_element(IrNodePtr built, TypePtr elem,
+                                           const Node& src) {
+    if (!built || built->kind != IrKind::Construct || !built->callee || !built->var_ref)
+        return built;
+    Variable* slot = built->var_ref;
+    return OwnedValue(std::move(built), elem, slot, OwnDecision::Constructed,
+                      SlotPolicy::ConsumerOwns, ConsumerKind::AggregateElement)
+        .as_value(*this, src);
+}
+
 // #1050 B3 — see lower_internal.h. The whole-object entry: the value
 // IS the result object of a class prvalue, not a field of one, so the
 // slot's owner is the enclosing full-expression (`FullExpr`) and the
