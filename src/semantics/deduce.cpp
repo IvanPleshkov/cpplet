@@ -4324,6 +4324,34 @@ bool decltype_type_in_progress(const Node& decltype_expr) {
     return false;
 }
 
+namespace {
+// The scope of the class template `lim` for a call `lim<float>::max(…)` that
+// names no variable and nothing unpinned beside the members of the path.
+const Scope* scope_of_static_member_call(const Node& call) {
+    const Node* callee = call.children.empty() ? nullptr : call.children[0].get();
+    if (!callee || callee->kind != NodeKind::QualifiedName || callee->children.size() < 2)
+        return nullptr;
+    const Node* head = callee->children[callee->children.size() - 2].get();
+    if (!head || head->kind != NodeKind::TemplateId || head->children.empty()
+        || !head->children[0]) return nullptr;
+    const Declaration* tmpl = head->children[0]->resolved_decl;
+    if (!tmpl || !tmpl->is_template) return nullptr;
+    const std::function<bool(const Node&)> self_contained = [&](const Node& n) {
+        if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ThisExpr) return false;
+        if (n.kind == NodeKind::NameRef
+            && (!n.resolved_decl || n.resolved_decl->kind == DeclKind::Variable)) return false;
+        for (const auto& c : n.children)
+            if (c && !self_contained(*c)) return false;
+        return true;
+    };
+    if (head->children.size() < 2 || !head->children[1] || !self_contained(*head->children[1]))
+        return nullptr;
+    for (std::size_t i = 1; i < call.children.size(); ++i)
+        if (call.children[i] && !self_contained(*call.children[i])) return nullptr;
+    return tmpl->owning_scope;
+}
+}  // namespace
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,
@@ -4469,6 +4497,26 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             ty = std::move(rt);
         }
     }
+    // #2703 — `decltype(lim<float>::max())` of a request that waited for the
+    // class: its copy has no scope and no pin, and the call names no local.
+    // The class template's scope reads it.
+    if (!ty && !scope && inner->kind == NodeKind::CallExpr)
+        if (const Scope* at = scope_of_static_member_call(*inner)) {
+            UnevaluatedOperandScope there(at);
+            ty = infer_type(*inner, st, at, registry);
+            // A type the class declares, `static auto en() { return g; }`, waits for
+            // the call in the tree to be resolved.
+            const std::function<bool(const Node&)> of_class = [&](const Node& n) {
+                if (n.kind == NodeKind::NameRef
+                    && (!n.resolved_decl || scope_inside_template(n.resolved_decl->owning_scope)
+                        || (n.resolved_decl->owning_scope
+                            && n.resolved_decl->owning_scope->kind == ScopeKind::Class)))
+                    return true;
+                return std::any_of(n.children.begin(), n.children.end(),
+                                   [&](const NodePtr& c) { return c && of_class(*c); });
+            };
+            if (ty && of_class(*ty)) ty = nullptr;
+        }
     if (!ty) return nullptr;
     // #2031 — the operand's declared type is itself a `decltype`
     // (`decltype(g(5)) v; decltype(v)`): answer it here, from the

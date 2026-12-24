@@ -1,0 +1,45 @@
+// #2703: `decltype(lim<T>::max())` as a template argument in a function template
+// that is the first to name `lim<T>`.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T> struct lim { static T max() { return T(); } };
+template <class T> struct ov {
+    static T f(int) { return T(); }
+    static T* f(char) { return nullptr; }
+    template <class U> static U g(U u) { return u; }
+};
+namespace ns { template <class T> struct lim { static T* max() { return nullptr; } }; }
+struct Plain { static long size() { return 1; } };
+template <class T> struct Base { static T b() { return T(); } };
+template <class T> struct Der : Base<T> {};
+template <class T> struct Box { static int n; };
+template <class T> int Box<T>::n = 0;
+template <class T> struct Sz { static int get() { return sizeof(T); } };
+
+template <class T> int a() { return same<decltype(lim<T>::max()), T>::value ? 42 : 1; }
+template <class T> int a2() { return same<decltype(lim<T>::max()), T*>::value ? 1 : 42; }
+template <class T> int b() { return sizeof(same<decltype(lim<T>::max()), T>); }
+template <class T> int c() { return Sz<decltype(ov<T>::f('c'))>::get() == sizeof(T*) ? 42 : 1; }
+template <class T> int c2() { return Sz<decltype(ov<T>::f(1))>::get(); }
+template <class T> int d() { return same<decltype(ns::lim<T>::max()), T*>::value ? 42 : 1; }
+template <class T> int e() { return same<decltype(Der<T>::b()), T>::value ? 42 : 1; }
+template <class T> int f() { Box<decltype(lim<T>::max())>::n += 3; return Box<T>::n; }
+template <class T> int g() { return same<decltype(ov<T>::g(T())), T>::value ? 42 : 1; }
+template <class T> struct K { static constexpr bool v = same<decltype(lim<T>::max()), T>::value; };
+template <class T> int h() { return K<T>::v ? 42 : 1; }
+template <class T> int i() { return same<decltype(Plain::size()), long>::value + sizeof(T) * 0; }
+
+int main() {
+    if (a<float>() != 42 || a<short*>() != 42) return 50;
+    if (a2<char>() != 42) return 51;
+    if (b<double>() != 1) return 52;
+    if (c<short>() != 42) return 53;
+    if (c2<char>() != 1) return 54;
+    if (d<int>() != 42) return 55;
+    if (e<unsigned>() != 42) return 56;
+    if (f<long>() != 3) return 57;
+    if (g<unsigned char>() != 42) return 58;
+    if (h<signed char>() != 42) return 59;
+    if (i<int>() != 1) return 60;
+    return 42;
+}
