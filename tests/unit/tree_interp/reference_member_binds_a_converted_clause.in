@@ -1,0 +1,58 @@
+// [dcl.init.aggr]/4.2 with [dcl.init.ref]/5: a clause for a reference member
+// that is not of the member's class makes an object by a converting constructor
+// or a conversion function, and the reference binds it. It lives as long as the
+// aggregate where that is a declared object, else until the full-expression ends.
+#include <initializer_list>
+int alive;
+struct S {
+    int v;
+    S(int x) : v(x) { ++alive; }
+    S(const S& o) : v(o.v + 100) { ++alive; }
+    ~S() { --alive; v = -1; }
+};
+struct D : S { D() : S(9) {} };
+struct Q { operator S() const { return S(11); } operator int() const { return 12; } };
+S gs(77);
+struct QR { operator S&() const { return gs; } };
+struct R { const S& s; int k; };
+struct RR { S&& s; };
+struct RL { S& s; };
+struct RI { const int& i; };
+struct RN { R r; int z; };
+struct RE { const S& s = 7; int k = 1; };
+struct A0 { S f0; std::initializer_list<S> f1; const S& f2; };
+int by_value(R r) { return r.s.v * 10 + r.k; }
+int by_ref(const R& r) { return r.s.v * 10 + r.k; }
+
+int main() {
+    { R r{4, 5}; if (r.s.v != 4 || r.k != 5 || alive != 2) return 50; }
+    if (alive != 1) return 51;
+    { R r = {.s = 4, .k = 5}; if (r.s.v != 4 || alive != 2) return 52; }
+    if (R{6, 7}.s.v != 6 || alive != 2) return 53;
+    { RR r{8}; r.s.v++; if (r.s.v != 9) return 54; }
+    { R r[2] = {{1, 2}, {3, 4}}; if (r[0].s.v != 1 || r[1].s.v != 3 || alive != 3) return 55; }
+    { R r[2] = {1, 2, 3, 4}; if (r[0].s.v != 1 || r[1].s.v != 3 || alive != 3) return 56; }
+    { R* p = new R{1, 2}; if (p->k != 2 || alive != 1) return 57; delete p; }
+    { S s(2); R r{s, 2}; if (&r.s != &s || alive != 2) return 58; }
+    { D d; R r{d, 2}; if (&r.s != &d || alive != 2) return 59; }
+    { Q q; R r{q, 2}; if (r.s.v != 11 || alive != 2) return 60; }
+    { R r{Q(), 2}; if (r.s.v != 11 || alive != 2) return 61; }
+    { QR q; R r{q, 2}; if (&r.s != &gs || alive != 1) return 62; }
+    { QR q; RL r{q}; if (&r.s != &gs || alive != 1) return 63; }
+    { RI r{Q()}; if (r.i != 12) return 64; }
+    { RN r{{4, 5}, 6}; if (r.r.s.v != 4 || r.z != 6 || alive != 2) return 65; }
+    { RN r{4, 5, 6}; if (r.r.s.v != 4 || r.z != 6 || alive != 2) return 66; }
+    { RE r{}; if (r.s.v != 7 || r.k != 1 || alive != 2) return 67; }
+    { RE r{5}; if (r.s.v != 5 || r.k != 1 || alive != 2) return 68; }
+    { const R& r = {4, 5}; if (r.s.v != 4 || r.k != 5 || alive != 2) return 69; }
+    if (by_value({4, 5}) != 45) return 70;
+    if (alive != 1) return 76;
+    if (by_ref({4, 5}) != 45) return 71;
+    A0{1, {1}, 1};
+    if (alive != 1) return 72;
+    [] { A0{1, {1}, 1}; }();
+    if (alive != 1) return 73;
+    if (A0{1, {2, 3}, 4}.f2.v != 4) return 74;
+    { static R r{4, 5}; if (r.s.v != 4 || alive != 2) return 75; }
+    return 42;
+}

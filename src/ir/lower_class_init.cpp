@@ -848,7 +848,27 @@ void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std:
 // Contract in lower_internal.h.
 IrNodePtr Lowerer::bind_reference_member(const Node& init, TypePtr ref_t, const Node* decl_type) {
     IrNodePtr value = reference_list_temporary(init, ref_t, decl_type, init);
-    if (!value) value = lower_expr(init);
+    if (!value) {
+        value = lower_expr(init);
+        // `R{4}` with `const S& s;` and `S(int)`: the reference binds an `S`
+        // made from the clause ([dcl.init.ref]/5.4.1).
+        // Or by a conversion function of the clause's class; one that returns a
+        // reference is `bind_ref`'s, which binds its result (/5.1.2).
+        TypePtr from = value ? value->type : nullptr;
+        if (from && from->kind == TypeKind::Reference) from = from->pointee;
+        const auto returns_ref = [](const Function* f) {
+            return f->return_type && f->return_type->kind == TypeKind::Reference;
+        };
+        if (ref_t && from && from->kind == TypeKind::Struct && from->class_def) {
+            const std::vector<Function*> fns =
+                callable_select::conversion_functions_in_hierarchy(from->class_def);
+            if (std::none_of(fns.begin(), fns.end(), returns_ref))
+                value = convert_class_to_class(std::move(value), ref_t->pointee, init);
+        }
+        if (value && value->kind != IrKind::Placeholder)
+            maybe_convert_arg_via_ctor(value, ref_t, init, /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true);
+    }
     return bind_ref(std::move(value), ref_t, init, RefBind::Initialise, decl_type);
 }
 
