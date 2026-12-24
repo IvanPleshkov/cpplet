@@ -519,6 +519,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // most-derived class per [class.base.init]/13.
         call->ctor_subobject_call = true;
         call->children.push_back(build_base_addr(base, base_slot, src));
+        build_deferred_brace_args(arg_irs, arg_asts, *base_ctor);
         for (std::size_t i = 0; i < arg_irs.size(); ++i) {
             TypePtr pt = nullptr;
             const std::size_t pidx = i + 1;
@@ -707,6 +708,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             && args_n.kind != NodeKind::InitList) return true;
         for (const auto& ac : args_n.children) {
             if (!ac) continue;
+            if (is_deferred_brace_arg(*ac)) {   // `: B{{}}`
+                arg_types.push_back(nullptr);
+                arg_asts.push_back(ac.get());
+                arg_irs.push_back(nullptr);
+                continue;
+            }
             IrNodePtr ir = lower_expr(*ac);
             if (!ir) return false;
             // d08 — the argument-type convention every `select_init_ctor`
@@ -1319,6 +1326,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 this_ref->var_ref = this_param;
                 this_ref->type = this_param->type;
                 call->children.push_back(std::move(this_ref));
+                build_deferred_brace_args(arg_irs, arg_asts, *target);
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
                     TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;
@@ -2159,6 +2167,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             bool args_ok = true;
             for (const auto& ac : args_n.children) {
                 if (!ac) continue;
+                if (is_deferred_brace_arg(*ac)) {   // `: s{{}}`
+                    arg_types.push_back(nullptr);
+                    arg_asts.push_back(ac.get());
+                    arg_irs.push_back(nullptr);
+                    continue;
+                }
                 IrNodePtr ir = lower_expr(*ac);
                 if (!ir) { args_ok = false; break; }
                 arg_types.push_back(

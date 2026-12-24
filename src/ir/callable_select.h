@@ -695,10 +695,11 @@ std::size_t count_member_using_decls(
 // an `Unknown` scalar clause never makes the aggregate slot viable.
 // BracedList (#3034): the one element is itself a braced-init-list
 // (`{{1, 2}}`), which has no type. UnscopedEnum (#3034): an enumerator
-// of an unscoped enumeration (the IR types it as a plain Int).
+// of an unscoped enumeration (the IR types it as a plain Int). NoElement:
+// the argument is `{}`.
 enum class Brace1Elem : signed char {
     Unknown = 0, Arithmetic = 1, PlainPointer = 2, BracedList = 3,
-    UnscopedEnum = 4
+    UnscopedEnum = 4, NoElement = 5
 };
 bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
                                         const Variable& pv,
@@ -733,6 +734,10 @@ bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
 // `brace1_elems` (#2631 r2) is, laid out like the brace counts, what the
 // spelling of a ONE-element list's clause proves (`brace1_aggregate_
 // initialises_param`); omitted or shorter means `Unknown` everywhere.
+//
+// `list_of_one_list`: the arguments are the one element of `S x{{a, b}}`,
+// itself a list. The parameter of the copy or move constructor would need a
+// user-defined conversion and is no candidate ([over.best.ics.general]/4).
 Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
@@ -746,7 +751,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const BindingVeto* veto = nullptr,
                                     bool* ambiguous = nullptr,
                                     const std::vector<Brace1Elem>*
-                                        brace1_elems = nullptr);
+                                        brace1_elems = nullptr,
+                                    bool list_of_one_list = false);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

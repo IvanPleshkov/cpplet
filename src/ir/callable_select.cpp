@@ -2905,6 +2905,20 @@ static bool il_param_elem_spelled_arithmetic(const Variable& pv) {
         && a->keyword_id != KeywordId::Auto;
 }
 
+// `{}` against a parameter ([over.ics.list]): a scalar takes it by the
+// identity conversion (/10.2), a class by a user-defined one (/7, /8), and
+// of those the parameter of the copy or move constructor of `cls` is no
+// candidate for `S x{{}}` at all ([over.best.ics.general]/4): `S(int = 7)`
+// is `S(0)` there. -2: not this case.
+static int empty_list_score(const Class* cls, const Variable& pv,
+                            bool only_argument) {
+    TypePtr t = pv.type;
+    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (!t) return -2;
+    if (t->kind != TypeKind::Struct) return 3;
+    return only_argument && t->class_def == cls ? 1 : 2;
+}
+
 static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
                                          const Variable& pv,
                                          TypePtr elem_type,
@@ -2964,7 +2978,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                             const std::vector<bool>* arg_is_const,
                             const BindingVeto* veto,
                             bool* ambiguous_out,
-                            const std::vector<Brace1Elem>* brace1_elems) {
+                            const std::vector<Brace1Elem>* brace1_elems,
+                            bool list_of_one_list) {
     if (ambiguous_out) *ambiguous_out = false;
     Function* best = nullptr;
     int best_score = -1;
@@ -3020,6 +3035,12 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // a non-ctor path, and the local was stored as a scalar
         // FloatConst (CB-46).
         if (!ctor_accepts_arity(*m, arg_types.size())) continue;
+        if (list_of_one_list && m->params.size() >= 2 && m->params[1]
+            && m->params[1]->type) {
+            TypePtr pt = m->params[1]->type;
+            if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+            if (pt && pt->class_def == cls) continue;
+        }
         if (arg_types.size() == 1 && m->inherited_from
             && inherited_ctor_excluded_for_one_argument(*m, cls)) {
             continue;
@@ -3092,7 +3113,15 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                           brace1_elems && i < brace1_elems->size()
                               ? (*brace1_elems)[i] : Brace1Elem::Unknown)
                     : -2;
+            const int empty =
+                !arg_types[i] && brace1_elems && i < brace1_elems->size()
+                        && (*brace1_elems)[i] == Brace1Elem::NoElement
+                        && i + 1 < m->params.size() && m->params[i + 1]
+                    ? empty_list_score(cls, *m->params[i + 1],
+                                       arg_types.size() == 1)
+                    : -2;
             int s = il1 != -2 ? il1
+                : empty != -2 ? empty
                 : brace1_aggr
                 ? (allow_udc ? 0 : 1)
                       + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)

@@ -2223,6 +2223,8 @@ std::vector<bool> Lowerer::arg_constness(
 // the safe answer (the pre-#2631 element scoring).
 callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
     using callable_select::Brace1Elem;
+    if (arg && arg->kind == NodeKind::InitList && arg->children.empty())
+        return Brace1Elem::NoElement;
     if (!arg || arg->kind != NodeKind::InitList
         || arg->children.empty() || !arg->children[0]) {
         return Brace1Elem::Unknown;
@@ -7249,7 +7251,9 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     bool tied = false;   // #2593
     out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
-        brace_elems, /*arg_is_const=*/nullptr, veto, &tied, brace1_kinds);
+        brace_elems, /*arg_is_const=*/nullptr, veto, &tied, brace1_kinds,
+        /*list_of_one_list=*/args_holder.kind == NodeKind::InitList
+            && brace_elems && brace_elems->size() == 1 && (*brace_elems)[0] > 1);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the

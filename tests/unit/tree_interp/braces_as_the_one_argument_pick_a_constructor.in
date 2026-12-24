@@ -1,0 +1,107 @@
+// [over.ics.list]/7, /8, /10 and [over.best.ics.general]/4: what `{}` and
+// `{a, b}` are worth as the argument of a constructor, in every place where a
+// constructor is chosen: a declaration, `new`, a cast, an argument, and the
+// mem-initializer of a member, of a base and of the class itself.
+struct P { int a, b; };
+struct Q { int q = 9; };
+
+int made, ended;
+struct S {
+    int v;
+    S(int x = 70) : v(x) { ++made; }
+    S(const S& o) : v(o.v + 1000) { ++made; }
+    ~S() { ++ended; }
+};
+struct D { S s; D() : s{{}} {} D(int) : s({}) {} D(int, int) : s{{5}} {} };
+struct B : S { B() : S{{}} {} B(int) : S({}) {} };
+
+struct U {
+    int k;
+    U() : k(1) {}
+    U(int x) : k(10 + x) {}
+    U(int a, int b) : k(a + b) {}
+    U(const U& o) : k(o.k + 1000) {}
+};
+struct T { int k; T(int* p) : k(p ? 1 : 2) {} T(const T&) = default; };
+struct N {
+    int k;
+    N(Q q, int j) : k(q.q + j) {}
+    N(Q q) : k(q.q * 2) {}
+    N(const N&) = default;
+};
+struct M {
+    U u; N n; T t;
+    M() : u{{}}, n{{}}, t{{}} {}
+    M(int) : u({}), n({}, {}), t({}) {}
+    M(int, int) : u{{}, 5}, n{{}, 6}, t{nullptr} {}
+};
+
+struct V {
+    int n;
+    V(P p, int k = 1) : n(p.a + p.b * 10 + k * 100) {}
+    V(const V&) = default;
+};
+struct F { V v; F() : v{{1, 2}} {} F(int) : v({1, 2}, 3) {} F(int, int) : v{{}, 4} {} };
+struct W : V {
+    W() : V{{1, 2}} {}
+    W(int) : V({1, 2}, 3) {}
+    W(int, int) : W{} {}
+    W(long, P p) : V(p) {}
+    W(char) : W{1L, {4, 5}} {}
+};
+
+int fu(U u) { return u.k; }
+int fn(const N& n) { return n.k; }
+
+int main() {
+    { D d;       if (d.s.v != 0 || made != 1) return 50; }
+    if (ended != 1) return 51;
+    { D d(1);    if (d.s.v != 0 || made != 2) return 52; }
+    { D d(1, 2); if (d.s.v != 5 || made != 3) return 53; }
+    { B b;       if (b.v != 0 || made != 4) return 54; }
+    { B b(1);    if (b.v != 0 || made != 5) return 55; }
+    { S x{{}};   if (x.v != 0 || made != 6) return 56; }
+    { S x({});   if (x.v != 0 || made != 7) return 57; }
+    { S* p = new S{{}}; if (p->v != 0 || made != 8) return 58; delete p; }
+    { S x = S{{}}; if (x.v != 0 || made != 9) return 59; }
+    if (ended != 9) return 60;
+
+    { M m;       if (m.u.k != 10 || m.n.k != 18 || m.t.k != 2) return 61; }
+    { M m(1);    if (m.u.k != 10 || m.n.k != 9 || m.t.k != 2) return 62; }
+    { M m(1, 2); if (m.u.k != 5 || m.n.k != 15 || m.t.k != 2) return 63; }
+    U u1{{}}, u2({}), u3{}, u4 = {{}}, u5 = U({}), u6{{}, {}};
+    if (u1.k != 10) return 64;
+    if (u2.k != 10) return 65;
+    if (u3.k != 1) return 66;
+    if (u4.k != 10) return 67;
+    if (u5.k != 10) return 68;
+    if (u6.k != 0) return 69;
+    U* p = new U({});
+    if (p->k != 10) return 70;
+    delete p;
+    N n1{{}}, n2({}, 3);
+    if (n1.k != 18 || n2.k != 12) return 71;
+    T t1{{}}, t2({});
+    if (t1.k != 2 || t2.k != 2) return 72;
+    if (fu({}) != 1) return 73;
+    if (fu({{}}) != 10) return 74;
+    if (fn({{}}) != 18) return 75;
+    if (fn({{}, 1}) != 10) return 76;
+
+    if (F().v.n != 121) return 77;
+    if (F(1).v.n != 321) return 78;
+    if (F(1, 2).v.n != 400) return 79;
+    if (W().n != 121) return 80;
+    if (W(1).n != 321) return 81;
+    if (W(1, 2).n != 121) return 82;
+    if (W('a').n != 154) return 83;
+    V v{{1, 2}};
+    if (v.n != 121) return 84;
+    V w = {{1, 2}};
+    if (w.n != 121) return 85;
+    V* q = new V{{1, 2}};
+    if (q->n != 121) return 86;
+    delete q;
+    if (V{{1, 2}}.n != 121) return 87;
+    return 42;
+}
