@@ -423,6 +423,13 @@ void Lowerer::stamp_aggregate_verdicts() {
         if (d->ast_node->kind != NodeKind::ClassDecl) continue;
         auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
         if (it == class_ast_to_ir_.end()) continue;
+        // An instance has a second Declaration with this node, its injected-class-name,
+        // which has no bases: `DV` of `DV<int>` would answer for a class without the
+        // virtual functions and the constructors `DV<int>` has from its base.
+        const Scope* const own = st_.scope_for(d->ast_node);
+        if (own && own->owning_decl && own->owning_decl != d.get()
+            && own->owning_decl->ast_node == d->ast_node)
+            continue;
         it->second->aggregate_verdict = static_cast<signed char>(
             semantics::classify_aggregate(d.get()));
         // #785 / #2300 T4 review B1 — the declaration facts the ABI's
@@ -6003,6 +6010,16 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
                     base = b;
                     break;
                 }
+            }
+        } else if (renamed && !marked) {
+            // An alias in `c` itself (`using Base = BS; using Base::BS;`): the scope of `c`
+            // holds the constructors under the name `BS`, so its target is not found as a
+            // type there. The one base whose injected-class-name is meant.
+            for (Class* b : c->bases) {
+                if (!b || injected_name(*b) == qual_name->text) return nullptr;
+                if (injected_name(*b) != nm->text) continue;
+                if (base) return nullptr;
+                base = b;
             }
         }
     }

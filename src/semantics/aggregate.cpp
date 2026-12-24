@@ -72,6 +72,32 @@ bool template_wraps_ctor(const Node& template_decl) {
     return inner && is_ctor_node(*inner);
 }
 
+bool inherits_constructors(const Declaration& cls, const Node& using_decl) {
+    if (ast_helpers::using_names_constructors(using_decl)) return true;
+    if (using_decl.kind != NodeKind::UsingDecl || using_decl.keyword_id == KeywordId::Enum
+        || using_decl.children.empty() || !using_decl.children[0])
+        return false;
+    const Node& path = *using_decl.children[0];
+    if (path.kind != NodeKind::QualifiedName || path.children.size() < 2) return false;
+    const Node* last = path.children.back().get();
+    const Node* qualifier = path.children[path.children.size() - 2].get();
+    if (!last || last->kind != NodeKind::NameRef || !qualifier
+        || qualifier->kind != NodeKind::NameRef)
+        return false;
+    bool names_base = false;
+    for (const Declaration* base : cls.bases) {
+        if (!base) continue;
+        std::string_view leaf = base->name;   // `n::A<int>`
+        leaf = leaf.substr(0, leaf.find('<'));
+        if (const std::size_t colons = leaf.rfind("::"); colons != std::string_view::npos)
+            leaf.remove_prefix(colons + 2);
+        // `using A::B;` with the bases A and B names the type B of A.
+        if (leaf == qualifier->text) return false;
+        if (leaf == last->text) names_base = true;
+    }
+    return names_base;
+}
+
 const Node* class_body_of(const Declaration* d) {
     if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
     if (d->ast_node->kind != NodeKind::ClassDecl) return nullptr;
@@ -148,9 +174,12 @@ namespace {
 // into the fields member-wise and the constructor never ran. The
 // `__is_aggregate` facts walk (intrinsics.cpp `collect_decl_facts`)
 // always opened the wrapper; this is the same reading.
-bool has_no_declared_ctor(const Node& class_body) {
+bool has_no_declared_ctor(const Declaration& d, const Node& class_body) {
     for (const auto& c : class_body.children) {
         const Node* probe = peel_member(c.get());
+        // `using Ts::Ts...;` of a pattern.
+        if (probe && probe->kind == NodeKind::PackExpansion && !probe->children.empty())
+            probe = probe->children[0].get();
         if (!probe) continue;
         if (probe->kind == NodeKind::TemplateDecl) {
             if (template_wraps_ctor(*probe)) return false;
@@ -158,7 +187,7 @@ bool has_no_declared_ctor(const Node& class_body) {
         }
         if (is_ctor_node(*probe)) return false;
         // An inherited constructor counts as well ([dcl.init.aggr]/1.1).
-        if (ast_helpers::using_names_constructors(*probe)) return false;
+        if (inherits_constructors(d, *probe)) return false;
     }
     return true;
 }
@@ -251,7 +280,7 @@ AggregateVerdict classify_aggregate(const Declaration* d) {
     // trait arm always answered; an incomplete type cannot be
     // brace-initialised downstream anyway.
     if (!body) return AggregateVerdict::Aggregate;
-    if (!has_no_declared_ctor(*body)) return AggregateVerdict::DeclaredCtor;
+    if (!has_no_declared_ctor(*d, *body)) return AggregateVerdict::DeclaredCtor;
     if (has_nonpublic_data_member(*body)) {
         return AggregateVerdict::NonPublicData;
     }

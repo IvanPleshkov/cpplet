@@ -46,6 +46,12 @@ bool is_ctor_node(const Node& n);
 // validator both ask it.
 bool template_wraps_ctor(const Node& template_decl);
 
+// Does the member `using_decl` of the class `cls` inherit constructors? Either the parser says
+// so (`using A::A;`, ast_helpers::using_names_constructors) or the last name is the
+// injected-class-name of a base that the qualifier names by an alias ([class.qual]/2.1:
+// `using str = BS<int>; struct A : str { using str::BS; };`).
+bool inherits_constructors(const Declaration& cls, const Node& using_decl);
+
 // The ClassBody AST node of a class Declaration, or null (forward
 // declaration, non-class, no AST).
 const Node* class_body_of(const Declaration* d);

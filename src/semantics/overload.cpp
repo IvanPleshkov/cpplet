@@ -6336,7 +6336,7 @@ bool add_inherited_constructors(std::vector<const Declaration*>& out,
     if (!node) return true;
     bool complete = true;
     for (const auto& member : node->children) {
-        if (!member || !ast_helpers::using_names_constructors(*member)) continue;
+        if (!member || !semantics::inherits_constructors(cls, *member)) continue;
         const Declaration* base =
             depth < 16 ? inherited_ctor_base_class(cls, *member, body, st) : nullptr;
         if (!base) {
