@@ -1753,8 +1753,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 const bool of_namespace = d->owning_scope && !node.is_global_qualified
                     && (d->owning_scope->kind == ScopeKind::Namespace
                         || d->owning_scope->kind == ScopeKind::Global);
-                if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
-                    && !node.is_elaborated_type) {
+                // A member of a class around the one with the base is hidden as well.
+                bool of_outer_class = false;
+                if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
+                    for (const Scope* s = here; s && !of_outer_class; s = s->parent)
+                        of_outer_class = s == d->owning_scope;
+                if ((of_namespace || of_outer_class) && !d->is_dependent
+                    && !wrong_scope_for_this_name && !node.is_elaborated_type) {
                     // #3257 — a type of a base that has no instance yet.
                     if (NodePtr base = uninstantiated_base_hiding(st, here, *d, node.text)) {
                         node = std::move(*member_of_class(std::move(base), node));

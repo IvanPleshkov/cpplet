@@ -1,0 +1,45 @@
+// #3257 - a type of a base that has no instance yet hides the type of that name
+// of a class around the derived one; a type of the class itself comes first.
+template <class C> struct TT {
+    struct It { int g = 2; };
+    using V = int;
+    template <class T> struct Tm { int g = 2; };
+};
+struct Ou {
+    struct It { int g = 7; };
+    using V = char;
+    template <class T> struct Tm { int g = 7; };
+    struct A : TT<char> {
+        It i;
+        Tm<int> t;
+        V v;
+        int f() { It x; return x.g; }
+        int out(It x);
+        Ou::It o;
+        struct In { It i; };
+    };
+    struct Own : TT<char> { struct It { int g = 5; }; It i; };
+    struct Sib { It i; };
+    template <class T> struct Dep : TT<T> { It i; int s() { return sizeof(V); } };
+    struct Third : A { It i; };
+    It j;
+    V v;
+};
+int Ou::A::out(It x) { It y; return x.g * 10 + y.g; }
+template <class Q> struct Ot {
+    struct It { int g = 7; };
+    struct A : TT<char> { It i; };
+    It j;
+};
+int main() {
+    Ou::A a;
+    if (a.i.g != 2 || a.t.g != 2 || a.f() != 2 || sizeof(a.v) != sizeof(int)) return 50;
+    if (a.out({}) != 22) return 51;
+    if (a.o.g != 7 || Ou::A::In{}.i.g != 2) return 52;
+    if (Ou::Own{}.i.g != 5 || Ou::Sib{}.i.g != 7) return 53;
+    if (Ou::Dep<int>{}.i.g != 7 || Ou::Dep<int>{}.s() != 1) return 54;
+    if (Ou::Third{}.i.g != 2) return 55;
+    if (Ou{}.j.g != 7 || sizeof(Ou{}.v) != 1) return 56;
+    if (Ot<int>::A{}.i.g != 2 || Ot<int>{}.j.g != 7) return 57;
+    return 42;
+}
