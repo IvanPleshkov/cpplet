@@ -7315,21 +7315,24 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
                                                               st.instance_registry())) : t;
     };
     const Node* const t = peeled(&arg_type, scope);
-    // An object of a class at a parameter that is of none, with no conversion
-    // function to be called for it.
-    if (const Declaration* from = rank == kRankIncompat || !t ? nullptr
-            : class_decl_for_type(*t, st, scope, st.instance_registry());
-        from && (!from->ast_node || from->ast_node->kind != NodeKind::EnumDecl)) {
-        const Node* const to = peeled(&param, param_scope ? param_scope : scope);
-        return to && (to->kind == NodeKind::PointerType || to->kind == NodeKind::MemberPointerType
-                      || (to->kind == NodeKind::BuiltinType && to->keyword_id != KeywordId::Auto)
-                      || names_nullptr_type(*to, st, param_scope ? param_scope : scope))
-            && object_has_no_conversion_function(*from, (top_cv_quals(arg_type) & kCvConst) != 0, st)
-            ? kRankIncompat : rank;
+    if (!t) return rank;
+    const Scope* const at = param_scope ? param_scope : scope;
+    if (t->kind != NodeKind::PointerType && t->kind != NodeKind::ArrayType
+        && t->kind != NodeKind::FunctionType && t->kind != NodeKind::BuiltinType
+        && !enum_decl_of_type_node(t, false, st, scope)) {
+        // An object of a class at a parameter that is of none, with no conversion function to be
+        // called for it. The parameter is read first: to find the class of an argument may ask for
+        // an instance, and an operator template of another class is a candidate of every operator.
+        if (rank == kRankIncompat) return rank;
+        const Node* const to = peeled(&param, at);
+        if (!to || (to->kind != NodeKind::PointerType && to->kind != NodeKind::MemberPointerType
+                    && (to->kind != NodeKind::BuiltinType || to->keyword_id == KeywordId::Auto)
+                    && !names_nullptr_type(*to, st, at))) return rank;
+        const Declaration* const from = class_decl_for_type(*t, st, scope, st.instance_registry());
+        return from && (!from->ast_node || from->ast_node->kind != NodeKind::EnumDecl)
+                       && object_has_no_conversion_function(
+                           *from, (top_cv_quals(arg_type) & kCvConst) != 0, st) ? kRankIncompat : rank;
     }
-    if (!t || (t->kind != NodeKind::PointerType && t->kind != NodeKind::ArrayType
-               && t->kind != NodeKind::FunctionType && t->kind != NodeKind::BuiltinType
-               && !enum_decl_of_type_node(t, false, st, scope))) return rank;
     const StandardSequence s =
         standard_sequence(arg, arg_type, category, param, st, scope, param_scope);
     if (s.state == StandardSequence::State::NotViable) return kRankIncompat;

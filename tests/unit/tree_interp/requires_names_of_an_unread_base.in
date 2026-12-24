@@ -1,0 +1,29 @@
+// [class.access.base]: the members of a base that is not public are no public members of the
+// class, also when the base is not one plain class: a specialization, a template parameter, a
+// member of one, or a class with bases of its own.
+template <class T> concept HasB = requires { typename T::b_t; };
+template <class T> concept MemN = requires(T t) { t.n; };
+
+struct Base { using b_t = int; int n = 1; };
+struct Deep : Base { };
+template <class T> struct BaseT { using b_t = T; int n = 1; };
+template <class T> struct Holder { struct In { using b_t = T; int n = 1; }; };
+
+struct Far : private Deep { };
+struct FarPub : Deep { };
+template <class T> struct PrivT : private BaseT<T> { };
+template <class T> struct PubT : BaseT<T> { };
+template <class T> struct PrivOf : private T { };
+template <class T> class DefOf : T { };
+template <class T> struct PubOf : T { };
+template <class T> struct PrivIn : private Holder<T>::In { };
+
+int main() {
+    if (HasB<Far> || MemN<Far> || !HasB<FarPub> || !MemN<FarPub>) return 50;
+    if (HasB<PrivT<int>> || MemN<PrivT<int>> || !HasB<PubT<int>> || !MemN<PubT<int>>) return 51;
+    if (HasB<PrivOf<Base>> || MemN<PrivOf<Base>>) return 52;
+    if (HasB<DefOf<Base>> || MemN<DefOf<Base>>) return 53;
+    if (!HasB<PubOf<Base>> || !MemN<PubOf<Base>>) return 54;
+    if (HasB<PrivIn<int>> || MemN<PrivIn<int>>) return 55;
+    return 42;
+}

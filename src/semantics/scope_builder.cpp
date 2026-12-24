@@ -2628,6 +2628,28 @@ Declaration* class_named_by_alias(SymbolTable& st, const Node& written, Scope* a
     return d->ast_node->kind == NodeKind::ClassDecl && d->introduced_scope ? d : nullptr;
 }
 
+// `struct D : private B`: the members of `B` are not public members of `D`. `cls.bases` has a
+// slot for every base specifier.
+void note_members_of_non_public_bases(SymbolTable& st, const Node& sd, const Declaration& cls) {
+    std::size_t slot = 0;
+    const auto one = [&](const Node& spec) {
+        const Declaration* const base = slot < cls.bases.size() ? cls.bases[slot] : nullptr;
+        ++slot;
+        const bool written = spec.keyword_id == KeywordId::Private || spec.keyword_id == KeywordId::Protected;
+        if (!written && (sd.keyword_id != KeywordId::Class || spec.keyword_id == KeywordId::Public)) return;
+        const Scope* const members = base && !base->is_template && base->bases.empty()
+            ? base->introduced_scope : nullptr;
+        if (!members || members->kind != ScopeKind::Class) return st.note_unread_non_public_base();
+        for (const auto& [name, _] : members->by_name) st.note_non_public_member(name);
+    };
+    for (const NodePtr& c : sd.children) {
+        if (c->kind == NodeKind::BaseSpec) one(*c);
+        if (c->kind == NodeKind::BaseSpecList)
+            for (const NodePtr& b : c->children)
+                if (b->kind == NodeKind::BaseSpec) one(*b);
+    }
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -2925,6 +2947,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     // member's visit. Default access mirrors the class-key:
     // `struct` / `union` start at public, `class` at private — per
     // [class.access.general].
+    note_members_of_non_public_bases(st, sd, *decl);
     Declaration::Access current_access = Declaration::Access::Public;
     if (sd.keyword_id == KeywordId::Class) {
         current_access = Declaration::Access::Private;
@@ -2964,6 +2987,12 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                     registration_target->children.back().get();
             }
             visit(st, *member, class_scope);
+            // `using B::f;`, read by `using_declaration_access`.
+            if (current_access != Declaration::Access::Public && member->kind == NodeKind::UsingDecl
+                && !member->children.empty() && member->children[0] && !member->children[0]->children.empty()) {
+                const Node* const leaf = member->children[0]->children.back().get();
+                if (leaf && !leaf->text.empty()) st.note_non_public_member(leaf->text);
+            }
             if (current_access != Declaration::Access::Unspecified
                 && registration_target) {
                 // An unscoped enumeration's enumerators are members too.
@@ -2985,6 +3014,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                                 && d->template_decl_node
                                        == registration_target)) {
                             d->access = current_access;
+                            if (current_access != Declaration::Access::Public) st.note_non_public_member(d->name);
                         }
                     }
                 }

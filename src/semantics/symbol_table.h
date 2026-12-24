@@ -446,6 +446,15 @@ public:
     // `C&` is no proof of a non-const referent.
     std::unordered_set<const Node*> deduced_returns;
 
+    // The names that some class of the program declares `private` or `protected`, itself or by a
+    // using-declaration, or inherits through a base that is not public: a member of any other
+    // name is accessible everywhere. Only ever grows; written by `register_class_decl`'s walk.
+    void note_non_public_member(std::string_view name) { non_public_names_.insert(name); }
+    void note_unread_non_public_base() { unread_non_public_base_ = true; }
+    bool may_be_inaccessible(std::string_view name) const {
+        return !name.empty() && (unread_non_public_base_ || non_public_names_.count(name) != 0);
+    }
+
     // The variable templates a specialisation of which is used as an object
     // somewhere (`&v<int>`, `const int& r = v<int>;`): their TemplateDecls, and
     // the names of those declared in a class or named by a head not looked up.
@@ -460,6 +469,9 @@ public:
     // while the number of instances stays the same.
     std::unordered_map<std::string, NodePtr> reduced_alias_ids;
     std::size_t reduced_alias_ids_instances = 0;
+    // The same for `class_for_access` (constraint.cpp), by the scope and the structure of the type.
+    std::unordered_map<std::string, const Declaration*> classes_for_access;
+    std::size_t classes_for_access_instances = 0;
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless
@@ -524,6 +536,8 @@ private:
     // grows. The set keys reference the same storage.
     std::vector<std::unique_ptr<std::string>> interned_storage_;
     std::unordered_set<std::string_view> interned_set_;
+    std::unordered_set<std::string_view> non_public_names_;
+    bool unread_non_public_base_ = false;
     // Specialisations are kept in a side table so name lookup never
     // surfaces them — only paths going through the primary template
     // (which IS in the scope by_name map) reach them.

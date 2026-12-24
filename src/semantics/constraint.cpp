@@ -1323,9 +1323,28 @@ const Declaration* class_for_access(const Node& type, SymbolTable& st, const Sco
     const Node* t = &type;
     while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType))
         t = t->children.empty() ? nullptr : t->children[0].get();
-    const Declaration* const d = t ? class_instance_for_type(*t, st, scope, st.instance_registry()) : nullptr;
-    return class_body(d) || (d && d->is_template && st.specializations_of(d).empty()
-                             && members_scope(d)) ? d : nullptr;
+    if (!t) return nullptr;
+    // `remove_cv_t<I>::reference` is asked of one `I` by every candidate it is a parameter of.
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::string key;
+    if (registry && t->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*t)) {
+        if (st.classes_for_access_instances != registry->entries().size()) {
+            st.classes_for_access.clear();
+            st.classes_for_access_instances = registry->entries().size();
+        }
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(scope)) + ':' + std::to_string(t->tu_index) + ':';
+        semantics::append_structural_key(*t, key);
+        if (const auto known = st.classes_for_access.find(key); known != st.classes_for_access.end())
+            return known->second;
+    }
+    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
+    const Declaration* const d = class_instance_for_type(*t, st, scope, registry);
+    const Declaration* const cls = class_body(d) || (d && d->is_template && st.specializations_of(d).empty()
+                                                     && members_scope(d)) ? d : nullptr;
+    if (!key.empty() && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
+        && st.classes_for_access_instances == registry->entries().size())
+        st.classes_for_access.emplace(std::move(key), cls);
+    return cls;
 }
 
 bool all_provably_inaccessible(const Declaration& naming, const Node& name, SymbolTable& st,
@@ -1345,7 +1364,7 @@ bool member_access_provably_inaccessible(const Node& e, SymbolTable& st, const S
         || !e.children[1] || tree_has_dependent_name_ref(*e.children[0])) return false;
     const Node* name = e.children[1].get();
     if (name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
-    if (!name || name->kind != NodeKind::NameRef || name->text.empty()) return false;
+    if (!name || name->kind != NodeKind::NameRef || !st.may_be_inaccessible(name->text)) return false;
     UnevaluatedOperandScope unevaluated(scope);
     const NodePtr type = infer_operand_type(*e.children[0], st, scope, st.instance_registry());
     const Node* object = type.get();
@@ -4324,6 +4343,18 @@ static bool has_only_public_members(const Declaration* d, SymbolTable& st, int d
     });
 }
 
+// No class of the program declares or inherits a member of such a name that is not public: the
+// class before the `::` need not be found, which may ask for an instance.
+static bool may_name_an_inaccessible_member(const Node& name, const SymbolTable& st) {
+    if (name.kind != NodeKind::QualifiedName) return true;
+    for (std::size_t i = 1; i < name.children.size(); ++i) {
+        const Node* leaf = name.children[i].get();
+        if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty()) leaf = leaf->children[0].get();
+        if (leaf && leaf->kind == NodeKind::NameRef && st.may_be_inaccessible(leaf->text)) return true;
+    }
+    return false;
+}
+
 bool names_a_public_member(const Node& name, SymbolTable& st) {
     return name.kind == NodeKind::QualifiedName && name.children.size() == 2 && name.children[0]
         && has_only_public_members(declaration_named(*name.children[0]), st, 0);
@@ -4331,7 +4362,7 @@ bool names_a_public_member(const Node& name, SymbolTable& st) {
 
 bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, const Scope* scope,
                                           const Scope* from) {
-    if (!from || names_a_public_member(name, st)) return false;
+    if (!from || !may_name_an_inaccessible_member(name, st) || names_a_public_member(name, st)) return false;
     if (name.kind == NodeKind::TemplateId)
         return !name.children.empty() && name.children[0]
             && qualified_name_provably_inaccessible(*name.children[0], st, scope, from);

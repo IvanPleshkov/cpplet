@@ -1,0 +1,55 @@
+// [class.access]: a name is refused in a substitution when a class declares it `private` or
+// `protected`, brings it in by a using-declaration that is, or inherits it from a base that is
+// not public. The compiler keeps the names some class hides and asks nothing of any other name:
+// here every such class is read; requires_names_of_an_unread_base has the bases that are not.
+template <class T> concept HasA = requires { typename T::a_t; };
+template <class T> concept HasB = requires { typename T::b_t; };
+template <class T> concept HasC = requires { typename T::c_t; };
+template <class T> concept HasD = requires { typename T::d_t; };
+template <class T> concept HasE = requires { typename T::e_t; };
+template <class T> concept HasG = requires { typename T::g_t; };
+template <class T> concept HasH = requires { typename T::In::h_t; };
+template <class T> concept ValueE = requires { T::en; };
+template <class T> concept MemM = requires(T t) { t.m; };
+template <class T> concept MemN = requires(T t) { t.n; };
+template <class T> concept MemF = requires(T t) { t.f(); };
+template <class T> concept MemQ = requires(T t) { t.q(1); };
+
+struct Base { using b_t = int; int n = 1; };
+struct BaseC { using c_t = int; int f() { return 1; } };
+
+class Own { using a_t = int; enum { en = 3 }; int m = 1; public: using g_t = int; };
+class Prot { protected: using a_t = int; int m = 1; };
+struct Open { using a_t = int; enum { en = 3 }; int m = 1; struct In { using h_t = int; }; int q(int) { return 1; } };
+struct Priv : private Base { };
+class Def : Base { };
+struct Pub : Base { };
+struct Using : BaseC { private: using BaseC::c_t; using BaseC::f; };
+
+// Classes that exist only as instances the requirement asks for, one of a partial specialization,
+// one of a member template: their members are those of the pattern.
+template <class T> class OwnT { using e_t = T; public: using g_t = T; };
+template <class T> struct OpenT { using e_t = T; using d_t = T; };
+template <class T> struct Part { using d_t = T; };
+template <class T> struct Part<T*> { private: using d_t = T; };
+struct Outer { template <class T> struct M { private: class In { public: using h_t = T; }; template <class U> int q(U) { return 1; } }; };
+
+template <class T> auto pick(int) -> typename T::b_t { return 1; }
+template <class T> int pick(long) { return 2; }
+
+int main() {
+    if (HasA<Own> || HasA<Prot> || !HasA<Open>) return 50;
+    if (ValueE<Own> || !ValueE<Open>) return 51;
+    if (MemM<Own> || MemM<Prot> || !MemM<Open>) return 52;
+    if (HasB<Priv> || HasB<Def> || !HasB<Pub>) return 53;
+    if (MemN<Priv> || MemN<Def> || !MemN<Pub>) return 54;
+    if (HasC<Using> || !HasC<BaseC>) return 55;
+    if (MemF<Using> || !MemF<BaseC>) return 56;
+    if (HasD<Part<int*>> || !HasD<Part<int>> || !HasD<OpenT<int>>) return 57;
+    if (HasE<OwnT<int>> || !HasE<OpenT<int>>) return 58;
+    if (!HasG<Own> || !HasG<OwnT<int>> || HasG<Open>) return 59;
+    if (HasH<Outer::M<int>> || !HasH<Open>) return 60;
+    if (MemQ<Outer::M<int>> || !MemQ<Open>) return 61;
+    if (pick<Priv>(0) != 2 || pick<Def>(0) != 2 || pick<Pub>(0) != 1) return 62;
+    return 42;
+}
