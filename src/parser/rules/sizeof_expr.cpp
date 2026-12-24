@@ -75,7 +75,9 @@ public:
         if (wrap->kind == NodeKind::ParenGroup
             && wrap->children.size() == 1) {
             const Node& inner = *wrap->children[0];
-            if (is_type_kind(inner.kind) && inner.kind != NodeKind::NameRef) {
+            // `sizeof(v<int>)` with a variable template is no type's.
+            const bool value = is_variable_template_id(&inner);
+            if (is_type_kind(inner.kind) && inner.kind != NodeKind::NameRef && !value) {
                 auto rep = fresh(NodeKind::SizeofType, *k, *wrap);
                 rep->keyword_id = k->keyword_id;
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
@@ -88,7 +90,7 @@ public:
             // C-style cast ambiguity (which collapses
             // `sizeof(T) * 8` into `sizeof((T) * 8)` with an unfoldable
             // operand at lower time).
-            if (inner.kind == NodeKind::NameRef) {
+            if (inner.kind == NodeKind::NameRef || value) {
                 auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
                 rep->keyword_id = k->keyword_id;
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));

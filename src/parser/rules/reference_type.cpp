@@ -24,6 +24,7 @@ public:
         const Node* amp = peek(p, i, 1);
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
+        if (is_variable_template_id(t)) return {};
         // `&` (lvalue ref) and `&&` (rvalue ref / forwarding ref) share
         // ONE node kind, `ReferenceType`; WHICH one is recorded in
         // `punct_id` (`Amp` vs the single `LogicalAnd` token the lexer

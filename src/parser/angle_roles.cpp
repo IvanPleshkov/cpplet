@@ -195,30 +195,34 @@ private:
                 else note_template(at(k)->text, i);
             }
         }
-        bool constrained = false;
+        bool constrained = false, alias = false;
+        bool class_head = false;          // of a class whose name is not known
         std::size_t declarator = kNone;   // the last name outside `<…>`
         depth = 0;
         for (; k < n_; ++k) {
             const Node* x = at(k);
             if (is_kw(x, KeywordId::Requires)) constrained = true;
             if (is_kw(x, KeywordId::Operator)) return;
+            if (is_kw(x, KeywordId::Using)) alias = true;
             if (is_id(x)) {
                 note_template(x->text, i);
                 if (depth <= 0) declarator = k;
                 continue;
             }
             if (is_class_key(x) && depth <= 0) {
-                std::size_t name = k + 1;
-                while (name < n_ && match_[name] != kNone && is_open_bracket(name))
-                    name = match_[name] + 1;      // `struct [[a]] S`
+                const std::size_t name = after_attributes(k + 1);
+                class_head = true;
                 if (is_id(at(name)) && (is_punct(at(name + 1), PunctuatorId::LeftBrace)
                                         || is_punct(at(name + 1), PunctuatorId::Semicolon)
                                         || is_punct(at(name + 1), PunctuatorId::Colon)
                                         || is_punct(at(name + 1), PunctuatorId::Comma)
                                         || is_punct(at(name + 1), PunctuatorId::Greater)
                                         || is_punct(at(name + 1), PunctuatorId::Assign)
-                                        || is_id(at(name + 1))))
+                                        || is_id(at(name + 1)))) {
                     declared_by_template_.insert(name);
+                    not_variables_.insert(at(name)->text);
+                    class_head = false;
+                }
                 continue;
             }
             if (is_punct(x, PunctuatorId::Less)) { ++depth; continue; }
@@ -230,7 +234,7 @@ private:
                 if (is_punct(x, PunctuatorId::LeftBrace)) {
                     // The body of a requires-expression, or the end.
                     if (!is_requires_body(k)) {
-                        note_declarator(declarator, k);
+                        note_declarator(declarator, k, false, class_head);
                         return;
                     }
                     k = close;
@@ -240,7 +244,7 @@ private:
                     || is_punct(at(close + 1), PunctuatorId::LeftBracket);
                 const bool named = (is_id(before(k)) && !is_intrinsic(before(k)))
                     || is_punct(before(k), PunctuatorId::Greater);
-                if (depth <= 0) note_declarator(declarator, k);
+                if (depth <= 0) note_declarator(declarator, k, alias, class_head);
                 // The parameters: what follows declares nothing. `T (*f(T))[2]`
                 // and `T (f)(T)` have the name inside their first group.
                 if (is_punct(x, PunctuatorId::LeftParen) && !constrained && !more
@@ -252,16 +256,34 @@ private:
             if (is_punct(x, PunctuatorId::Semicolon)
                 || (is_punct(x, PunctuatorId::Assign) && depth <= 0)
                 || (is_punct(x, PunctuatorId::Colon) && !constrained)) {
-                note_declarator(declarator, k);
+                note_declarator(declarator, k, alias, class_head);
                 return;
             }
         }
     }
 
-    void note_declarator(std::size_t name, std::size_t end) {
-        if (name != kNone && name + 1 == end
-            && !is_punct(before(name), PunctuatorId::ScopeResolution))
-            declared_by_template_.insert(name);
+    void note_declarator(std::size_t name, std::size_t end, bool alias, bool class_head) {
+        if (name == kNone || name + 1 != end
+            || is_punct(before(name), PunctuatorId::ScopeResolution)) return;
+        declared_by_template_.insert(name);
+        if (alias || is_punct(at(end), PunctuatorId::LeftParen)
+            || is_punct(at(end), PunctuatorId::Colon))
+            not_variables_.insert(at(name)->text);
+        else if (!class_head)
+            variables_.insert(at(name)->text);
+    }
+
+    // `struct [[a]] S`, `struct alignas(8) S`, `struct __attribute__((a)) S`
+    std::size_t after_attributes(std::size_t k) const {
+        while (k < n_) {
+            const bool word = is_kw(at(k), KeywordId::Alignas) || is_intrinsic(at(k));
+            const std::size_t group = word ? k + 1 : k;
+            if (group >= n_ || match_[group] == kNone || !is_open_bracket(group)
+                || is_punct(at(group), PunctuatorId::LeftBrace)
+                || (word && !is_punct(at(group), PunctuatorId::LeftParen))) break;
+            k = match_[group] + 1;
+        }
+        return k;
     }
 
     static bool is_intrinsic(const Node* n) {
@@ -829,7 +851,12 @@ private:
                         x->punct_id = PunctuatorId::LessOperator;
                         break;
                     }
-                    if (r == Role::Opener) x->is_pack = true;
+                    if (r == Role::Opener) {
+                        x->is_pack = true;
+                        const Node* head = before(i);
+                        x->names_variable_template = is_id(head)
+                            && variables_.count(head->text) && !not_variables_.count(head->text);
+                    }
                     level.open.push_back(i);
                     break;
                 }
@@ -890,6 +917,8 @@ private:
     std::unordered_set<std::string_view> templates_, member_templates_;
     // Names of templates that the file's scope finds without a qualifier.
     std::unordered_set<std::string_view> file_templates_;
+    // Names of variable templates and concepts; of any other template.
+    std::unordered_set<std::string_view> variables_, not_variables_;
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
     std::unordered_map<std::string_view, std::vector<Declared>> others_;
 };

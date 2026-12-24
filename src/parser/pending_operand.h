@@ -10,6 +10,14 @@
 
 namespace rules {
 
+// Is `n` a template-id of a variable template or a concept, `v<int>`,
+// `n::v<int>`: an operand, though its kind is also one of a type?
+inline bool is_variable_template_id(const Node* n) {
+    if (n && n->kind == NodeKind::QualifiedName && !n->children.empty())
+        n = n->children.back().get();
+    return n && n->kind == NodeKind::TemplateId && n->names_variable_template;
+}
+
 // Is the expression at `i` only the tail of an operand whose template-id
 // still waits for its arguments? The `(3)` of `f<c ? 1 : 2>(3)`, the `v` of
 // `B<c ? 1 : 2>::v`, the `m` of `B<c ? 1 : 2>{}.m`.

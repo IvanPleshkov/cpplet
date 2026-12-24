@@ -1,0 +1,46 @@
+// `v<int>[1]` is an element of a variable template's array; `A<int>[3]` with a
+// class or alias template stays an array type.
+struct A { int v[3] = {3, 4, 5}; constexpr int operator[](int i) const { return v[i]; } };
+template<class T> constexpr A va{};
+template<class T> int buf[3] = {T(7), T(8), T(9)};
+template<class T> T table[3] = {1, 2, 3};
+template<class T> void add(int x) { table<T>[2] += x; }
+struct K { template<class T> static inline A z{}; };
+namespace n { template<class T> T w[2] = {T(6), T(7)}; template<class T> struct V { T x; }; }
+template<class T> struct G { T v; };
+template<class T> using L = G<T>;
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+template<class T> constexpr int sz = sizeof(T);
+template<class T> int fs() { return sizeof(T); }
+int sub(int a, int b) { return a - b; }
+int main() {
+    int two = 2;
+    if (va<int>[1] != 4) return 50;
+    if (va<char>[two] * two != 10) return 51;
+    buf<int>[two] += 1;
+    if (buf<int>[2] != 10) return 52;
+    add<int>(39);
+    if (table<int>[2] != 42) return 53;
+    if (K::z<int>[0] != 3) return 54;
+    if (n::w<char>[1] != 7) return 55;
+    if (sub(buf<int>[1], buf<int>[0]) != 1) return 56;
+    int c[] = {buf<int>[0], n::w<int>[0] * two};
+    if (c[1] != 12) return 57;
+    auto* p = new G<int>[3];
+    p[2].v = 1;
+    delete[] p;
+    if (sizeof(G<int>[3]) != 12) return 58;
+    if (fs<G<int>[3]>() != 12) return 59;
+    using X = L<int>[3];
+    if (sizeof(X) != 12) return 60;
+    if (sz<L<int>[2]> != 8) return 61;
+    if (!same<X, G<int>[3]>) return 62;
+    G<int> x[2];
+    G<int> (&r)[2] = x;
+    G<int>* q = r;
+    if (q != x) return 63;
+    n::V<int> y[2];
+    if (sizeof y != 8) return 64;
+    return 42;
+}

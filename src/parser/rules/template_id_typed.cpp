@@ -995,6 +995,8 @@ public:
         }
 
         auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
+        const bool lt_names_variable = lt->names_variable_template;
+        rep->names_variable_template = lt_names_variable;
         // C++26 reflection splicer at the template-name head: if the
         // SpliceExpr wraps `^^X` (a `ReflectionExpr` whose operand
         // is a NameRef), collapse it to a fresh NameRef carrying
@@ -1080,7 +1082,7 @@ public:
             // `qualified-type-const` wraps the inner type.
             // `return is_v<T> && b;`, `r = is_v<T> & b;`: an operand.
             const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
-            const bool operand = keyword_takes_expression_operand(left)
+            const bool operand = lt_names_variable || keyword_takes_expression_operand(left)
                 || is_punct(left, PunctuatorId::Assign)
                 || is_punct(left, PunctuatorId::LogicalNot)
                 || is_punct(left, PunctuatorId::Question)

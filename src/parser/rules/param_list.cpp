@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/pending_operand.h"
 #include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 
@@ -186,6 +187,10 @@ public:
                 continue;
             }
             if (!t || !is_type_kind(t->kind)) break;
+            // `f(v<int>, w<int>)` with variable templates: arguments. A
+            // concept may stand before `auto`.
+            if (is_variable_template_id(t)
+                && !(peek(p, j, 1) && peek(p, j, 1)->kind == NodeKind::BuiltinType)) return {};
             // CB-183 — `PackExpansion(<expr>)` is an expression-pack
             // (call-site arg expand `f(args...)` or
             // `f(static_cast<Args&&>(args)...)`), NOT a parameter-pack

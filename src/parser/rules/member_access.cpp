@@ -150,7 +150,8 @@ public:
                 && (op->punct_id == PunctuatorId::Dot
                     || obj->kind == NodeKind::NameRef
                     || obj->kind == NodeKind::ThisExpr
-                    || obj->kind == NodeKind::MemberAccess);
+                    || obj->kind == NodeKind::MemberAccess
+                    || member->names_variable_template);
             if (!whole_paren_group && !dot_template_id
                 && (!after_member
                     || (after_member->kind != NodeKind::ParenGroup

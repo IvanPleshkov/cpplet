@@ -1,0 +1,26 @@
+// `struct alignas(N) S {` declares the class S: `S<16> * p` is a pointer, not a product.
+template <int N> struct alignas(N) TN { int v; };
+template <class T> struct [[nodiscard]] alignas(T) TA { T v; };
+template <class T> struct __attribute__((unused)) TP { T v; };
+template <class T> union alignas(8) TU { T v; int w; };
+template <class T> struct alignas(8) TB;
+template <class T> struct alignas(8) TB { T v; };
+template <class T> class alignas(8) TF final { public: T v; };
+struct Base { int b = 1; };
+template <class T> struct alignas(8) TD : Base { T v; };
+int main() {
+  TN<16> a{3}; TN<16> * p = &a;  if (p->v != 3) return 50;
+  TA<int> b{4}; TA<int> * q = &b; if (q->v != 4) return 51;
+  TP<int> c{5}; TP<int> & r = c; if (r.v != 5) return 52;
+  TU<int> d{6}; TU<int> * s = &d; if (s->v != 6) return 53;
+  TB<int> e{7}; TB<int> * t = &e; if (t->v != 7) return 54;
+  TF<int> f{8}; TF<int> * u = &f; if (u->v != 8) return 55;
+  TD<int> g; g.v = 9; TD<int> * w = &g; if (w->v != 9) return 56;
+  if (sizeof(TN<16>) != 16) return 57;
+  void * vp = &a;
+  if (((TN<16> *)vp)->v != 3) return 58;
+  if (((TN<16>)a).v != 3) return 59;
+  if (alignof(TN<16>) != 16) return 60;
+  TN<16> fn(TN<16> *);
+  return 42;
+}

@@ -1655,6 +1655,11 @@ struct Node : NodePayload {
     bool parse_clean = false;
     // [E5] below; declared here so the two flags share one padding slot.
     bool skel_walked = false;
+    // A `<` token, or the TemplateId made of it, whose name the file
+    // declares as a variable template or a concept and as nothing else
+    // (parser/angle_roles.h): an operand, never a type. Read while parsing
+    // only. Never copied: `false` means undecided.
+    bool names_variable_template = false;
     // [E4] Owning TreeRewriter instance's epoch when parse_clean was set.
     // Stale across instances: a clean mark from rewriter A is
     // meaningless to rewriter B since B has a different rule set

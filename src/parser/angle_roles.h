@@ -34,7 +34,10 @@
 //     an expression from it;
 //   * a `<` that opens a list and the `>` / `>>` that closes one keep their
 //     ids and carry `Node::is_pack` (`rules::opens_list`, `closes_list`).
-//     Of a `>>` that is about its first half; `int_value` has the other.
+//     Of a `>>` that is about its first half; `int_value` has the other;
+//   * such a `<` carries `Node::names_variable_template` when every template
+//     of the name is a variable template or a concept: `v<int>[1]` is an
+//     element, `A<int>[1]` may be an array type. The TemplateId inherits it.
 
 #include "parser/ast.h"
 

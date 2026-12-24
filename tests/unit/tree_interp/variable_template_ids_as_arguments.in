@@ -1,0 +1,19 @@
+// `f(b::v<int>, a::v<int>)` calls: the arguments are no parameters.
+namespace a { template<class T> constexpr int v = 2; }
+namespace b { template<class T> constexpr int v = 3; }
+template<class T> concept I = sizeof(T) == 4;
+int f(int x, int y) { return x + y; }
+int g(bool x, bool y) { return x * 2 + y; }
+int one(I auto x, I auto y) { return x + y; }
+int main() {
+    if (f(b::v<int>, a::v<int>) != 5) return 50;
+    if (g(I<int>, I<char>) != 2) return 51;
+    int n = f(a::v<int>, 1);
+    if (n != 3) return 52;
+    if (sizeof(a::v<int>) != 4) return 53;
+    I auto k = one(3, 4);
+    if (k != 7) return 54;
+    int z = I<int> * 42;
+    if ((I<int> && k) != true) return 55;
+    return z;
+}

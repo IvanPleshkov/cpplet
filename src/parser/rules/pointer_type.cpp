@@ -191,6 +191,7 @@ public:
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
+        if (is_variable_template_id(t)) return {};
         // New declarators have no name; `*` precedes an initializer or
         // an array bound, and cannot be multiplication here.
         if (left_is_new_type(p, i) || angle::starts_template_parameter(p, i)) {
