@@ -1,0 +1,9 @@
+// #2827: an explicit `{}` for an element of class type leaves the array member behind it constructed.
+struct C { int v; C() : v(11) {} };
+struct A { int k; C c; C arr[2]; };
+int main() {
+    A d{2, {}};
+    if (d.c.v != 11) return 50;
+    if (d.arr[0].v != 11 || d.arr[1].v != 11) return 51;
+    return 42;
+}

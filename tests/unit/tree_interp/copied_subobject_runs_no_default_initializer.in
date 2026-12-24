@@ -1,0 +1,16 @@
+// #2459, [class.base.init]/9: the constructor that copies a base or a member runs no default member
+// initializer of the object it copies.
+int bumps = 0;
+int bump() { return ++bumps; }
+struct Counted { int tick = bump(); };          // trivially copyable
+struct B1 : Counted { B1() {} B1(const B1& o) : Counted(o) {} };
+struct M1 { Counted c; M1() {} M1(const M1& o) : c(o.c) {} };
+int main() {
+  B1 b; M1 m;
+  int before = bumps;
+  B1 b2 = b;            // the base is mem-initialised: its NSDMI is not used
+  if (bumps != before) return 50;
+  M1 m2 = m;
+  if (bumps != before) return 51;
+  return 42;
+}

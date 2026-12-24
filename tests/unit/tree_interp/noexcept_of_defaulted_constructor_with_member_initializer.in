@@ -1,0 +1,19 @@
+// #3390, [except.spec]/7: a defaulted default constructor may throw exactly when an initializer or a
+// constructor it runs may.
+int f() noexcept(false); int g() noexcept;
+struct Th { Th() noexcept(false); }; struct No { No() noexcept; };
+struct D { D() = default; int a = 1; };
+struct D1 { D1() = default; int a = f(); };
+struct D2 { D2() = default; int a = g(); No n; };
+struct D3 { D3() = default; int a = 1; Th t; };
+struct D4 : D1 { D4() = default; };
+struct D5 : D { D5() = default; };
+int main() {
+    if (!noexcept(D())) return 50;
+    if (noexcept(D1())) return 51;
+    if (!noexcept(D2())) return 52;
+    if (noexcept(D3())) return 53;
+    if (noexcept(D4())) return 54;
+    if (!noexcept(D5())) return 55;
+    return 42;
+}
