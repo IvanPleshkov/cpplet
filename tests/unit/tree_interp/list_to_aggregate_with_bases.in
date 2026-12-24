@@ -1,0 +1,46 @@
+// [over.ics.list]/8, [dcl.init.aggr]/2: a list converts to an aggregate whose first
+// elements are its direct bases.
+struct Any { int a; template <class T> Any(T&&) : a(sizeof(T)) {} };
+struct Da : Any {};
+int f1(const Da& x) { return x.a; } int f1(const long&&) { return 90; }
+
+struct Conv { int a; Conv(int x) : a(x) {} };
+struct Dc : Conv { int b; };
+int f2(const Dc& d) { return d.a * 10 + d.b; } int f2(long) { return 91; }
+
+struct Two { int a, b; };
+struct Dt : Two { int c; };
+int f3(const Dt& d) { return d.a * 100 + d.b * 10 + d.c; } int f3(int*) { return 92; }
+
+struct A1 { int a; }; struct B1 { int b; };
+struct Dm : A1, B1 { int c = 7; };
+int f4(Dm d) { return d.a * 100 + d.b * 10 + d.c; } int f4(const char*) { return 93; }
+
+template <class T> struct Tm { T t; };
+struct Di : Tm<int> { int c; };
+int f5(Di d) { return d.t * 10 + d.c; } int f5(void*) { return 94; }
+
+struct Pi { Pi(int*) {} };
+struct Dp : Pi { int c; };
+int f6(Dp d) { return d.c; } int f6(int, int = 0) { return 95; } int f6(long*) { return 96; }
+
+struct Dd : Dt { int e; };
+int f7(Dd d) { return (d.a * 100 + d.b * 10 + d.c) * 10 + d.e; } int f7(char*) { return 97; }
+
+int main() {
+    if (f1({nullptr}) != sizeof(nullptr)) return 50;
+    if (f2({3, 4}) != 34) return 51;
+    if (f2({5}) != 91) return 52;            // a number is the better conversion
+    if (f3({{3, 4}, 5}) != 345) return 53;
+    if (f3({{1}, 2}) != 102) return 54;
+    if (f3({1, 2, 3}) != 123) return 55;     // braces left out
+    if (f4({{1}, {2}}) != 127) return 56;
+    if (f4({{1}, {2}, 3}) != 123) return 57;
+    if (f5({{1}, 2}) != 12) return 58;
+    if (f5({{4}}) != 40) return 59;
+    if (f6({nullptr, 4}) != 4) return 60;
+    if (f6({3}) != 95) return 61;
+    if (f7({{{1, 2}, 3}, 4}) != 1234) return 62;
+    if (f7({1, 2, 3, 4}) != 1234) return 63;
+    return 42;
+}

@@ -6277,6 +6277,8 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
 ListConversion copy_class_conversion(const Node& arg, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry);
+bool verdict_bases_known(const Declaration& cls,
+                         const std::vector<const Declaration*>* concrete = nullptr);
 
 // The direct base of `cls` whose constructors the using-declaration `ud`
 // names, or null: its qualifier is the base's name, an alias of it, or its
@@ -11716,7 +11718,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
     });
     if (semantics::is_aggregate_class(cls)) {
         // (An anonymous union is an element `own_data_members` does not list.)
-        if (!cls->bases.empty() || body->keyword_id == KeywordId::Union
+        if ((designated && !cls->bases.empty()) || body->keyword_id == KeywordId::Union
             || std::any_of(body->children.begin(), body->children.end(),
                            [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
             return unknown;
@@ -11728,40 +11730,58 @@ ListConversion list_conversion(const Node& list, const Node& target,
             if (from && (from == cls || is_derived_from(from, cls)))
                 return element(*list.children[0], *t, target_scope);
         }
-        const auto fields = semantics::own_data_members(cls, st);
         if (!designated) {
-            // [dcl.init.aggr]/14: a clause that cannot initialise a member that
-            // is an aggregate begins the members of that one:
+            // [dcl.init.aggr]/14: a clause that cannot initialise a part that
+            // is an aggregate begins the parts of that one:
             // `struct A1 { A0 a; }; A1{1}`.
-            const auto members = [&](auto&& self, const std::vector<const Declaration*>& of, std::size_t& pos) -> ListConversion {
-                ListConversion result;
-                result.rank = kRankUserConversion;
-                for (const Declaration* f : of) {
+            struct Part {
+                const Node* type;
+                const Scope* scope;
+                bool has_initializer;
+            };
+            const auto parts = [&](auto&& self, const Declaration& of, std::size_t& pos) -> ListConversion {
+                // The direct bases are the first elements (/2).
+                const std::vector<const Declaration*> bases = concrete_member_bases(&of, st, registry);
+                if (!verdict_bases_known(of, &bases)) return unknown;
+                std::vector<NodePtr> names;
+                std::vector<Part> elements;
+                for (const Declaration* b : bases) {
+                    names.push_back(std::make_unique<Node>());
+                    names.back()->kind = NodeKind::NameRef;
+                    names.back()->text = b->name;
+                    names.back()->resolved_decl = b;
+                    elements.push_back({names.back().get(), b->owning_scope, false});
+                }
+                for (const Declaration* f : semantics::own_data_members(&of, st)) {
                     const Node* member = f->ast_node;
                     if (!member || member->children.empty() || !member->children[0]) return unknown;
+                    elements.push_back({member->children[0].get(), f->owning_scope, member->children.size() >= 3});
+                }
+                ListConversion result;
+                result.rank = kRankUserConversion;
+                for (const Part& part : elements) {
                     const Node* arg = pos < list.children.size() ? list.children[pos].get() : nullptr;
                     if (pos < list.children.size() && (!arg || arg->kind == NodeKind::DesignatedInit || arg->kind == NodeKind::PackExpansion))
                         return unknown;
-                    if (!arg && member->children.size() >= 3) continue;   // default member initializer
+                    if (!arg && part.has_initializer) continue;
                     Node empty;
                     empty.kind = NodeKind::InitList;
-                    const Node& type = *member->children[0];
                     const Node* core = arg && arg->kind != NodeKind::InitList && arg->kind != NodeKind::StringLit
-                        ? list_type_core(&type, st, f->owning_scope, registry) : nullptr;
+                        ? list_type_core(part.type, st, part.scope, registry) : nullptr;
                     ListConversion next;
                     if (core && core->kind == NodeKind::ArrayType) {
-                        next = consume(consume, *core, f->owning_scope, list, pos);
+                        next = consume(consume, *core, part.scope, list, pos);
                     } else {
-                        next = element(arg ? *arg : empty, type, f->owning_scope);
+                        next = element(arg ? *arg : empty, *part.type, part.scope);
                         const Declaration* mc = core && next.known && next.rank == kRankIncompat
-                            ? class_decl_for_type(*core, st, f->owning_scope, registry) : nullptr;
+                            ? class_decl_for_type(*core, st, part.scope, registry) : nullptr;
                         if (mc && semantics::is_aggregate_class(mc)) {
                             const Node* inner = semantics::class_body_of(mc);
-                            if (!inner || !mc->bases.empty() || inner->keyword_id == KeywordId::Union
+                            if (!inner || inner->keyword_id == KeywordId::Union
                                 || std::any_of(inner->children.begin(), inner->children.end(),
                                                [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
                                 return unknown;
-                            next = self(self, semantics::own_data_members(mc, st), pos);
+                            next = self(self, *mc, pos);
                         } else if (arg) {
                             ++pos;
                         }
@@ -11772,9 +11792,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 return result;
             };
             std::size_t consumed = 0;
-            const ListConversion result = members(members, fields, consumed);
+            const ListConversion result = parts(parts, *cls, consumed);
             return result.known && consumed < list.children.size() ? ListConversion{} : result;
         }
+        const auto fields = semantics::own_data_members(cls, st);
         if (list.children.size() > fields.size()) return ListConversion{};
         // The clause of each member: a designator names it ([over.ics.list]/2).
         std::vector<const Node*> clause(fields.size());
@@ -13359,7 +13380,7 @@ namespace {
 // class (`Declaration::bases` silently leaves out the ones it could not
 // resolve, so the count is compared against the written specifiers).
 bool verdict_bases_known(const Declaration& cls,
-                         const std::vector<const Declaration*>* concrete = nullptr) {
+                         const std::vector<const Declaration*>* concrete) {
     if (!cls.ast_node) return false;
     std::size_t specs = 0;
     for (const auto& c : cls.ast_node->children) {
