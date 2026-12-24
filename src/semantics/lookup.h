@@ -354,6 +354,13 @@ private:
     SourceLocation at_{};
 };
 
+// The variable captured by the member `member` of a closure (or by a Capture)
+// when naming it where a constant is required is no odr-use ([basic.def.odr]/5,
+// [expr.prim.lambda.capture]/7): a constexpr one, or a const integral one with
+// an initializer. Null for any other declaration, an init-capture included.
+const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& member,
+                                           std::uint32_t tu_order);
+
 // #1242 — [basic.lookup.qual]/1: a name introduced by a LEADING `::`
 // is looked up in the GLOBAL namespace and nowhere else. The parser's
 // `global-qualifier` rule strips the token and stamps

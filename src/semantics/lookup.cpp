@@ -2346,6 +2346,33 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 
 }  // namespace
 
+const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& member,
+                                           std::uint32_t tu_order) {
+    const Declaration* d = &member;
+    for (int nested = 0; nested < 16; ++nested) {
+        const Scope* in = d->owning_scope;
+        const Node* node = d->ast_node;
+        if (d->kind != DeclKind::Variable || !in || !node) return nullptr;
+        // The scope around the lambda. An init-capture has its initializer:
+        // it is a variable of its own.
+        const Scope* around = nullptr;
+        if (in->kind == ScopeKind::Class && node->kind == NodeKind::VarDecl && node->children.size() == 2)
+            around = in->lambda_enclosing;
+        else if (node->kind == NodeKind::Capture && node->children.size() == 1)
+            around = in->parent;
+        if (!around) return nullptr;
+        LookupRequest req;
+        req.path = {d->name};
+        req.from_scope = const_cast<Scope*>(around);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult res = lookup_visible_at(st, req, tu_order);
+        if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+        d = res.candidates.front();
+        if (d->kind == DeclKind::Variable && !crossing_needs_capture(d)) return d;
+    }
+    return nullptr;
+}
+
 const Declaration* class_template_instance_decl(const Node& written,
                                                 const Declaration* primary) {
     const Scope* scope = written_template_id_instance_scope(written, primary);

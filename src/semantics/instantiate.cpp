@@ -9034,18 +9034,23 @@ void apply_member_specializations(SymbolTable& st,
 void retarget_pack_body(
         Node& n,
         const std::unordered_map<std::string_view, Declaration*>& field_map,
-        const std::unordered_set<const Declaration*>& source_params) {
+        const std::unordered_set<const Declaration*>& source_params,
+        SymbolTable& st, bool constant = false) {
     if (n.kind == NodeKind::LambdaExpr) return;
     if (n.kind == NodeKind::NameRef) {
         auto it = field_map.find(n.text);
         if (it != field_map.end()
             && n.resolved_decl
             && source_params.count(n.resolved_decl)) {
-            n.resolved_decl = it->second;
+            const Declaration* variable =
+                constant ? constant_behind_capture(st, *it->second, n.tu_order) : nullptr;
+            n.resolved_decl = variable ? const_cast<Declaration*>(variable) : it->second;
         }
     }
-    for (auto& c : n.children) {
-        if (c) retarget_pack_body(*c, field_map, source_params);
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (n.children[i])
+            retarget_pack_body(*n.children[i], field_map, source_params, st,
+                               constant || ast_helpers::requires_constant(n, i));
     }
 }
 
@@ -10620,7 +10625,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // field name (`args...`), so we run a substitute pass instead
     // — passing `args → [args_0, args_1, …]` so the FoldExpr expands
     // into one BinaryOp chain.
-    retarget_pack_body(*op_body, field_map, source_params);
+    retarget_pack_body(*op_body, field_map, source_params, st);
     if (!pack_init_field_name.empty()) {
         // Build pack_mapping for the field-name → [field-NameRef nodes].
         // The substitute machinery walks the FoldExpr and produces a

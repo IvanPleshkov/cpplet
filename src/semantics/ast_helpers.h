@@ -198,6 +198,26 @@ inline const Node* peel_parens(const Node* e) {
     return e;
 }
 
+// Child `i` of `n` is, or initialises, what must be a constant: a template
+// argument, the condition of a static_assert or of an `if constexpr`, an array
+// bound, a case label, a constexpr variable.
+inline bool requires_constant(const Node& n, std::size_t i) {
+    switch (n.kind) {
+        case NodeKind::TemplateArgList: return true;
+        case NodeKind::ArrayType: return i == 1;
+        case NodeKind::StaticAssertDecl:
+        case NodeKind::CaseLabel: return i == 0;
+        case NodeKind::IfStmt: return i == 0 && n.keyword_id == KeywordId::Constexpr;
+        case NodeKind::DeclModifierList:
+            if (i + 1 != n.children.size() || !n.children[i] || n.children[i]->kind != NodeKind::VarDecl)
+                return false;
+            for (const auto& c : n.children)
+                if (c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Constexpr) return true;
+            return false;
+        default: return false;
+    }
+}
+
 // Is `n` the bare `auto` builtin type node? (`decltype(auto)` and a
 // constrained `Concept auto` are OTHER node kinds and answer false here;
 // the callers that care compose those tests themselves.)

@@ -1655,6 +1655,9 @@ thread_local int g_unevaluated_operand_depth = 0;
 // reset like the above.
 thread_local int g_template_argument_depth = 0;
 
+// Depth of `ast_helpers::requires_constant` around it; reset like the above.
+thread_local int g_constant_expression_depth = 0;
+
 // A template argument's value is asked for before overload resolution runs
 // on the program (`V<k(1L)>` with `k(int)` and `k(long)`): pin the overload
 // such a call selects, as a lone function is pinned.
@@ -1917,6 +1920,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // the later `N::str` — `lookup_visible_at` climbs past it.
         LookupResult res = lookup_before_enumerator(
             st, req, lookup_visible_at(st, req, node.tu_order));
+        // `[=] { return B<k>(); }` over `constexpr int k`: `k` is the variable,
+        // not the closure's copy of it.
+        if (g_constant_expression_depth > 0 && !defining && !res.is_ambiguous
+            && res.candidates.size() == 1 && res.candidates.front())
+            if (const Declaration* constant =
+                    constant_behind_capture(st, *res.candidates.front(), node.tu_order))
+                res.candidates.front() = const_cast<Declaration*>(constant);
         // #3071 / #3072 — an elaborated-type-specifier's name ignores
         // every non-type name ([basic.lookup.elab]/1): `int W = 1;
         // struct W* p = &gw;` names the class `W`, not the local
@@ -2389,9 +2399,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     struct UnevaluatedDepth {
         int saved = g_unevaluated_operand_depth;
         int saved_template_argument = g_template_argument_depth;
+        int saved_constant = g_constant_expression_depth;
         explicit UnevaluatedDepth(NodeKind k) {
             if (k == NodeKind::TemplateArgList) ++g_template_argument_depth;
             else if (k == NodeKind::LambdaExpr) g_template_argument_depth = 0;
+            if (k == NodeKind::LambdaExpr) g_constant_expression_depth = 0;
             if (k == NodeKind::SizeofExpr || k == NodeKind::DecltypeExpr
                 || k == NodeKind::NoexceptExpr) {
                 ++g_unevaluated_operand_depth;
@@ -2402,6 +2414,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         ~UnevaluatedDepth() {
             g_unevaluated_operand_depth = saved;
             g_template_argument_depth = saved_template_argument;
+            g_constant_expression_depth = saved_constant;
         }
     } unevaluated_depth{node.kind};
     for (std::size_t i = 0; i < node.children.size(); ++i) {
@@ -2424,8 +2437,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 && here->kind == ScopeKind::Class
                 && (ck == NodeKind::BaseSpec || ck == NodeKind::BaseSpecList))
                 child_scope = here->parent;
+            const bool constant = ast_helpers::requires_constant(node, i);
+            g_constant_expression_depth += constant;
             mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
+            g_constant_expression_depth -= constant;
             if (node.kind == NodeKind::QualifiedName && i == 0
                 && (ck == NodeKind::NameRef || ck == NodeKind::TemplateId)) {
                 name_through_uninstantiated_base(st, node);

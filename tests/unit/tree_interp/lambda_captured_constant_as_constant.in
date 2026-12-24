@@ -1,0 +1,29 @@
+// [basic.def.odr]/5: a constexpr variable named where a constant is required is not
+// odr-used, so in a lambda that captures it the name is the variable, not the copy.
+template<int N> struct B { int m = N; static constexpr int v = N; };
+template<int N> int fn() { return N; }
+struct P { int x; constexpr P(int a) : x(a) {} constexpr int get() const { return x; } };
+template<class T> int all(T t) {
+  constexpr int k = sizeof(T); const int c = 3; const int run = (int)t; int r = 0;
+  if ([=] { return B<k>().m; }() == (int)sizeof(T)) r |= 1;
+  if ([&] { return fn<k + c>(); }() == (int)sizeof(T) + 3) r |= 2;
+  if ([k] { int a[k]; return (int)(sizeof(a) / sizeof(int)); }() == (int)sizeof(T)) r |= 4;
+  if ([&] { static_assert(k == sizeof(T)); if constexpr (k == 4) return 4; else return 1; }() == (int)sizeof(T)) r |= 8;
+  if ([=] { return [=] { return B<k>::v + run; }(); }() == (int)sizeof(T) + (int)t) r |= 16;
+  if ([=](auto x) { return B<k>::v + x; }(1) == (int)sizeof(T) + 1) r |= 32;
+  if ([k = 7] { return k; }() == 7) r |= 64;
+  return r;
+}
+int main() {
+  constexpr int k = 2; const int c = 3; constexpr P p(4); int n = 5;
+  if ([=] { return [&] { return B<k>().m + n; }(); }() != 7) return 50;
+  if ([=] { constexpr int j = k + 1; return j; }() != 3) return 51;
+  if ([&] { switch (n) { case k: return 1; case c + k: return 2; } return 0; }() != 2) return 52;
+  if ([=] { int k = 9; return k + B<c>().m; }() != 12) return 53;
+  if ([&](auto x) { return fn<p.get()>() + x; }(1) != 5) return 54;
+  auto addr = [k] { return &k; }; if (*addr() != 2) return 55;
+  auto l = [=]() mutable { return ++n + k; }; if (l() != 8 || l() != 9) return 56;
+  if (all<char>(1) != 127) return 57;
+  if (all<int>(2) != 127) return 58;
+  return 42;
+}
