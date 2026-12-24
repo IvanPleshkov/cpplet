@@ -69,6 +69,13 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// While one is alive, `infer_type` answers a name that a capture list declares
+// with the type of what it captures.
+struct ReadThroughCaptures {
+    ReadThroughCaptures();
+    ~ReadThroughCaptures();
+};
+
 // `std::initializer_list<E>` for a non-empty braced list, `E` being its
 // first element's type; null when that is not known yet. `infer_type` of a
 // ONE-element list is the element's type instead (`auto p{x}`): a caller

@@ -6,6 +6,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
@@ -2899,5 +2900,13 @@ int resolve_captures_walk(Node& n, Node& root, Scope* current,
 
 int resolve_capture_auto_types(SymbolTable& st, Node& root) {
     const ClosureClassIndex index(root);
-    return resolve_captures_walk(root, root, &st.root(), st);
+    int bound = resolve_captures_walk(root, root, &st.root(), st);
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry || !st.has_untyped_instance_capture()) return bound;
+    for (std::size_t i = 0; i < registry->entries().size(); ++i) {
+        const auto& inst = registry->entries()[i];
+        if (inst && !inst->pruned && inst->tree)
+            bound += resolve_captures_walk(*inst->tree, *inst->tree, &st.root(), st);
+    }
+    return bound;
 }

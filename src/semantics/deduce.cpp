@@ -1757,6 +1757,64 @@ bool splice_auto_anchor_copy(Node& t, NodePtr inferred) {
     return false;
 }
 
+// The type of a name the capture list of a lambda in the tree declares: the
+// captured variable's, or what `[v = e]` deduces from `e`, both read where the
+// lambda is written. Null for another declaration and when not known yet.
+// Asked under a `ReadThroughCaptures` only: in the tree of an instance the body
+// of a lambda is still to be copied into its closure, whose member answers there.
+thread_local int t_read_through_captures = 0;
+NodePtr captured_name_type(const Declaration& d, SymbolTable& st, const InstanceRegistry* registry) {
+    const Node* cap = d.ast_node;
+    if (!t_read_through_captures || !cap || cap->kind != NodeKind::Capture || cap->punct_id == PunctuatorId::Ellipsis
+        || cap->keyword_id == KeywordId::This || cap->children.empty() || cap->children.size() > 2
+        || !d.owning_scope || !d.owning_scope->parent) return nullptr;
+    Scope* const outside = d.owning_scope->parent;
+    static thread_local int depth = 0;
+    if (depth >= 16) return nullptr;
+    ++depth;
+    NodePtr t;
+    if (cap->children.size() == 2 && cap->children[1]) {
+        t = infer_type(*cap->children[1], st, outside, registry);
+        if (t && !cap->is_pack) {
+            t = decay_auto_inference(std::move(t));
+        } else if (t && t->kind != NodeKind::ReferenceType) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->punct_id = PunctuatorId::Amp;
+            ref->start_loc = t->start_loc;
+            ref->end_loc = t->end_loc;
+            ref->children.push_back(std::move(t));
+            t = std::move(ref);
+        }
+    } else if (cap->children.size() == 1) {
+        LookupRequest req;
+        req.path = {d.name};
+        req.from_scope = outside;
+        req.kind = LookupKind::Ordinary;
+        const LookupResult res = lookup_visible_at(st, req, cap->tu_order);
+        if (!res.is_ambiguous && res.candidates.size() == 1
+            && res.candidates.front()->kind == DeclKind::Variable) {
+            Node name;
+            name.kind = NodeKind::NameRef;
+            name.text = d.name;
+            name.tu_order = cap->tu_order;
+            name.resolved_decl = res.candidates.front();
+            t = infer_type(name, st, res.candidates.front()->owning_scope, registry);
+        }
+    }
+    // The copy in a closure whose call operator is const.
+    const Node* const lambda = d.owning_scope->ast_node;
+    if (t && !cap->is_pack && lambda && lambda->kind == NodeKind::LambdaExpr
+        && lambda_call_operator_is_const(*lambda)) {
+        if (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0])
+            hoist_child(t, 0);
+        add_object_cv(t, true, false);
+    }
+    --depth;
+    if (t && (type_contains_auto_anchor(*t) || type_mentions_dependent(*t))) return nullptr;
+    return t;
+}
+
 // `auto v = init;` referenced BEFORE `resolve_auto_types` has run:
 // the declaration's type slot is still the placeholder, so naive
 // inference answers `auto`. `apply_ctad` sits earlier in
@@ -2845,6 +2903,9 @@ const Declaration* addressed_member_decl(const Node& operand) {
 }
 
 }  // namespace
+
+ReadThroughCaptures::ReadThroughCaptures() { ++t_read_through_captures; }
+ReadThroughCaptures::~ReadThroughCaptures() { --t_read_through_captures; }
 
 // c6f4b — the value category [temp.deduct.call]/3 reads for a
 // forwarding-reference parameter. `is_lvalue_expr_shape` judges a call
@@ -6887,6 +6948,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     qualify_constexpr_object(ty, *d, st, scope, registry);
                     return ty;
                 }
+                if (NodePtr ty = captured_name_type(*d, st, registry)) return ty;
                 // #2586 — a structured binding `resolve_auto_types` has
                 // not typed yet: its type is known as soon as its
                 // initializer's is, exactly like the `auto&` variable

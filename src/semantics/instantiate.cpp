@@ -9060,7 +9060,16 @@ void retarget_pack_body(
         const std::unordered_map<std::string_view, Declaration*>& field_map,
         const std::unordered_set<const Declaration*>& source_params,
         SymbolTable& st, bool constant = false) {
-    if (n.kind == NodeKind::LambdaExpr) return;
+    if (n.kind == NodeKind::LambdaExpr) {
+        // The initializer of `[z = v]` is evaluated in this body.
+        if (n.children.empty() || !n.children[0] || n.children[0]->kind != NodeKind::CaptureList) return;
+        for (auto& cap : n.children[0]->children) {
+            if (!cap || cap->punct_id == PunctuatorId::Ellipsis) continue;
+            for (std::size_t i = 1; i < cap->children.size(); ++i)
+                if (cap->children[i]) retarget_pack_body(*cap->children[i], field_map, source_params, st);
+        }
+        return;
+    }
     if (n.kind == NodeKind::NameRef) {
         auto it = field_map.find(n.text);
         if (it != field_map.end()
@@ -9712,6 +9721,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         || le.children[0]->kind != NodeKind::CaptureList) return false;
     Node& caps = *le.children[0];
 
+    const ReadThroughCaptures nested;
     std::vector<const Node*> pack_groups;
     collect_pack_groups(caps, pack_groups);
     // CB-183 — used to bail here when no pack expanded to non-empty;
@@ -10067,6 +10077,76 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return false;
     };
+    // The local variable `nm` names where the lambda is written, read from the
+    // scopes of this instance, innermost first: also one declared with
+    // specifiers (`constexpr T k = 1;`), in a header (`if (T x = t)`), with
+    // `auto`, or as a structured binding. A lambda's own parameters and
+    // init-captures are not looked at (`find_enclosing_lambda_entity`).
+    auto find_visible_local = [&](std::string_view nm, NodePtr& out_type,
+                                  Declaration*& out_decl) -> bool {
+        const std::function<bool(const Node&, const Node*)> holds =
+            [&](const Node& n, const Node* wanted) {
+            if (&n == wanted) return true;
+            for (const auto& c : n.children)
+                if (c && holds(*c, wanted)) return true;
+            return false;
+        };
+        for (std::size_t i = le_path.size() - 1; i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (node.kind == NodeKind::FuncDef || node.kind == NodeKind::CtorDef
+                || node.kind == NodeKind::ClassDecl) return false;
+            Scope* s = st.scope_for(&node);
+            if (!s || s->ast_node != &node) continue;
+            const auto* found = s->find_direct(nm);
+            if (!found) continue;
+            for (Declaration* d : *found) {
+                if (!d || d->kind != DeclKind::Variable || !d->ast_node) continue;
+                const Node& decl = *d->ast_node;
+                if (decl.kind != NodeKind::VarDecl
+                    && decl.kind != NodeKind::StructuredBindingDecl
+                    && (decl.kind != NodeKind::ParamDecl || node.kind == NodeKind::LambdaExpr)) continue;
+                // Declared before the lambda, in this instance.
+                bool before = false;
+                for (const auto& c : node.children) {
+                    if (c && holds(*c, &decl)) { before = true; break; }
+                    if (c.get() == le_path[i + 1]) break;
+                }
+                if (!before) continue;
+                NodePtr t;
+                if (decl.kind != NodeKind::StructuredBindingDecl && !decl.children.empty()
+                    && decl.children[0] && !type_contains_auto_anchor(*decl.children[0])) {
+                    t = deep_copy(*decl.children[0]);
+                } else {
+                    Node name;
+                    name.kind = NodeKind::NameRef;
+                    name.text = nm;
+                    name.resolved_decl = d;
+                    t = infer_type(name, st, s);
+                }
+                if (t && !type_contains_auto_anchor(*t)) {
+                    qualify_constexpr_object(t, *d, st, s, nullptr);
+                } else if (!tree_has_dependent_name_ref(decl)) {
+                    // `auto x = f(t);` before overload resolution: the member
+                    // is typed with `x` (`resolve_capture_auto_types`).
+                    if (decl.kind == NodeKind::StructuredBindingDecl) {
+                        t = std::make_unique<Node>();
+                        t->kind = NodeKind::BuiltinType;
+                        t->keyword_id = KeywordId::Auto;
+                        t->start_loc = decl.start_loc;
+                        t->end_loc = decl.end_loc;
+                    } else {
+                        t = deep_copy(*decl.children[0]);
+                    }
+                    st.note_untyped_instance_capture();
+                }
+                if (!t || tree_has_dependent_name_ref(*t)) return false;
+                out_type = std::move(t);
+                out_decl = d;
+                return true;
+            }
+        }
+        return false;
+    };
     // #1707 — a capture of an ENCLOSING LAMBDA's own entity: one of its
     // parameters (`[=](T p) { [=] { return p; }; }`) or one of its
     // init-captures (`[v = base + 1] { [v] { return v; }; }`). Neither
@@ -10122,6 +10202,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 continue;
             }
             if (node.kind != NodeKind::LambdaExpr) continue;
+            // In the initializer of one of its captures: outside of it.
+            if (i + 1 < le_path.size() && le_path[i + 1] == node.children[0].get()) continue;
             for (const auto& c : node.children) {
                 if (!c || c->kind != NodeKind::ParamList) continue;
                 for (const auto& pd : c->children) {
@@ -10216,6 +10298,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 continue;
             }
             if (node.kind != NodeKind::LambdaExpr) continue;
+            // In the initializer of one of its captures: outside of it.
+            if (i + 1 < le_path.size() && le_path[i + 1] == node.children[0].get()) continue;
             for (const auto& c : node.children) {
                 if (!c || c->kind != NodeKind::ParamList) continue;
                 for (const auto& pd : c->children) {
@@ -10277,6 +10361,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 return false;
             }
             if (node.kind != NodeKind::LambdaExpr) continue;
+            // In the initializer of one of its captures: outside of it.
+            if (i + 1 < le_path.size() && le_path[i + 1] == node.children[0].get()) continue;
             if (node.children.empty() || !node.children[0]
                 || node.children[0]->kind != NodeKind::CaptureList) {
                 return false;
@@ -10538,6 +10624,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             src_type = primary_field_type(e.name);
             if (!src_type) return false;
             src_is_entity_type = false;
+        } else if (find_visible_local(e.name, lambda_entity_type, src_decl_real)) {
+            src_type = lambda_entity_type.get();
+            src_automatic = !src_decl_real->is_static_local;
         } else if ((!find_param_in_root(e.name, src_type, src_decl_real)
              || !src_type)
             && (src_type = nullptr,
@@ -10929,7 +11018,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         if (!param_map.empty()) {
             std::function<void(Node&)> repin = [&](Node& n) {
-                if (n.kind == NodeKind::LambdaExpr) return;
+                if (n.kind == NodeKind::LambdaExpr) {
+                    // `[z = p]` reads `p` in this body.
+                    if (n.children.empty() || !n.children[0]
+                        || n.children[0]->kind != NodeKind::CaptureList) return;
+                    for (auto& cap : n.children[0]->children)
+                        for (std::size_t i = 1; cap && i < cap->children.size(); ++i)
+                            if (cap->children[i]) repin(*cap->children[i]);
+                    return;
+                }
                 if (n.kind == NodeKind::NameRef) {
                     auto it = param_map.find(n.text);
                     if (it != param_map.end()) {

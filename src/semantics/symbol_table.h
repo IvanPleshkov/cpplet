@@ -257,6 +257,11 @@ public:
     bool operator_typing_deferred() const { return operator_typing_deferred_; }
     void note_operator_typing_deferred() { operator_typing_deferred_ = true; }
 
+    // A closure built for an instance captures an `auto` variable whose type
+    // is not known yet: `resolve_capture_auto_types` walks the instances too.
+    bool has_untyped_instance_capture() const { return untyped_instance_capture_; }
+    void note_untyped_instance_capture() { untyped_instance_capture_ = true; }
+
     // #1397 — `lower_lambdas` records, for each closure class it hoists
     // out of a function body, the innermost Block node the lambda was
     // written in. `build_scopes` runs afterwards and turns each pair
@@ -515,6 +520,7 @@ private:
     bool var_template_objects_closed_ = false;
     bool operator_pins_final_ = false;
     bool operator_typing_deferred_ = false;
+    bool untyped_instance_capture_ = false;
     // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
     // `note_closure_block`.
     std::vector<std::pair<const Node*, const Node*>> closure_blocks_;

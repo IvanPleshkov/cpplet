@@ -1,0 +1,54 @@
+// [expr.prim.lambda.capture]/10: a captured variable of a function template has the
+// type it has in the instance, however it is declared: `constexpr`, `auto`, `static`,
+// in a header, as a structured binding, or hiding a parameter of the same name.
+template <class T> T id(T t) { return t; }
+int id(char*);
+template <int N> struct Iq { static constexpr int m = N; };
+struct P { char a; int b; };
+struct Q { int a; int b; };
+int pick(int&) { return 1; }
+int pick(const int&) { return 2; }
+namespace k {
+template <class T> int constant() {
+  constexpr int v = sizeof(T);
+  return [v] { return [](auto a) { return a; }(Iq<v>::m); }();
+}
+template <class T> int bound() { constexpr int n = sizeof(T); return [n] { int a[n]; return (int)(sizeof(a) / sizeof(int)); }(); }
+template <class T> int in_if(T t) { if (T x = t) return [x] { return (int)sizeof(x); }(); return 0; }
+template <class T> int bindings(T t) { auto [x, y] = t; return [x, &y] { y += x; return (int)sizeof(x); }() + y; }
+}
+template <class T> int deduced(T t) { auto x = t; return [x] { return x + (int)sizeof(x); }(); }
+template <class T> int called(T t) { auto x = id(t); auto y = x; return [&, y] { x += 1; return x + y + (int)sizeof(y); }(); }
+template <class T> int called_bindings(T t) { auto [x, y] = id(t); return [x, &y] { y = 3; return x + (int)sizeof(x); }() + y; }
+template <class T> int pointer(T t) { auto* q = &t; return [=]() mutable { *q = 4; return (int)sizeof(*q); }() + t; }
+template <class T> int hides(T x) { { char x = 7; return [x] { return x + (int)sizeof(x); }(); } }
+template <class T> int in_for(T t) {
+  int r = 0;
+  for (auto x = t; x < 3; ++x) for (T y = 0; y < 2; ++y) r += [x, &y] { return x * 2 + y + (int)sizeof(x); }();
+  return r;
+}
+template <class T> int in_catch(T t) { try { throw t; } catch (T x) { return [x] { return x + (int)sizeof(x); }(); } return 0; }
+template <class T> int constness(T t) {
+  constexpr T e = 3; const auto c = id(t); auto v = id(t);
+  return [e, c, v]() mutable { return pick(e) * 100 + pick(c) * 10 + pick(v); }();
+}
+template <class T> struct C {
+  T m = 1;
+  int g(T t) { auto x = id(t); constexpr int n = sizeof(T); return [=, this] { return m + n + [&] { int a[n]; return x + (int)(sizeof(a) / sizeof(int)); }(); }(); }
+};
+int main() {
+  if (k::constant<char>() != 1 || k::constant<int>() != 4) return 50;
+  if (k::bound<char>() != 1 || k::bound<int>() != 4) return 51;
+  if (k::in_if('a') != 1 || k::in_if(1) != 4) return 52;
+  if (k::bindings(P{1, 2}) != 4 || k::bindings(Q{1, 2}) != 7) return 53;
+  if (deduced('\1') != 2 || deduced(1) != 5) return 54;
+  if (called('\1') != 4 || called(1) != 7) return 55;
+  if (called_bindings(P{1, 2}) != 5 || called_bindings(Q{1, 2}) != 8) return 56;
+  if (pointer('\1') != 5 || pointer(1) != 8) return 57;
+  if (hides(1) != 8) return 58;
+  if (in_for('\1') != 18 || in_for(1) != 30) return 59;
+  if (in_catch('\1') != 2 || in_catch(1) != 5) return 60;
+  if (constness(1) != 221) return 61;
+  if (C<char>().g(1) != 4 || C<int>().g(1) != 10) return 62;
+  return 42;
+}
