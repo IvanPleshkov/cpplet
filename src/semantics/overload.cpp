@@ -182,6 +182,8 @@ std::unordered_map<std::uint64_t, SerialKeyEntry>* serial_key_memo() {
     return &memo;
 }
 
+bool same_named_spelling(const Node& a, const Node& b, const target::TargetInfo& ti);
+
 class StructuralTypeIdentity {
 public:
     // T2 (#2300) — the [temp.arg]/9 default completion this walk asks
@@ -697,7 +699,9 @@ private:
                 // type. The declaration rule below refuses a member of
                 // the primary template (shared by every instance) and
                 // any member template-id.
-                if (ma.args || mb.args) return false;
+                // A member template-id, `O<int>::I<char>` and `I<char>` inside
+                // `O<int>`, is one type where the two spell alike in full.
+                if (ma.args || mb.args) return same_named_spelling(a, b, ti_);
                 const Declaration* da = leaf_decl(a);
                 const Declaration* db = leaf_decl(b);
                 return one_decl(da, db) && class_or_enum(*da)
@@ -1629,6 +1633,9 @@ constexpr int kSubConvMoreCvQualifiedReferent = 1;
 // adjustment, but slightly worse than exact so an overload taking the
 // noexcept fn-ptr type wins the tie ([over.ics.rank]/3.4.3).
 constexpr int kSubCvFnPtrDropNoexcept = 1;
+// ... and for a qualification adjustment after an array-to-pointer
+// conversion: worse than any binding of a reference to the array.
+constexpr int kSubCvArrayDecay = 2;
 
 // The reference-binding tie-break needs each argument's value category
 // ([over.ics.rank]); it calls `value_category::is_lvalue_expr_shape`
@@ -5939,8 +5946,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         decayed.kind = NodeKind::PointerType;
         decayed.start_loc = a.start_loc;
         decayed.children.push_back(deep_copy(*a.children[0]));
-        return conversion_rank(decayed, p, st, scope, param_scope, allow_udc,
-                               refbind::Category::Unknown);
+        const int rank = conversion_rank(decayed, p, st, scope, param_scope, allow_udc,
+                                         refbind::Category::Unknown);
+        // A reference to the array binds without a conversion, whatever cv it
+        // adds ([over.ics.rank]/3.2.1): `const T (&)[N]` before `const T*`.
+        return rank >= kRankCvAdjust && rank < kRankPromotion ? rank + kSubCvArrayDecay : rank;
     }
     // ArrayType-vs-ArrayType same-extent comparison with element-cv
     // adjust. Reaches here under a reference-binding parent (`const T
@@ -14951,15 +14961,16 @@ enum class RecvCat { Unknown, LValue, RValue };
 RecvCat receiver_value_category(const Node& e, SymbolTable* st = nullptr,
                                 const Scope* scope = nullptr);
 
-bool member_receiver_is_rvalue(const Node& e) {
-    switch (receiver_value_category(e)) {
+bool member_receiver_is_rvalue(const Node& e, SymbolTable* st = nullptr,
+                               const Scope* scope = nullptr) {
+    switch (receiver_value_category(e, st, scope)) {
         case RecvCat::LValue: return false;
         case RecvCat::RValue: return true;
         case RecvCat::Unknown: break;
     }
     if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
         && e.children[0]) {
-        return member_receiver_is_rvalue(*e.children[0]);
+        return member_receiver_is_rvalue(*e.children[0], st, scope);
     }
     if (e.kind == NodeKind::CallExpr || e.kind == NodeKind::CastExpr
         || e.kind == NodeKind::NamedCast) {
@@ -14968,7 +14979,7 @@ bool member_receiver_is_rvalue(const Node& e) {
     if (e.kind == NodeKind::MemberAccess) {
         if (e.punct_id == PunctuatorId::Arrow) return false;
         return !e.children.empty() && e.children[0]
-            && member_receiver_is_rvalue(*e.children[0]);
+            && member_receiver_is_rvalue(*e.children[0], st, scope);
     }
     return false;  // NameRef / ThisExpr / `*p` / subscript → lvalue
 }
@@ -15768,7 +15779,13 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             // #2043 r3 — the TARGET through the one reader that follows
             // an alias BEFORE the reference test (`static_cast<OR>(g)`
             // with `using OR = O&;` is an lvalue, not a prvalue).
-            return category_of_declared_type(e.children[0].get());
+            const RecvCat cat = category_of_declared_type(e.children[0].get());
+            // `static_cast<Ref<T>>(x)`: an alias template no pin leads through.
+            if (cat == RecvCat::Unknown && st && e.children[0]->kind == NodeKind::TemplateId) {
+                if (const NodePtr target = try_reduce_alias_template_id(*e.children[0], *st))
+                    return category_of_declared_type(target.get());
+            }
+            return cat;
         }
         default:
             return RecvCat::Unknown;
@@ -15819,7 +15836,8 @@ bool expression_object_arg(const Node& recv, const Scope* scope,
 // single-pick instantiation path materialises the right template
 // overload. No-op when no candidate is ref-qualified. CB-162.
 void narrow_ref_qualified_members(std::vector<const Declaration*>& cands,
-                                   const Node& member_access) {
+                                   const Node& member_access, SymbolTable* st,
+                                   const Scope* scope) {
     if (cands.size() <= 1) return;
     bool any_rq = false;
     for (const Declaration* d : cands) {
@@ -15828,7 +15846,7 @@ void narrow_ref_qualified_members(std::vector<const Declaration*>& cands,
     if (!any_rq) return;
     const Node& recv = *member_access.children[0];
     const bool rvalue = (member_access.punct_id == PunctuatorId::Arrow)
-        ? false : member_receiver_is_rvalue(recv);
+        ? false : member_receiver_is_rvalue(recv, st, scope);
     const bool is_const = (member_access.punct_id == PunctuatorId::Arrow)
         ? false : member_receiver_is_const(recv);
     // 1. Value-category viability.
@@ -16672,7 +16690,7 @@ void resolve_member_call(SymbolTable& st,
     const bool object_known = !went_field_callable_object
         && member_object_arg(member_access, scope, object, &st);
     if (!object_known) {
-        narrow_ref_qualified_members(member_fns, member_access);
+        narrow_ref_qualified_members(member_fns, member_access, &st, scope);
     }
     const std::size_t verdicts_before = g_unviable_calls.size();
     PickProbe member_probe;
@@ -25714,10 +25732,10 @@ UnevaluatedPick pick_unevaluated_among(
         object.is_const = true;
         object.is_rvalue = member_access.punct_id != PunctuatorId::Arrow
             && member_access.children[0]
-            && member_receiver_is_rvalue(*member_access.children[0]);
+            && member_receiver_is_rvalue(*member_access.children[0], &st, scope);
         object_known = true;
     }
-    if (!object_known) narrow_ref_qualified_members(all, member_access);
+    if (!object_known) narrow_ref_qualified_members(all, member_access, &st, scope);
     PickProbe probe;
     PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
                                 &probe, object_known ? &object : nullptr);

@@ -1,0 +1,18 @@
+// [expr.static.cast]/1: a cast to `Ref<T>`, an alias template of `T&`, is an
+// lvalue; the `&&` member was called.
+struct O {
+    int h() & { return 1; }
+    int h() && { return 2; }
+};
+template <class T> using Ref = T&;
+template <class T> using RRef = T&&;
+template <class T> int l(T& x) { return static_cast<Ref<T>>(x).h(); }
+template <class T> int r(T& x) { return static_cast<RRef<T>>(x).h(); }
+int main() {
+    O o;
+    if (l(o) != 1) return 50;
+    if (r(o) != 2) return 51;
+    if (static_cast<Ref<O>>(o).h() != 1) return 52;
+    if (static_cast<RRef<O>>(o).h() != 2) return 53;
+    return 42;
+}

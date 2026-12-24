@@ -1,0 +1,21 @@
+// [expr.ref]/6: a member of an xvalue is an xvalue, also where a member on the
+// way is named like its class (`N N;`) - that is no base class subobject.
+struct M {
+    int v = 7;
+    M() {}
+    M(const M&) { v = 50; }
+    M(M&&) { v = 42; }
+};
+struct N { M m; };
+struct W { N N; };
+struct S { W w; };
+struct D : N {};
+int main() {
+    S s;
+    M a(static_cast<S&&>(s).w.N.m);
+    if (a.v != 42) return 50;
+    D d;
+    M b(static_cast<D&&>(d).m);
+    if (b.v != 42) return 51;
+    return 42;
+}

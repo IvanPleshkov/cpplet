@@ -4635,7 +4635,14 @@ bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {
             // #2260 — a reference-returning call / cast can be an
             // lvalue. Reuse the shared category proof before the
             // historical rvalue fallback for unreadable result types.
-            return !value_category::is_lvalue_expr_shape(expr);
+            if (value_category::is_lvalue_expr_shape(expr)) return false;
+            // The target type may be an alias template no pin leads through:
+            // `static_cast<Ref<T>>(x)` with `Ref<T> = T&`.
+            if (expr.kind != NodeKind::CallExpr && !expr.children.empty() && expr.children[0]) {
+                const TypePtr target = lower_type(*expr.children[0]);
+                if (target && target->kind == TypeKind::Reference && !target->ref_is_rvalue) return false;
+            }
+            return true;
         default:
             // NameRef (named variable / param / global), ThisExpr,
             // `*p` deref, subscript, etc. are lvalues.

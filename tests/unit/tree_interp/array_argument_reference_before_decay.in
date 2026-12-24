@@ -1,0 +1,21 @@
+// [over.ics.rank]/3.2.1: binding `const T(&)[N]` to an array is the identity
+// conversion, `const T*` takes an array-to-pointer one — which does not count
+// between two functions — and then a qualification adjustment, which does.
+struct S { int v; };
+template <int N> int f(const S (&)[N]) { return N; }
+int f(const S*) { return -1; }
+int g(const int (&)[3]) { return 3; }
+int g(const int*) { return -1; }
+int h(const int (&)[3]) { return 3; }
+int h(...) { return -1; }
+
+int main() {
+    int a[3] = {1, 2, 3};
+    int b[4] = {};
+    if (g(a) != 3) return 50;
+    if (g(b) != -1) return 51;
+    if (h(a) != 3) return 52;
+    const int* p = a;
+    if (g(p) != -1) return 53;
+    return 42;
+}

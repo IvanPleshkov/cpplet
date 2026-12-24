@@ -278,7 +278,10 @@ value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
         // spare hop to spend on an object expression nothing proved.
         const bool base_link = fld->type && fld->type->kind == TypeKind::Struct
                                && fld->type->class_def
-                               && fld->type->class_def->name == fld->name;
+                               && fld->type->class_def->name == fld->name
+                               // (`struct W { N N; }` names a member so, too.)
+                               && std::find(obj->class_ref->bases.begin(), obj->class_ref->bases.end(),
+                                            fld->type->class_def) != obj->class_ref->bases.end();
         if (!base_link) ++hops_proven;
         obj = obj->children.empty() ? nullptr : obj->children[0].get();
     }
