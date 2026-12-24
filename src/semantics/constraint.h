@@ -110,6 +110,10 @@ ConstraintResult evaluate_associated_constraints(
     const SubstitutionPackMap& pack_mapping, SymbolTable& st,
     const Scope* scope);
 
+// Is `tid`, with its arguments put in, a class template-id whose constraints
+// are not satisfied? It names no type ([temp.names]/8). False when undecided.
+bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
+
 // #1518 — is a DECIDED "not satisfied" for `c` under this mapping a PROOF,
 // good enough to reject the call? The evaluator answers some decided `false`
 // wrongly (a `decltype` of another parameter, a base of a class still being

@@ -1,0 +1,33 @@
+// `V::t::b` and `V::b` in a constraint (#1673): the member of the class put in
+// for `V`, through its aliases and bases; no such member is not satisfied.
+template <int N> struct R { static constexpr int b = N; };
+struct Own { using t = R<4>; using u = t; static constexpr bool b = true; };
+struct Five { struct t { static constexpr int b = 5; }; static constexpr bool b = false; };
+struct Der : Own {};
+struct Hide : Der { static constexpr bool b = false; };
+struct No {};
+template <class T> struct W { static constexpr bool b = sizeof(T) == 4; using t = R<sizeof(T)>; using self = W; };
+
+template <class V> concept Four = V::t::b == 4;
+template <class V> concept Four2 = V::u::b == 4;
+template <class V> concept Yes = V::b;
+template <class V> concept Self = V::self::b;
+template <class V> concept Nested = requires { requires V::t::b == 4; };
+template <class V> requires V::b int f(V) { return 1; }
+template <class V> requires (!V::b) int f(V) { return 2; }
+template <class V> int value() { return V::t::b; }
+
+int main() {
+    if (!Four<Own> || Four<Five> || !Four<Der>) return 50;
+    if (Four<No> || Four<int>) return 51;
+    if (!Four2<Own> || !Four2<Der>) return 52;
+    if (!Yes<Own> || Yes<Five> || !Yes<Der> || Yes<Hide>) return 53;
+    if (Yes<No> || Yes<int>) return 54;
+    if (!Four<W<int>> || Four<W<char>>) return 55;
+    if (!Yes<W<int>> || Yes<W<char>>) return 56;
+    if (!Self<W<int>> || Self<W<char>>) return 57;
+    if (!Nested<Own> || Nested<Five>) return 58;
+    if (f(Own{}) != 1 || f(Five{}) != 2) return 59;
+    if (value<Own>() != 4 || value<Five>() != 5) return 60;
+    return 42;
+}

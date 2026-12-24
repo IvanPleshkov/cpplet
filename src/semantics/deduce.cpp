@@ -975,6 +975,33 @@ const Declaration* peel_alias_decl_to_class(
         const Declaration* d, SymbolTable& st,
         const InstanceRegistry* registry);
 
+// `V::t` where a class `A` has taken the place of `V`: what the alias `t` of
+// `A`, or of a base, stands for. Null when `t` is bound already or no alias.
+const Node* member_alias_of_named_class(const Node& t, SymbolTable& st,
+                                        const InstanceRegistry* registry) {
+    if (t.kind != NodeKind::QualifiedName || t.children.size() != 2 || t.resolved_decl
+        || !t.children[0] || t.children[0]->kind != NodeKind::NameRef
+        || !t.children[1] || t.children[1]->kind != NodeKind::NameRef
+        || t.children[1]->resolved_decl) return nullptr;
+    const Declaration* pin = t.children[0]->resolved_decl;
+    if (!pin || (pin->kind != DeclKind::Type && pin->kind != DeclKind::TypeAlias)
+        || pin->is_template) return nullptr;
+    const Declaration* cls = resolve_class_decl_for_type(t.children[0].get(), st, &st.root(), registry);
+    if (!cls || !cls->introduced_scope || scope_inside_template(cls->introduced_scope))
+        return nullptr;
+    LookupRequest req;
+    req.path = {t.children[1]->text};
+    req.from_scope = cls->introduced_scope;
+    req.kind = LookupKind::Ordinary;
+    req.tu = t.tu_index;
+    const LookupResult found = lookup(st, req);
+    if (found.candidates.size() != 1 || found.is_ambiguous) return nullptr;
+    const Declaration* d = found.candidates[0];
+    return d && !d->is_template && d->ast_node && d->owning_scope
+            && d->owning_scope->kind == ScopeKind::Class
+        ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+}
+
 // Alias peel that survives copies: prefer the node's own
 // resolved_decl (via unwrap_alias), fall back to name lookup, and
 // resolve MEMBER-TYPE paths (`allocator_traits<X>::const_pointer`)
@@ -1009,6 +1036,10 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             }
             if (!target || target == t) return t;
             t = target;
+            continue;
+        }
+        if (const Node* u = member_alias_of_named_class(*t, st, registry)) {
+            t = u;
             continue;
         }
         // `Class<...>::member_type` — resolve the class component,

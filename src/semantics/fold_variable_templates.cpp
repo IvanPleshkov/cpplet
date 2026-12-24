@@ -2687,6 +2687,9 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
     // }` beside `template<int N> struct TN { using V = Val<N>; }`,
     // `TN<9>::V::v` folded to C's 3 instead of 9.
     if (qualifier && qualifier->kind == NodeKind::TemplateId) return head;
+    // Nor for `V::t` with `V` a template parameter, or a class without a `t`.
+    if (qualifier && (qualifier->is_dependent
+                      || (qdecl && qdecl->kind != DeclKind::Namespace))) return head;
     // A dependent local alias has no use-site binding yet. A same-
     // named alias elsewhere in the TU cannot supply that identity.
     if (head->is_dependent) return head;

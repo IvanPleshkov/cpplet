@@ -1,0 +1,47 @@
+// `T1<V>` where the constraints of the class template `T1` are not satisfied
+// names no type ([temp.names]/8): a substitution failure, a false requirement.
+struct Small {};
+struct Large { long a, b; };
+template <class V> concept Big = sizeof(V) > 4;
+template <class V> requires (sizeof(V) > 4) struct T1 { using type = int; int x = 1; };
+template <Big V> struct T2 { using type = int; int x = 1; };
+template <class V> using Named = T2<V>;
+template <class... V> requires (sizeof...(V) > 1) struct Two {};
+template <class V, class A = int> requires (sizeof(V) > sizeof(A)) struct Def {};
+
+template <class V> int f(T1<V>*) { return 1; }
+template <class V> int f(...) { return 2; }
+template <class V> int g(typename T2<V>::type) { return 1; }
+template <class V> int g(...) { return 2; }
+template <class V> T2<V> h(int) { return {}; }
+template <class V> char h(...) { return 2; }
+template <class...> using vt = void;
+template <class V, class = void> struct Is { static constexpr int v = 2; };
+template <class V> struct Is<V, vt<T1<V>>> { static constexpr int v = 1; };
+template <class T, int N> requires (N > 0) struct Arr { T a[N]; };
+template <class T, int N> int count(Arr<T, N>&) { return N; }
+template <int N> int arr(Arr<int, N>*) { return 1; }
+template <int N> int arr(...) { return 2; }
+
+template <class V> concept C1 = requires { typename T1<V>; };
+template <class V> concept C2 = requires { typename T2<V>; };
+template <class V> concept CN = requires { typename Named<V>; };
+template <class V> concept CE = requires { T2<V>{}; };
+template <class V> concept CD = requires { typename Def<V>; };
+template <class... V> concept CP = requires { typename Two<V...>; };
+
+int main() {
+    if (f<Small>(0) != 2 || f<Large>(0) != 1) return 50;
+    if (g<Small>(0) != 2 || g<Large>(0) != 1) return 51;
+    if (!__is_same(decltype(h<Small>(0)), char) || __is_same(decltype(h<Large>(0)), char)) return 52;
+    if (Is<Small>::v != 2 || Is<Large>::v != 1) return 53;
+    Arr<int, 3> v;
+    if (count(v) != 3 || arr<0>(0) != 2 || arr<2>(0) != 1) return 54;
+    if (C1<Small> || !C1<Large>) return 55;
+    if (C2<Small> || !C2<Large> || !C2<double>) return 56;
+    if (CN<Small> || !CN<Large>) return 57;
+    if (CE<Small> || !CE<Large>) return 58;
+    if (CD<Small> || CD<int> || !CD<long long>) return 59;
+    if (CP<> || CP<int> || !CP<long, int>) return 60;
+    return 42;
+}

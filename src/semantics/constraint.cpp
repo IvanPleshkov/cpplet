@@ -807,6 +807,34 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
     return a_subsumes_b && !b_subsumes_a;
 }
 
+bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
+        || !tid.children[1]) return false;
+    const Declaration* d = tid.children[0]->resolved_decl;
+    if (!d && tid.children[0]->kind == NodeKind::QualifiedName
+        && !tid.children[0]->children.empty() && tid.children[0]->children.back())
+        d = tid.children[0]->children.back()->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || !d->is_template || !d->template_decl_node
+        || !d->associated_constraints() || tree_has_dependent_name_ref(*tid.children[1]))
+        return false;
+    // A constraint that names the class itself.
+    static thread_local int depth = 0;
+    if (depth > 16) return false;
+    ++depth;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> storage;
+    bool fail = false;
+    if (build_concept_arg_mapping(*d, *tid.children[1], {}, {}, storage, mapping, packs, st,
+                                  scope)) {
+        const ConstraintResult r = evaluate_associated_constraints(
+            d->associated_constraints(), mapping, packs, st, scope);
+        fail = !r.satisfied && !r.undecided;
+    }
+    --depth;
+    return fail;
+}
+
 // #2845 — see constraint.h. The sibling layout is the one
 // `eval_requires_expr` below consumes (its header comment lists it).
 std::size_t requirement_extent(const Node& body, std::size_t i) {
@@ -1164,6 +1192,25 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
     return answer;
 }
 
+// Does `n` name a member of a template parameter whose argument is no class
+// (`V::b` with `int`)? Substitution fails there ([temp.deduct.general]/8).
+bool names_member_of_scalar(const Node& n, const SubstitutionMap& mapping) {
+    if (n.kind == NodeKind::QualifiedName && n.children.size() >= 2 && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef) {
+        const auto it = mapping.find(n.children[0]->text);
+        const Node* arg = it == mapping.end() ? nullptr : ast_helpers::peel_cv(it->second);
+        if (arg && (arg->kind == NodeKind::PointerType || arg->kind == NodeKind::ReferenceType
+                    || arg->kind == NodeKind::ArrayType || arg->kind == NodeKind::FunctionType
+                    || arg->kind == NodeKind::MemberPointerType
+                    || (arg->kind == NodeKind::BuiltinType
+                        && arg->keyword_id != KeywordId::Auto
+                        && arg->keyword_id != KeywordId::Decltype))) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_member_of_scalar(*c, mapping);
+    });
+}
+
 bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
     if (n.kind == NodeKind::QualifiedName)
         return member_is_named(n, /*type=*/false, st, scope, nullptr) == Named::No;
@@ -1360,6 +1407,13 @@ ConstraintResult eval_requires_expr(const Node& re,
     };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
+        // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
+        if (e.kind == NodeKind::TemplateId && class_constraints_fail(e, st, eval_scope)) return false;
+        if ((e.kind == NodeKind::CallExpr || e.kind == NodeKind::QualifiedName)
+            && !e.children.empty() && e.children[0]
+            && (e.children[0]->kind == NodeKind::TemplateId
+                || e.children[0]->kind == NodeKind::QualifiedName)
+            && !well_formed(*e.children[0])) return false;
         if (const_builtin_mutation_target(e, st, eval_scope)
             || assignment_provably_deleted(e, st, eval_scope, definition_scope)
             || expression_provably_selects_deleted(e, st, eval_scope, definition_scope)
@@ -3354,9 +3408,21 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
     }
     if (!ms || ms->kind != ScopeKind::Class) return nullptr;
     const auto* hit = ms->find_direct(leaf);
-    if (!hit || hit->size() != 1 || !hit->front()) return nullptr;
-    const Declaration* d = hit->front();
-    if (d->kind != DeclKind::Variable || !d->is_static_member) return nullptr;
+    if (hit && (hit->size() != 1 || !hit->front())) return nullptr;
+    const Declaration* d = hit ? hit->front() : nullptr;
+    if (!d && !cls->is_template) {   // what a base has
+        LookupRequest req;
+        req.path = {leaf};
+        req.from_scope = const_cast<Scope*>(ms);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup(st, req);
+        if (found.candidates.size() == 1 && !found.is_ambiguous
+            && found.candidates[0]->owning_scope
+            && found.candidates[0]->owning_scope->kind == ScopeKind::Class
+            && !scope_inside_template(found.candidates[0]->owning_scope))
+            d = found.candidates[0];
+    }
+    if (!d || d->kind != DeclKind::Variable || !d->is_static_member) return nullptr;
     const Node* var = d->ast_node;
     if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3
         || !var->children[2]) {
@@ -3387,6 +3453,12 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
             && !(c->children.size() >= 2 && c->children.back()
                  && c->children.back()->resolved_decl)) {
             if (NodePtr v = static_member_constant(*c, st, scope)) {
+                // `R<V::n>::b` is `V::n`, the next such member.
+                for (int hop = 0; v->kind == NodeKind::QualifiedName && hop < 16; ++hop) {
+                    NodePtr next = static_member_constant(*v, st, scope);
+                    if (!next) break;
+                    v = std::move(next);
+                }
                 inline_static_member_constants(*v, st, scope, depth + 1);
                 c = std::move(v);
                 changed = true;
@@ -4383,6 +4455,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         }
         // `T::template v<int>` where the class has no `v`: not satisfied
         // ([temp.constr.atomic]/3).
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
         if (expr.children[0] && expr.children[0]->kind == NodeKind::QualifiedName) {
             const SubstitutionResult sub =
                 substitute(*expr.children[0], mapping, pack_mapping, st.target_info());
@@ -4463,7 +4536,9 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // #1152 — a bare non-type parameter (`template<bool B> requires B`)
     // is the same kind of atom once substituted.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
-        || expr.kind == NodeKind::NameRef || expr.kind == NodeKind::MemberAccess) {
+        || expr.kind == NodeKind::NameRef || expr.kind == NodeKind::MemberAccess
+        || expr.kind == NodeKind::QualifiedName) {
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
         // `sizeof(x)` over a function parameter: see
         // `replace_pinned_variable_sizeof`.
         NodePtr typed;
@@ -4486,6 +4561,14 @@ ConstraintResult evaluate_constraint(const Node& expr,
             // #3139 — the atom's VALUE: a constexpr call with arguments
             // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st, scope);
+            // `requires V::b`: the whole atom is the member.
+            for (int hop = 0; !folded && sub.tree->kind == NodeKind::QualifiedName && hop < 16;
+                 ++hop) {
+                NodePtr v = static_member_constant(*sub.tree, st, scope);
+                if (!v) break;
+                sub.tree = std::move(v);
+                folded = semantics::try_fold_constant(*sub.tree, st, scope);
+            }
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {
                 folded = semantics::try_fold_constant(*sub.tree, st, scope);
@@ -4515,6 +4598,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
                     decided = true;
                 } else if (folded->kind == NodeKind::IntegerLit
                            && expr.kind != NodeKind::NameRef
+                           && expr.kind != NodeKind::QualifiedName
                            && expr.kind != NodeKind::MemberAccess) {
                     v = (folded->int_value != 0);
                     decided = true;

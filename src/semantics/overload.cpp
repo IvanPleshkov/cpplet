@@ -7861,9 +7861,17 @@ bool signature_type_prunes(const Node& t,
                            const Node* param_list = nullptr) {
     if (compound_type_cannot_be_formed(t, mapping, pack_mapping, st, scope)) return true;
     switch (t.kind) {
-        case NodeKind::QualifiedName:
+        case NodeKind::QualifiedName: {
+            // `typename T1<V>::type` where the constraints of `T1` refuse `V`.
+            if (!t.children.empty() && t.children[0]
+                && t.children[0]->kind == NodeKind::TemplateId) {
+                SubstitutionResult cls =
+                    substitute(*t.children[0], mapping, pack_mapping, st.target_info());
+                if (cls.ok && cls.tree && class_constraints_fail(*cls.tree, st, scope)) return true;
+            }
             return qualified_member_provably_missing(t, mapping, pack_mapping,
                                                      st, scope, param_list);
+        }
         case NodeKind::PointerType:
         case NodeKind::ReferenceType:
         case NodeKind::QualifiedType:
@@ -7936,7 +7944,7 @@ bool signature_type_prunes(const Node& t,
             }
             if (!sub.ok) return false;
             NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope);
-            if (!unfolded) return false;
+            if (!unfolded) return class_constraints_fail(*sub.tree, st, scope);
             // The alias body may itself be a wrapped type or another
             // alias; recurse with an empty mapping (all substituted).
             return signature_type_prunes(*unfolded, SubstitutionMap{},
