@@ -4466,8 +4466,22 @@ ConstraintResult evaluate_constraint(const Node& expr,
     if (expr.kind == NodeKind::UnaryOp
         && expr.punct_id == PunctuatorId::LogicalNot
         && expr.children.size() == 1) {
+        // `!E` is one atom: without a value of `E` it is not satisfied
+        // ([temp.constr.atomic]/3).
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+        const bool known = sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree);
+        if (known && names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
+        // `!V::k` with an `int k`: the operand is no constraint, `!` makes it a `bool`.
+        if (r.undecided && known && inline_static_member_constants(*sub.tree, st, scope, 0)) {
+            const NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope);
+            if (value && value->kind == NodeKind::BoolLit) {
+                const bool v = value->keyword_id == KeywordId::True;
+                return {v, v ? nullptr : &expr};
+            }
+        }
         return {!r.satisfied, r.failed_at, r.undecided};
     }
     // `c ? a : b` is the value of the arm `c` selects ([expr.cond]/1), so

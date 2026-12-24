@@ -1,0 +1,33 @@
+// `!E` in a constraint is one atom ([temp.constr.normal]): where `E` names a
+// member the class does not have, the atom is not satisfied, `!` or not.
+template <class T> struct Sp { static constexpr int k = 1; };
+template <> struct Sp<int> { static constexpr int j = 1; };
+template <class T> requires (!Sp<T>::k) int f(T) { return 1; }
+int f(...) { return 2; }
+
+struct S { static constexpr int j = 1; };
+struct Zero { static constexpr int k = 0; };
+struct Three { static constexpr int k = 3; };
+template <class V> requires (!V::k) int g(V) { return 1; }
+int g(...) { return 2; }
+
+struct No { static constexpr bool b = false; };
+struct Yes { static constexpr bool b = true; };
+struct None {};
+template <class T> concept HasB = T::b;
+template <class T> requires (!HasB<T>) int h(T) { return 1; }
+int h(...) { return 2; }
+
+int main() {
+    if (f(1) != 2) return 50;          // no `Sp<int>::k`
+    if (f('a') != 2) return 51;        // `!1`
+    if (g(S{}) != 2) return 52;
+    if (g(1) != 2) return 53;          // `int` has no members
+    if (g(Zero{}) != 1) return 54;     // an `int` member, `!` makes it a `bool`
+    if (g(Three{}) != 2) return 55;
+    if (h(No{}) != 1) return 56;
+    if (h(Yes{}) != 2) return 57;
+    if (h(None{}) != 1) return 58;     // the concept is false, not ill-formed
+    if (h(1) != 1) return 59;
+    return 42;
+}
