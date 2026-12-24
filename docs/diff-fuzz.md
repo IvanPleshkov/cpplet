@@ -92,9 +92,9 @@ defect; a run of less than an hour with a base often reduces no old one. With
 `--bisect` the commits take turns, else the families and the groups (verdict, message,
 form of the check). Half of the jobs reduce while the others generate. A finding gets
 10 to 20 seconds at first; the reductions that were cut short go on when no new kind
-of finding waits. A family that found something worse than the base gets two turns
-where the others get one. What the time did not allow is listed at the end of the
-report; it was judged, not reduced.
+of finding waits. A family that found a REGRESSION gets three turns, one that found a
+LOUD->SILENT two. What the time did not allow is listed at the end of the report; it
+was judged, not reduced.
 
 **The guilty commit.** `--bisect` halves the series for every finding, and runs the
 whole series on the reduced program. A program may break, be repaired and break
@@ -154,11 +154,13 @@ on the checks before it: reset what it counts.
 The base is main before wave d23 (7bcef323), 5 jobs on a busy machine, no answers in
 the cache.
 
-- The state of d23 that its reviewer refused, 10 minutes: 292 batches, 31828 valid
-  checks, 359 of them worse than the base, 109 signatures reduced. Of the 8 causes
-  the reviewer had found by hand it has 6 (one of them listed, not reduced).
+- The state of d23 that its reviewer refused, 10 minutes, all families: about 230
+  batches and 26000 valid checks, 300 of them worse than the base, 110 signatures
+  reduced. Of the 8 causes the reviewer had found by hand the report has 6 with
+  `--seed 1` and 3 with `--seed 5000`. Six of the 8 come from `concept` alone in 40
+  of its batches: **name the families that the change touches.**
 - What d23 landed (ed2ffed76), 15 minutes with `--bisect`: 137 checks worse than the
-  base, traced to 9 commits.
+  base, traced to 9 commits; 25 more minutes added 3 commits.
 
 ## Self-test
 

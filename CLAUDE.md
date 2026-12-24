@@ -205,7 +205,8 @@ OLD/cpplet --minutes 10 -j 6` compares generated programs with g++, clang++ and 
 older cpplet (each binary with the `std/` beside it), reduces what it finds and
 writes `run/diff-fuzz/<time>/report.md`. Run it before every landing of a change in
 overload ranking, initialization, templates, requirements, traits, lifetimes,
-lambdas or coroutines: green suites are no proof (d23). Exit 1 = a REGRESSION or
+lambdas or coroutines (`--families` names the ones it touches: ten minutes are thin
+for all eight): green suites are no proof (d23). Exit 1 = a REGRESSION or
 a LOUD->SILENT, 3 = nothing was compared. `--bisect DIR` (binaries
 `<number>-<sha>/cpplet`) names the commit, `--backend interp,c` and `--target` work
 as in the suites, `judge` / `reduce` take your own files. After a change of the tool:

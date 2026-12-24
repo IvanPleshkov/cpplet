@@ -78,7 +78,15 @@ class Finding:
         return self.grouped[2]
 
     def new_group(self, v):
-        return (v.first_bad.name + '|' if v.first_bad else '') + f'{v.name}|{self.family}|{v.backend}|{v.tip.kind}|{v.message()}' + (f'|{self.check}' if v.tip.kind == 'ran' else '')
+        return (v.first_bad.name + '|' if v.first_bad else '') + self.kind()
+
+    def kind(self):
+        v = self.verdict
+        head = f'{v.name}|{self.family}|{v.backend}|{v.tip.kind}|{v.message()}'
+        if v.tip.kind != 'ran':
+            return head
+        right, wrong = (re.sub(r'@\S+|\s', '', o.out) for o in (v.ref, v.tip))
+        return head + f'|{self.check}' + (f'|{right}->{wrong}' if len(right + wrong) < 5 else '')
 
     def signature(self, phase):
         v = self.verdict
@@ -110,7 +118,7 @@ class Run:
         self.files = set()                      # the programs in the output directory
         self.hard = self.start + a.minutes * 60 if a.minutes else None
         self.made, self.turns = Counter(), Counter()    # batches begun and turns taken, per family
-        self.found = Counter()                  # findings worse than the base, per family
+        self.found = Counter()                  # findings worse than the base, per family and per kind
         self.exhausted = False
         self.long = not a.base or (a.minutes or 0) >= 60    # old defects matter too
         os.makedirs(a.out, exist_ok=True)
@@ -139,7 +147,9 @@ class Run:
     def push(self, f):
         with self.lock:
             bad = f.verdict.name in BAD
-            self.found[f.family] += bad and f.confirmed
+            if bad and f.confirmed:
+                self.found[f.family, f.verdict.name] += 1
+                self.found[f.kind()] += 1
             if not bad or f.confirmed:
                 g = f.group()
                 self.groups[g] += 1
@@ -217,10 +227,11 @@ class Run:
             if self.a.count is not None and self.made.total() >= self.a.count:
                 self.exhausted = True
                 return None
-            # The families take turns; one that found something worse than the base
-            # gets two when it is the time that ends the run.
+            # The families take turns. When it is the time that ends the run, one that
+            # found a REGRESSION gets three, one that found a LOUD->SILENT two.
             name = min(self.a.families, key=lambda f: self.turns[f])
-            self.turns[name] += 0.5 if self.hard and self.found[name] else 1
+            many = 3 if self.found[name, 'REGRESSION'] else 2 if self.found[name, 'LOUD->SILENT'] else 1
+            self.turns[name] += 1 / many if self.hard else 1
             self.made[name] += 1
             return name, self.a.seed + self.made[name] - 1
 
@@ -304,7 +315,8 @@ class Run:
         check = cases[k[0]].checks[k[1]]
         probe = Finding(family, '', '', guess, check)
         with self.lock:
-            if guess.name not in BAD and self.groups[probe.group()] >= self.a.per_group:
+            full = self.found[probe.kind()] >= 20 if guess.name in BAD else self.groups[probe.group()] >= self.a.per_group
+            if full:
                 counts['findings of a full group'] += 1
                 return
         text, _ = render(cases, {k})
