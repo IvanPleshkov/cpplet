@@ -393,6 +393,12 @@ bool template_arg_is_default_filled(const Node& arg);
 bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
                                std::size_t index, const target::TargetInfo& ti);
 
+// The argument `index` of the template-id `tid`, a static data member
+// (`A<int>::v`) for a parameter `auto N`, replaced by its value with the type of
+// the member. False, and nothing changed, for any other argument and when the
+// value is not known.
+bool fold_member_for_auto_parameter(Node& tid, std::size_t index, SymbolTable& st);
+
 // #2874 — a FUNCTION template's non-type default, filled by
 // `deduce_template_args` ([temp.param]/14), folded to its VALUE by the
 // folds G1 (`fold_default_filled_nttp_args`) applies to a class

@@ -1,0 +1,82 @@
+// Choosing a specialisation compares values ([temp.type]/1), so each side needs
+// its value, whatever gives it: a static data member, an enumerator, a variable
+// template, a static member function, a call with a default argument, the
+// default argument of a parameter. Values that are known and equal say nothing
+// about which of two partial specialisations is more specialised.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+
+struct C { int a; };
+struct W { char c[2]; };
+enum class P { a, b, c };
+template <class T> constexpr int sz() { return sizeof(T); }
+constexpr int up(int a = 0) { return a + 1; }
+template <class T> struct Id {
+    static constexpr int v = sizeof(T);
+    static constexpr int f() { return sizeof(T); }
+    enum { e = sizeof(T) };
+    template <class U> static constexpr int of = sizeof(U);
+};
+template <class T> struct De : Id<T> {};
+template <class T> constexpr int size = sizeof(T);
+
+template <P> struct S { using t = long long; static constexpr int v = 1; };
+template <> struct S<P(Id<char>::v)> { using t = char; static constexpr int v = 2; };
+template <> struct S<P(size<W>)> { using t = short; static constexpr int v = 3; };
+
+template <P, class T> struct S2 { using t = long long; };
+template <class T> struct S2<P(Same<int, int>), T> { using t = char; };
+
+template <int N, class T> struct Two { static constexpr int v = 1; };
+template <class T> struct Two<sz<char>(), T> { static constexpr int v = 2; };
+template <class T> struct Two<Same<int, int>, T*> { static constexpr int v = 3; };
+
+template <class T> struct Box {};
+template <int, class T> struct Or { static constexpr int v = 1; };
+template <class T> struct Or<'a' - 96, Box<T>> { static constexpr int v = 2; };
+template <class T> struct Or<sizeof(C) == 4, T> { static constexpr int v = 3; };
+
+template <class T, int N = up(Id<C>::v)> struct Df { using t = long long; static constexpr int v = 1; };
+template <class T> struct Df<T, 5> { using t = char; static constexpr int v = 2; };
+template <class T, int N = Id<W>::v> struct Dg { using t = long long; };
+template <class T> struct Dg<T, 1> { using t = char; };
+
+// A default over the parameters, on both sides of a partial specialisation.
+template <class T, int = sizeof(T)> struct Ds { int v = 1; };
+template <class T> struct Ds<Box<T>> { int v = 2; };
+template <class T> struct Ds<T*> { int v = 3; };
+template <class T, class = int[sizeof(T)]> struct Da { using t = long long; };
+template <class T> struct Da<Box<T>> { using t = char; };
+
+// The argument for an `auto` parameter has a type too.
+template <auto V> struct Au { int v = 0; };
+template <> struct Au<4> { int v = 1; };
+template <> struct Au<sizeof(C)> { int v = 2; };
+template <class T, auto N = Id<T>::v> struct Av { Au<N> x; };
+
+template <class T> int inside() {
+    return Df<T>::v * 10 + Same<typename Df<T>::t, char> + 2 * Same<typename S<P(Id<T>::v)>::t, char>;
+}
+
+int main() {
+    // A static data member or a variable template against a call and a sizeof.
+    if (!Same<S<P(sz<char>())>::t, char> || !Same<S<P(sizeof(C) / 4)>::t, char>) return 50;
+    if (!Same<S<P(Id<char>::v)>, S<P('a' - 96)>>) return 51;
+    if (!Same<S<P(sizeof(W))>::t, short> || S<P(Id<W>::v)>::v != 3) return 52;
+    if (!Same<S<P(De<char>::v)>::t, char> || !Same<S<P((int)De<W>::e)>::t, short>) return 53;
+    if (!Same<S<P(Id<int>::of<char>)>::t, char> || !Same<S<P(Id<char>::f())>::t, char>) return 54;
+    if (!Same<S<P(up())>::t, char> || !Same<S<P(up(Id<char>::v))>::t, short>) return 55;
+    // Another value: the primary.
+    if (!Same<S<P(Id<C>::v)>::t, long long> || S<P(size<C>)>::v != 1) return 56;
+    if (!Same<S2<P(sizeof(C) == 4), int>::t, char> || !Same<S2<P(Id<W>::v), int>::t, long long>) return 57;
+    // The value stands on both sides; the second argument decides.
+    if (Two<up(), int*>::v != 3 || Two<Id<char>::v, int>::v != 2 || Two<2, int*>::v != 1) return 58;
+    if (Or<-1 + 2, Box<int>>::v != 2 || Or<Id<char>::v, int>::v != 3) return 59;
+    // A default argument.
+    if (!Same<Df<int>::t, char> || Df<int>::v != 2 || !Same<Dg<int>::t, long long>) return 60;
+    if (inside<char>() != 23 || inside<int>() != 21) return 61;
+    if (Ds<Box<C>>{}.v != 2 || Ds<C*>{}.v != 3 || Ds<Box<C>, 1>{}.v != 2 || Ds<Box<C>, 2>{}.v != 1) return 62;
+    if (!Same<Da<Box<C>>::t, char> || !Same<Da<C>::t, long long>) return 63;
+    if (Au<Id<C>::v>{}.v != 1 || Au<sizeof(C)>{}.v != 2 || Av<C>{}.x.v != 1 || Av<W>{}.x.v != 0) return 64;
+    return 42;
+}

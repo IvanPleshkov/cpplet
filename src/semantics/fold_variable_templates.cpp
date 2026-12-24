@@ -11,6 +11,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/intrinsics.h"
 #include "semantics/object_class.h"
 #include "semantics/overload.h"
@@ -749,6 +750,8 @@ struct TargetMaps {
     mutable const Node* next_arg_params = nullptr;
     mutable const Node* next_arg_list = nullptr;
     mutable int alias_target_depth = 0;
+    // The ArgList `rewrite` visits next, when only the values in it are read.
+    mutable const Node* read_for_value = nullptr;
     // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
     // whose fold is running: a pick's argument evaluation continues the
     // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
@@ -1572,6 +1575,8 @@ enum class HeadPin {
     Waits,   // the class is not known yet; the name has one meaning
     Guess,   // as `Waits`, and the bare name names several templates
 };
+bool nested_nttp_arg_wants_evaluation(const Node& arg, const target::TargetInfo& ti,
+                                      int depth = 0);   // below
 HeadPin pin_member_template_heads(Node& n, const TargetMaps& maps,
                                   std::vector<Node*>* pinned = nullptr,
                                   bool path_only = false);   // below
@@ -1602,6 +1607,13 @@ void evaluate_arg_copies(
     const long untrusted_before = maps.untrusted_reads;
     const long cut_picks_before = maps.cut_picks;
     std::string round_signature;
+    // `S<int>::t` with `template<class T, int N = f(A<char>::v)> struct S`:
+    // the value to compute is not written.
+    for (NodePtr& c : holder.children) {
+        if (!c || nested_nttp_arg_wants_evaluation(*c, *maps.ti)) continue;
+        NodePtr full = complete_defaulted_template_args(*c, *maps.ti);
+        if (full && nested_nttp_arg_wants_evaluation(*full, *maps.ti)) c = std::move(full);
+    }
     if (maps.st) (void)pin_member_template_heads(holder, maps);
     for (int round = 0;; ++round) {
         const long round_cuts = maps.bound_cuts;
@@ -1654,8 +1666,6 @@ bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
     return false;
 }
 
-bool nested_nttp_arg_wants_evaluation(const Node& arg, const target::TargetInfo& ti,
-                                      int depth = 0);   // below
 bool any_dependent_name_ref(const Node& n);  // defined below
 
 // `n` holds a call that is evaluated.
@@ -3640,6 +3650,8 @@ NodePtr keep_member_value_type(NodePtr value,
         return unproven();
     }
     NodePtr lit = try_fold_constant(valued, *maps.ti);
+    // `static constexpr int v = sizeof(T)` read as `A<C>::v` needs the layout.
+    if (!lit) lit = fold_template_arg(valued, *maps.st);
     NodePtr lt = lit ? infer_type(*lit, *maps.st, nullptr,
                                   maps.st->instance_registry())
                      : nullptr;
@@ -3650,9 +3662,12 @@ NodePtr keep_member_value_type(NodePtr value,
         // suffix): the argument is the converted value cast to that
         // type, `AV<(short)3>` as a source would write it, so a
         // `template<auto V>` deduces `short` ([temp.arg.nontype]/1).
-        const auto to = nttp_value(valued, *maps.ti);
+        const auto to = nttp_value(lit ? *lit : valued, *maps.ti);
         NodePtr conv = to ? plain_int_literal(*to, *cast) : nullptr;
         if (!conv) {
+            // The later fold types its literal by the cast.
+            if (target->keyword_id == KeywordId::Int && semantics::int_kind_of(*target) == target::IntKind::Int)
+                return cast;
             value = std::move(cast->children[1]);
             return unproven();
         }
@@ -5138,10 +5153,24 @@ NodePtr try_inline_class_member(
             if (member_type_out) *member_type_out = base_member_type;
             return value;
         }
-        NodePtr as_bool = bool_member_value(base_member_type,
-                                            std::move(value));
-        if (as_bool && member_type_out) *member_type_out = base_member_type;
-        return as_bool;
+        const Node* const base_type = ast_helpers::peel_cv(base_member_type);
+        NodePtr kept;
+        if (base_type && base_type->kind == NodeKind::BuiltinType
+            && semantics::int_kind_of(*base_type) == target::IntKind::Int) {
+            // An `int`, whatever its initializer is: `(int)sizeof(T)`.
+            kept = std::make_unique<Node>();
+            kept->kind = NodeKind::CastExpr;
+            kept->start_loc = value->start_loc;
+            kept->end_loc = value->end_loc;
+            kept->children.push_back(deep_copy(*base_type));
+            kept->children.push_back(std::move(value));
+        } else if (!base_type) {
+            kept = std::move(value);   // an enumerator, as in the class itself
+        } else {
+            kept = bool_member_value(base_member_type, std::move(value));
+        }
+        if (kept && member_type_out) *member_type_out = base_member_type;
+        return kept;
     }
     if (member_type_out) *member_type_out = member_type;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
@@ -6951,6 +6980,49 @@ bool preserves_object_type(const Node* type, int depth = 0) {
     return false;
 }
 
+// Is `type` an arithmetic or enumeration type?
+bool names_scalar(const Node* type) {
+    for (int hop = 0; type && hop < 8; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        if (type->kind == NodeKind::BuiltinType)
+            return !type_contains_auto_anchor(*type);
+        const Declaration* d = type->resolved_decl;
+        if (!d && type->kind == NodeKind::QualifiedName && !type->children.empty() && type->children.back())
+            d = type->children.back()->resolved_decl;
+        if (d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) return true;
+        type = value_category::alias_hop_through_pin(type);
+    }
+    return false;
+}
+
+// `int(x)`, `E(x)`: the functional cast to an arithmetic or enumeration type,
+// which is `(E)x` ([expr.type.conv]/1).
+bool casts_to_scalar(const Node& call) {
+    return call.children.size() == 2 && call.children[1] && call.children[1]->kind == NodeKind::ArgList
+        && call.children[1]->children.size() == 1 && names_scalar(call.children[0].get());
+}
+
+// `f(x)` with one function `f`, whose parameters are such types and take a
+// copy of the argument: its value is all they read.
+bool takes_scalar_values(const Node& call) {
+    if (call.children.size() != 2 || !call.children[0] || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList) return false;
+    const Node* callee = call.children[0].get();
+    const Declaration* f = callee->resolved_decl;
+    if (!f && callee->kind == NodeKind::QualifiedName && !callee->children.empty() && callee->children.back())
+        f = callee->children.back()->resolved_decl;
+    if (!f || f->kind != DeclKind::Function || f->is_template || !f->ast_node || !f->owning_scope) return false;
+    const auto* overloads = f->owning_scope->find_direct(f->name);
+    if (!overloads || overloads->size() != 1) return false;
+    for (const auto& c : f->ast_node->children) {
+        if (!c || c->kind != NodeKind::ParamList) continue;
+        return std::all_of(c->children.begin(), c->children.end(), [](const NodePtr& p) {
+            return p && p->kind == NodeKind::ParamDecl && !p->is_pack && !p->children.empty()
+                && names_scalar(p->children[0].get()); });
+    }
+    return false;
+}
+
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
               const std::string& ns_prefix = std::string(),
               bool preserve_objects) {
@@ -7014,7 +7086,10 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     // #2201: taking an address or binding a reference needs the object,
     // not its folded initializer. Calls also retain argument categories
     // until overload resolution determines each parameter's binding.
-    if (n.kind == NodeKind::ArgList) preserve_objects = true;
+    // `P(Id<char>::v)` with an enumeration `P` is a cast and wants the value;
+    // so does `f(Id<char>::v)` with `f(int)`.
+    if (n.kind == NodeKind::ArgList) preserve_objects = maps.read_for_value != &n;
+    maps.read_for_value = nullptr;
     if (n.kind == NodeKind::TemplateArgList
         || n.kind == NodeKind::StaticAssertDecl
         || n.kind == NodeKind::RequiresClause
@@ -7369,6 +7444,9 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             maps.next_arg_params = template_param_list_of(n);
         }
         if (n.children[i]) {
+            if (n.kind == NodeKind::CallExpr && i == 1
+                && (casts_to_scalar(n) || (maps.template_arg_depth > 0 && takes_scalar_values(n))))
+                maps.read_for_value = n.children[i].get();
             rewrite(*n.children[i], maps,
                     slot_inlined ? inline_depth + 1 : inline_depth,
                     child_prefix, child_preserve_objects);
@@ -7574,33 +7652,38 @@ void close_fold_map_window(SymbolTable& st, const char* pass) {
     cache.drop();
 }
 
-// Files each explicit specialisation of a static data member with the member
-// it specialises (`Declaration::member_specializations`): the constant
-// evaluator reads a member through its pin and has no other list.
-static void file_member_specializations(const TargetMaps& maps) {
-    std::vector<const Node*> all;
-    for (const auto& [name, defs] : maps.collected->spread_member_specializations) {
-        all.insert(all.end(), defs.begin(), defs.end());
-    }
-    for (const auto& [key, defs] : maps.collected->member_specializations) {
-        all.insert(all.end(), defs.begin(), defs.end());
+// Files each explicit specialisation of a static data member or a member
+// function with the member it specialises (`Declaration::member_specializations`):
+// the constant evaluator reads a member through its pin and has no other list.
+static void file_member_specializations(const Node& root, const TargetMaps& maps) {
+    std::vector<std::pair<const Node*, const Node*>> all;   // the declaration, its name
+    for (const auto& [name, defs] : maps.collected->spread_member_specializations)
+        for (const Node* vd : defs) all.emplace_back(vd, vd->children[1].get());
+    for (const auto& [key, defs] : maps.collected->member_specializations)
+        for (const Node* vd : defs) all.emplace_back(vd, vd->children[1].get());
+    std::vector<semantics::MemberSpecialization> written;
+    semantics::collect_member_specializations(root, written);
+    for (const auto& ms : written) {
+        if (!ms.def || (ms.def->kind != NodeKind::FuncDef && ms.def->kind != NodeKind::FuncDecl)) continue;
+        for (const auto& c : ms.def->children)
+            if (c && c->kind == NodeKind::QualifiedName && !c->children.empty()
+                && c->children[0].get() == ms.qualifier) all.emplace_back(ms.def, c.get());
     }
     if (all.empty()) return;
     for (const auto& d : maps.st->all_decls()) {
         if (d) d->member_specializations.clear();
     }
-    for (const Node* vd : all) {
+    for (const auto& [def, name] : all) {
         std::vector<PathStep> path;
-        if (!path_steps(*vd->children[1], path) || path.size() < 2) continue;
+        if (!path_steps(*name, path) || path.size() < 2) continue;
         const Declaration* cls =
             classes_of_path(path, true, maps)[path.size() - 2];
         const Scope* body = cls ? class_scope_of(*cls) : nullptr;
         const auto* found = body ? body->find_direct(path.back().name) : nullptr;
         if (!found) continue;
+        const DeclKind kind = def->kind == NodeKind::VarDecl ? DeclKind::Variable : DeclKind::Function;
         for (Declaration* d : *found) {
-            if (d && d->kind == DeclKind::Variable) {
-                d->member_specializations.push_back(vd);
-            }
+            if (d && d->kind == kind) d->member_specializations.push_back(def);
         }
     }
 }
@@ -7749,16 +7832,22 @@ MemberConstant member_constant_of_instance(const Node& expr,
 }
 
 void fold_variable_templates(Node& root, SymbolTable* st) {
-    // #2171 — this pass evaluates its own picks (#2058):
-    // `pick_specialization_evaluating_args` stays off inside it.
-    NttpArgEvaluationGuard own_evaluation;
     if (st) name_enclosing_classes(root, *st);
     const std::shared_ptr<const CollectedMaps> collected =
         collect_maps_from({&root}, st);
+    if (st) {
+        file_member_specializations(root, TargetMaps(st->target_info(), collected));
+        // Specialisations are picked below: `S<B<1>>` and the pattern
+        // `S<B<sizeof(C) == 4>>` have their values before it, and after the
+        // instantiation a class filled in for `T` has a layout.
+        fold_template_arg_constants_of_known_type(root, *st);
+    }
+    // #2171 — this pass evaluates its own picks (#2058):
+    // `pick_specialization_evaluating_args` stays off inside it.
+    NttpArgEvaluationGuard own_evaluation;
     if (!collected->names_a_target()) return;
     if (!collected->var_templates.empty()) note_addressed_templates(root, *st);
     TargetMaps maps(st->target_info(), collected);
-    file_member_specializations(maps);
     // #2058 (round 2, N1) — before any pick compares two template-ids
     // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
     // parameter's type does.
@@ -7898,6 +7987,14 @@ bool pick_specialization_evaluating_args(
         }
         if (wants) continue;
         wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info());
+        // The match has compared the value of `sizeof(W)` and of a call.
+        if (wants) {
+            if (NodePtr value = fold_template_arg(*requested[i], st)) {
+                requested[i] = value.get();
+                reduced.push_back(std::move(value));
+                wants = false;
+            }
+        }
         // #2848 — or one level down, inside a type argument.
         if (!wants && i < params.children.size() && params.children[i]
             && params.children[i]->kind == NodeKind::TemplateTypeParam) {

@@ -3440,6 +3440,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // arguments stay as they are.
     std::vector<const Node*> spec_requested = requested_args;
     NodePtr completed_head;
+    bool value_waits = false;   // a filled `N = f(A<char>::v)`, not a value yet
     if (!st.specializations_of(primary).empty()
         && head.children.size() >= 2 && head.children[1]
         && head.children[1]->kind == NodeKind::TemplateArgList) {
@@ -3470,8 +3471,11 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
                  ++k) {
                 if (!full[k]) return nullptr;
                 reduce_inferred_alias_ids(full[k], st);
-                if (!full[k] || !tree_is_fully_reduced(*full[k], &st)) {
-                    return nullptr;
+                if (!full[k]) return nullptr;
+                if (!tree_is_fully_reduced(*full[k], &st)) {
+                    if (!binds_non_type_parameter(primary->template_decl_node, k)
+                        || has_dependent(*full[k])) return nullptr;
+                    value_waits = true;
                 }
                 spec_requested.push_back(full[k].get());
             }
@@ -3488,6 +3492,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         // but the walk is marked, so a reader that must not take a
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
+        if (sm.undecided && value_waits) return nullptr;
         if (sm.undecided) ++g_undecided_alias_picks;
         // A type argument that is a `decltype` with no answer yet (a call of a
         // function whose return type is still to be deduced) matches no
@@ -6333,13 +6338,22 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
         if (!a || !template_arg_is_default_filled(*a)) continue;
-        if (!nttp_arg_wants_evaluation(*a, params, i, st.target_info())) {
+        const bool member_of_auto = placeholder_slot_wants_member_value(*a, params, i, st.target_info());
+        if (!member_of_auto && !nttp_arg_wants_evaluation(*a, params, i, st.target_info())) {
             continue;
         }
         const NodeKey old_key{a.get()};
         const bool in_set = is_default_filled(*a);
-        NodePtr value = deep_copy(*a);
-        if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        NodePtr value;
+        if (member_of_auto) {
+            // `template<class T, auto N = A<T>::v>`: typed by the member.
+            const NodePtr whole = deep_copy(tid);
+            if (!fold_placeholder_slot_to_value(*whole, i, st, tu_root)) continue;
+            value = std::move(whole->children[1]->children[i]);
+        } else {
+            value = deep_copy(*a);
+            if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        }
         a->live_ticket_.edited();
         replaced.push_back(std::move(a));
         a = std::move(value);
@@ -6575,6 +6589,20 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
     // #2698 — a reference parameter's argument names an object.
     if (semantics::nttp_param_binds_object(params, index)) return false;
     return nttp_arg_needs_value_fold(arg, ti);
+}
+
+// See instantiate.h.
+bool fold_member_for_auto_parameter(Node& tid, std::size_t index, SymbolTable& st) {
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node* tu_root = registry ? registry->root_ast() : nullptr;
+    const Node* params = tu_root ? template_param_list_of_head(tid) : nullptr;
+    if (!params || tid.children.size() < 2 || index >= tid.children[1]->children.size()
+        || !tid.children[1]->children[index]
+        || semantics::nttp_arg_evaluation_suppressed()
+        || !placeholder_slot_wants_member_value(*tid.children[1]->children[index], *params, index,
+                                                st.target_info())) return false;
+    semantics::NttpArgEvaluationReentryGuard no_reentry;
+    return fold_placeholder_slot_to_value(tid, index, st, tu_root);
 }
 
 // #2874 — see instantiate.h.

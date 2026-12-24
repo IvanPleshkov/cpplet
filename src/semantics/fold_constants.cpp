@@ -1881,10 +1881,19 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     } active_guard;
     if (++calls > kMaxFoldedCalls) return {};
     ConstexprFrame bound;
-    if (params->children.size() != args.size()) return {};
+    if (params->children.size() < args.size()) return {};
+    // A default argument is evaluated where the function is declared.
+    EvalCtx declared(ti);
+    declared.leg = ctx.leg;
+    declared.selected_definition = ctx.selected_definition;
+    declared.call_scope = body_scope;
+    declared.sizeof_query = ctx.sizeof_query;
     for (std::size_t i = 0; i < params->children.size(); ++i) {
         const Node* param = params->children[i].get();
-        const Node* arg = args[i];
+        const bool omitted = i >= args.size();
+        if (omitted && (!param || param->children.size() < 3)) return {};
+        const Node* arg = omitted ? param->children[2].get() : args[i];
+        const EvalCtx& ctx_of_arg = omitted ? declared : ctx;
         if (!param || !arg || param->kind != NodeKind::ParamDecl || param->is_pack
             || param->children.empty() || !param->children[0]
             || arg->kind == NodeKind::PackExpansion) return {};
@@ -1902,12 +1911,12 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
             // the folder cannot give leaves it unbound, as before.
             FoldedValue held;
             if (enum_decl_of_type(param->children[0].get()))
-                held = as_enum_value(param->children[0].get(), eval(*arg, depth, ctx));
+                held = as_enum_value(param->children[0].get(), eval(*arg, depth, ctx_of_arg));
             bound.emplace_back(param, held);
             continue;
         }
         const FoldedValue value =
-            cast_to_builtin(ti, param->children[0].get(), eval(*arg, depth, ctx));
+            cast_to_builtin(ti, param->children[0].get(), eval(*arg, depth, ctx_of_arg));
         if (value.kind == FoldedValue::None) return {};
         bound.emplace_back(param, value);
     }
@@ -2484,7 +2493,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // #2945 — its parameters of builtin integral / bool type
                 // are bound to the arguments' values (each converted to
                 // the parameter's type, [expr.call]/7); a parameter of
-                // any other type, a defaulted or a variadic one keeps the
+                // any other type or a variadic one keeps the
                 // call unknown, as does every other body. Recursion is
                 // bounded by `depth`.
                 const Node* fn = nullptr;
@@ -5623,16 +5632,35 @@ void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti) {
 }
 
 namespace {
+// The parameter the argument `index` of `tid` is for; null when not known.
+const Node* parameter_of_argument(const Node& tid, std::size_t index) {
+    const Node* head = tid.children.empty() ? nullptr : tid.children[0].get();
+    const Declaration* d = head ? head->resolved_decl : nullptr;
+    if (!d && head && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+        d = head->children.back()->resolved_decl;
+    const Node* td = d ? d->template_decl_node : nullptr;
+    const Node* params = td && td->kind == NodeKind::TemplateDecl && !td->children.empty()
+        ? td->children[0].get() : nullptr;
+    if (!params || params->children.empty()) return nullptr;
+    return params->children[std::min(index, params->children.size() - 1)].get();
+}
+
 // `owner` — the TemplateId whose argument list `n` is, when it is one:
 // a REFERENCE parameter's slot is left as written (#2698).
+// `keep_deduced` — so is the argument of `auto N`, whose type counts.
 void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
                                    const SizeofQuery* q,
                                    const SelectedDefinitionQuery* calls = nullptr,
-                                   const Node* owner = nullptr) {
+                                   const Node* owner = nullptr, bool keep_deduced = false) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
             if (owner && template_arg_binds_object(*owner, i)) continue;
+            if (keep_deduced && !is_template_arg_literal(arg)) {
+                const Node* p = owner ? parameter_of_argument(*owner, i) : nullptr;
+                if (!p || (p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty() && p->children[0]
+                           && type_contains_auto_anchor(*p->children[0]))) continue;
+            }
             if (auto folded = fold_template_arg_q(arg, ti, q, calls)) {
                 n.children[i] = std::move(folded);
             }
@@ -5652,7 +5680,7 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
     }
     const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
-        if (c) fold_template_arg_constants_q(*c, ti, q, calls, child_owner);
+        if (c) fold_template_arg_constants_q(*c, ti, q, calls, child_owner, keep_deduced);
     }
     // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
     // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
@@ -5666,15 +5694,23 @@ namespace {
 void fold_concept_id_template_args(Node& n, SymbolTable& st);
 }  // namespace
 
-void fold_template_arg_constants(Node& n, SymbolTable& st) {
+static void fold_template_arg_constants_st(Node& n, SymbolTable& st, bool keep_deduced) {
     const SizeofQuery q = [&st](const Node& query) {
         return ast_sizeof_query(query, st, nullptr);
     };
     const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* scope) {
         return constexpr_definition_of_call(st, call, scope);
     };
-    fold_template_arg_constants_q(n, st.target_info(), &q, &calls);
+    fold_template_arg_constants_q(n, st.target_info(), &q, &calls, nullptr, keep_deduced);
     fold_concept_id_template_args(n, st);
+}
+
+void fold_template_arg_constants(Node& n, SymbolTable& st) {
+    fold_template_arg_constants_st(n, st, /*keep_deduced=*/false);
+}
+
+void fold_template_arg_constants_of_known_type(Node& n, SymbolTable& st) {
+    fold_template_arg_constants_st(n, st, /*keep_deduced=*/true);
 }
 
 // The same walk with no layout authority: with a null query the `_q`

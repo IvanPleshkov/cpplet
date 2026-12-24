@@ -1127,9 +1127,30 @@ std::vector<const Node*> ordering_patterns(
     return args;
 }
 
+thread_local const ArgumentValues* g_argument_values = nullptr;
+
+const Node* parameter_list_of(const Declaration& primary) {
+    const Node* t = primary.template_decl_node;
+    return t && !t->children.empty() && t->children[0]
+            && t->children[0]->kind == NodeKind::TemplateParamList ? t->children[0].get() : nullptr;
+}
+
+// `arg`, asked at position `at` of a template-id of `primary` whose other
+// arguments are `requested`, with every value in it computed: null when that is
+// not known. `own_value`: it needs the specialisation being picked.
+NodePtr argument_with_values(SymbolTable& st, const Declaration& primary,
+                             const std::vector<const Node*>& requested,
+                             const Node& arg, std::size_t at, bool* own_value = nullptr);
+
 bool is_value_expression(const Node& n) {
-    return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
-        || n.kind == NodeKind::TernaryExpr;
+    switch (n.kind) {
+        case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::TernaryExpr:
+        case NodeKind::SizeofExpr: case NodeKind::SizeofType: case NodeKind::CallExpr:
+        case NodeKind::CastExpr: case NodeKind::ParenExpr:
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool try_match_spec_list(SymbolTable& st,
@@ -1137,8 +1158,9 @@ bool try_match_spec_list(SymbolTable& st,
                          const std::vector<const Node*>& args,
                          const std::vector<const Node*>& requested_args,
                          SpecMatch& out,
-                         const Node* primary_params,
+                         const Declaration& primary,
                          bool concrete = false) {
+    const Node* const primary_params = parameter_list_of(primary);
     // `concrete`: `args` hold no parameter, as an explicit specialisation's.
     const std::unordered_set<std::string_view> spec_tp =
         concrete ? std::unordered_set<std::string_view>{} : spec_type_params(spec);
@@ -1550,6 +1572,7 @@ bool try_match_spec_list(SymbolTable& st,
     // #2058 — the PRIMARY's parameter at the position being matched
     // (set by the position loops below; null when unknown).
     const Node* cur_param = nullptr;
+    std::size_t cur_at = 0;
     // Set by `match_once` when the VALUE rule decided the position:
     // the reduction retries in `match_at` cannot change a value, and a
     // literal's reduction drops its TYPE (`0L` comes back as `0`).
@@ -1598,8 +1621,13 @@ bool try_match_spec_list(SymbolTable& st,
         auto value = [&](const Node& n) {
             auto v = canonical::enumeration_nttp_value(n, ti);
             if (!v) {
-                if (const NodePtr folded = semantics::fold_template_arg(n, st))
-                    v = semantics::nttp_value(*folded, ti);
+                const NodePtr folded = semantics::fold_template_arg(n, st);
+                v = semantics::nttp_value(folded ? *folded : n, ti);
+            }
+            // `P(Id<char>::v)`, `P(Same<int, int>)`
+            if (!v && !tree_has_dependent_name_ref(n) && !mentions_any_name(n, spec_tp)) {
+                if (const NodePtr known = argument_with_values(st, primary, requested_args, n, cur_at))
+                    v = semantics::nttp_value(*known, ti);
             }
             return v;
         };
@@ -2497,6 +2525,7 @@ bool try_match_spec_list(SymbolTable& st,
     // Head positions.
     for (std::size_t i = 0; i < head_count; ++i) {
         cur_param = param_at(i);
+        cur_at = i;
         if (!match_nttp_slot_type(*args[i], primary_params, requested_args, i, spec_tp, out.spec_mapping,
                                   out.mapping_storage, st.target_info(), &out.spec_pack_mapping)) {
             return false;
@@ -2508,6 +2537,7 @@ bool try_match_spec_list(SymbolTable& st,
         const std::size_t tail_base = requested_args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
             cur_param = param_at(tail_base + k);
+            cur_at = tail_base + k;
             if (!match_nttp_slot_type(*args[pack_pos + 1 + k], primary_params, requested_args,
                                       tail_base + k, spec_tp, out.spec_mapping,
                                       out.mapping_storage, st.target_info(), &out.spec_pack_mapping)) {
@@ -2738,20 +2768,12 @@ bool try_match_spec(SymbolTable& st,
     if (spec.specialization_args->kind != NodeKind::TemplateArgList) {
         return false;
     }
-    const Node* primary_params = nullptr;
-    if (primary.template_decl_node
-        && !primary.template_decl_node->children.empty()
-        && primary.template_decl_node->children[0]
-        && primary.template_decl_node->children[0]->kind
-               == NodeKind::TemplateParamList) {
-        primary_params = primary.template_decl_node->children[0].get();
-    }
     std::vector<NodePtr> storage;
     if (try_match_spec_list(
             st, spec,
             completed_spec_args(primary, spec, requested_args.size(), storage,
                                 st.target_info()),
-            requested_args, out, primary_params)) {
+            requested_args, out, primary)) {
         for (NodePtr& n : storage) out.mapping_storage.push_back(std::move(n));
         return true;
     }
@@ -2761,7 +2783,7 @@ bool try_match_spec(SymbolTable& st,
     if (storage.empty()) return false;
     SpecMatch retry;
     if (!try_match_spec_list(st, spec, full, requested_args, retry,
-                             primary_params)) {
+                             primary)) {
         return false;
     }
     for (NodePtr& n : storage) retry.mapping_storage.push_back(std::move(n));
@@ -3917,7 +3939,33 @@ bool never_the_same_type(const Node& a, const Node& b, SymbolTable& st) {
         && never_the_same_type(*x->children[0], *y->children[0], st);
 }
 
-thread_local const ArgumentValues* g_argument_values = nullptr;
+NodePtr argument_with_values(SymbolTable& st, const Declaration& primary,
+                             const std::vector<const Node*>& requested,
+                             const Node& arg, std::size_t at, bool* own_value) {
+    const Node* const params = parameter_list_of(primary);
+    if (!params) return nullptr;
+    Node id;
+    id.kind = NodeKind::TemplateId;
+    id.children.push_back(node_at(NodeKind::NameRef, arg));
+    id.children[0]->text = primary.name;
+    id.children[0]->resolved_decl = &primary;
+    id.children.push_back(node_at(NodeKind::TemplateArgList, arg));
+    auto& list = id.children[1]->children;
+    for (std::size_t k = 0; k < requested.size(); ++k) {
+        if (!requested[k]) return nullptr;
+        list.push_back(deep_copy(k == at ? arg : *requested[k]));
+    }
+    if (!g_argument_values) {
+        semantics::evaluate_nttp_args_for_key_in(id, st);
+        (void)fold_member_for_auto_parameter(id, at, st);
+    } else {
+        const ArgumentValuesAnswer answer = (*g_argument_values)(*id.children[1], *params);
+        if (own_value) *own_value = *own_value || answer == ArgumentValuesAnswer::InProgress;
+        if (answer != ArgumentValuesAnswer::Computed) return nullptr;
+    }
+    semantics::fold_template_arg_constants(id, st);   // `sizeof(Bx<C>)`, `int[sizeof(Bx<C>)]`
+    return list.size() == requested.size() ? std::move(list[at]) : nullptr;
+}
 
 // Does the pattern hold a template parameter only where deduction does not
 // read it ([temp.deduct.type]/5): in front of `::`, in a `decltype`, in an
@@ -3975,7 +4023,7 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         NodePtr filled = fill_defaulted_args(given, ti);
         list[at] = filled ? filled.get() : &given;
         SpecMatch as_explicit;
-        if (try_match_spec_list(st, spec, list, requested, as_explicit, &params, /*concrete=*/true)) return true;
+        if (try_match_spec_list(st, spec, list, requested, as_explicit, primary, /*concrete=*/true)) return true;
         // `typename Ot<int*>::In`: one path, one key.
         if (binds_non_type_parameter(primary.template_decl_node, at)) return false;
         const BoundArgument has = bound_argument(*list[at], st);
@@ -3984,26 +4032,8 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
     // The argument with every value in it computed; `own_value`: that needs the
     // specialisation being picked.
     bool own_value = false;
-    const auto evaluated = [&](const Node& has, std::size_t at) -> NodePtr {
-        Node id;
-        id.kind = NodeKind::TemplateId;
-        id.children.push_back(node_at(NodeKind::NameRef, has));
-        id.children[0]->text = primary.name;
-        id.children[0]->resolved_decl = &primary;
-        id.children.push_back(node_at(NodeKind::TemplateArgList, has));
-        auto& list = id.children[1]->children;
-        for (std::size_t k = 0; k < requested.size(); ++k) {
-            if (!requested[k]) return nullptr;
-            list.push_back(deep_copy(k == at ? has : *requested[k]));
-        }
-        if (!g_argument_values) {
-            semantics::evaluate_nttp_args_for_key_in(id, st);
-        } else {
-            const ArgumentValuesAnswer answer = (*g_argument_values)(*id.children[1], params);
-            own_value = own_value || answer == ArgumentValuesAnswer::InProgress;
-            if (answer != ArgumentValuesAnswer::Computed) return nullptr;
-        }
-        return list.size() == requested.size() ? std::move(list[at]) : nullptr;
+    const auto evaluated = [&](const Node& has, std::size_t at) {
+        return argument_with_values(st, primary, requested, has, at, &own_value);
     };
     for (std::size_t i = 0; i < args.size() && i < requested.size(); ++i) {
         if (!args[i] || args[i]->kind == NodeKind::PackExpansion) break;
@@ -4196,7 +4226,7 @@ BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
     if (!any) return BoundMatch::NotBound;
     if (mismatch) return BoundMatch::Mismatch;
     if (enclosing.dependent) return BoundMatch::Waits;
-    if (!try_match_spec_list(st, spec, args, asked, m, params)) {
+    if (!try_match_spec_list(st, spec, args, asked, m, primary)) {
         return BoundMatch::NotBound;
     }
     for (const Deduced& d : deduced) {
@@ -4398,6 +4428,20 @@ SpecMatch select_specialization(SymbolTable& st,
             ordering_patterns(st, primary, *matches[i].spec,
                               requested_args.size(), pattern_storage,
                               renamed_params, spec_tp_cache[i], st.target_info());
+        // A value none of the parameters is in was matched because it is the
+        // one asked for, whatever its expression: `S<'a' - 96, Bx<T>>` and
+        // `S<sizeof(C) == 4, T>` differ in the second argument only.
+        auto& patterns = spec_args_cache[i];
+        const std::size_t pack = static_cast<std::size_t>(
+            std::find_if(patterns.begin(), patterns.end(), [](const Node* p) {
+                return !p || p->kind == NodeKind::PackExpansion; }) - patterns.begin());
+        for (std::size_t k = 0; k < patterns.size(); ++k) {
+            if (k == pack || !patterns[k] || patterns[k]->kind == NodeKind::PackExpansion) continue;
+            const std::size_t at = k < pack ? k : requested_args.size() - (patterns.size() - k);
+            if (at < requested_args.size() && requested_args[at]
+                && binds_non_type_parameter(primary.template_decl_node, at)
+                && !mentions_any_name(*patterns[k], spec_tp_cache[i])) patterns[k] = requested_args[at];
+        }
     }
 
     // #2753 — [temp.spec.partial.order]/1 orders the specialisations as

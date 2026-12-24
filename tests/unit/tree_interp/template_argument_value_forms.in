@@ -1,0 +1,40 @@
+// A non-type template argument is its value ([temp.type]/1), however it is
+// written: a call of a static member of an instance, a call with a default
+// argument, a cast of a member, a default argument that reads an inherited
+// member, a sum in a type that is const.
+template <int N> struct K { static constexpr int v = 1; };
+template <> struct K<0> { static constexpr int v = 4; };
+template <class T> struct S { static constexpr int f() { return sizeof(T) - 8; } };
+
+template <int N> struct D { static constexpr int v = 0; };
+constexpr int add(int a, int b = 1) { return a + b; }
+template <> struct D<add(3)> { static constexpr int v = 7; };
+
+template <int N> struct Val { static constexpr int v = N; };
+template <int N> struct X { static constexpr int v = N; };
+template <int N> struct U { using t = Val<int(X<N + 1>::v)>; };
+template <int N> struct Fact { static constexpr int v = N * Val<int(Fact<N - 1>::v)>::v; };
+template <> struct Fact<0> { static constexpr int v = 1; };
+template <class T> int g() { return Val<int(X<sizeof(T)>::v)>::v; }
+
+template <class T> struct Base { static constexpr int v = 3; };
+template <class T> struct Lim : Base<T> {};
+template <class T, int N = Lim<T>::v + 1> struct W { static constexpr int k = N; };
+template <class T> struct DW : W<T> {};
+template <class T> int through_default() { return W<T>::k; }
+
+template <class T, unsigned long N> struct A { T e[N]; };
+template <class T, class V> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+
+int main() {
+    if (K<S<char[8]>::f()>::v != 4 || K<S<char>::f()>::v != 1) return 50;
+    if (D<4>::v != 7 || D<add(1, 3)>::v != 7 || D<3>::v != 0) return 51;
+    if (U<4>::t::v != 5) return 52;
+    if (Fact<4>::v != 24) return 53;
+    if (g<int>() != 4) return 54;
+    if (DW<int>::k != 4 || through_default<char>() != 4) return 55;
+    if (!__is_same(const A<int, 1 + 2>, const A<int, 3>)) return 56;
+    if (!Same<const A<int, 1 + 2>, const A<int, 3>> || Same<const A<int, 1 + 2>, const A<int, 2>>) return 57;
+    return 42;
+}

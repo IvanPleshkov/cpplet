@@ -389,6 +389,10 @@ void fold_template_arg_constants(Node& root, const target::TargetInfo& ti);
 // (`cond<Addable<L>, Y, N>`, `!C<int>`, `C<X> && D<Y>`) to the bool it
 // denotes, when the verdict is definitive (`fold_concept_id_argument`).
 void fold_template_arg_constants(Node& root, SymbolTable& st);
+// The same where a member has been replaced by its initializer: `sizeof(T)`
+// for `static constexpr int v = sizeof(T);` has the value but not the type, so
+// an argument that gives the parameter its type (`auto N`) is left alone.
+void fold_template_arg_constants_of_known_type(Node& root, SymbolTable& st);
 
 // The value of one template argument that is a concept-id expression —
 // concept-ids under `!` / `&&` / `||` / parentheses, every head pinned to

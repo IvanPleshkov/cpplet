@@ -26762,11 +26762,99 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
+namespace {
+// `tree`, the function `d` as substitution copied it, ready to be evaluated.
+semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declaration& d, NodePtr tree) {
+    semantics::SelectedDefinition def;
+    // A substituted body's names are unpinned. Its parameters and variables
+    // get declarations of the copy, so that an argument `n - 1` of a nested
+    // call has a type and a value.
+    const auto open_scope = [&](Node& n, Scope* parent, ScopeKind kind) {
+        auto opened = std::make_unique<Scope>();
+        opened->kind = kind;
+        opened->parent = parent;
+        opened->target_info = &st.target_info();
+        opened->ast_node = &n;
+        def.scopes.push_back(std::move(opened));
+        return def.scopes.back().get();
+    };
+    const auto declare = [&](auto& self, Node& n, Scope* in) -> void {
+        n.is_dependent = false;
+        if (n.kind == NodeKind::Block || n.kind == NodeKind::ForStmt
+            || n.kind == NodeKind::IfStmt || n.kind == NodeKind::WhileStmt) {
+            Scope* own = open_scope(n, in, ScopeKind::Block);
+            in->children.push_back(own);
+            in = own;
+        }
+        if ((n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl)
+            && n.children.size() > 1 && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef && !n.children[1]->text.empty()) {
+            auto decl = std::make_unique<Declaration>();
+            decl->name = n.children[1]->text;
+            decl->owning_scope = in;
+            decl->ast_node = &n;
+            in->by_name[decl->name].push_back(decl.get());
+            def.names.push_back(std::move(decl));
+        }
+        for (auto& c : n.children)
+            if (c) self(self, *c, in);
+    };
+    declare(declare, *tree, open_scope(*tree, d.owning_scope, ScopeKind::Function));
+    def.tree = std::move(tree);
+    return def;
+}
+
+// `Id<char>::f()`, a static member function of a class template: the first pick
+// of a specialisation asks before `Id<char>` is an instance.
+semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, const Node& callee) {
+    if (callee.kind != NodeKind::QualifiedName || callee.children.size() != 2 || !callee.children[0]
+        || callee.children[0]->kind != NodeKind::TemplateId || !callee.children[1]
+        || callee.children[1]->kind != NodeKind::NameRef
+        || tree_has_dependent_name_ref(*callee.children[0])) return {};
+    const Declaration* const primary = callee.children[0]->children.empty() || !callee.children[0]->children[0]
+        ? nullptr : callee.children[0]->children[0]->resolved_decl;
+    const Node* const pattern = primary && primary->kind == DeclKind::Type ? primary->template_decl_node : nullptr;
+    if (!pattern || !primary->ast_node || primary->ast_node->kind != NodeKind::ClassDecl
+        || pattern->children.empty() || !pattern->children[0]) return {};
+    const NodePtr filled = complete_defaulted_template_args(*callee.children[0], st.target_info());
+    const Node& id = filled ? *filled : *callee.children[0];
+    const auto& params = pattern->children[0]->children;
+    if (id.children.size() < 2 || !id.children[1] || id.children[1]->children.size() != params.size()) return {};
+    std::vector<const Node*> requested;
+    SubstitutionMap bound;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const Node* name = params[i] ? ast_helpers::template_param_name_node(*params[i]) : nullptr;
+        requested.push_back(id.children[1]->children[i].get());
+        if (!requested.back() || !params[i] || params[i]->is_pack) return {};
+        if (name) bound[name->text] = requested.back();
+    }
+    const SpecMatch pick = select_specialization(st, *primary, requested);
+    if (pick.ambiguous || pick.undecided || pick.constraint_undecided) return {};
+    const Scope* members = (pick.spec ? pick.spec : primary)->introduced_scope;
+    if (members && members->kind == ScopeKind::TemplateParams) {
+        const auto body = std::find_if(members->children.begin(), members->children.end(),
+                                       [](const Scope* c) { return c && c->kind == ScopeKind::Class; });
+        members = body == members->children.end() ? nullptr : *body;
+    }
+    const auto* named = members && members->kind == ScopeKind::Class
+        ? members->find_direct(callee.children[1]->text) : nullptr;
+    const Declaration* const f = named && named->size() == 1 ? named->front() : nullptr;
+    if (!f || f->kind != DeclKind::Function || !f->is_static_member || f->is_template || f->is_deleted
+        || !f->member_specializations.empty()   // `template <> int Id<char>::f()`
+        || (!f->is_constexpr && !f->is_consteval) || !f->ast_node || f->ast_node->kind != NodeKind::FuncDef) return {};
+    SubstitutionResult copy = substitute(*f->ast_node, pick.spec ? pick.spec_mapping : bound,
+                                         pick.spec_pack_mapping, st.target_info());
+    return copy.ok && copy.tree ? definition_of_copy(st, *f, std::move(copy.tree)) : semantics::SelectedDefinition{};
+}
+}  // namespace
+
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1])
         return {};
+    if (semantics::SelectedDefinition member = static_member_of_template_id(st, *call.children[0]);
+        member.tree) return member;
     if (!scope) {
         // Asked away from the call: from where its pinned name is declared.
         // A qualified name is looked up from its first component.
@@ -26850,42 +26938,7 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
             list->children.push_back(std::move(param));
         }
     }
-    // A substituted body's names are unpinned. Its parameters and variables
-    // get declarations of the copy, so that an argument `n - 1` of a nested
-    // call has a type and a value.
-    const auto open_scope = [&](Node& n, Scope* parent, ScopeKind kind) {
-        auto opened = std::make_unique<Scope>();
-        opened->kind = kind;
-        opened->parent = parent;
-        opened->target_info = &st.target_info();
-        opened->ast_node = &n;
-        def.scopes.push_back(std::move(opened));
-        return def.scopes.back().get();
-    };
-    const auto declare = [&](auto& self, Node& n, Scope* in) -> void {
-        n.is_dependent = false;
-        if (n.kind == NodeKind::Block || n.kind == NodeKind::ForStmt
-            || n.kind == NodeKind::IfStmt || n.kind == NodeKind::WhileStmt) {
-            Scope* own = open_scope(n, in, ScopeKind::Block);
-            in->children.push_back(own);
-            in = own;
-        }
-        if ((n.kind == NodeKind::ParamDecl || n.kind == NodeKind::VarDecl)
-            && n.children.size() > 1 && n.children[1]
-            && n.children[1]->kind == NodeKind::NameRef && !n.children[1]->text.empty()) {
-            auto decl = std::make_unique<Declaration>();
-            decl->name = n.children[1]->text;
-            decl->owning_scope = in;
-            decl->ast_node = &n;
-            in->by_name[decl->name].push_back(decl.get());
-            def.names.push_back(std::move(decl));
-        }
-        for (auto& c : n.children)
-            if (c) self(self, *c, in);
-    };
-    declare(declare, *sr.tree, open_scope(*sr.tree, d->owning_scope, ScopeKind::Function));
-    def.tree = std::move(sr.tree);
-    return def;
+    return definition_of_copy(st, *d, std::move(sr.tree));
 }
 
 bool member_object_is_const(const Node& member_access, const Scope* scope, SymbolTable& st) {

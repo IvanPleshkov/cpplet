@@ -523,8 +523,12 @@ bool specialization_may_declare_type(const SymbolTable& st,
 // becomes the parser's functional-cast shape, `CallExpr(T,
 // ArgList(N))`; the head and the operand keep their node identity. A
 // pack-expansion pattern (`int(N)...`) is the same slot one level down.
+bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st);   // below
+
+// `value_slot`: the parameter takes a value, so an operand that is not found,
+// `int(D<char>::v)` with `v` in a base of `D`, is one.
 bool try_functional_cast_template_arg(Node& arg, Scope* current,
-                                      const SymbolTable& st) {
+                                      const SymbolTable& st, bool value_slot = false) {
     Node* ft = &arg;
     if (ft->kind == NodeKind::PackExpansion && ft->children.size() == 1
         && ft->children[0]) {
@@ -542,7 +546,23 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     Node& pd = *params.children[0];
     if (pd.kind != NodeKind::ParamDecl || pd.is_pack
         || pd.children.size() != 1 || !pd.children[0]) return false;
-    const Node& operand = *pd.children[0];
+    // `P(int(N))`, `P(f())`: what the parentheses hold is a value. Read as a
+    // parameter's type it became a pointer to the function type.
+    const Node* in = pd.children[0].get();
+    if (in->kind == NodeKind::PointerType && in->children.size() == 1 && in->children[0]) in = in->children[0].get();
+    if (in->kind == NodeKind::FunctionType) {
+        NodePtr inner = deep_copy(*in);
+        if (!try_functional_cast_template_arg(*inner, current, st, value_slot)
+            && !try_call_template_arg(*inner, current, st)) return false;
+        ft->kind = NodeKind::CallExpr;
+        params.kind = NodeKind::ArgList;
+        params.children[0] = std::move(inner);
+        return true;
+    }
+    // `P(Same<int, int>)`: a variable template is the value it names.
+    const bool of_template = pd.children[0]->kind == NodeKind::TemplateId;
+    if (of_template && (pd.children[0]->children.empty() || !pd.children[0]->children[0])) return false;
+    const Node& operand = of_template ? *pd.children[0]->children[0] : *pd.children[0];
     if (operand.kind != NodeKind::NameRef
         && operand.kind != NodeKind::QualifiedName) return false;
     auto path = path_of(operand);
@@ -556,9 +576,10 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     req.tu = operand.tu_index;
     apply_global_qualifier(st, operand, req);
     LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous || !res.is_value_only()) return false;
+    const bool in_base = value_slot && through_template && !of_template && !res.found_any();
+    if (!in_base && (!res.found_any() || res.is_ambiguous || !res.is_value_only())) return false;
     for (const Declaration* d : res.candidates) {
-        if (!d || d->kind == DeclKind::Function) return false;
+        if (!d || d->kind == DeclKind::Function || (of_template && !d->is_template)) return false;
         if (through_template && specialization_may_declare_type(st, *d))
             return false;
     }
@@ -586,14 +607,15 @@ bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
             || (p->children[0]->kind != NodeKind::NameRef
                 && p->children[0]->kind != NodeKind::QualifiedName)) return false;
     }
-    // Only the last component may be a template-id: a class template before it
-    // can have a specialisation that declares a type of this name.
     const Node& head = *ft->children[0];
     std::vector<std::string_view> path;
+    bool through_template = false;
     auto add = [&](const Node& n, bool last) {
         const Node* name = &n;
-        if (last && name->kind == NodeKind::TemplateId && !name->children.empty()
-            && name->children[0]) name = name->children[0].get();
+        if (name->kind == NodeKind::TemplateId && !name->children.empty() && name->children[0]) {
+            through_template = through_template || !last;
+            name = name->children[0].get();
+        }
         const auto part = path_of(*name);
         path.insert(path.end(), part.begin(), part.end());
         return !part.empty();
@@ -615,10 +637,30 @@ bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
     apply_global_qualifier(st, head, req);
     const LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous || !res.is_function_only()) return false;
+    // `Id<char>::f()`: a specialisation can declare a type of this name.
+    for (const Declaration* d : res.candidates)
+        if (through_template && specialization_may_declare_type(st, *d)) return false;
     ft->kind = NodeKind::CallExpr;
     params.kind = NodeKind::ArgList;
     for (auto& p : params.children) p = NodePtr(std::move(p->children[0]));
     return true;
+}
+
+// Is argument `at` of the template `head` names one for a non-type parameter?
+bool takes_a_value(const Node& head, std::size_t at, Scope* current, const SymbolTable& st) {
+    LookupRequest req;
+    req.path = path_of(head);
+    if (req.path.empty()) return false;
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = head.tu_index;
+    apply_global_qualifier(st, head, req);
+    const LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() != 1 || !res.candidates.front()) return false;
+    const Node* const t = res.candidates.front()->template_decl_node;
+    return t && !t->children.empty() && t->children[0] && at < t->children[0]->children.size()
+        && t->children[0]->children[at]
+        && t->children[0]->children[at]->kind == NodeKind::TemplateNonTypeParam;
 }
 
 // Evaluating `e` does nothing: a name, or a member of one.
@@ -1486,6 +1528,13 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
                    && node.children[0]->text.substr(0, 5) == "__is_") {
             for (auto& c : node.children[1]->children) name_injected_class(c, st);
         }
+    }
+    if (node.kind == NodeKind::TemplateId && node.children.size() > 1 && node.children[1]
+        && std::any_of(node.children[1]->children.begin(), node.children[1]->children.end(),
+                       [](const NodePtr& c) { return c && c->kind == NodeKind::FunctionType; })) {
+        for (std::size_t i = 0; i < node.children[1]->children.size(); ++i)
+            if (node.children[1]->children[i] && takes_a_value(*node.children[0], i, here, st))
+                try_functional_cast_template_arg(*node.children[1]->children[i], here, st, true);
     }
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {

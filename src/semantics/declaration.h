@@ -157,10 +157,10 @@ struct Declaration {
     bool has_c_language_linkage = false;
     bool has_internal_linkage = false;
     bool is_specialization = false;
-    // A static data member of a class template: the declarations that
-    // explicitly specialise it for one instance, `template <> const int
-    // R<int>::P::n = 9;` (VarDecl nodes). That instance's value is theirs,
-    // not the initialiser here.
+    // A static data member or member function of a class template: the
+    // declarations that explicitly specialise it for one instance, `template
+    // <> const int R<int>::P::n = 9;` (VarDecl and FuncDef nodes). That
+    // instance's value is theirs, not the initialiser or the body here.
     std::vector<const Node*> member_specializations;
     // C++ `explicit` specifier on conversion operators / single-arg
     // ctors. When true, this Declaration is excluded from the
