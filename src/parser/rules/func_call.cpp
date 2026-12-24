@@ -208,7 +208,7 @@ bool split_trait_function_type_args(const Node& group,
         if (sole->kind == NodeKind::ParamList) return true;
         if (sole->kind == NodeKind::ArgList) {
             for (const auto& a : sole->children) {
-                if (!a || !is_type_kind(a->kind)) return false;
+                if (!reads_as_type_id(a.get())) return false;
             }
             return !sole->children.empty();
         }
@@ -221,10 +221,7 @@ bool split_trait_function_type_args(const Node& group,
         } else if (cur.size() >= 2) {
             const Node& head = *group.children[cur.front()];
             const NodeKind hk = head.kind;
-            if (hk != NodeKind::BuiltinType && hk != NodeKind::QualifiedType
-                && hk != NodeKind::PointerType
-                && hk != NodeKind::ReferenceType
-                && hk != NodeKind::MemberPointerType) return false;
+            if (!is_type_kind(hk) || hk == NodeKind::PackExpansion) return false;
             for (std::size_t m = 1; m + 1 < cur.size(); ++m) {
                 const Node* op = group.children[cur[m]].get();
                 if (!is_punct(op, PunctuatorId::Star)
@@ -748,6 +745,10 @@ public:
             && rep->children.size() == 2 && rep->children[1]
             && rep->children[1]->kind == NodeKind::ArgList) {
             for (auto& arg : rep->children[1]->children) {
+                // `__is_same(void(int()), D)`: so is one whose parameters
+                // read as casts and subscripts.
+                if (arg && !is_type_kind(arg->kind) && reads_as_type_id(arg.get()))
+                    arg = take_type_id(std::move(arg));
                 if (!arg || !is_trait_vexing_function_cast(*arg)) continue;
                 auto fnt = fresh(NodeKind::FunctionType, *arg, *arg);
                 fnt->children.push_back(std::move(arg->children[0]));

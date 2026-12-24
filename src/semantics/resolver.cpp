@@ -2,6 +2,7 @@
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
+#include "parser/rule_helpers.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
@@ -11,6 +12,7 @@
 #include "semantics/lookup.h"
 #include "semantics/constraint.h"
 #include "semantics/overload.h"
+#include "semantics/parser_rescue.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/substitute.h"
@@ -405,6 +407,20 @@ bool try_ptr_functype_template_arg(Node& op, Scope* current,
     return true;
 }
 
+// An operand of the call that names a type by itself, or is the function or array
+// type such names make: `R(A())`, `R(A[2])`.
+bool operand_names_type(const Node& n, Scope* current, const SymbolTable& st) {
+    if (is_type_node(n) || names_type_only(n, current, st)) return true;
+    if (n.kind == NodeKind::SubscriptExpr)
+        return !n.children.empty() && n.children[0] && operand_names_type(*n.children[0], current, st);
+    if (n.kind != NodeKind::CallExpr || n.children.size() != 2 || !n.children[0] || !n.children[1]
+        || n.children[1]->kind != NodeKind::ArgList || !operand_names_type(*n.children[0], current, st))
+        return false;
+    for (const auto& c : n.children[1]->children)
+        if (c && !operand_names_type(*c, current, st)) return false;
+    return true;
+}
+
 bool try_functype_template_arg(Node& call, Scope* current,
                                const SymbolTable& st) {
     if (try_ptr_functype_template_arg(call, current, st)) return true;
@@ -414,14 +430,12 @@ bool try_functype_template_arg(Node& call, Scope* current,
     Node* args = call.children[1].get();
     if (!head || !args) return false;
     if (args->kind != NodeKind::ArgList) return false;
-    if (!names_type_only(*head, current, st)) return false;
+    if (!is_type_node(*head) && !names_type_only(*head, current, st)) return false;
     // Every operand must provably be a type too (#1487): a type NODE
     // by its kind, a name by one lookup; a null slot is a dead child
     // and carries nothing.
     for (const auto& c : args->children) {
-        if (c && !is_type_node(*c) && !names_type_only(*c, current, st)) {
-            return false;
-        }
+        if (c && !operand_names_type(*c, current, st)) return false;
     }
 
     // `CallExpr(Type, ArgList(A…))` -> `FunctionType(Type,
@@ -439,9 +453,10 @@ bool try_functype_template_arg(Node& call, Scope* current,
         pd->start_loc = c->start_loc;
         pd->end_loc = c->end_loc;
         pd->tu_index = c->tu_index;
-        pd->children.push_back(std::move(c));
+        pd->children.push_back(rules::take_type_id(std::move(c)));
         c = std::move(pd);
     }
+    semantics::adjust_function_type_parameters(call);
     return true;
 }
 

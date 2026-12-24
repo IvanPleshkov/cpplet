@@ -1,0 +1,84 @@
+// [dcl.fct]/5: in a type-id's parameter list an array is a pointer to its
+// element, a function is a pointer to it, and a top-level `const` or `volatile`
+// of a parameter is dropped. Each parameter counts: the list is never empty.
+// Checks 50-79; 42 = all passed. clang++ and g++ -std=c++23 agree.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+struct S { int k; int f(int* p) { return p[1] + k; } int g(int (*q)()) { return q() + k; } };
+struct N { int v; };
+
+using A1 = int(*)(const int, int[3], int());
+using A2 = int(*)(int(char, long), S);
+using D1 = void(int());
+using D2 = int(const S&(), const char*[2]);
+using D3 = int(int*(), int*(char));
+using D4 = int(int(int x[2], char), int n);
+using D5 = void(int[2][3], S());
+using D6 = void(S(S), int, int[]);
+using D7 = int(const S, volatile int, int* const);
+typedef int (*T1)(int(), int);
+typedef void T2(int(char), S*);
+
+template<class T> using F1 = int(const T, T[2]);
+template<class T> using F2 = T(T(), T);
+template<class T> struct G {
+    using A = int(*)(T(), T[2]);
+    using B = T(T[]);
+    using C = int(const T, volatile T, T* const);
+};
+
+// The parameters themselves, called.
+int three() { return 3; }
+int call(int f(), int k) { return f() + k; }
+int by_name(int(), int);
+int by_name(int f(), int k) { return f() * k; }
+int refs(S&(), S*(int));
+S gs{5};
+S& gr() { return gs; }
+S* gp(int n) { gs.k += n; return &gs; }
+int refs(S& r(), S* p(int)) { return r().k + p(1)->k; }
+N mk() { return N{6}; }
+int cf(N n()) { return n().v; }
+int through(int (*f)(N n(), int k), N (*m)(), int k) { return f(m, k); }
+int cf2(N (*n)(), int k) { return n().v + k; }
+
+int main() {
+    if (!same<A1, int(*)(int, int*, int(*)())>::v || same<A1, int(*)()>::v) return 50;
+    if (!same<A2, int(*)(int(*)(char, long), S)>::v) return 51;
+    if (!same<D1, void(int(*)())>::v || same<D1, void()>::v) return 52;
+    if (!same<D2, int(const S&(*)(), const char**)>::v) return 53;
+    if (!same<D3, int(int*(*)(), int*(*)(char))>::v) return 54;
+    if (!same<D4, int(int(*)(int*, char), int)>::v) return 55;
+    if (!same<D5, void(int(*)[3], S(*)())>::v) return 56;
+    if (!same<D6, void(S(*)(S), int, int*)>::v) return 57;
+    if (!same<D7, int(S, int, int*)>::v) return 58;
+    if (!same<T1, int(*)(int(*)(), int)>::v) return 59;
+    if (!same<T2, void(int(*)(char), S*)>::v) return 60;
+    if (!same<F1<char>, int(char, char*)>::v) return 61;
+    if (!same<F2<char>, char(char(*)(), char)>::v) return 62;
+    if (!same<G<int>::A, int(*)(int(*)(), int*)>::v) return 63;
+    if (!same<G<int>::B, int(int*)>::v) return 64;
+    if (!same<G<int>::C, int(int, int, int*)>::v) return 65;
+    if (!same<G<S>::C, int(S, S, S*)>::v) return 66;
+    if (!__is_same(int(*)(int[3]), int(*)(int*)) || !__is_same(void(int()), void(int(*)()))
+        || !__is_same(S(int), S(const int)) || __is_same(int(int()), int())) return 67;
+
+    int (*p)(int(), int) = call;
+    if (p(three, 4) != 7) return 68;
+    if (by_name(three, 4) != 12) return 69;
+    if (refs(gr, gp) != 11) return 70;
+    if (cf(mk) != 6) return 71;
+    if (through(cf2, mk, 2) != 8) return 72;
+    int a[3] = {1, 2, 3};
+    int (S::*m)(int[3]) = &S::f;
+    int (S::*n)(int()) = &S::g;
+    S s{10};
+    if ((s.*m)(a) != 12 || (s.*n)(three) != 13) return 73;
+    if (static_cast<int(*)(int(), int)>(call)(three, 1) != 4) return 74;
+    auto* h = new (int(*)(int(), int))(call);
+    if ((*h)(three, 2) != 5) return 75;
+    delete h;
+    if (sizeof(int(*)(int[3], int())) != sizeof(void(*)())) return 76;
+    return 42;
+}

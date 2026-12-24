@@ -193,7 +193,12 @@ public:
         }
         bool empty_bound_type_id = false;
         if (anon && nm->children.empty()) {
-            if (alias_type_id) {
+            // A whole element of a list in parentheses: `T(T[], int)`.
+            const Node* before = peek_prev_alive(p, i);
+            const Node* after = peek(p, i, 2);
+            if (alias_type_id
+                || (p.kind == NodeKind::ParenGroup && (!before || is_punct(before, PunctuatorId::Comma))
+                    && (!after || is_punct(after, PunctuatorId::Comma)))) {
                 empty_bound_type_id = true;
             } else {
                 const angle::Enclosing enc = angle::find_enclosing_angle(

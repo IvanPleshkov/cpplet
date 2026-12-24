@@ -3,6 +3,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "parser/rule.h"
+#include "parser/rules/intrinsic_names.h"
 
 #include <cstddef>
 
@@ -2355,6 +2356,87 @@ inline NodePtr make_function_param_decl(const Node& call) {
     return pd;
 }
 
+// `void(typename A::t(), int)`: a list may arrive as one comma expression.
+inline void collect_comma_operands(const Node* e, std::vector<const Node*>& out) {
+    if (!e || e->kind != NodeKind::CommaExpr) return out.push_back(e);
+    for (const auto& c : e->children) collect_comma_operands(c.get(), out);
+}
+
+// A type-id that an expression rule folded first ([dcl.name]): `int()` and
+// `void(S(S), int)` are functional casts by their shape, `T[2]` is a
+// subscript. A caller that has proved a type-id position asks this and
+// rebuilds the type with `take_type_id`.
+inline bool reads_as_type_id(const Node* e) {
+    if (!e) return false;
+    if (is_type_kind(e->kind)) return true;
+    if (e->kind == NodeKind::SubscriptExpr) {
+        return !e->children.empty() && e->children.size() <= 2 && reads_as_type_id(e->children[0].get())
+            && (e->children.size() == 1 || (e->children[1] && is_expr_kind(e->children[1]->kind)));
+    }
+    if (e->kind != NodeKind::CallExpr || e->children.size() != 2 || !e->children[0] || !e->children[1]
+        || !is_type_kind(e->children[0]->kind) || e->children[0]->kind == NodeKind::PackExpansion
+        || (e->children[0]->kind == NodeKind::NameRef && is_intrinsic_callee_name(e->children[0]->text))
+        || e->children[1]->kind != NodeKind::ArgList)
+        return false;
+    std::vector<const Node*> operands;
+    for (const auto& a : e->children[1]->children) collect_comma_operands(a.get(), operands);
+    for (const Node* a : operands)
+        if (!reads_as_type_id(a)) return false;
+    return true;
+}
+
+// `S& ()`, `int* (char, long)`, `S* p(int)` as an element of a parameter list: `t`,
+// at `i`, and the ptr-operator behind it are the return type of a function type.
+// A product or a bit-and has no operand `()`, nor one that is a type or a list
+// of types.
+inline bool ptr_operator_in_function_type(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::ParenGroup) return false;
+    const Node* group = peek(p, i, 2);
+    const int name = group && group->kind == NodeKind::NameRef ? 1 : 0;
+    if (name) group = peek(p, i, 3);
+    if (!group || group->kind != NodeKind::ParenGroup || group->children.size() > 1) return false;
+    if (group->children.empty() && name) return false;   // `a * f()`
+    if (group->children.size() == 1) {
+        const Node* only = group->children[0].get();
+        if (!only || (only->kind != NodeKind::ParamList && only->kind != NodeKind::BuiltinType
+                      && (!is_type_kind(only->kind) || is_expr_kind(only->kind))))
+            return false;
+    }
+    const Node* before = peek_prev_alive(p, i);
+    const Node* after = peek(p, i, 3 + name);
+    return (!before || is_punct(before, PunctuatorId::Comma)) && (!after || is_punct(after, PunctuatorId::Comma));
+}
+
+inline NodePtr take_type_id(NodePtr e) {
+    if (e->kind == NodeKind::SubscriptExpr) {
+        auto arr = fresh(NodeKind::ArrayType, *e, *e);
+        NodePtr of = take_type_id(std::move(e->children[0]));
+        // `T[2][3]`: the chain nests to the left, the array type to the right.
+        Node* inner = of.get();
+        while (inner->kind == NodeKind::ArrayType && inner->children[0]->kind == NodeKind::ArrayType)
+            inner = inner->children[0].get();
+        const bool nested = inner->kind == NodeKind::ArrayType;
+        arr->children.push_back(nested ? std::move(inner->children[0]) : std::move(of));
+        if (e->children.size() == 2) arr->children.push_back(std::move(e->children[1]));
+        if (!nested) return arr;
+        inner->children[0] = std::move(arr);
+        return of;
+    }
+    if (e->kind != NodeKind::CallExpr) return e;
+    auto fn = fresh(NodeKind::FunctionType, *e, *e);
+    fn->children.push_back(std::move(e->children[0]));
+    auto pl = fresh(NodeKind::ParamList, *e->children[1], *e->children[1]);
+    std::vector<const Node*> operands;
+    for (const auto& a : e->children[1]->children) collect_comma_operands(a.get(), operands);
+    for (const Node* a : operands) {
+        auto pd = fresh(NodeKind::ParamDecl, *a, *a);
+        pd->children.push_back(take_type_id(deep_copy(*a)));
+        pl->children.push_back(std::move(pd));
+    }
+    fn->children.push_back(std::move(pl));
+    return fn;
+}
+
 // Build a ParamList from a ParenGroup that the call-side has confirmed
 // to be in a function-head context. Handles the three shapes accepted
 // by `is_func_param_paren`:
@@ -2417,12 +2499,12 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     if (only->kind == NodeKind::ArgList && !only->children.empty()) {
         bool all_types = true;
         for (const auto& a : only->children) {
-            if (!a || !is_type_kind(a->kind)) { all_types = false; break; }
+            if (!reads_as_type_id(a.get())) { all_types = false; break; }
         }
         if (all_types) {
             for (auto& a : only->children) {
                 auto pd = fresh(NodeKind::ParamDecl, *a, *a);
-                pd->children.push_back(std::move(a));
+                pd->children.push_back(take_type_id(std::move(a)));
                 pl->children.push_back(std::move(pd));
             }
             return pl;
@@ -2439,9 +2521,9 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     if (pg_node.children.size() == 1 && is_vexing_param_binop(only.get())) {
         return make_vexing_param_list(*only);
     }
-    if (is_type_kind(only->kind)) {
+    if (reads_as_type_id(only.get())) {
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
-        pd->children.push_back(std::move(only));
+        pd->children.push_back(take_type_id(std::move(only)));
         pl->children.push_back(std::move(pd));
     } else if ((only->kind == NodeKind::NameRef
                  || only->kind == NodeKind::QualifiedName)

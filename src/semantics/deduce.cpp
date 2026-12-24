@@ -15421,13 +15421,35 @@ bool alias_decls_equivalent(const Node& a, const Node& b) {
     return types_equal(*ta, *tb);
 }
 
+// The `const` and `volatile` of a parameter are no part of the function's type
+// ([dcl.fct]/5). `adjust_function_type_parameters` removes them where the type
+// is spelled out. Not those of a name that stands for an array type, whose
+// elements they qualify.
+static const Node* parameter_type_in_function_type(const Node* t) {
+    const Node* of = t;
+    while (of->kind == NodeKind::QualifiedType && of->children.size() == 1 && of->children[0])
+        of = of->children[0].get();
+    const Node* name = of;
+    for (int hops = 0; hops < 16; ++hops) {
+        while ((name->kind == NodeKind::QualifiedName || name->kind == NodeKind::TemplateId)
+               && !name->resolved_decl && !name->children.empty() && name->children[0])
+            name = (name->kind == NodeKind::TemplateId ? name->children.front() : name->children.back()).get();
+        const Declaration* d = name->resolved_decl;
+        if (!d) return name->kind == NodeKind::ArrayType ? t : of;
+        if (d->kind != DeclKind::TypeAlias) return of;
+        name = d->is_template || !d->ast_node ? nullptr : ast_helpers::alias_target_of(*d->ast_node);
+        if (!name) return t;
+    }
+    return t;
+}
+
 // [dcl.fct]/5 — do `a` and `b`, two parameters of function types, give one
 // type? Top-level cv is no part of it, an array and a function are pointers.
 static bool parameter_types_equal(const Node& a, const Node& b) {
     const auto slot = [](const Node& p) -> const Node* {
         const Node* t = p.kind == NodeKind::ParamDecl && !p.children.empty()
             ? p.children[0].get() : &p;
-        return t ? ast_helpers::peel_cv(t) : nullptr;
+        return t ? parameter_type_in_function_type(t) : nullptr;
     };
     if (a.is_pack != b.is_pack || (a.kind == NodeKind::ParamDecl) != (b.kind == NodeKind::ParamDecl))
         return false;

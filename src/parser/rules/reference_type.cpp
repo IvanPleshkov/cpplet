@@ -47,7 +47,7 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        if (angle::starts_template_parameter(p, i)) {
+        if (angle::starts_template_parameter(p, i) || ptr_operator_in_function_type(p, i)) {
             auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
             rep->punct_id = amp->punct_id;
             rep->children.push_back(std::move(p.children[i]));

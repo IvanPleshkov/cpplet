@@ -1,0 +1,46 @@
+// A function type whose parameters are arrays or functions as a template
+// argument, a default template argument and in a partial specialisation
+// ([temp.arg]/2: what can be a type-id is one; [dcl.fct]/5 adjusts it). What
+// names a value stays a value. Checks 50-69; 42 = all passed.
+// clang++ and g++ -std=c++23 agree.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct S { int k; };
+
+template<class T> struct count { static constexpr int n = -1; };
+template<class R, class... A> struct count<R(A...)> { static constexpr int n = sizeof...(A); };
+
+template<class T> struct arr { static constexpr int n = 0; };
+template<class R, class A> struct arr<R(A[2])> { static constexpr int n = 7; using a = A; };
+template<class T> struct fun { static constexpr int n = 0; };
+template<class R, class A> struct fun<R(A())> { static constexpr int n = 8; using a = A; };
+template<class T> struct mix { static constexpr int n = 0; };
+template<class R, class A> struct mix<R(A(), A[], int)> { static constexpr int n = 9; };
+
+template<class T = void(int(), int[4])> struct def { using t = T; };
+
+template<int N> struct val { static constexpr int n = N; };
+constexpr int ar[3] = {4, 5, 6};
+constexpr int fn(int a) { return a; }
+
+template<class R, class... A> struct sig { static constexpr int n = count<R(A...)>::n; };
+
+int main() {
+    if (count<void(int())>::n != 1 || count<void(int(), int)>::n != 2) return 50;
+    if (count<int(int[3])>::n != 1 || count<void(S(), S[2])>::n != 2) return 51;
+    if (count<S(S(S), S)>::n != 2 || count<S()>::n != 0) return 52;
+    if (!same<count<void(S())>, count<void(S(*)())>>::v) return 53;
+    if (!same<def<>::t, void(int(*)(), int*)>::v) return 54;
+    if (arr<int(int*)>::n != 7 || arr<int(int)>::n != 0) return 55;
+    if (!same<arr<int(char[5])>::a, char>::v) return 56;
+    if (fun<int(long(*)())>::n != 8 || fun<int(int)>::n != 0) return 57;
+    if (!same<fun<void(S())>::a, S>::v) return 58;
+    if (mix<void(S(), S*, int)>::n != 9 || mix<void(S(), int*, int)>::n != 0) return 59;
+    if (sig<int, char, long>::n != 2 || sig<int>::n != 0) return 60;
+    if (val<fn(ar[1])>::n != 5 || val<int(7)>::n != 7 || val<fn(int())>::n != 0) return 61;
+    if (val<int(ar[2])>::n != 6 || val<ar[0]>::n != 4) return 62;
+    int x[2] = {3, 4};
+    int y = int(x[1]) + int(fn(2)) + (int)(x[0]);
+    if (y != 9) return 63;
+    return 42;
+}

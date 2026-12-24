@@ -1,3 +1,4 @@
+#include "semantics/parser_rescue.h"
 #include "semantics/substitute.h"
 
 #include "parser/ast.h"
@@ -732,6 +733,7 @@ NodePtr walk(const Node& subtree,
                 }
             }
             out->children.push_back(std::move(pl));
+            semantics::adjust_function_type_parameters(*out);
             continue;
         }
         // PackExpansion children expand in place: replace one

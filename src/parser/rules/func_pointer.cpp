@@ -189,8 +189,14 @@ public:
         // `ParenExpr(BinaryOp(*, N, p))`. After the `(*d)` declarator
         // that group is the parameter clause; `take_param_list_from`
         // decodes exactly this shape (and nothing else a ParenExpr holds).
+        // `int (*p)(int());`: the parameter is a functional cast by its shape.
+        // After a type that is no name the group cannot be a call's.
+        const bool type_id_param = params_pg && params_pg->kind == NodeKind::ParenExpr
+            && params_pg->children.size() == 1 && !is_expr_kind(t->kind)
+            && params_pg->children[0]->kind != NodeKind::NameRef
+            && reads_as_type_id(params_pg->children[0].get());
         if (!params_pg
-            || (params_pg->kind != NodeKind::ParenGroup
+            || (params_pg->kind != NodeKind::ParenGroup && !type_id_param
                 && !is_vexing_param_paren_expr(params_pg))) return {};
 
         // Optional `noexcept` / `throw(...)` exception spec between
@@ -742,10 +748,13 @@ public:
         // #2822 — `int (S::*mf)(N* p) = …`: the vexing ParenExpr a sole
         // named pointer / reference parameter folds into (see
         // `func-pointer-decl`). The `(S::*mf)` declarator is no
-        // expression, so this cannot claim a call.
+        // expression, so this cannot claim a call. Nor can a lone type-id
+        // that reads as a cast, `(int())`.
         if (!params_pg
             || (params_pg->kind != NodeKind::ParenGroup
-                && !is_vexing_param_paren_expr(params_pg))) return {};
+                && !is_vexing_param_paren_expr(params_pg)
+                && !(params_pg->kind == NodeKind::ParenExpr && params_pg->children.size() == 1
+                     && reads_as_type_id(params_pg->children[0].get())))) return {};
 
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
@@ -1927,12 +1936,13 @@ public:
         // (`int q(int g(int))` declares `q(int (*g)(int))`). Left
         // unfolded, `param-list` met the trailing group after the name
         // and gave up, so the whole definition stayed loose tokens and
-        // `q` was undeclared. Taken only where close_frame proved a
-        // parameter list (`is_pack`) — a `Type Name (` run is no
-        // expression, and a direct-initialiser has no place in a
-        // parameter — and only when the group is shaped like a
-        // parameter clause and the declarator ends there.
-        if (p.is_pack && declarator->kind == NodeKind::NameRef) {
+        // `q` was undeclared. A `Type Name (` run is no expression, and a
+        // direct-initialiser has no place in a parameter; taken only when
+        // the group is shaped like a parameter clause and the declarator
+        // ends there. Nothing marks the parameter list of a type
+        // (`int (*f)(N n())`).
+        if (declarator->kind == NodeKind::NameRef
+            && !(t->kind == NodeKind::NameRef && t->text.substr(0, 2) == "__")) {
             const std::size_t pg_at = index_alive_offset(p, i, 2);
             if (pg_at == static_cast<std::size_t>(-1)
                 || !is_function_type_param_clause(p.children[pg_at].get(),
@@ -1965,6 +1975,27 @@ public:
             }
             return fold_function_type_param(
                 p, i, index_alive_offset(p, i, 1), pg_at);
+        }
+        // In a type-id's parameter list, which nothing marks, the same is the
+        // type itself: `int(int(char, long), S)`. A list of types is no
+        // operand, and only a name or a keyword is followed by `()` in an
+        // expression.
+        if (!p.is_pack && declarator->kind == NodeKind::ParenGroup
+            && !(t->kind == NodeKind::NameRef && t->text.substr(0, 2) == "__")) {
+            const Node* before = peek_prev_alive(p, i);
+            const Node* after = peek(p, i, 2);
+            const Node* only = declarator->children.size() == 1 ? declarator->children[0].get() : nullptr;
+            const bool type_only = t->kind == NodeKind::PointerType || t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::QualifiedType;
+            const bool params = declarator->children.empty() ? type_only
+                : only && (only->kind == NodeKind::ParamList
+                           || (type_only && (only->kind == NodeKind::BuiltinType
+                                             || (is_type_kind(only->kind) && !is_expr_kind(only->kind)))));
+            if (params && (!before || is_punct(before, PunctuatorId::Comma))
+                && (!after || is_punct(after, PunctuatorId::Comma))) {
+                auto fn = build_function_type(std::move(p.children[i]), *p.children[index_alive_offset(p, i, 1)]);
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(fn)};
+            }
         }
         // The abstract twin, `Type (Params)` (`int q(int (int))`),
         // when the group can only be a parameter clause.
@@ -2076,6 +2107,10 @@ public:
             }
         }
 
+        // `take_param_list_from` reads one child: a list whose elements have
+        // still to fold (`N n(), int k`) waits for `param-list`.
+        if (!params_group_collapsed(*params_pg)) return {};
+
         // Build a synthetic ParenGroup for build_function_type when
         // we got a ParenExpr (single-arg) — unwrap.
         auto fn_type = build_function_type(std::move(p.children[i]),
@@ -2154,6 +2189,39 @@ bool is_param_paren_alive_aware(const Node* pg) {
     if (alive != 1 || !pg->children[0]) return false;
     const NodeKind k = pg->children[0]->kind;
     return k == NodeKind::ParamList || is_type_kind(k);
+}
+
+// May the operand `e` of `R(e)`, a template argument, be taken as a parameter
+// of a function type? `int()` may ([temp.arg]/2); `a[2]` and `f(x)` are values
+// as well as types by their shape, and only lookup knows.
+// But a type parameter of the template head in front of the name whose
+// arguments these are, `struct Q<R(A[2])>`, is a type.
+bool names_head_type_parameter(const Node& p, std::size_t i, const Node& name) {
+    if (name.kind != NodeKind::NameRef) return false;
+    for (std::size_t k = i; k-- > 0;) {
+        const Node* n = p.children[k].get();
+        if (!n) continue;
+        if (is_punct(n, PunctuatorId::Semicolon) || n->kind == NodeKind::ClassBody || n->kind == NodeKind::Block)
+            return false;
+        if (n->kind != NodeKind::TemplateParamList) continue;
+        for (const auto& tp : n->children)
+            if (tp && tp->kind == NodeKind::TemplateTypeParam)
+                for (const auto& c : tp->children)
+                    if (c && c->kind == NodeKind::NameRef && c->text == name.text) return true;
+        return false;
+    }
+    return false;
+}
+
+bool operand_reads_as_parameter(const Node& p, std::size_t i, const Node& head, const Node* e) {
+    if (!e) return false;
+    if (e->kind != NodeKind::CallExpr && e->kind != NodeKind::SubscriptExpr) return is_type_kind(e->kind);
+    if (!reads_as_type_id(e)) return false;
+    // `void(f())` is no value for a template parameter.
+    if (head.kind == NodeKind::BuiltinType && head.keyword_id == KeywordId::Void && !head.type_modifiers) return true;
+    const Node* base = e;
+    while (base->kind == NodeKind::CallExpr || base->kind == NodeKind::SubscriptExpr) base = base->children[0].get();
+    return !is_expr_kind(base->kind) || names_head_type_parameter(p, i, *base);
 }
 
 // #763 / guard (f) — does the template-argument list opened by the `<`
@@ -2445,7 +2513,9 @@ public:
             && pg->children.size() == 1 && pg->children[0]
             && pg->children[0]->kind == NodeKind::ArgList
             && pg->children[0]->children.size() >= 2;
-        if (t->kind == NodeKind::BuiltinType && (comma_list || arg_list)) {
+        // As in `struct Q<R(A(), int)>` a name that is a type parameter does.
+        if ((t->kind == NodeKind::BuiltinType || names_head_type_parameter(p, i, *t))
+            && (comma_list || arg_list)) {
             std::vector<const Node*> ops;
             bool ok = true;
             if (arg_list) {
@@ -2454,24 +2524,18 @@ public:
                     ops.push_back(c.get());
                 }
             } else {
-                const Node* e = pg->children[0].get();
-                while (ok && e->kind == NodeKind::CommaExpr) {
-                    if (e->children.size() != 2 || !e->children[0]
-                        || !e->children[1]) { ok = false; break; }
-                    ops.insert(ops.begin(), e->children[1].get());
-                    e = e->children[0].get();
-                }
-                if (ok) ops.insert(ops.begin(), e);
+                collect_comma_operands(pg->children[0].get(), ops);
             }
             for (const Node* op : ops) {
-                if (!is_type_kind(op->kind)
+                if (!(t->kind == NodeKind::BuiltinType ? reads_as_type_id(op)
+                                                       : operand_reads_as_parameter(p, i, *t, op))
                     || op->kind == NodeKind::PackExpansion) ok = false;
             }
             if (ok) {
                 auto pl = fresh(NodeKind::ParamList, *pg, *pg);
                 for (const Node* op : ops) {
                     auto pd = fresh(NodeKind::ParamDecl, *op, *op);
-                    pd->children.push_back(deep_copy(*op));
+                    pd->children.push_back(take_type_id(deep_copy(*op)));
                     pl->children.push_back(std::move(pd));
                 }
                 auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
@@ -2508,12 +2572,14 @@ public:
         // is type-shaped, treat it as one unnamed ParamDecl.
         if (pg->kind == NodeKind::ParenExpr
             && pg->children.size() == 1
-            && is_type_kind(pg->children[0]->kind)) {
+            && (is_type_kind(pg->children[0]->kind)
+                || ((!is_expr_kind(t->kind) || names_head_type_parameter(p, i, *t))
+                    && operand_reads_as_parameter(p, i, *t, pg->children[0].get())))) {
             // Build ParamList around the lifted Type.
             auto pl = fresh(NodeKind::ParamList, *pg, *pg);
             auto pd = fresh(NodeKind::ParamDecl,
                               *pg->children[0], *pg->children[0]);
-            pd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            pd->children.push_back(take_type_id(std::move(p.children[index_alive_offset(p, i, 1)]->children[0])));
             pl->children.push_back(std::move(pd));
             auto fnt = std::make_unique<Node>();
             fnt->kind = NodeKind::FunctionType;
@@ -2524,6 +2590,18 @@ public:
             fnt->children.push_back(std::move(pl));
             attach_exception_condition(*fnt, std::move(exception_condition));
             return {term_index - i, std::move(fnt), {}, {}};
+        }
+        // `val<int(ar[2])>`, `X<int(S[2])>`: a cast until the resolver has
+        // looked the name up.
+        if (!strict_ && !is_noexcept && t->kind == NodeKind::BuiltinType && pg->kind == NodeKind::ParenExpr
+            && pg->children.size() == 1 && pg->children[0]
+            && (pg->children[0]->kind == NodeKind::CallExpr || pg->children[0]->kind == NodeKind::SubscriptExpr)) {
+            auto cast = fresh(NodeKind::CallExpr, *t, *pg);
+            auto args = fresh(NodeKind::ArgList, *pg, *pg);
+            args->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            cast->children.push_back(std::move(p.children[i]));
+            cast->children.push_back(std::move(args));
+            return {term_index - i, std::move(cast), {}, {}};
         }
         return {};
     }

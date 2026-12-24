@@ -91,10 +91,23 @@ public:
             return {index_alive_offset(p, i, target_off) + 1 - i, std::move(rep)};
         }
 
+        // `using D = int(const S&(), int* [2]);`: a parameter that only its
+        // place in the list made a type leaves the list beside its return type.
+        std::size_t semi_off = target_off + 1;
+        const bool function_type = is_type_kind(t->kind) && s && s->kind == NodeKind::ParenGroup && !s->is_pack
+            && !(t->kind == NodeKind::NameRef && is_intrinsic_callee_name(t->text))
+            && s->children.size() == 1 && s->children[0]
+            && (s->children[0]->kind == NodeKind::ParamList || is_type_kind(s->children[0]->kind));
+        if (function_type) s = peek(p, i, ++semi_off);
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         NodePtr type_owned;
-        if (is_type_kind(t->kind)) {
+        if (function_type) {
+            type_owned = fresh(NodeKind::FunctionType, *t, *p.children[index_alive_offset(p, i, target_off + 1)]);
+            type_owned->children.push_back(std::move(p.children[index_alive_offset(p, i, target_off)]));
+            type_owned->children.push_back(
+                take_param_list_from(*p.children[index_alive_offset(p, i, target_off + 1)]));
+        } else if (is_type_kind(t->kind)) {
             type_owned = std::move(p.children[index_alive_offset(p, i, target_off)]);
         } else if (t->kind == NodeKind::SubscriptExpr
                     && t->children.size() == 2
@@ -109,6 +122,11 @@ public:
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, target_off)]->children[0]));
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, target_off)]->children[1]));
             type_owned = std::move(arr);
+        } else if (t->kind == NodeKind::CallExpr && reads_as_type_id(t)) {
+            // `using D = void(int());`, `using F = int(const T, T[2]);`:
+            // read as functional casts, as no parameter has the shape of a
+            // type alone.
+            type_owned = take_type_id(std::move(p.children[index_alive_offset(p, i, target_off)]));
         } else {
             return {};
         }
@@ -116,7 +134,7 @@ public:
         auto rep = fresh(NodeKind::UsingAliasDecl, *k, *s);
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(type_owned));
-        return {index_alive_offset(p, i, target_off + 1) + 1 - i, std::move(rep)};
+        return {index_alive_offset(p, i, semi_off) + 1 - i, std::move(rep)};
     }
 };
 
