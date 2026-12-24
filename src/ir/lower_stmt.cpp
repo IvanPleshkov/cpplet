@@ -112,13 +112,16 @@ void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool stat
     // the reference (`ir.h` `discarded_operand_temp`) — except in
     // a range-for's `__range_K` (desugar_range_for.cpp), whose
     // for-range-initializer keeps EVERY temporary alive for the
-    // whole loop ([class.temporary]/5, the fourth context: P2718),
-    // and in a static local's declaration, whose temporaries
-    // `wrap_static_local_once` destroys at the end of its
-    // initialiser unless the reference binds them.
-    if (static_decl || out.var_ref->name.substr(0, 8) == "__range_") {
+    // whole loop ([class.temporary]/5, the fourth context: P2718).
+    if (out.var_ref->name.substr(0, 8) == "__range_") {
         for (Variable* v : block_locals_.back())
             if (v) v->discarded_operand_temp = false;
+    } else if (static_decl && !out.children.empty()) {
+        // What `wrap_static_local_once` does not keep until exit ends with
+        // the initialiser.
+        extend_reference_init_temps(out.children.back().get());
+        for (Variable* v : block_locals_.back())
+            if (v && v->is_temp) v->discarded_operand_temp = !v->lives_with_declaration;
     } else if (!out.children.empty()) {
         // #3141 — only the temporary the reference binds is
         // extended; an argument's or a subexpression's dies here.
@@ -4131,6 +4134,15 @@ static const Variable* block_own_object(const IrNode& block) {
     return nullptr;
 }
 
+// [class.temporary]/6: a member access extends the object it is applied to
+// only through a member of non-reference type. `R{S(1)}.r` with
+// `struct R { const S& r; };` is an object of its own.
+static bool is_reference_member(const IrNode& access) {
+    const Class* c = access.class_ref;
+    return c && access.field_index < c->fields.size() && c->fields[access.field_index].type
+        && c->fields[access.field_index].type->kind == TypeKind::Reference;
+}
+
 // #2175 — the temporaries a reference initialiser BINDS
 // ([class.temporary]/6): walk the operand positions through which the
 // reference reaches an object — the bound glvalue itself, a member
@@ -4152,7 +4164,7 @@ static void collect_ref_bound_temps(const IrNode* e,
                 e = e->children[0].get();
                 break;
             case IrKind::FieldAccess:
-                if (e->children.empty()) return;
+                if (e->children.empty() || is_reference_member(*e)) return;
                 e = e->children[0].get();
                 break;
             case IrKind::ExprBlock:
@@ -4190,6 +4202,19 @@ static bool not_an_object(TypePtr t) {
         && t->kind != TypeKind::Reference;
 }
 
+// The array of the `std::initializer_list` that `block` builds from `{…}`:
+// a temporary the block declares ([dcl.init.list]/6). False when there is none.
+static bool list_arrays_of(const IrNode& block, std::vector<Variable*>& out) {
+    bool found = false;
+    for (const auto& c : block.children)
+        if (c && c->kind == IrKind::VarDecl && c->var_ref && c->var_ref->is_temp && c->var_ref->type
+            && c->var_ref->type->kind == TypeKind::Array) {
+            out.push_back(c->var_ref);
+            found = true;
+        }
+    return found;
+}
+
 static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
                                int depth = 0) {
     if (!e || depth > 64) return false;
@@ -4208,6 +4233,8 @@ static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
             }
             return not_an_object(e->type);
         case IrKind::FieldAccess:
+            if (is_reference_member(*e)) return true;
+            [[fallthrough]];
         case IrKind::Subscript:
         case IrKind::MemberPtrAccess:
         case IrKind::DynCast:
@@ -4216,7 +4243,9 @@ static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
         case IrKind::ExprBlock: {
             if (e->children.empty()) return false;
             // What the object refers to lives as long as it does.
-            if (block_own_object(*e)) return false;
+            if (const Variable* own = block_own_object(*e))
+                return callable_select::is_initializer_list_type(own->type)
+                    && list_arrays_of(*e, out);
             return proven_bound_temps(e->children.back().get(), out, depth + 1);
         }
         case IrKind::Ternary:
@@ -4256,7 +4285,16 @@ static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
 // temporary alive to block exit, the previous rule; only an operand
 // whose value is computed — an arithmetic operation, a call's result —
 // cuts the flow). False when a class-typed node is not placed.
-static bool converts_from_another_type(const IrNode& construct);
+static bool constructs_from_another_object(const IrNode& construct);
+// A member or an element, read as the value of a new object: a copy of it
+// (`RR{…}.a`), so that nothing the enclosing temporary binds is extended. Not
+// for a class with a destructor, whose copy is a constructor call; one that is
+// read bit by bit shares what it owns with the source.
+static bool copies_subobject(const IrNode& e) {
+    if (e.kind != IrKind::FieldAccess && e.kind != IrKind::Subscript) return false;
+    const TypePtr t = e.type && e.type->kind == TypeKind::Reference ? e.type->pointee : e.type;
+    return t && t->kind == TypeKind::Struct && t->class_def && !class_needs_dtor_call(t->class_def);
+}
 static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
                                int depth = 0) {
     if (!e) return true;
@@ -4271,6 +4309,10 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
         case IrKind::Throw:
             return true;
         case IrKind::LValueToRValue:
+            if (not_an_object(e->type)) return true;   // a value read from it
+            if (e->children.empty()) return false;
+            return copies_subobject(*e->children[0])
+                || value_source_temps(e->children[0].get(), out, depth + 1);
         case IrKind::FieldAccess:
         case IrKind::Subscript:
         case IrKind::MemberPtrAccess:
@@ -4293,9 +4335,13 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
                 && value_source_temps(e->children[2].get(), out, depth + 1);
         case IrKind::Construct:
             if (e->var_ref && e->var_ref->is_temp) out.push_back(e->var_ref);
-            if (converts_from_another_type(*e)) return true;
-            for (const auto& c : e->children)
-                if (!value_source_temps(c.get(), out, depth + 1)) return false;
+            if (constructs_from_another_object(*e)) return true;
+            for (std::size_t k = 0; k < result_lend::construct_arg_count(*e); ++k) {
+                const IrNode* c = result_lend::construct_arg(*e, k);
+                // What a reference member is bound to is no part of the object.
+                if (c && !e->callee && c->type && c->type->kind == TypeKind::Reference) continue;
+                if (!value_source_temps(c, out, depth + 1)) return false;
+            }
             return true;
         case IrKind::Call:
         case IrKind::VirtualCall:
@@ -4311,22 +4357,40 @@ static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
 // out of their storage: the temporaries among them are bound to its
 // parameters and end with the full-expression ([class.temporary]/6.9). A
 // copy or move constructor's source may be the object the source program
-// has only one of, a copy the IR did not elide.
-static bool converts_from_another_type(const IrNode& construct) {
-    const Function* f = construct.kind == IrKind::Construct
-                            ? construct.callee : nullptr;
+// has only one of, a copy the IR did not elide, but not a source of a derived
+// class (`B(D(3))`) or a member or an element (`B(W{…}.b)`), which is an object
+// of its own ([dcl.init.general]/16.6.1).
+static bool is_constructor_call(const IrNode& n) {
+    return n.kind == IrKind::Call && n.callee && n.callee->is_constructor && !n.children.empty();
+}
+static bool constructs_from_another_object(const IrNode& construct) {
+    const bool call = is_constructor_call(construct);
+    const Function* f = call || construct.kind == IrKind::Construct ? construct.callee : nullptr;
     if (!f || f->params.size() < 2 || !f->params[1]) return false;
     TypePtr p = f->params[1]->type;
     if (p && p->kind == TypeKind::Reference) p = p->pointee;
     if (!p) return false;
-    return p->kind != TypeKind::Struct
-        || (p->class_def && f->owning_class && p->class_def != f->owning_class);
+    if (p->kind != TypeKind::Struct
+        || (p->class_def && f->owning_class && p->class_def != f->owning_class))
+        return true;
+    const IrNode* arg = !call ? result_lend::construct_arg(construct, 0)
+                              : construct.children.size() > 1 ? construct.children[1].get() : nullptr;
+    while (arg && !arg->children.empty()
+           && (arg->kind == IrKind::ExprBlock || arg->kind == IrKind::LValueToRValue
+               || arg->kind == IrKind::Convert
+               || (arg->kind == IrKind::UnaryOp && arg->un_op == UnOp::AddrOf)))
+        arg = arg->children.back().get();
+    if (arg && (arg->kind == IrKind::FieldAccess || arg->kind == IrKind::Subscript)) return true;
+    const Variable* source = arg && (arg->kind == IrKind::VarRef || arg->kind == IrKind::Materialize)
+                                 ? arg->var_ref : nullptr;
+    return source && source->type && source->type->kind == TypeKind::Struct
+        && source->type->class_def && f->owning_class && source->type->class_def != f->owning_class;
 }
 
 static const IrNode* member_place_root(const IrNode* e);
 
 // #3141 r2 — every node of `init` that WRITES a temporary: its
-// constructor call, its `Materialize`, a declaration of it, or an
+// construction, a constructor called on it, its `Materialize`, a declaration of it, or an
 // assignment to it or to a member / element of it.
 static void collect_temp_writers(
         const IrNode& n,
@@ -4335,6 +4399,12 @@ static void collect_temp_writers(
         && (n.kind == IrKind::Construct || n.kind == IrKind::Materialize
             || n.kind == IrKind::VarDecl)) {
         out.emplace_back(n.var_ref, &n);
+    }
+    if (is_constructor_call(n) && n.children[0] && n.children[0]->kind == IrKind::UnaryOp
+        && n.children[0]->un_op == UnOp::AddrOf && !n.children[0]->children.empty()) {
+        const IrNode* object = n.children[0]->children[0].get();
+        if (object && object->kind == IrKind::VarRef && object->var_ref && object->var_ref->is_temp)
+            out.emplace_back(object->var_ref, &n);
     }
     if (n.kind == IrKind::Assign && !n.children.empty() && n.children[0]) {
         const IrNode* root = member_place_root(n.children[0].get());
@@ -4401,35 +4471,104 @@ std::vector<Variable*> conditional_member_owners(const IrNode* init) {
     return out;
 }
 
+// [class.temporary]/6, [dcl.init.list]/6: the temporaries that live as long as
+// an object initialised with `value`, because a reference member of an aggregate
+// or an `initializer_list` in it is bound to them. What a constructor or a
+// function binds ends with the full-expression. The slots of temporaries the
+// object is made of are added too: their own initialisers say what they hold.
+// False when a part of `value` cannot be placed.
+static bool proven_held_temps(const IrNode* value, std::vector<Variable*>& out, int depth = 0);
+static bool proven_element_temps(const IrNode* e, TypePtr t, std::vector<Variable*>& out, int depth) {
+    if (!t) return false;
+    if (t->kind == TypeKind::Reference) return proven_bound_temps(e, out, depth + 1);
+    return !type_may_hold_binding(t) || proven_held_temps(e, out, depth + 1);
+}
+
+static bool proven_held_temps(const IrNode* value, std::vector<Variable*>& out, int depth) {
+    if (!value) return true;
+    if (depth > 64) return false;
+    switch (value->kind) {
+        case IrKind::Call:
+        case IrKind::VirtualCall:
+        case IrKind::Throw:
+            return true;
+        case IrKind::VarRef:
+            if (!value->var_ref) return false;
+            if (value->var_ref->is_temp) out.push_back(value->var_ref);
+            return true;
+        case IrKind::Materialize:
+        case IrKind::VarDecl:
+        case IrKind::LValueToRValue:
+            if (value->children.empty()) return value->kind == IrKind::VarDecl;
+            if (value->kind == IrKind::LValueToRValue && copies_subobject(*value->children[0])) return true;
+            return value->children.size() == 1
+                && proven_held_temps(value->children[0].get(), out, depth + 1);
+        case IrKind::ExprBlock:
+            if (value->children.empty()) return false;
+            if (callable_select::is_initializer_list_type(value->type)) return list_arrays_of(*value, out);
+            return !block_own_object(*value)
+                && proven_held_temps(value->children.back().get(), out, depth + 1);
+        case IrKind::Ternary:
+            return value->children.size() == 3
+                && proven_held_temps(value->children[1].get(), out, depth + 1)
+                && proven_held_temps(value->children[2].get(), out, depth + 1);
+        case IrKind::Construct: {
+            if (value->callee) return true;
+            const std::vector<int> slots = result_lend::aggregate_child_slots(*value);
+            const bool array = !value->class_ref && value->type && value->type->kind == TypeKind::Array;
+            if (!value->class_ref && !array) return false;
+            for (std::size_t k = 0; k < result_lend::construct_arg_count(*value); ++k) {
+                const IrNode* ch = result_lend::construct_arg(*value, k);
+                if (!ch) continue;   // its default member initializer: ends with the initialisation
+                TypePtr t = array ? value->type->array.elem : nullptr;
+                if (!array && k < slots.size() && slots[k] >= 0
+                    && static_cast<std::size_t>(slots[k]) < value->class_ref->fields.size())
+                    t = value->class_ref->fields[static_cast<std::size_t>(slots[k])].type;
+                if (!proven_element_temps(ch, t, out, depth + 1)) return false;
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
 bool mark_temps_the_reference_does_not_bind(const IrNode* init,
                                             const std::vector<Variable*>& frame) {
     std::vector<Variable*> bound;
     if (!init || !proven_bound_temps(init, bound)) return false;
     // r2 — close over the bound temporaries' writers: whatever a writer
-    // stores into a bound slot may share its storage.
+    // stores into a bound slot may share its storage, and what it binds to
+    // a reference in the slot lives as long.
     std::vector<std::pair<const Variable*, const IrNode*>> writers;
     collect_temp_writers(*init, writers);
     for (std::size_t i = 0; i < bound.size(); ++i) {
         const Variable* t = bound[i];
+        const bool holds = type_may_hold_binding(t->type);
+        bool written = false;
         for (const auto& [v, w] : writers) {
             if (v != t) continue;
+            written = true;
             std::vector<Variable*> more;
             bool ok = true;
             if (w->kind == IrKind::Assign) {
                 ok = w->children.size() >= 2
                     && value_source_temps(w->children[1].get(), more);
-            } else if (!converts_from_another_type(*w)) {
-                for (const auto& c : w->children)
-                    if (!value_source_temps(c.get(), more)) ok = false;
+                if (ok && holds)
+                    ok = proven_element_temps(w->children[1].get(), w->children[0]->type, more, 0);
+            } else {
+                if (!constructs_from_another_object(*w))
+                    for (const auto& c : w->children)
+                        if (!value_source_temps(c.get(), more)) ok = false;
+                if (ok && holds) ok = proven_held_temps(w, more);
             }
             if (!ok) return false;
             for (Variable* m : more)
                 if (std::find(bound.begin(), bound.end(), m) == bound.end())
                     bound.push_back(m);
         }
+        if (holds && !written) return false;
     }
-    for (const Variable* v : bound)
-        if (type_may_hold_binding(v->type)) return false;
     for (Variable* v : frame) {
         if (!v || !v->is_temp || v->lives_with_declaration) continue;
         if (std::find(bound.begin(), bound.end(), v) != bound.end()) continue;
@@ -4902,6 +5041,7 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
             // An object another one is built out of (`W{D{8}, 9}`'s
             // `D{8}`) keeps the slot its reader lends it.
             if (tmp->relocated_by_read) continue;
+            if (tmp->discarded_operand_temp) continue;   // ended in the initialiser
             tmp->is_static = obj->is_static;
             tmp->is_thread_local = obj->is_thread_local;
         }
@@ -4921,6 +5061,11 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
                     bound_classes.push_back(tmp);
             }
         }
+        // One that ends with the initialiser instead, below.
+        for (Variable* tmp : decl_locals)
+            if (tmp && tmp != obj && tmp->is_temp && !tmp->lives_with_declaration
+                && written(tmp) && emit_local_dtor_call(tmp, src))
+                bound_classes.push_back(tmp);
         if (bound_init && !bound_classes.empty())
             flag_conditional_bound_temps(*bound_init, bound_classes, src,
                                          arm_flags);
@@ -5031,8 +5176,18 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
             continue;
         }
         if ((*it)->is_temp && !written(*it)) continue;
-        if (auto d = emit_local_dtor_call(*it, src))
+        if (auto d = emit_local_dtor_call(*it, src)) {
+            if (auto af = arm_flags.find(*it); af != arm_flags.end()) {
+                auto made = make_node(IrKind::VarRef, src);
+                made->var_ref = af->second;
+                made->type = af->second->type;
+                auto guarded = make_node(IrKind::If, src);
+                guarded->children.push_back(to_rvalue(std::move(made)));
+                guarded->children.push_back(std::move(d));
+                d = std::move(guarded);
+            }
             init->children.push_back(std::move(d));
+        }
     }
 
     // #1145 — [except.ctor]/3 + [stmt.dcl]/4: a backing array promoted

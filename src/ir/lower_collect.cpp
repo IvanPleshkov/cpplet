@@ -5058,6 +5058,11 @@ void Lowerer::lower_global_initializers() {
                 && !block_locals_.empty()) {
                 mark_temps_the_reference_does_not_bind(bound.get(),
                                                        block_locals_.back());
+                // Those end with the initializer, in its own activation, which
+                // knows whether an arm of a conditional made them.
+                for (std::size_t t = temps_before; t < module_->init_temps.size(); ++t)
+                    if (Variable* tmp = module_->init_temps[t].get(); tmp && tmp->discarded_operand_temp)
+                        tmp->is_static = tmp->is_thread_local = false;
             }
             // #1106 — a HARD Placeholder is kept, as below.
             if (bound && (bound->kind != IrKind::Placeholder

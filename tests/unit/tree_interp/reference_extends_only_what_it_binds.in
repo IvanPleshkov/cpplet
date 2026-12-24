@@ -1,0 +1,75 @@
+// [class.temporary]/6: a reference declaration extends the temporary the
+// reference is bound to, and what a reference member of an aggregate or an
+// initializer_list in it is bound to. An argument of a constructor or a
+// function, the source of a copy and what `R{…}.r` refers to end with the
+// full-expression. Each line is what g++ and clang++ print.
+#include <initializer_list>
+char lg[200]; int ln = 0;
+void put(char c) { if (ln < 199) lg[ln++] = c; }
+void put(char c, int n) { put(c); if (n > 9) put('0' + n / 10); put('0' + n % 10); put(' '); }
+bool is(const char* e) {   // is the trace `e`? Then a new one begins.
+    lg[ln] = 0; ln = 0;
+    int i = 0;
+    while (e[i] && e[i] == lg[i]) ++i;
+    return e[i] == lg[i];
+}
+struct S { int v; S(int x) : v(x) { put('c', v); } S(const S& o) : v(o.v) { put('p', v); } ~S() { put('d', v); } };
+struct Sub : S { Sub(int i) : S(i) {} };
+struct View { const S& b; View(const S& x) : b(x) {} View(const S& x, int) : b(x) {} };
+struct R { const S& r; int k; };
+struct RR { R a; const S& b; };
+struct AR { R a[2]; int m; };
+struct Vs { View v; S s; };
+struct Own { int n; Own(std::initializer_list<S> l) : n((int)l.size()) {} };
+using IL = std::initializer_list<S>;
+View make(const S& b) { return View(b); }
+int one = 1;
+
+const View& g1 = View(S(1));
+const S& g2 = S(Sub(2));
+const S& g3 = (one == 2 ? R{S(3), 1} : R{S(4), 1}).r;
+const R& g4 = RR{{S(5), 1}, S(6)}.a;
+struct Mark { Mark() { put('|'); } } mark;
+
+void st() { static const View& v = View(S(1)); put('|'); }
+void st2() { static const R& v = RR{{S(1), S(2).v}, S(3)}.a; put('|'); }
+void st3() { static const View& v = one == 1 ? View(S(1)) : make(S(2)); put('|'); }
+template<class T> void tmpl(T t) { const View& v = View(S(t)); put('|'); }
+
+int main() {
+    if (!is("c1 d1 c2 p2 d2 c4 d4 c5 c6 |")) return 50;
+    // The argument of a constructor or a function.
+    { const View& v = View(S(2)); put('|'); }                  if (!is("c2 d2 |")) return 51;
+    { const View& v = {S(8), 1}; put('|'); }                   if (!is("c8 d8 |")) return 52;
+    { View&& v = S(6); put('|'); }                             if (!is("c6 d6 |")) return 53;
+    { const View& v = make(S(4)); put('|'); }                  if (!is("c4 d4 |")) return 54;
+    { auto&& v = View(View(S(4))); put('|'); }                 if (!is("c4 d4 |")) return 55;
+    // The source of a copy: a derived object, a member.
+    { const S& r = S(Sub(3)); put('|'); if (r.v != 3) return 56; } if (!is("c3 p3 d3 |d3 ")) return 57;
+    { const Vs& v = Vs{Vs{View(S(1)), S(2)}.v, S(3)}; put('|'); }  if (!is("c1 c2 c3 d2 d1 |d3 ")) return 58;
+    { const RR& v = RR{RR{{S(1), 2}, S(3)}.a, S(4)}; put('|'); }   if (!is("c1 c3 c4 d3 d1 |d4 ")) return 59;
+    // A member of reference type names an object of its own.
+    { const S& w = R{S(1), 7}.r; put('|'); }                   if (!is("c1 d1 |")) return 60;
+    { auto&& w = AR{{{S(1), 2}, {S(3), 4}}, 5}.a[1].r; put('|'); } if (!is("c1 c3 d3 d1 |")) return 61;
+    { const int& k = R{S(1), 7}.k; put('|'); if (k != 7) return 62; } if (!is("c1 |d1 ")) return 63;
+    // What an aggregate binds, and nothing else of the initializer.
+    { const R& v = R{S(1), S(9).v}; put('|'); if (v.r.v != 1) return 64; } if (!is("c1 c9 d9 |d1 ")) return 65;
+    { const RR& v = RR{{S(1), S(9).v}, S(3)}; put('|'); if (v.a.r.v + v.b.v != 4) return 66; }
+    if (!is("c1 c9 c3 d9 |d3 d1 ")) return 67;
+    { const AR& v = AR{{{S(1), 2}, {S(3), 4}}, S(5).v}; put('|'); if (v.a[1].r.v != 3) return 68; }
+    if (!is("c1 c3 c5 d5 |d3 d1 ")) return 69;
+    { const RR& v = RR{{R{S(1), 2}.r, 3}, S(4)}; put('|'); }   if (!is("c1 c4 d1 |d4 ")) return 70;
+    { auto&& [a, b] = R{S(1), S(2).v}; put('|'); if (a.v != 1) return 71; } if (!is("c1 c2 d2 |d1 ")) return 72;
+    // The array of a list, and the temporaries of its elements' initializers,
+    // which end after it.
+    { const IL& l = {S(1), S(S(2).v)}; put('|'); if (l.begin()[1].v != 2) return 73; }
+    if (!is("c1 c2 c2 d2 |d2 d1 ")) return 74;
+    { const Own& o = Own{S(S(1).v), S(2)}; put('|'); if (o.n != 2) return 75; } if (!is("c1 c1 c2 d2 d1 d1 |")) return 76;
+    { Own o{S(S(3).v), S(2)}; put('|'); }                      if (!is("c3 c3 c2 d2 d3 d3 |")) return 77;
+    // A static reference; one made in an arm that did not run never ends.
+    st(); st();                                                if (!is("c1 d1 ||")) return 78;
+    st2(); st2();                                              if (!is("c1 c2 c3 d2 ||")) return 79;
+    st3(); st3();                                              if (!is("c1 d1 ||")) return 80;
+    tmpl(7);                                                   if (!is("c7 d7 |")) return 81;
+    return 42;
+}

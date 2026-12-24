@@ -393,13 +393,15 @@ void record_unrelated_class_slots(
 // storage may flow into it (a bitwise copy, a copy-constructor source)
 // counts as bound too — and marks every OTHER temporary of `frame` as a
 // `discarded_operand_temp`, the flag `FullExprFrame::close(extend)`
-// destroys. It marks nothing — the caller keeps every temporary, the
+// destroys. #3347 — where a bound temporary may itself hold a binding (a
+// reference or `initializer_list` member), what [class.temporary]/6
+// extends in turn is read off its initialiser: the operands of an
+// aggregate's reference members and the array of a list; what a
+// constructor or a function returned holds nothing this declaration
+// extends. It marks nothing — the caller keeps every temporary, the
 // previous rule — when a path ends at a node it cannot place (a class
-// prvalue that is not a slot, an unknown node kind), or a bound
-// temporary may itself hold a binding (a reference or
-// `initializer_list` member, a closure's reference capture), whose
-// referents [class.temporary]/6 extends in turn. Returns whether it
-// marked.
+// prvalue that is not a slot, an unknown node kind, a holder whose
+// initialiser is not found). Returns whether it marked.
 bool mark_temps_the_reference_does_not_bind(const IrNode* init,
                                             const std::vector<Variable*>& frame);
 // #3228 — the temporaries a reference initialiser BINDS, through the

@@ -2828,6 +2828,13 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
             return nullptr;
         }
     }
+    // The array is complete after the temporaries of its elements'
+    // initializers, so it ends before them ([class.temporary]/7).
+    if (!block_locals_.empty()) {
+        std::vector<Variable*>& frame = block_locals_.back();
+        const auto at = std::find(frame.begin(), frame.end(), arr_var);
+        if (at != frame.end()) std::rotate(at, at + 1, frame.end());
+    }
     return arr_var;
 }
 
