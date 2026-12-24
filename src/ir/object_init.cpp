@@ -62,16 +62,20 @@ MemberDefault member_default(const Class* c, std::size_t i, NsdmiMode mode) {
         d.as_base = true;
         return d;
     }
+    const Class* mc = class_of(element_of(f.type));
+    if (mc && mc->needs_initializer) {
+        d.mode = NsdmiMode::CtorOwned;
+        return d;
+    }
     if (mode != NsdmiMode::CtorOwned) return d;
     // The enclosing constructor default-initialises a member only by calling
     // the member class's default constructor: one that was never
-    // materialised applies nothing, and the member is built here.
-    if (const Class* mc = class_of(f.type)) {
-        if (!member_ctor_owns_nsdmi(mc)) d.mode = NsdmiMode::Eager;
-    } else if (f.type && f.type->kind == TypeKind::Array) {
-        const Class* ec = class_of(element_of(f.type));
-        if (!(c->array_field_owned_by_ctor(i) && ec && ec->nsdmi_ctor_owned)) d.mode = NsdmiMode::Eager;
-    }
+    // materialised applies nothing, and the member is built here, as are the
+    // elements of an array whose constructor calls were not emitted.
+    if (f.type && (f.type->kind == TypeKind::Array || mc)
+        && (!member_ctor_owns_nsdmi(mc)
+            || (f.type->kind == TypeKind::Array && !c->array_field_owned_by_ctor(i))))
+        d.mode = NsdmiMode::Eager;
     return d;
 }
 

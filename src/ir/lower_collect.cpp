@@ -8640,9 +8640,11 @@ void Lowerer::mark_nsdmi_ctor_owned() {
         // pass. `struct TT { T x = T(3); template<class... A> TT(A...) {} };`
         // as a member built `x` in the storage build and again in
         // `TT<>()`'s prologue.
-        if (!c->member_nsdmi_ctor_owned
-            && callable_select::class_declares_ctor_template(c))
-            c->member_nsdmi_ctor_owned = true;
+        const bool ctor_template = callable_select::class_declares_ctor_template(c);
+        if (!c->member_nsdmi_ctor_owned && ctor_template) c->member_nsdmi_ctor_owned = true;
+        c->needs_initializer = !ctor_template
+            && c->aggregate_verdict > static_cast<signed char>(semantics::AggregateVerdict::Aggregate)
+            && !pick_constructor(c, std::vector<TypePtr>{});
         // Unions keep the bitwise/eager model wholesale (the
         // synthesis pass skips them too).
         if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {

@@ -1,0 +1,61 @@
+// The default member initializers below the elements of a member array run once
+// per element, whichever constructor builds the array ([class.base.init]/9,
+// /13; [dcl.init.general]/7, /9).
+int live, dead;
+struct K { int v; K(int x = 1) : v(x) { ++live; } K(const K& o) : v(o.v) { ++live; } ~K() { ++dead; } };
+
+struct A0 { int f0; K f2 = 7; };
+struct A1 { A0 f0; };                                  // no initializer of its own
+struct A3 { A1 f1[2]; };
+struct B1 { A1 f1[2]; B1() {} };
+struct B2 { A1 f1[2]; B2() : f1{} {} };
+struct B3 { A1 f1[2]; B3() : f1{{{1, 2}}} {} };
+struct B4 { A1 f1[2]; B4() : f1() {} };
+struct B5 { A1 f1[2] = {}; B5() {} };
+struct C1 : A3 { A1 g[1]; };
+struct C2 { A3 a[1]; int k = 4; };
+
+struct S1 { A0 f[2]; S1() : f() {} };                  // `: f()` builds the elements
+struct UD { K f2; UD() : f2(5) {} };
+struct S2 { UD f[2]; S2() : f() {} };
+struct M { int a; UD u; };
+struct S3 { M f[2]; S3() : f() {} };
+struct S4 { int k; A0 f[2][2]; S4(int z) : k(z), f() {} };
+
+struct N1 { int k; K f2 = 7; N1(int z) : k(z) {} };    // no default constructor
+struct D1 { N1 f[2]; D1() : f{1, 2} {} };
+struct D2 { N1 f[1][2]; D2(int) : f{{1, 2}} {} };
+struct E1 { N1 f[2]; };
+struct D3 { int a; E1 b; D3() : a(1), b{{1, 2}} {} };
+struct E2 { N1 f; };
+struct D4 { E2 b; D4() : b{1} {} };
+
+bool made(int n) { bool ok = live == n && dead == n; live = dead = 0; return ok; }
+
+int main() {
+    { A3 v; if (v.f1[1].f0.f2.v != 7) return 50; } if (!made(2)) return 51;
+    { A3 v[2]; } if (!made(4)) return 52;
+    { A3* p = new A3; delete p; } if (!made(2)) return 53;
+    { A3 v{}; } if (!made(2)) return 54;
+    { B1 v; if (v.f1[1].f0.f2.v != 7) return 55; } if (!made(2)) return 56;
+    { B2 v; if (v.f1[1].f0.f2.v != 7) return 57; } if (!made(2)) return 58;
+    { B3 v; if (v.f1[0].f0.f2.v != 2 || v.f1[1].f0.f2.v != 7) return 59; } if (!made(2)) return 60;
+    { B4 v; if (v.f1[0].f0.f0 != 0 || v.f1[1].f0.f2.v != 7) return 61; } if (!made(2)) return 62;
+    { B5 v; } if (!made(2)) return 63;
+    { C1 v; } if (!made(3)) return 64;
+    { C2 v; if (v.k != 4) return 65; } if (!made(2)) return 66;
+
+    { S1 v; if (v.f[1].f0 != 0 || v.f[1].f2.v != 7) return 67; } if (!made(2)) return 68;
+    { S2 v; if (v.f[1].f2.v != 5) return 69; } if (!made(2)) return 70;
+    { S3 v; if (v.f[1].a != 0 || v.f[1].u.f2.v != 5) return 71; } if (!made(2)) return 72;
+    { S4 v(3); if (v.k != 3 || v.f[1][1].f0 != 0 || v.f[1][1].f2.v != 7) return 73; } if (!made(4)) return 74;
+
+    { D1 v; if (v.f[0].k != 1 || v.f[1].k != 2 || v.f[1].f2.v != 7) return 75; } if (!made(2)) return 76;
+    { D1 v; D1 w = v; if (w.f[1].k != 2) return 77; } if (!made(4)) return 78;
+    { D1* p = new D1[2]; delete[] p; } if (!made(4)) return 79;
+    { D2 v(1); if (v.f[0][1].k != 2) return 80; } if (!made(2)) return 81;
+    { E1 v{{1, 2}}; } if (!made(2)) return 82;
+    { D3 v; if (v.b.f[1].k != 2) return 83; } if (!made(2)) return 84;
+    { D4 v; if (v.b.f.k != 1) return 85; } if (!made(1)) return 86;
+    return 42;
+}

@@ -1915,6 +1915,10 @@ struct Class {
     // still pending, the interpreter after all of them exist, and the two
     // must read the same answer.
     bool member_nsdmi_ctor_owned = false;
+    // Neither an aggregate nor default-constructible: whatever holds an object
+    // of the class has an initializer for it, which runs a constructor. Stamped
+    // by the same pass; false where a constructor template may be the default one.
+    bool needs_initializer = false;
     // #1392 — [class.copy.assign]/2: "If the class definition declares
     // a move constructor or move assignment operator, the implicitly
     // declared copy assignment operator is defined as deleted." That

@@ -1927,11 +1927,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             !member_own_nsdmi
             && !(member_storage_skips_nsdmi && field_cls
                  && field_cls->nsdmi_ctor_owned);
+        bool value_inits_elements = false;   // `: a()` of an array of class objects
         if (args_n.children.empty()) {
             TypePtr leaf = field_type;
             while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
             Class* leaf_cls = (leaf && leaf->kind == TypeKind::Struct)
                                   ? leaf->class_def : nullptr;
+            value_inits_elements = leaf_cls && leaf != field_type;
             bool user_dctor = false;
             if (leaf_cls) {
                 if (Function* dc = default_ctor_or_template(leaf_cls, *c))
@@ -1984,8 +1986,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // element's default ctor is therefore never invoked for the
         // COVERED prefix — which is what makes a deleted one
         // (`E() = delete`) work here at all.
+        // `: a()` value-initialises every element ([dcl.init.general]/9), as
+        // the elements a list leaves out are; the zero step is above.
         if (field_type && field_type->kind == TypeKind::Array
-            && args_n.kind == NodeKind::InitList) {
+            && (args_n.kind == NodeKind::InitList
+                || value_inits_elements)) {
             auto build_field_lvalue = [&]() -> IrNodePtr {
                 auto this_ref = make_node(IrKind::VarRef, *c);
                 this_ref->var_ref = this_param;
