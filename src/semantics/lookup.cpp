@@ -2921,11 +2921,24 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     // A requirement is evaluated where its concept is used, but a namespace
     // it names (`ranges::swap(a, b)` in a concept of `std`) is the one its
     // definition sees ([temp.res.general]/1). A type may stand for a template
-    // parameter, so a type found at the use is kept.
+    // parameter, so a type found at the use is kept. So is what a single name
+    // finds there: only one the use does not see is read at the definition.
     WalkScratch at_definition;
-    if (req.path.size() > 1 && req.from_scope->ast_node
+    const bool in_requirement = req.from_scope->ast_node
         && req.from_scope->ast_node->kind == NodeKind::RequiresExpr
-        && req.from_scope->ast_node->requires_definition_scope) {
+        && req.from_scope->ast_node->requires_definition_scope;
+    if (in_requirement && req.path.size() == 1 && !first) {
+        at_definition.definition_st = scratch.definition_st;
+        bool ambiguous = false;
+        const auto* written = walk_chain(req.from_scope->ast_node->requires_definition_scope,
+                                         req.path[0], ambiguous, at_definition, tu);
+        if (written && !ambiguous && std::all_of(written->begin(), written->end(), [](const Declaration* d) {
+                return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Function);
+            })) {
+            first = written;
+        }
+    }
+    if (in_requirement && req.path.size() > 1) {
         const auto names_namespace = [](const std::vector<Declaration*>& found) {
             return !found.empty() && std::all_of(found.begin(), found.end(), [](const Declaration* d) {
                 return d && d->kind == DeclKind::Namespace;

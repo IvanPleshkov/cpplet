@@ -26257,6 +26257,9 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
 bool takes_a_base_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
                                  const std::vector<const Node*>& args,
                                  const std::vector<NodePtr>& arg_types, const Scope* scope);
+bool takes_each_argument_as_it_is(SymbolTable& st, const Declaration& best,
+                                  const std::vector<const Node*>& args,
+                                  const std::vector<NodePtr>& arg_types, const Scope* scope);
 bool plain_signature(const Declaration& d);
 bool reference_refuses_argument(SymbolTable& st, const Declaration& d, const Node& param,
                                 const Node& arg, const Node& arg_type, const Scope* scope);
@@ -26305,7 +26308,10 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     if (call.children[0]->kind == NodeKind::MemberAccess) {
         UnevaluatedOperandScope unevaluated(scope);
         MemberCallSet m;
-        if (!read_member_call_set(call, st, scope, m)) return false;
+        if (!read_member_call_set(call, st, scope, m)) {
+            m = {};
+            if (!definition_scope || !read_member_call_set(call, st, definition_scope, m)) return false;
+        }
         bool any_deleted = false;
         const char* verdict = nullptr;
         if (member_call_candidates_refused(m, st, scope, any_deleted,
@@ -26375,6 +26381,11 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         }
         args_v.push_back(c.get());
     }
+    // A requirement / decltype operand is UNEVALUATED: an argument that
+    // is itself an unpinned call (`dv<T>()` after substitution) is typed
+    // by the one unevaluated ranker (#2136), as `decltype` types it. The
+    // argument-dependent lookup reads the types too.
+    UnevaluatedOperandScope unevaluated(scope);
     CallCandidates cc;
     if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)) {
         return false;
@@ -26422,10 +26433,6 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             }
         }
     }
-    // A requirement / decltype operand is UNEVALUATED: an argument that
-    // is itself an unpinned call (`dv<T>()` after substitution) is typed
-    // by the one unevaluated ranker (#2136), as `decltype` types it.
-    UnevaluatedOperandScope unevaluated(scope);
     PickProbe probe;
     ObjectArg object;
     const bool object_known = implicit_this_object(cc, scope, object);
@@ -26560,7 +26567,9 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             return false;
         }
         if (winner && winner->is_deleted && !probe.ambiguous && !probe.undecided
-            && takes_a_base_where_identity(st, *winner, *d, args_v, arg_types, scope)) continue;
+            && (takes_a_base_where_identity(st, *winner, *d, args_v, arg_types, scope)
+                || (d->is_template
+                    && takes_each_argument_as_it_is(st, *winner, args_v, arg_types, scope)))) continue;
         if (!deduction_fails(d)
             && !candidate_refused_by_proof(st, d, args_v, arg_types,
                                            cc.res.candidates, scope)) {
@@ -26782,6 +26791,31 @@ refbind::Category known_argument_category(const Node& arg, const Node& type,
 
 bool is_rvalue(refbind::Category c) {
     return c == refbind::Category::XValue || c == refbind::Category::PRValue;
+}
+
+// The function `best`, no template, takes every argument as it is: `S&` for an lvalue `S`.
+// No candidate converts one better, and a template that converts all as well is the worse
+// candidate ([over.match.best.general]/2.5).
+bool takes_each_argument_as_it_is(SymbolTable& st, const Declaration& best,
+                                  const std::vector<const Node*>& args,
+                                  const std::vector<NodePtr>& arg_types, const Scope* scope) {
+    if (best.is_template || best.associated_constraints() || args.size() != arg_types.size()) return false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* const pt = param_type_at(best, static_cast<int>(i));
+        if (!pt || !arg_types[i] || tree_has_dependent_name_ref(*pt)) return false;
+        const DeducedTypeView p = view_deduced_type(*pt, st, best.owning_scope);
+        const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
+        if (!p.core || !a.core) return false;
+        std::string sp, sa;
+        if (!canonical::spell(*p.core, sp, st.target_info())
+            || !canonical::spell(*a.core, sa, st.target_info()) || sp.empty() || sp != sa) return false;
+        if (!p.is_lvalue_ref && !p.is_rvalue_ref) continue;
+        const refbind::Category category =
+            known_argument_category(*args[i], *arg_types[i], a, st, scope);
+        if (p.is_const != a.is_const || p.is_volatile != a.is_volatile
+            || (p.is_lvalue_ref ? category != refbind::Category::LValue : !is_rvalue(category))) return false;
+    }
+    return !args.empty();
 }
 
 // The reference parameter `param` of `d` provably does not bind to the argument

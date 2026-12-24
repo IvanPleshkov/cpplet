@@ -1,0 +1,43 @@
+// [basic.lookup.argdep]/2: the entities of the type a call returns, also when that is
+// spelled through an alias template or a member of a trait, as `std::declval` does.
+// [over.match.best.general]/2.5: the friend is better than the template, so a deleted
+// one makes the call ill-formed.
+namespace n {
+template<class T> struct arr { using type = T&&; };
+template<class T> using R = T&&;
+template<class T> using long_t = typename arr<T>::type;
+template<class T> R<T> by_alias() noexcept;
+template<class T> long_t<T> by_member_alias() noexcept;
+template<class T> typename arr<T>::type by_member() noexcept;
+template<class T> T&& plain() noexcept;
+template<class T> void sp(T&, T&) {}
+#define ASK(F) template<class T, class U = T> concept F##_ = requires { sp(F<T>(), F<U>()); };
+ASK(by_alias) ASK(by_member_alias) ASK(by_member) ASK(plain)
+struct Obj { template<class T> void m(T&) const {} void k(int&) const {} int f;
+             template<class T> typename T::type mt(T&) const { return {}; } };
+inline constexpr Obj obj{};
+template<class T> concept member_template = requires { obj.m(plain<T>()); };
+template<class T> concept member = requires { obj.k(plain<T>()); };
+template<class T> concept member_type = requires { obj.mt(plain<T>()); };
+template<class T> concept field = requires { obj.f + T(); };
+}
+struct HasType { using type = int; };
+struct Left { int v; }; struct Right { int v; };
+void sp(Left&, Right&) {}
+struct Refused { friend void sp(Refused&, Refused&) = delete; };
+struct Own { friend void sp(Own&, Own&) {} };
+struct ConstOnly { friend void sp(const ConstOnly&, const ConstOnly&) = delete; };
+template<class T, class U = T> constexpr int all = n::by_alias_<T, U> + 2 * n::by_member_alias_<T, U>
+    + 4 * n::by_member_<T, U> + 8 * n::plain_<T, U>;
+int main() {
+    if (all<Left&, Right&> != 15 || all<Left, Right> != 0 || all<Right&, Left&> != 0) return 50;
+    if (all<Refused&> != 0 || all<Refused> != 0) return 51;
+    if (all<Own&> != 15 || all<Own> != 0) return 52;
+    if (all<ConstOnly&> != 15 || all<const ConstOnly&> != 0) return 53;
+    if (all<int&> != 15 || all<int> != 0 || all<int&, long&> != 0) return 54;
+    if (!n::member_template<int&> || n::member_template<int>) return 55;
+    if (!n::member<int&> || n::member<int> || n::member<Left&>) return 56;
+    if (!n::field<int>) return 57;
+    if (!n::member_type<HasType&> || n::member_type<Left&> || n::member_type<HasType>) return 58;
+    return 42;
+}

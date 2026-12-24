@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -314,6 +315,36 @@ void collect_from_type(const Node& t,
     }
 }
 
+// Is `t`, behind its references and pointers, a member of a class template
+// specialisation or an alias template: `add_rvalue_reference<S&>::type`? The
+// target of such an alias names the parameters, not the arguments.
+bool names_alias_with_arguments(const Node& t) {
+    const Node* n = &t;
+    while ((n->kind == NodeKind::PointerType || n->kind == NodeKind::ReferenceType
+            || n->kind == NodeKind::ArrayType || n->kind == NodeKind::QualifiedType)
+           && !n->children.empty() && n->children[0]) {
+        n = n->children[0].get();
+    }
+    if (n->kind == NodeKind::QualifiedName) {
+        return std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::TemplateId;
+        });
+    }
+    if (n->kind != NodeKind::TemplateId || n->children.empty() || !n->children[0]) return false;
+    const Node* head = n->children[0].get();
+    const Declaration* d = head->resolved_decl;
+    if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty()
+        && head->children.back()) {
+        d = head->children.back()->resolved_decl;
+    }
+    if (!d || !d->ast_node) return false;
+    const Node* decl = d->ast_node;
+    if (decl->kind == NodeKind::TemplateDecl && !decl->children.empty() && decl->children.back()) {
+        decl = decl->children.back().get();
+    }
+    return decl->kind == NodeKind::UsingAliasDecl;
+}
+
 }  // namespace
 
 AdlAssociated associated_entities(
@@ -329,6 +360,12 @@ AdlAssociated associated_entities(
         const Node* ty = infer_type_memo(*arg, st, call_scope, registry,
                                          hold);
         if (!ty) continue;
+        NodePtr reduced;
+        if (names_alias_with_arguments(*ty)) {
+            reduced = deep_copy(*ty);
+            reduce_inferred_alias_ids(reduced, st);
+            if (reduced) ty = reduced.get();
+        }
         collect_from_type(*ty, st, call_scope,
                            out.namespaces, out.classes, seen_decls);
     }
