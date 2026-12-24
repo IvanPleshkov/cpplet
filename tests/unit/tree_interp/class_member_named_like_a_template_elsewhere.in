@@ -1,0 +1,91 @@
+// [namespace.qual], [basic.lookup.unqual]: a member of a class is found from
+// inside the class only. That `X` has members `function`, `B` and `count` says
+// nothing of `lib::function<…>` or of a `B<…>` in a function of the file.
+struct X { int function; int B; int count; int lim; };
+struct Q { int v = 3; };
+namespace lib {
+template <class T> struct function;
+template <class R, class... A> struct function<R(A...)> {
+    R (*f)(A...) = nullptr;
+    R operator()(A... a) const { return f(a...); }
+};
+template <int N, class T = int> struct count { static constexpr int value = N; };
+}
+template <int N> struct B { int v = N; };
+namespace alias = lib;
+constexpr int k = 2;
+Q make() { return Q{}; }
+int twice(int x) { return 2 * x; }
+
+lib::function<Q()> file_scope[2];
+B<1 | 4> bits[k + 1];
+alias::function<int(int)> one[1] = {{twice}}, *first = one;
+
+template <class T> int in_template() {
+    B<1 | 2> a[2];
+    lib::function<T(T)> f[2] = {{twice}, {twice}};
+    return a[1].v + f[1](T(5));
+}
+
+// Here the members are meant.
+struct Y : X {
+    int lo(int x) { return count < x ? 1 : 0; }
+    int both(int x, int y) { return (count < x) + (x > (y)); }
+    int out(int x, int y);
+    template <class T> int out_template(T x, T y);
+};
+int Y::out(int x, int y) { return (B < x) + (x > (y)); }
+template <class T> int Y::out_template(T x, T y) { return (B < x) + (x > (y)); }
+int less(X x, int y) { return x.B < y && y > (x.count); }
+struct Own {
+    int in_lambda(int y) { return [&] { return B < y && y > (lim); }(); }
+    int plain(int y) { int r = B < y && y > (lim); return r; }
+    int B, lim;
+};
+struct Z {
+    int count;
+    int z;
+    Z(int c) : count{c}, z{count < 3} { }
+    struct In { int count = 1; int small() { return count < 2; } };
+};
+
+struct IrBuilder { int emit(int n); };
+int IrBuilder::emit(int n) {
+    auto pick = [n]() {
+        lib::function<Q()> arms[2];
+        arms[0].f = make;
+        arms[1] = arms[0];
+        int sum = 0;
+        for (int i = 0; i < 2; ++i) sum += arms[i]().v;
+        return sum + n;
+    };
+    return pick();
+}
+
+int main() {
+    file_scope[1].f = make;
+    if (file_scope[1]().v != 3 || file_scope[0].f != nullptr) return 50;
+    if (sizeof(bits) / sizeof(bits[0]) != 3 || bits[2].v != 5) return 51;
+    if (first[0](4) != 8) return 52;
+    if (in_template<int>() != 13) return 53;
+    if (IrBuilder{}.emit(1) != 7) return 54;
+    B<3 + 4> plus[2], *p = plus;
+    if (p[1].v != 7) return 55;
+    B<(k > 1)> paren[2] = {};
+    if (paren[1].v != 1) return 56;
+    if (lib::count<1 | 6>::value != 7) return 57;
+
+    Y y;
+    y.function = 0; y.B = 2; y.count = 5; y.lim = 1;
+    if (y.lo(6) != 1 || y.lo(5) != 0) return 58;
+    if (y.both(6, 5) != 2 || y.both(5, 5) != 0) return 59;
+    if (y.out(3, 2) != 2 || y.out(2, 2) != 0) return 60;
+    if (y.out_template(3, 2) != 2 || y.out_template(2, 1) != 1) return 61;
+    Own o{2, 1};
+    if (o.in_lambda(3) != 1 || o.in_lambda(2) != 0 || o.plain(3) != 1 || o.plain(1) != 0) return 62;
+    if (less(y, 6) != 1 || less(y, 5) != 0) return 63;
+    if (Z(2).z != 1 || Z(3).z != 0 || Z::In{}.small() != 1) return 64;
+    int B = 4;                                  // a variable hides the template
+    if ((B < 5) + (5 > (B)) != 2) return 65;
+    return 42;
+}

@@ -60,8 +60,9 @@ public:
             }
         }
         for (std::size_t i = 0; i < n_; ++i) {
-            if (is_id(at(i)) && !declared_by_template_.count(i)
-                && declares_something_else(i))
+            if (!is_id(at(i))) continue;
+            note_scope_name(i);
+            if (!declared_by_template_.count(i) && declares_something_else(i))
                 others_[at(i)->text].push_back(reach_of(i));
         }
         assign_roles();
@@ -73,6 +74,7 @@ private:
     // A declaration at `at`, and the tokens where a name may find it.
     struct Declared {
         std::size_t at, from, to;
+        bool of_class = false;   // a member
     };
 
     Node* at(std::size_t i) const { return i < n_ ? t_[i].get() : nullptr; }
@@ -145,16 +147,34 @@ private:
         return false;
     }
 
-    // `struct [[a]] S : B<1> {`, not `S s{`.
-    bool is_class_brace(std::size_t o) const {
-        if (!is_punct(at(o), PunctuatorId::LeftBrace)) return false;
+    // The class-key of the class or enumeration whose braces open at `o`:
+    // `struct [[a]] S : B<1> {`, not `S s{` or `template <class T> void f() {`.
+    std::size_t class_key_of(std::size_t o) const {
+        if (!is_punct(at(o), PunctuatorId::LeftBrace)) return kNone;
+        int depth = 0;
         for (std::size_t k = o; k-- > 0;) {
             const Node* n = at(k);
-            if (is_class_key(n)) return true;
-            if (is_punct(n, PunctuatorId::Semicolon) || is_punct(n, PunctuatorId::Assign)) return false;
+            if (is_punct(n, PunctuatorId::Greater)) ++depth;
+            else if (is_punct(n, PunctuatorId::RightShift)) depth += 2;
+            else if (is_punct(n, PunctuatorId::Less)) --depth;
+            if (is_class_key(n) && depth <= 0) return k;
+            if (is_punct(n, PunctuatorId::Semicolon) || is_punct(n, PunctuatorId::Assign)) return kNone;
             if (match_[k] == kNone) continue;
-            if (is_open_bracket(k) || is_punct(n, PunctuatorId::RightBrace)) return false;
+            if (is_open_bracket(k) || is_punct(n, PunctuatorId::RightBrace)) return kNone;
             k = match_[k];
+        }
+        return kNone;
+    }
+
+    bool is_class_brace(std::size_t o) const { return class_key_of(o) != kNone; }
+
+    // Is a name declared in the braces at `o` a member of a class? An
+    // enumerator belongs to what is around `enum { … }`.
+    bool declares_members(std::size_t o) const {
+        for (; o != kNone; o = open_[o]) {
+            const std::size_t key = class_key_of(o);
+            if (key == kNone) return false;
+            if (!is_kw(at(key), KeywordId::Enum) && !is_kw(before(key), KeywordId::Enum)) return true;
         }
         return false;
     }
@@ -604,7 +624,7 @@ private:
         while (o != kNone && is_punct(at(o), PunctuatorId::LeftBracket)) o = open_[o];  // auto [x, y]
         if (o == kNone) return {d, d, n_};
         if (is_punct(at(o), PunctuatorId::LeftBrace)) {
-            if (brace_at(o).kind == BraceKind::Other) return {d, o, n_};
+            if (brace_at(o).kind == BraceKind::Other) return {d, o, n_, declares_members(o)};
             return {d, d, match_[o]};
         }
         // `int (*x)[2]`, `int (x)`: a declarator in parentheses, declared
@@ -650,9 +670,9 @@ private:
     }
 
     // Is a variable of this name declared in a block around `i`, or as a
-    // parameter of the function `i` stands in, before it? Walks out through
-    // the compound statements of one function body only: past those stand
-    // classes with bases and namespaces with using-directives.
+    // parameter of the function `i` stands in, before it, or as a member of the
+    // class that function is defined in? Walks out no further: past those stand
+    // the bases of the class and namespaces with using-directives.
     bool hidden_by_local(std::size_t i) const {
         const auto it = others_.find(at(i)->text);
         if (it == others_.end()) return false;
@@ -682,9 +702,23 @@ private:
             const bool inside_function = brace.kind == BraceKind::Statement;
             if (declared_in(o, brace.kind != BraceKind::Other)) return true;
             if (group != kNone && declared_in(group, false)) return true;
+            if (brace.kind == BraceKind::Function) return hidden_by_own_member(open_[o], i);
             if (!inside_function) return false;
         }
         return false;
+    }
+
+    // Has the class whose braces open at `o` a data member of the name at `i`?
+    // The body of a member function finds one declared further down as well.
+    bool hidden_by_own_member(std::size_t o, std::size_t i) const {
+        if (o == kNone || !is_class_brace(o) || names_again(o, match_[o])) return false;
+        const auto& declared = others_.find(at(i)->text)->second;
+        return std::any_of(declared.begin(), declared.end(), [&](const Declared& d) {
+            return open_[d.at] == o
+                && (declares_in_list(d.at)
+                    || (surely_declares(d.at)
+                        && !is_punct(at(d.at + 1), PunctuatorId::LeftParen)));
+        });
     }
 
     // Is the unqualified name at `i` a variable of the file, and every
@@ -737,13 +771,64 @@ private:
     }
 
     // The same of the declarations that lookup from `i` can find: a
-    // parameter `f` of another function hides no template `f`.
+    // parameter `f` of another function hides no template `f`, and a member
+    // of a class is found from inside a class only.
     bool something_else_found(std::size_t i) const {
         const auto it = others_.find(at(i)->text);
-        return it != others_.end()
-            && std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
-                   return d.from <= i && i <= d.to;
-               });
+        if (it == others_.end()) return false;
+        bool in_class = false;
+        for (const Declared& d : it->second) {
+            if (i < d.from || d.to < i) continue;
+            if (!d.of_class) return true;
+            in_class = true;
+        }
+        return in_class && may_name_class_member(i);
+    }
+
+    // Which names stand in front of a `::`: `namespace n {`, `namespace m = n;`,
+    // `struct S`, `using S = …`, `template <class S>`.
+    void note_scope_name(std::size_t i) {
+        std::size_t k = i;
+        while (is_punct(before(k), PunctuatorId::ScopeResolution) && is_id(before(k, 2))) k -= 2;
+        if (is_kw(before(k), KeywordId::Namespace)) namespaces_.insert(at(i)->text);
+        else if (is_punct(at(i + 1), PunctuatorId::ScopeResolution)) return;   // `struct n::S {`
+        else if (is_class_key(before(i)) || is_kw(before(i), KeywordId::Typename)
+                 || (is_kw(before(i), KeywordId::Using) && is_punct(at(i + 1), PunctuatorId::Assign)))
+            classes_.insert(at(i)->text);
+    }
+
+    bool is_namespace_name(const Node* n) const {
+        return is_id(n) && namespaces_.count(n->text) && !classes_.count(n->text);
+    }
+
+    // Could lookup find a member of a class for the name at `i`? Not for
+    // `std::f` ([namespace.qual]), and for a plain `f` in a class or in what
+    // defines a member of one, `int S::g() { … }`, only.
+    bool may_name_class_member(std::size_t i) const {
+        if (is_punct(before(i), PunctuatorId::ScopeResolution))
+            return !is_namespace_name(before(i, 2));
+        std::size_t p = i;
+        for (std::size_t o = open_[i]; o != kNone && !is_namespace_brace(o); o = open_[o]) {
+            if (declares_members(o)) return true;
+            p = o;
+        }
+        for (std::size_t k = p; k-- > 0;) {
+            const Node* n = at(k);
+            if (is_punct(n, PunctuatorId::Semicolon)) return false;
+            if (match_[k] != kNone) {
+                if (is_open_bracket(k)) return false;
+                // `S::S() : a{1}, b{2} {`
+                if (is_punct(n, PunctuatorId::RightBrace) && !is_punct(at(k + 1), PunctuatorId::Comma)
+                    && !is_punct(at(k + 1), PunctuatorId::LeftBrace)) return false;
+                k = match_[k];
+            } else if (is_punct(n, PunctuatorId::ScopeResolution)
+                       && (is_id(before(k)) ? !is_namespace_name(before(k))   // `S<T>::g`
+                                            : is_punct(before(k), PunctuatorId::Greater)
+                                              || is_punct(before(k), PunctuatorId::RightShift))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Does a declaration in a class, a namespace or the file start with the
@@ -990,6 +1075,7 @@ private:
     // Names of variable templates and concepts; of any other template.
     std::unordered_set<std::string_view> variables_, not_variables_;
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
+    std::unordered_set<std::string_view> namespaces_, classes_;   // see `note_scope_name`
     std::unordered_map<std::string_view, std::vector<Declared>> others_;
 };
 

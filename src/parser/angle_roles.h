@@ -20,9 +20,10 @@
 //
 // A name declared both ways (`count` the algorithm and a local `count`) is
 // the template where lookup can find no other declaration (a parameter of
-// another function), and it is the variable where one is declared in an
-// enclosing block or parameter list of the same function: nothing stands
-// between it and the use. A name declared nowhere, and a name that stays
+// another function; a member of a class, from outside of all classes or for
+// `std::count`), and it is the variable where one is declared in an
+// enclosing block or parameter list of the same function, or in the class that
+// function is defined in: nothing stands between it and the use. A name declared nowhere, and a name that stays
 // undecided, keep the heuristics of angle_disambig.h.
 //
 // `mark_angle_roles` runs on the raw tokens, before any group is folded, and
