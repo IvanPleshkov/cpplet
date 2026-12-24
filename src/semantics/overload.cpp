@@ -26350,6 +26350,10 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope);
+struct DeducedTypeView;
+refbind::Category known_argument_category(const Node& arg, const Node& type,
+                                          const DeducedTypeView& view, SymbolTable& st,
+                                          const Scope* scope);
 bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const Declaration& d,
                                  const std::vector<const Node*>& args,
                                  const std::vector<NodePtr>& arg_types, const Scope* scope);
@@ -26893,8 +26897,12 @@ bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const 
         const RefCvShape b = peel_ref_cv(*bt);
         if (!b.core || b.core->kind != NodeKind::NameRef || !b.is_ref || b.is_const || b.other_wrapper
             || !is_type_parameter_of(best, b.core->text)) return false;
+        const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
+        // `T&` takes no rvalue but a const one ([temp.deduct.call]/3, [dcl.init.ref]/5).
+        if (!b.is_rvalue_ref && !(a.is_const && !a.is_volatile)
+            && known_argument_category(*args[i], *arg_types[i], a, st, scope) != refbind::Category::LValue)
+            return false;
         if (!d.is_template) {
-            const DeducedTypeView a = view_deduced_type(*arg_types[i], st, scope);
             const DeducedTypeView p = view_deduced_type(*dt, st, d.owning_scope);
             const Declaration* const from = class_of(a.core, scope);
             const Declaration* const to = class_of(p.core, d.owning_scope);
@@ -26903,7 +26911,7 @@ bool takes_worse_where_identity(SymbolTable& st, const Declaration& best, const 
             continue;
         }
         const Declaration* const primary = deduced_class_template(d, peel_ref_cv(*dt));
-        const Node* const given = view_deduced_type(*arg_types[i], st, scope).core;
+        const Node* const given = a.core;
         const Declaration* const cls = primary && given
             ? class_decl_for_type(*given, st, scope, st.instance_registry()) : nullptr;
         base |= cls && cls->kind == DeclKind::Type && class_has_other_name(*cls, primary->name);

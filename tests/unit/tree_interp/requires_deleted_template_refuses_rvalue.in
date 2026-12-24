@@ -1,0 +1,40 @@
+// A deleted `T&` template takes no rvalue that is not const ([temp.deduct.call]/3), so the function
+// that takes `const Pl&` through a conversion is chosen.
+template<class T> struct ar { using type = T&&; };
+namespace x {
+  template<class T> T&& dv() noexcept;
+  template<class T> typename ar<T>::type da() noexcept;
+  template<class T> void sw(T&, T&) = delete;
+  template<class T> void fw(T&&, T&&) = delete;
+  template<class T> concept H = requires { sw(dv<T>(), dv<T>()); };
+  template<class T> concept A = requires { sw(da<T>(), da<T>()); };
+  template<class T> concept F = requires { fw(dv<T>(), dv<T>()); };
+}
+namespace y {
+  struct Pl {};
+  struct Co { operator Pl() const { return {}; } };
+  struct Dc : Co {};
+  void sw(const Pl&, const Pl&) {}
+  void fw(const Pl&, const Pl&) {}
+}
+namespace z {
+  struct Pl {};
+  struct Co { operator Pl() const { return {}; } operator int() const { return 1; } };
+  struct Dc : Co {};
+  void sw(const Pl&, const Pl&) {}
+  template<class T> void sw(T&, Pl&) {}
+}
+int main() {
+  if (!x::H<y::Co>) return 50;
+  if (!x::A<y::Co>) return 51;
+  if (!x::H<y::Dc>) return 52;
+  if (!x::H<z::Co>) return 53;
+  if (!x::H<z::Dc>) return 54;
+  if (x::H<y::Co&>) return 55;
+  if (x::A<y::Co&>) return 56;
+  if (x::H<const y::Co>) return 57;
+  if (x::H<const y::Co&>) return 58;
+  if (x::F<y::Co>) return 59;
+  if (x::F<y::Co&>) return 60;
+  return 42;
+}
