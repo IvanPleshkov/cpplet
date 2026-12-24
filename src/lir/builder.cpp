@@ -255,7 +255,9 @@ std::uint32_t ModuleBuilder::global(const ir::GlobalVar& g, const IrNode* at) {
     out->data[id].per_thread = g.is_thread_local;
     std::string failure;
     if (g.init && (g.is_constexpr || g.is_constinit) && required_constant(*g.init, g.type, id, failure)) return id;
-    if (g.init ? !constant_data(*g.init, g.type, id) : has_defaults(g.type, ir::NsdmiMode::Eager)) {
+    // (The address of the array of a list is constant; the temporaries the
+    // elements were made with end after it.)
+    if (g.init ? g.init_cleanup || !constant_data(*g.init, g.type, id) : has_defaults(g.type, ir::NsdmiMode::Eager)) {
         if ((g.is_constexpr || g.is_constinit) && g.init && asks_constant_evaluated(*g.init))
             unsupported(at, "a constant class object whose value depends on being one");
         if (g.is_thread_local) {

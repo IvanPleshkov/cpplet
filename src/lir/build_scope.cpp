@@ -58,8 +58,10 @@ void FunctionBuilder::open_scope(const IrNode* block, const std::vector<const Ir
     for (Cleanup& c : all) {
         if (mb_.does_nothing(*c.stmt)) continue;
         // A parameter exists throughout, and so does what a landing pad of
-        // the lowering destroys without asking.
-        if (!c.progress && (unwind_only || !c.target || params_.count(c.target) != 0)) c.state = Cleanup::State::Yes;
+        // the lowering destroys without asking, or an object in static storage:
+        // a temporary of the array of a list, which another function made.
+        if (!c.progress && (unwind_only || !c.target || c.target->is_static || params_.count(c.target) != 0))
+            c.state = Cleanup::State::Yes;
         c.built = own_flag();
         s.items.push_back(c);
     }

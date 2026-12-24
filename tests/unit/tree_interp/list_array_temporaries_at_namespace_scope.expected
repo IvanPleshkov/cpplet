@@ -1,0 +1,8 @@
+c1 c2 A1 d2 d1 
+1 c1 c2 B1 d2 d1 
+2 c1 c3 c2 C3 d2 d3 d1 
+3 c1 c2 D4 d2 d1 
+4 c1 B1 c2 c3 B2 d3 d2 d1 
+5 c1 c2 d2 d1 
+6 c5 c6 
+7 d6 d5 

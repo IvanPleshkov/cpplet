@@ -1,0 +1,51 @@
+// A temporary that a default member initializer binds to a reference member,
+// and the array of its `std::initializer_list`, live as long as the object when
+// the object is an aggregate initialised from a list that leaves the member out
+// ([class.temporary]/6, CWG 1815). The output is g++'s; clang++ ends some of
+// them with the declaration.
+#include <cstdio>
+#include <initializer_list>
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct S { int v; S(int x) : v(x) { out('c', v); } S(const S& o) : v(o.v) { out('p', v); } ~S() { out('d', v); } };
+using IL = std::initializer_list<S>;
+struct N { int x; IL l = {S(7)}; };
+struct M { IL l = IL{S(1), S(2)}; int k = 3; };
+struct R { int x; const S& r = S(5); };
+struct Rb { int x; const S& r{6}; };
+struct Rf { const S& r; };
+struct Rr { int x; Rf f{S(8)}; };
+struct O { int k; N n; };
+struct Base { int b; };
+struct D : Base { int k; IL l = {S(1)}; };
+int ff() { out('f', 0); return 1; }
+struct F { int x; int y = ff(); };
+N ng{1};
+R rg{2};
+int st() { static M m{}; static R r{1}; return m.l.begin()[1].v + r.r.v; }
+int rec(int k) { N n{k}; int s = k ? rec(k - 1) : 0; return s + n.x + n.l.begin()->v; }
+int main() {
+    out('\n', 0);
+    if (ng.l.begin()->v != 7 || rg.r.v != 5) return 50;
+    { M m{}; out('m', m.l.begin()->v + m.k); }
+    out('\n', 1);
+    { N n{1}; N p = {.x = 2}; out('m', n.l.begin()->v); }
+    out('\n', 2);
+    { N n{1, {S(3), S(4)}}; out('m', (int)n.l.size()); }
+    out('\n', 3);
+    { R r{1}; Rb b{1}; Rr f{2}; out('m', r.r.v + b.r.v + f.f.r.v - 12); }
+    out('\n', 4);
+    { O o{1}; O q{1, {2}}; out('m', (int)(o.n.l.size() + q.n.l.size())); }
+    out('\n', 5);
+    { D d{{1}, 2}; out('m', (int)d.l.size()); }
+    out('\n', 6);
+    { N a[2] = {{1}, {2, {S(4), S(5)}}}; out('m', a[1].l.begin()[1].v); }
+    out('\n', 7);
+    { F a[2] = {{1}, {2, 3}}; F b[2] = {}; out('m', a[0].y + a[1].y + b[1].y); }
+    out('\n', 8);
+    { Rf r{{6}}; const Rf& c = Rf{{7}}; out('m', r.r.v + c.r.v - 10); }
+    if (rec(1) != 15) return 51;
+    out('\n', 9);
+    if (st() + st() != 14) return 52;
+    out('\n', 0);
+    return 42;
+}

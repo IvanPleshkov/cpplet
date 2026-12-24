@@ -407,6 +407,16 @@ bool mark_temps_the_reference_does_not_bind(const IrNode* init,
 // glvalue, a member of it, both arms of a conditional, a comma's tail.
 // Any other node ends the walk without an answer (one-sided).
 std::vector<Variable*> reference_bound_temps(const IrNode* init);
+
+// May an object of type `t` extend the life of a temporary: it holds a
+// reference, an `initializer_list`, or something unknown.
+bool type_may_hold_binding(TypePtr t, int depth = 0);
+
+// Whether a default member initializer of `c`, or of a class it holds, names
+// `this`: not to be run for a value that has yet to get its place.
+bool default_initializer_names_this(const Class* c, int depth = 0);
+// Whether `n` names the variable `v`.
+bool ir_uses_var(const IrNode& n, const Variable* v);
 // `c ? W{D{1}, D{2}}.a : D{3}` copies the member into the conditional's
 // result ([expr.cond]/7), and the `W` dies at the end of the initializer
 // ([class.temporary]/4). The class temporaries an arm of a conditional in
@@ -2299,6 +2309,13 @@ private:
     // [dcl.init.list]/6 — the same for the arrays of the `initializer_list`
     // objects `init` initialises, a declared one or an init-capture.
     static std::vector<Variable*> extend_list_init_arrays(const IrNode& init);
+    // The temporaries that live as long as the reference `init` initialises
+    // ([class.temporary]/6): the one it binds and, where that is an aggregate,
+    // those its own elements bind. A temporary follows what ends after it.
+    static std::vector<Variable*> extend_reference_init_temps(const IrNode* init);
+    // Whether the element of type `type` that `value` initialises extends the
+    // life of a temporary; those are marked.
+    static bool element_extends_temps(const IrNode& value, TypePtr type);
     // The exit-time destruction of the temporaries that live as long as a
     // namespace-scope variable, to be filed behind the variable's own
     // (`lower_global_dtors`).
@@ -2306,6 +2323,12 @@ private:
     // The destruction of the arrays behind the `initializer_list` arguments of
     // the global initialiser being lowered, in creation order: they end with it.
     std::vector<std::pair<const GlobalVar*, IrNodePtr>> global_list_arg_dtors_;
+    // Appends to `ends` the ends of the temporaries `temps` (the last made
+    // first) of `init`, the initializer of an array behind a list at namespace
+    // scope. The array is made in an evaluation of its own, so they become
+    // static; one in an arm of a conditional ends if the arm ran.
+    void end_list_array_temps(IrNode& init, const std::vector<Variable*>& temps,
+                              const Node& at, std::vector<IrNodePtr>& ends);
     // `~T` for every element of the hidden array `arr` of a global's list, the
     // last first; null when the elements need none.
     IrNodePtr destroy_global_list_array(GlobalVar& arr, const Node& at);
@@ -2554,10 +2577,9 @@ private:
     // `const D& r = c ? D{1} : D{2};` at namespace scope or `static`: the
     // reference binds one of several temporaries, and its exit-time
     // destruction has to know which arm built one. For every conditional on
-    // the path the reference binds through (`collect_ref_bound_temps`'s),
-    // each arm first sets the flag of its own bound temporary among `temps`
-    // and clears the other arm's; `flags` maps a temporary to its flag, of
-    // the temporary's storage class.
+    // in `init`, each arm first sets the flags of the temporaries among
+    // `temps` built in it alone and clears the other arm's; `flags` maps a
+    // temporary to its flag, of the temporary's storage class.
     void flag_conditional_bound_temps(
         IrNode& init, const std::vector<Variable*>& temps, const Node& src,
         std::unordered_map<Variable*, Variable*>& flags);
@@ -2565,6 +2587,12 @@ private:
     // of `target` (a class, or one derived from it; an array): its type is
     // that, or is not known. The element is lowered and dropped.
     bool lone_element_is_object_of(const Node& list, TypePtr target);
+    // The declaration of an array of aggregates whose default member initializers no
+    // constructor applies: the array's value in its declaration, so that each
+    // initializer runs once, for the element that leaves its member out, and a
+    // temporary it binds lives as long as the array. Null for another array and
+    // when an initializer names `this`.
+    IrNodePtr build_aggregate_array_init(Variable* v_ptr, const Node& init_list, const Node& n);
     // The `Block` that declares the array `v_ptr` and list-initialises it
     // from `init_list`: storage, one constructing statement per element the
     // list reaches, the default constructor for the rest. `element_marks`:
@@ -2583,8 +2611,9 @@ private:
     // argument at such a parameter does. The temporary (a prvalue
     // `bind_ref` binds), or null when the list is not such an initializer:
     // another referent, a provably non-const lvalue reference, or a lone
-    // element the reference binds directly (/3.9).
-    IrNodePtr reference_list_temporary(const Node& init, TypePtr ref_t,
+    // element the reference binds directly (/3.9). `decl_type`: the reference
+    // type as declared, null when it is not known.
+    IrNodePtr reference_list_temporary(const Node& init, TypePtr ref_t, const Node* decl_type,
                                        const Node& decl);
     // wave-d10 — the #1944 leg (`prefer_better_ctor_template`) for a
     // route that picked through the four-argument `pick_constructor`
@@ -2832,10 +2861,13 @@ private:
     // Does `C{}` of a non-aggregate call a constructor: the default one or,
     // without one, the `initializer_list` one ([over.match.list]/1)?
     bool empty_list_runs_ctor(Class* c);
-    // An aggregate with an element whose empty list runs an `initializer_list`
-    // constructor for want of a default one. The implicit default constructor of
-    // the aggregate is deleted and leaves that element alone: `C{}` goes element
-    // by element.
+    // An aggregate whose default member initializers may have temporaries that
+    // live as long as the object: `C{}` builds its elements where it stands
+    // (`lower_omitted_elements_in_place`), not in the implicit constructor.
+    static bool empty_list_extends_temps(const Class* c);
+    // Such an aggregate, or one with an element whose empty list runs an
+    // `initializer_list` constructor for want of a default one: the implicit
+    // default constructor of the aggregate would leave that element alone.
     bool empty_list_builds_elements(const Class* c, int depth = 0);
     // A default constructor ([class.default.ctor]/1) a call can run; one made
     // from a constructor template counts (`template<class... A> V(A...)`).
@@ -3063,6 +3095,24 @@ private:
     // structurally but the user-visible IL variable is replaced by
     // a synthetic one.
     IrNodePtr build_il_call_arg_block(const Node& init_list, TypePtr il_type);
+    // The binding of a reference member to its initializer `init`.
+    IrNodePtr bind_reference_member(const Node& init, TypePtr ref_t, const Node* decl_type);
+    // The value of an aggregate's element of type `std::initializer_list<E>`
+    // spelled `{a, b}`: a list over an array of its own. Null for any other
+    // element, `{}` and `{l}` with a list `l` included.
+    IrNodePtr lower_list_element(const Node& val_ast, TypePtr target);
+    // The default member initializer of the element `fi` of `cls` that a list
+    // leaves out, as if it stood in the list. `object`, when it has a name
+    // here, is what the initializer's sibling members belong to; without it
+    // null for an initializer that names one.
+    IrNodePtr lower_default_element(Class* cls, std::size_t fi, const IrNode* object);
+    // [class.temporary]/6: a temporary such an initializer binds to a
+    // reference member, or the array of its list, lives as long as the object
+    // of the list, so it is built where the list is. `values`: the elements,
+    // for the fields `fields`, null when omitted. Leaves them alone when no
+    // temporary is extended, or one of the initializers names a sibling.
+    void lower_omitted_elements_in_place(Class* cls, const std::vector<std::size_t>& fields,
+                                         std::vector<IrNodePtr>& values);
 
     IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list, Function* ctor, Class* il_cls);
 

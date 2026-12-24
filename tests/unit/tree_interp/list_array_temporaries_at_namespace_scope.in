@@ -1,0 +1,35 @@
+// The temporaries of the initializers in a braced list at namespace scope: they
+// end with the full-expression, after the array of a list that is an argument
+// ([class.temporary]/4), and one in an arm of a conditional ends if the arm ran.
+// One bound to a member of an element lives as long as the array, which a
+// declared list keeps until the program ends ([dcl.init.list]/6).
+#include <cstdio>
+#include <initializer_list>
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct S { int v; S(int x) : v(x) { out('c', v); } S(const S& o) : v(o.v) { out('p', v); } ~S() { out('d', v); } };
+struct Rf { const S& r; };
+struct A { int n; A(std::initializer_list<int> l) : n(*l.begin()) { out('A', n); } };
+struct B { int n; B(std::initializer_list<Rf> l) : n(l.begin()->r.v) { out('B', n); } };
+struct C { int n; C(std::initializer_list<std::initializer_list<S>> l) : n(l.begin()->begin()[1].v) { out('C', n); } };
+struct D { int n; D(std::initializer_list<std::initializer_list<int>> l) : n(l.begin()->begin()[1]) { out('D', n); } };
+bool t = true;
+char nl(char c) { out('\n', c); return 'x'; }
+A a{S(1).v, t ? S(2).v : S(3).v};
+char n1 = nl(1);
+B b{{S(1)}, {t ? S(2) : S(3)}};
+char n2 = nl(2);
+C c{{S(1), 3}, {S(2)}};
+char n3 = nl(3);
+D d{{S(1).v, 4}, {S(2).v}};
+char n4 = nl(4);
+B e[2] = {{{S(1)}}, {{S(2)}, {S(3)}}};
+char n5 = nl(5);
+std::initializer_list<int> f{S(1).v, t ? S(2).v : 7};
+char n6 = nl(6);
+std::initializer_list<Rf> g{{S(5)}, {S(6)}};
+char n7 = nl(7);
+int main() {
+    if (a.n != 1 || b.n != 1 || c.n != 3 || d.n != 4 || e[1].n != 2) return 50;
+    if (f.begin()[1] != 2 || g.begin()[1].r.v != 6) return 51;
+    return 42;
+}

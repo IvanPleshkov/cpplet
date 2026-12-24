@@ -4564,6 +4564,36 @@ bool reads_list_array(const IrNode& n, const GlobalVar& arr) {
 }
 }  // namespace
 
+// Contract in lower_internal.h.
+void Lowerer::end_list_array_temps(IrNode& init, const std::vector<Variable*>& temps,
+                                   const Node& at, std::vector<IrNodePtr>& ends) {
+    for (Variable* v : temps) v->is_static = true;
+    IrNode* roots[1] = {&init};
+    std::vector<Variable*> of_class;
+    std::vector<IrNodePtr> dtors = emit_frame_temp_dtors(temps, roots, roots + 1, at, &of_class);
+    std::unordered_map<Variable*, Variable*> flags;
+    Function* saved_fn = current_fn_;
+    current_fn_ = nullptr;
+    flag_conditional_bound_temps(init, of_class, at, flags);
+    current_fn_ = saved_fn;
+    for (std::size_t i = 0; i < dtors.size(); ++i) {
+        const auto f = flags.find(of_class[i]);
+        if (f == flags.end()) {
+            if (always_evaluates(init, of_class[i])) ends.push_back(std::move(dtors[i]));
+            continue;
+        }
+        auto made = make_node(IrKind::VarRef, at);
+        made->var_ref = f->second;
+        made->type = f->second->type;
+        auto body = make_node(IrKind::Block, at);
+        body->children.push_back(std::move(dtors[i]));
+        auto guarded = make_node(IrKind::If, at);
+        guarded->children.push_back(to_rvalue(std::move(made)));
+        guarded->children.push_back(std::move(body));
+        ends.push_back(std::move(guarded));
+    }
+}
+
 void Lowerer::lower_global_initializers() {
     // Hidden IL backing arrays created mid-loop land here first —
     // pushing into module_->globals while range-iterating it would
@@ -4618,10 +4648,13 @@ void Lowerer::lower_global_initializers() {
         struct GlobalInitFrame {
             Lowerer& lw;
             GlobalVar* g;
+            // The arrays behind the lists of the initializers so far.
+            std::vector<std::unique_ptr<GlobalVar>>& arrays;
+            std::size_t arrays_before;
             bool saved_flag;
             FullExprFrame frame;
-            GlobalInitFrame(Lowerer& l, GlobalVar* gvar)
-                : lw(l), g(gvar), saved_flag(l.ginit_full_expr_),
+            GlobalInitFrame(Lowerer& l, GlobalVar* gvar, std::vector<std::unique_ptr<GlobalVar>>& il)
+                : lw(l), g(gvar), arrays(il), arrays_before(il.size()), saved_flag(l.ginit_full_expr_),
                   frame(l, FrameKind::FullExpr) {
                 lw.ginit_full_expr_ = true;
             }
@@ -4632,6 +4665,37 @@ void Lowerer::lower_global_initializers() {
             // marks it unbound (`discarded_operand_temp`); the bound one
             // is extended ([class.temporary]/6).
             bool extend = false;
+            void keep_extended(GlobalVar& of, const Node& at) {
+                // Extended, so their storage must outlive this
+                // evaluation's activation: static, as the reference
+                // route's own temporaries are (#2175).
+                std::vector<Variable*> kept = extend_aggregate_init_reference_temps(*of.init);
+                for (Variable* v : extend_list_init_arrays(*of.init))
+                    if (std::find(kept.begin(), kept.end(), v) == kept.end()) kept.push_back(v);
+                for (Variable* v : kept) v->is_static = true;
+                // They end at exit, after `g` and the last made first. One
+                // in an arm of a conditional ends if the arm ran.
+                std::unordered_map<Variable*, Variable*> flags;
+                std::vector<Variable*> of_class;
+                std::vector<IrNodePtr> ends;
+                for (auto v = kept.rbegin(); v != kept.rend(); ++v)
+                    if (IrNodePtr d = lw.emit_local_dtor_call(*v, at)) {
+                        of_class.push_back(*v);
+                        ends.push_back(std::move(d));
+                    }
+                if (!of_class.empty()) {
+                    Function* saved_fn = lw.current_fn_;
+                    lw.current_fn_ = nullptr;
+                    lw.flag_conditional_bound_temps(*of.init, of_class, at, flags);
+                    lw.current_fn_ = saved_fn;
+                }
+                for (std::size_t i = 0; i < ends.size(); ++i) {
+                    const auto f = flags.find(of_class[i]);
+                    if (f == flags.end() && !always_evaluates(*of.init, of_class[i])) continue;
+                    lw.extended_temp_dtors_.push_back(
+                        {nullptr, std::move(ends[i]), f == flags.end() ? nullptr : f->second, &of});
+                }
+            }
             ~GlobalInitFrame() {
                 lw.ginit_full_expr_ = saved_flag;
                 // #3141 — the reference route keeps the frame armed and
@@ -4647,22 +4711,15 @@ void Lowerer::lower_global_initializers() {
                                list.end());
                 }
                 if (!extend && g->init && g->init->kind != IrKind::Placeholder) {
-                    // Extended, so their storage must outlive this
-                    // evaluation's activation: static, as the reference
-                    // route's own temporaries are (#2175).
-                    std::vector<Variable*> kept = extend_aggregate_init_reference_temps(*g->init);
-                    for (Variable* v : extend_list_init_arrays(*g->init))
-                        if (std::find(kept.begin(), kept.end(), v) == kept.end()) kept.push_back(v);
-                    for (Variable* v : kept) v->is_static = true;
-                    // They end at exit, after `g` and the last made first. One
-                    // in an arm of a conditional may never have been made.
-                    for (auto v = kept.rbegin(); v != kept.rend(); ++v)
-                        if (always_evaluates(*g->init, *v))
-                            if (IrNodePtr d = lw.emit_local_dtor_call(*v, *g->ast_back))
-                                lw.extended_temp_dtors_.push_back({nullptr, std::move(d), nullptr, g});
+                    keep_extended(*g, *g->ast_back);
+                    // Those of the elements of an array behind a declared list
+                    // end after the array.
+                    if (callable_select::is_initializer_list_type(g->type))
+                        for (std::size_t k = arrays.size(); k-- > arrays_before;)
+                            if (arrays[k] && arrays[k]->init) keep_extended(*arrays[k], *g->ast_back);
                 }
                 std::vector<Variable*> temps = frame.close(extend);
-                std::vector<std::pair<const GlobalVar*, IrNodePtr>> arrays =
+                std::vector<std::pair<const GlobalVar*, IrNodePtr>> list_ends =
                     std::move(lw.global_list_arg_dtors_);
                 lw.global_list_arg_dtors_.clear();
                 if (!g->init || g->init->kind == IrKind::Placeholder) return;
@@ -4672,14 +4729,23 @@ void Lowerer::lower_global_initializers() {
                     IrNode* roots[1] = {g->init.get()};
                     dtors = lw.emit_frame_temp_dtors(rev, roots, roots + 1, *g->ast_back);
                 }
-                for (auto a = arrays.rbegin(); a != arrays.rend(); ++a)
-                    if (reads_list_array(*g->init, *a->first)) dtors.push_back(std::move(a->second));
+                // Then the array of each list argument, the last made first, and
+                // after it the temporaries of its elements' initializers. Those
+                // are made in an evaluation of the array's own: static.
+                for (std::size_t k = arrays.size(); k-- > arrays_before;) {
+                    const GlobalVar* arr = arrays[k].get();
+                    if (!arr || !arr->init || !reads_list_array(*g->init, *arr)) continue;
+                    for (auto& [ended, d] : list_ends)
+                        if (ended == arr && d) dtors.push_back(std::move(d));
+                    lw.end_list_array_temps(*arr->init, init_temps_to_destroy(temps, *arr->init),
+                                            *g->ast_back, dtors);
+                }
                 if (dtors.empty()) return;
                 auto blk = lw.make_node(IrKind::Block, *g->ast_back);
                 for (auto& d : dtors) blk->children.push_back(std::move(d));
                 g->init_cleanup = std::move(blk);
             }
-        } global_init_frame{*this, gv};
+        } global_init_frame{*this, gv, pending_il_globals};
         // #2940 — a static data member's initializer is in the scope of
         // its class ([class.static.data]/3): access is judged from there.
         const auto member_it = static_member_access_scopes_.find(gv);
@@ -4952,7 +5018,7 @@ void Lowerer::lower_global_initializers() {
             IrNodePtr bound;
             {
                 TargetTypeScope tts(*this, gv->type);
-                bound = reference_list_temporary(init_ast, gv->type, vd);
+                bound = reference_list_temporary(init_ast, gv->type, class_reference_decl_type(vd), vd);
                 if (!bound) bound = lower_expr(init_ast);
             }
             if (bound && bound->kind != IrKind::Placeholder) {
@@ -5013,7 +5079,9 @@ void Lowerer::lower_global_initializers() {
             if (gv->init && gv->init->kind != IrKind::Placeholder) {
                 std::vector<Variable*> exit_temps;
                 std::vector<IrNodePtr> exit_dtors;
-                for (Variable* tmp : reference_bound_temps(gv->init.get())) {
+                std::vector<Variable*> living = extend_reference_init_temps(gv->init.get());
+                std::reverse(living.begin(), living.end());
+                for (Variable* tmp : living) {
                     bool minted = false;
                     for (std::size_t t = temps_before;
                          t < module_->init_temps.size(); ++t)
@@ -8610,7 +8678,7 @@ void Lowerer::mark_nsdmi_ctor_owned() {
 // needed; only then does `Class::field_init_this` get published, so
 // a backend pays for the object-under-construction binding only
 // where one of these expressions can observe it.
-static bool ir_uses_var(const IrNode& n, const Variable* v) {
+bool ir_uses_var(const IrNode& n, const Variable* v) {
     if (n.var_ref == v) return true;
     for (const auto& c : n.children) {
         if (c && ir_uses_var(*c, v)) return true;
@@ -8832,8 +8900,12 @@ void Lowerer::lower_member_initializers() {
             // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
             // question about the LIST and the CLASS, never about where
             // the lowering stands (`select_il_ctor`, lower_internal.h).
-            if (!ir && field_cls && ast->kind == NodeKind::InitList && ast->children.empty()
-                && empty_list_builds_elements(field_cls))
+            // The array ends with the initializer here; the object of a
+            // list lives with its own (`lower_omitted_elements_in_place`).
+            // In a class with constructors it dangles, and is refused below.
+            if (!ir && cls->is_aggregate()) ir = lower_list_element(*ast, field_t);
+            if (field_cls && ast->kind == NodeKind::InitList && ast->children.empty()
+                && !empty_list_extends_temps(field_cls) && empty_list_builds_elements(field_cls))
                 ir = build_omitted_element(field_t, *ast);
             if (!ir && field_cls && ast->kind == NodeKind::InitList) {
                 bool designated = false;
@@ -8957,9 +9029,7 @@ void Lowerer::lower_member_initializers() {
             // reference slot, which the first read then followed as an
             // address.
             if (!ir && field_t && field_t->kind == TypeKind::Reference) {
-                ir = bind_ref(lower_expr(*ast), field_t, *ast,
-                              RefBind::Initialise,
-                              spelled_field_type(cls.get(), i));
+                ir = bind_reference_member(*ast, field_t, spelled_field_type(cls.get(), i));
             }
             if (!ir
                 && field_t

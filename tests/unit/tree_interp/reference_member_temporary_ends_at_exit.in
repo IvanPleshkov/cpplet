@@ -1,0 +1,33 @@
+// A temporary bound to a reference member of an aggregate lives as long as the
+// aggregate, and with a reference to it as long as that reference
+// ([class.temporary]/6): behind a namespace-scope variable, a static member or
+// a `static` local it ends when the program does, after the object. One in an
+// arm of a conditional ends only if the arm ran.
+#include <cstdio>
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct S { int v; S(int x) : v(x) { out('c', v); } S(const S&) = delete; ~S() { out('d', v); } };
+struct Rf { const S& r; ~Rf() { out('r', r.v); } };
+struct R2 { const Rf& f; int k; };
+bool t = true;
+struct C { static inline const Rf& r = Rf{S(7)}; };
+const Rf& g1 = Rf{S(1)};
+const Rf (&g2)[2] = {{S(2)}, {S(3)}};
+Rf g3 = {t ? S(4) : S(5)};
+R2 g4{Rf{S(6)}, 1};
+int f(int k) {
+    static const Rf& a = Rf{S(8)};
+    static Rf b[2] = {{S(1)}, {S(2)}};
+    static Rf c = {k ? S(3) : S(4)};
+    static const R2& d = R2{Rf{S(5)}, 2};
+    return a.r.v + b[1].r.v + c.r.v + d.f.r.v;
+}
+int main() {
+    out('\n', 0);
+    if (g1.r.v != 1 || g2[1].r.v != 3 || g3.r.v != 4 || g4.f.r.v != 6 || C::r.r.v != 7) return 50;
+    if (f(1) != 18) return 51;
+    out('\n', 1);
+    if (f(0) != 18) return 52;
+    { const R2& l = R2{Rf{S(9)}, 2}; R2 m = {Rf{S(6)}, 3}; if (l.f.r.v + m.f.r.v != 15) return 53; }
+    out('\n', 2);
+    return 42;
+}

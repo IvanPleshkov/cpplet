@@ -1,0 +1,47 @@
+// A member or an array element of type `std::initializer_list<E>` takes a
+// braced list ([dcl.init.aggr]/4, [dcl.init.list]/3.6): the array behind it
+// lives as long as the object of the list ([dcl.init.list]/6), and inside a
+// longer list as long as that one. The output is clang++'s; g++ ends such an
+// array before the members of class type of the same object.
+#include <cstdio>
+#include <initializer_list>
+void out(char c, int v) { std::putchar(c); std::putchar('0' + v); std::putchar(' '); }
+struct S { int v; S(int x) : v(x) { out('c', v); } S(const S& o) : v(o.v) { out('p', v); } ~S() { out('d', v); } };
+using IL = std::initializer_list<S>;
+struct W { IL l; };
+struct Q { S a; IL l; S b; };
+struct A2 { S a; IL l[2]; };
+struct B : W { int k; };
+struct N { int k; std::initializer_list<std::initializer_list<int>> l; };
+template <class T> struct P { T a; std::initializer_list<T> l; };
+int sum(const N& n) { int s = 0; for (auto j : n.l) for (int i : j) s += i; return s; }
+int take(W w) { return (int)w.l.size(); }
+W wg{{S(1), S(2)}};
+W wa[2] = {{{3}}, {{4, 5}}};
+IL la[2] = {{6}, {7, 8}};
+N ng{1, {{4, 5}, {6}}};
+int next() { static W w = {{S(9)}}; return w.l.begin()->v; }
+int main() {
+    out('\n', 0);
+    if (wg.l.size() != 2 || wa[1].l.begin()->v != 4 || la[1].begin()[1].v != 8 || sum(ng) != 15) return 50;
+    { W w{{S(1), S(2)}}; out('m', (int)w.l.size()); }
+    out('\n', 1);
+    { Q q = {S(3), {1, 2}, S(4)}; out('m', q.l.begin()[1].v); }
+    out('\n', 2);
+    { A2 q{S(3), {{1, 2}, {S(4)}}}; out('m', q.l[1].begin()->v); }
+    out('\n', 3);
+    { W w[2] = {{{1}}, {{2, 3}}}; IL l[2] = {{4}, {5, 6}}; out('m', w[1].l.begin()->v + l[1].begin()->v); }
+    out('\n', 4);
+    { B b{{{1, 2}}, 3}; W w{.l = {S(4)}}; out('m', b.l.begin()->v + b.k + w.l.begin()->v); }
+    out('\n', 5);
+    { P<S> p{1, {2}}; const W& w = W{{S(3)}}; out('m', p.l.begin()->v + w.l.begin()->v); }
+    out('\n', 6);
+    { N n{1, {{1, 2}, {3}}}; if (sum(n) != 6) return 51; }
+    if (take({{S(1), S(2)}}) != 2) return 52;
+    out('\n', 7);
+    try { W w{{S(1), S(2)}}; throw 1; } catch (int) { out('e', 0); }
+    out('\n', 8);
+    if (next() + next() != 18) return 53;
+    out('\n', 9);
+    return 42;
+}

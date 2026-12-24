@@ -81,6 +81,7 @@ static Variable* declared_object_of(const IrNode& node);
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
 static void extend_closure_reference_capture_temps(const IrNode& decl);
+static void mark_reference_member_temps(const IrNode& node, const Variable* obj);
 static const IrNode* initializer_of_declared_object(const IrNode& decl);
 static void collect_ref_bound_temps(const IrNode* e, std::vector<Variable*>& out);
 
@@ -94,6 +95,13 @@ void Lowerer::choose_extended_temps(const IrNode& out, const Node& vd, bool stat
         extend_aggregate_reference_member_temps(out, vd);   // #2504
         extend_closure_reference_capture_temps(out);        // #2743
         if (const IrNode* init = initializer_of_declared_object(out)) (void)extend_list_init_arrays(*init);
+        // The array of a declared list is a variable of the declaration; its
+        // elements may bind temporaries too.
+        const Variable* obj = declared_object_of(out);
+        if (obj && callable_select::is_initializer_list_type(obj->type) && out.kind == IrKind::Block)
+            for (const auto& c : out.children)
+                if (c && c->kind == IrKind::VarDecl && c->var_ref && c->var_ref->lives_with_declaration)
+                    mark_reference_member_temps(out, c->var_ref);
         return;
     }
     if (block_locals_.empty()) return;
@@ -4338,7 +4346,7 @@ static void collect_temp_writers(
 // #3141 — may an object of type `t` hold a binding [class.temporary]/6
 // extends along with it: a reference (member), an `initializer_list`
 // (its backing array, [dcl.init.list]/6), or anything unknown.
-static bool type_may_hold_binding(TypePtr t, int depth = 0) {
+bool type_may_hold_binding(TypePtr t, int depth) {
     if (!t || depth > 8) return true;
     switch (t->kind) {
         case TypeKind::Reference:
@@ -4460,8 +4468,12 @@ static const IrNode* member_place_root(const IrNode* e) {
 // part of the same object, so its reference members are walked too. A
 // child with a constructor (`callee`) is a separate initialization whose
 // temporaries end with the full-expression, as in clang.
+static void mark_list_array(const IrNode* e, std::vector<Variable*>& marked);
+static void mark_element_temps(const IrNode* ch, TypePtr ft, const Variable* obj,
+                               std::vector<Variable*>& marked);
+
 static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj,
-                                         std::vector<Variable*>* marked = nullptr) {
+                                         std::vector<Variable*>& marked) {
     if (!e || e->kind != IrKind::Construct || e->callee) return;
     const std::vector<int> slots = result_lend::aggregate_child_slots(*e);
     for (std::size_t k = 0; k < slots.size(); ++k) {
@@ -4474,24 +4486,84 @@ static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj,
         } else if (e->type && e->type->kind == TypeKind::Array) {
             ft = e->type->array.elem;
         }
-        if (!ft) continue;
-        if (ft->kind == TypeKind::Reference) {
-            std::vector<Variable*> bound;
-            collect_ref_bound_temps(ch, bound);
-            for (Variable* v : bound) {
-                if (!v || v == obj) continue;
-                v->lives_with_declaration = true;
-                if (marked) marked->push_back(v);
-            }
-        } else if (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array) {
-            mark_aggregate_element_temps(ch, obj, marked);
-        }
+        mark_element_temps(ch, ft, obj, marked);
     }
+}
+
+static void mark_member_assignment(const IrNode& a, const Variable* obj,
+                                   std::vector<Variable*>& marked);
+
+// The same for the value of a whole object, one arm of a conditional included.
+static void mark_value_temps(const IrNode* value, const Variable* obj,
+                             std::vector<Variable*>& marked) {
+    while (value && (value->kind == IrKind::Materialize || value->kind == IrKind::VarDecl
+                     || value->kind == IrKind::LValueToRValue || value->kind == IrKind::ExprBlock))
+        value = value->children.empty() ? nullptr : value->children.back().get();
+    if (value && value->kind == IrKind::Ternary && value->children.size() == 3) {
+        mark_value_temps(value->children[1].get(), obj, marked);
+        mark_value_temps(value->children[2].get(), obj, marked);
+        return;
+    }
+    mark_aggregate_element_temps(value, obj, marked);
+}
+
+// The temporaries the reference initialised with `init` binds, and those that
+// live as long as one of them: bound to a reference member of an aggregate the
+// reference is bound to (`const Rf& r = Rf{S(2)};`), the array of a list in it.
+// In `marked` a temporary follows what lives as long as it.
+static void mark_reference_temps(const IrNode* init, const Variable* obj,
+                                 std::vector<Variable*>& marked) {
+    std::vector<Variable*> bound;
+    collect_ref_bound_temps(init, bound);
+    if (bound.empty()) return;
+    std::vector<std::pair<const Variable*, const IrNode*>> writers;
+    collect_temp_writers(*init, writers);
+    for (Variable* v : bound) {
+        if (!v || v == obj || std::find(marked.begin(), marked.end(), v) != marked.end())
+            continue;
+        for (const auto& [t, w] : writers) {
+            if (t != v) continue;
+            if (w->kind == IrKind::Assign) {
+                mark_member_assignment(*w, v, marked);
+                continue;
+            }
+            mark_value_temps(w, v, marked);
+        }
+        v->lives_with_declaration = true;
+        marked.push_back(v);
+    }
+}
+
+// The same for the element of type `ft` of an aggregate initialised with `ch`.
+static void mark_element_temps(const IrNode* ch, TypePtr ft, const Variable* obj,
+                               std::vector<Variable*>& marked) {
+    if (!ch || !ft) return;
+    if (ft->kind == TypeKind::Reference) {
+        mark_reference_temps(ch, obj, marked);
+    } else if (callable_select::is_initializer_list_type(ft)) {
+        // The list is the element itself: its array lives as long as the
+        // object ([dcl.init.list]/6).
+        mark_list_array(ch, marked);
+    } else if (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array) {
+        mark_aggregate_element_temps(ch, obj, marked);
+    }
+}
+
+bool Lowerer::element_extends_temps(const IrNode& value, TypePtr type) {
+    std::vector<Variable*> marked;
+    mark_element_temps(&value, type, nullptr, marked);
+    return !marked.empty();
+}
+
+std::vector<Variable*> Lowerer::extend_reference_init_temps(const IrNode* init) {
+    std::vector<Variable*> marked;
+    if (init) mark_reference_temps(init, nullptr, marked);
+    return marked;
 }
 
 std::vector<Variable*> Lowerer::extend_aggregate_init_reference_temps(const IrNode& init) {
     std::vector<Variable*> marked;
-    mark_aggregate_element_temps(&init, nullptr, &marked);
+    mark_aggregate_element_temps(&init, nullptr, marked);
     return marked;
 }
 
@@ -4525,6 +4597,14 @@ static void mark_list_array(const IrNode* e, std::vector<Variable*>& marked) {
         if (list && list->kind == IrKind::VarRef && list->var_ref == tail->var_ref && array
             && array->kind == IrKind::VarRef && array->var_ref && array->var_ref->type
             && array->var_ref->type->kind == TypeKind::Array) {
+            // An element of the array may hold a list or a reference itself.
+            for (const auto& el : e->children) {
+                if (el && el->kind == IrKind::VarDecl && el->var_ref == array->var_ref
+                    && !el->children.empty())
+                    mark_aggregate_element_temps(el->children.back().get(), array->var_ref, marked);
+                if (el && el->kind == IrKind::ExprStmt && !el->children.empty() && el->children[0])
+                    mark_member_assignment(*el->children[0], array->var_ref, marked);
+            }
             array->var_ref->lives_with_declaration = true;
             marked.push_back(array->var_ref);
         }
@@ -4543,7 +4623,7 @@ std::vector<Variable*> Lowerer::extend_list_init_arrays(const IrNode& init) {
             const IrNode* c = result_lend::construct_arg(init, k);
             if (!c) continue;
             mark_list_array(c, marked);
-            mark_aggregate_element_temps(c, nullptr, &marked);
+            mark_aggregate_element_temps(c, nullptr, marked);
         }
     }
     return marked;
@@ -4569,25 +4649,28 @@ static void mark_reference_member_temps(const IrNode& node, const Variable* obj)
         return;
     }
     if (node.kind == IrKind::VarDecl && node.var_ref == obj && !node.children.empty()) {
-        mark_aggregate_element_temps(node.children.back().get(), obj);
+        std::vector<Variable*> marked;
+        mark_aggregate_element_temps(node.children.back().get(), obj, marked);
         return;
     }
     if (node.kind != IrKind::ExprStmt || node.children.empty() || !node.children[0])
         return;
-    const IrNode& a = *node.children[0];
+    std::vector<Variable*> marked;
+    mark_member_assignment(*node.children[0], obj, marked);
+}
+
+// The same for `a`, when it initialises an element of `obj`.
+static void mark_member_assignment(const IrNode& a, const Variable* obj,
+                                   std::vector<Variable*>& marked) {
     if (a.kind != IrKind::Assign || a.children.size() != 2 || !a.children[0]
         || !a.children[1])
         return;
     const IrNode* lhs = a.children[0].get();
-    if (lhs->kind != IrKind::FieldAccess || !lhs->type
-        || lhs->type->kind != TypeKind::Reference)
+    if (!lhs->type || (lhs->kind != IrKind::FieldAccess && lhs->kind != IrKind::Subscript))
         return;
     const IrNode* root = member_place_root(lhs);
     if (!root || root->kind != IrKind::VarRef || root->var_ref != obj) return;
-    std::vector<Variable*> bound;
-    collect_ref_bound_temps(a.children[1].get(), bound);
-    for (Variable* v : bound)
-        if (v && v != obj) v->lives_with_declaration = true;
+    mark_element_temps(a.children[1].get(), lhs->type, obj, marked);
 }
 
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
@@ -4798,7 +4881,7 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
         if (const IrNode* vd = declaration_of(*decl, obj);
             vd && !vd->children.empty())   // `decl` is this function's own
             bound_init = vd->children.back().get();
-        collect_ref_bound_temps(bound_init, bound);
+        if (bound_init) mark_reference_temps(bound_init, obj, bound);
         std::vector<Variable*> bound_classes;
         for (Variable* tmp : bound) {
             if (tmp != obj
@@ -4812,6 +4895,17 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
         if (bound_init && !bound_classes.empty())
             flag_conditional_bound_temps(*bound_init, bound_classes, src,
                                          arm_flags);
+    } else {
+        // An aggregate's (`static Rf g = {c ? S(1) : S(2)};`).
+        std::vector<Variable*> kept;
+        for (Variable* tmp : decl_locals) {
+            if (!tmp || tmp == obj || !tmp->lives_with_declaration) continue;
+            tmp->is_static = obj->is_static;
+            tmp->is_thread_local = obj->is_thread_local;
+            kept.push_back(tmp);
+        }
+        if (!kept.empty())
+            flag_conditional_bound_temps(*decl, kept, src, arm_flags);
     }
 
     // A single `VarDecl` is already gated by the backend's own
@@ -4886,10 +4980,10 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
         if ((*it)->lives_with_declaration) {
             (*it)->is_static = obj->is_static;
             (*it)->is_thread_local = obj->is_thread_local;
-            // #2175 — a reference's bound temporary has no `VarDecl`
-            // of its own, so it is never in the backend's record of
-            // reached declarations: its exit-time destructor is filed
-            // under the REFERENCE, whose declaration is. One bound in an
+            // #2175 — a bound temporary has no `VarDecl` of its own, so it
+            // is never in the backend's record of reached declarations: its
+            // exit-time destructor is filed under the declared OBJECT, whose
+            // declaration is, behind the object's own. One bound in an
             // arm of a conditional (`flag ? S{1} : S{2}`) was built only
             // when that arm ran, which its own flag records; the
             // declaration's guard still says the initialisation completed.
@@ -4903,7 +4997,7 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
                     d = std::move(guarded);
                 }
                 module_->static_local_dtors.push_back(
-                    {obj_is_ref ? obj : *it, std::move(d), flag});
+                    {obj, std::move(d), flag});
             }
             continue;
         }
@@ -5377,6 +5471,8 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                 ir = placeholder(*clause, "array element: designated "
                                           "initializer in a static or member "
                                           "initializer not yet supported");
+            } else if (IrNodePtr list = lower_list_element(*clause, elem)) {
+                ir = std::move(list);
             } else if (Function* il_ctor =
                            select_il_ctor(ec, *clause, /*arg_types=*/nullptr, il_cls)) {
                 ir = own_constructed_element(
@@ -5491,7 +5587,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
             mark_ctor_progress(*block.children.back(), owner, flat);
         }
     };
-    if (elem_ast.kind == NodeKind::InitList
+    IrNodePtr rhs = lower_list_element(elem_ast, elem_type);
+    if (!rhs && elem_ast.kind == NodeKind::InitList
         && elem_type
         && elem_type->kind == TypeKind::Struct
         && elem_type->class_def) {
@@ -5563,8 +5660,9 @@ void Lowerer::emit_array_assigns(IrNode& block,
     // object with its temp registration revoked. It is a pass-through
     // (`to_rvalue`) for every non-class element type, so the scalar and
     // pointer cases below are unchanged.
-    auto rhs = own_converted_aggregate_element(lower_expr(elem_ast),
-                                               elem_type, elem_ast);
+    if (!rhs)
+        rhs = own_converted_aggregate_element(lower_expr(elem_ast),
+                                              elem_type, elem_ast);
     if (!rhs) return;
     const IrNode* lhs_slot = lhs_prefix.get();
     auto assign = make_node(IrKind::Assign, src);
@@ -5625,8 +5723,8 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     // An aggregate has no constructor to run, but where the storage build
     // skips its default member initialisers (`array_storage_skips_nsdmi_`)
     // each element is initialised from `{}` like a written clause
-    // ([dcl.init.aggr]/5.2). So is one with an element that no default
-    // constructor of the aggregate initialises (`empty_list_builds_elements`).
+    // ([dcl.init.aggr]/5.2). So is one whose empty list runs a constructor of a
+    // member that no default constructor of the aggregate runs.
     const bool by_ctor = empty_list_runs_ctor(innermost->class_def);
     if (!by_ctor
         && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned)
@@ -5903,22 +6001,27 @@ void Lowerer::flag_conditional_bound_temps(
         IrNode& init, const std::vector<Variable*>& temps, const Node& src,
         std::unordered_map<Variable*, Variable*>& flags) {
     IrNode* e = &init;
-    while (e && e->kind != IrKind::Ternary) {
-        const bool through =
-            (e->kind == IrKind::UnaryOp && e->un_op == UnOp::AddrOf)
-            || e->kind == IrKind::FieldAccess || e->kind == IrKind::ExprBlock;
-        if (!through || e->children.empty()) return;
-        e = e->children.back().get();
+    if (e->kind != IrKind::Ternary || e->children.size() < 3 || !e->children[1]
+        || !e->children[2]) {
+        for (auto& c : e->children)
+            if (c) flag_conditional_bound_temps(*c, temps, src, flags);
+        return;
     }
-    if (!e || e->children.size() < 3) return;
+    if (e->children[0]) flag_conditional_bound_temps(*e->children[0], temps, src, flags);
     std::vector<Variable*> of_arm[2];
     for (int k = 0; k < 2; ++k) {
-        if (!e->children[k + 1]) return;
-        collect_ref_bound_temps(e->children[k + 1].get(), of_arm[k]);
+        std::vector<std::pair<const Variable*, const IrNode*>> writers;
+        collect_temp_writers(*e->children[k + 1], writers);
+        for (Variable* v : temps)
+            for (const auto& w : writers)
+                if (w.first == v) { of_arm[k].push_back(v); break; }
     }
+    // Built in either arm: nothing to tell apart.
+    const auto in = [](const std::vector<Variable*>& l, Variable* v) {
+        return std::find(l.begin(), l.end(), v) != l.end();
+    };
     const auto set = [&](Variable* tmp, bool to) -> IrNodePtr {
-        if (std::find(temps.begin(), temps.end(), tmp) == temps.end())
-            return nullptr;
+        if (in(of_arm[0], tmp) && in(of_arm[1], tmp)) return nullptr;
         Variable*& flag = flags[tmp];
         if (!flag) {
             flag = mint_temp(module_->types.bool_t(), src,
@@ -6040,7 +6143,7 @@ void Lowerer::refuse_explicit_list_ctor(const IrNode* built, const Node& list) {
 
 // Contract in lower_internal.h.
 IrNodePtr Lowerer::reference_list_temporary(const Node& init, TypePtr ref_t,
-                                            const Node& decl) {
+                                            const Node* decl_type, const Node& decl) {
     if (init.kind != NodeKind::InitList || !ref_t
         || ref_t->kind != TypeKind::Reference || !ref_t->pointee) {
         return nullptr;
@@ -6053,8 +6156,7 @@ IrNodePtr Lowerer::reference_list_temporary(const Node& init, TypePtr ref_t,
         return nullptr;
     }
     if (!ref_t->ref_is_rvalue
-        && declared_reference_constness(class_reference_decl_type(decl))
-               == RefConst::NonConst) {
+        && declared_reference_constness(decl_type) == RefConst::NonConst) {
         return nullptr;
     }
     if (lone_element_is_object_of(init, referent)) return nullptr;
@@ -6094,8 +6196,41 @@ IrNodePtr Lowerer::array_list_temporary(const Node& list, TypePtr arr_type) {
 }
 
 // Contract in lower_internal.h.
+IrNodePtr Lowerer::build_aggregate_array_init(Variable* v_ptr, const Node& init_list,
+                                              const Node& n) {
+    TypePtr element = v_ptr->type;
+    while (element && element->kind == TypeKind::Array) element = element->array.elem;
+    Class* cls = element && element->kind == TypeKind::Struct ? element->class_def : nullptr;
+    if (!cls || !cls->is_aggregate() || cls->nsdmi_ctor_owned || default_initializer_names_this(cls)
+        || std::none_of(cls->field_init_ast.begin(), cls->field_init_ast.end(),
+                        [](const Node* init) { return init != nullptr; }))
+        return nullptr;
+    normalize_brace_elision(init_list, v_ptr->type);
+    FullExprFrame tried(*this, FrameKind::Speculative);
+    std::size_t clause_pos = 0;
+    IrNodePtr value = build_array_value(init_list, clause_pos, v_ptr->type, n);
+    const std::function<bool(const IrNode&)> lowered = [&](const IrNode& e) {
+        return e.kind != IrKind::Placeholder
+            && std::all_of(e.children.begin(), e.children.end(),
+                           [&](const IrNodePtr& c) { return !c || lowered(*c); });
+    };
+    if (!value || !lowered(*value) || aggregate_init_may_leak_on_throw(*value)) {
+        tried.drop();
+        return nullptr;
+    }
+    tried.commit();
+    auto block = make_node(IrKind::Block, n);
+    auto vd = make_node(IrKind::VarDecl, n);
+    vd->var_ref = v_ptr;
+    vd->children.push_back(std::move(value));
+    block->children.push_back(std::move(vd));
+    return block;
+}
+
+// Contract in lower_internal.h.
 IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
                                          const Node& n, bool element_marks) {
+    if (IrNodePtr whole = build_aggregate_array_init(v_ptr, init_list, n)) return whole;
     auto block = make_node(IrKind::Block, n);
     // 1. The VarDecl gives us the array's storage, VALUE-initialised
     //    (`bool_value`, #2300 T7b): the elements the list does not
@@ -7066,7 +7201,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             IrNodePtr init;
             if (!empty_paren_init) {   // `()`: value-initialised, as `{}`
                 TargetTypeScope tts(*this, v_ptr->type);
-                init = reference_list_temporary(init_ast, v_ptr->type, n);
+                init = reference_list_temporary(init_ast, v_ptr->type,
+                                                class_reference_decl_type(n), n);
                 if (!init) init = lower_expr(*n.children[2]);
             }
             if (IrNodePtr fp = closure_to_fn_ptr_arg(init, v_ptr->type, init_ast)) {

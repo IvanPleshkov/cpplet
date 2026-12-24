@@ -458,7 +458,8 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
 // (`assemble_construct`), so no IR is needed; it IS needed where `{}`
 // runs a constructor: a class whose default constructor must run, an
 // array of one, an aggregate one of whose members (with no default
-// member initializer) is such.
+// member initializer) is such, or whose default member initializer may
+// extend the life of a temporary to its own.
 bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
     while (t && t->kind == TypeKind::Array) t = t->array.elem;
     if (!t || t->kind != TypeKind::Struct || !t->class_def || depth > 32) return false;
@@ -476,7 +477,40 @@ bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
     return false;
 }
 
+static bool names_this(const Node& n) {
+    return n.kind == NodeKind::ThisExpr
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_this(*c); });
+}
+
+// Contract in lower_internal.h.
+bool default_initializer_names_this(const Class* c, int depth) {
+    if (!c || depth > 8) return true;
+    for (const Node* init : c->field_init_ast)
+        if (init && names_this(*init)) return true;
+    for (const auto& f : c->fields) {
+        TypePtr t = f.type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (t && t->kind == TypeKind::Struct && t->class_def
+            && default_initializer_names_this(t->class_def, depth + 1))
+            return true;
+    }
+    return std::any_of(c->bases.begin(), c->bases.end(), [depth](const Class* b) {
+        return default_initializer_names_this(b, depth + 1);
+    });
+}
+
+bool Lowerer::empty_list_extends_temps(const Class* c) {
+    if (!c || !c->is_aggregate() || default_initializer_names_this(c)) return false;
+    for (std::size_t i = 0; i < c->fields.size() && i < c->field_init_ast.size(); ++i)
+        if (c->field_init_ast[i] && i < c->field_origin.size() && c->field_origin[i] == c
+            && type_may_hold_binding(c->fields[i].type))
+            return true;
+    return false;
+}
+
 bool Lowerer::empty_list_builds_elements(const Class* c, int depth) {
+    if (empty_list_extends_temps(c)) return true;
     if (!c || !c->is_aggregate() || depth > 32) return false;
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         // (A base is an element as well.)
@@ -699,6 +733,87 @@ static void trace_aggregate_gate(const char* route, const Class* cls,
                  elems, decision);
 }
 
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::lower_default_element(Class* cls, std::size_t fi, const IrNode* object) {
+    const Node* init = fi < cls->field_init_ast.size() ? cls->field_init_ast[fi] : nullptr;
+    TypePtr ft = fi < cls->fields.size() ? cls->fields[fi].type : nullptr;
+    if (!init || !ft || !cls->ast_back) return nullptr;
+    // A synthetic receiver, not an object: what a sibling member is named
+    // through, replaced by the object when that has a name here.
+    Variable* self = mint_temp(module_->types.pointer_to(module_->types.struct_of(cls)), *init,
+                               SlotPolicy::ModuleStatic,
+                               TempSpec{"__aggr_minit_this_", /*numbered=*/true, /*is_temp=*/false});
+    UnitScope nsdmi_unit(*this, UnitKey::nsdmi(cls, static_cast<int>(fi)), /*edge=*/true);
+    Scope* saved_scope = current_scope_;
+    Class* saved_cls = current_class_;
+    Variable* saved_this = this_var_;
+    current_scope_ = st_.scope_for(cls->ast_back);
+    current_class_ = cls;
+    this_var_ = self;
+    const Node& list = il_object_list(*init, ft);
+    IrNodePtr value;
+    if (list.kind == NodeKind::InitList && ft->kind == TypeKind::Struct && ft->class_def
+        && !callable_select::is_initializer_list_type(ft)
+        && list_init_needs_call(ft->class_def, list)) {
+        value = build_class_init_prvalue(list, list, ft, /*allow_il_ctor=*/true);
+        if (value && value->kind != IrKind::Placeholder)
+            value = own_aggregate_element(std::move(value), ft, list);
+    } else {
+        value = lower_aggregate_element(list, ft, spelled_field_type(cls, fi));
+    }
+    current_scope_ = saved_scope;
+    current_class_ = saved_cls;
+    this_var_ = saved_this;
+    if (!value || value->kind == IrKind::Placeholder) return nullptr;
+    if (object ? !rebind_minit_receiver(value, self, *object, *init) : ir_uses_var(*value, self))
+        return nullptr;
+    return value;
+}
+
+// Contract in lower_internal.h.
+void Lowerer::lower_omitted_elements_in_place(Class* cls, const std::vector<std::size_t>& fields,
+                                              std::vector<IrNodePtr>& values) {
+    const auto omitted = [&](std::size_t s) {
+        const std::size_t fi = fields[s];
+        return !values[s] && fi < cls->field_init_ast.size() && cls->field_init_ast[fi];
+    };
+    bool any = false;
+    for (std::size_t s = 0; s < values.size() && !any; ++s)
+        any = omitted(s) && type_may_hold_binding(cls->fields[fields[s]].type);
+    if (!any) return;
+    FullExprFrame tried(*this, FrameKind::Speculative);
+    std::vector<IrNodePtr> built(values.size());
+    bool extends = false;
+    for (std::size_t s = 0; s < values.size(); ++s) {
+        if (!omitted(s)) continue;
+        built[s] = lower_default_element(cls, fields[s], nullptr);
+        // One that names `this` stays with the executor, which has the object.
+        if (!built[s] && names_this(*cls->field_init_ast[fields[s]])) continue;
+        if (!built[s]) { extends = false; break; }
+        extends = element_extends_temps(*built[s], cls->fields[fields[s]].type) || extends;
+    }
+    if (!extends) return tried.drop();
+    tried.commit();
+    for (std::size_t s = 0; s < values.size(); ++s)
+        if (built[s]) values[s] = std::move(built[s]);
+}
+
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::bind_reference_member(const Node& init, TypePtr ref_t, const Node* decl_type) {
+    IrNodePtr value = reference_list_temporary(init, ref_t, decl_type, init);
+    if (!value) value = lower_expr(init);
+    return bind_ref(std::move(value), ref_t, init, RefBind::Initialise, decl_type);
+}
+
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::lower_list_element(const Node& val_ast, TypePtr target) {
+    if (val_ast.kind != NodeKind::InitList || val_ast.children.empty()
+        || !callable_select::is_initializer_list_type(target)
+        || lone_element_is_object_of(val_ast, target))
+        return nullptr;
+    return to_rvalue(build_il_call_arg_block(val_ast, target));
+}
+
 // Lower ONE element of an aggregate initialiser against the
 // destination member's type. A nested brace list needs that type in
 // hand — plain `lower_expr` on an `InitList` has no target type and
@@ -715,8 +830,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     // `word`'s VALUE into the reference slot and every write through
     // the proxy landed in that copy — silently lost (#641).
     if (target && target->kind == TypeKind::Reference) {
-        return bind_ref(lower_expr(val_ast), target, val_ast,
-                        RefBind::Initialise, decl_type);
+        return bind_reference_member(val_ast, target, decl_type);
     }
     // #1205 — a string literal against an ARRAY member, on the value
     // route: `f(S{"abc"})` / `return S{"abc"};` / a namespace-scope
@@ -727,6 +841,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     if (const Node* str_lit = string_lit_for_array_init(val_ast, target)) {
         return build_string_lit_array_value(*str_lit, target);
     }
+    if (IrNodePtr list = lower_list_element(val_ast, target)) return list;
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (list_init_needs_call(target->class_def, val_ast)) {
@@ -1609,6 +1724,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         arg_irs[s] = build_omitted_element(t, init_list);
         if (!arg_irs[s]) return nullptr;
     }
+    lower_omitted_elements_in_place(cls, own_field_index, arg_irs);
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = cls;
     out->type = cls_type;
@@ -1815,20 +1931,20 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
     }
     if (cursor < elems.size()) return nullptr;   // too many elements
     // `X{}` value-initialises every element; the legacy path already
-    // builds that (empty `Construct`, all slots defaulted), but for an element
-    // that runs an `initializer_list` constructor.
-    if (empty_list_builds_elements(cls)) {
-        vals.resize(slots.size());
-        for (std::size_t s = 0; s < slots.size(); ++s) {
-            TypePtr t = cls->fields[slots[s]].type;
-            if (vals[s] || (slots[s] < cls->field_init_ast.size() && cls->field_init_ast[slots[s]])
-                || !omitted_element_needs_init(t))
-                continue;
-            vals[s] = build_omitted_element(t, init_list);
-            if (!vals[s]) return nullptr;
-        }
-        while (!vals.empty() && !vals.back()) vals.pop_back();
+    // builds that (empty `Construct`, all slots defaulted), but for a base or
+    // a member that runs an `initializer_list` constructor.
+    if (vals.empty() && !empty_list_builds_elements(cls)) return nullptr;
+    vals.resize(slots.size());
+    for (std::size_t s = 0; s < slots.size() && empty_list_builds_elements(cls); ++s) {
+        TypePtr t = cls->fields[slots[s]].type;
+        if (vals[s] || (slots[s] < cls->field_init_ast.size() && cls->field_init_ast[slots[s]])
+            || !omitted_element_needs_init(t))
+            continue;
+        vals[s] = build_omitted_element(t, init_list);
+        if (!vals[s]) return nullptr;
     }
+    lower_omitted_elements_in_place(cls, slots, vals);
+    while (!vals.empty() && !vals.back()) vals.pop_back();
     if (vals.empty()) return nullptr;
 
     auto out = make_node(IrKind::Construct, init_list);
@@ -2520,6 +2636,7 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     if (elem_ast.kind == NodeKind::InitList
         && elem_type && elem_type->kind == TypeKind::Struct
         && elem_type->class_def
+        && !callable_select::is_initializer_list_type(elem_type)
         && list_init_needs_call(elem_type->class_def, elem_ast)) {
         if (!emit_member_ctor_call(block, elem_type->class_def, *subs,
                                    elem_ast, /*check_access=*/true))   // #2956
@@ -2980,6 +3097,9 @@ IrNodePtr Lowerer::build_global_list_init_element(
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
     Class* ec = elem ? elem->class_def : nullptr;
     if (!ec) return nullptr;
+    // A list of lists: the element refers to an array of its own
+    // ([dcl.init.list]/3.6).
+    if (IrNodePtr list = lower_list_element(elem_ast, elem)) return list;
     // Designators mean aggregate semantics ([dcl.init.aggr]/3) and
     // are never list-initialisation — leave them to the positional
     // tail below.
@@ -9302,9 +9422,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     for (const auto& c : init_list.children) {
         if (c && c->kind == NodeKind::DesignatedInit) return false;
     }
-    // `{}` on an aggregate whose implicit default constructor leaves an element
+    // `{}` on an aggregate whose implicit default constructor leaves a member
     // alone: element by element.
-    if (init_list.children.empty() && empty_list_builds_elements(member_cls))
+    if (init_list.children.empty() && !empty_list_extends_temps(member_cls)
+        && empty_list_builds_elements(member_cls))
         return emit_class_aggregate_assigns(block, member_cls, member_lvalue, init_list);
     // #932, [over.match.list]/1 phase 1 — a ctor taking
     // `initializer_list<E>` is considered BEFORE the rest of the
@@ -9610,6 +9731,30 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         // (`emit_sibling_reading_member_init`): assigning over a
         // class- or array-typed slot is not the same as constructing
         // it, and a reference member binds once.
+        if (storage_skips_nsdmi && cls->nsdmi_ctor_owned && type_may_hold_binding(ft)) {
+            // The object extends the life of a temporary of the initializer
+            // (`struct N { S a; IL l = {S(7)}; }; N n{S(1)};`).
+            FullExprFrame tried(*this, FrameKind::Speculative);
+            IrNodePtr value = lower_default_element(cls, fi, &base_lvalue);
+            if (value && element_extends_temps(*value, ft)) {
+                tried.commit();
+                auto fa = make_node(IrKind::FieldAccess, *init);
+                fa->class_ref = cls;
+                fa->field_index = static_cast<std::uint32_t>(fi);
+                fa->type = ft;
+                fa->children.push_back(clone_lvalue_ir(base_lvalue, *init));
+                auto assign = make_node(IrKind::Assign, *init);
+                assign->type = ft;
+                assign->children.push_back(std::move(fa));
+                assign->children.push_back(std::move(value));
+                auto stmt = make_node(IrKind::ExprStmt, *init);
+                stmt->children.push_back(std::move(assign));
+                if (aggr_nsdmi_emitted_) aggr_nsdmi_emitted_->push_back(stmt.get());
+                block.children.push_back(std::move(stmt));
+                continue;
+            }
+            tried.drop();
+        }
         if (ft && (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array)
             && storage_skips_nsdmi && cls->nsdmi_ctor_owned) {
             // #3173 — the storage build skipped this initializer (the
@@ -10207,7 +10352,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 }
                 // An array of aggregates (`Inner xs[2] = {{1,2},…}`)
                 // decomposes one more level (#272).
-                if (el->kind == NodeKind::InitList
+                IrNodePtr val_ir = lower_list_element(*el, arr_elem_type);
+                if (!val_ir && el->kind == NodeKind::InitList
                     && arr_elem_type
                     && arr_elem_type->kind == TypeKind::Struct
                     && arr_elem_type->class_def) {
@@ -10240,8 +10386,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 // after left the converted prvalue's slot registered
                 // with the full-expression frame while the element
                 // owned the same object (`Q q{{1, 2}, 3}` double-freed).
-                auto val_ir = own_converted_aggregate_element(
-                    lower_expr(*el), arr_elem_type, *el);
+                if (!val_ir)
+                    val_ir = own_converted_aggregate_element(
+                        lower_expr(*el), arr_elem_type, *el);
                 if (!val_ir) return false;
                 auto assn = make_node(IrKind::Assign, *el);
                 assn->type = arr_elem_type;
@@ -10272,7 +10419,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (value_ast->kind == NodeKind::InitList
             && field_type
             && field_type->kind == TypeKind::Struct
-            && field_type->class_def) {
+            && field_type->class_def
+            && (value_ast->children.empty()
+                || !callable_select::is_initializer_list_type(field_type))) {
             if (list_init_needs_call(field_type->class_def,
                                      *value_ast)) {
                 if (!emit_member_ctor_call(block, field_type->class_def,
@@ -10307,9 +10456,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         // `lower_aggregate_element` and the ctor mem-init path.
         IrNodePtr value_ir;
         if (field_type && field_type->kind == TypeKind::Reference) {
-            value_ir = bind_ref(lower_expr(*value_ast), field_type,
-                                *value_ast, RefBind::Initialise,
-                                spelled_field_type(fa->class_ref, fa->field_index));
+            value_ir = bind_reference_member(*value_ast, field_type,
+                                             spelled_field_type(fa->class_ref, fa->field_index));
         } else if (value_ast->kind == NodeKind::InitList
                    && value_ast->children.empty()) {
             // #865, declaration half — an EMPTY `{}` element
@@ -10332,6 +10480,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // and keeps its Placeholder — a loud miss beats a wrong
             // value.
             value_ir = zero_init_const(field_type, *value_ast);
+        } else if (IrNodePtr list = lower_list_element(*value_ast, field_type)) {
+            value_ir = std::move(list);
         } else {
             // #1004 — a same-class glvalue / alias image element is
             // copy- or move-constructed into an unregistered slot whose
