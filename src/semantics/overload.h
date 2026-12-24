@@ -798,6 +798,12 @@ bool type_provably_ill_formed_under(const Node& pattern,
                                     const SubstitutionPackMap& pack_mapping,
                                     SymbolTable& st, const Scope* scope);
 
+// A type that the expression `e` names in a template argument, `is_same_v<iter_t<T>, int>`,
+// is provably ill-formed once the mapping is substituted.
+bool expression_names_ill_formed_type(const Node& e, const SubstitutionMap& mapping,
+                                      const SubstitutionPackMap& pack_mapping,
+                                      SymbolTable& st, const Scope* scope);
+
 // #2150 — [temp.deduct]/5,8: an UNNAMED defaulted type parameter — or
 // the explicit argument given in its slot — is substituted with
 // `mapping`; true when the result is provably ill-formed

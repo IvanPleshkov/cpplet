@@ -1,0 +1,83 @@
+// An alias template whose `decltype` has a call that no function takes is no type
+// ([temp.deduct.general]/8), and its names are looked up where the alias is written
+// ([temp.dep.candidate]): a type requirement on it fails, and so does an atom that has it
+// as an argument ([temp.constr.atomic]/3).
+namespace lib {
+template<class T> struct add_rref { using type = T&&; };
+template<class T> using add_rref_t = typename add_rref<T>::type;
+template<class T> add_rref_t<T> make() noexcept;
+
+struct begin_fn {
+    template<class T, unsigned long N> constexpr T* operator()(T (&a)[N]) const { return a; }
+    template<class T> requires requires(T& t) { t.begin(); }
+    constexpr auto operator()(T&& t) const { return t.begin(); }
+};
+struct three_fn { constexpr int* operator()(int (&a)[3]) const { return a; } };
+
+namespace deep {
+inline constexpr begin_fn begin{};
+inline constexpr three_fn three{};
+template<class T, unsigned long N> constexpr T* first(T (&a)[N]) { return a; }
+
+template<class T> using iterator_t = decltype(deep::begin(make<T&>()));
+template<class T> using object_t = decltype(begin(make<T&>()));
+template<class T> using three_t = decltype(three(make<T&>()));
+template<class T> using first_t = decltype(first(make<T&>()));
+template<class T> using reference_t = decltype(*make<iterator_t<T>&>());
+}
+}
+
+template<class T> concept has_iterator = requires { typename lib::deep::iterator_t<T>; };
+template<class T> concept has_object = requires { typename lib::deep::object_t<T>; };
+template<class T> concept has_three = requires { typename lib::deep::three_t<T>; };
+template<class T> concept has_first = requires { typename lib::deep::first_t<T>; };
+template<class T> concept has_reference = requires { typename lib::deep::reference_t<T>; };
+
+template<class F, class A> inline constexpr bool takes_v = requires(F f, A a) { f(static_cast<A>(a)); };
+template<class F, class A> struct takes { static constexpr bool value = takes_v<F, A>; };
+template<class F, class T> concept proj_v = takes_v<F&, lib::deep::reference_t<T>>;
+template<class F, class T> concept proj_s = takes<F&, lib::deep::reference_t<T>>::value;
+
+template<class T> concept is_plain = __is_same(lib::deep::iterator_t<T>, T);
+template<class T> concept is_int = !__is_same(lib::deep::iterator_t<T>, T);
+
+struct plain { int x; };
+struct range { int* begin(); };
+struct identity { template<class T> constexpr T&& operator()(T&& t) const { return static_cast<T&&>(t); } };
+
+// An array of two is no array of three.
+int size_of(int (&)[3]);
+void any_size_of(int (&)[]);
+template<class T> concept sized = requires(T& t) { size_of(t); };
+template<class T> concept any_size = requires(T& t) { any_size_of(t); };
+
+// `find(first, last, value)` is not `find(range, value, projection)`.
+template<class I> constexpr int find(I, I, const int&) { return 1; }
+template<class R, class T, class P> requires proj_v<P, R>
+constexpr int find(R&&, const T&, P) { return 2; }
+
+int main() {
+    if (has_iterator<plain>) return 50;
+    if (!has_iterator<range> || !has_iterator<int[2]>) return 51;
+    if (has_object<plain>) return 52;
+    if (!has_object<range> || !has_object<int[2]>) return 53;
+    if (has_three<plain> || has_three<int[2]>) return 54;
+    if (!has_three<int[3]>) return 55;
+    if (has_first<plain> || has_first<range>) return 56;
+    if (!has_first<int[2]>) return 57;
+    if (has_reference<plain>) return 58;
+    if (!has_reference<range>) return 59;
+    if (proj_v<identity, plain> || proj_v<int, range>) return 60;
+    if (!proj_v<identity, range>) return 61;
+    if (proj_s<identity, plain> || proj_s<int, range>) return 62;
+    if (!proj_s<identity, range>) return 63;
+    if (is_plain<plain> || is_plain<range>) return 64;
+    if (is_int<plain> || !is_int<range>) return 65;
+    plain p{1};
+    int a[3] = {1, 2, 3};
+    if (find(p, p, 2) != 1) return 66;
+    if (find(a, 2, identity{}) != 2) return 67;
+    if (sized<int[2]> || !sized<int[3]>) return 68;
+    if (!any_size<int[2]> || !any_size<int[]> || any_size<char[2]>) return 69;
+    return 42;
+}

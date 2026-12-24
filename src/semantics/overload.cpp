@@ -6955,8 +6955,11 @@ bool explicit_arg_names_type(const Node& arg) {
 // returns null whenever the underlying class instance is not yet
 // materialised — which at overload-ranking time is always. Null when
 // the head is not an alias template or the arguments do not bind.
+// The names of the body are looked up where the alias is written, and
+// `definition_scope` gets that scope.
 NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
-                                   const Scope* scope) {
+                                   const Scope* scope,
+                                   const Scope** definition_scope = nullptr) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
         || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
@@ -7059,6 +7062,8 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
     }
     SubstitutionResult sub = substitute(*wrapped->children[1], m, pm, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
+    if (d->owning_scope) bind_zero_arg_calls_at_definition(*sub.tree, d->owning_scope, st);
+    if (definition_scope) *definition_scope = d->owning_scope;
     return std::move(sub.tree);
 }
 
@@ -7959,13 +7964,18 @@ bool signature_type_prunes(const Node& t,
                 }
             }
             if (!sub.ok) return false;
-            NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope);
+            const Scope* alias_scope = nullptr;
+            NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope, &alias_scope);
             if (!unfolded) return class_constraints_fail(*sub.tree, st, scope);
             // The alias body may itself be a wrapped type or another
             // alias; recurse with an empty mapping (all substituted).
-            return signature_type_prunes(*unfolded, SubstitutionMap{},
-                                         SubstitutionPackMap{}, st, scope,
-                                         param_list);
+            const Scope* const saved_definition_scope = g_default_definition_scope;
+            if (alias_scope) g_default_definition_scope = alias_scope;
+            const bool prunes = signature_type_prunes(*unfolded, SubstitutionMap{},
+                                                      SubstitutionPackMap{}, st, scope,
+                                                      param_list);
+            g_default_definition_scope = saved_definition_scope;
+            return prunes;
         }
         default:
             return false;
@@ -7989,6 +7999,13 @@ bool type_provably_ill_formed_under(const Node& pattern,
                                     const SubstitutionPackMap& pack_mapping,
                                     SymbolTable& st, const Scope* scope) {
     return signature_type_prunes(pattern, mapping, pack_mapping, st, scope);
+}
+
+bool expression_names_ill_formed_type(const Node& e, const SubstitutionMap& mapping,
+                                      const SubstitutionPackMap& pack_mapping,
+                                      SymbolTable& st, const Scope* scope) {
+    return expression_argument_type_prunes(e, mapping, pack_mapping, st, scope,
+                                           /*param_list=*/nullptr, /*top=*/false);
 }
 
 // #2150 — [temp.deduct]/5: a default template argument that is USED
@@ -25974,9 +25991,47 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
         while (x->kind == NodeKind::ParenExpr && !x->children.empty() && x->children[0]) {
             x = x->children[0].get();
         }
+        const auto calls_a_spelled_type = [&] {
+            // `declval<int*&>()`: a function whose return type is written out.
+            if (x->kind != NodeKind::CallExpr || x->children.size() != 2 || !x->children[0]) return false;
+            const std::function<bool(const Node&)> names_a_placeholder = [&](const Node& n) {
+                return n.kind == NodeKind::DecltypeExpr
+                    || (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto)
+                    || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+                           return c && names_a_placeholder(*c);
+                       });
+            };
+            const auto spelled = [&](const Declaration* d) {
+                const Node* const r = d && d->kind == DeclKind::Function
+                    ? value_category::decl_return_slot(*d) : nullptr;
+                return r && !names_a_placeholder(*r);
+            };
+            if (x->resolved_decl) return spelled(x->resolved_decl);
+            CallCandidates cc;
+            return collect_call_candidates(st, *x->children[0], const_cast<Scope*>(scope),
+                                           *x->children[1], nullptr, cc)
+                && !cc.functions.empty()
+                && std::all_of(cc.functions.begin(), cc.functions.end(), spelled);
+        };
         const bool pointer_known = x->kind == NodeKind::NameRef
             || x->kind == NodeKind::MemberAccess || x->kind == NodeKind::UnaryOp
-            || x->kind == NodeKind::NamedCast;
+            || x->kind == NodeKind::NamedCast || calls_a_spelled_type();
+        // `int (&)[3]` and an `int[2]`; a bound that is left out takes any.
+        const auto bound = [](const Node& array) -> const Node* {
+            const Node* n = array.children.size() > 1 ? array.children[1].get() : nullptr;
+            return n && n->kind == NodeKind::IntegerLit ? n : nullptr;
+        };
+        if (a.core->kind == NodeKind::ArrayType) {
+            const Node* const pb = bound(*p.core);
+            const Node* const ab = bound(*a.core);
+            if (pb && ab && pb->int_value != ab->int_value) return true;
+            const RefCvShape pe = peel_ref_cv(*p.core->children[0]);
+            const RefCvShape ae = peel_ref_cv(*a.core->children[0]);
+            std::string sp, sa;
+            return pe.core && ae.core && builtin_is_arithmetic(*pe.core) && builtin_is_arithmetic(*ae.core)
+                && canonical::spell(*pe.core, sp, st.target_info())
+                && canonical::spell(*ae.core, sa, st.target_info()) && sp != sa;
+        }
         return (a.core->kind == NodeKind::PointerType && pointer_known)
             || a.core->kind == NodeKind::MemberPointerType
             || a.core->kind == NodeKind::FunctionType

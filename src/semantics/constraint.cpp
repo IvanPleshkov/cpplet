@@ -1544,6 +1544,9 @@ ConstraintResult eval_requires_expr(const Node& re,
             && (e.children[0]->kind == NodeKind::TemplateId
                 || e.children[0]->kind == NodeKind::QualifiedName)
             && !well_formed(*e.children[0])) return false;
+        // `make<it<T>&>()` with a template argument that is no type.
+        if (e.kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(e)
+            && type_provably_ill_formed(e, st, eval_scope)) return false;
         // An operator of a class is looked for in the complete class.
         if ((e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp
              || e.kind == NodeKind::BinaryOp || e.kind == NodeKind::SubscriptExpr)
@@ -4586,6 +4589,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                   is_and, mapping, pack_mapping, st, scope);
         }
     }
+    // A type that cannot be formed makes the atom invalid
+    // ([temp.constr.atomic]/3): `is_invocable_v<F, iter_t<int>>`,
+    // also behind a `!`.
+    if (expr.kind != NodeKind::RequiresExpr
+        && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
+        && expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope))
+        return {false, &expr, false};
     if (expr.kind == NodeKind::UnaryOp
         && expr.punct_id == PunctuatorId::LogicalNot
         && expr.children.size() == 1) {
