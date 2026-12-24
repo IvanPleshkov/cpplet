@@ -1,0 +1,35 @@
+// `S(3)` in `template<class T> struct A : T` constructs the class S, whatever members
+// the base T has ([temp.dep]/3).
+struct S { int k; S(int x) : k(x) {} operator int() const { return k; } };
+template <class T> struct Q { T k; Q(T x) : k(x) {} };
+struct Ag { int k; };
+using Al = S;
+struct P { int S(int x) { return x + 20; } int Q(int x) { return x + 20; } int Ag(int x) { return 1; } static int Al(int x) { return x + 30; } };
+template <class T> struct A : T {
+    int a() { return S(3); }
+    int b() { return S(3).k; }
+    int c() { return S{3}.k; }
+    int d() { return Q<int>(3).k; }
+    int e() { return Q(4).k; }
+    int f() { return Ag{5}.k; }
+    int g() { return Al(6); }
+    int h() { return this->S(1); }
+    int i() { return [] { return S(7).k; }(); }
+};
+template <class T> struct B : T { using T::S; int a() { return S(3); } };
+struct C : P { int a() { return S(3); } };
+int main() {
+  A<P> x;
+  if (x.a() != 3) return 50;
+  if (x.b() != 3) return 51;
+  if (x.c() != 3) return 52;
+  if (x.d() != 3) return 53;
+  if (x.e() != 4) return 54;
+  if (x.f() != 5) return 55;
+  if (x.g() != 6) return 56;
+  if (x.h() != 21) return 57;
+  if (x.i() != 7) return 58;
+  if (B<P>{}.a() != 23) return 59;
+  if (C{}.a() != 23) return 60;
+  return 42;
+}

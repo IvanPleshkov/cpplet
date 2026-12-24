@@ -1891,6 +1891,10 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         // stripped is stamped on the node the qualifier introduced —
         // the callee itself for a `::ns::h()` QualifiedName, the leaf
         // when the callee IS the name.
+        // `S(3)` of a class `S` in `template<class T> struct A : T`: a member `S`
+        // of the dependent base is not visible ([temp.dep]/3).
+        req.definition_context = callee.kind == NodeKind::NameRef && resolved
+            && (resolved->kind == DeclKind::Type || resolved->kind == DeclKind::TypeAlias);
         apply_global_qualifier(st_, callee, req);
         apply_global_qualifier(st_, *name_node, req);
         LookupResult res = lookup_declared_before(st_, req, name_node->tu_order);   // #2612
