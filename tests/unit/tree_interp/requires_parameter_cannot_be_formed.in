@@ -1,0 +1,16 @@
+// A requires-expression whose parameter type cannot be formed is false
+// ([expr.prim.req.general]/5).
+template<class T> concept Ref = requires(T& t) { 1; };
+template<class T> concept Val = requires(T t) { 1; };
+template<class T> concept Ptr = requires(T* t) { 1; };
+template<class T> concept Member = requires(typename T::type t) { 1; };
+template<class T> concept Fn = requires(T (*t)(int)) { 1; };
+struct S { using type = int; };
+int main() {
+    if (!Ref<int> || !Ref<int&> || Ref<void> || Ref<const void>) return 50;
+    if (!Val<int> || Val<void> || Val<const void>) return 51;
+    if (!Ptr<int> || !Ptr<void> || Ptr<int&>) return 52;
+    if (!Member<S> || Member<int>) return 53;
+    if (!Fn<int> || !Fn<void> || Fn<int[2]>) return 54;
+    return 42;
+}

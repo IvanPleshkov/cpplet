@@ -1008,7 +1008,32 @@ Scope* synthesise_req_param_scope(const Node& re,
     // (`Paren{BinaryOp(&|&&|*, T, t)}`) into the canonical ParamList
     // above (`requires-expr`, wave d08), so the `&`/`&&`-only
     // recognition this function used to carry for it is gone.
-    return nullptr;
+    return synth;
+}
+
+bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMap& mapping,
+                                            const SubstitutionPackMap& pack_mapping,
+                                            SymbolTable& st, const Scope* scope) {
+    if (re.children.size() < 2 || !re.children[0]
+        || re.children[0]->kind != NodeKind::ParenGroup || re.children[0]->children.empty()
+        || re.children[0]->children[0]->kind != NodeKind::ParamList) return false;
+    const auto is_void = [](const Node* n) {
+        while (n && n->kind == NodeKind::QualifiedType)
+            n = n->children.empty() ? nullptr : n->children[0].get();
+        return n && n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Void;
+    };
+    for (const NodePtr& p : re.children[0]->children[0]->children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
+            || !p->children[0]) continue;
+        const Node& type = *p->children[0];
+        if (type_provably_ill_formed_under(type, mapping, pack_mapping, st, scope)) return true;
+        // `T t` with `T = void`; `(void)` itself declares no parameter.
+        if (type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedType) {
+            SubstitutionResult sub = substitute(type, mapping, pack_mapping, st.target_info());
+            if (!is_void(&type) && sub.ok && is_void(sub.tree.get())) return true;
+        }
+    }
+    return false;
 }
 
 // `{ expr } -> Concept[<args...>];` — verify the expression's
@@ -1274,6 +1299,11 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
+    // A parameter whose type cannot be formed makes the expression false
+    // ([expr.prim.req.general]/5): `T& a` with `T = void`.
+    if (requires_parameter_provably_ill_formed(re, mapping, pack_mapping, st, scope)) {
+        return {false, &re};
+    }
     Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
                                                       st, scope);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
