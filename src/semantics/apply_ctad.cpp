@@ -34,19 +34,16 @@ bool names_undeduced_class(const Node& n, const Scope* scope) {
     const Declaration* primary = resolved_class_template_primary(n);
     return primary && !names_injected_class(n, primary, scope);
 }
-bool holds_undeduced_class(const Node& expr, const Scope* scope) {
-    if (expr.kind == NodeKind::LambdaExpr) return false;
-    if (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]
-        && names_undeduced_class(*expr.children[0], scope))
-        return true;
-    for (const auto& c : expr.children)
-        if (c && holds_undeduced_class(*c, scope)) return true;
-    return false;
-}
-bool has_dependent_name(const Node& type) {
-    if (type.kind == NodeKind::NameRef && type.is_dependent) return true;
+// `R<I>` for `mk(b.f())` whose argument has no type yet names a parameter of `mk`.
+bool names_a_parameter_of_another_template(const Node& type, const Scope* scope) {
+    if (type.kind == NodeKind::NameRef && type.is_dependent) {
+        const Declaration* seen = nullptr;
+        for (const Scope* s = scope; s && !seen; s = s->parent)
+            if (const auto* hits = s->find_direct(type.text); hits && !hits->empty()) seen = hits->front();
+        return !seen || (type.resolved_decl && type.resolved_decl != seen);
+    }
     for (const auto& c : type.children)
-        if (c && has_dependent_name(*c)) return true;
+        if (c && names_a_parameter_of_another_template(*c, scope)) return true;
     return false;
 }
 // `vt<T>` of a variable template in the body of a template stands for its own type.
@@ -57,23 +54,53 @@ bool names_variable_template(const Node& type) {
         head = head->children.back().get();
     return head->resolved_decl && head->resolved_decl->kind == DeclKind::Variable;
 }
-NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope) {
+// `T`, `typename X<T>::type`, `decltype(e)`: a reference in some instances. Only there an
+// argument of this type has the type of the expression.
+bool may_be_a_reference_in_an_instance(const Node& type) {
+    const Node* head = &type;
+    if (type.kind == NodeKind::TemplateId && !type.children.empty() && type.children[0]) {
+        head = type.children[0].get();
+        if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+            head = head->children.back().get();
+        const Declaration* const d = head->resolved_decl;
+        if (!d || !d->ast_node || d->ast_node->kind != NodeKind::UsingAliasDecl) return false;
+    } else if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName
+               && type.kind != NodeKind::DecltypeExpr) {
+        return false;
+    }
+    return tree_has_dependent_name_ref(type);
+}
+// The type of the argument `arg`, no reference ([expr.type]/1), and whether it is an lvalue.
+NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope, bool* lvalue = nullptr) {
     UnevaluatedOperandScope typing(scope);
     NodePtr type = infer_operand_type(arg, st, scope);
     // `Box{…}` whose own arguments are not deduced yet has no type, and
-    // `Box{…}.get()` has one in terms of the template's parameters.
+    // `Box{…}.get()` has one in terms of the parameters of `Box`.
     const Node* named = type.get();
     while (named && (named->kind == NodeKind::ReferenceType || named->kind == NodeKind::QualifiedType)
            && !named->children.empty())
         named = named->children[0].get();
     if (named && (names_undeduced_class(*named, scope)
-                  || (has_dependent_name(*named) && holds_undeduced_class(arg, scope))
-                  || names_variable_template(*named) || type_contains_auto_anchor(*named)))
+                  || names_a_parameter_of_another_template(*named, scope)
+                  || names_variable_template(*named) || type_contains_auto_anchor(*named)
+                  || may_be_a_reference_in_an_instance(*named)))
         return nullptr;
-    return type;
+    if (type && lvalue) *lvalue = arg_is_lvalue_for_deduction(arg, *type, st, scope);
+    if (!type) return nullptr;
+    if (type->kind == NodeKind::DecltypeExpr)
+        if (NodePtr answer = infer_decltype_type(*type, st, scope, st.instance_registry())) type = std::move(answer);
+    // Its referent, also where a name stands for the reference: `R r = x;`, `using R = int&;`.
+    if (type->kind != NodeKind::ReferenceType) {
+        auto reference = std::make_unique<Node>();
+        reference->kind = NodeKind::ReferenceType;
+        reference->punct_id = PunctuatorId::Amp;
+        reference->children.push_back(std::move(type));
+        type = std::move(reference);
+    }
+    if (NodePtr collapsed = collapsed_reference_argument(*type, st, scope)) type = std::move(collapsed);
+    return std::move(type->children[0]);
 }
 
-// Find the first child of `n` with the given kind.
 // [temp.deduct.call]/2.3 — a parameter by value: the argument's top-level
 // cv is no part of the type it is deduced from.
 const Node& argument_for(const Node& param_type, const Node& arg_type) {
@@ -84,6 +111,58 @@ const Node& argument_for(const Node& param_type, const Node& arg_type) {
     return *from;
 }
 
+using NameSet = std::unordered_set<std::string_view>;
+
+// Deduces `names` from the parameter `param` of a guide and the argument `arg`. A `T&&`
+// takes an lvalue as `T = A&` only for a parameter of the guide's own, `own`: that of the
+// class makes no forwarding reference ([temp.deduct.call]/3), and binds no lvalue.
+bool deduce_parameter(const Node& param, const Node& arg, const NameSet& names, const NameSet& own,
+                      SubstitutionMap& mapping, std::vector<NodePtr>& owned, SymbolTable& st, const Scope* scope) {
+    // `"abc"` at `const C (&)[N]` is an array: a reference takes it undecayed (/2).
+    NodePtr type = undecayed_string_literal_arg(arg, param);
+    bool lvalue = false;
+    if (!type) type = ctad_argument_type(arg, st, scope, &lvalue);
+    if (!type) return false;
+    if (lvalue) {
+        std::vector<NodePtr> storage;
+        const ReferenceParamKind kind = classify_reference_param(param, own, storage, nullptr);
+        lvalue = kind == ReferenceParamKind::Forwarding;
+        if (!lvalue && type->kind != NodeKind::FunctionType
+            && (kind == ReferenceParamKind::RValue
+                || classify_reference_param(param, names, storage, nullptr) == ReferenceParamKind::Forwarding))
+            return false;
+    }
+    owned.push_back(std::move(type));
+    return deduce_pattern_public(param, argument_for(param, *owned.back()), names, mapping, owned,
+                                 st.target_info(), /*strict_partial_spec=*/false, nullptr, lvalue);
+}
+
+// Deduces the pack `name` from the arguments after the first `before` ones, each of them
+// matched with `pattern`: `Ts`, `Ts&&`, `const Ts&`, `Box<Ts>`.
+bool deduce_pack(const Node& pattern, std::string_view name, const Node& args_holder, std::size_t before,
+                 const NameSet& own, const SubstitutionMap& mapping, SubstitutionPackMap& packs,
+                 std::vector<NodePtr>& owned, SymbolTable& st, const Scope* scope) {
+    std::vector<const Node*> elements;
+    std::size_t at = 0;
+    for (const auto& arg : args_holder.children) {
+        if (!arg || at++ < before) continue;
+        SubstitutionMap one = mapping;
+        one.erase(name);
+        if (!deduce_parameter(pattern, *arg, {name}, own.count(name) ? NameSet{name} : NameSet{}, one, owned, st, scope)
+            || !one.count(name)) return false;
+        elements.push_back(one[name]);
+    }
+    packs[name] = std::move(elements);
+    return true;
+}
+
+bool names_parameter(const Node& n, std::string_view name) {
+    return (n.kind == NodeKind::NameRef && n.text == name)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_parameter(*c, name); });
+}
+
+// Find the first child of `n` with the given kind.
 const Node* first_child_of_kind(const Node& n, NodeKind k) {
     for (const auto& c : n.children) {
         if (c && c->kind == k) return c.get();
@@ -656,8 +735,7 @@ NodePtr try_apply_guide(SymbolTable& st,
         const Node* p = gparams.children[i].get();
         if (!p) continue;
         const Node* ty = guide_param_type(*p);
-        if (p->is_pack && ty && ty->kind == NodeKind::NameRef
-            && ty->text == pack_param) {
+        if (p->is_pack && ty && !pack_param.empty() && names_parameter(*ty, pack_param)) {
             pack_idx = static_cast<int>(i);
         }
     }
@@ -725,41 +803,12 @@ NodePtr try_apply_guide(SymbolTable& st,
         // — the arity gate above already refused an omitted REQUIRED
         // one). It deduces nothing; stop the sweep. #1225.
         if (!arg) break;
-        // [temp.deduct.call]/2 — array-to-pointer decay is suppressed
-        // at a REFERENCE parameter, so `"abc"` against `const C (&)[N]`
-        // has type `const char[4]`, not `infer_type`'s decayed
-        // `const char*`. The function-template path makes exactly this
-        // adjustment before deducing (deduce.cpp
-        // `adjust_arg_for_param`); a guide's parameter is the same kind
-        // of parameter, so it goes through the SAME predicate instead
-        // of a hand-rolled twin (#1191).
-        NodePtr arg_type = undecayed_string_literal_arg(*arg, *gparam);
-        if (!arg_type) arg_type = ctad_argument_type(*arg, st, scope);
-        if (!arg_type) return nullptr;
-        owned.push_back(std::move(arg_type));
-        if (!deduce_pattern_public(*gparam, argument_for(*gparam, *owned.back()),
-                                     param_names, mapping, owned, st.target_info(),
-                                     /*strict_partial_spec=*/false)) {
-            return nullptr;
-        }
+        if (!deduce_parameter(*gparam, *arg, param_names, param_names, mapping, owned, st, scope)) return nullptr;
         ++k;
     }
     // Pack absorbs the tail.
-    if (has_pack) {
-        std::vector<const Node*> pack_elements;
-        std::size_t cur = 0;
-        for (const auto& c : args_holder.children) {
-            if (!c) continue;
-            if (cur >= k) {
-                NodePtr arg_type = ctad_argument_type(*c, st, scope);
-                if (!arg_type) return nullptr;
-                pack_elements.push_back(arg_type.get());
-                owned.push_back(std::move(arg_type));
-            }
-            ++cur;
-        }
-        pack_mapping[pack_param] = std::move(pack_elements);
-    }
+    if (has_pack && !deduce_pack(*guide_param_type(*gparams.children[pack_idx]), pack_param, args_holder, k,
+                                 param_names, mapping, pack_mapping, owned, st, scope)) return nullptr;
 
     // A guide template parameter that nothing deduced takes its own
     // DEFAULT template-argument, substituted with what the call DID
@@ -866,6 +915,7 @@ NodePtr synth_init_list_type(SymbolTable& st, const Scope* scope,
         if (!c) continue;
         NodePtr elem_t = ctad_argument_type(*c, st, scope);
         if (!elem_t) return nullptr;
+        elem_t = deep_copy(*ast_helpers::peel_cv(elem_t.get()));
         auto head = std::make_unique<Node>();
         head->kind = NodeKind::NameRef;
         head->text = "initializer_list";
@@ -1007,6 +1057,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         // `(int, double)` and bind both T and U. After deduction we
         // only check that every CLASS param is bound.
         std::unordered_set<std::string_view> param_names = class_param_names;
+        NameSet own_names;   // those of the constructor
         std::string_view ctor_pack_param;
         if (ctor_decl->is_template && ctor_decl->template_decl_node) {
             const Node& ctor_td = *ctor_decl->template_decl_node;
@@ -1022,6 +1073,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                         ctor_pack_param = nm->text;
                     }
                     param_names.insert(nm->text);
+                    own_names.insert(nm->text);
                 }
                 if (multi_pack) continue;
             }
@@ -1159,12 +1211,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                     ++cur;
                 }
                 if (!arg) { ok = false; break; }
-                NodePtr arg_type = ctad_argument_type(*arg, st, scope);
-                if (!arg_type) { ok = false; break; }
-                owned.push_back(std::move(arg_type));
-                if (!deduce_pattern_public(param_type, argument_for(param_type, *owned.back()),
-                                              param_names, mapping, owned, st.target_info(),
-                                              /*strict_partial_spec=*/false)) {
+                if (!deduce_parameter(param_type, *arg, param_names, own_names, mapping, owned, st, scope)) {
                     ok = false;
                     break;
                 }
@@ -1185,59 +1232,14 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 // `PackExpansion` wrapper for anonymous `Ts...`).
                 // The bound name is `Ts` itself — match against the
                 // class- or ctor-pack name we collected earlier.
+                // `Ts&...`, `const Ts&...`, `Box<Ts>...`: each argument is
+                // matched with the pattern.
                 std::string_view pack_name;
-                const bool bare = pack_type_pattern->kind == NodeKind::NameRef;
-                if (bare) {
-                    pack_name = pack_type_pattern->text;
-                } else {
-                    // `Ts&...`, `const Ts&...`, `Box<Ts>...`: each argument
-                    // is matched with the pattern.
-                    const std::function<void(const Node&)> find = [&](const Node& n) {
-                        if (n.kind == NodeKind::NameRef
-                            && (n.text == class_pack_param || n.text == ctor_pack_param))
-                            pack_name = n.text;
-                        for (const auto& c : n.children) if (c) find(*c);
-                    };
-                    find(*pack_type_pattern);
-                }
-                // Validate the name matches a known pack template
-                // param. If not, this guide isn't a simple pack
-                // shape we can model.
-                if (pack_name.empty()
-                    || (pack_name != class_pack_param
-                         && pack_name != ctor_pack_param)) {
-                    ok = false;
-                } else {
-                    std::vector<const Node*> pack_elements;
-                    std::size_t cur = 0;
-                    for (const auto& c : args_holder.children) {
-                        if (!c) continue;
-                        if (cur >= k) {
-                            NodePtr arg_type =
-                                ctad_argument_type(*c, st, scope);
-                            if (!arg_type) { ok = false; break; }
-                            const Node* element = arg_type.get();
-                            owned.push_back(std::move(arg_type));
-                            if (!bare) {
-                                auto one = mapping;
-                                one.erase(pack_name);
-                                if (!deduce_pattern_public(*pack_type_pattern, *element, {pack_name},
-                                                           one, owned, st.target_info(),
-                                                           /*strict_partial_spec=*/false)
-                                    || !one.count(pack_name)) {
-                                    ok = false;
-                                    break;
-                                }
-                                element = one[pack_name];
-                            }
-                            pack_elements.push_back(element);
-                        }
-                        ++cur;
-                    }
-                    if (ok) {
-                        pack_mapping[pack_name] = std::move(pack_elements);
-                    }
-                }
+                for (const std::string_view name : {class_pack_param, ctor_pack_param})
+                    if (!name.empty() && names_parameter(*pack_type_pattern, name)) pack_name = name;
+                ok = !pack_name.empty()
+                    && deduce_pack(*pack_type_pattern, pack_name, args_holder, k, own_names, mapping,
+                                   pack_mapping, owned, st, scope);
             }
         }
         if (!ok) continue;
@@ -1389,12 +1391,6 @@ NodePtr try_copy_deduction_candidate(SymbolTable& st, const Scope* scope,
         }
         if (head_name.empty() || head_name != primary.name) return nullptr;
     }
-    // A dependent argument list (inside an uninstantiated template
-    // body) isn't a deduction we can commit to here.
-    for (const auto& a : tid->children[1]->children) {
-        if (a && a->is_dependent) return nullptr;
-    }
-
     auto new_head = std::make_unique<Node>();
     new_head->kind = NodeKind::NameRef;
     new_head->text = primary.name;
@@ -1476,14 +1472,7 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
             ++cur;
         }
         if (!arg) return nullptr;
-        NodePtr arg_type = ctad_argument_type(*arg, st, scope);
-        if (!arg_type) return nullptr;
-        owned.push_back(std::move(arg_type));
-        if (!deduce_pattern_public(*ft, *owned.back(),
-                                     param_names, mapping, owned, st.target_info(),
-                                     /*strict_partial_spec=*/false)) {
-            return nullptr;
-        }
+        if (!deduce_parameter(*ft, *arg, param_names, {}, mapping, owned, st, scope)) return nullptr;
         ++k;
     }
     // All class-template params must bind.
@@ -1672,6 +1661,7 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
         if (!args_holder.children[0]) return nullptr;
         NodePtr t_arg = ctad_argument_type(*args_holder.children[0], st, scope);
         if (!t_arg) return nullptr;
+        t_arg = deep_copy(*ast_helpers::peel_cv(t_arg.get()));
         auto n_arg = std::make_unique<Node>();
         n_arg->kind = NodeKind::IntegerLit;
         n_arg->int_value = static_cast<std::int64_t>(args_holder.children.size());

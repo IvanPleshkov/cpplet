@@ -1,0 +1,99 @@
+// The type of an argument that class template arguments are deduced from is that of an
+// expression, no reference ([expr.type]/1, [temp.deduct.call]/2): `B b(r)` with `int& r`
+// is `B<int>`. An lvalue makes `T = A&` for a forwarding reference of a guide, and a
+// `T&&` with the parameter of the class is none (/3).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct Box {
+    T v;
+    Box(T v) : v(v) {}
+};
+template <class T> struct Agg {
+    T a;
+    T b;
+};
+template <class... T> struct Tup {
+    Tup(T...) {}
+};
+template <class T, int N> struct Arr { T t[N]; };
+template <class T, class... U> Arr(T, U...) -> Arr<T, 1 + sizeof...(U)>;
+template <class T> struct Ref {
+    T* p;
+    Ref(T& t) : p(&t) {}
+};
+template <class T> struct Fwd {
+    template <class U> Fwd(U&&) {}
+};
+template <class T> Fwd(T&&) -> Fwd<T>;
+template <class... T> struct FwdAll {
+    template <class... U> FwdAll(U&&...) {}
+};
+template <class... T> FwdAll(T&&...) -> FwdAll<T...>;
+template <class T> struct Two {
+    int which;
+    Two(T&&) : which(1) {}
+    Two(const T&) : which(2) {}
+};
+template <class T> struct Span {
+    int n;
+    template <int N> Span(T (&)[N]) : n(N) {}
+};
+struct S {
+    int m = 3;
+    int& r = m;
+};
+
+template <class T> int by_reference(const T& t) {
+    Box a(t);
+    Box b{t};
+    Box c = t;
+    a.v++;
+    return same<decltype(a), Box<T>> && same<decltype(b), Box<T>> && same<decltype(c), Box<T>> && a.v == t + 1;
+}
+template <class T> bool forwarded(T&& t) {
+    Box b(t);
+    return same<decltype(b), Box<int>>;
+}
+
+int main() {
+    int k = 4;
+    int& r = k;
+    const int& c = k;
+    int&& x = static_cast<int&&>(k);
+    Box b1(r), b2{c}, b3(x);
+    static_assert(same<decltype(b1), Box<int>> && same<decltype(b2), Box<int>> && same<decltype(b3), Box<int>>);
+    b1.v++;
+    if (k != 4 || b1.v != 5) return 50;
+    Agg a{r, 5};
+    static_assert(same<decltype(a), Agg<int>>);
+    Tup t(r, c, 5);
+    static_assert(same<decltype(t), Tup<int, int, int>>);
+    Arr n{r, 5, r};
+    Arr m{c};
+    static_assert(same<decltype(n), Arr<int, 3>> && same<decltype(m), Arr<int, 1>>);
+    Ref p(r);
+    Ref q(c);
+    static_assert(same<decltype(p), Ref<int>> && same<decltype(q), Ref<const int>>);
+    if (p.p != &k || q.p != &k) return 51;
+    Fwd f1(k);
+    Fwd f2(r);
+    Fwd f3(5);
+    Fwd f4(c);
+    static_assert(same<decltype(f1), Fwd<int&>> && same<decltype(f2), Fwd<int&>>);
+    static_assert(same<decltype(f3), Fwd<int>> && same<decltype(f4), Fwd<const int&>>);
+    FwdAll fa(r, c, 5);
+    static_assert(same<decltype(fa), FwdAll<int&, const int&, int>>);
+    Two w1(k), w2(5);
+    static_assert(same<decltype(w1), Two<int>>);
+    if (w1.which != 2 || w2.which != 1) return 52;
+    int (&ar)[2] = *new int[1][2];
+    if (Span(ar).n != 2) return 53;
+    S s;
+    const S& cs = s;
+    Box sr(s.r), sm(cs.m);
+    static_assert(same<decltype(sr), Box<int>> && same<decltype(sm), Box<int>>);
+    if (!by_reference(3) || !by_reference('a')) return 54;
+    if (!forwarded(k) || !forwarded(3)) return 55;
+    return 42;
+}

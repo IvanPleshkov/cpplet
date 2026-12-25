@@ -408,6 +408,8 @@ NamedReferent classify_named_referent(const Node& n, const Node** next) {
     return NamedReferent::Alias;
 }
 
+}  // namespace
+
 // w59-r3/r4 (#1515) — THE reference-parameter classifier: what a
 // parameter declared `X&&` IS after alias expansion and reference
 // collapsing ([dcl.ref]/6: `&` + anything -> `&`, `&&` + `&&` -> `&&`).
@@ -514,6 +516,8 @@ ReferenceParamKind classify_reference_param(
     }
     return ReferenceParamKind::Unknown;
 }
+
+namespace {
 
 // Bounded to a small step count to defend against malformed AST
 // cycles. Template-aliases (`template<T> using foo = bar<T>;`) are
@@ -2937,10 +2941,10 @@ ReadThroughCaptures::~ReadThroughCaptures() { --t_read_through_captures; }
 // value_type&;`), not a written `T&` — so `isref(v.back())` deduced
 // `T = int` instead of `int&` once the call was pinned (the unpinned
 // arm splices the alias chain and answered `int&`).
-static bool arg_is_lvalue_for_deduction(const Node& arg,
-                                        const Node& inferred,
-                                        SymbolTable& st,
-                                        const Scope* scope) {
+bool arg_is_lvalue_for_deduction(const Node& arg,
+                                 const Node& inferred,
+                                 SymbolTable& st,
+                                 const Scope* scope) {
     // #2913 — a data member of an xvalue / prvalue object, or an element
     // of such an array member, is an XVALUE ([expr.ref]/6.2,
     // [expr.sub]/2), which the shape rule below reads as an lvalue (it
@@ -16368,10 +16372,11 @@ bool deduce_pattern_public(
     std::vector<NodePtr>& owned_storage,
     const target::TargetInfo& ti,
     bool strict_partial_spec,
-    SubstitutionPackMap* out_pack_mapping) {
+    SubstitutionPackMap* out_pack_mapping,
+    bool arg_is_lvalue) {
     return deduce_pattern(pattern, arg, type_param_names,
                            out_mapping, owned_storage, ti,
-                           /*arg_is_lvalue=*/false,
+                           arg_is_lvalue,
                            strict_partial_spec,
                            /*under_reference=*/false,
                            out_pack_mapping);

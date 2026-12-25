@@ -622,6 +622,11 @@ enum class ReferenceParamKind { NotReference, LValue, RValue, Forwarding,
                                 Unknown };
 ReferenceParamKind reference_param_kind(const Node* template_decl,
                                         const Node& param_type);
+// The same for the template whose parameters are `type_param_names`; `*fwd_param` is the
+// name of the one that a forwarding reference refers to, maybe a node of `storage`.
+ReferenceParamKind classify_reference_param(const Node& param_type,
+                                            const std::unordered_set<std::string_view>& type_param_names,
+                                            std::vector<NodePtr>& storage, const Node** fwd_param);
 
 // Try to deduce a SubstitutionMap for `template_decl` from the
 // argument list of a CallExpr. `call_args` is the `ArgList` child of
@@ -809,7 +814,12 @@ bool deduce_pattern_public(
     SubstitutionMap& out_mapping,
     std::vector<NodePtr>& owned_storage, const target::TargetInfo& ti,
     bool strict_partial_spec = false,
-    SubstitutionPackMap* out_pack_mapping = nullptr);
+    SubstitutionPackMap* out_pack_mapping = nullptr,
+    // The argument is an lvalue: a forwarding reference takes `A&` ([temp.deduct.call]/3).
+    bool arg_is_lvalue = false);
+
+// Is the call argument `arg`, whose inferred type is `inferred`, an lvalue?
+bool arg_is_lvalue_for_deduction(const Node& arg, const Node& inferred, SymbolTable& st, const Scope* scope);
 
 // Conversion-function template ordering uses the return type ([temp.deduct.partial]/3.2).
 bool conversion_template_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti);
