@@ -81,6 +81,61 @@ RuleResult rescue_function_param_slots(Node& p, std::size_t i,
     return {1, std::move(out)};
 }
 
+// `X()`, which `func-pointer-param` has read as a parameter of function type.
+bool is_empty_call_param(const Node& n) {
+    const Node* const ptr = n.kind == NodeKind::ParamDecl && n.children.size() == 1 ? n.children[0].get() : nullptr;
+    const Node* const fn = ptr && ptr->kind == NodeKind::PointerType && ptr->children.size() == 1
+        ? ptr->children[0].get() : nullptr;
+    return fn && fn->kind == NodeKind::FunctionType && fn->children.size() == 2 && fn->children[0]
+        && fn->children[1] && fn->children[1]->kind == NodeKind::ParamList && fn->children[1]->children.empty();
+}
+
+// `U c(X(k), k);` at namespace scope declares an object when `k` is a variable and a
+// function when it is a type ([dcl.ambig.res]/1). `param-list` leaves a list with a call or
+// another expression in it alone; it is an initializer here, and the scope builder, which
+// can look the names up, makes a function of it where each entry can be a parameter.
+RuleResult take_initializer_list(Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody) return {};
+    Node& group = *p.children[i];
+    const Node* const after = peek(p, i, 1);
+    if (!group.is_pack || (!is_punct(after, PunctuatorId::Semicolon) && !is_punct(after, PunctuatorId::Comma)))
+        return {};
+    bool has_expression = false;
+    std::vector<NodePtr*> entries;
+    for (std::size_t k = 0; k < group.children.size(); ++k) {
+        NodePtr& c = group.children[k];
+        if (!c) return {};
+        if (k % 2 == 1) {
+            if (!is_punct(c.get(), PunctuatorId::Comma)) return {};
+            continue;
+        }
+        entries.push_back(&c);
+        if (is_empty_call_param(*c)) continue;
+        if (is_type_kind(c->kind)) {
+            if (c->kind == NodeKind::PackExpansion) return {};
+            continue;
+        }
+        if (!is_expr_kind(c->kind) || c->kind == NodeKind::InitList || c->kind == NodeKind::DesignatedInit) return {};
+        has_expression = true;
+    }
+    if (!has_expression || group.children.size() % 2 == 0 || entries.size() < 2) return {};
+    auto list = fresh(NodeKind::ArgList, group, group);
+    for (NodePtr* const e : entries) {
+        if (!is_empty_call_param(**e)) {
+            list->children.push_back(std::move(*e));
+            continue;
+        }
+        auto call = fresh(NodeKind::CallExpr, **e, **e);
+        call->children.push_back(std::move((*e)->children[0]->children[0]->children[0]));
+        call->children.push_back(fresh(NodeKind::ArgList, **e, **e));
+        list->children.push_back(std::move(call));
+    }
+    auto rep = fresh(NodeKind::ParenGroup, group, group);
+    rep->is_pack = true;
+    rep->children.push_back(std::move(list));
+    return {1, std::move(rep)};
+}
+
 // Rescue single-param function-declaration shapes that the slice-1
 // reference / pointer type rules can't disambiguate from arithmetic.
 //
@@ -219,7 +274,8 @@ public:
             return {1, std::move(pg)};
         }
         if (pe->kind == NodeKind::ParenGroup) {
-            return rescue_function_param_slots(p, i, ctor_shape, guide_shape);
+            RuleResult slots = rescue_function_param_slots(p, i, ctor_shape, guide_shape);
+            return slots.replacement || !type ? std::move(slots) : take_initializer_list(p, i);
         }
         if (pe->kind != NodeKind::ParenExpr) return {};
         if (pe->children.size() != 1) return {};

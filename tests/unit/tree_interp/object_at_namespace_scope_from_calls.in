@@ -1,0 +1,107 @@
+// [dcl.ambig.res]/1: at namespace scope `U c(X(k), k);` declares an object when `k` is a
+// variable, and a function when each entry can be a parameter.
+struct X {
+    int v;
+    X() : v(7) {}
+    X(int a) : v(a) {}
+};
+template <class T> struct Y {
+    T v;
+    Y() : v(8) {}
+    explicit Y(T a) : v(a + 1) {}
+};
+struct U {
+    int h;
+    U(X a) : h(a.v) {}
+    U(X a, X b) : h(a.v * 10 + b.v) {}
+    U(X a, X b, X c) : h(a.v * 100 + b.v * 10 + c.v) {}
+    U(Y<int> a, X b) : h(a.v * 100 + b.v) {}
+};
+
+int k = 3;
+int w[2] = {4, 5};
+int f() { return 1; }
+int f(int a) { return a + 1; }
+template <class T> T h(T a) { return a; }
+
+U a1(X(), 2);
+U a2(X(), k);
+U a3(f(), k);
+U a4(f());
+U a5(f(), f());
+U a6(f(k), k);
+U a7(f(k), f(f(k)));
+U a8(X(k), k);
+U a9(k, w[1]);
+U a10(Y<int>(), 2);
+U a11(Y<int>(k), w[f()]);
+U a12(h<int>(k), h(2));
+U a13(X(), X{});
+U a14(X(), X(2), k);
+static const U a15(f(k), k), a16(X(), +k);
+
+namespace n {
+int m = 6;
+U b1(X(m), m);
+struct S {
+    static int f(int a) { return a; }
+    static U u;
+};
+U S::u(f(m), m);                              // `S::f`
+}  // namespace n
+U b2(n::S::f(n::m), n::m);
+
+template <class T> struct W { static U u; };
+template <class T> U W<T>::u(X(), sizeof(T) == 4);
+template <class T> U vt(X(), T(2));
+
+// Functions.
+U c1(X(), X());                               // two pointers to functions
+U c1(X (*a)(), X (*b)()) { return U(a(), b()); }
+int c2(X(a), X(b));
+int c2(X a, X b) { return a.v - b.v; }
+int c3(X(&a), X(*b), int);
+int c3(X& a, X* b, int c) { return a.v + b->v + c; }
+int c4(X(X, X), int);
+int c4(X (*g)(X, X), int c) { return g(c, 1).v; }
+int c5(X(a)[2], X);
+int c5(X* a, X b) { return a[1].v + b.v; }
+int c6(X[2], X(b));
+int c6(X* a, X b) { return a[0].v + b.v; }
+template <class T> int c7(T(a), T(b));
+template <class T> int c7(T a, T b) { return a * b; }
+template <class T> int c8(T(a), T[2]);
+template <class T> int c8(T a, T* b) { return a * b[1]; }
+
+X seven() { return X(); }
+X minus(X a, X b) { return a.v - b.v; }
+
+int main() {
+    if (a1.h != 72) return 50;
+    if (a2.h != 73) return 51;
+    if (a3.h != 13) return 52;
+    if (a4.h != 1) return 53;
+    if (a5.h != 11) return 54;
+    if (a6.h != 43) return 55;
+    if (a7.h != 45) return 56;
+    if (a8.h != 33) return 57;
+    if (a9.h != 35) return 58;
+    if (a10.h != 802) return 59;
+    if (a11.h != 405) return 60;
+    if (a12.h != 32) return 61;
+    if (a13.h != 77) return 62;
+    if (a14.h != 723) return 63;
+    if (a15.h != 43 || a16.h != 73) return 64;
+    if (n::b1.h != 66 || n::S::u.h != 66 || b2.h != 66) return 65;
+    if (W<int>::u.h != 71 || W<char>::u.h != 70 || vt<int>.h != 72) return 66;
+    if (c1(seven, seven).h != 77) return 67;
+    if (c2(9, 4) != 5) return 68;
+    X x[2] = {X(1), X(2)};
+    if (c3(x[0], x + 1, 3) != 6) return 69;
+    if (c4(minus, 8) != 7) return 70;
+    if (c5(x, X(3)) != 5) return 71;
+    if (c6(x, X(3)) != 4) return 72;
+    if (c7(3, 4) != 12) return 73;
+    if (c8(3, w) != 15) return 74;
+    return 42;
+}
