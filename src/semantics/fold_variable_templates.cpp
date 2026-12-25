@@ -1199,12 +1199,16 @@ struct TargetMaps {
 // declaration: the aliases and the templates of classes, variables and
 // aliases (`kept_part`), without the functions in them. Anything else may
 // change without a word to the maps: `vector<int>` in a parameter or a
-// statement has its default arguments written into it at every request.
-void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = false) {
+// statement has its default arguments written into it at every request. So
+// has the target of an alias at the first one (`using string =
+// basic_string<char>`): `open_list`, its argument list, is not marked, the
+// arguments in it are.
+void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = false,
+                          const Node* open_list = nullptr) {
     if (n.kind == NodeKind::UsingAliasDecl
         || (n.kind == NodeKind::TemplateDecl
             && (var_decl_from_template(n) || alias_decl_from_template(n) || class_decl_from_template(n)))) kept_part = true;
-    if (out.kept && kept_part) n.live_ticket_.name_in_cache();
+    if (out.kept && kept_part && &n != open_list) n.live_ticket_.name_in_cache();
     switch (n.kind) {
         case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::CtorDecl: case NodeKind::CtorDef:
         case NodeKind::LambdaExpr: case NodeKind::Block:
@@ -1222,6 +1226,8 @@ void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = fa
         // QualifiedName form's downstream consumer (`Sum::num`)
         // re-inlines the member alias before doing its own member
         // lookup. CB-44.
+        if (target && target->kind == NodeKind::TemplateId && target->children.size() >= 2)
+            open_list = target->children[1].get();
         if (name.kind == NodeKind::NameRef
             && target
             && (target->kind == NodeKind::TemplateId
@@ -1234,7 +1240,7 @@ void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = fa
         }
     }
     for (const auto& c : n.children) {
-        if (c) collect_type_aliases(*c, out, kept_part);
+        if (c) collect_type_aliases(*c, out, kept_part, open_list);
     }
 }
 
@@ -8537,12 +8543,7 @@ std::shared_ptr<const CollectedMaps> collect_maps_from(
     return maps;
 }
 
-// CPPLET_DBG_FOLD_MAPS: check the kept maps on every use, and with
-// `stats` print what each window kept.
-bool fold_maps_checked() {
-    static const bool on = std::getenv("CPPLET_DBG_FOLD_MAPS") != nullptr;
-    return on;
-}
+// CPPLET_DBG_FOLD_MAPS=stats: print what each window kept.
 bool fold_maps_stats() {
     static const bool on = [] {
         const char* v = std::getenv("CPPLET_DBG_FOLD_MAPS");
@@ -8617,6 +8618,7 @@ const char* first_difference(const CollectedMaps& a, const CollectedMaps& b) {
 class FoldMapCache {
 public:
     int open_windows = 0;
+    std::uint64_t window = 0;   // the open one, counted over the process
     const Node* root = nullptr;
     std::uint64_t epoch = 0;   // `named_node_epoch()` at the collection
     std::shared_ptr<const CollectedMaps> maps;
@@ -8665,10 +8667,23 @@ void open_fold_map_window(SymbolTable& st) {
     std::shared_ptr<FoldMapCache>& cache = st.fold_map_cache();
     if (!cache) cache = std::make_shared<FoldMapCache>();
     if (cache->open_windows++ == 0) {
+        static std::uint64_t windows = 0;
+        cache->window = ++windows;
         cache->drop();
         cache->uses = 0;
         cache->collections = 0;
     }
+}
+
+DeclarationsState declarations_state(SymbolTable& st) {
+    const FoldMapCache* const cache = st.fold_map_cache().get();
+    if (!cache || cache->open_windows == 0) return {};
+    return {cache->window, named_node_epoch()};
+}
+
+bool fold_maps_checked() {
+    static const bool on = std::getenv("CPPLET_DBG_FOLD_MAPS") != nullptr;
+    return on;
 }
 
 void close_fold_map_window(SymbolTable& st, const char* pass) {

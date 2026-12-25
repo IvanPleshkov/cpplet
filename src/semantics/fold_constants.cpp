@@ -26,6 +26,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <exception>
@@ -3954,6 +3956,12 @@ struct IndexedDecl {
     bool in_class = false;
     // That class.
     const Node* owner = nullptr;
+
+    bool operator==(const IndexedDecl& o) const {
+        return fn == o.fn && scope == o.scope && template_params == o.template_params
+            && template_decl == o.template_decl && class_params == o.class_params
+            && class_name == o.class_name && in_class == o.in_class && owner == o.owner;
+    }
 };
 
 bool arity_admits(const Node& fn, std::size_t nargs);
@@ -3966,8 +3974,17 @@ const Scope* home_scope(const Scope* s) {
 
 class NoexceptIndex {
 public:
-    NoexceptIndex(const Node& root, SymbolTable* st) : st_(st) {
+    // `kept`: the index outlives the question it is built for, so the nodes
+    // it names are marked (`NodeLiveTicket`).
+    NoexceptIndex(const Node& root, SymbolTable* st, bool kept = false) : st_(st), kept_(kept) {
         scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {}, nullptr);
+    }
+
+    bool same_as(const NoexceptIndex& o) const {
+        return by_name_ == o.by_name_ && by_destructor_ == o.by_destructor_ && classes_ == o.classes_
+            && homes_ == o.homes_ && by_variable_ == o.by_variable_ && variable_names_ == o.variable_names_
+            && implicit_default_ == o.implicit_default_ && subobjects_ == o.subobjects_
+            && function_alias_names_ == o.function_alias_names_;
     }
 
     // Every class defined under `name`, with the scope it is declared in
@@ -4110,6 +4127,8 @@ private:
         if (is_named_function_decl(n.kind)) {
             std::string_view name = declared_name(n);
             if (!name.empty()) {
+                mark(&n);
+                mark(template_decl);
                 by_name_[std::string(name)].push_back(
                     {&n, scope, template_params, template_decl, class_params, class_name,
                      owner != nullptr, owner});
@@ -4123,6 +4142,7 @@ private:
              || n.kind == NodeKind::OutOfLineDtorDef)
             && !n.children.empty() && n.children[0]
             && n.children[0]->kind == NodeKind::NameRef) {
+            mark(&n);
             by_destructor_[std::string(n.children[0]->text)].push_back(
                 {&n, scope, template_params, template_decl, class_params, class_name,
                  owner != nullptr, owner});
@@ -4194,6 +4214,9 @@ private:
         // are decided per specialisation named at a call.
         if (n.kind == NodeKind::ClassDecl) {
             owner = &n;
+            mark(&n);
+            mark(template_decl);
+            mark(template_params);
             homes_[&n] = home_scope(outer);
             if (n.children.size() >= 2 && n.children[0] && n.children[0]->kind == NodeKind::NameRef)
                 classes_[std::string(n.children[0]->text)].push_back({&n, home_scope(outer)});
@@ -4214,6 +4237,8 @@ private:
     // pointee, while `x.get()` or `N::get()` never does, whatever
     // variable named `get` sits elsewhere in the TU.
     void add_variable(const Node& var, const Node* fn, const Scope* scope) {
+        mark(&var);
+        mark(fn);
         by_variable_[&var] = {fn, scope, nullptr, nullptr, nullptr, {}};
         variable_names_.insert(std::string(var.children[1]->text));
     }
@@ -4256,7 +4281,12 @@ private:
         return !leaf.empty() && function_alias_names_.count(std::string(leaf)) != 0;
     }
 
+    void mark(const Node* n) const {
+        if (kept_ && n) n->live_ticket_.name_in_cache();
+    }
+
     SymbolTable* st_ = nullptr;
+    bool kept_ = false;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_name_;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_destructor_;
     std::unordered_map<std::string, std::vector<std::pair<const Node*, const Scope*>>> classes_;
@@ -5862,18 +5892,27 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     } nest;
     auto holder = std::make_unique<Node>();
     holder->children.push_back(deep_copy(condition));
-    // Within one question about a specialization the program does not change.
+    // Within one question about a specialization the program does not change,
+    // and a pass with a window open says when the declarations of its root do.
     static thread_local std::shared_ptr<const NoexceptIndex> kept;
     static thread_local unsigned long kept_question = 0;
     static thread_local std::size_t kept_instances = 0;
+    static thread_local DeclarationsState kept_state;
     const unsigned long question = DecltypeAnswersKept::question();
     const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+    const DeclarationsState state = declarations_state(st);
     std::shared_ptr<const NoexceptIndex> index = kept;
-    if (!index || question == 0 || question != kept_question || instances != kept_instances) {
-        index = std::make_shared<const NoexceptIndex>(*root, &st);
-        kept = question ? index : nullptr;
+    const bool in_question = question != 0 && question == kept_question && instances == kept_instances;
+    const bool in_window = state.window != 0 && state == kept_state;
+    if (!index || (!in_question && !in_window)) {
+        index = std::make_shared<const NoexceptIndex>(*root, &st, state.window != 0);
+        kept = question || state.window ? index : nullptr;
         kept_question = question;
         kept_instances = instances;
+        kept_state = state;
+    } else if (fold_maps_checked() && !index->same_as(NoexceptIndex(*root, &st))) {
+        std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the kept index of exception specifications is stale\n");
+        std::abort();
     }
     fold_noexcept_operator_rec(*holder, *index, &st, scope, settle, nullptr);
     return evaluate_exception_condition(*holder->children[0], st, scope);

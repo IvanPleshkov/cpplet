@@ -182,6 +182,17 @@ MemberConstant member_constant_of_instance(const Node& expr,
 // aborts, naming the member, when the kept maps differ;
 // `CPPLET_DBG_FOLD_MAPS=stats` also prints one line per window.
 void open_fold_map_window(SymbolTable& st);
+// What another cache of the root's declarations is valid for: the open window
+// and the epoch of the nodes it named (`NodeLiveTicket::name_in_cache`). No
+// window (`window` = 0): nothing is kept.
+struct DeclarationsState {
+    std::uint64_t window = 0;
+    std::uint64_t epoch = 0;
+    bool operator==(const DeclarationsState& o) const { return window == o.window && epoch == o.epoch; }
+};
+DeclarationsState declarations_state(SymbolTable& st);
+// CPPLET_DBG_FOLD_MAPS: check every kept cache on every use.
+bool fold_maps_checked();
 void close_fold_map_window(SymbolTable& st, const char* pass);
 class FoldMapWindow {
 public:
