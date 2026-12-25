@@ -3999,6 +3999,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                 if (cr.undecided) request_parameter_classes(*next->children[0], /*nested=*/true);
                 if (!cr.satisfied) return {false, next, cr.undecided};
                 if (cr.undecided) req_undecided = true;
+            } else {
+                req_undecided = true;   // tokens no rule has put together
             }
             continue;
         }
@@ -4079,6 +4081,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                     return {false, c};
                 }
             }
+        } else if (c->kind != NodeKind::EmptyStmt && c->punct_id != PunctuatorId::Semicolon) {
+            req_undecided = true;   // tokens no rule has put together
         }
     }
     // What waits for a class it has asked for has no verdict before the class is made.

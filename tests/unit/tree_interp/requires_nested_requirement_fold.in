@@ -1,0 +1,40 @@
+// `requires (C<T> && ...);` in a requires-expression is a nested requirement: what stands in the
+// parentheses is an expression, a fold here ([expr.prim.fold]), and no list of parameters.
+#include <concepts>
+#include <type_traits>
+
+template <class... T> concept All = requires { requires (std::same_as<T, int> && ...); };
+template <class... T> concept Any = requires { requires (... || std::is_same_v<T, int>); };
+template <class... T> concept Bytes = requires { requires (sizeof(T) + ... + 0) == 8; };
+template <class... T> concept Of_objects = requires(T... t) { requires (sizeof(t) + ...) == 8; };
+template <class... T> concept Of_types = requires(T... t) { requires (std::same_as<decltype(t), int> && ...); };
+template <class... T> concept Not_any = requires { requires !(std::is_same_v<T, int> || ...); };
+template <class T> concept Plain = requires { requires (sizeof(T) == 4); requires (std::is_same_v<T, int>); };
+template <class T> concept Inner = requires(T t) { requires (sizeof(t) == 4) && requires (T u) { u + 1; }; };
+
+template <class T, class... U> int in_a_function(T, U...) {
+    if constexpr (requires { requires (std::is_same_v<T, U> && ...); }) return 7;
+    else return 3;
+}
+template <class... U> struct S {
+    template <class V> static constexpr bool ok = requires(V) { requires (std::is_same_v<V, U> && ...); };
+};
+template <class T> int clause(T) requires (sizeof(T) == 4) { return 7; }
+template <class T> int clause(T) requires (sizeof(T) != 4) { return 3; }
+
+struct A { int a; };
+
+int main() {
+    if (!All<int, int> || All<int, char> || !All<> || All<char>) return 50;
+    if (!Any<int, char> || Any<> || Any<char>) return 51;
+    if (!Bytes<int, int> || Bytes<int, char> || Bytes<> || !Bytes<long long>) return 52;
+    if (!Of_objects<int, int> || Of_objects<int, char>) return 53;
+    if (!Of_types<int, int> || Of_types<int, char>) return 54;
+    if (Not_any<int, char> || !Not_any<> || !Not_any<char>) return 55;
+    if (!Plain<int> || Plain<float>) return 56;
+    if (!Inner<int> || Inner<A>) return 57;
+    if (in_a_function(1, 2) != 7 || in_a_function(1, 'a') != 3) return 58;
+    if (!S<int, int>::ok<int> || S<int, char>::ok<int>) return 59;
+    if (clause(1) != 7 || clause('a') != 3) return 60;
+    return 42;
+}

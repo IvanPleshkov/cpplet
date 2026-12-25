@@ -859,11 +859,13 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             // A handler introduces parameter declarations, never expressions.
             if (prev->kind == NodeKind::TokenKw
                 && prev->keyword_id == KeywordId::Catch) decl_context = true;
-            // A requires-expression owns a parameter list. A preceding
+            // A requires-expression owns a parameter list, and its body follows it:
+            // `requires (C<T> && ...);` is a nested requirement. A preceding
             // marked function/lambda signature instead makes this a
             // trailing requires-clause's parenthesized constraint.
             if (prev->kind == NodeKind::TokenKw
-                && prev->keyword_id == KeywordId::Requires) {
+                && prev->keyword_id == KeywordId::Requires
+                && rules::is_punct(next, PunctuatorId::LeftBrace)) {
                 decl_context = true;
                 bool skipped = false;
                 for (std::size_t k = sibs.size(); k-- > 0;) {
