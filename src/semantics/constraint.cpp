@@ -2084,6 +2084,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                     type = peel_ref_cv(type->children[0].get());
                 if (type) type = peel_ref_cv(peel_type_alias_chain(type, st, eval_scope,
                                                                    st.instance_registry()));
+                // `Holds<int>::iterator` is known when `Holds<int>` is made.
+                if (type && type->kind == NodeKind::QualifiedName) return request_qualifying_classes(*type, st);
                 return type && type->kind == NodeKind::TemplateId
                     && request_class_instance(*type, st);
             }

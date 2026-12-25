@@ -1,0 +1,42 @@
+// [temp.inst]/2: the constraint of a partial specialization reads `*t` of an object
+// of the class that `Holds<int>::iterator` names: the class is needed complete.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> constexpr bool lref = false;
+template <class T> constexpr bool lref<T&> = true;
+template <class T> T&& dv();
+
+template <class T> concept ToLvalue = requires(T&& t) { requires lref<decltype(*static_cast<T&&>(t))>; };
+template <class T> concept ToOther = requires(T&& t) {
+    *static_cast<T&&>(t);
+    requires !lref<decltype(*static_cast<T&&>(t))>;
+};
+template <class T> struct Kind {};
+template <class T> requires ToLvalue<T> struct Kind<T> { using type = char; };
+template <class T> requires ToOther<T> struct Kind<T> { using type = long; };
+template <class T> using kind = typename Kind<T&>::type;
+
+template <class T> struct ByRef { T& operator*() const; };
+template <class T> struct ByValue { T operator*() const; };
+template <class T> struct Holds { using iterator = ByRef<T>; using value = ByValue<T>; };
+template <class T> struct List { struct It { T& operator*() const; }; struct Val { T operator*() const; }; };
+
+using G = Holds<int>::iterator;
+template <class X> bool in_template() {
+    using I = typename Holds<X>::iterator;
+    return Same<kind<I>, char>::v;
+}
+
+int main() {
+    if (!Same<kind<G>, char>::v) return 50;
+    using I = Holds<long>::iterator;
+    if (!Same<kind<I>, char>::v) return 51;
+    using V = Holds<long>::value;
+    if (!Same<kind<V>, long>::v) return 52;
+    using N = List<int>::It;
+    if (!Same<kind<N>, char>::v) return 53;
+    using W = List<int>::Val;
+    if (!Same<kind<W>, long>::v) return 54;
+    if (!in_template<char>()) return 55;
+    return 42;
+}
