@@ -1193,7 +1193,21 @@ inline bool decltype_names_lvalue_ref(const Node* slot) {
             // lvalue ([expr.ref]/6); `(C{}.m)` is an xvalue (`int&&`),
             // and `Unknown`'s historical lvalue answer would have named
             // it `int&`.
-            return is_lvalue_expr_shape(op, MemberProof::ObjectLValue);
+            //
+            // `decltype(f()) f();` — the call in the return type of a redeclaration is pinned to that
+            // redeclaration, so the question comes back to this slot, which is no answer (#2868).
+            struct Asked {
+                const Node* slot;
+                const Asked* outer;
+            };
+            static thread_local const Asked* innermost = nullptr;
+            for (const Asked* a = innermost; a; a = a->outer)
+                if (a->slot == slot) return false;
+            const Asked asked{slot, innermost};
+            innermost = &asked;
+            const bool lvalue = is_lvalue_expr_shape(op, MemberProof::ObjectLValue);
+            innermost = asked.outer;
+            return lvalue;
     }
 }
 
