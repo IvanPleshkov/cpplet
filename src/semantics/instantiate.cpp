@@ -3332,12 +3332,13 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // names the member the flat `O<long>::I::dur` names; read it so
     // (#3138's nested-class arm). Only a head that hangs off a
     // template-id — a qualified CLASS name (`ns::Clk2::dur`) keeps its
-    // pinned-node route (c6f1p).
-    if (qname.children.size() == 2 && head_p
-        && head_p->kind == NodeKind::QualifiedName
-        && head_p->children.size() >= 2 && head_p->children.back()
-        && head_p->children.back()->kind == NodeKind::NameRef
-        && std::any_of(head_p->children.begin(), head_p->children.end(),
+    // pinned-node route (c6f1p). `typename C::M::dur` is
+    // `QualifiedName(O<long>::I, M, dur)`.
+    if (const Node* const front = qname.children[0].get();
+        front && front->kind == NodeKind::QualifiedName
+        && front->children.size() >= 2 && front->children.back()
+        && front->children.back()->kind == NodeKind::NameRef
+        && std::any_of(front->children.begin(), front->children.end(),
                        [](const NodePtr& c) {
                            return c && c->kind == NodeKind::TemplateId;
                        })) {
@@ -3346,12 +3347,13 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         flat->start_loc = qname.start_loc;
         flat->end_loc = qname.end_loc;
         flat->tu_index = qname.tu_index;
-        flat->is_global_qualified = head_p->is_global_qualified;
-        for (const auto& c : head_p->children) {
-            if (!c) return nullptr;
-            flat->children.push_back(deep_copy(*c));
+        flat->is_global_qualified = front->is_global_qualified;
+        for (const ChildList* const part : {&front->children, &qname.children}) {
+            for (const auto& c : *part) {
+                if (!c) return nullptr;
+                if (c.get() != front) flat->children.push_back(deep_copy(*c));
+            }
         }
-        flat->children.push_back(deep_copy(leaf));
         return try_reduce_qname_member(*flat, st);
     }
     // #3138 — `O<int>::I::type`: the head is a class NESTED (at any

@@ -1012,9 +1012,11 @@ const Node* instance_member_alias_target(const Node& qn) {
     // path reaches is a namespace-scope name, never a primary's own
     // parameter. The caller still refuses a result that carries an
     // unbound one.
+    // So with the last name of a qualified head: `typename A::s` where `A` is
+    // `V<int>::N`.
+    const Node* const written = qn.children[qn.children.size() - 2].get();
     if (headn && headn->kind == NodeKind::NameRef && !head_decl(*headn)
-        && qn.children.size() >= 3
-        && headn == qn.children[qn.children.size() - 2].get()) {
+        && (headn == written ? qn.children.size() >= 3 : written->children.size() >= 2)) {
         return keep_reduced(env, env.reduce(env.ctx, qn));
     }
     // c6f1p — the leaf of a namespace-qualified head, pinned to (an

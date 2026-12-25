@@ -1,0 +1,34 @@
+// [temp.arg.general]: a default template argument `typename A::s` where `A` is a class
+// nested in a class template: the alias `s` of `V<int>::N` is `int`, not the `T` of `V`.
+template <class T> struct V {
+    using st = T;
+    struct N { using s = st; using q = T; using p = T*; struct M { using r = T; }; };
+};
+template <class A, class = typename A::s> struct D { static constexpr int v = 1; };
+template <class A> struct D<A, int> { static constexpr int v = 2; };
+template <class A, class = typename A::q> struct E { static constexpr int v = 1; };
+template <class A> struct E<A, int> { static constexpr int v = 2; };
+template <class A, class = typename A::p> struct P { static constexpr int v = 1; };
+template <class A> struct P<A, int*> { static constexpr int v = 2; };
+template <class A, class = typename A::M::r> struct R { static constexpr int v = 1; };
+template <class A> struct R<A, int> { static constexpr int v = 2; };
+template <class A, class B> struct F { static constexpr int v = 1; };
+template <class A> struct F<A, int> { static constexpr int v = 2; };
+
+template <class X> int in_template() {
+    return D<typename V<X>::N>::v * 100 + E<typename V<X>::N>::v * 10 + P<typename V<X>::N>::v;
+}
+
+int main() {
+    if (D<V<int>::N>::v != 2) return 50;
+    if (E<V<int>::N>::v != 2) return 51;
+    if (P<V<int>::N>::v != 2) return 52;
+    if (R<V<int>::N>::v != 2) return 53;
+    if (F<int, V<int>::N::s>::v != 2) return 54;
+    if (D<V<char>::N>::v != 1 || E<V<char>::N>::v != 1 || P<V<char>::N>::v != 1) return 55;
+    using G = V<int>::N;
+    if (D<G>::v != 2 || E<G>::v != 2) return 56;
+    if (in_template<int>() != 222) return 57;
+    if (in_template<char>() != 111) return 58;
+    return 42;
+}
