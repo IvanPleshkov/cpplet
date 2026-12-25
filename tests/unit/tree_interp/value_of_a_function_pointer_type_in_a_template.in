@@ -1,0 +1,22 @@
+// [expr.type.conv]/2: `T()` has the type T for `T = int (*)(int)` and `T = int (*)[3]`, too; it is no call.
+#include <type_traits>
+int one(int(*)(int)); int number(int); int text(const char*); int row(int(*)[3]);
+template <class T> concept One = requires { one(T()); };
+template <class T> concept Number = requires { number(T()); };
+template <class T> concept Text = requires { text(T()); };
+template <class T> concept Row = requires { row(T()); };
+template <class T> constexpr bool same = std::is_same_v<decltype(T()), T> && std::is_same_v<decltype(T{}), T> && std::is_same_v<decltype(T(0)), T>;
+template <class T, class = void> constexpr bool numbered = false;
+template <class T> constexpr bool numbered<T, decltype((void)number(T()))> = true;
+struct S { int f(int); };
+template <class T> T none() { auto t = T(); return t; }
+
+int main() {
+    using F = int(*)(int);
+    if (!One<F> || Number<F> || Text<F> || Row<F> || numbered<F>) return 50;
+    if (One<int(*)()> || One<void(*)(int)> || One<int(*)[3]> || !Row<int(*)[3]> || Number<int(*)[3]>) return 51;
+    if (!same<F> || !same<void(*)()> || !same<int(*)[3]> || !same<int(S::*)(int)> || !same<F*> || !same<int*>) return 52;
+    if (Number<int(S::*)(int)> || Text<int(S::*)(int)> || !Number<int> || !numbered<int>) return 53;
+    if (none<F>() != nullptr || none<int(S::*)(int)>() != nullptr) return 54;
+    return 42;
+}

@@ -8483,7 +8483,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (k != NodeKind::QualifiedType) under_pointer = true;
                     callee_leaf = callee_leaf->children[0].get();
                 }
-                const bool callee_is_type = names_a_type(*callee_leaf);
+                // `T()` with `T = int (*)(int)` or `int (*)[3]`: no expression is spelled so.
+                const bool callee_is_type = names_a_type(*callee_leaf)
+                    || (under_pointer && (callee_leaf->kind == NodeKind::FunctionType
+                                          || callee_leaf->kind == NodeKind::ArrayType));
                 const Node& args = *expr.children[1];
                 // C++23 P0849 `auto(x)` / `auto{x}` — decay-copy. The
                 // destination is a placeholder, so per
