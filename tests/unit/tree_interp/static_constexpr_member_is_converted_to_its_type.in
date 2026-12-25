@@ -1,0 +1,73 @@
+// The initializer of a `static constexpr` member is converted to the type of the member, and a
+// cast in it changes the value ([dcl.init.general]/16.9, [conv.bool], [conv.integral],
+// [conv.fpint]); the operand of a unary operator is promoted ([expr.unary.op]/8).
+enum En : unsigned char { e1 = 1 };
+constexpr long long three_billions(int n) { return n * 3000000000LL; }
+struct S {
+    static constexpr bool four = 4;
+    static constexpr bool half = 0.5;
+    static constexpr bool cast_four = (bool)4;
+    static constexpr int c_style = (bool)4;
+    static constexpr int named = static_cast<bool>(4);
+    static constexpr int functional = bool(4);
+    static constexpr int of_half = (bool)0.5;
+    static constexpr int negated = -(bool)4;
+    static constexpr long large = (unsigned)-1;
+    static constexpr long minus_unsigned = -(unsigned)1;
+    static constexpr int negative_char = -(signed char)200;
+    static constexpr int negative_short = -(short)40000;
+    static constexpr int small = -(unsigned char)1;
+    static constexpr int complement = ~(unsigned char)1;
+    static constexpr int enumerator = (En)257;
+    static constexpr int truncated = (int)2.5;
+    static constexpr double whole = (int)2.5;
+    static constexpr double from_int = 7;
+    static constexpr double rounded = (float)0.1;
+    static constexpr unsigned long all = static_cast<unsigned long>(-1);
+    static constexpr long long lowest = -(-2147483647 - 1LL);
+    static constexpr long long called = -three_billions(1);
+};
+template <class T> struct Q {
+    static constexpr T value = (T)4;
+    static constexpr int as_int = (T)4;
+    static constexpr int minus = -(T)4;
+    static constexpr T cut = static_cast<T>(260);
+    static constexpr double of_double = (T)2.5;
+};
+static_assert(S::four && S::cast_four && S::c_style == 1);
+
+int main() {
+    if (S::four != 1 || !S::four) return 50;
+    if (!S::half) return 51;
+    if (!S::cast_four) return 52;
+    if (S::c_style != 1) return 53;
+    if (S::named != 1) return 54;
+    if (S::functional != 1) return 55;
+    if (S::of_half != 1) return 56;
+    if (S::negated != -1) return 57;
+    if (sizeof(long) == 8 && S::large != 4294967295) return 58;
+    if (sizeof(long) == 8 && S::minus_unsigned != 4294967295) return 59;
+    if (S::negative_char != 56) return 60;
+    if (S::negative_short != 25536) return 61;
+    if (S::small != -1) return 62;
+    if (S::complement != -2) return 63;
+    if (S::enumerator != 1) return 64;
+    if (S::truncated != 2) return 65;
+    if (S::whole != 2.0) return 66;
+    if (S::from_int != 7.0) return 67;
+    if (S::rounded == 0.1 || S::rounded != (float)0.1) return 68;
+    if (S::all != ~0ul) return 69;
+    if (S::lowest != 2147483648) return 70;
+    if (S::called != -3000000000LL) return 79;
+    if (Q<bool>::value != true) return 71;
+    if (Q<bool>::as_int != 1) return 72;
+    if (Q<bool>::minus != -1) return 73;
+    if (!Q<bool>::cut) return 74;
+    if (Q<unsigned char>::cut != 4 || Q<unsigned char>::minus != -4) return 75;
+    if (Q<bool>::of_double != 1.0 || Q<int>::of_double != 2.0 || Q<float>::of_double != 2.5) return 76;
+    const bool* p = &S::four;
+    if (*p != 1) return 77;
+    const long* l = &S::large;
+    if (sizeof(long) == 8 && *l != 4294967295) return 78;
+    return 42;
+}

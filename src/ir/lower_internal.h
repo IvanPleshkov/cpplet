@@ -4146,14 +4146,16 @@ private:
     //   IntegerLit / BoolLit / FloatLit               — direct
     //   ParenExpr(inner)                              — peel
     //   UnaryOp(`-` / `+` / `~`, IntegerLit)          — negate / etc.
-    //   CastExpr(BuiltinType, inner)                  — type-stamp
+    //   CastExpr(BuiltinType, inner)                  — converted (`constant_as`)
     //   CallExpr(BuiltinType, ArgList(inner))         — functional cast
     //   CallExpr(NameRef alias-to-builtin,
     //            ArgList(inner))                      — `size_type(-1)`
-    // The functional-cast / CastExpr forms preserve `inner`'s payload
-    // but stamp the source-level builtin type on the resulting IR
-    // const so downstream comparisons see the right width / signedness.
     IrNodePtr fold_constexpr_init(const Node& init, const Node& loc_src, int depth = 0);
+
+    // The constant `c` converted to `to` ([conv.integral], [conv.bool], [conv.fpint]): a
+    // constant again, or a `Convert` of one. Between types that are not arithmetic the
+    // payload is the same.
+    IrNodePtr constant_as(IrNodePtr c, const TypePtr& to, const Node& src);
 
     // #2201: retain the object identity of runtime constexpr member uses.
     IrNodePtr constexpr_member_object(const Declaration& d, const Node& src);

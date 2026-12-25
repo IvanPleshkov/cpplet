@@ -4267,6 +4267,36 @@ static bool callee_names_type(const Node& callee) {
     }
 }
 
+IrNodePtr Lowerer::constant_as(IrNodePtr c, const TypePtr& to, const Node& src) {
+    if (!c || !to) return c;
+    const bool integer = c->kind == IrKind::IntConst || c->kind == IrKind::BoolConst;
+    if (!is_arithmetic_kind(to) || !is_arithmetic_kind(c->type)
+        || (c->kind == IrKind::FloatConst && c->type->kind == to->kind && c->type->float_.kind == to->float_.kind)) {
+        c->type = to;
+        return c;
+    }
+    const std::int64_t value = c->kind == IrKind::BoolConst ? c->bool_value : c->int_value;
+    if (integer && to->kind == TypeKind::Bool) {
+        c->kind = IrKind::BoolConst;
+        c->bool_value = value != 0;
+        c->type = to;
+        return c;
+    }
+    const std::size_t size = to->kind == TypeKind::Int ? module_->target.info.int_rep(to->int_.kind).size : 0;
+    if (integer && size > 0 && size <= sizeof(std::int64_t)) {
+        c->kind = IrKind::IntConst;
+        c->int_value = wide_wrap(Wide::from_words(static_cast<std::uint64_t>(value), value < 0 ? ~std::uint64_t{0} : 0),
+                                 static_cast<unsigned>(size * 8),
+                                 module_->target.info.is_signed(to->int_.kind)).low_i64();
+        c->type = to;
+        return c;
+    }
+    auto out = make_node(IrKind::Convert, src);
+    out->type = to;
+    out->children.push_back(std::move(c));
+    return out;
+}
+
 IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
                               int depth) {
     if (depth > 4) return nullptr;
@@ -4325,8 +4355,21 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
             case PunctuatorId::Tilde: v = ~v; break;
             default: return nullptr;
         }
+        const Node* operand = &init;
+        while (operand && (operand->kind == NodeKind::UnaryOp || operand->kind == NodeKind::ParenExpr))
+            operand = operand->children.empty() ? nullptr : operand->children[0].get();
         inner->int_value = v;
-        return inner;
+        // `eval_int_constexpr` gives a value without its type.
+        if (!operand || (operand->kind != NodeKind::IntegerLit && operand->kind != NodeKind::CharLit
+                         && operand->kind != NodeKind::CastExpr && operand->kind != NodeKind::NamedCast
+                         && !(operand->kind == NodeKind::CallExpr && !operand->children.empty()
+                              && operand->children[0] && callee_names_type(*operand->children[0])))) return inner;
+        // The operand is promoted ([expr.unary.op]/8): `-(unsigned char)1` is an `int`.
+        TypePtr type = inner->type;
+        if (type && type->kind == TypeKind::Int && module_->target.info.int_rep(type->int_.kind).size
+                < module_->target.info.int_rep(::target::IntKind::Int).size)
+            type = module_->types.int_t(::target::IntKind::Int);
+        return constant_as(std::move(inner), type, loc_src);
     }
     // Cast / functional-cast to a builtin type — peel and stamp.
     const Node* cast_type = nullptr;
@@ -4367,11 +4410,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         IrNodePtr inner = fold_constexpr_init(*cast_arg, loc_src,
                                                 depth + 1);
         if (!inner) return nullptr;
-        TypePtr tgt = lower_type(*cast_type);
-        if (tgt) {
-            inner->type = tgt;
-        }
-        return inner;
+        return constant_as(std::move(inner), lower_type(*cast_type), loc_src);
     }
     // Recursive integral-constexpr fallback: trait-style class
     // member initializers (`ratio<N,D>::num =
@@ -4423,7 +4462,7 @@ IrNodePtr Lowerer::constexpr_member_object(const Declaration& d,
         // A constexpr reference denotes its referent, not an initializer
         // copy. Let the ordinary global reference-binding path initialize it.
         if (type->kind == TypeKind::Reference) init.reset();
-        if (init) init->type = type;
+        init = constant_as(std::move(init), type, src);
         auto gv = std::make_unique<GlobalVar>();
         std::string_view owner;
         if (d.owning_scope && d.owning_scope->ast_node) {
@@ -4880,7 +4919,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                     IrNodePtr folded = fold_constexpr_init(*init, n);
                     if (folded && var_type) {
                         if (TypePtr declared = lower_type(*var_type)) {
-                            folded->type = declared;
+                            folded = constant_as(std::move(folded), declared, n);
                         }
                     }
                     current_scope_ = saved_scope;
@@ -5625,7 +5664,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             IrNodePtr folded = fold_constexpr_init(*init, n);
             if (folded && var_type) {
                 if (TypePtr declared = lower_type(*var_type)) {
-                    folded->type = declared;
+                    folded = constant_as(std::move(folded), declared, n);
                 }
             }
             current_scope_ = saved_scope;
