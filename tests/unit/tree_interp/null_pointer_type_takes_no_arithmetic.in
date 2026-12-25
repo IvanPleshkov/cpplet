@@ -1,0 +1,53 @@
+// [expr.add], [expr.mul], [expr.shift], [expr.bit.and], [basic.fundamental]/14: `std::nullptr_t` is no
+// arithmetic type and no pointer; of the built-in operators `==`, `!=`, `&&`, `||`, `!`, `?:`, `,` and `=`
+// take an operand of it. Asked in a constraint, in a partial specialization and in a signature, for an
+// operand whose type is a template argument that a default argument names.
+using Null = decltype(nullptr);
+template <class T, class U = T&&> U made() noexcept;
+template <class T> T&& plain() noexcept;
+template <class...> using Void = void;
+
+#define ASK(NAME, ...)                                                                            \
+    template <class T> concept NAME##_c = requires(T t) { __VA_ARGS__; };                         \
+    template <class T, class U> constexpr bool NAME##_s = false;                                  \
+    template <class T, class U> requires requires() { __VA_ARGS__; }                              \
+    constexpr bool NAME##_s<T, U> = true;                                                         \
+    template <class V, class T> struct NAME##_v { static constexpr int v = 0; };                  \
+    template <class T> struct NAME##_v<Void<decltype(__VA_ARGS__)>, T> { static constexpr int v = 1; }; \
+    template <class T> auto NAME##_f(int) -> decltype(__VA_ARGS__, 1);                            \
+    template <class T> char NAME##_f(...);                                                        \
+    template <class T> constexpr int NAME = NAME##_c<T> + NAME##_s<T, int> + NAME##_v<void, T>::v + (sizeof(NAME##_f<T>(0)) == 4);
+
+ASK(shift, made<T&&>() << 1)
+ASK(shift_plain, plain<T&&>() << 1)
+ASK(times, made<T&>() * 2)
+ASK(plus, made<T>() + 1)
+ASK(minus, made<T&>() - made<T&>())
+ASK(bits, made<T&>() & made<T&>())
+ASK(rest, 5 % made<T>())
+ASK(more, made<T&>() += 1)
+ASK(step, ++made<T&>())
+ASK(negative, -made<T>())
+ASK(reversed, ~made<T&>())
+ASK(less, made<T&>() < made<T&>())
+ASK(equal, made<T&>() == made<T&>())
+ASK(both, made<T&>() && made<T&>())
+ASK(store_to_zero, 0 = made<T&>())
+template <class T> concept Zero = requires(T t) { (0) = t; };
+
+int main() {
+    if (shift<Null> != 0 || shift<decltype(nullptr)> != 0 || shift<int> != 4 || shift<decltype(1 + 1)> != 4) return 50;
+    if (shift_plain<Null> != 0 || shift_plain<decltype(nullptr)> != 0 || shift_plain<int> != 4) return 51;
+    if (times<Null> != 0 || times<decltype(nullptr)> != 0 || times<int> != 4 || times<int*> != 0) return 52;
+    if (plus<Null> != 0 || plus<decltype(nullptr)> != 0 || plus<int> != 4 || plus<int*> != 4) return 53;
+    if (minus<Null> != 0 || minus<decltype(nullptr)> != 0 || minus<int*> != 4) return 54;
+    if (bits<Null> != 0 || bits<decltype(nullptr)> != 0 || rest<decltype(nullptr)> != 0 || rest<int> != 4) return 55;
+    if (more<Null> != 0 || more<decltype(nullptr)> != 0 || more<int> != 4) return 56;
+    if (step<Null> != 0 || step<decltype(nullptr)> != 0 || step<int*> != 4) return 57;
+    if (negative<Null> != 0 || negative<decltype(nullptr)> != 0 || reversed<decltype(nullptr)> != 0 || reversed<int> != 4) return 58;
+    if (less<Null> != 0 || less<decltype(nullptr)> != 0 || less<int*> != 4) return 59;
+    if (equal<Null> != 4 || equal<decltype(nullptr)> != 4 || both<Null> != 4 || both<decltype(nullptr)> != 4) return 60;
+    if (store_to_zero<Null> != 0 || store_to_zero<decltype(nullptr)> != 0 || store_to_zero<int> != 0) return 61;
+    if (Zero<int> || Zero<Null> || Zero<decltype(nullptr)>) return 62;
+    return 42;
+}

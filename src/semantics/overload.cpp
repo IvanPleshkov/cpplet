@@ -27733,11 +27733,41 @@ bool return_needs_deduction(const Node& n) {
     if (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto) {
         return true;
     }
-    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (n.kind == NodeKind::DecltypeExpr)   // `decltype(nullptr)` is a type
+        return n.children.size() != 1 || !n.children[0]
+            || ast_helpers::peel_parens(n.children[0].get())->kind != NodeKind::NullPtrLit;
     for (const auto& c : n.children) {
         if (c && return_needs_deduction(*c)) return true;
     }
     return false;
+}
+
+bool every_name_resolved(const Node& n) {
+    if (n.is_dependent || (n.kind == NodeKind::NameRef && !n.resolved_decl)) return false;
+    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || every_name_resolved(*c); });
+}
+
+// The template arguments `mapping` with the types that a `decltype` in them denotes: of the call
+// `dv<decltype(1 + 1)>()`. The copies are kept in `storage`.
+SubstitutionMap denoted_arguments(const SubstitutionMap& mapping, SymbolTable& st, const Scope* scope,
+                                  std::vector<NodePtr>& storage) {
+    const auto reduce = [&](auto&& self, NodePtr& n) -> void {
+        if (!n) return;
+        if (n->kind == NodeKind::DecltypeExpr) {
+            if (NodePtr type = every_name_resolved(*n) ? infer_decltype_type(*n, st, scope) : nullptr;
+                type && !return_needs_deduction(*type)) n = std::move(type);
+            return;
+        }
+        for (NodePtr& c : n->children) self(self, c);
+    };
+    SubstitutionMap out = mapping;
+    for (auto& bound : out) {
+        if (!bound.second || !return_needs_deduction(*bound.second)) continue;
+        storage.push_back(deep_copy(*bound.second));
+        reduce(reduce, storage.back());
+        bound.second = storage.back().get();
+    }
+    return out;
 }
 
 // #2031 — the return type of an unevaluated pick's winner: a concrete
@@ -27920,7 +27950,8 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
         || pick.template_mapping.empty()) {
         return up;
     }
-    SubstitutionResult sr = substitute(*ret, pick.template_mapping, ti);
+    std::vector<NodePtr> denoted;
+    SubstitutionResult sr = substitute(*ret, denoted_arguments(pick.template_mapping, st, scope, denoted), ti);
     if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
     up.owned_return = std::move(sr.tree);
     up.return_type = up.owned_return.get();

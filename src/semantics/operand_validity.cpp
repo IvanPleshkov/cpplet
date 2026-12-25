@@ -1404,7 +1404,7 @@ private:
         switch (e.punct_id) {
         case P::DotStar: case P::ArrowStar: return pointer_to_member_refused(e);
         case P::Assign:
-            if (value_type(*e.children[0]).incomplete) return true;
+            if (value_type(*e.children[0]).incomplete || ast_helpers::is_zero_literal(*e.children[0])) return true;
             return e.children[1]->kind == NodeKind::InitList ? list_assignment_refused(e) : zero_assignment_refused(e);
         case P::Comma: return false;
         default: break;
