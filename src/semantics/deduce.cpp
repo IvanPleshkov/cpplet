@@ -13777,6 +13777,10 @@ bool deduce_pattern(const Node& pattern,
                     const auto av = semantics::nttp_value(*ap, ti);
                     if (pv && av) return *pv == *av;
                 }
+                // `S<T, In<sizeof(Bx<T>)>>` against `S<U*, In<sizeof(Bx<U*>)>>`
+                // ([temp.func.order]): one expression once `T` is `U*`.
+                if (strict_partial_spec && sub.ok && sub.tree && types_equal_with_identity(*sub.tree, *ap, ti))
+                    return true;
             }
             // A template argument is matched as a TYPE
             // ([temp.deduct.type]/8 `TT<T>`): the array / function decay

@@ -1,0 +1,27 @@
+// `vt<T, In<sizeof(Bx<T>)>>` and `vt<T, sizeof(Bx<T>)>`: the class measured has
+// no instance when the constant is first read, and the choice waits for it.
+template <class T> struct Bx {};
+template <class T> struct Two { T a, b; };
+template <int N> struct In {};
+template <class T, class V> constexpr int va = 0;
+template <class T> constexpr int va<T, In<sizeof(Bx<T>)>> = 1;
+template <class T> constexpr int va<T, int[sizeof(Two<T>)]> = 2;
+template <class T, int N> constexpr int vb = 0;
+template <class T> constexpr int vb<T, sizeof(Two<T>)> = 1;
+template <class T, class V = In<sizeof(T)>> constexpr int vc = 0;
+template <class T> constexpr int vc<Bx<T>> = 1;
+template <class T, class V> struct S { static constexpr int v = 0; };
+template <class T> struct S<T, In<sizeof(Two<T>)>> { static constexpr int v = 1; };
+template <class T, class V> constexpr int vd = S<T, V>::v;
+int main() {
+    if (va<int, In<1>> != 1) return 50;
+    if (va<int, In<4>> != 0) return 51;
+    if (va<int, int[8]> != 2) return 52;
+    if (va<int, int[4]> != 0) return 53;
+    if (vb<int, 8> != 1) return 54;
+    if (vb<int, 4> != 0) return 55;
+    if (vc<Bx<int>> != 1 || vc<int> != 0) return 56;
+    if (vd<int, In<8>> != 1) return 57;
+    if (vd<int, In<4>> != 0) return 58;
+    return 42;
+}

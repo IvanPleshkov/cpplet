@@ -1154,6 +1154,68 @@ bool is_value_expression(const Node& n) {
     }
 }
 
+const Declaration* class_template_primary_of(const Node& head);
+
+bool names_alias_template(const Node& n) {
+    if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]) return false;
+    const Declaration* d = pinned_decl(*n.children[0]);
+    return d && d->template_decl_node && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl;
+}
+
+// Calls `f(slot, asked)` for each value inside the type `n` that is computed
+// from the parameters `own`, `sizeof(T)` in `Bx<In<sizeof(T)>>` and in
+// `int[sizeof(T)]`: `asked` is what the type `arg` has in the same place.
+// Such a value deduces nothing ([temp.deduct.type]/5).
+template <class F>
+void for_each_computed_value(const Node& n, const Node& arg, const std::unordered_set<std::string_view>& own, F f) {
+    if (n.kind != arg.kind) return;
+    const auto computed = [&](const Node& v) {
+        const Node* bare = ast_helpers::peel_parens(&v);
+        return !(bare->kind == NodeKind::NameRef && own.count(bare->text)) && mentions_any_name(v, own);
+    };
+    const Declaration* head = n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]
+        ? class_template_primary_of(*n.children[0]) : nullptr;
+    for (std::size_t i = 0; i < n.children.size() && i < arg.children.size(); ++i) {
+        const NodePtr& c = n.children[i];
+        const NodePtr& a = arg.children[i];
+        if (!c || !a) continue;
+        if (n.kind == NodeKind::ArrayType && i == 1) {
+            if (computed(*c)) f(c, *a);
+        } else if (!head || c->kind != NodeKind::TemplateArgList) {
+            for_each_computed_value(*c, *a, own, f);
+        } else {
+            for (std::size_t k = 0; k < c->children.size() && k < a->children.size(); ++k) {
+                const NodePtr& v = c->children[k];
+                if (!v || !a->children[k] || v->kind == NodeKind::PackExpansion) break;
+                if (!binds_non_type_parameter(head->template_decl_node, k))
+                    for_each_computed_value(*v, *a->children[k], own, f);
+                else if (computed(*v)) f(v, *a->children[k]);
+            }
+        }
+    }
+}
+
+// Is there such a value in the pattern `n`, or may there be one behind an alias?
+bool holds_computed_value(const Node& n, const std::unordered_set<std::string_view>& own) {
+    if (names_alias_template(n)) return mentions_any_name(n, own);
+    bool found = false;
+    for_each_computed_value(n, n, own, [&](const NodePtr&, const Node&) { found = true; });
+    return found || std::any_of(n.children.begin(), n.children.end(),
+                                [&](const NodePtr& c) { return c && holds_computed_value(*c, own); });
+}
+
+// The alias template-ids in `slot` as the types they stand for.
+void expand_alias_template_ids(NodePtr& slot, int depth = 0) {
+    if (!slot || depth > 16) return;
+    if (names_alias_template(*slot)) {
+        NodePtr target = expand_alias_template_pattern(*slot, *pinned_decl(*slot->children[0]));
+        if (!target) return;
+        slot = std::move(target);
+        return expand_alias_template_ids(slot, depth + 1);
+    }
+    for (NodePtr& c : slot->children) expand_alias_template_ids(c, depth);
+}
+
 bool try_match_spec_list(SymbolTable& st,
                          const Declaration& spec,
                          const std::vector<const Node*>& args,
@@ -2019,18 +2081,35 @@ bool try_match_spec_list(SymbolTable& st,
         // the retry on the reduced arg is judged against the rejected
         // attempt's leftovers (`T` already pinned to the unreduced
         // `decltype(y)`, then rejected as inconsistent with `int`).
-        SubstitutionMap saved_map = out.spec_mapping;
-        SubstitutionPackMap saved_pack = out.spec_pack_mapping;
-        if (deduce_pattern_public(pattern, arg, spec_tp,
-                                   out.spec_mapping,
-                                   out.mapping_storage, st.target_info(),
-                                   /*strict_partial_spec=*/true,
-                                   &out.spec_pack_mapping)) {
-            return true;
-        }
-        out.spec_mapping = std::move(saved_map);
-        out.spec_pack_mapping = std::move(saved_pack);
-        return false;
+        const SubstitutionMap saved_map = out.spec_mapping;
+        const SubstitutionPackMap saved_pack = out.spec_pack_mapping;
+        const auto deduced_from = [&](const Node& written) {
+            if (deduce_pattern_public(written, arg, spec_tp,
+                                      out.spec_mapping,
+                                      out.mapping_storage, st.target_info(),
+                                      /*strict_partial_spec=*/true,
+                                      &out.spec_pack_mapping)) {
+                return true;
+            }
+            out.spec_mapping = saved_map;
+            out.spec_pack_mapping = saved_pack;
+            return false;
+        };
+        if (deduced_from(pattern)) return true;
+        // `In<sizeof(Bx<T>)>` for `In<1>`: `non_deduced_argument_differs`
+        // compares the value once `T` is known.
+        if (!holds_computed_value(pattern, spec_tp)) return false;
+        NodePtr given = deep_copy(pattern);
+        expand_alias_template_ids(given);
+        bool computed = false;
+        for_each_computed_value(*given, arg, spec_tp, [&](const NodePtr& value, const Node& asked) {
+            const_cast<NodePtr&>(value) = deep_copy(asked);   // of the copy `given`
+            computed = true;
+        });
+        if (!computed || !deduced_from(*given)) return false;
+        out.mapping_storage.push_back(std::move(given));
+        out.values_not_compared.push_back(cur_at);
+        return true;
     };
     // H3 root 1 (#1614 #2152) — the reduction `reduce_arg_once` applies
     // reaches only the TOP of an argument, but an alias is the type it
@@ -3681,6 +3760,21 @@ bool names_are_settled(const Node& n, SymbolTable& st) {
                || d->ast_node->kind == NodeKind::EnumDecl);
 }
 
+// The types measured in `n` as what they name: `sizeof(typename Rc<int>::type)`.
+void reduce_measured_types(Node& n, SymbolTable& st) {
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        reduce_measured_types(*c, st);
+        if (n.kind != NodeKind::SizeofType && n.kind != NodeKind::SizeofExpr) continue;
+        reduce_inferred_alias_ids(c, st);
+        for (int hop = 0; hop < 16 && c; ++hop) {
+            NodePtr reduced = alias_reduce_hook(st)(*c);
+            if (!reduced) break;
+            c = std::move(reduced);
+        }
+    }
+}
+
 // `n` with its aliases read.
 NodePtr read_aliases(const Node& n, SymbolTable& st) {
     NodePtr read = deep_copy(n);
@@ -4005,16 +4099,26 @@ NodePtr argument_with_values(SymbolTable& st, const Declaration& primary,
         if (!requested[k]) return nullptr;
         list.push_back(deep_copy(k == at ? arg : *requested[k]));
     }
+    bool computed = true;
     if (!g_argument_values) {
         semantics::evaluate_nttp_args_for_key_in(id, st);
         (void)fold_member_for_auto_parameter(id, at, st);
+        if (list.size() == requested.size()) semantics::evaluate_array_bounds_in(*list[at], st);
     } else {
         const ArgumentValuesAnswer answer = (*g_argument_values)(*id.children[1], *params);
         if (own_value) *own_value = *own_value || answer == ArgumentValuesAnswer::InProgress;
-        if (answer != ArgumentValuesAnswer::Computed) return nullptr;
+        if (answer == ArgumentValuesAnswer::InProgress) return nullptr;
+        computed = answer == ArgumentValuesAnswer::Computed;
+        if (!computed && at < list.size()) list[at] = deep_copy(arg);
     }
     semantics::fold_template_arg_constants(id, st);   // `sizeof(Bx<C>)`, `int[sizeof(Bx<C>)]`
-    return list.size() == requested.size() ? std::move(list[at]) : nullptr;
+    if (list.size() != requested.size()) return nullptr;
+    if (!names_are_settled(*list[at], st)) {
+        reduce_measured_types(*list[at], st);
+        semantics::fold_template_arg_constants(id, st);
+        if (!computed && !names_are_settled(*list[at], st)) return nullptr;
+    }
+    return std::move(list[at]);
 }
 
 // Does the pattern hold a template parameter only where deduction does not
@@ -4037,6 +4141,13 @@ bool pattern_is_non_deduced(const Node& n) {
 bool holds_non_deduced(const Node& n) {
     return pattern_is_non_deduced(n)
         || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_non_deduced(*c); });
+}
+
+// Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
+void request_measured_classes(const Node& n, SymbolTable& st) {
+    if ((n.kind == NodeKind::SizeofType || n.kind == NodeKind::SizeofExpr) && !n.children.empty() && n.children[0])
+        (void)request_class_instance(*n.children[0], st);
+    for (const NodePtr& c : n.children) if (c) request_measured_classes(*c, st);
 }
 
 // `void_t<X...>`: what an alias template names whatever its arguments are.
@@ -4098,7 +4209,8 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
     // specialisation being picked.
     bool own_value = false;
     const auto evaluated = [&](const Node& has, std::size_t at) {
-        return argument_with_values(st, primary, requested, has, at, &own_value);
+        const NodePtr full = fill_defaulted_args(has, ti);   // `Df<Bx<int>>` with `int N = sizeof(T)`
+        return argument_with_values(st, primary, requested, full ? *full : has, at, &own_value);
     };
     for (std::size_t i = 0; i < args.size() && i < requested.size(); ++i) {
         if (!args[i] || args[i]->kind == NodeKind::PackExpansion) {
@@ -4111,15 +4223,11 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         }
         const bool value = binds_non_type_parameter(primary.template_decl_node, i);
         const bool filled = i >= spec.specialization_args->children.size();
-        const bool must_prove = filled || is_value_expression(*args[i]);
+        const bool must_prove = filled || is_value_expression(*args[i])
+            || std::find(m.values_not_compared.begin(), m.values_not_compared.end(), i) != m.values_not_compared.end();
         if (args[i]->kind == NodeKind::NameRef
-            || (!must_prove && !value && !pattern_is_non_deduced(*args[i]))) {
-            if (!open && holds_non_deduced(*args[i])) {   // `Box<typename Q<T>::type>`
-                const SubstitutionResult whole = substitute(*args[i], m.spec_mapping, m.spec_pack_mapping, ti);
-                open = dependent || !whole.ok || !whole.tree || !same(*whole.tree, i) || open;
-            }
-            continue;
-        }
+            || (!must_prove && !value && !holds_non_deduced(*args[i])   // `Box<typename Q<T>::type>`, `int[sizeof(T)]`
+                && !holds_computed_value(*args[i], own))) continue;
         if (tree_has_dependent_name_ref(*requested[i])) {
             if (is_value_expression(*args[i])) return true;
             open = true;
@@ -4154,7 +4262,15 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
             if (known && (same(*known, i)
                           || (asked && types_equal_with_identity(*known, *asked, ti)))) continue;
         }
-        if (must_prove) return true;
+        // The value may wait for a class: `sizeof(Bx<int>)`.
+        const auto ask_for_classes = [&] {
+            const NodePtr full = fill_defaulted_args(*sub.tree, ti);
+            request_measured_classes(full ? *full : *sub.tree, st);
+        };
+        if (must_prove) {
+            ask_for_classes();
+            return true;
+        }
         if (value) {
             const auto literal = [](const Node* n) -> std::optional<long long> {
                 if (n && n->kind == NodeKind::BoolLit) return n->keyword_id == KeywordId::True;
@@ -4165,6 +4281,7 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
             const std::optional<long long> asked = literal(requested[i]);
             if (is && asked && *is != *asked) return true;
             open = open || !is || !asked;
+            if (!is) ask_for_classes();
             continue;
         }
         open = true;
@@ -4179,6 +4296,7 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
             return (has.settled && wants.settled) || never_the_same_type(*has.type, *wants.type, st);
         };
         if (differs(*sub.tree) || (computed && differs(*computed))) return true;
+        ask_for_classes();
     }
     proven = !open;
     return false;
@@ -4442,6 +4560,7 @@ SpecMatch select_specialization(SymbolTable& st,
     // the outcome only where every candidate left is itself decided.
     const long cuts_before = g_member_alias_proof_cuts;
     bool kept_wildcard = false;
+    bool waits_for_a_class = false;
     for (Declaration* spec : specs) {
         const bool of_enclosing = in_class && enclosing
             && spec->specialization_args
@@ -4461,16 +4580,24 @@ SpecMatch select_specialization(SymbolTable& st,
             none.needs_enclosing = true;
             return none;
         }
+        const auto differs = [&] {
+            const long asked = class_requests_waited_for();
+            const bool answer =
+                non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match, patterns, proven);
+            waits_for_a_class = waits_for_a_class || class_requests_waited_for() != asked;
+            return answer;
+        };
         if ((bound == BoundMatch::Match
              || try_match_spec(st, primary, *spec, requested_args, cand.match))
             && matched_spec_is_viable(st, primary, *spec, requested_args, cand.match, &undecided)
-            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match, patterns, proven)) {
+            && !differs()) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
                 || (!proven && strict_wildcard_accept_count() != wildcards_before);
             matches.push_back(std::move(cand));
         }
     }
+    kept_undecided = kept_undecided || waits_for_a_class;
     if (g_member_alias_proofs_on && kept_wildcard && g_member_alias_proof_cuts != cuts_before) {
         struct ArmOff {
             ArmOff() { g_member_alias_proofs_on = false; }
@@ -4506,6 +4633,7 @@ SpecMatch select_specialization(SymbolTable& st,
             return again;
         }
         none.undecided = undecided;   // #2172 — see SpecMatch
+        none.constraint_undecided = waits_for_a_class;
         return none;
     }
     if (matches.size() == 1) {

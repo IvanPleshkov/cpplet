@@ -70,6 +70,9 @@ struct SpecMatch {
     // materialisation.
     SubstitutionPackMap spec_pack_mapping;
     std::vector<NodePtr> mapping_storage;
+    // The arguments matched but for a value inside them, `In<sizeof(T)>`: it
+    // has to be the one asked for ([temp.deduct.type]/2).
+    std::vector<std::size_t> values_not_compared;
     // Two or more partial specialisations matched and none is more
     // specialised than all the others ([temp.spec.partial.match]/1.3:
     // the use is ambiguous, ill-formed). `spec` stays null and every
