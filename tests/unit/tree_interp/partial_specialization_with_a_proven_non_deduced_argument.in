@@ -1,0 +1,61 @@
+// A specialization with a non-deduced argument matches when the argument, with the deduced
+// parameters in it, is the one asked for ([temp.deduct.type]/4, [temp.spec.partial.match]/2):
+// also where another specialization, `G<T, V<int>::sz>`, is proven not to match.
+template <class T> struct V { using sz = unsigned long; };
+template <class T> struct Q { using type = double; };
+template <class T> struct Qf { using type = float; };
+template <class T> struct Box {};
+template <class T> using Always = typename Q<T>::type;
+
+template <class T, class U> struct G { static constexpr int v = 1; };
+template <class T> struct G<T, V<int>::sz> { static constexpr int v = 2; };
+template <class T> struct G<T*, typename Q<T>::type> { static constexpr int v = 3; };
+
+template <class T, class U> struct H { static constexpr int v = 1; };
+template <class T> struct H<T, V<int>::sz> { static constexpr int v = 2; };
+template <class T> struct H<T*, float> { static constexpr int v = 3; };
+
+template <class T, class U> struct L { static constexpr int v = 1; };
+template <class T> struct L<T, typename Qf<T>::type> { static constexpr int v = 2; };
+template <class T> struct L<T*, typename Q<T>::type> { static constexpr int v = 3; };
+
+template <class T, class U> struct M { static constexpr int v = 1; };
+template <class T> struct M<T, V<int>::sz> { static constexpr int v = 2; };
+template <class T> struct M<Box<T>, Always<T>> { static constexpr int v = 3; };
+
+template <class T, class U, class W = void> struct N { static constexpr int v = 1; };
+template <class T, class W> struct N<T, V<int>::sz, W> { static constexpr int v = 2; };
+template <class T> struct N<T*, typename Q<T>::type, void> { static constexpr int v = 3; };
+
+template <class T, class... R> struct P { static constexpr int v = 1; };
+template <class T, class... R> struct P<T, V<int>::sz, R...> { static constexpr int v = 2; };
+template <class T, class... R> struct P<T*, typename Q<T>::type, R...> { static constexpr int v = 3; };
+
+template <class T, class U> struct O { static constexpr int v = 1; };
+template <class T> struct O<T, V<int>::sz> { static constexpr int v = 2; };
+template <class T> struct O<T*, Box<typename Q<T>::type>> { static constexpr int v = 3; };
+
+int main() {
+    if (G<int*, double>::v != 3) return 50;
+    if (G<int*, float>::v != 1) return 51;
+    if (G<int, double>::v != 1) return 52;
+    if (G<int, unsigned long>::v != 2) return 53;
+    if (H<int*, float>::v != 3) return 54;
+    if (H<int*, unsigned long>::v != 2) return 55;
+    if (H<int*, double>::v != 1) return 56;
+    if (L<int*, double>::v != 3) return 57;
+    if (L<int*, float>::v != 2) return 58;
+    if (L<int, float>::v != 2) return 59;
+    if (L<int, double>::v != 1) return 60;
+    if (M<Box<int>, double>::v != 3) return 61;
+    if (M<Box<int>, unsigned long>::v != 2) return 62;
+    if (M<int, double>::v != 1) return 63;
+    if (N<int*, double>::v != 3) return 64;
+    if (N<int*, double, int>::v != 1) return 65;
+    if (N<int*, unsigned long>::v != 2) return 66;
+    if (P<int*, double, char>::v != 3 || P<int*, double>::v != 3) return 67;
+    if (P<int*, unsigned long, char>::v != 2 || P<int*, float, char>::v != 1) return 68;
+    if (O<int*, Box<double>>::v != 3) return 69;
+    if (O<int*, Box<float>>::v != 1 || O<int*, unsigned long>::v != 2) return 70;
+    return 42;
+}

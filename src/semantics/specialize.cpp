@@ -4033,6 +4033,12 @@ bool pattern_is_non_deduced(const Node& n) {
     return n.kind == NodeKind::DecltypeExpr;
 }
 
+// Is there such a type in `n`?
+bool holds_non_deduced(const Node& n) {
+    return pattern_is_non_deduced(n)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_non_deduced(*c); });
+}
+
 // `void_t<X...>`: what an alias template names whatever its arguments are.
 const Node* target_of_constant_alias(const Node& n) {
     if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]) return nullptr;
@@ -4051,11 +4057,13 @@ const Node* target_of_constant_alias(const Node& n) {
 // A default must be proven the same; an argument the specialisation wrote is
 // refused only where both are known and differ. `bound`: the arguments as the
 // enclosing instance has them, `Id<T>` for `O<T>`; empty when that decided nothing.
+// `proven`: each of them is the one asked for.
 bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
                                   const Declaration& spec,
                                   const std::vector<const Node*>& requested,
                                   const SpecMatch& m,
-                                  const std::vector<const Node*>& bound) {
+                                  const std::vector<const Node*>& bound, bool& proven) {
+    proven = false;
     if (!spec.template_decl_node || !spec.specialization_args) return false;
     const UndecidedAliasPicksApart apart;
     const target::TargetInfo& ti = st.target_info();
@@ -4067,6 +4075,7 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
     // Asked about parameters of an enclosing template: no answer yet.
     bool dependent = false;
     for (const Node* r : requested) dependent = dependent || (r && tree_has_dependent_name_ref(*r));
+    bool open = false;   // Something was left undecided.
     // Is `given` the argument asked for at `at`, as an explicit specialisation
     // with it would be matched?
     const auto same = [&](const Node& given, std::size_t at) {
@@ -4075,7 +4084,11 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         NodePtr filled = fill_defaulted_args(given, ti);
         list[at] = filled ? filled.get() : &given;
         SpecMatch as_explicit;
-        if (try_match_spec_list(st, spec, list, requested, as_explicit, primary, /*concrete=*/true)) return true;
+        const long wildcards = strict_wildcard_accept_count();
+        if (try_match_spec_list(st, spec, list, requested, as_explicit, primary, /*concrete=*/true)) {
+            open = open || strict_wildcard_accept_count() != wildcards;
+            return true;
+        }
         // `typename Ot<int*>::In`: one path, one key.
         if (binds_non_type_parameter(primary.template_decl_node, at)) return false;
         const BoundArgument has = bound_argument(*list[at], st);
@@ -4088,15 +4101,28 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         return argument_with_values(st, primary, requested, has, at, &own_value);
     };
     for (std::size_t i = 0; i < args.size() && i < requested.size(); ++i) {
-        if (!args[i] || args[i]->kind == NodeKind::PackExpansion) break;
-        if (!requested[i] || !mentions_any_name(*args[i], own)) continue;
+        if (!args[i] || args[i]->kind == NodeKind::PackExpansion) {
+            for (std::size_t k = i; k < args.size(); ++k) open = open || !args[k] || holds_non_deduced(*args[k]);
+            break;
+        }
+        if (!requested[i] || !mentions_any_name(*args[i], own)) {
+            open = open || !requested[i] || (holds_non_deduced(*args[i]) && !same(*args[i], i));
+            continue;
+        }
         const bool value = binds_non_type_parameter(primary.template_decl_node, i);
         const bool filled = i >= spec.specialization_args->children.size();
         const bool must_prove = filled || is_value_expression(*args[i]);
         if (args[i]->kind == NodeKind::NameRef
-            || (!must_prove && !value && !pattern_is_non_deduced(*args[i]))) continue;
+            || (!must_prove && !value && !pattern_is_non_deduced(*args[i]))) {
+            if (!open && holds_non_deduced(*args[i])) {   // `Box<typename Q<T>::type>`
+                const SubstitutionResult whole = substitute(*args[i], m.spec_mapping, m.spec_pack_mapping, ti);
+                open = dependent || !whole.ok || !whole.tree || !same(*whole.tree, i) || open;
+            }
+            continue;
+        }
         if (tree_has_dependent_name_ref(*requested[i])) {
             if (is_value_expression(*args[i])) return true;
+            open = true;
             continue;
         }
         if (const Node* named = target_of_constant_alias(*args[i])) {
@@ -4104,11 +4130,13 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
             if (must_prove) return true;
         } else if (dependent) {
             if (must_prove) return true;
+            open = true;
             continue;
         }
         const SubstitutionResult sub = substitute(*args[i], m.spec_mapping, m.spec_pack_mapping, ti);
         if (!sub.ok || !sub.tree) {
             if (must_prove) return true;
+            open = true;
             continue;
         }
         if (same(*sub.tree, i)) continue;
@@ -4136,8 +4164,10 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
             const std::optional<long long> is = literal(computed.get());
             const std::optional<long long> asked = literal(requested[i]);
             if (is && asked && *is != *asked) return true;
+            open = open || !is || !asked;
             continue;
         }
+        open = true;
         const BoundArgument wants = bound_argument(*requested[i], st);
         if (wants.key.empty()) continue;
         const auto differs = [&](const Node& t) {
@@ -4150,6 +4180,7 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         };
         if (differs(*sub.tree) || (computed && differs(*computed))) return true;
     }
+    proven = !open;
     return false;
 }
 
@@ -4418,7 +4449,7 @@ SpecMatch select_specialization(SymbolTable& st,
                 || specialization_names_enclosing(primary, *spec));
         Candidate cand;
         cand.spec = spec;
-        bool undecided = false;
+        bool undecided = false, proven = false;
         const long wildcards_before = strict_wildcard_accept_count();
         std::vector<const Node*> patterns;
         const BoundMatch bound = of_enclosing
@@ -4433,10 +4464,10 @@ SpecMatch select_specialization(SymbolTable& st,
         if ((bound == BoundMatch::Match
              || try_match_spec(st, primary, *spec, requested_args, cand.match))
             && matched_spec_is_viable(st, primary, *spec, requested_args, cand.match, &undecided)
-            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match, patterns)) {
+            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match, patterns, proven)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
-                || strict_wildcard_accept_count() != wildcards_before;
+                || (!proven && strict_wildcard_accept_count() != wildcards_before);
             matches.push_back(std::move(cand));
         }
     }
