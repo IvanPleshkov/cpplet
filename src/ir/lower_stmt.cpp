@@ -5671,6 +5671,21 @@ std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
     return j;
 }
 
+// `{x}` for an element of class type with an `x` of that class: a prvalue `x` is the
+// element itself, and a copy constructor may have no body to call
+// ([class.copy.ctor]/11), so the element is stored as a plain clause `x` is. Null for
+// any other list.
+IrNodePtr Lowerer::lower_object_in_list(const Node& list, TypePtr elem) {
+    const Node* only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+    if (!only || only->kind == NodeKind::DesignatedInit || is_deferred_brace_arg(*only))
+        return nullptr;
+    IrNodePtr x = lower_expr(*only);
+    TypePtr xt = x ? x->type : nullptr;
+    if (xt && xt->kind == TypeKind::Reference) xt = xt->pointee;
+    if (!xt || xt->kind != TypeKind::Struct || xt->class_def != elem->class_def) return nullptr;
+    return own_converted_aggregate_element(std::move(x), elem, *only);
+}
+
 IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                                      TypePtr arr_type, const Node& src) {
     // #2383 — a whole list (not the tail of an elided one): restore the
@@ -5734,6 +5749,7 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                     if (a) args.push_back(a.get());
                 ir = own_constructed_element(
                     build_global_ctor_construct(*clause, elem, args), elem, *clause);
+                if (!ir) ir = lower_object_in_list(*clause, elem);
             } else {
                 ir = lower_aggregate_element(*clause, elem, /*decl_type=*/nullptr);
             }
@@ -5850,16 +5866,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
                 stamp_slot_progress(*lhs_prefix);
                 return;
             }
-            // `{x}` with an `x` of the element class and a copy constructor that has no
-            // body to call ([class.copy.ctor]/11): the object is stored as a plain `x` is.
-            const Node* only = elem_ast.children.size() == 1 ? elem_ast.children[0].get() : nullptr;
-            if (only && only->kind != NodeKind::DesignatedInit && !is_deferred_brace_arg(*only)) {
-                IrNodePtr x = lower_expr(*only);
-                TypePtr xt = x ? x->type : nullptr;
-                if (xt && xt->kind == TypeKind::Reference) xt = xt->pointee;
-                if (xt && xt->kind == TypeKind::Struct && xt->class_def == elem_type->class_def)
-                    rhs = own_converted_aggregate_element(std::move(x), elem_type, *only);
-            }
+            rhs = lower_object_in_list(elem_ast, elem_type);
             if (!rhs) {
                 if (!elem_ast.children.empty()) {
                     auto refused = make_node(IrKind::ExprStmt, elem_ast);

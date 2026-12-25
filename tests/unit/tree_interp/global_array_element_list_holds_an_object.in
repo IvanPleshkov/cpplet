@@ -1,0 +1,48 @@
+// [dcl.init.list]/3: an element `{x}` of an array at namespace scope, of a static member or of a
+// default member initializer, with an `x` of the element class: a prvalue `x` is the element,
+// a glvalue is copied or moved, also where the class has no body of a copy constructor to run.
+struct T {                              // trivially copyable, not an aggregate
+    int x, y;
+    T() : x(8), y(9) {}
+    T(int a, int b) : x(a), y(b) {}
+};
+struct Any {                            // a template that would take any object
+    int x, y;
+    Any() : x(1), y(2) {}
+    template<class U> Any(U&&) : x(sizeof(U)), y(6) {}
+};
+struct P {                              // counts the copies and the moves
+    int n;
+    P(int k) : n(k) {}
+    P(const P& o) : n(o.n + 100) {}
+    P(P&& o) : n(o.n + 1000) {}
+};
+T mt() { return T(3, 4); }
+Any ma() { return Any('c'); }
+T t0(5, 6);
+P p0(5);
+
+T ga[4] = {{T{}}, {mt()}, {t0}, {static_cast<T&&>(t0)}};
+Any gb[2] = {{Any{}}, {ma()}};
+P gp[4] = {{P(1)}, {2}, {p0}, {static_cast<P&&>(p0)}};
+T gn[2][2] = {{{T{}}, {1, 2}}, {{mt()}}};
+struct S { static T s[2]; };
+T S::s[2] = {{mt()}, {T(7, 7)}};
+struct M { T m[2] = {{mt()}, {t0}}; };
+
+int main() {
+    if (ga[0].x != 8 || ga[0].y != 9) return 50;
+    if (ga[1].x != 3 || ga[1].y != 4) return 51;
+    if (ga[2].x != 5 || ga[3].y != 6) return 52;
+    if (gb[0].x != 1 || gb[0].y != 2) return 53;
+    if (gb[1].x != 1 || gb[1].y != 6) return 54;
+    if (gp[0].n != 1 || gp[1].n != 2) return 55;
+    if (gp[2].n != 105 || gp[3].n != 1005) return 56;
+    if (gn[0][0].x != 8 || gn[0][1].y != 2 || gn[1][0].x != 3 || gn[1][1].y != 9) return 57;
+    if (S::s[0].y != 4 || S::s[1].x != 7) return 58;
+    M m;
+    if (m.m[0].x != 3 || m.m[1].x != 5) return 59;
+    static T ls[2] = {{mt()}, {t0}};
+    if (ls[0].x != 3 || ls[1].y != 6) return 60;
+    return 42;
+}

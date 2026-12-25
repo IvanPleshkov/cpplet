@@ -2487,6 +2487,8 @@ private:
                                     std::size_t& pos, const IrNode& lhs,
                                     TypePtr arr_type, const Node& src,
                                     std::size_t linear_base = 0);
+    // The object of the class of `elem` that `{x}` holds; null for any other list.
+    IrNodePtr lower_object_in_list(const Node& list, TypePtr elem);
     // The same walk building the array's VALUE (a namespace-scope
     // array's initialiser, an aggregate `Construct` per array level).
     // Every element no clause reaches is value-initialised in the value
