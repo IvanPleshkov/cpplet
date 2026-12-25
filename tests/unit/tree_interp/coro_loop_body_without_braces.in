@@ -1,0 +1,95 @@
+// [stmt.break]/1, [stmt.cont]/1 in a coroutine: the body of a loop with a `co_await` may be
+// a `switch` without braces around it, whose `break` leaves the `switch` and not the loop,
+// or the `break` or the `continue` itself.
+#include <coroutine>
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    void finish() {
+        while (!h.done()) h.resume();
+        h.destroy();
+    }
+};
+struct Is {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return k; }
+};
+
+int c = 0;
+struct S {
+    int k;
+    S(int k) : k(k) { c = c * 3 + k; }
+    ~S() { c = c * 3 + 1; }
+};
+
+Task in_a_for() {
+    for (int i = 0; i < 4; ++i)
+        switch (i) {
+            case 0: c += 1; break;
+            case 1: continue;
+            case 2: c += co_await Is{10}; break;
+            default: c += 100;
+        }
+    c += 1000;
+}
+Task in_a_while(int i) {
+    while (i < 4)
+        switch (i++) {
+            case 0: c += 1; break;
+            case 1: { S s(co_await Is{2}); if (i) break; }
+            default: { S s(1); co_await Is{0}; }
+        }
+}
+Task in_a_do(int i) {
+    do
+        switch (i) {
+            case 0: c += 1; break;
+            case 1: co_await Is{0}; continue;
+            default: c += 10;
+        }
+    while (++i < co_await Is{4});
+}
+Task in_a_range_for() {
+    int all[] = {1, 2, 3};
+    for (int v : all)
+        switch (v) {
+            case 1: break;
+            case 2: c += co_await Is{20}; break;
+            default: c += v;
+        }
+}
+Task the_statement_itself(int i) {
+    do continue; while (++i < co_await Is{3});
+    c += i;
+    while (co_await Is{++i}) break;
+    c += i;
+    for (; co_await Is{i < 8}; ++i) continue;
+    c += i;
+}
+
+int main() {
+    in_a_for().finish();
+    if (c != 1111) return 50;
+    c = 0;
+    in_a_while(0).finish();
+    if (c != 1336) return 51;
+    c = 0;
+    in_a_do(0).finish();
+    if (c != 21) return 52;
+    c = 0;
+    in_a_range_for().finish();
+    if (c != 23) return 53;
+    c = 0;
+    the_statement_itself(0).finish();
+    if (c != 3 + 4 + 8) return 54;
+    return 42;
+}

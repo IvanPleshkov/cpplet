@@ -2307,6 +2307,22 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
     }
 }
 
+// The body of a flattened loop, moved to `out`, its `break` and `continue`
+// rewritten. One without braces may be such a statement itself, or a `switch`,
+// whose `break` is its own.
+void splice_loop_body(SymbolTable& st, NodePtr body, std::string_view continue_label,
+                      std::string_view end_label, std::vector<NodePtr>& out) {
+    if (!body) return;
+    if (body->kind != NodeKind::Block) {
+        NodePtr block = make_block(*body);
+        block->children.push_back(std::move(body));
+        body = std::move(block);
+    }
+    rewrite_break_continue(*body, continue_label, end_label, st);
+    for (NodePtr& c : body->children)
+        if (c) out.push_back(std::move(c));
+}
+
 const Node* plain_local_decl(const Node& s);
 
 // A header / for-init declaration was registered by scope-builder in
@@ -2436,16 +2452,7 @@ std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws) {
 
     // Splice body children, rewriting break/continue to gotos.
     NodePtr body = std::move(ws.children[1]);
-    if (body) {
-        rewrite_break_continue(*body, top_lbl, end_lbl, st);
-        if (body->kind == NodeKind::Block) {
-            for (auto& bc : body->children) {
-                if (bc) out.push_back(std::move(bc));
-            }
-        } else {
-            out.push_back(std::move(body));
-        }
-    }
+    splice_loop_body(st, std::move(body), top_lbl, end_lbl, out);
 
     // goto __while_top_K; __while_end_K: {}
     out.push_back(make_goto_stmt(top_lbl, ws));
@@ -2473,16 +2480,7 @@ std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds) {
 
     // Splice body children, rewriting break/continue to gotos.
     NodePtr body = std::move(ds.children[0]);
-    if (body) {
-        rewrite_break_continue(*body, cont_lbl, end_lbl, st);
-        if (body->kind == NodeKind::Block) {
-            for (auto& bc : body->children) {
-                if (bc) out.push_back(std::move(bc));
-            }
-        } else {
-            out.push_back(std::move(body));
-        }
-    }
+    splice_loop_body(st, std::move(body), cont_lbl, end_lbl, out);
 
     // __do_cont_K: {}; if (cond) goto __do_top_K; __do_end_K: {}
     // The condition runs AFTER the body, so unlike while/for the
@@ -2661,17 +2659,7 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
 
     // Body — splice children, rewriting break/continue to gotos.
     NodePtr body = std::move(fs.children[3]);
-    if (body) {
-        // continue → step label, break → end label.
-        rewrite_break_continue(*body, step_lbl, end_lbl, st);
-        if (body->kind == NodeKind::Block) {
-            for (auto& bc : body->children) {
-                if (bc) out.push_back(std::move(bc));
-            }
-        } else {
-            out.push_back(std::move(body));
-        }
-    }
+    splice_loop_body(st, std::move(body), step_lbl, end_lbl, out);
 
     // __for_step_K: {}; step; goto __for_top_K; __for_end_K: {}
     out.push_back(make_label_stmt(step_lbl, nullptr, fs));
