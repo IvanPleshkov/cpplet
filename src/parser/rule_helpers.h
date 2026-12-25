@@ -4128,22 +4128,52 @@ inline bool continues_expression_item(const Node* op, const Node* after, bool be
     }
 }
 
+// Is the operand `n` none that a declarator folded as an expression can be?
+// (`q[3]`, `q(3)`, `*q = y` can.)
+inline bool is_no_folded_declarator(const Node* n) {
+    while (n && !n->children.empty()
+           && (n->kind == NodeKind::SubscriptExpr || n->kind == NodeKind::CallExpr
+               || (n->kind == NodeKind::BinaryOp && n->punct_id == PunctuatorId::Assign)))
+        n = n->children[0].get();
+    if (!n) return false;
+    switch (n->kind) {
+        case NodeKind::UnaryOp:
+            return n->punct_id != PunctuatorId::Star && n->punct_id != PunctuatorId::Amp
+                && n->punct_id != PunctuatorId::LogicalAnd;
+        case NodeKind::BinaryOp:
+            return n->punct_id != PunctuatorId::Less && n->punct_id != PunctuatorId::Greater;
+        case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId:
+        case NodeKind::ParenExpr: case NodeKind::InitList: case NodeKind::PackExpansion:
+        case NodeKind::Ambiguous:
+            return false;
+        default:
+            return is_expr_kind(n->kind);
+    }
+}
+
 // #3275 — `a * b, mk(3).v;`, `a && f(1), b && g();`: does the comma list of
 // the statement at `i` hold an item no init-declarator spells? One that
 // begins with a prefix operator, a literal or a `(…)` with an operand behind it,
 // and an operator behind `name` or `name(…)`, make the whole statement an
-// expression and `a` a value. A `=` or a `<` in front leaves the comma undecided
-// (`T *p = q<a, f(1) + 2>;`).
+// expression and `a` a value. A `=` of the first declarator or a `<` in front
+// leaves the comma undecided (`T *p = q<a, f(1) + 2>;`); behind the `=` of a
+// later one (`a * b, n = 2, ++n;`) a declarator may be folded as an expression.
 inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
     if (p.kind != NodeKind::Block || !type_starts_statement(p, i)) return false;
     bool item_starts = false;
+    bool later_item = false;
+    bool behind_assign = false;
     for (long off = 1; ; ++off) {
         const Node* n = peek(p, i, off);
         if (!n || is_punct(n, PunctuatorId::Semicolon)
-            || is_punct(n, PunctuatorId::Assign)
             || is_punct(n, PunctuatorId::Less)) return false;
+        if (is_punct(n, PunctuatorId::Assign)) {
+            if (!later_item) return false;
+            behind_assign = true;
+            continue;
+        }
         if (is_punct(n, PunctuatorId::Comma)) {
-            item_starts = true;
+            item_starts = later_item = true;
             continue;
         }
         if (!item_starts) continue;
@@ -4166,7 +4196,7 @@ inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
             continue;
         }
         if (n->kind != NodeKind::NameRef) {
-            if (is_expr_kind(n->kind)) return true;
+            if (is_expr_kind(n->kind) && (!behind_assign || is_no_folded_declarator(n))) return true;
             continue;
         }
         const bool parens = next && (next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr);

@@ -445,12 +445,13 @@ NodePtr expr_stmt_from_decl(Node& vd, PunctuatorId op) {
     return stmt;
 }
 
-// `(x)`, `(x, y)` or `{x}` behind the name of a declarator: the arguments when the
-// name is called.
+// `(x)`, `(x, y)` or `{x}` behind the name of a declarator, without a `=`: the
+// arguments when the name is called.
 bool is_argument_initializer(const Node* init) {
     return init
         && (init->kind == NodeKind::ParenExpr
-            || init->kind == NodeKind::InitList      // `a * b, Ty{1, 2};`
+            || (init->kind == NodeKind::InitList      // `a * b, Ty{1, 2};`
+                && init->punct_id != PunctuatorId::Assign)
             || (init->kind == NodeKind::ParenGroup
                 && init->children.size() == 1 && init->children[0]
                 && init->children[0]->kind == NodeKind::ArgList));

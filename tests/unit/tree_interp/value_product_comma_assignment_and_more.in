@@ -1,0 +1,63 @@
+// `c * b, n = 2, ++n;` with `c` declared outside the block: behind the
+// assignment stands an operand that no declarator spells, so the whole statement
+// is an expression ([stmt.ambig]/1). The program stopped with "unsupported
+// statement kind"; `n = (4)` and `n = {4}` behind the comma were read as calls.
+// g++ and clang++: 42.
+int c = 1, b = 2, n = 3, m = 0, q[2] = {5, 6};
+int* p = &n;
+struct R { int k; } r, *pr = &r;
+int f(int k) { m += k; return k; }
+
+struct Members {
+    int f() { c & b, n = n * 2, ++n; return n; }
+    int n = 3, b = 2, c = 1;
+};
+
+template <class T>
+struct Template {
+    T f() { c * b, n = n * 2, ++n; return n; }
+    T n = 3, b = 2, c = 1;
+};
+
+int main() {
+    c * b, n = n * 2, ++n;
+    if (n != 7) return 50;
+    { c & b, n = 2, n += 3; }
+    if (n != 5) return 51;
+    c && b, *p = 2, ++n;
+    if (n != 3) return 52;
+    c * b, q[1] = 2, --q[1];
+    if (q[1] != 1) return 53;
+    c * b, m = n = 4, !n, ++m;
+    if (n != 4 || m != 5) return 54;
+    c * b, n = 1, pr->k = 3;
+    if (n != 1 || r.k != 3) return 55;
+    c * b, n = 2, r.k = 4, n++;
+    if (n != 3 || r.k != 4) return 56;
+    if (n) c * b, n = n * 2, ++n;
+    if (n != 7) return 57;
+    for (; n < 9; ) c * b, n = n + 1, -n;
+    if (n != 9) return 58;
+    x: c * b, f(2), n = 2, ++n;
+    if (n != 3 || m != 7) return 59;
+    if (Members().f() != 7 || Template<int>().f() != 7) return 60;
+    auto l = [] { c * b, n = 7, ++n; return n; };
+    if (l() != 8) return 61;
+    c * b, n = (n + 1);
+    if (n != 9) return 62;
+    c * b, n = (4), ++n;
+    if (n != 5) return 63;
+    { c * b, n = {6}; }
+    if (n != 6) return 64;
+    {
+        // Declarations still: `c` is a type here.
+        using c = int;
+        c *b = &q[0], n = (3), &t = q[1], w[2] = {1, 2}, *u = (&n), (v) = 5;
+        if (*b != 5 || n != 3 || t != 1 || w[1] != 2 || *u != 3 || v != 5) return 65;
+        c *y, z = 4, *s = &z;
+        y = s;
+        if (*y != 4) return 66;
+    }
+    if (n != 6) return 67;
+    return 42;
+}
