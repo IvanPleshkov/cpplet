@@ -11,6 +11,7 @@
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_pointer_init.h"
@@ -579,6 +580,8 @@ struct Checker {
     }
 
     void check_deduced_binding(const Node& var, Scope* s) const {
+        // `auto** p = &c;` that was not deduced is reported as that (validate_placeholders).
+        if (child_at(var, 0) && type_has_auto_placeholder(*child_at(var, 0))) return;
         const Node* src = const_lvalue_bound_by(var, s);
         if (!src || diag.has_error_at(loc_of(*src))) return;
         diag.error(loc_of(*src), const_binding_message(var));

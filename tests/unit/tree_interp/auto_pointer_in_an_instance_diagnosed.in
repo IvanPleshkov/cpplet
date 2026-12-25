@@ -1,0 +1,11 @@
+// The body of an instance that the program uses is judged as other code is.
+template <class T> auto* returned(T t) { return t; }        // error
+template <class T> int variable(T t) { auto* p = t; return 1; }   // error
+template <class T> struct Q { T t; auto* f() { return t; } };     // error
+int main() {
+    auto l = [](auto x) { auto* p = x; return 1; };         // error
+    returned(1);
+    Q<int> q{1};
+    q.f();
+    return variable(1) + l(1);
+}

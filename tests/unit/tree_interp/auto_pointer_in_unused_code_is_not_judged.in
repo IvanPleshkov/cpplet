@@ -1,0 +1,29 @@
+// A template that is not used, a member that is not and a discarded branch are no error.
+int i = 42;
+int* p = &i;
+template <class T> auto* unused(T t) { return t; }
+template <class T> struct Q {
+    T t;
+    int bad() { auto* q = t; return 1; }
+    auto* worse() { return t; }
+    int good() { return t; }
+};
+template <class T> int value(T t) {
+    if constexpr (requires { *t; }) { auto* q = t; return *q; }
+    else return t;
+}
+template <class T> auto* pointer(T t) { return t; }
+template <class T> auto chosen(T t) -> decltype(&*t) { auto* q = t; return q; }
+int chosen(...) { return 42; }
+int main() {
+    Q<int> q{42};
+    if (q.good() != 42) return 50;
+    if (value(42) != 42) return 51;
+    if (value(p) != 42) return 52;
+    if (pointer(p) != p) return 53;
+    if (*chosen(p) != 42) return 54;
+    if (chosen(1) != 42) return 55;
+    auto l = [](auto x) { auto* r = x; return *r; };
+    if (l(p) != 42) return 56;
+    return 42;
+}

@@ -1,0 +1,4 @@
+<unknown>:4:55: error: 'auto*' is not deduced from a value of type 'int'
+<unknown>:2:49: error: 'auto*' is not deduced from a value of type 'int'
+<unknown>:3:50: error: 'auto*' is not deduced from a value of type 'int'
+<unknown>:6:37: error: 'auto*' is not deduced from a value of type 'int'

@@ -1367,21 +1367,49 @@ static bool expose_pointer(NodePtr& t, SymbolTable& st, const Scope* scope, cons
     return *core && (*core)->kind == NodeKind::PointerType && !(*core)->children.empty();
 }
 
+// A type that is known to be no pointer: a built-in one, a class, an enumeration, ….
+static bool known_no_pointer(const Node& t, SymbolTable& st, const Scope* scope, const InstanceRegistry* reg) {
+    const Node* const named = peel_type_alias_chain(ast_helpers::peel_cv(&t), st, scope, reg);
+    const Node* const core = named ? ast_helpers::peel_cv(named) : nullptr;
+    if (!core || tree_has_dependent_name_ref(*core)) return false;
+    switch (core->kind) {
+    case NodeKind::BuiltinType:
+        return !is_auto_builtin(*core);
+    case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::MemberPointerType:
+        return true;
+    case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: {
+        if (semantics::enumeration_named(*core)) return true;
+        const Declaration* const cls = class_instance_for_type(*core, st, scope, reg);
+        return cls && cls->kind == DeclKind::Type && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl;
+    }
+    default:
+        return false;
+    }
+}
+
 // What `auto` is in `pattern`, a chain of `*` and cv over it (`auto*`, `const auto* const*`), for the type
 // `t` ([dcl.type.auto.deduct], [temp.deduct.type]/8): each `*` takes one pointer off `t`. The cv that the
 // pattern spells at a level is matched against that of `t`, not stacked on top of it (#1453); one that only
-// `t` has is part of `auto` below the last `*` and no match above it. Null when `t` is no such pointer.
+// `t` has is part of `auto` below the last `*` and no match above it. Null when `t` is no such pointer;
+// `refused` says that it is known to be none.
 static NodePtr match_pointer_pattern(const Node& pattern, NodePtr t, SymbolTable& st, const Scope* scope,
-                                     const InstanceRegistry* reg) {
+                                     const InstanceRegistry* reg, bool* refused = nullptr) {
     const Node* p = &pattern;
     for (;;) {
         const Node* const level = p;
         p = ast_helpers::peel_cv(p);
         if (!p || !t) return nullptr;
         if (p->kind != NodeKind::PointerType) return strip_pattern_cv(level, std::move(t));
-        if (p->children.empty() || !expose_pointer(t, st, scope, reg)) return nullptr;
+        if (p->children.empty()) return nullptr;
+        if (!expose_pointer(t, st, scope, reg)) {
+            if (refused) *refused = known_no_pointer(*t, st, scope, reg);
+            return nullptr;
+        }
         t = strip_pattern_cv(level, std::move(t));
-        if (!t || t->kind != NodeKind::PointerType) return nullptr;
+        if (!t || t->kind != NodeKind::PointerType) {
+            if (refused && t) *refused = true;
+            return nullptr;
+        }
         hoist_child(t, 0);
         p = p->children[0].get();
     }
@@ -1390,11 +1418,12 @@ static NodePtr match_pointer_pattern(const Node& pattern, NodePtr t, SymbolTable
 // What `auto` is in a reference to it, `auto&`, or to a pointer to it, `auto* const&`, for an operand of
 // the type `inferred`. The referent does not decay ([temp.deduct.call]/3).
 static NodePtr referent_for_reference_pattern(const Node& type, NodePtr inferred, SymbolTable& st,
-                                              const Scope* scope, const InstanceRegistry* reg) {
+                                              const Scope* scope, const InstanceRegistry* reg,
+                                              bool* refused = nullptr) {
     inferred = strip_top_reference(std::move(inferred));
     const Node* const below = anchor_chain_below_reference(type);
     if (below && wrapper_chain_has_pointer(*below))
-        return match_pointer_pattern(*below, std::move(inferred), st, scope, reg);
+        return match_pointer_pattern(*below, std::move(inferred), st, scope, reg, refused);
     return strip_reference_pattern_cv(type, std::move(inferred), st, scope, reg);
 }
 
@@ -1402,11 +1431,13 @@ static NodePtr referent_for_reference_pattern(const Node& type, NodePtr inferred
 // ([dcl.spec.auto.deduct]/(5.1)): an array and a function are the pointer that they decay to, and the cv of
 // the value itself is dropped ([temp.deduct.call]/2). Asked for a variable and for a return.
 static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, SymbolTable& st,
-                                           const Scope* scope, const InstanceRegistry* reg) {
+                                           const Scope* scope, const InstanceRegistry* reg,
+                                           bool* refused = nullptr) {
     inferred = decay_auto_inference(std::move(inferred));
-    if (!inferred || !expose_pointer(inferred, st, scope, reg)) return nullptr;
-    while (inferred->kind == NodeKind::QualifiedType) hoist_child(inferred, 0);
-    return match_pointer_pattern(type, std::move(inferred), st, scope, reg);
+    if (!inferred) return nullptr;
+    if (expose_pointer(inferred, st, scope, reg))
+        while (inferred->kind == NodeKind::QualifiedType) hoist_child(inferred, 0);
+    return match_pointer_pattern(type, std::move(inferred), st, scope, reg, refused);
 }
 
 // #577 — both resolvers report whether they actually deduced
@@ -2377,6 +2408,70 @@ NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
     return result;
 }
 
+
+// `auto*`, `const auto* const&`, as it is written.
+static std::string pattern_spelling(const Node& t) {
+    if (is_auto_builtin(t) || t.children.empty() || !t.children[0]) return "auto";
+    const std::string of = pattern_spelling(*t.children[0]);
+    switch (t.kind) {
+    case NodeKind::PointerType: return of + "*";
+    case NodeKind::ReferenceType: return of + (t.punct_id == PunctuatorId::LogicalAnd ? "&&" : "&");
+    case NodeKind::QualifiedType: {
+        const std::string cv = t.keyword_id == KeywordId::Volatile ? "volatile" : "const";
+        return of.back() == '*' ? of + " " + cv : cv + " " + of;
+    }
+    default: return of;
+    }
+}
+
+static bool pointer_pattern(const Node& t) {
+    if (t.kind == NodeKind::PointerType) return true;
+    return (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::QualifiedType)
+        && !t.children.empty() && t.children[0] && pointer_pattern(*t.children[0]);
+}
+
+bool pointer_placeholder_refuses(const Node& type, const Node& init, SymbolTable& st, const Scope* scope,
+                                 const InstanceRegistry* reg, std::string& why) {
+    if (!pointer_pattern(type) || !contains_auto_anchor(type)) return false;
+    // `auto* p{q};` and `auto* p = {q};` are one tree: what the one refuses the other does.
+    if (init.kind == NodeKind::InitList) {
+        if (init.children.size() == 1 && init.children[0] && init.children[0]->kind != NodeKind::InitList)
+            return pointer_placeholder_refuses(type, *init.children[0], st, scope, reg, why);
+        why = "'" + pattern_spelling(type) + "' is not deduced from a braced list";
+        return true;
+    }
+    if (tree_has_dependent_name_ref(init)) return false;
+    NodePtr of = qualify_member_expression_type(infer_type(init, st, scope, reg), init,
+                                                DecltypeCategoryContext{&st, scope, reg});
+    if (!of || mentions_dependent_name(*of)) return false;
+    reduce_inferred_alias_ids(of, st);
+    if (contains_auto_anchor(*of) || semantics::is_undeduced_class(*of, scope)) return false;
+    std::string spelled;
+    const Node* const plain = of->kind == NodeKind::ReferenceType && !of->children.empty() ? of->children[0].get() : of.get();
+    if (!canonical::spell(*plain, spelled, st.target_info())) spelled.clear();
+    bool refused = false;
+    if (wrapper_chain_has_reference(type)) {
+        if (NodePtr lit = string_literal_lvalue_type(init)) of = std::move(lit);
+        referent_for_reference_pattern(type, expose_reference_alias(std::move(of), st, scope, reg), st, scope, reg, &refused);
+    } else {
+        pointee_for_pointer_pattern(type, std::move(of), st, scope, reg, &refused);
+    }
+    if (!refused) return false;
+    why = "'" + pattern_spelling(type) + "' is not deduced from a value"
+        + (spelled.empty() ? std::string() : " of type '" + spelled + "'");
+    return true;
+}
+
+bool placeholder_return_without_value(const Node& fn, SymbolTable& st, const Scope* scope, std::string& why) {
+    if (fn.kind != NodeKind::FuncDef || fn.children.size() < 4 || !fn.children[0] || !fn.children[3]
+        || fn.children[3]->kind != NodeKind::Block || !contains_auto_anchor(*fn.children[0])
+        || (!pointer_pattern(*fn.children[0]) && !wrapper_chain_has_reference(*fn.children[0]))) return false;
+    const Scope* const body = st.scope_for(fn.children[3].get());
+    const BodyScan scan = scan_body_for_returns(*fn.children[3], st, body ? body : scope, nullptr);
+    if (scan.has_value_return || scan.coroutine || scan.undecidable) return false;
+    why = "return type '" + pattern_spelling(*fn.children[0]) + "' is not deduced where the function returns no value";
+    return true;
+}
 
 int resolve_auto_types(SymbolTable& st, Node& root) {
     PlaceholderCheckScope non_template(true);  // #2723 — the main tree

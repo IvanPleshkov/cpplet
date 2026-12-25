@@ -1,0 +1,79 @@
+#include "semantics/validate_placeholders.h"
+
+#include "diagnostics/diagnostics.h"
+#include "parser/ast.h"
+#include "semantics/ast_helpers.h"
+#include "semantics/declaration.h"
+#include "semantics/instantiate.h"
+#include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+
+#include <cstdint>
+#include <string>
+#include <utility>
+
+namespace {
+
+using ast_helpers::child_at;
+
+class Placeholders {
+public:
+    Placeholders(SymbolTable& st, const InstanceRegistry& registry, Diagnostics& diag)
+        : st_(st), registry_(registry), diag_(diag) {}
+
+    // `fn`: the function whose `return` statements are read.
+    void read(const Node& n, const Scope* s, const Node* fn) {
+        if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl
+            || n.kind == NodeKind::RequiresExpr) return;
+        // The body of a lambda is that of its closure's `operator()`.
+        if (n.kind == NodeKind::LambdaExpr) return;
+        if (const Scope* const own = st_.scope_for(&n)) s = own;
+        std::string why;
+        if (n.kind == NodeKind::FuncDef) {
+            fn = &n;
+            if (placeholder_return_without_value(n, st_, s, why)) report(*child_at(n, 0), std::move(why));
+        } else if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::CtorDef || n.kind == NodeKind::DtorDef) {
+            fn = nullptr;
+        } else if (n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0] && n.children[2]) {
+            if (pointer_placeholder_refuses(*n.children[0], *n.children[2], st_, s, &registry_, why))
+                report(*n.children[2], std::move(why));
+        } else if (n.kind == NodeKind::ReturnStmt && fn && child_at(n, 0)) {
+            if (returned_value_refused(*fn->children[0], *n.children[0], st_, s, &registry_, why))
+                report(*n.children[0], std::move(why));
+        }
+        for (const NodePtr& c : n.children)
+            if (c) read(*c, s, fn);
+    }
+
+private:
+    SymbolTable& st_;
+    const InstanceRegistry& registry_;
+    Diagnostics& diag_;
+
+    void report(const Node& at, std::string why) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(at.start_loc.line);
+        loc.column = static_cast<std::uint32_t>(at.start_loc.column);
+        loc.tu_index = at.tu_index;
+        if (!diag_.has_error_at(loc)) diag_.error(loc, std::move(why));
+    }
+};
+
+}  // namespace
+
+bool returned_value_refused(const Node& type, const Node& operand, SymbolTable& st, const Scope* scope,
+                            const InstanceRegistry* registry, std::string& why) {
+    if (pointer_placeholder_refuses(type, operand, st, scope, registry, why)) return true;
+    if (operand.kind == NodeKind::InitList && type_has_auto_placeholder(type)) {
+        why = "a return type is not deduced from a braced list";   // [dcl.spec.auto.general]/9
+        return true;
+    }
+    return false;
+}
+
+void validate_placeholders(SymbolTable& st, const InstanceRegistry& registry, Diagnostics& diag, const Node& root) {
+    if (diag.has_errors()) return;
+    Placeholders(st, registry, diag).read(root, &st.root(), nullptr);
+}

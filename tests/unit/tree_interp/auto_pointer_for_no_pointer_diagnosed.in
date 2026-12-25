@@ -1,0 +1,44 @@
+// [dcl.type.auto.deduct]/3: `auto*` is deduced from a pointer alone.
+struct S { int k = 3; int* p = &k; int f() { return 1; } operator int*() { return p; } };
+enum E { e0 };
+using Number = int;
+int i = 7;
+int* p = &i;
+int fn(int);
+auto* global = 1;                          // error
+struct T {
+    static inline auto* member = 1.5;      // error
+    auto* f() { return 1; }                // error
+};
+auto* one() { return i; }                  // error
+auto* second(int n) { if (n) return p; return 1; }   // error
+auto* none() { }                           // error
+auto& nothing() { return; }                // error
+auto trailing() -> auto* { return e0; }    // error
+int main() {
+    S s;
+    Number n = 2;
+    auto* a = 0;               // error
+    auto* b = nullptr;         // error
+    auto* c = s;               // error
+    auto* d = s.f();           // error
+    auto* e = n;               // error
+    auto** f = &i;             // error
+    auto*& g = i;              // error
+    auto** h = fn;             // error
+    auto* k = &S::k;           // error
+    auto* l = [](int x) { return x; };   // error
+    const auto* m = e0;        // error
+    auto* q(1);                // error
+    auto* r{1};                // error
+    auto* t = {p, p};          // error
+    int* const o = p;
+    auto** u = &o;             // error
+    auto lambda = []() -> auto* { return 1; };   // error
+    if (auto* v = i) return 1; // error
+    int a2[2] = {1, 2};
+    for (auto* w : a2) return 1;         // error
+    auto [x, y] = S{};
+    auto* z = x;               // error
+    return 0;
+}

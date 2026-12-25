@@ -8,10 +8,12 @@
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
 #include "semantics/operand_validity.h"
+#include "semantics/resolve_auto.h"
 #include "parser/rule_helpers.h"
 #include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_member_access.h"
+#include "semantics/validate_placeholders.h"
 #include "semantics/value_category.h"
 
 // Statement + variable-declaration lowering.
@@ -2750,13 +2752,19 @@ InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
 // #888 — a reference or pointer declared in a template instance and bound to
 // a const lvalue: `int& r = p->x;` with `T = const S*`. The semantic pass
 // judges the code outside templates; an instance is judged here, by the same
-// proof, and reported only when the program uses it.
+// proof, and reported only when the program uses it. So is `auto* p = x;` with an `x` that is no pointer.
 void Lowerer::report_instance_binding(const Node& var) {
     if (var.children.size() != 3 || !var.children[0] || !current_fn_
         || !cx_arm_proven_live() || !lowering_template_instance_body()) {
         return;
     }
     const Node* type = var.children[0].get();
+    std::string refused;
+    if (pointer_placeholder_refuses(*type, *var.children[2], st_, current_scope_, &reg_, refused)
+        && deleted_call_reported_.insert(NodeKey{&var}).second) {
+        report_body_error(*var.children[2], std::move(refused));
+        return;
+    }
     while (type && type->kind == NodeKind::QualifiedType && !type->children.empty()) {
         type = type->children[0].get();
     }
@@ -2956,6 +2964,12 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
     // of a function that promised to hand back a reference to it. The
     // bit comes from the declared return type's AST node instead, and
     // an unlowered reference return refuses here.
+    // The check of `validate_placeholders` for a body in a template instance.
+    if (std::string why; !n.children.empty() && n.children[0] && current_fn_ && current_fn_->ret_type_ast
+        && cx_arm_proven_live() && lowering_template_instance_body()
+        && returned_value_refused(*current_fn_->ret_type_ast, *n.children[0], st_, current_scope_, &reg_, why)
+        && deleted_call_reported_.insert(NodeKey{n.children[0].get()}).second)
+        report_body_error(*n.children[0], std::move(why));
     if (!n.children.empty() && n.children[0] && current_fn_) {
         if (IrNodePtr refusal = refuse_unlowered_reference_type(
                 *this, current_fn_->ret_type_ast, current_fn_->return_type,

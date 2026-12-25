@@ -162,6 +162,14 @@ int resolve_auto_types(SymbolTable& st, Node& root);
 bool resolve_auto_var_decl(Node& vd, SymbolTable& st, const Scope* scope);
 bool type_has_auto_placeholder(const Node& t);
 
+// `auto* p = 1;`, `auto* f() { return 1; }`: is there known to be no `auto` that makes a pointer of
+// `type`, as long as the type of `init` has none where the pattern has a `*` ([dcl.type.auto.deduct]/3)?
+// `why` names both. False for a pattern without a `*` and while the type of `init` is not known.
+bool pointer_placeholder_refuses(const Node& type, const Node& init, SymbolTable& st, const Scope* scope,
+                                 const InstanceRegistry* reg, std::string& why);
+// `auto* f() { }`, `auto& f() { return; }`: `void` is no such type ([dcl.spec.auto.general]/10).
+bool placeholder_return_without_value(const Node& fn, SymbolTable& st, const Scope* scope, std::string& why);
+
 // #2723 — every `C auto` variable / return whose deduced type the walk
 // above proved NOT to satisfy `C` ([dcl.type.auto.deduct]/2), as an
 // error in `diagnostics` (one per declaration); clears the record.

@@ -53,6 +53,7 @@
 #include "semantics/validate_member_types.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_out_of_line_defs.h"
+#include "semantics/validate_placeholders.h"
 #include "semantics/validate_pointer_init.h"
 #include "semantics/validate_redefinitions.h"
 #include "semantics/validate_requires.h"
@@ -2076,6 +2077,7 @@ int Compiler::run_pipeline(Stage stop) {
     }
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
     STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));
+    STEP("validate_placeholders", validate_placeholders(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
     if (diagnostics_.has_errors()) {
