@@ -10296,8 +10296,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // parameter, a by-reference init-capture, the enclosing function)
     // ends the walk with no. The caller asks only for an entity of
     // automatic storage duration (a `static` local is named directly
-    // even under `[=]`).
-    auto by_ref_names_const_copy = [&](std::string_view nm) -> bool {
+    // even under `[=]`). `by_copy`: `le` captures it by copy, and the
+    // question is whether its member is const; as in
+    // `capture_names_const_copy` (bind_capture_types.cpp).
+    auto names_const_copy = [&](std::string_view nm, bool by_copy) -> bool {
         for (std::size_t i = le_path.size(); i-- > 0;) {
             const Node& node = *le_path[i];
             if (&node == &le) continue;
@@ -10343,6 +10345,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             }
             const Node& caps = *node.children[0];
             int how = 0;  // 1: by copy, 2: by reference
+            bool declares = false;
             for (const auto& c : caps.children) {
                 if (!c || c->kind != NodeKind::Capture
                     || c->keyword_id == KeywordId::This
@@ -10352,6 +10355,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     continue;
                 }
                 if (c->punct_id == PunctuatorId::Ellipsis) return false;
+                declares = c->children.size() >= 2;
                 // An init-capture declares `nm` here: a by-reference
                 // one is a reference, whose referent's cv is its own.
                 if (c->children.size() >= 2 && c->is_pack) return false;
@@ -10363,7 +10367,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     : caps.punct_id == PunctuatorId::Amp ? 2 : 0;
             }
             if (how == 0) return false;
-            if (how == 1) return lambda_call_operator_is_const(node);
+            if (how == 1 && !by_copy && lambda_call_operator_is_const(node)) return true;
+            if (declares) return false;
+            by_copy = how == 1;
         }
         return false;
     };
@@ -10726,12 +10732,13 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             : deep_copy(*src_type);
         if (e.init) vd->captured_as = Node::CapturedAs::Own;
         else if (src_is_entity_type) note_captured_as(*vd, *src_type, src_decl_real);
-        if (src_is_entity_type && e.by_ref && src_automatic && field_t
-            && field_t->kind == NodeKind::ReferenceType
-            && !field_t->children.empty() && field_t->children[0]
-            && !(field_t->children[0]->kind == NodeKind::QualifiedType
-                 && field_t->children[0]->keyword_id == KeywordId::Const)
-            && by_ref_names_const_copy(e.name)) {
+        NodePtr* const held = !field_t || field_t->kind != NodeKind::ReferenceType ? &field_t
+            : !field_t->children.empty() ? &field_t->children[0] : nullptr;
+        if (src_is_entity_type && src_automatic && held && *held
+            && e.by_ref == (held != &field_t)
+            && !((*held)->kind == NodeKind::QualifiedType
+                 && (*held)->keyword_id == KeywordId::Const)
+            && names_const_copy(e.name, !e.by_ref)) {
             // Wave d13 residue — as `bind_capture_types` types the
             // primary closure's field: a by-reference capture of an
             // enclosing non-`mutable` lambda's by-copy capture refers
@@ -10742,10 +10749,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             auto q = std::make_unique<Node>();
             q->kind = NodeKind::QualifiedType;
             q->keyword_id = KeywordId::Const;
-            q->start_loc = field_t->children[0]->start_loc;
-            q->end_loc = field_t->children[0]->end_loc;
-            q->children.push_back(std::move(field_t->children[0]));
-            field_t->children[0] = std::move(q);
+            q->start_loc = (*held)->start_loc;
+            q->end_loc = (*held)->end_loc;
+            q->children.push_back(std::move(*held));
+            *held = std::move(q);
             vd->captured_const_added = true;
         }
         vd->children.push_back(std::move(field_t));

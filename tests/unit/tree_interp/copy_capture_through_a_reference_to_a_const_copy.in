@@ -1,0 +1,18 @@
+// [expr.prim.lambda.capture]/10, /11: a copy made of what a `[&]` lambda sees of an enclosing non-mutable
+// lambda's copy is `const`; a copy of a copy, or of a variable, has the type of the variable.
+int pick(int&) { return 1; }
+int pick(const int&) { return 2; }
+template <class T> int tp(T v) { return [v] { return [&] { return [=]() mutable { return pick(v); }(); }(); }(); }
+struct S { int m = 0; int f(int v) { return [v, this] { return [&] { return [=, this]() mutable { return pick(v) * 10 + pick(m); }(); }(); }(); } };
+int main() { int v = 1; const int c = 2;
+  if ([v] { return [&] { return [=]() mutable { return pick(v); }(); }(); }() != 2) return 50;
+  if ([v] { return [&] { return [v]() mutable { return pick(v); }(); }(); }() != 2) return 51;
+  if ([v = 1] { return [&] { return [=]() mutable { return pick(v); }(); }(); }() != 2) return 52;
+  if ([v]() mutable { return [&] { return [=]() mutable { return pick(v); }(); }(); }() != 1) return 53;
+  if ([v] { return [=]() mutable { return pick(v); }(); }() != 1) return 54;
+  if ([&] { return [=]() mutable { return pick(v); }(); }() != 1) return 55;
+  if ([&] { return [=]() mutable { return pick(c); }(); }() != 2) return 56;
+  if ([v] { return [&] { return [w = v]() mutable { return pick(w); }(); }(); }() != 1) return 57;
+  if ([v] { return [&] { return [=]() mutable { return [=]() mutable { return pick(v); }(); }(); }(); }() != 2) return 58;
+  if ([v] { return [&v] { return [v]() mutable { return pick(v); }(); }(); }() != 2) return 59;
+  if (tp(3) != 2) return 60; S s; if (s.f(3) != 21) return 61; return 42; }

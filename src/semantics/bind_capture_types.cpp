@@ -2156,11 +2156,17 @@ void const_qualify_pointee(Node& ptr) {
 // non-reference field of a closure, which is how the copy of a nested
 // LambdaExpr inside an enclosing closure's hoisted `operator()` sees
 // the enclosing by-copy capture: then that function's `const` decides.
-// An init-capture's own declaration carries its const already
-// (`sync_for_lambda`), so the walk stops at the scope declaring it.
-bool by_ref_capture_names_const_copy(std::string_view name,
-                                     const Declaration* outer_d,
-                                     const Scope* enclosing, Node& root) {
+// The walk ends with the scope declaring it, which for an init-capture is
+// that of its lambda.
+//
+// `by_copy`: does a by-COPY capture there have a `const` member? The type of
+// a copy is that of the variable, which the closures around do not change
+// (`[e] { [=]() mutable { g(e); } }` calls `g(int&)`), unless one of them
+// captured it by reference: a reference to a `const` object makes a `const`
+// copy, and so do the copies of that copy.
+bool capture_names_const_copy(std::string_view name, bool by_copy,
+                              const Declaration* outer_d,
+                              const Scope* enclosing, Node& root) {
     // Only what a lambda can capture is ever a by-copy capture: a
     // variable of automatic storage duration ([expr.prim.lambda.capture]/7
     // — a local, a parameter, a structured binding), or the closure field
@@ -2181,7 +2187,8 @@ bool by_ref_capture_names_const_copy(std::string_view name,
         && os->ast_node && is_closure_class_decl(*os->ast_node)
         && !outer_d->is_static_member;
     if (!automatic && !closure_field) return false;
-    const Scope* stop = os;
+    const bool init_capture = outer_d->ast_node && outer_d->ast_node->kind == NodeKind::Capture;
+    const Scope* stop = init_capture ? os->parent : os;
     for (const Scope* s = enclosing; s && s != stop; s = s->parent) {
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
@@ -2205,6 +2212,7 @@ bool by_ref_capture_names_const_copy(std::string_view name,
                 how = caps.punct_id == PunctuatorId::Assign ? 1
                     : caps.punct_id == PunctuatorId::Amp ? 2 : 0;
             }
+            if (how == 2) by_copy = false;
             if (how != 1) continue;
             Node* closure = find_closure_class(root, fn->text);
             if (!closure || closure->children.size() < 2
@@ -2213,7 +2221,9 @@ bool by_ref_capture_names_const_copy(std::string_view name,
                 return false;
             }
             const Node* op = find_operator_def(*closure->children[1]);
-            return op && op->keyword_id == KeywordId::Const;
+            if (!by_copy && op && op->keyword_id == KeywordId::Const) return true;
+            by_copy = true;
+            continue;
         }
         // A real function: `name` is a closure's by-copy field only in
         // a hoisted `operator()`, whose `const` then decides.
@@ -2232,7 +2242,7 @@ bool by_ref_capture_names_const_copy(std::string_view name,
             || field->children[0]->kind == NodeKind::ReferenceType) {
             return false;
         }
-        return fn->keyword_id == KeywordId::Const;
+        return !by_copy && fn->keyword_id == KeywordId::Const;
     }
     return false;
 }
@@ -2397,11 +2407,10 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             outer_t = constexpr_t.get();
         }
         NodePtr const_copy_t;
-        if (field.children[0]
-            && field.children[0]->kind == NodeKind::ReferenceType
-            && !is_auto_builtin(*outer_t)
-            && by_ref_capture_names_const_copy(cap_name.text, outer_d,
-                                               enclosing, root)) {
+        if (field.children[0] && !is_auto_builtin(*outer_t)
+            && capture_names_const_copy(cap_name.text,
+                                        field.children[0]->kind != NodeKind::ReferenceType,
+                                        outer_d, enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
             if (const_copy_t) field.captured_const_added = true;
         }
@@ -3044,12 +3053,12 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
                                      nullptr);
             outer_t = constexpr_t.get();
         }
-        // Wave d13 residue — as in `bind_capture_types`: a by-reference
-        // capture of an enclosing const lambda's by-copy capture.
+        // Wave d13 residue — as in `bind_capture_types`: a capture of an
+        // enclosing const lambda's by-copy capture.
         NodePtr const_copy_t;
-        if (field.children[0]->kind == NodeKind::ReferenceType
-            && by_ref_capture_names_const_copy(cap_name.text, outer_d,
-                                               enclosing, root)) {
+        if (capture_names_const_copy(cap_name.text,
+                                     field.children[0]->kind != NodeKind::ReferenceType,
+                                     outer_d, enclosing, root)) {
             outer_t = const_qualified_copy(outer_t, const_copy_t);
             if (const_copy_t) field.captured_const_added = true;
         }
