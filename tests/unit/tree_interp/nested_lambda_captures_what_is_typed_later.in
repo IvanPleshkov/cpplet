@@ -1,0 +1,43 @@
+// A lambda in a generic lambda captures a variable declared with `auto` whose
+// initializer is a call: the type of the member is known when the call is resolved,
+// after the closure of this specialization was made.
+template <class T> T id(T q) { return q; }
+struct S { int v; int get() { return v; } int get() const { return v + 1; } };
+struct P { int a, b; };
+int over(int&) { return 1; }
+int over(const int&) { return 2; }
+template <class T> int in_template(T t) {
+    auto v = id(t);
+    return [&](auto a) { return [a, &v] { return a + v; }() + a; }(18);
+}
+struct H {
+    int m = 6;
+    int f() {
+        auto v = id(m);
+        return [&, this](auto a) { return [a, &v, this] { return a + v + m - 6; }() + a; }(18);
+    }
+};
+int main() {
+    auto v = id(6);
+    if ([&](auto a) { return [a, &v] { return a + v; }() + a; }(1) != 8) return 50;
+    if ([v = id(6)](auto a) { return [a, v] { return a + v; }() + a; }(1) != 8) return 51;
+    if ([&](auto a) { return [a, &v] { return [a, &v] { return a + v; }(); }() + a; }(1) != 8) return 52;
+    // The member is `const` where a lambda around it has a copy.
+    if ([=](auto a) { return [a, &v] { return over(v); }() + a; }(1) != 3) return 53;
+    if ([&](auto a) { return [a, &v] { return over(v); }() + a; }(1) != 2) return 54;
+    auto s = id(S{6});
+    if ([=](auto a) { return [a, &s] { return s.get(); }() + a; }(1) != 8) return 55;
+    if ([&](auto a) { return [a, &s] { return s.get(); }() + a; }(1) != 7) return 56;
+    [&](auto a) { [a, &v] { v += a; }(); }(4);
+    if (v != 10) return 57;
+    int n = 6;
+    auto* p = id(&n);
+    decltype(auto) d = id(6);
+    if ([=](auto a) { return [a, p] { return *p + a; }(); }(1) != 7) return 58;
+    if ([&](auto a) { return [a, &d] { return d + a; }(); }(1) != 7) return 59;
+    auto [x, y] = id(P{6, 7});
+    if ([&](auto a) { return [a, &x, y] { return a + x + y; }(); }(1) != 14) return 60;
+    if (in_template(6) != 42 || in_template(6L) != 42) return 61;
+    if (H{}.f() != 42) return 62;
+    return 42;
+}

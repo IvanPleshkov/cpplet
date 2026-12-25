@@ -11577,12 +11577,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // has already typed the primary closure's field for that
             // name — reuse that type slot.
             src_type = primary_field_type(e.name);
-            if (!src_type) return false;
             src_is_entity_type = false;
             // That type can name the `T` of the function around a lambda around
-            // this one, whose closure has the capture as a member.
-            const Node* const outer = names_template_parameter(*src_type)
+            // this one, whose closure has the capture as a member. Without one, the
+            // member is `auto` until a call is resolved (`auto v = f(1);`).
+            const bool later = !src_type || type_contains_auto_anchor(*src_type);
+            const Node* const outer = later || names_template_parameter(*src_type)
                 ? member_of_enclosing_closure(class_scope->lambda_enclosing, e.name) : nullptr;
+            if (!src_type && !outer) return false;
+            if (later) st.note_untyped_instance_capture();
             if (outer) {
                 lambda_entity_type = ast_helpers::captured_entity_type(*outer);
                 if (!lambda_entity_type) lambda_entity_type = deep_copy(*outer->children[0]);
