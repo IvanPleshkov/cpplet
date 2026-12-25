@@ -300,12 +300,17 @@ inline bool is_header_stmt(const Node* n) {
                  || n->kind == NodeKind::StructuredBindingDecl);
 }
 
+// An alias is an init-statement too ([stmt.pre], P2360): `if (using I = int; …)`.
+inline bool is_alias_decl(const Node* n) {
+    return n && (n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::TypedefDecl);
+}
+
 // Is `before` the end of a part of such a header, so that the condition or the
 // third expression starts behind it: `if (int v = 5; int(z) > 1)`? The `;` or
 // the init-statement that has taken it.
 inline bool ends_header_part(const Node* before) {
     return before && ((before->kind == NodeKind::TokenPunct && before->punct_id == PunctuatorId::Semicolon)
-                      || is_header_stmt(before) || before->kind == NodeKind::UsingAliasDecl);
+                      || is_header_stmt(before) || is_alias_decl(before));
 }
 
 // Declaration-statements are permitted as control-flow bodies, but do
@@ -1767,10 +1772,10 @@ inline NodePtr take_copy_initializer(const Node& type, NodePtr init) {
 }
 
 // An init-statement moved into the slot 0 of an `IfStmt` / `SwitchStmt`
-// / `ForStmt`: a structured binding declaration is wrapped in a Block
-// (see `is_header_stmt`, #2720); everything else is moved as is.
+// / `ForStmt`: a structured binding declaration and an alias are wrapped in a
+// Block (see `is_header_stmt`, #2720); everything else is moved as is.
 inline NodePtr take_init_statement(NodePtr init) {
-    if (!init || init->kind != NodeKind::StructuredBindingDecl) return init;
+    if (!init || (init->kind != NodeKind::StructuredBindingDecl && !is_alias_decl(init.get()))) return init;
     auto block = fresh(NodeKind::Block, *init, *init);
     block->children.push_back(std::move(init));
     return block;

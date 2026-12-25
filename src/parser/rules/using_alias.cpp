@@ -22,7 +22,8 @@ public:
             // `using` / `=` / type sit as raw tokens inside the
             // function Block, and alias peeling fails for traits
             // that consult the in-body alias.
-            || k == NodeKind::Block;
+            || k == NodeKind::Block
+            || k == NodeKind::ParenGroup;   // `if (using I = int; I(z) > 0)`
     }
     std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {

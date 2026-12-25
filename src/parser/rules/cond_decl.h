@@ -53,37 +53,55 @@ struct InitThenCondDecl {
     bool is_constexpr = false;
 };
 
-// `( init-statement expression )` — the header of an `if` or a `switch`
-// with a C++17 init-statement and an expression condition. The
-// init-statement is one header statement, or the run of VarDecls one
-// declaration with several declarators was split into (every one but the
-// last is marked `declaration_continues`).
-inline bool is_init_then_expr(const Node& g) {
-    if (g.kind != NodeKind::ParenGroup || g.children.size() < 2) return false;
-    if (!g.children.back() || !is_expr_kind(g.children.back()->kind)) return false;
-    for (std::size_t j = 0; j + 1 < g.children.size(); ++j) {
-        const Node* s = g.children[j].get();
-        if (!is_header_stmt(s)) return false;
+// Where the init-statement of the header `g` ends: 1 for the `;` of an empty one,
+// for one header statement or an alias; the length of the run of VarDecls that
+// one declaration with several declarators was split into (every one but the last
+// is marked `declaration_continues`). 0: there is none.
+inline std::size_t init_statement_end(const ChildList& hc) {
+    if (!hc.empty() && (is_punct(hc[0].get(), PunctuatorId::Semicolon) || is_alias_decl(hc[0].get()))) return 1;
+    for (std::size_t j = 0; j < hc.size() && is_header_stmt(hc[j].get()); ++j) {
+        const Node* s = hc[j].get();
         while (s->kind == NodeKind::DeclModifierList && !s->children.empty())
             s = s->children.back().get();
-        if (s->declaration_continues != (j + 2 < g.children.size())) return false;
+        if (!s->declaration_continues) return j + 1;
     }
+    return 0;
+}
+
+// `( init-statement expression )` — the header of an `if` or a `switch`
+// with a C++17 init-statement and an expression condition. The comma operators
+// of the condition are still loose: `if (int v = f(); g(), v > 0)`.
+inline bool is_init_then_expr(const Node& g) {
+    if (g.kind != NodeKind::ParenGroup) return false;
+    const auto& hc = g.children;
+    const std::size_t n = init_statement_end(hc);
+    if (n == 0 || (hc.size() - n) % 2 == 0) return false;
+    for (std::size_t j = n; j < hc.size(); ++j)
+        if ((j - n) % 2 == 0 ? !hc[j] || !is_expr_kind(hc[j]->kind)
+                             : !is_punct(hc[j].get(), PunctuatorId::Comma)) return false;
     return true;
 }
 
 // Append the two slots of such a header: the init-statement (a run of
-// VarDecls stands in a Block, like a structured binding) and the condition.
+// VarDecls stands in a Block, like a structured binding; an empty one has no
+// slot) and the condition.
 inline void take_init_then_expr(Node& g, Node& stmt) {
     auto& hc = g.children;
-    if (hc.size() == 2) {
-        stmt.children.push_back(take_init_statement(std::move(hc[0])));
-    } else {
-        auto init = fresh(NodeKind::Block, *hc[0], *hc[hc.size() - 2]);
-        for (std::size_t j = 0; j + 1 < hc.size(); ++j)
-            init->children.push_back(std::move(hc[j]));
+    const std::size_t n = init_statement_end(hc);
+    if (n > 1) {
+        auto init = fresh(NodeKind::Block, *hc[0], *hc[n - 1]);
+        for (std::size_t j = 0; j < n; ++j) init->children.push_back(std::move(hc[j]));
         stmt.children.push_back(std::move(init));
+    } else if (!is_punct(hc[0].get(), PunctuatorId::Semicolon)) {
+        stmt.children.push_back(take_init_statement(std::move(hc[0])));
     }
-    stmt.children.push_back(std::move(hc.back()));
+    if (hc.size() == n + 1) {
+        stmt.children.push_back(std::move(hc[n]));
+        return;
+    }
+    auto comma = fresh(NodeKind::CommaExpr, *hc[n], *hc.back());
+    for (std::size_t j = n; j < hc.size(); j += 2) comma->children.push_back(std::move(hc[j]));
+    stmt.children.push_back(std::move(comma));
 }
 
 inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
@@ -91,21 +109,10 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
     std::vector<std::size_t> alive;
     for (std::size_t j = 0; j < g.children.size(); ++j)
         if (g.children[j]) alive.push_back(j);
-    // The init-statement: header statements (none only before a
-    // `constexpr` declaration, see above), the last one closing its
-    // declaration (a multi-declarator init is a run of
-    // VarDecls each but the last marked `declaration_continues`, the
-    // same test as the expression-condition branch of `if-stmt`).
-    std::size_t n_init = 0;
-    while (n_init < alive.size()
-           && is_header_stmt(g.children[alive[n_init]].get()))
-        ++n_init;
-    for (std::size_t j = 0; j < n_init; ++j) {
-        const Node* s = g.children[alive[j]].get();
-        while (s->kind == NodeKind::DeclModifierList && !s->children.empty())
-            s = s->children.back().get();
-        if (s->declaration_continues != (j + 1 < n_init)) return false;
-    }
+    // The init-statement, none only before a `constexpr` declaration or a braced
+    // one (see above).
+    const std::size_t n_init = alive.size() == g.children.size() ? init_statement_end(g.children) : 0;
+    if (n_init < alive.size() && is_header_stmt(g.children[alive[n_init]].get())) return false;
     std::size_t first = n_init;   // the declaration's first node
     bool is_cx = false;
     if (first < alive.size()
@@ -140,6 +147,7 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
         out.braced = true;
     }
     out.init.assign(alive.begin(), alive.begin() + n_init);
+    if (n_init == 1 && is_punct(g.children[0].get(), PunctuatorId::Semicolon)) out.init.clear();
     if (is_cx) {
         out.constexpr_kw = alive[n_init];
         out.is_constexpr = true;

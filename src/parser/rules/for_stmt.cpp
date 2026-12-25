@@ -81,11 +81,11 @@ NodePtr match_range_for(ChildList& hc, std::size_t s,
 // or one simple-declaration — a VarDecl run split from one
 // comma-separated declaration (every VarDecl but the last carries
 // `declaration_continues`, #2403), a decl-specifier-modified VarDecl
-// (#1710) or a structured binding declaration (#2720).
+// (#1710), a structured binding declaration (#2720) or an alias.
 bool is_range_for_init(const ChildList& hc, std::size_t s) {
     if (s == 0) return false;
     if (s == 1 && is_punct(hc[0].get(), PunctuatorId::Semicolon)) return true;
-    if (s == 1 && (hc[0]->kind == NodeKind::ExprStmt
+    if (s == 1 && (hc[0]->kind == NodeKind::ExprStmt || is_alias_decl(hc[0].get())
                    || hc[0]->kind == NodeKind::StructuredBindingDecl))
         return true;
     for (std::size_t kk = 0; kk < s; ++kk) {
@@ -248,7 +248,7 @@ public:
                     && c->kind != NodeKind::ExprStmt
                     && !is_modified_var_decl(c)
                     && !(end == 1
-                         && c->kind == NodeKind::StructuredBindingDecl))
+                         && (c->kind == NodeKind::StructuredBindingDecl || is_alias_decl(c))))
                     return {};
             }
         }

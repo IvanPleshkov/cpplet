@@ -23,7 +23,8 @@ public:
             // sibling of a `VarDecl`, so traits / aliases that consult
             // `resolved_decl->ast_node->kind == TypedefDecl` (e.g.
             // `__is_pointer` peeling through aliases) miss it.
-            || k == NodeKind::Block;
+            || k == NodeKind::Block
+            || k == NodeKind::ParenGroup;   // `for (typedef int I; I x : a)`
     }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
