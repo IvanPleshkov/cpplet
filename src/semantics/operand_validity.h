@@ -18,8 +18,9 @@ class SymbolTable;
 bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope,
                                const Node* definition_point, bool& waits);
 
-// Is `e` the name of function templates alone, which has no type of its own ([over.over])?
-bool names_function_templates(const Node& e, SymbolTable& st, const Scope* scope);
+// Is `e` no expression on its own because it names functions of which none is chosen, `f` or `&f`
+// with several, or a member function that is not called?
+bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope);
 
 namespace semantics {
 // Defined in intrinsics.cpp ([class.abstract], [class.virtual]).

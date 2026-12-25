@@ -1,0 +1,86 @@
+// [over.over]: the name of several functions, or of a function template, is no operand and no
+// expression on its own; neither is a member function that is not called ([expr.ref]/7.3).
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+template <class T> T f();
+template <class T, class U> int two(T, U);
+int pl(int);
+int ov(int);
+int ov(long);
+struct C {
+    operator int() const;
+    int d;
+    int m();
+    static int s();
+    int o();
+    int o(int);
+    template <class T> int tm();
+    template <class T> static int ts();
+};
+template <class T> concept N0 = requires { f; };
+template <class T> concept N1 = requires { { f }; };
+template <class T> concept N2 = requires { ov; };
+template <class T> concept N3 = requires { { ov }; };
+template <class T> concept N4 = requires { pl; };
+template <class T> concept N5 = requires { { pl }; };
+template <class T> concept N6 = requires { &ov; };
+template <class T> concept N7 = requires { &f; };
+template <class T> concept N8 = requires { dv<T&>() + f; };
+template <class T> concept N9 = requires { dv<T&>() - f; };
+template <class T> concept N10 = requires { dv<T&>() + ov; };
+template <class T> concept N11 = requires { dv<T&>() == ov; };
+template <class T> concept N12 = requires { dv<T&>(), f; };
+template <class T> concept N13 = requires { dv<T&>(), ov; };
+template <class T> concept N14 = requires { dv<T&>() += f; };
+template <class T> concept N15 = requires { dv<T&>()[f]; };
+template <class T> concept N16 = requires { dv<T&>() << f; };
+template <class T> concept N17 = requires { dv<T&>() && pl; };
+template <class T> concept N18 = requires { f<T>; };
+template <class T> concept N19 = requires { { f<T> }; };
+template <class T> concept N20 = requires { two<T>; };
+template <class T> concept N21 = requires { { two<T> }; };
+template <class T> concept N22 = requires { static_cast<T*>(f); };
+template <class T> concept N23 = requires { static_cast<int (*)(int)>(ov); };
+template <class T> concept N24 = requires { dv<T&>().m; };
+template <class T> concept N25 = requires { dv<T&>().s; };
+template <class T> concept N26 = requires { dv<T&>().o; };
+template <class T> concept N27 = requires { dv<T&>().tm; };
+template <class T> concept N28 = requires { dv<T&>().ts; };
+template <class T> concept N29 = requires { dv<T&>().d; };
+template <class T> concept N30 = requires { { dv<T&>().m }; };
+template <class T> concept N31 = requires { (dv<T&>().m); };
+template <class T> concept N32 = requires { (dv<T&>().s); };
+template <class T> concept N33 = requires { sizeof(dv<T&>().m); };
+template <class T> concept N34 = requires { sizeof(dv<T&>().d); };
+template <class T> concept N35 = requires { dv<T&>().m + 1; };
+template <class T> concept N36 = requires { dv<T&>().o + 1; };
+template <class T> concept N37 = requires { -dv<T&>().m; };
+template <class T> concept N38 = requires { dv<T&>().m(); };
+template <class T> concept N39 = requires { !dv<T&>().s; };
+template <class T> concept N40 = requires { T::m; };
+template <class T> concept N41 = requires { T::s; };
+template <class T> concept N42 = requires { T::o; };
+template <class T> concept N43 = requires { T::tm; };
+template <class T> concept N44 = requires { T::ts; };
+template <class T> concept N45 = requires { T::d; };
+template <class T> concept N46 = requires { &T::m; };
+template <class T> concept N47 = requires { &T::s; };
+template <class T> concept N48 = requires { &T::o; };
+template <class T> concept N49 = requires { &T::tm; };
+
+int main() {
+    row(50, "0000000011110000", N0<C>, N0<int>, N1<C>, N1<int>, N2<C>, N2<int>, N3<C>, N3<int>, N4<C>, N4<int>, N5<C>, N5<int>, N6<C>, N6<int>, N7<C>, N7<int>);
+    row(51, "0000000000000000", N8<C>, N8<int>, N9<C>, N9<int>, N10<C>, N10<int>, N11<C>, N11<int>, N12<C>, N12<int>, N13<C>, N13<int>, N14<C>, N14<int>, N15<C>, N15<int>);
+    row(52, "0011111100000011", N16<C>, N16<int>, N17<C>, N17<int>, N18<C>, N18<int>, N19<C>, N19<int>, N20<C>, N20<int>, N21<C>, N21<int>, N22<C>, N22<int>, N23<C>, N23<int>);
+    row(53, "0010000000100000", N24<C>, N24<int>, N25<C>, N25<int>, N26<C>, N26<int>, N27<C>, N27<int>, N28<C>, N28<int>, N29<C>, N29<int>, N30<C>, N30<int>, N31<C>, N31<int>);
+    row(54, "1000100000001010", N32<C>, N32<int>, N33<C>, N33<int>, N34<C>, N34<int>, N35<C>, N35<int>, N36<C>, N36<int>, N37<C>, N37<int>, N38<C>, N38<int>, N39<C>, N39<int>);
+    row(55, "0010000000101010", N40<C>, N40<int>, N41<C>, N41<int>, N42<C>, N42<int>, N43<C>, N43<int>, N44<C>, N44<int>, N45<C>, N45<int>, N46<C>, N46<int>, N47<C>, N47<int>);
+    row(56, "0000", N48<C>, N48<int>, N49<C>, N49<int>);
+    return failed ? failed : 42;
+}

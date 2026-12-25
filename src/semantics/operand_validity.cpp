@@ -50,7 +50,7 @@ struct Operand {
     bool zero = false;           // `0`: a null pointer constant too
     bool literal = false;
     bool prvalue = false;
-    bool function_set = false;   // the name of a function template
+    bool function_set = false;   // the name of several functions or of a function template
 };
 
 class OperandChecks {
@@ -64,6 +64,7 @@ public:
         const bool bound = e.resolved_decl && !(e.kind == NodeKind::CallExpr
             && (e.resolved_decl->kind == DeclKind::Type || e.resolved_decl->kind == DeclKind::TypeAlias));
         if (e.is_dependent || bound || e.children.empty() || !e.children[0]) return false;
+        if (operand_names_no_one_function(e)) return true;
         switch (e.kind) {
         case NodeKind::CallExpr: return !tree_has_dependent_name_ref(e) && conversion_refused(e);
         case NodeKind::NewExpr: return !tree_has_dependent_name_ref(e) && new_refused(e);
@@ -91,7 +92,155 @@ public:
         }
     }
 
+    // `f` with several functions or a template, `x.f` that is not called, `T::f` of a member function
+    // that is not static: no operand, and no expression on its own ([over.over], [expr.ref]/7.3).
+    // `alone`: so is `&f`.
+    bool names_no_one_function(const Node& e, bool alone = false, bool address = false) {
+        const Node& bare = *ast_helpers::peel_parens(&e);
+        if (tree_has_dependent_name_ref(bare)) return false;
+        const auto several = [&](const std::vector<const Declaration*>& found) {
+            if (found.empty() || std::any_of(found.begin(), found.end(), [](const Declaration* d) {
+                    return !d || d->kind != DeclKind::Function || !d->ast_node || d->is_specialization; })) return false;
+            return std::any_of(found.begin(), found.end(), [&](const Declaration* d) {
+                return d->is_template
+                    || (d != found.front() && !same_parameters(*d, *found.front())); });
+        };
+        const auto member = [&](const TypeView& cls, const Node& name, bool object) {
+            if (cls.kind != Kind::Class || name.kind != NodeKind::NameRef || name.text.empty()
+                || name.text[0] == '~' || name.text.substr(0, 8) == "operator") return false;
+            const ClassMembers members = class_member_lookup(*cls.named, name, st_);
+            if (!members.found || members.unknown) return false;
+            const std::vector<const Declaration*> found(members.found->begin(), members.found->end());
+            return several(found)
+                || (object && std::all_of(found.begin(), found.end(), [](const Declaration* d) {
+                       return d && d->kind == DeclKind::Function && d->ast_node && !d->is_static_member; }));
+        };
+        switch (bare.kind) {
+        case NodeKind::NameRef: {
+            const auto found = functions_named({bare.text});
+            return several(found);
+        }
+        case NodeKind::QualifiedName: {
+            if (bare.children.size() < 2 || !bare.children.back()) return false;
+            Node prefix;
+            prefix.kind = NodeKind::QualifiedName;
+            std::vector<std::string_view> path;
+            for (const NodePtr& c : bare.children) {
+                if (!c) return false;
+                path.push_back(c->kind == NodeKind::NameRef ? c->text : std::string_view{});
+                if (&c != &bare.children.back()) prefix.children.push_back(deep_copy(*c));
+            }
+            const TypeView cls = view(prefix.children.size() == 1 ? *prefix.children[0] : prefix);
+            if (cls.kind == Kind::Class) return member(cls, *bare.children.back(), !address && !in_class());
+            return cls.kind == Kind::Unknown
+                && std::none_of(path.begin(), path.end(), [](std::string_view p) { return p.empty(); })
+                && several(functions_named(path));
+        }
+        case NodeKind::MemberAccess: {
+            if (bare.children.size() != 2 || !bare.children[0] || !bare.children[1] || bare.is_destructor_name)
+                return false;
+            TypeView object = value_type(*bare.children[0]);
+            if (bare.punct_id == PunctuatorId::Arrow) {
+                if (object.kind != Kind::Pointer) return false;
+                object = under(object);
+            }
+            return member(object, *bare.children[1], true);
+        }
+        case NodeKind::UnaryOp:
+            return alone && bare.punct_id == PunctuatorId::Amp && bare.children.size() == 1 && bare.children[0]
+                && (bare.children[0]->kind == NodeKind::NameRef || bare.children[0]->kind == NodeKind::QualifiedName)
+                && names_no_one_function(*bare.children[0], /*alone=*/false, /*address=*/true);
+        case NodeKind::TemplateId: {   // `f<int>` of a template with a second parameter
+            const Node* const args = bare.children.size() == 2 ? bare.children[1].get() : nullptr;
+            if (!args || !bare.children[0] || bare.children[0]->kind != NodeKind::NameRef) return false;
+            const auto found = functions_named({bare.children[0]->text});
+            return !found.empty() && std::all_of(found.begin(), found.end(), [&](const Declaration* d) {
+                if (!d || !d->is_template || d->kind != DeclKind::Function || !d->template_decl_node
+                    || d->template_decl_node->children.empty() || !d->template_decl_node->children[0]) return false;
+                const auto& params = d->template_decl_node->children[0]->children;
+                return params.size() > args->children.size()
+                    && std::none_of(args->children.begin(), args->children.end(), [](const NodePtr& a) {
+                           return !a || a->kind == NodeKind::PackExpansion; })
+                    && std::any_of(params.begin() + static_cast<std::ptrdiff_t>(args->children.size()), params.end(),
+                                   [](const NodePtr& p) {
+                                       return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack
+                                           && p->children.size() == 1; })
+                    && std::none_of(params.begin(), params.end(), [](const NodePtr& p) { return !p || p->is_pack; });
+            });
+        }
+        case NodeKind::CommaExpr:
+            return std::any_of(bare.children.begin(), bare.children.end(), [&](const NodePtr& c) {
+                return c && names_no_one_function(*c); });
+        default: return false;
+        }
+    }
+
 private:
+    static std::vector<const Node*> parameter_types(const Declaration& function) {
+        std::vector<const Node*> out;
+        const Node& fn = *function.ast_node;
+        const Node* const list = (fn.kind == NodeKind::FuncDef || fn.kind == NodeKind::FuncDecl) && fn.children.size() > 2
+            ? fn.children[2].get() : nullptr;
+        for (std::size_t i = 0; list && i < list->children.size(); ++i) {
+            const Node* const p = list->children[i].get();
+            out.push_back(p && p->kind == NodeKind::ParamDecl && !p->is_pack && !p->children.empty()
+                              ? p->children[0].get() : nullptr);
+        }
+        return out;
+    }
+    bool same_parameters(const Declaration& a, const Declaration& b) {   // `true` where that is not read
+        const std::vector<const Node*> x = parameter_types(a), y = parameter_types(b);
+        if (x.size() != y.size()) {   // `(void)`
+            const Node* const one = x.size() + y.size() == 1 ? (x.empty() ? y[0] : x[0]) : nullptr;
+            return one && view(*one, a.owning_scope).kind == Kind::Void;
+        }
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] && y[i] && similar(view(*x[i], a.owning_scope), view(*y[i], b.owning_scope)) == false) return false;
+        return true;
+    }
+
+    std::vector<const Declaration*> functions_named(const std::vector<std::string_view>& path) {
+        LookupRequest req;
+        for (const std::string_view p : path) req.path.push_back(p);
+        req.from_scope = const_cast<Scope*>(scope_);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup(st_, req);
+        return {found.candidates.begin(), found.candidates.end()};
+    }
+
+    bool in_class() const {   // where more is accessible, and `this` may be the object
+        for (const Scope* s = scope_; s; s = s->parent)
+            if (s->kind == ScopeKind::Class) return true;
+        return false;
+    }
+
+    // Such a name as an operand: only an operator function could take it.
+    bool operand_names_no_one_function(const Node& e) {
+        const auto named = [&](std::size_t i) {
+            return i < e.children.size() && e.children[i] && names_no_one_function(*e.children[i]); };
+        switch (e.kind) {
+        case NodeKind::SizeofExpr: case NodeKind::ThrowExpr: case NodeKind::PostfixUnaryOp: return named(0);
+        case NodeKind::UnaryOp: return e.punct_id != PunctuatorId::Amp && e.punct_id != PunctuatorId::Star && named(0);
+        case NodeKind::BinaryOp: case NodeKind::SubscriptExpr: {
+            if (e.punct_id == PunctuatorId::DotStar || e.punct_id == PunctuatorId::ArrowStar
+                || e.children.size() != 2) return false;
+            const bool first = named(0), second = named(1);
+            if (!first && !second) return false;
+            if (first && second) return true;
+            const Node* const other = e.children[first].get();
+            const TypeView t = value_type(*other);
+            if (t.kind == Kind::Unknown || target_of(t).kind == Kind::Function || t.kind == Kind::Member) return false;
+            if (e.kind == NodeKind::BinaryOp && e.punct_id == PunctuatorId::Assign && second && t.kind == Kind::Class)
+                return false;
+            if (!user_type(t)) return true;
+            const OperatorCandidates c = operator_candidates(st_, {other, other}, scope_, e.kind == NodeKind::SubscriptExpr
+                ? "operator[]" : "operator" + std::string(punct_spelling(e.punct_id)), registry_, definition_point_);
+            return c.complete && !c.any();
+        }
+        default: return false;
+        }
+    }
+
     SymbolTable& st_;
     const InstanceRegistry* const registry_;
     const Scope* const scope_;
@@ -257,7 +406,7 @@ private:
         if (out.type) {
             out.view = view(*out.type);
         } else if (bare.kind == NodeKind::NameRef || bare.kind == NodeKind::QualifiedName) {
-            out.function_set = names_function_templates(bare, st_, scope_);
+            out.function_set = names_no_one_function(bare);
         }
         return out;
     }
@@ -378,7 +527,8 @@ private:
         if (to.ref == TypeView::None && to.kind == Kind::Array) return array_refuses(to, from);
         if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
         if (from.function_set)
-            return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null;
+            return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null
+                || (to.kind == Kind::Pointer && under(to).kind != Kind::Function && under(to).kind != Kind::Unknown);
         if (f.kind == Kind::Void) return true;
         if (!(to.kind == Kind::Array && f.kind == Kind::Array) && initialises(target, to, from) != false) return false;
         if (to.ref != TypeView::None) return reference_cast_refused(to, f);
@@ -505,8 +655,9 @@ private:
 
     // `(T)x` and `T(x)` ([expr.cast]/4).
     bool cast_refused(const Node& target, const Operand& from) {
-        return static_cast_refused(target, from) && from.type && const_cast_refused(target, from)
-            && reinterpret_cast_refused(target, from, true);
+        return static_cast_refused(target, from)
+            && (from.function_set || (from.type && const_cast_refused(target, from)
+                                      && reinterpret_cast_refused(target, from, true)));
     }
 
     // `T()`, `T{}`, `new T`: not from nothing.
@@ -1195,17 +1346,9 @@ private:
 
 }  // namespace
 
-bool names_function_templates(const Node& e, SymbolTable& st, const Scope* scope) {
-    const Node& name = *ast_helpers::peel_parens(&e);
-    if (name.kind != NodeKind::NameRef || !scope) return false;
-    LookupRequest req;
-    req.path.push_back(name.text);
-    req.from_scope = const_cast<Scope*>(scope);
-    req.kind = LookupKind::Ordinary;
-    const LookupResult found = lookup(st, req);
-    return found.found_any()
-        && std::all_of(found.candidates.begin(), found.candidates.end(),
-                       [](const Declaration* d) { return d && d->kind == DeclKind::Function && d->is_template; });
+bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {
+    bool waits = false;
+    return scope && OperandChecks(st, scope, nullptr, waits).names_no_one_function(e, /*alone=*/true);
 }
 
 bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope,

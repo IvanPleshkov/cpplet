@@ -3682,7 +3682,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
         if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
         name_constructed_types(*sub.tree, st, eval_scope);
-        return well_formed(*sub.tree);
+        return well_formed(*sub.tree) && !names_no_one_function(*sub.tree, st, eval_scope);
     };
 
     // #2846 — the body's siblings are read one REQUIREMENT at a
@@ -3908,8 +3908,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         // `expr;` — simple requirement.
         if (c->kind == NodeKind::ExprStmt) {
             if (!c->children.empty()) {
-                if (!check_substitute_ok(*c->children[0])
-                    || names_function_templates(*c->children[0], st, eval_scope)) {
+                if (!check_substitute_ok(*c->children[0])) {
                     return {false, c};
                 }
             }
