@@ -1,0 +1,37 @@
+// `int f(S* p);` in a block declares a function when `S` is a type, and an `int` with a product
+// as its initializer when it is a variable ([dcl.ambig.res]/1).
+struct S { int v; };
+int go(int n) {
+    int by_pointer(S* p);
+    int by_reference(S& p);
+    int by_rvalue(S&& p);
+    int two_stars(S** p);
+    extern int array(S* p[2]);
+    int with_more(S* p, int k);
+    S s{n}, t{n + 1};
+    S* q[2] = {&s, &t};
+    if (by_pointer(&s) != n) return 50;
+    if (by_reference(s) != n + 1) return 51;
+    if (by_rvalue((S&&)s) != n + 2) return 52;
+    if (two_stars(q) != n + 3) return 53;
+    if (array(q) != n + 1) return 54;
+    if (with_more(&s, 4) != n + 4) return 55;
+    return 0;
+}
+int by_pointer(S* p) { return p->v; }
+int by_reference(S& p) { return p.v + 1; }
+int by_rvalue(S&& p) { return p.v + 2; }
+int two_stars(S** p) { return (*p)->v + 3; }
+int array(S* p[2]) { return p[1]->v; }
+int with_more(S* p, int k) { return p->v + k; }
+template <class T> int in_template() { int by_pointer(T* p); T t{8}; return by_pointer(&t); }
+int main() {
+    if (int r = go(5)) return r;
+    if (in_template<S>() != 8) return 56;
+    int S = 3, b = 5, c[2] = {5, 6};
+    int x(S * b), y(S * c[1]), z(S & b);
+    if (x != 15) return 57;
+    if (y != 18) return 58;
+    if (z != 1) return 59;
+    return 42;
+}

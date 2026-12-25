@@ -1430,7 +1430,8 @@ bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
 // variable, `void(T)` as the functional cast of a value; only lookup can
 // tell. Every argument must be a type or such a "cast" of a type name. In a
 // class the name may still turn out to be a later member (`stands_in_class`):
-// only `void(T)`, which cannot initialize anything, is read there. Not for
+// only `void(T)`, which cannot initialize anything, is read there. `int h(T* a);`
+// is folded as a product, `int h(T* a[2]);` as one by `a[2]`. Not for
 // `S *h(T)`: the parser gives `S (*h)(T)` in a list the same tree.
 //
 // `S h(T(a), T(b));` at namespace scope comes as an initializer too, with the
@@ -1481,7 +1482,8 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
                 || !is_name_node(a->children[1]->children[0].get())
                 || !names_a_type_only(st, *a->children[1]->children[0],
                                       current)) return;
-        } else if (!bare || !is_type_operand(st, a.get(), current)) {
+        } else if (!bare || (!is_type_operand(st, a.get(), current)
+                             && !is_ptr_operator_param(st, *a, current))) {
             return;
         }
     }
