@@ -767,11 +767,14 @@ public:
           shared_(parent.shared_), sched_(parent.sched_), nested_(true),
           self_tid_(parent.self_tid_), tls_host_(&parent.tls_host()) {
         const_eval_ = parent.const_eval_;
+        unchanging_only_ = parent.unchanging_only_;
         (void)symbols_; (void)module_;
     }
     // Mark this Machine as performing a compile-time (constant)
     // evaluation — see `const_eval_`.
     void set_constant_evaluation(bool on) { const_eval_ = on; }
+    // `ConstantEvaluator::evaluate_unchanging`.
+    void refuse_changeable_variables() { unchanging_only_ = true; }
     // #2319 — a constant evaluation refuses the undefined behaviour a
     // run wraps (signed overflow); see `EvalMode` (interp_ops.h).
     EvalMode eval_mode() const {
@@ -1162,6 +1165,7 @@ private:
     // Machines so a sub-evaluation started from a constant evaluation
     // (field initialiser, dtor, …) keeps answering the same way.
     bool const_eval_ = false;
+    bool unchanging_only_ = false;           // inherited as well
     int  wait_tid_ = -1;                     // joined tid (or -1)
     int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
     // `thread_local` storage — one block per Variable / GlobalVar*
@@ -1699,6 +1703,7 @@ private:
     // first use (its initialiser runs at the declaration, `static_inited`).
     bool static_place(const Variable* v, Place& out) {
         if (!var_in_bytes(v) && !is_binding(v)) return false;
+        if (unchanging_only_ && !v->is_constexpr) refuse_changeable(v->name);
         auto it = shared_->static_bytes.find(v);
         if (it == shared_->static_bytes.end()) {
             const bool unreached = const_eval_ && shared_->static_inited.count(v) == 0;
@@ -1716,6 +1721,7 @@ private:
     // A `thread_local` local in bytes: a block per variable per thread.
     bool thread_local_place(const Variable* v, Place& out) {
         if (!var_in_bytes(v) && !is_binding(v)) return false;
+        if (unchanging_only_) refuse_changeable(v->name);
         Machine& h = tls_host();
         auto it = h.thread_local_bytes_.find(v);
         if (it == h.thread_local_bytes_.end())
@@ -1976,6 +1982,8 @@ private:
     // The place of a namespace-scope variable's OBJECT: its own bytes, or
     // a reference's referent (#2175).
     bool global_bytes(const GlobalVar* g, Place& out) {
+        if (unchanging_only_ && g && !g->is_constexpr && !g->part_of_initializer)
+            refuse_changeable(g->name);
         if (!global_storage(g, out)) return false;
         if (!global_is_reference(g)) return true;
         const std::uint64_t n = static_cast<std::uint64_t>(
@@ -1986,6 +1994,9 @@ private:
         if (!place_of_ptr(p, pointee_of(g->type), out))
             boom("use of uninitialised reference");
         return true;
+    }
+    [[noreturn]] void refuse_changeable(std::string_view name) {
+        boom("the variable `" + std::string(name) + "` in a constant expression");
     }
     // A namespace-scope variable with no storage: refused, as a local is.
     [[noreturn]] void refuse_global(const GlobalVar* g) {
@@ -11590,9 +11601,7 @@ RunResult CpsInterpBackend::run(const Module& m,
     return out;
 }
 
-Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
-    if (!module_) throw std::runtime_error("cps-interp: no module loaded");
-    Machine machine(module_, symbols_);
+static Value evaluate_alone(Machine& machine, const IrNode& expr) {
     // Everything that reaches `evaluate_expr` is a compile-time
     // evaluation — static_assert conditions, NTTP folding, constexpr
     // initializers (#691 / P1938).
@@ -11604,6 +11613,19 @@ Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
         // harness uses that prefix for UNSUP gating, not for real errors).
         throw std::runtime_error(e.what());
     }
+}
+
+Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
+    if (!module_) throw std::runtime_error("cps-interp: no module loaded");
+    Machine machine(module_, symbols_);
+    return evaluate_alone(machine, expr);
+}
+
+Value CpsInterpBackend::evaluate_unchanging(const IrNode& expr) {
+    if (!module_) throw std::runtime_error("cps-interp: no module loaded");
+    Machine machine(module_, symbols_);
+    machine.refuse_changeable_variables();
+    return evaluate_alone(machine, expr);
 }
 
 // C14 / P2741 — the message of a failed static_assert: the message

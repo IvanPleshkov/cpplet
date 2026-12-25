@@ -31,6 +31,7 @@ class CpsInterpBackend : public ConstantEvaluator, public ProgramRunner {
 public:
     void load(const Module& m) override;
     Value evaluate_expr(const IrNode& expr) override;
+    Value evaluate_unchanging(const IrNode& expr) override;
     std::optional<std::string>
     evaluate_to_string(const IrNode& expr) override;
 

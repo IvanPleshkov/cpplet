@@ -28,6 +28,12 @@ public:
     // with no body, …); the caller decides whether that is an error.
     virtual Value evaluate_expr(const IrNode& expr) = 0;
 
+    // The same for an initializer that only looks constant
+    // (`const_evaluable_init`): throws also when it reaches a variable that the
+    // program may change. No constant expression reads or writes one
+    // ([expr.const]/5), and what it holds is known at its turn of the run.
+    virtual Value evaluate_unchanging(const IrNode& expr) = 0;
+
     // C14 / P2741 — the message of a failed static_assert: evaluate its
     // message expression, `__cpplet_static_assert_message(M.data(),
     // M.size())` (#2300 T7d-1, desugar_static_assert.h), and return the

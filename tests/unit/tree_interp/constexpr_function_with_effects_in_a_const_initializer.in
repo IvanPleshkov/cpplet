@@ -1,0 +1,53 @@
+// A call of a `constexpr` function that reads or writes a variable is no
+// constant expression ([expr.const]/5): the initializer runs at its turn.
+int n = 0;
+int next() { return ++n; }
+int mode = 5;
+int changed = (mode = 6);
+
+constexpr int via(int k) { return k ? next() : 5; }
+constexpr int read(int k = 1) { return k ? mode : 0; }
+constexpr int write(int k = 1) { return k ? ++mode : 0; }
+constexpr int twice(int x) { return 2 * x; }
+
+const int first = via(1);
+const int none = via(0);
+const int from_lambda = [] { return next(); }();
+const int seen = read();
+int plain = via(1);
+struct S {
+    static const int member;
+    int field = via(1);
+    const int now = read();
+};
+const int S::member = write();
+
+const int five = 5;
+constexpr int more() { return five + 1; }
+const int six = more();
+template<int N> struct Value { static constexpr int v = N; };
+
+int each() {
+    const int a = via(1);
+    const int b = read();
+    return a * 100 + b;
+}
+int once() { static const int a = via(1); return a; }
+int counted() {
+    const int a = twice(4);
+    int array[a];
+    return sizeof(array) / sizeof(int);
+}
+
+int main() {
+    if (first != 1 || none != 5 || from_lambda != 2 || plain != 3) return 50;
+    if (seen != 6 || S::member != 7 || mode != 7) return 51;
+    if (six != 6 || Value<six>::v != 6) return 52;
+    if (each() != 407) return 53;
+    if (each() != 507) return 54;
+    if (once() != 6 || once() != 6) return 55;
+    S s, t;
+    if (s.field != 7 || t.field != 8 || t.now != 7) return 56;
+    if (counted() != 8) return 57;
+    return n == 8 ? 42 : 58;
+}

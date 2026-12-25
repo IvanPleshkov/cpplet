@@ -357,7 +357,7 @@ std::optional<Wide> ModuleBuilder::constant(const IrNode& n, TypePtr t, std::str
                                          : ir::wide_wrap(Wide::from_i64(n.int_value), int_bits(want), false);
     ir::Value v;
     try {
-        v = evaluator.evaluate_expr(n);
+        v = failure ? evaluator.evaluate_expr(n) : evaluator.evaluate_unchanging(n);
     } catch (const std::runtime_error& e) {
         if (failure) *failure = e.what();
         return std::nullopt;   // no constant expression after all
