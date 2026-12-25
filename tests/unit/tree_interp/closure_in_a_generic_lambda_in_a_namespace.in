@@ -1,0 +1,76 @@
+// A lambda written in a generic lambda has a closure of its own for each instance
+// of that one, in a namespace too: `f` has another type in each.
+struct P {
+    int a, b;
+};
+namespace k {
+template <int N> struct Constant {
+    static constexpr int m = N;
+};
+struct Q {
+    int q;
+    ~Q() { q = 0; }
+};
+int unused_call() {
+    int r = 3;
+    [&](auto) {
+        constexpr int v = Constant<1>::m;
+        auto f = [v](auto) {};
+        [&](int) { f; return r; }(1);
+    }(1);
+    return r;
+}
+int by_reference() {
+    int r = 3;
+    [&](auto x) {
+        int v = sizeof(x);
+        auto f = [v](auto a) { return a + v; };
+        r += [&](int) { return f(4) + r; }(1);
+    }('a');
+    return r;
+}
+int three() {
+    int r = 3;
+    [&](auto) {
+        int v = 2;
+        auto f = [v](auto a) { return a + v; };
+        [&](auto) {
+            auto g = [&](int b) { return f(b); };
+            r += [&](int) { return f(4) + g(3) + r; }(1);
+        }(1);
+    }(1);
+    return r;
+}
+namespace {
+int with_class() {
+    Q r{3};
+    [&](auto) {
+        Q v{2};
+        auto f = [v](auto a) { return a + v.q; };
+        r.q += [&, v](int) { return f(4) + r.q + v.q; }(1);
+    }(1);
+    return r.q;
+}
+}
+inline namespace m {
+int with_binding(int p) {
+    int r = 3;
+    static int s = 5;
+    [&](auto) {
+        auto [x, y] = P{1, 2};
+        auto f = [x](auto a) { return a + x + s; };
+        r += [&](int) { return f(4) + r + p + y; }(1);
+    }(1);
+    return r;
+}
+}
+}
+
+int main() {
+    if (k::unused_call() != 3) return 50;
+    if (k::by_reference() != 11) return 51;
+    if (k::three() != 17) return 52;
+    if (k::with_class() != 14) return 53;
+    if (k::with_binding(9) != 27) return 54;
+    return 42;
+}

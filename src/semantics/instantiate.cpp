@@ -10420,7 +10420,11 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // not a parameter of the enclosing function.
     auto primary_field_type = [&](std::string_view nm) -> const Node* {
         const Node* primary = nullptr;
-        if (const auto* hit = st.root().find_direct(le.text)) {
+        // Declared in the namespace the lambda is written in.
+        for (const Scope* s = class_scope->lambda_enclosing ? class_scope->lambda_enclosing : &st.root();
+             s && !primary; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+            const auto* hit = s->find_direct(le.text);
+            if (!hit) continue;
             for (Declaration* d : *hit) {
                 if (d && d->kind == DeclKind::Type && d->ast_node
                     && d->ast_node->kind == NodeKind::ClassDecl) {
