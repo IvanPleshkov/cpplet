@@ -5,6 +5,40 @@ using namespace rules;
 
 namespace {
 
+// Does the token in front of the pattern at `i` take it as an operand?
+bool waits_for_operand(const Node& p, std::size_t i, const Node& pattern) {
+    const Node* sep = peek(p, i, -1);
+    if (is_kw(sep, KeywordId::Sizeof) || is_kw(sep, KeywordId::Noexcept)
+        || is_kw(sep, KeywordId::Typeid) || is_kw(sep, KeywordId::Alignof)
+        || is_kw(sep, KeywordId::CoAwait) || is_kw(sep, KeywordId::Delete)) return true;
+    if (!sep || sep->kind != NodeKind::TokenPunct) return false;
+    switch (sep->punct_id) {
+        case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
+        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+        case PunctuatorId::Dot: case PunctuatorId::Arrow:   // `{x.k...}`
+            return true;
+        case PunctuatorId::Less:
+            // `X<v...>` opens a list; `f(n < v...)` ends without a `>`.
+            return !opens_list(sep)
+                && (!peek(p, i, 2) || is_punct(peek(p, i, 2), PunctuatorId::RightParen)
+                    || is_punct(peek(p, i, 2), PunctuatorId::Semicolon));
+        case PunctuatorId::Greater:
+        case PunctuatorId::RightShift:
+            // `f<N>(v)...` is a call, `n > v...` a comparison.
+            return !closes_list(sep) || pattern.kind == NodeKind::ParenExpr;
+        case PunctuatorId::Colon:
+            // `c ? 1 : v...`; no operator in `struct D : Bases...`.
+            for (long k = -2;; --k) {
+                const Node* before = peek(p, i, k);
+                if (!before || is_punct(before, PunctuatorId::Comma)
+                    || is_punct(before, PunctuatorId::Semicolon)) return false;
+                if (is_punct(before, PunctuatorId::Question)) return true;
+            }
+        default:
+            return op_precedence(sep->punct_id) > 0;
+    }
+}
+
 // `[Pattern, Ellipsis]` → `PackExpansion(Pattern)`. The pattern is
 // any Expr or Type node — at parse time we don't yet know which
 // names inside reference parameter packs; that's a semantic concern
@@ -156,30 +190,11 @@ public:
         // and the operator then wrapped ONE element — `{-a...}` over
         // three values was `{-1}`, and a call received an unexpanded
         // pack. Stand down; the rule re-fires on the UnaryOp / BinaryOp
-        // the operator builds. `<` and `>` are left out (a template
-        // argument list opens and closes with them: `X<Ts...>`), as are
-        // `:` and the assignments; a lambda's capture list (`[&xs...]`,
+        // the operator builds. A lambda's capture list (`[&xs...]`,
         // a by-reference pack capture) is not an expression.
-        if (is_expr_kind(pattern->kind) && sep
-            && sep->kind == NodeKind::TokenPunct
-            && p.kind != NodeKind::BracketGroup) {
-            switch (sep->punct_id) {
-                case PunctuatorId::Plus: case PunctuatorId::Minus:
-                case PunctuatorId::Star: case PunctuatorId::Slash:
-                case PunctuatorId::Percent: case PunctuatorId::Amp:
-                case PunctuatorId::Pipe: case PunctuatorId::Caret:
-                case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
-                case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
-                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
-                case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
-                case PunctuatorId::Spaceship: case PunctuatorId::LeftShift:
-                case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
-                case PunctuatorId::ArrowStar: case PunctuatorId::DotStar:
-                case PunctuatorId::Dot: case PunctuatorId::Arrow:   // `{x.k...}`
-                    return {};
-                default:
-                    break;
-            }
+        if (is_expr_kind(pattern->kind) && p.kind != NodeKind::BracketGroup
+            && waits_for_operand(p, i, *pattern)) {
+            return {};
         }
 
         const Node* next = peek(p, i, 2);

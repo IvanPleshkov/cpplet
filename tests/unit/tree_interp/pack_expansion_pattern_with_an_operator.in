@@ -1,0 +1,79 @@
+// [temp.variadic]/5: the pattern in front of `...` is the whole
+// initializer-clause: `n < v...` compares each element. The last operand alone
+// was expanded (`all(n < v...)` got one value), and `get<d3()>(v)...` stood loose.
+struct Q {
+    int k;
+    int g(int a) const { return k * a; }
+};
+constexpr int d3() { return 3; }
+template <int I> constexpr int dg() { return I; }
+template <int I, class T> int get(T&& t) { return I + t; }
+int one(int a) { return a + 7; }
+
+// The number of the values and each value count.
+int all(auto... a) {
+    int r = 1;
+    ((r = r * 3 + a), ...);
+    return r;
+}
+
+template <class... Bases> struct D : Bases... {
+    constexpr D() : Bases(3)... {}
+};
+struct B1 { int x; constexpr B1(int a) : x(a) {} };
+struct B2 { int y; constexpr B2(int a) : y(a) {} };
+
+template <class... V> int comparisons(V... v) {
+    int n = 4;
+    if (all(n < v...) != all((n < v)...)) return 50;
+    if (all(n > v...) != all((n > v)...)) return 51;
+    if (all(5 > v...) != all((5 > v)...)) return 52;
+    if (all(v < n...) != all((v < n)...)) return 53;
+    if (all(v > n...) != all((v > n)...)) return 54;
+    if (all(v < 5 ...) != all((v < 5)...)) return 55;
+    if (all(n < v..., 1) != all((n < v)..., 1)) return 56;
+    if (all(n < v..., n > v...) != all((n < v)..., (n > v)...)) return 57;
+    if (all(d3() < (v)..., v > n...) != all((d3() < v)..., (v > n)...)) return 58;
+    if (all(n + 1 < v * 2 ...) != all((n + 1 < v * 2)...)) return 59;
+    if (all(dg<4>() < v..., v < dg<5>()...) != all((4 < v)..., (v < 5)...)) return 60;
+    if (all(n > static_cast<char>(v)..., n < one(v)...) != all((n > v)..., (n < v + 7)...)) return 61;
+    if (all(64 >> v...) != all((64 >> v)...)) return 62;
+    return 42;
+}
+
+template <class... V> int calls(V... v) {
+    int n = 4;
+    if (all(get<d3()>(v)...) != all((3 + v)...)) return 70;
+    if (all(1, get<dg<3>()>(v)..., get<3 + d3()>(one(v))...) != all(1, (3 + v)..., (13 + v)...)) return 71;
+    if (all(get<3>(v) > n...) != all((3 + v > n)...)) return 72;
+    if (all(n > get<d3()>(v)...) != all((n > 3 + v)...)) return 73;
+    int a[] = {get<d3()>(v)..., n < v...};
+    if (sizeof(a) / sizeof(int) != 2 * sizeof...(v) || a[0] != 7 || a[sizeof...(v)] != 0) return 74;
+    if (all(Q{v}.k > n..., n > Q{v}.g(v)...) != all((v > n)..., (n > v * v)...)) return 75;
+    if (all(noexcept(one(v))...) != all((v * 0)...)) return 76;
+    if (all(sizeof v...) != all((v * 0 + sizeof(int))...)) return 77;
+    return 42;
+}
+
+template <class... V> int others(V... v) {
+    int n = 4;
+    if (all(v > n ? 1 : 2 ...) != all((v > n ? 1 : 2)...)) return 90;
+    if (all(v > n ? v : -v...) != all((v > n ? v : -v)...)) return 91;
+    if (all(n ? v % 2 ? 1 : 2 : v...) != all((v % 2 ? 1 : 2)...)) return 92;
+    if (all(v += 2 ...) != all(v...)) return 93;
+    if (all(v = v + 2 ...) != all(v...) || (v + ...) != 4 + 5 + 8) return 94;
+    int sum = 0;
+    all(sum += v...);
+    if (sum != 17) return 95;
+    return 42;
+}
+
+int main() {
+    if (int r = comparisons(4, 5); r != 42) return r;
+    if (int r = comparisons(6, 1, 4); r != 42) return r;
+    if (int r = calls(4, 5); r != 42) return r;
+    if (int r = others(4, 5); r != 42) return r;
+    D<B1, B2> d;
+    if (d.x != 3 || d.y != 3) return 110;
+    return 42;
+}
