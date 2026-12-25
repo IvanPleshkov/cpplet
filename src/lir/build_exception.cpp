@@ -3,6 +3,7 @@
 #include "ir/exception_rules.h"
 #include "ir/result_lend.h"
 
+#include <algorithm>
 #include <utility>
 
 // Exceptions (docs/design/codegen.md §6.1). A call that lets one out leaves
