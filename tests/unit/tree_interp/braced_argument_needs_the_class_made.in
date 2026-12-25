@@ -1,0 +1,33 @@
+// `f({1, 2}, 1)` for `template <class T> int f(const B<T>&, T)`: `T` comes from the other
+// argument ([temp.deduct.call]/1), and `B<int>`, which nothing else names, is
+// instantiated for the conversion ([temp.inst]/2).
+template <class T> struct B { T a, b; };
+template <class T> int first(const B<T>& v, T) { return v.a; }
+template <class T> struct With { T a, b; With(T x, T y) : a(x), b(y) {} };
+template <class T> int second(T, With<T> v) { return v.b; }
+template <class T> struct Nest { B<T> in; T c; };
+template <class T> int nested(Nest<T>&& v, T) { return v.in.b + v.c; }
+template <class T> using Alias = B<T>;
+struct S { template <class T> int member(Alias<T> v, T) { return v.a; } };
+template <class T> struct Two { T a, b; };
+template <class T> int pick(const Two<T>& v, T) { return v.a; }
+template <class T> int pick(const Two<T*>&, T) { return 1; }
+int pick(int, int) { return 2; }
+namespace n { template <class T> struct B { T a, b; }; }
+template <class T> int other(const n::B<T>& v, T) { return v.a; }
+template <class T> int from_template(T t) { return first({t, t}, t); }
+template <class T> struct Q { T a, b; };
+template <class T> int asked(Q<T>, T) { return 1; }
+template <class T> concept Takes = requires(T t) { asked({t, t}, t); };
+template <class T> concept TakesThree = requires(T t) { asked({t, t, t}, t); };
+int main() {
+    if (first({42, 1}, 1) != 42) return 50;
+    if (second(1, {1, 42}) != 42) return 51;
+    if (nested({{1, 40}, 2}, 1) != 42) return 52;
+    if (S().member({42, 1}, 1) != 42) return 53;
+    if (pick({42, 1}, 1) != 42) return 54;
+    if (other({42L, 1L}, 1L) != 42) return 55;
+    if (from_template('*') != 42) return 56;
+    if (!Takes<int> || TakesThree<int>) return 57;
+    return 42;
+}

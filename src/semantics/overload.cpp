@@ -12474,6 +12474,9 @@ ListConversion list_conversion(const Node& list, const Node& target,
     }
     const Declaration* cls = class_of(*t, target_scope);
     if (!cls) {
+        // `f({1, 2}, 1)` for `f(B<T>, T)`: the constructors of `B<int>` are asked for
+        // ([temp.inst]/2).
+        if (request_class_instance(*t, st)) return unknown;
         if (t->kind != NodeKind::BuiltinType && t->kind != NodeKind::PointerType
             && t->kind != NodeKind::MemberPointerType
             && !enum_decl_of_type_node(t, false, st, target_scope)) return unknown;
