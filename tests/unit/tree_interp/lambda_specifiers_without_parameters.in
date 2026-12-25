@@ -1,0 +1,36 @@
+// [expr.prim.lambda.general]/1: the parameter list of a lambda may be left out before
+// specifiers, an exception specification and a return type too.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+int call(int x) { return x + 1; }
+template <class T> int in_a_template(T t) {
+    auto l = [t] noexcept(sizeof(T) == 4) { return t; };
+    return noexcept(l()) * 10 + l();
+}
+struct S {
+    int m = 3;
+    int f() { return [this] noexcept -> int { return m; }(); }
+    int k = [] constexpr { return 6; }();
+};
+int in_static() { return [] static { return 4; }(); }
+int main() {
+    int x = 1;
+    auto counter = [x] mutable { return ++x; };
+    if (counter() != 2 || counter() != 3 || x != 1) return 50;
+    auto a = [] noexcept { return 5; };
+    auto b = [] noexcept(false) { return 5; };
+    auto c = [&x] -> long { return x; };
+    auto d = [] constexpr noexcept -> int { return 7; };
+    auto e = []<class T> noexcept { return sizeof(T); };
+    auto f = [] mutable noexcept(true && !false) -> char { return 'a'; };
+    if (!noexcept(a()) || noexcept(b()) || !noexcept(e.operator()<int>()) || !noexcept(f())) return 51;
+    if (!same<decltype(c()), long> || c() != 1 || f() != 'a' || e.operator()<char>() != 1) return 52;
+    static_assert(d() == 7 && [] consteval { return 1; }() == 1);
+    if (call([] noexcept -> int { return 5; }()) != 6) return 53;
+    if ([] noexcept { return 5; }() + [] mutable { return 1; }() != 6) return 54;
+    if (in_a_template(1) != 11 || in_a_template('\1') != 1) return 55;
+    if (S{}.f() != 3 || S{}.k != 6) return 56;
+    [&] mutable { x = 9; }();
+    if (x != 9 || in_static() != 4) return 57;
+    return 42;
+}

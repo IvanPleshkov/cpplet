@@ -211,18 +211,16 @@ public:
             after_tparams = index_alive_offset(p, head_req_last, 1);
             if (after_tparams == SIZE_MAX) return {};
         }
-        // Per [expr.prim.lambda]/3, the lambda-declarator (the
-        // parenthesised parameter list and trailing specifiers) is
-        // OPTIONAL when the lambda has no parameters and no other
-        // specifiers — `[]{ body }` is equivalent to
-        // `[](){ body }`. When the next node is a Block (lambda
-        // body) directly, accept the no-paren shape: synthesise an
-        // empty ParamList downstream and leave `body_idx` pointing
-        // at that Block.
+        // [expr.prim.lambda.general]/1: the parameter list may be left out, before
+        // the body and before specifiers too: `[]{ … }`, `[] mutable { … }`,
+        // `[] noexcept -> int { … }` stand for `[]() …`.
         const Node* pg = peek(p, after_tparams);
-        const bool no_param_list =
-            pg && (pg->kind == NodeKind::Block
-                    || pg->kind == NodeKind::TryStmt);
+        const bool no_param_list = pg
+            && (pg->kind == NodeKind::Block || pg->kind == NodeKind::TryStmt
+                || pg->kind == NodeKind::NoexceptExpr || is_punct(pg, PunctuatorId::Arrow)
+                || is_kw(pg, KeywordId::Mutable) || is_kw(pg, KeywordId::Constexpr)
+                || is_kw(pg, KeywordId::Consteval) || is_kw(pg, KeywordId::Static)
+                || is_kw(pg, KeywordId::Noexcept) || is_kw(pg, KeywordId::Throw));
         if (!pg || (pg->kind != NodeKind::ParenGroup
                      && !no_param_list)) return {};
 
