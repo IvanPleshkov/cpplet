@@ -687,8 +687,8 @@ private:
                 && (!access_known(*from.view.named, {"operator "}) || !operators_read(*from.view.named))))
             return std::nullopt;
         // The object that the operand makes ([dcl.init.general]/16.6.1).
-        if (to.kind == Kind::Class && from.prvalue && from.view.kind == Kind::Class && same_named(to, from.view))
-            return true;
+        if (to.kind == Kind::Class && to.ref == TypeView::None && from.prvalue && from.view.kind == Kind::Class
+            && same_named(to, from.view)) return true;
         const NodePtr bound = with_bound_name(target, to);
         const auto made_from = [&](const Node& source) -> std::optional<bool> {
             bool undecided = false;
@@ -828,7 +828,7 @@ private:
         if (f.kind == Kind::Void) return true;
         // A function type has no cv-qualifiers: `const T&` is `T&`.
         if (to.ref != TypeView::None)
-            return from.literal || (!c_style && f.kind != Kind::Function && drops_cv(f, to));
+            return from.literal || from.prvalue || (!c_style && f.kind != Kind::Function && drops_cv(f, to));
         const bool null = from.zero || f.kind == Kind::Null;
         const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
         switch (to.kind) {

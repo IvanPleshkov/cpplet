@@ -1,0 +1,41 @@
+// [expr.static.cast]/2, [expr.reinterpret.cast]/11: a prvalue is cast to no lvalue reference to a
+// type that is not const, and by a reinterpret_cast to no reference at all. In a requirement
+// `static_cast<A&>(A())`, `(int&)p` for a prvalue `p` and `typename T::ref(p)` held.
+struct A { int x; };
+struct B { int y; };
+struct NoCopy { NoCopy(); NoCopy(const NoCopy&) = delete; };
+struct ToA { operator A(); };
+struct ToRef { operator A&(); };
+A make();
+A&& moved();
+
+template <class T> constexpr int fixed = requires { static_cast<T>(A()); } + 2 * requires { (T)A{1}; }
+    + 4 * requires { T(make()); } + 8 * requires { static_cast<T>(moved()); };
+template <class T> constexpr bool of_no_copy = requires { static_cast<T>(NoCopy()); };
+template <class T, class X> constexpr bool of = requires { static_cast<T>(X()); };
+template <class T> constexpr bool reread = requires { reinterpret_cast<T>(make()); };
+template <class T> constexpr int number = requires { (T)5L; } + 2 * requires { T((void*)nullptr); };
+template <class T> constexpr int pointer = requires(char* p) { (T)(p + 1); } + 2 * requires(char* p) { (T)p; };
+
+struct Names { using number = int; using ref = int&; using constant = const int&; };
+template <class T> constexpr int named = requires { typename T::ref((void*)nullptr); }
+    + 2 * requires { typename T::constant((void*)nullptr); } + 4 * requires { typename T::constant(5); }
+    + 8 * requires(long n) { typename T::ref(n); };
+
+int main() {
+    if (fixed<A&> != 0) return 50;
+    if (fixed<A&&> != 15) return 51;
+    if (fixed<const A&> != 15) return 52;
+    if (fixed<volatile A&> != 0) return 53;
+    if (fixed<A> != 15) return 54;
+    if (fixed<B&> != 0) return 55;
+    if (of_no_copy<NoCopy&> || !of_no_copy<NoCopy&&> || !of_no_copy<const NoCopy&> || !of_no_copy<NoCopy>) return 56;
+    if (of<A&, ToA> || !of<A&&, ToA> || !of<const A&, ToA> || !of<A&, ToRef>) return 57;
+    if (reread<A&> || reread<const A&> || reread<B&>) return 58;
+    if (number<int&> != 0) return 59;
+    if (number<const int&> != 1) return 60;
+    if (number<long> != 3) return 61;
+    if (pointer<int*&> != 2) return 62;
+    if (named<Names> != 12) return 63;
+    return 42;
+}

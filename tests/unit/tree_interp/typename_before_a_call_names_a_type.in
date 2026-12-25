@@ -1,0 +1,25 @@
+// [temp.res.general]/5: what `typename T::m` names is a type. In the instance of a template the
+// requirement `typename T::m(1)` held for a member function `m`, as `T::m(1)` does.
+struct Function { static int m(int); template <class U> static int t(U); };
+struct Variable { static int m; };
+struct Enumerator { enum { m }; };
+struct Class { struct m { m(int); static int g(int); }; template <class U> struct t { t(U); }; };
+struct Alias { using m = long; template <class U> using t = U; };
+
+template <class T> constexpr int in_variable = requires { typename T::m(1); } + 2 * requires { T::m(1); };
+template <class T> int in_function() { return requires { typename T::m(1); } + 2 * requires { T::m(1); }; }
+template <class T> concept Constructs = requires { typename T::m(1); };
+template <class T> constexpr bool of_template = requires { typename T::template t<int>(1); };
+template <class T> constexpr int inside = requires { typename T::m(1).g(2); } + 2 * requires { T::m::g(2); }
+    + 4 * requires { typename T::m::g(2); };
+
+int main() {
+    if (in_variable<Function> != 2 || in_function<Function>() != 2 || Constructs<Function>) return 50;
+    if (in_variable<Variable> != 0 || in_function<Variable>() != 0 || Constructs<Variable>) return 51;
+    if (in_variable<Enumerator> != 0 || in_function<Enumerator>() != 0 || Constructs<Enumerator>) return 52;
+    if (!(in_variable<Class> & 1) || !(in_function<Class>() & 1) || !Constructs<Class>) return 53;
+    if (!(in_variable<Alias> & 1) || !(in_function<Alias>() & 1) || !Constructs<Alias>) return 54;
+    if (of_template<Function> || !of_template<Class> || !of_template<Alias>) return 55;
+    if (inside<Class> != 3) return 56;
+    return 42;
+}

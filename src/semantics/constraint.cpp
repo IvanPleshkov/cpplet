@@ -1774,6 +1774,15 @@ void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
 // Where `C::m` or `object.m` stands in an expression.
 enum class MemberUse { Value, Callee, Address };
 
+// The mark is on the first node of the name that was complete when `typename` was read.
+bool stands_after_typename(const Node& name) {
+    for (const Node* n = &name; n; n = n->children.empty() ? nullptr : n->children[0].get()) {
+        if (n->after_typename) return true;
+        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return false;
+    }
+    return false;
+}
+
 // Is `e` a member that may not stand there: a type for a value, a non-static function that is
 // neither called nor `&C::f` ([expr.prim.id.general]/3, [expr.ref]/7), a value of no class
 // that is called ([expr.call]/1), an enumerator after `&`?
@@ -1781,9 +1790,9 @@ bool member_provably_misused(const Node& e, MemberUse use, SymbolTable& st, cons
     ClassMembers members;
     if (e.kind == NodeKind::QualifiedName || e.kind == NodeKind::TemplateId) {
         NamedMember named;
-        // `typename C::t(0)`: the tree keeps no `typename`.
-        if (member_is_named_in_made_class(e, use == MemberUse::Callee ? MemberWanted::Any : MemberWanted::Value,
-                                          st, scope, from, &named) == Named::No) return true;
+        const MemberWanted wanted = use != MemberUse::Callee ? MemberWanted::Value
+                                  : stands_after_typename(e) ? MemberWanted::Type : MemberWanted::Any;
+        if (member_is_named_in_made_class(e, wanted, st, scope, from, &named) == Named::No) return true;
         members = named.all;
     } else if (e.kind == NodeKind::MemberAccess && e.children.size() == 2 && e.children[0] && e.children[1]
                && !tree_has_dependent_name_ref(e)) {
@@ -4399,15 +4408,6 @@ MemberAnswer members_are_wanted(const std::vector<Declaration*>& members, Member
     if (with_arguments ? std::none_of(members.begin(), members.end(), [&](const Declaration* d) { return d && is_template(*d); })
                        : all_are(is_template)) return Named::No;
     return Named::Yes;
-}
-
-// The mark is on the first node of the name that was complete when `typename` was read.
-static bool stands_after_typename(const Node& name) {
-    for (const Node* n = &name; n; n = n->children.empty() ? nullptr : n->children[0].get()) {
-        if (n->after_typename) return true;
-        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return false;
-    }
-    return false;
 }
 
 bool calls_against_typename(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
