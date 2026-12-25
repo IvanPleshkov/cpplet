@@ -1,0 +1,55 @@
+// The constraints of a constructor template name classes that nothing else of the program names:
+// `V(2.5)` takes the template, by whatever form the object is made.
+template <class T> T&& dv();
+template <class T> struct Fun { static void go(T); };
+template <class T> struct Kind { using type = T; };
+struct V {
+  int k;
+  V(long double) : k(2) {}
+  template <class T> requires requires { Fun<T>::go(dv<T>()); } V(T&&) : k(1) {}
+};
+struct Refused {
+  int k;
+  Refused(long double) : k(2) {}
+  template <class T> requires requires { typename Fun<T>::type; } Refused(T&&) : k(1) {}
+};
+struct Clause {
+  int k;
+  Clause(long double) : k(2) {}
+  template <class T> Clause(T&&) requires requires { typename Kind<T>::type; } : k(1) {}
+};
+struct ByDefault {
+  int k;
+  ByDefault(long double) : k(2) {}
+  template <class T, class = decltype(Fun<T>::go(dv<T>()))> ByDefault(T&&) : k(1) {}
+};
+struct Two {
+  int k;
+  Two(long double, int) : k(2) {}
+  template <class T, class U> requires requires { Fun<T>::go(dv<T>()); typename Kind<U>::type; } Two(T&&, U&&) : k(1) {}
+};
+int of(V v) { return v.k; }
+V back() { return 2.5f; }
+int main() {
+  if (V(2.5).k != 1) return 50;
+  if (V{2.5f}.k != 1) return 51;
+  if (static_cast<V>(2).k != 1) return 52;
+  if (((V)2u).k != 1) return 53;
+  if (of(2L) != 1) return 54;
+  V* p = new V((short)1);
+  if (p->k != 1) return 55;
+  delete p;
+  V ar[1] = {(char)1};
+  if (ar[0].k != 1) return 56;
+  V v(2ul);
+  if (v.k != 1) return 57;
+  if (back().k != 1) return 58;
+  if (Refused(2.5).k != 2 || Refused{2.5f}.k != 2 || static_cast<Refused>(2).k != 2) return 59;
+  if (Clause(2.5).k != 1 || static_cast<Clause>(2).k != 1) return 60;
+  if (ByDefault(2.5).k != 1 || ((ByDefault)2.5f).k != 1) return 61;
+  ByDefault* q = new ByDefault{(short)1};
+  if (q->k != 1) return 62;
+  delete q;
+  if (Two(2.5, 1).k != 1 || Two{2.5f, 1u}.k != 1) return 63;
+  return 42;
+}

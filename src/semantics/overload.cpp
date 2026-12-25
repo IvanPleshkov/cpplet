@@ -23287,6 +23287,38 @@ void resolve_udl(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagn
     }
 }
 
+// `V(2.5)`, `static_cast<V>(e)`, `new V(e)` and `V{e}` choose their constructor in the lowering, where no
+// class is made any more: the constraints of a constructor template, and its default template arguments,
+// are asked here, for the classes that they name ([temp.constr.atomic]/3, `requires { G<T>::f(); }`).
+void ask_constructor_constraints(SymbolTable& st, const Node& node, const Scope* scope) {
+    const bool is_new = node.kind == NodeKind::NewExpr;
+    if (!is_new && node.kind != NodeKind::CallExpr && node.kind != NodeKind::CastExpr
+        && node.kind != NodeKind::NamedCast) return;
+    const std::size_t at = is_new && node.is_pack ? 1 : 0;
+    if (node.children.size() < at + 2 || !node.children[at] || !node.children[at + 1]) return;
+    const Node& type = *node.children[at];
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName && type.kind != NodeKind::TemplateId) return;
+    const Declaration* const cls = class_decl_for_type(type, st, scope, st.instance_registry());
+    if (!cls || cls->is_template || cls->template_decl_node || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
+        || (!cls->name.empty() && type.resolved_decl && type.resolved_decl->kind == DeclKind::Function
+            && type.resolved_decl->owning_scope != cls->introduced_scope)) return;
+    const Node& init = *node.children[at + 1];
+    std::vector<const Node*> args;
+    if (init.kind == NodeKind::ArgList || init.kind == NodeKind::InitList || init.kind == NodeKind::Block) {
+        for (const NodePtr& a : init.children) if (a) args.push_back(a.get());
+    } else {
+        args.push_back(&init);
+    }
+    if (args.empty() || std::any_of(args.begin(), args.end(), [](const Node* a) { return tree_has_dependent_name_ref(*a); })) return;
+    for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+        if (!c || !c->is_template || !c->template_decl_node) continue;
+        const Node* const params = !c->template_decl_node->children.empty() ? c->template_decl_node->children[0].get() : nullptr;
+        const bool defaults = params && std::any_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+            return p && ast_helpers::template_param_default(*p); });
+        if (c->associated_constraints() || defaults) (void)candidate_substitution_fails(st, c, args, scope);
+    }
+}
+
 // CB-170 — instantiate a member-template CONSTRUCTOR during the
 // semantics phase when a variable is direct-/brace-/copy-initialised
 // from a class with such a ctor (`A a(42)` where `A` has
@@ -25393,6 +25425,7 @@ void walk_node(SymbolTable& st,
         // like `new H<T>`).
         maybe_instantiate_template_ctor(st, registry, diagnostics, node, here);
     }
+    ask_constructor_constraints(st, node, here);
     // w73 — [over.over] targets: an initialiser, an argument at a
     // function-pointer parameter of the selected callee, the right
     // operand of an assignment to a function pointer.
