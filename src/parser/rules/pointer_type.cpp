@@ -193,8 +193,14 @@ public:
         if (!is_punct(star, PunctuatorId::Star)) return {};
         if (is_variable_template_id(t)) return {};
         // New declarators have no name; `*` precedes an initializer or
-        // an array bound, and cannot be multiplication here.
-        if (left_is_new_type(p, i) || angle::starts_template_parameter(p, i)
+        // an array bound, and cannot be multiplication here. Nor can it in
+        // `T* C::*`: no expression has a `C::*`.
+        const bool pointee_of_member_pointer = name
+            && (name->kind == NodeKind::NameRef || name->kind == NodeKind::QualifiedName
+                || name->kind == NodeKind::TemplateId)
+            && is_punct(peek(p, i, 3), PunctuatorId::ScopeResolution)
+            && is_punct(peek(p, i, 4), PunctuatorId::Star);
+        if (pointee_of_member_pointer || left_is_new_type(p, i) || angle::starts_template_parameter(p, i)
             || ptr_operator_in_function_type(p, i) || is_type_param_default_slot(p, i)
             || angle::ptr_operator_in_template_argument(p, i)) {
             auto rep = fresh(NodeKind::PointerType, *t, *star);

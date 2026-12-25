@@ -858,6 +858,7 @@ const Node* conv_target_of_operator_name(const Node& op) {
         && t->kind != NodeKind::TemplateId
         && t->kind != NodeKind::QualifiedName
         && t->kind != NodeKind::PointerType
+        && t->kind != NodeKind::MemberPointerType
         && t->kind != NodeKind::ReferenceType
         && t->kind != NodeKind::DecltypeExpr) return nullptr;
     return t;
@@ -885,16 +886,18 @@ bool same_operator_name(const Node& a, const Node& b) {
 
 bool spell_conversion_target(const Node& target, std::string& out) {
     const Node* t = &target;
-    // A cv-qualified POINTER (`operator int* const&`, the ptr-operator's
-    // own cv-qualifier-seq): the qualifier follows the `*`. Spelled in
-    // front it would read `const int*`, the name of `operator const
-    // int*` — a different conversion function (wave-d10 residue).
+    // A cv-qualified POINTER (`operator int* const&`, `operator int C::*
+    // const`; the ptr-operator's own cv-qualifier-seq): the qualifier
+    // follows the `*`. Spelled in front it would read `const int*`, the name
+    // of `operator const int*` — a different conversion function (wave-d10
+    // residue).
     {
         const Node* base = t;
         while (base->kind == NodeKind::QualifiedType
                && base->children.size() == 1 && base->children[0])
             base = base->children[0].get();
-        if (base != t && base->kind == NodeKind::PointerType) {
+        if (base != t && (base->kind == NodeKind::PointerType
+                          || base->kind == NodeKind::MemberPointerType)) {
             if (!spell_conversion_target(*base, out)) return false;
             for (const Node* q = t; q != base; q = q->children[0].get()) {
                 if (q->keyword_id == KeywordId::Const) out += " const";
@@ -961,6 +964,14 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         if (t->children.size() != 1 || !t->children[0]) return false;
         if (!spell_conversion_target(*t->children[0], out)) return false;
         out += '*';
+        return true;
+    }
+    if (t->kind == NodeKind::MemberPointerType) {
+        if (t->children.size() != 2 || !t->children[0] || !t->children[1]) return false;
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += ' ';
+        if (!spell_conversion_target(*t->children[1], out)) return false;
+        out += "::*";
         return true;
     }
     if (t->kind == NodeKind::ReferenceType) {

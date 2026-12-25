@@ -92,21 +92,34 @@ public:
         // (`operator T**()`) are accepted via a loop.
         std::size_t after_op = index_alive_offset(p, i, 1);
         if (after_op == static_cast<std::size_t>(-1)) return {};
-        struct Wrap { enum { Ptr, LRef, RRef } kind; };
+        // `C::*` and the cv of a pointer are such layers as well.
+        struct Wrap {
+            enum { Ptr, LRef, RRef, Member, Const, Volatile } kind;
+            const Node* of_class = nullptr;
+        };
         std::vector<Wrap> wraps;
         while (!folded) {
             const Node* w = p.children[after_op].get();
-            if (!w || w->kind != NodeKind::TokenPunct) break;
-            if (w->punct_id == PunctuatorId::Star) {
+            if (!w) break;
+            std::size_t slots = 1;
+            if (is_punct(w, PunctuatorId::Star)) {
                 wraps.push_back({Wrap::Ptr});
-            } else if (w->punct_id == PunctuatorId::Amp) {
+            } else if (is_punct(w, PunctuatorId::Amp)) {
                 wraps.push_back({Wrap::LRef});
-            } else if (w->punct_id == PunctuatorId::LogicalAnd) {
+            } else if (is_punct(w, PunctuatorId::LogicalAnd)) {
                 wraps.push_back({Wrap::RRef});
+            } else if (is_kw(w, KeywordId::Const) || is_kw(w, KeywordId::Volatile)) {
+                wraps.push_back({w->keyword_id == KeywordId::Const ? Wrap::Const : Wrap::Volatile});
+            } else if ((w->kind == NodeKind::NameRef || w->kind == NodeKind::QualifiedName
+                        || w->kind == NodeKind::TemplateId)
+                       && is_punct(peek(p, after_op, 1), PunctuatorId::ScopeResolution)
+                       && is_punct(peek(p, after_op, 2), PunctuatorId::Star)) {
+                wraps.push_back({Wrap::Member, w});
+                slots = 3;
             } else {
                 break;
             }
-            after_op = index_alive_offset(p, after_op, 1);
+            after_op = index_alive_offset(p, after_op, slots);
             if (after_op == static_cast<std::size_t>(-1)) return {};
         }
         // The folded head already carries its (empty) parameter list;
@@ -216,6 +229,15 @@ public:
             NodePtr wrapped;
             if (w.kind == Wrap::Ptr) {
                 wrapped = fresh(NodeKind::PointerType, *op, *op);
+            } else if (w.kind == Wrap::Member) {
+                wrapped = fresh(NodeKind::MemberPointerType, *op, *w.of_class);
+                wrapped->children.push_back(std::move(ret));
+                wrapped->children.push_back(deep_copy(*w.of_class));
+                ret = std::move(wrapped);
+                continue;
+            } else if (w.kind == Wrap::Const || w.kind == Wrap::Volatile) {
+                wrapped = fresh(NodeKind::QualifiedType, *op, *op);
+                wrapped->keyword_id = w.kind == Wrap::Const ? KeywordId::Const : KeywordId::Volatile;
             } else {
                 wrapped = fresh(NodeKind::ReferenceType, *op, *op);
                 wrapped->punct_id = (w.kind == Wrap::LRef)

@@ -1,0 +1,45 @@
+// [dcl.mptr]: `T* C::*` as a type-id. The `*` was read as the start of `*C`, and the
+// type was left as loose tokens in `sizeof`, a cast, an alias and a template argument.
+#define SAME(...) (same<__VA_ARGS__>::v)
+template <class, class> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+namespace ns { struct N { int* p; }; }
+struct B { int* p; int** pp; const char* s; int i; };
+template <class T> struct Box { T* t; };
+template <class T> struct member_of { static const int v = 0; };
+template <class T, class C> struct member_of<T* C::*> { static const int v = 1; };
+
+using P = int* B::*;
+typedef int** B::* PP;
+int read(B& b, int* B::*m) { return *(b.*m); }
+int read_unnamed(B&, int* B::*) { return 3; }
+template <class T> int in_template(Box<T>& b) {
+    T* Box<T>::* m = &Box<T>::t;
+    auto k = static_cast<T* Box<T>::*>(nullptr);
+    return *(b.*m) + (k == nullptr);
+}
+
+int main() {
+    int i = 5;
+    int* q = &i;
+    B b{&i, &q, "ab", 7};
+    if (sizeof(int* B::*) != sizeof(int B::*)) return 50;
+    if (alignof(int* B::*) != alignof(int B::*)) return 51;
+    P p = &B::p;
+    PP pp = &B::pp;
+    if (*(b.*p) != 5 || **(b.*pp) != 5) return 52;
+    if (!SAME(P, int* B::*) || SAME(P, int B::*) || !SAME(PP, int** B::*)) return 53;
+    if (static_cast<int* B::*>(nullptr) != nullptr || (int* B::*)0 != nullptr) return 54;
+    if (read(b, p) != 5 || read_unnamed(b, p) != 3) return 55;
+    const char* B::* s = &B::s;
+    if ((b.*s)[1] != 'b') return 56;
+    int* ns::N::* n = &ns::N::p;
+    if (!SAME(decltype(n), int* ns::N::*) || sizeof(int* ns::N::*) != sizeof n) return 57;
+    if (!member_of<int* B::*>::v || member_of<int B::*>::v) return 58;
+    Box<int> box{&i};
+    if (in_template(box) != 6) return 59;
+    auto r = [](B& x) -> int* B::* { return x.i ? &B::p : nullptr; };
+    if (r(b) != p) return 60;
+    if (b.i * *b.p != 35) return 61;
+    return 42;
+}

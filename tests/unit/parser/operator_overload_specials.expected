@@ -41,19 +41,17 @@
           (NameRef Box))
         (OperatorName operator->)
         (ParamList))
-      (BuiltinType int)
-      (NameRef Box)
-      (TokenPunct ::)
-      (TokenPunct *)
-      (OperatorName operator->*)
-      (ParenGroup pack
+      (FuncDecl
+        (MemberPointerType
+          (BuiltinType int)
+          (NameRef Box))
+        (OperatorName operator->*)
         (ParamList
           (ParamDecl
             (MemberPointerType
               (BuiltinType int)
               (NameRef Box))
             (NameRef p))))
-      (TokenPunct ;)
       (FuncDecl
         (ReferenceType
           (NameRef Box))

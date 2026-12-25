@@ -1,0 +1,95 @@
+// The conversion-type-id of a conversion function may end in `C::*`, and in
+// the `const` of a pointer ([class.conv.fct]/1).
+struct B {
+    int a = 3, b = 40;
+    int* p = &b;
+    int f(int k) const { return b + k; }
+};
+namespace ns { struct C { int a = 9; }; }
+template<class T> struct V { T i = 5; };
+
+struct Z {
+    operator int B::*() const { return &B::b; }
+};
+struct Zp { operator int* B::*() const { return &B::p; } };
+struct Zc { operator int B::*const() const { return &B::b; } };
+struct Zr {
+    int B::* m = &B::b;
+    operator int B::*&() { return m; }
+};
+struct Zq { operator int ns::C::*(); };
+Zq::operator int ns::C::*() { return &ns::C::a; }
+struct Zv { operator int V<int>::*() { return &V<int>::i; } };
+struct Zf {
+    using M = int (B::*)(int) const;
+    operator M() const { return &B::f; }
+};
+struct Z2 {
+    operator int B::*() const { return &B::b; }
+    operator int() const { return 2; }
+    explicit operator bool() const { return false; }
+};
+struct Zn { operator int B::*() const { return nullptr; } };
+template<class T> struct Zt { operator T B::*() const { return &B::b; } };
+template<class C> struct Zk { operator int C::*() const { return &C::b; } };
+
+// The `const` of the pointer is part of the type as well.
+struct P {
+    int k = 6;
+    int* q = &k;
+    operator int* const&() { return q; }
+};
+struct Q { int k = 7; operator int* const() { return &k; } };
+
+int take(const B& b, int B::* m) { return b.*m; }
+int B::* give() { return Z{}; }
+struct Y { int B::* m; Y(const Z& z) : m(z) {} };
+struct A { int B::* m; };
+
+int main() {
+    B b;
+    int B::* m = Z{};
+    if (m != &B::b || b.*m != 40) return 50;
+    m = &B::a;
+    m = Z{};
+    if (m != &B::b) return 51;
+    int* B::* mp = Zp{};
+    if (*(b.*mp) != 40) return 52;
+    int B::* mc = Zc{};
+    if (mc != &B::b) return 53;
+    Zr zr;
+    int B::*& r = zr;
+    r = &B::a;
+    if (zr.m != &B::a) return 54;
+    Zq zq;
+    int ns::C::* mq = zq;
+    ns::C c;
+    if (c.*mq != 9) return 55;
+    int V<int>::* mv = Zv{};
+    V<int> v;
+    if (v.*mv != 5) return 56;
+    int (B::*mf)(int) const = Zf{};
+    if ((b.*mf)(2) != 42) return 57;
+    Z2 z2;
+    int B::* m2 = z2;
+    int i2 = z2;
+    if (m2 != &B::b || i2 != 2 || z2) return 58;
+    if (Zn{} ? true : false) return 59;
+    int B::* mt = Zt<int>{};
+    int B::* mk = Zk<B>{};
+    if (mt != &B::b || mk != &B::b) return 60;
+    if (take(b, Z{}) != 40) return 61;
+    if (give() != &B::b) return 62;
+    if (Y(Z{}).m != &B::b) return 63;
+    A a{Z{}};
+    if (a.m != &B::b) return 64;
+    if (static_cast<int B::*>(Z{}) != &B::b || (int B::*)Z{} != &B::b) return 65;
+    P p;
+    int* const& pr = p;
+    if (&pr != &p.q || *pr != 6) return 66;
+    int* q = Q{};
+    (void)q;
+    Q qq;
+    if (*static_cast<int*>(qq) != 7) return 67;
+    return 42;
+}

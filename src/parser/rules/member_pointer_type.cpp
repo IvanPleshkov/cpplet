@@ -30,6 +30,9 @@ public:
         const Node* sep = peek(p, i, 2);
         const Node* star = peek(p, i, 3);
         if (!t || !is_type_kind(t->kind)) return {};
+        // `S::operator int C::*() { … }`: `conversion-op-decl` reads the layers.
+        if (t->kind == NodeKind::QualifiedName && !t->children.empty() && t->children.back()
+            && t->children.back()->kind == NodeKind::OperatorName) return {};
         if (!cls || (cls->kind != NodeKind::NameRef
                       && cls->kind != NodeKind::QualifiedName
                       && cls->kind != NodeKind::TemplateId)) return {};
@@ -49,7 +52,14 @@ public:
         // alignof(type-id), and unnamed parameter groups (#2322).
         if (!next && p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::TemplateArgList) return {};
-        if (next && next->kind != NodeKind::NameRef
+        const bool body_follows = next
+            && (next->kind == NodeKind::Block || next->kind == NodeKind::TryStmt)
+            && left_is_trailing_return_arrow(p, i);
+        // `int C::* operator+(…)`, `int C::* S::f()`, `int C::* v<int> = …`.
+        if (next && !body_follows && next->kind != NodeKind::NameRef
+            && next->kind != NodeKind::OperatorName
+            && next->kind != NodeKind::QualifiedName
+            && next->kind != NodeKind::TemplateId
             && next->kind != NodeKind::ParenGroup
             && !is_kw(next, KeywordId::Const)
             && !is_kw(next, KeywordId::Volatile)) {

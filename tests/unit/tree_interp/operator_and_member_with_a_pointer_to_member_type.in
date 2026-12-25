@@ -1,0 +1,55 @@
+// `int C::*` before every form of a declarator-id ([dcl.meaning.general]/1):
+// an operator, a qualified name, a template-id.
+struct B { int a = 3, b = 40; };
+struct Z {
+    int B::* m = &B::b;
+    int B::* operator+(int k) { return k ? &B::b : &B::a; }
+    int B::* operator()() const { return m; }
+    int B::*& operator*() { return m; }
+    int B::* operator[](int) const;
+    int B::* f();
+    int B::* const& r() const;
+    static int B::* s;
+};
+int B::* Z::operator[](int k) const { return k ? &B::b : &B::a; }
+int B::* Z::f() { return &B::a; }
+int B::* const& Z::r() const { return m; }
+int B::* Z::s = &B::b;
+
+int B::* operator-(const Z& z, int) { return z.m; }
+int B::* operator""_m(unsigned long long n) { return n ? &B::b : &B::a; }
+
+namespace ns {
+    struct Q { int k = 9; };
+    int Q::* f();
+    extern int Q::* v;
+}
+int ns::Q::* ns::f() { return &Q::k; }
+int ns::Q::* ns::v = &ns::Q::k;
+
+template<class T> struct W { int T::* f(); static int T::* s; };
+template<class T> int T::* W<T>::f() { return &T::b; }
+template<class T> int T::* W<T>::s = &T::a;
+template<class T> int T::* var = nullptr;
+template<> int B::* var<B> = &B::b;
+template<class T> int T::* gen() { return nullptr; }
+template<> int B::* gen<B>() { return &B::b; }
+
+int main() {
+    B b;
+    Z z;
+    if (b.*(z + 1) != 40 || b.*(z + 0) != 3) return 50;
+    if (b.*z() != 40) return 51;
+    *z = &B::a;
+    if (z.m != &B::a || z.r() != &B::a || &z.r() != &z.m) return 52;
+    if (z[1] != &B::b || z[0] != &B::a) return 53;
+    if (z.f() != &B::a || Z::s != &B::b) return 54;
+    if (z - 1 != &B::a) return 55;
+    if (1_m != &B::b || 0_m != &B::a) return 56;
+    ns::Q q;
+    if (q.*ns::f() != 9 || q.*ns::v != 9) return 57;
+    if (W<B>().f() != &B::b || W<B>::s != &B::a) return 58;
+    if (var<B> != &B::b || var<Z> != nullptr) return 59;
+    if (gen<B>() != &B::b || gen<Z>() != nullptr) return 60;
+    return 42;
+}
