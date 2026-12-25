@@ -2120,6 +2120,15 @@ bool names_head_type_parameter(const Node& p, std::size_t i, const Node& name) {
     return false;
 }
 
+// `H`, `H*`, `H...` of a type parameter `H` of that head: no call has such an argument,
+// so `R(int, H)` is a function type though `R` is a parameter of a class around.
+bool is_of_head_type_parameter(const Node& p, std::size_t i, const Node* e) {
+    while (e && (e->kind == NodeKind::PackExpansion || e->kind == NodeKind::PointerType
+                 || e->kind == NodeKind::ReferenceType || e->kind == NodeKind::QualifiedType)
+           && !e->children.empty()) e = e->children[0].get();
+    return e && names_head_type_parameter(p, i, *e);
+}
+
 bool operand_reads_as_parameter(const Node& p, std::size_t i, const Node& head, const Node* e) {
     if (!e) return false;
     if (e->kind != NodeKind::CallExpr && e->kind != NodeKind::SubscriptExpr) return is_type_kind(e->kind);
@@ -2226,6 +2235,31 @@ public:
         if (!is_punct(term, PunctuatorId::Greater)
             && !is_punct(term, PunctuatorId::RightShift)
             && !is_punct(term, PunctuatorId::Comma)) return {};
+        // `S<R(U*...)>`: the one parameter `U*...` reads as a fold as well. `U` is a type
+        // parameter, which no fold has for an operand.
+        if (pg->kind == NodeKind::ParenExpr && pg->children.size() == 1 && pg->children[0]
+            && (is_no_value_type(*t) || t->kind == NodeKind::NameRef)) {
+            const Node& fold = *pg->children[0];
+            const Node* const of = fold.kind == NodeKind::FoldExpr && fold.int_value == 0 && fold.children.size() == 1
+                ? fold.children[0].get() : nullptr;
+            const bool pointer = fold.punct_id == PunctuatorId::Star;
+            if (of && (pointer || fold.punct_id == PunctuatorId::Amp || fold.punct_id == PunctuatorId::LogicalAnd)
+                && names_head_type_parameter(p, i, *of)) {
+                auto pl = fresh(NodeKind::ParamList, *pg, *pg);
+                auto pd = fresh(NodeKind::ParamDecl, *of, *of);
+                auto type = fresh(pointer ? NodeKind::PointerType : NodeKind::ReferenceType, *of, *of);
+                if (!pointer) type->punct_id = fold.punct_id;
+                type->children.push_back(deep_copy(*of));
+                pd->is_pack = true;
+                pd->children.push_back(std::move(type));
+                pl->children.push_back(std::move(pd));
+                auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
+                fnt->children.push_back(std::move(p.children[i]));
+                fnt->children.push_back(std::move(pl));
+                stamp_member_fn_suffix(*fnt, suffix);
+                return {term_index - i, std::move(fnt), {}, {}};
+            }
+        }
         // #3215 — `bool c = ca < int(cb) > 0;`: the span is a comparison
         // chain (see `comparison_by_operand_after_angle`), and `int(cb)`
         // is a functional cast, not a function type.
@@ -2416,9 +2450,7 @@ public:
             && pg->children[0]->kind == NodeKind::ArgList
             && pg->children[0]->children.size() >= 2;
         // As in `struct Q<R(A(), int)>` a name that is a type parameter does.
-        const bool type_head = is_no_value_type(*t);
-        if ((type_head || names_head_type_parameter(p, i, *t))
-            && (comma_list || arg_list)) {
+        if (comma_list || arg_list) {
             std::vector<const Node*> ops;
             bool ok = true;
             if (arg_list) {
@@ -2429,15 +2461,27 @@ public:
             } else {
                 collect_comma_operands(pg->children[0].get(), ops);
             }
+            const bool of_parameter = std::any_of(ops.begin(), ops.end(), [&](const Node* op) {
+                return is_of_head_type_parameter(p, i, op);
+            });
+            const bool type_head = is_no_value_type(*t) || (of_parameter && t->kind == NodeKind::NameRef);
+            if (!type_head && !names_head_type_parameter(p, i, *t)) ok = false;
+            // `R(H, I...)`: the pattern of the expansion is what is a type.
+            const auto pattern_of = [](const Node* op) {
+                return op->kind == NodeKind::PackExpansion && !op->children.empty() && op->children[0]
+                    ? op->children[0].get() : op;
+            };
             for (const Node* op : ops) {
-                if (!(type_head ? reads_as_type_id(op) : operand_reads_as_parameter(p, i, *t, op))
-                    || op->kind == NodeKind::PackExpansion) ok = false;
+                const Node* const pattern = pattern_of(op);
+                if (pattern->kind == NodeKind::PackExpansion
+                    || !(type_head ? reads_as_type_id(pattern) : operand_reads_as_parameter(p, i, *t, pattern))) ok = false;
             }
             if (ok) {
                 auto pl = fresh(NodeKind::ParamList, *pg, *pg);
                 for (const Node* op : ops) {
                     auto pd = fresh(NodeKind::ParamDecl, *op, *op);
-                    pd->children.push_back(take_type_id(deep_copy(*op)));
+                    pd->is_pack = op->kind == NodeKind::PackExpansion;
+                    pd->children.push_back(take_type_id(deep_copy(*pattern_of(op))));
                     pl->children.push_back(std::move(pd));
                 }
                 auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
@@ -2472,6 +2516,7 @@ public:
         if (pg->kind == NodeKind::ParenExpr
             && pg->children.size() == 1
             && (is_type_kind(pg->children[0]->kind)
+                || (t->kind == NodeKind::NameRef && is_of_head_type_parameter(p, i, pg->children[0].get()))
                 || ((!is_expr_kind(t->kind) || names_head_type_parameter(p, i, *t))
                     && operand_reads_as_parameter(p, i, *t, pg->children[0].get())))) {
             // Build ParamList around the lifted Type.

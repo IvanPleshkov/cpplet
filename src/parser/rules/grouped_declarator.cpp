@@ -428,11 +428,13 @@ public:
             // Whatever the names in the list are, a ptr-operator behind such a
             // type, a compound type and a qualifier behind the list leave no
             // expression: `F<const char*(A, B)>`, `F<const A(B)>`,
-            // `F<R(A...) const>`, `F<R(A) &&>`. (`int(a)` is a cast.)
+            // `F<R(A...) const>`, `F<R(A) &&>`, `F<auto(A) -> R>`. (`int(a)` is a cast.)
             only_a_type = (head_is_unambiguous_type
                            && (has_pointer || base->kind != NodeKind::BuiltinType))
                 || fn.is_const || fn.is_volatile || fn.is_noexcept || fn.noexcept_cond
-                || fn.ref != PunctuatorId::Invalid;
+                || fn.ref != PunctuatorId::Invalid
+                || (fn.trailing_return && base->kind == NodeKind::BuiltinType
+                    && base->keyword_id == KeywordId::Auto);
             bool type_evidence = only_a_type
                 || (args.empty() && (has_pointer || head_is_unambiguous_type));
             for (const Node* arg : args)

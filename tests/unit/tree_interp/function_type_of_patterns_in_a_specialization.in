@@ -1,0 +1,72 @@
+// `S<R(I*...)>`, `S<R(H, I)>` with `R` and `H` of the class around, and `S<auto(H) -> R>`
+// are partial specializations. The first was read as a fold, the others as no
+// argument at all, and the primary template was taken without a word.
+template <class S> struct sig { static constexpr int n = 0; };
+template <class R, class... I> struct sig<R(I...)> { static constexpr int n = 1; };
+template <class R, class... I> struct sig<R(I*...)> { static constexpr int n = 2; };
+template <class R, class H, class... I> struct sig<R(H, I*...)> { static constexpr int n = 3; };
+
+template <class S> struct pointers { static constexpr int n = 0; };
+template <class R, class... I> struct pointers<R(I*...)> { static constexpr int n = 1 + sizeof...(I); };
+template <class S> struct refs { static constexpr int n = 0; };
+template <class R, class... I> struct refs<R(I&&...)> { static constexpr int n = 1 + sizeof...(I); };
+template <class S> struct lrefs { static constexpr int n = 0; };
+template <class... I> struct lrefs<void(I&...)> { static constexpr int n = 1 + sizeof...(I); };
+
+template <class R, class H> struct outer {
+    template <class S> struct two { static constexpr int n = 0; };
+    template <class I> struct two<R(H, I)> { static constexpr int n = 1 + sizeof(I); };
+    template <class S> struct one { static constexpr int n = 0; };
+    template <class I> struct one<R(I)> { static constexpr int n = 1 + sizeof(I); };
+    template <class S> struct pack { static constexpr int n = 0; };
+    template <class... I> struct pack<R(H, I*...)> { static constexpr int n = 1 + sizeof...(I); };
+};
+
+template <class S> struct trail { static constexpr int n = 0; };
+template <class R, class H> struct trail<auto(H) -> R> { static constexpr int n = 1; };
+template <class R, class H, class... I> struct trail<auto(H, H, I...) -> R> { static constexpr int n = 2; };
+
+// In a body, where the arguments of a pack are given.
+template <class R, class H, class... I> struct uses {
+    static constexpr int a = pointers<R(I*...)>::n;
+    static constexpr int b = sig<R(H, I&&...)>::n;
+    static constexpr int c = refs<R(I&&...)>::n;
+};
+
+// These are folds.
+template <int N> struct val { static constexpr int n = N; };
+template <int... N> struct folds {
+    static constexpr int product = val<(N * ...)>::n;
+    static constexpr bool all = val<(N && ...)>::n;
+};
+
+int main() {
+    if (sig<int(short, char)>::n != 1) return 50;
+    if (sig<int()>::n != 2) return 51;
+    if (sig<int(short, char*)>::n != 3) return 52;
+    if (sig<int>::n != 0) return 53;
+    if (pointers<int(short*, char*)>::n != 3 || pointers<int(short*, char)>::n != 0) return 71;
+    if (refs<int(short&&, char&&)>::n != 3) return 54;
+    if (refs<int(short&&, char)>::n != 0) return 55;
+    if (lrefs<void(short&)>::n != 2) return 56;
+    if (lrefs<int(short&)>::n != 0) return 57;
+
+    using O = outer<int, short>;
+    if (O::two<int(short, char)>::n != 2) return 58;
+    if (O::two<int(char, char)>::n != 0) return 59;
+    if (O::one<int(short)>::n != 3) return 60;
+    if (O::one<char(short)>::n != 0) return 61;
+    if (O::pack<int(short, int*, int*)>::n != 3) return 62;
+    if (O::pack<int(short, int)>::n != 0) return 63;
+
+    if (trail<int(short)>::n != 1) return 64;
+    if (trail<auto(short) -> int>::n != 1) return 65;
+    if (trail<int(short, short, char)>::n != 2) return 66;
+    if (trail<int(short, char)>::n != 0) return 67;
+
+    using U = uses<int, short, char, long>;
+    if (U::a != 3 || U::b != 1 || U::c != 3) return 68;
+    if (folds<2, 3, 7>::product != 42) return 69;
+    if (folds<2, 0>::all || !folds<2, 1>::all) return 70;
+    return 42;
+}

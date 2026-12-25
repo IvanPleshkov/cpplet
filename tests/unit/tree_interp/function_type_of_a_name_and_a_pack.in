@@ -1,0 +1,50 @@
+// `S<R(H, I...)>` is a function type whose parameters are a name and an expansion ([temp.arg]/2):
+// as the pattern of a partial specialization it was not parsed, and the primary template was used.
+template <class S> struct parts { static constexpr int count = -1; };
+template <class R> struct parts<R()> { static constexpr int count = 0; };
+template <class R, class H, class... I> struct parts<R(H, I...)> {
+    static constexpr int count = 1 + sizeof...(I);
+    using result = R;
+    using first = H;
+    using rest = R(I...);
+};
+template <class R, class H, class... I> struct parts<R (*)(H, I...)> { static constexpr int count = 11 + sizeof...(I); };
+template <class C, class R, class H, class... I> struct parts<R (C::*)(H, I...) const> { static constexpr int count = 21 + sizeof...(I); };
+
+template <class S> struct arity;
+template <class R, class... A> struct arity<R(A...)> { static constexpr int value = sizeof...(A); };
+template <class R, class H, class... I> struct Holder {
+    static constexpr int named = arity<R(H, I...)>::value;
+    static constexpr int with_void = arity<void(H, I...)>::value;
+    using last_first = arity<R(I..., H)>;
+    arity<R(H, I...)> member;
+};
+template <class R, class H, class... I> using arity_of = arity<R(H, I...)>;
+template <class R, class H, class... I> constexpr int arity_v = arity<R(H, I...)>::value;
+template <class R, class H, class... I> int of_function(R (*)(H, I...)) { return arity<R(H, I...)>::value; }
+
+template <class F, class... A> using signature = F (*)(A...);
+template <class S> struct through_alias { static constexpr int value = 0; };
+template <class R, class H, class... I> struct through_alias<signature<R, H, I...>> { static constexpr int value = sizeof(H) * 10 + sizeof...(I); };
+
+template <int N> struct number { static constexpr int value = N; };
+constexpr int product(int a, int b) { return a * b; }
+template <int H, int... I> struct Called { static constexpr int value = number<product(H, I...)>::value; };   // a call
+
+void three(int, char, long) {}
+struct K { int f(int, char) const; };
+
+int main() {
+    if (parts<void(short, int)>::count != 2 || parts<int(char)>::count != 1 || parts<int()>::count != 0) return 50;
+    if (parts<int>::count != -1) return 51;
+    if (parts<void (*)(int, int, int)>::count != 13 || parts<decltype(&K::f)>::count != 22) return 52;
+    if (!__is_same(parts<int(char, long)>::first, char) || !__is_same(parts<int(char, long)>::result, int)) return 53;
+    if (parts<parts<int(char, long)>::rest>::count != 1 || parts<parts<parts<int(char, long)>::rest>::rest>::count != 0) return 54;
+    if (Holder<int, short, char>::named != 2 || Holder<int, short>::with_void != 1 || Holder<int, short, char>::last_first::value != 2) return 55;
+    Holder<long, int, int, int> h;
+    if (h.member.value != 3) return 56;
+    if (arity_of<int, int, int>::value != 2 || arity_v<void, int> != 1 || of_function(three) != 3) return 57;
+    if (through_alias<void (*)(short, int)>::value != 21 || through_alias<void (*)()>::value != 0) return 58;
+    if (Called<6, 7>::value != 42) return 59;
+    return 42;
+}

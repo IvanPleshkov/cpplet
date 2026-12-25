@@ -434,8 +434,33 @@ bool try_functype_template_arg(Node& call, Scope* current,
     // Every operand must provably be a type too (#1487): a type NODE
     // by its kind, a name by one lookup; a null slot is a dead child
     // and carries nothing.
+    // Of `R(H, I...)` the pattern of the expansion; `R(I*...)` was read as a fold.
+    const auto is_expansion = [](const Node& n) {
+        return n.kind == NodeKind::PackExpansion && n.children.size() == 1 && n.children[0];
+    };
+    if (args->children.size() == 1 && args->children[0]) {
+        NodePtr& only = args->children[0];
+        const bool pointer = only->punct_id == PunctuatorId::Star;
+        if (only->kind == NodeKind::FoldExpr && only->int_value == 0 && only->children.size() == 1 && only->children[0]
+            && (pointer || only->punct_id == PunctuatorId::Amp || only->punct_id == PunctuatorId::LogicalAnd)
+            && operand_names_type(*only->children[0], current, st)) {
+            const auto wrap = [](NodeKind kind, NodePtr inner) {
+                auto n = std::make_unique<Node>();
+                n->kind = kind;
+                n->start_loc = inner->start_loc;
+                n->end_loc = inner->end_loc;
+                n->tu_index = inner->tu_index;
+                n->children.push_back(std::move(inner));
+                return n;
+            };
+            const PunctuatorId op = only->punct_id;
+            NodePtr type = wrap(pointer ? NodeKind::PointerType : NodeKind::ReferenceType, std::move(only->children[0]));
+            if (!pointer) type->punct_id = op;
+            only = wrap(NodeKind::PackExpansion, std::move(type));
+        }
+    }
     for (const auto& c : args->children) {
-        if (c && !operand_names_type(*c, current, st)) return false;
+        if (c && !operand_names_type(is_expansion(*c) ? *c->children[0] : *c, current, st)) return false;
     }
 
     // `CallExpr(Type, ArgList(A…))` -> `FunctionType(Type,
@@ -453,7 +478,8 @@ bool try_functype_template_arg(Node& call, Scope* current,
         pd->start_loc = c->start_loc;
         pd->end_loc = c->end_loc;
         pd->tu_index = c->tu_index;
-        pd->children.push_back(rules::take_type_id(std::move(c)));
+        pd->is_pack = is_expansion(*c);
+        pd->children.push_back(rules::take_type_id(std::move(pd->is_pack ? c->children[0] : c)));
         c = std::move(pd);
     }
     semantics::adjust_function_type_parameters(call);

@@ -83,7 +83,9 @@ public:
             // Without the tag, `(args && ...)` in expression
             // position is a logical-AND fold and reference-type
             // must NOT claim it. CB-104.
-            const bool unnamed_pack = !after_ellipsis && p.is_pack;
+            // Nor is there a fold behind a comma, `S<R(H, T&&...)>`.
+            const bool unnamed_pack = !after_ellipsis
+                && (p.is_pack || is_punct(peek_prev_alive(p, i), PunctuatorId::Comma));
             if (named_pack || unnamed_pack) {
                 auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
                 rep->punct_id = amp->punct_id;
