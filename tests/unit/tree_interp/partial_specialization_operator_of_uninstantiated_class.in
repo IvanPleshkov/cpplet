@@ -1,0 +1,34 @@
+// `decltype(dv<T&>() + 1)` in the arguments of a partial specialization asks the members and
+// friends of an operand's class, so the class template is instantiated first ([temp.inst]/2):
+// each `Wn<int>` is named nowhere else.
+#include <compare>
+template <class X> X&& dv() noexcept;
+template <class...> using Void = void;
+template <class T> struct W0 { }; template <class T> struct W1 { int operator+(int) const; }; template <class T> struct W2 { friend void operator-(W2) { } };
+template <class T> struct W3 { }; template <class T> struct W4 { operator int*() const; }; template <class T> struct W5 { }; template <class T> struct W6 { explicit operator int() const; };
+template <class T> struct W7 { }; template <class T> struct W8 { W8(int); }; template <class T> struct W9 { }; template <class T> struct Wa { }; template <class T> struct Wb { bool operator==(const Wb&) const = default; };
+
+template <class T, class = void> struct Plus { static constexpr bool value = false; };
+template <class T> struct Plus<T, Void<decltype(dv<T&>() + 1)>> { static constexpr bool value = true; };
+template <class T, class = void> struct Minus { static constexpr bool value = false; };
+template <class T> struct Minus<T, decltype(void(-dv<T&>()))> { static constexpr bool value = true; };
+template <class T, class = void> struct At { static constexpr bool value = false; };
+template <class T> struct At<T, Void<decltype(dv<T&>()[0])>> { static constexpr bool value = true; };
+template <class T, class = void> struct ToInt { static constexpr bool value = false; };
+template <class T> struct ToInt<T, Void<decltype(static_cast<int>(dv<T&>()))>> { static constexpr bool value = true; };
+template <class T, class = void> struct Of1 { static constexpr bool value = false; };
+template <class T> struct Of1<T, Void<decltype(T(1))>> { static constexpr bool value = true; };
+template <class T, class U, class = void> struct Three { static constexpr bool value = false; };
+template <class T, class U> struct Three<T, U, Void<decltype(dv<T&>() <=> dv<U&>())>> { static constexpr bool value = true; };
+template <class T, class = void> struct Eq { static constexpr bool value = false; };
+template <class T> struct Eq<T, Void<decltype(dv<T&>() == dv<T&>())>> { static constexpr bool value = true; };
+
+int main() {
+    if (Plus<W0<int>>::value || !Plus<W1<int>>::value || !Plus<int>::value) return 50;
+    if (!Minus<W2<int>>::value || Minus<W3<int>>::value) return 51;
+    if (!At<W4<int>>::value || At<W5<int>>::value) return 52;
+    if (!ToInt<W6<int>>::value || ToInt<W7<int>>::value) return 53;
+    if (!Of1<W8<int>>::value || Of1<W9<int>>::value) return 54;
+    if (Three<Wa<int>, int>::value || !Three<int, long>::value || !Eq<Wb<int>>::value) return 55;
+    return 42;
+}

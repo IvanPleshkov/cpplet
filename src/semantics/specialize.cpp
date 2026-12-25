@@ -2897,12 +2897,24 @@ AssociatedConstraints spec_associated_constraints(const Declaration& spec) {
     return constraint;
 }
 
-// A call `f(...)` of an unqualified name is written in `n`.
-bool writes_unqualified_call(const Node& n) {
-    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
-        && n.children[0]->kind == NodeKind::NameRef) return true;
+// Does a `decltype` in `n` call an unqualified name, or apply an operator, a cast or `new`? What
+// that means depends on the members and friends of the operands' classes.
+bool decltype_asks_classes(const Node& n, bool inside = false) {
+    inside |= n.kind == NodeKind::DecltypeExpr;
+    if (inside) {
+        switch (n.kind) {
+        case NodeKind::CallExpr:
+            if (!n.children.empty() && n.children[0] && n.children[0]->kind == NodeKind::NameRef) return true;
+            break;
+        case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::BinaryOp:
+        case NodeKind::SubscriptExpr: case NodeKind::TernaryExpr: case NodeKind::FoldExpr:
+        case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::NewExpr: case NodeKind::DeleteExpr:
+            return true;
+        default: break;
+        }
+    }
     return std::any_of(n.children.begin(), n.children.end(),
-                       [](const NodePtr& c) { return c && writes_unqualified_call(*c); });
+                       [inside](const NodePtr& c) { return c && decltype_asks_classes(*c, inside); });
 }
 
 bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
@@ -2963,7 +2975,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                 }
                 return false;
             }
-            if (a->kind == NodeKind::DecltypeExpr && writes_unqualified_call(*a)) {
+            if (decltype_asks_classes(*a)) {
                 for (const auto& [name, bound] : m.spec_mapping)
                     if (bound && request_associated_classes(*bound, st, scope)) *undecided = true;
             }
