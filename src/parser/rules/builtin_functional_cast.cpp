@@ -526,7 +526,10 @@ public:
             || pk == NodeKind::ArgList
             || pk == NodeKind::InitList
             || pk == NodeKind::TemplateArgList) {
-            if (i == 0) {
+            // `if (int v = 5; int(z) > 1)`, `for (; int(z) > i; ++i)`: the
+            // condition or the third expression of a header.
+            const bool later_part = i > 0 && pk == NodeKind::ParenGroup && ends_header_part(left);
+            if (i == 0 || later_part) {
                 // #3132 — the init-statement of a `for` / `if` /
                 // `switch` header starts a statement, so [stmt.ambig]/1
                 // reads `T(D)` followed by what only a declaration can
@@ -541,8 +544,9 @@ public:
                     && !never_a_declarator(tail->children[0].get())
                     && after
                     && (is_punct(after, PunctuatorId::Assign)
-                        || is_punct(after, PunctuatorId::Semicolon)
-                        || is_punct(after, PunctuatorId::Comma)
+                        // A condition has an initializer, a range-based `for` its `:`.
+                        || is_punct(after, later_part ? PunctuatorId::Colon : PunctuatorId::Semicolon)
+                        || (!later_part && is_punct(after, PunctuatorId::Comma))
                         || after->kind == NodeKind::InitList
                         || after->kind == NodeKind::Block);
                 ok_context = !declares;
@@ -574,19 +578,6 @@ public:
                            || is_punct(prev, PunctuatorId::Question)
                            || is_punct(prev, PunctuatorId::Colon)) {
                     ok_context = true;
-                } else if (pk == NodeKind::ParenGroup
-                           && (is_punct(prev, PunctuatorId::Semicolon) || is_header_stmt(prev)
-                               || (prev && prev->kind == NodeKind::UsingAliasDecl))) {
-                    // The condition behind an init-statement: `if (int v = 1; int(z) > 0)`.
-                    // A declaration there has an initializer ([stmt.pre]/1), or is the
-                    // one of a range-based `for`: `int(w) = z`, `int(x) : a`.
-                    const Node* const after = peek(p, i, 2);
-                    ok_context = !(tail_is_paren_expr && tail->children.size() == 1
-                                   && !never_a_declarator(tail->children[0].get()) && after
-                                   && (is_punct(after, PunctuatorId::Assign)
-                                       || is_punct(after, PunctuatorId::Colon)
-                                       || after->kind == NodeKind::InitList
-                                       || after->kind == NodeKind::Block));
                 }
             }
         } else if (pk == NodeKind::Block

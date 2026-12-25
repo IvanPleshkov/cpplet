@@ -300,6 +300,14 @@ inline bool is_header_stmt(const Node* n) {
                  || n->kind == NodeKind::StructuredBindingDecl);
 }
 
+// Is `before` the end of a part of such a header, so that the condition or the
+// third expression starts behind it: `if (int v = 5; int(z) > 1)`? The `;` or
+// the init-statement that has taken it.
+inline bool ends_header_part(const Node* before) {
+    return before && ((before->kind == NodeKind::TokenPunct && before->punct_id == PunctuatorId::Semicolon)
+                      || is_header_stmt(before) || before->kind == NodeKind::UsingAliasDecl);
+}
+
 // Declaration-statements are permitted as control-flow bodies, but do
 // not extend the set of statements allowed in an init-statement.
 inline bool is_declaration_statement(const Node& n) {

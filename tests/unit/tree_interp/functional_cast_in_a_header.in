@@ -1,0 +1,23 @@
+// The condition behind an init-statement and the parts of a `for` header are
+// expressions: `int(z) > 1` declares nothing there. 42 = passed.
+int z = 3;
+int main() {
+    if (int v = 5; int(z) > 1) { if (v != 5) return 50; } else return 51;
+    if (const int& v = (z > 5 ? 4 : 5); int(z) > 1) { if (v != 5) return 52; } else return 53;
+    if (int v = (5); int((z) << 1) > 1) { if (v != 5) return 54; } else return 55;
+    if (int v = 1; bool(z)) { if (v != 1) return 56; } else return 57;
+    switch (int v = (5); int(z)) { case 3: if (v != 5) return 58; break; default: return 59; }
+    int n = 0;
+    for (int v = 5; int(z) > v - 5; ++v) ++n;
+    if (n != 3) return 60;
+    for (int v = 0; v < 2; int(z) > 1 ? ++v : v += 5) ++n;
+    if (n != 5) return 61;
+    // The first part of a header and a condition that is a declaration do.
+    for (int(k) = 0; k < 2; ++k) ++n;
+    if (n != 7) return 62;
+    if (int(k) = 4; k > 3) n += k;
+    if (n != 11) return 63;
+    if (int(z) > 1) ++n;
+    if (n != 12) return 64;
+    return 42;
+}

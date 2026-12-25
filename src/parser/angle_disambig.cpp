@@ -452,7 +452,9 @@ bool in_argument_slot(const Node& p, std::size_t i) {
     // `ParenGroup{ArgList}` nothing else can fold, and took the
     // enclosing `if` / declaration / declarator down with it.
     if (!left) return true;
-    if (is_punct(left, PunctuatorId::Comma)) return true;
+    // The start of the condition or of the third expression of a header:
+    // `if (int v = 1; (a, v) > 0)`, `for (; i < n; (a, ++i))`.
+    if (is_punct(left, PunctuatorId::Comma) || rules::ends_header_part(left)) return true;
     // `s->*(a, b)`; `sizeof (a, b)`, `throw (a, b)`.
     if (left->kind == NodeKind::TokenKw)
         return left->keyword_id == KeywordId::Sizeof || left->keyword_id == KeywordId::Throw
