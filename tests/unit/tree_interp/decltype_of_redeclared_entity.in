@@ -26,6 +26,30 @@ decltype(r()) r() { static int i = 3; return i; }
 int kind(int&) { return 1; }
 int kind(int&&) { return 2; }
 
+// Two redeclarations in a row, and a definition outside the namespace or the class.
+int two;
+int& s();
+decltype(s()) s();
+decltype((s())) s() { return two; }
+int t(long);
+int& t(int);
+auto t(int x) -> decltype(t(x));
+decltype(t(1L)) t(long);
+decltype(t(1)) t(const int x) { return two += x; }
+decltype(t(1L)) t(long) { return 4; }
+namespace space {
+int& u();
+decltype(u()) u();
+}
+decltype(space::u()) space::u() { return two; }
+struct Owner {
+  int v;
+  int& get();
+  static long count();
+};
+decltype(Owner().get()) Owner::get() { return v; }
+decltype(Owner::count()) Owner::count() { return 6; }
+
 int main() {
   if (hv != 42) return 50;
   if (sizeof(hv) != sizeof(int)) return 51;
@@ -43,5 +67,16 @@ int main() {
   auto z = f();
   if (z != 40 || sizeof(z) != sizeof(int)) return 61;
   if (r() != 3 || kind(r()) != 1) return 62;
+  s() = 5;
+  int& ref = s();
+  auto copy = s();
+  if (ref != 5 || copy != 5 || sizeof(copy) != sizeof(int) || kind(s()) != 1) return 63;
+  t(1) = 8;
+  if (two != 8 || t(1L) != 4 || kind(t(1)) != 1) return 64;
+  space::u() = 7;
+  if (two != 7) return 65;
+  Owner o;
+  o.get() = 9;
+  if (o.v != 9 || sizeof(Owner::count()) != sizeof(long) || Owner::count() != 6) return 66;
   return 42;
 }

@@ -7772,6 +7772,68 @@ static void place_init_captures(SymbolTable& st, const Node& closure, Scope& mem
     }
 }
 
+// All declarations of a function give it one type ([dcl.fct]), so `decltype(r()) r();` after `int& r();`
+// returns what the earlier declaration says. It is written out: the call in it would find the declaration
+// it stands in, whose type it is.
+namespace {
+
+bool asks_for_the_type_of(const Node& n, std::string_view name, bool operand = false) {
+    if (operand && n.kind == NodeKind::NameRef && n.text == name) return true;
+    operand = operand || n.kind == NodeKind::DecltypeExpr;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && asks_for_the_type_of(*c, name, operand); });
+}
+
+bool same_parameters(const Node& a, const Node& b) {
+    if (a.children.size() < 3 || b.children.size() < 3 || !a.children[2] || !b.children[2]
+        || a.children[2]->children.size() != b.children[2]->children.size()
+        || a.keyword_id != b.keyword_id || a.punct_id != b.punct_id || a.is_volatile_method != b.is_volatile_method) return false;
+    for (std::size_t i = 0; i < a.children[2]->children.size(); ++i) {
+        const Node* const p = a.children[2]->children[i].get();
+        const Node* const q = b.children[2]->children[i].get();
+        if (!p || !q || p->kind != q->kind) return false;
+        if (p->kind != NodeKind::ParamDecl) continue;
+        if (p->children.empty() || q->children.empty() || !p->children[0] || !q->children[0]) return false;
+        const Node& s = *ast_helpers::peel_cv(p->children[0].get());
+        const Node& t = *ast_helpers::peel_cv(q->children[0].get());
+        const bool pointer = (s.kind == NodeKind::ArrayType || s.kind == NodeKind::PointerType)
+            && (t.kind == NodeKind::ArrayType || t.kind == NodeKind::PointerType)
+            && !s.children.empty() && !t.children.empty() && s.children[0] && t.children[0];
+        if (!(pointer ? types_equal(*s.children[0], *t.children[0]) : types_equal(s, t))) return false;
+    }
+    return true;
+}
+
+void write_type_of_earlier_declaration(const Node& fn, std::string_view name, const Scope& home) {
+    const auto is_function = [](const Node& n) {
+        return (n.kind == NodeKind::FuncDecl || n.kind == NodeKind::FuncDef) && !n.children.empty() && n.children[0];
+    };
+    const auto* const declared = home.find_direct(name);
+    if (!declared || !is_function(fn) || !asks_for_the_type_of(*fn.children[0], name)) return;
+    for (const Declaration* const d : *declared) {
+        const Node* const earlier = d && d->kind == DeclKind::Function && !d->is_template && !d->template_decl_node
+            ? d->ast_node : nullptr;
+        if (!earlier || earlier == &fn || !is_function(*earlier) || !same_parameters(*earlier, fn)
+            || (earlier->tu_index == fn.tu_index && earlier->tu_order > fn.tu_order)) continue;
+        const_cast<Node&>(fn).children[0] = deep_copy(*earlier->children[0]);
+        return;
+    }
+}
+
+void write_types_of_redeclared_functions(const Scope& scope) {
+    if (scope.kind != ScopeKind::Class)
+        for (const auto& [name, declared] : scope.by_name) {
+            if (declared.size() < 2) continue;
+            for (const Declaration* const d : declared)
+                if (d && d->kind == DeclKind::Function && !d->is_template && !d->template_decl_node && d->ast_node
+                    && d->owning_scope == &scope) write_type_of_earlier_declaration(*d->ast_node, name, scope);
+        }
+    for (const Scope* const c : scope.children)
+        if (c) write_types_of_redeclared_functions(*c);
+}
+
+}  // namespace
+
 void build_scopes(SymbolTable& st, const Node& root) {
     std::vector<PendingBlockElaborated> pending_elaborated;
     std::vector<PendingBlockElaborated>* const saved_pending =
@@ -7894,6 +7956,10 @@ void build_scopes(SymbolTable& st, const Node& root) {
         for (; idx < end; ++idx) visit(st, *pr.block->children[idx], pr.current);
     }
     g_call_rereads = saved_rereads;
+    write_types_of_redeclared_functions(st.root());
+    for (const auto& [name, functions] : st.out_of_line_functions())
+        for (const auto& f : functions)
+            if (f.fn && f.owner) write_type_of_earlier_declaration(*f.fn, name, *f.owner);
     // C-1a (#1067) / C-1b (#992) — an alias, nested type or member
     // declared inside a template's scope chain whose meaning depends on
     // a template parameter is itself dependent. Runs last: the fixpoint
