@@ -9595,6 +9595,7 @@ int rank_template_candidate(const Declaration& cand,
     // function template stay viable for an explicit non-type arg,
     // tie the rank with the by-index overloads, and the picker
     // gives up on ambiguity.
+    std::size_t given_elements = 0;   // of the pack, by explicit arguments
     if (explicit_template_args
         && explicit_template_args->kind == NodeKind::TemplateArgList
         && template_decl.children.size() >= 1
@@ -9696,6 +9697,7 @@ int rank_template_candidate(const Declaration& cand,
                     pack.push_back(
                         explicit_template_args->children[k].get());
                 }
+                given_elements = pack.size();
                 filled = explicit_template_args->children.size();
                 break;
             }
@@ -10051,15 +10053,13 @@ int rank_template_candidate(const Declaration& cand,
 
     const Scope* param_scope = cand.owning_scope;
     int total = 0;
-    auto rank_pos = [&](std::size_t param_i, std::size_t arg_i) -> int {
-        const Node& pd = *param_decls[param_i];
-        if (pd.children.empty()) return kRankIncompat;
+    auto rank_type_at = [&](const Node& declared, std::size_t arg_i) -> int {
         // #3160 — the parameter's ADJUSTED type ([dcl.fct]/5), as
         // deduction used: `T a[3]` ranks as `T*`, so `int loc[10]` and
         // an `int*` both reach it by the array-to-pointer / identity
         // conversion instead of failing against `int[3]`.
-        const NodePtr adjusted_pattern = adjusted_parameter_pattern(*pd.children[0]);
-        const Node& pattern = adjusted_pattern ? *adjusted_pattern : *pd.children[0];
+        const NodePtr adjusted_pattern = adjusted_parameter_pattern(declared);
+        const Node& pattern = adjusted_pattern ? *adjusted_pattern : declared;
         // #1943 / #1515 — [dcl.init.ref]/5.4.4: an rvalue reference
         // never binds an lvalue, so a parameter declared `X&&` whose
         // `X` is not a bare template parameter (not a forwarding
@@ -10269,6 +10269,10 @@ int rank_template_candidate(const Declaration& cand,
         out_storage.push_back(std::move(sub.tree));
         return r;
     };
+    auto rank_pos = [&](std::size_t param_i, std::size_t arg_i) -> int {
+        const Node& pd = *param_decls[param_i];
+        return pd.children.empty() ? kRankIncompat : rank_type_at(*pd.children[0], arg_i);
+    };
 
     // For shorter-than-declared (defaulted-tail) calls, only rank the
     // supplied positions; the trailing defaults add zero cost.
@@ -10367,21 +10371,31 @@ int rank_template_candidate(const Declaration& cand,
             out_storage.push_back(std::move(expanded.tree));
         } else {
             // [dcl.init.ref]/5: `T&...` takes no rvalue, unless `T` is const, and `const T&&...`
-            // no lvalue. `T&&...` and `const T&...` take each argument they deduce `T` from.
+            // no lvalue. `T&&...` and `const T&...` take each argument they deduce `T` from. An
+            // element that is given, not deduced, ranks as the parameter of that type.
             const Node* const written = param_decls[pack_idx]->children.empty()
                 ? nullptr : param_decls[pack_idx]->children[0].get();
             const Node* const referent = written && written->kind == NodeKind::ReferenceType
                 && !written->children.empty() ? written->children[0].get() : nullptr;
             const bool rvalue_ref = written && written->punct_id == PunctuatorId::LogicalAnd;
             const bool is_const = referent && referent->kind == NodeKind::QualifiedType;
-            const auto elements = pack_core && referent && rvalue_ref == is_const
+            const bool checked = referent && rvalue_ref == is_const;
+            const auto elements = pack_core && written && (checked || given_elements)
                 ? out_pack_mapping.find(pack_core->text) : out_pack_mapping.end();
+            std::vector<int> ranks(pack_end - head_count, kRankExact);
             for (std::size_t i = head_count; elements != out_pack_mapping.end() && i < pack_end; ++i) {
                 const std::size_t e = i - head_count;
-                if (e >= elements->second.size() || !elements->second[e] || !args[i]) break;
-                const NodePtr inferred = infer_operand_type(*args[i], st, scope);
+                if (e >= elements->second.size() || !elements->second[e] || !args[i]
+                    || (!checked && e >= given_elements)) break;
                 const SubstitutionMap element{{elements->first, elements->second[e]}};
                 const SubstitutionResult param = substitute(*written, element, {}, st.target_info());
+                if (e < given_elements && param.ok && param.tree) {
+                    ranks[e] = rank_type_at(*param.tree, i);
+                    if (ranks[e] == kRankIncompat) return kRankIncompat;
+                    total += ranks[e];
+                    continue;
+                }
+                const NodePtr inferred = infer_operand_type(*args[i], st, scope);
                 if (inferred && param.ok && param.tree
                     && standard_sequence(*args[i], *inferred,
                                          arg_category(*args[i], inferred.get(), st, scope),
@@ -10391,8 +10405,7 @@ int rank_template_candidate(const Declaration& cand,
             // Ordinary deduced pack positions carry the same historical
             // exact rank as their scalar total, but must occupy a slot
             // in the per-argument vector used for pairwise comparison.
-            for (std::size_t i = head_count; out_ranks && i < pack_end; ++i)
-                out_ranks->push_back(kRankExact);
+            if (out_ranks) out_ranks->insert(out_ranks->end(), ranks.begin(), ranks.end());
         }
     }
     if (tail_count > 0) {
@@ -15506,6 +15519,22 @@ bool object_converts_to_nothing(const std::vector<const Declaration*>& found,
     return false;
 }
 
+// The name of the template parameter pack of `d` when it is the last template parameter and the
+// function's one parameter pack, which names it, the last parameter; null otherwise.
+const Node* trailing_pack_of_both(const Declaration& d) {
+    const Node* const td = d.template_decl_node;
+    const Node* const last = td && !td->children.empty() && td->children[0] && !td->children[0]->children.empty()
+        ? td->children[0]->children.back().get() : nullptr;
+    if (!last || last->kind != NodeKind::TemplateTypeParam || !last->is_pack || last->children.empty()
+        || !last->children[0] || last->children[0]->kind != NodeKind::NameRef || !d.ast_node
+        || (d.ast_node->kind != NodeKind::FuncDef && d.ast_node->kind != NodeKind::FuncDecl)
+        || d.ast_node->children.size() < 3 || !d.ast_node->children[2]) return nullptr;
+    const auto& params = d.ast_node->children[2]->children;
+    const auto packs = std::count_if(params.begin(), params.end(), [](const NodePtr& p) { return p && p->is_pack; });
+    return packs == 1 && params.back()->kind == NodeKind::ParamDecl && params.back()->is_pack
+        ? last->children[0].get() : nullptr;
+}
+
 // The types of the first `arity` parameters of the function template `d` with the written template
 // arguments put in, null where one is still dependent. Empty where they are not all read.
 }  // namespace
@@ -15516,20 +15545,27 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
     std::vector<NodePtr> out;
     if (!tpl_args || tpl_args->kind != NodeKind::TemplateArgList || is_ctor_decl(d) || !d.is_template
         || !d.template_decl_node || !d.ast_node || d.template_decl_node->children.empty()
-        || param_count(d) < static_cast<int>(arity) || param_count_min(d) > static_cast<int>(arity)
-        || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) {
+        || decl_has_c_ellipsis(d)) {
         return out;
     }
     const Node* tps = d.template_decl_node->children[0].get();
-    if (!tps || tps->kind != NodeKind::TemplateParamList
-        || tps->children.size() < tpl_args->children.size()) {
-        return out;
-    }
+    if (!tps || tps->kind != NodeKind::TemplateParamList || tps->children.empty()) return out;
+    // `template <class... T> void f(const T&...)`: the pack is the last parameter of both lists.
+    const Node* const pack = trailing_pack_of_both(d);
+    const int fixed = param_count(d) - (pack ? 1 : 0);
+    if (pack ? fixed > static_cast<int>(arity)
+             : verdict_has_pack_param(d) || fixed < static_cast<int>(arity)
+                   || param_count_min(d) > static_cast<int>(arity)
+                   || tps->children.size() < tpl_args->children.size()) return out;
     SubstitutionMap mapping;
+    std::vector<const Node*> elements;   // of the pack, the ones that are given
     for (std::size_t i = 0; i < tpl_args->children.size(); ++i) {
-        const Node* tp = tps->children[i].get();
+        const Node* tp = tps->children[std::min(i, tps->children.size() - 1)].get();
         const Node* ta = tpl_args->children[i].get();
-        if (!tp || !ta || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack
+        const bool of_pack = pack && i + 1 >= tps->children.size();
+        if (tp && ta && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack
+            && ta->kind != NodeKind::PackExpansion) continue;   // a type that names it stays unread
+        if (!tp || !ta || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack != of_pack
             || tp->children.empty() || !tp->children[0]
             || tp->children[0]->kind != NodeKind::NameRef
             || ta->kind == NodeKind::PackExpansion
@@ -15537,10 +15573,17 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
             || tree_has_dependent_name_ref(*ta)) {
             return out;
         }
-        mapping[tp->children[0]->text] = ta;
+        if (of_pack) elements.push_back(ta);
+        else mapping[tp->children[0]->text] = ta;
     }
     for (std::size_t i = 0; i < arity; ++i) {
-        const Node* pt = param_type_at(d, static_cast<int>(i));
+        const std::size_t element = i - std::min(i, static_cast<std::size_t>(fixed));
+        const bool of_pack = pack && i >= static_cast<std::size_t>(fixed);
+        const Node* pt = param_type_at(d, static_cast<int>(of_pack ? fixed : i));
+        if (of_pack) {
+            if (element < elements.size()) mapping[pack->text] = elements[element];
+            else pt = nullptr;
+        }
         SubstitutionResult sub;
         if (pt) sub = substitute(*pt, mapping, {}, st.target_info());
         out.push_back(pt && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree) ? std::move(sub.tree)
@@ -15548,6 +15591,34 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
         reduce_probe_type(out.back(), st, d.owning_scope);
     }
     return out;
+}
+
+bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
+                                     const std::vector<const Node*>& args,
+                                     const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope);
+
+// Has `f<…>(…)` more template arguments, arguments of another kind, or more or fewer function
+// arguments than the function template `d` takes?
+bool explicit_arguments_misfit(const Declaration& d, const Node& tpl_args, std::size_t arity, const Scope* scope,
+                               SymbolTable& st, std::string& why) {
+    const Node* const td = d.template_decl_node;
+    const Node* const params = td && !td->children.empty() ? td->children[0].get() : nullptr;
+    if (!params || params->kind != NodeKind::TemplateParamList || params->children.empty()) return false;
+    const InjectedName injected = injected_name_at(scope);
+    for (std::size_t i = 0; i < tpl_args.children.size(); ++i) {
+        const Node* const p = params->children[std::min(i, params->children.size() - 1)].get();
+        if (!p || !tpl_args.children[i] || tpl_args.children[i]->kind == NodeKind::PackExpansion) return false;
+        if (i >= params->children.size() && !p->is_pack) why = "takes fewer template arguments";
+        else if (explicit_template_arg_fit(*p, *tpl_args.children[i], injected, st.target_info()) == ExplicitArgFit::Misfits)
+            why = "template argument " + std::to_string(i + 1) + " is of another kind";
+        if (!why.empty()) return true;
+        if (p->is_pack && i + 1 < params->children.size()) return false;
+    }
+    if (verdict_has_pack_param(d) || param_count(d) < 0 || param_count_min(d) < 0) return false;
+    const auto most = static_cast<std::size_t>(param_count(d)), least = static_cast<std::size_t>(param_count_min(d));
+    if (arity >= least && (arity <= most || decl_has_c_ellipsis(d))) return false;
+    why = "takes " + std::to_string(arity < least ? least : most) + " arguments, " + std::to_string(arity) + " given";
+    return true;
 }
 
 // #892 — is the sole candidate, a function TEMPLATE whose parameters
@@ -15563,18 +15634,45 @@ bool explicit_template_provably_nonviable(
         const std::vector<const Node*>& args,
         const std::vector<NodePtr>& arg_types, SymbolTable& st,
         const Scope* scope, std::string& why_out) {
-    const Declaration* const sole = sole_function_named(functions);
-    if (!sole || arg_types.size() != args.size()) return false;
-    const std::vector<NodePtr> params = explicit_template_parameters(*sole, tpl_args, args.size(), st);
-    for (std::size_t i = 0; i < params.size(); ++i) {
-        std::string why;
-        if (params[i] && arg_types[i] && args[i]
-            && arg_provably_cannot_bind(*params[i], *arg_types[i], *args[i], *sole, st, scope, why)) {
-            why_out = "argument " + std::to_string(i + 1) + ": " + why;
-            return true;
+    if (arg_types.size() != args.size() || !tpl_args || tpl_args->kind != NodeKind::TemplateArgList) return false;
+    const auto refused = [&](const Declaration& d, std::string& why_not) {
+        const std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            std::string why;
+            if (params[i] && arg_types[i] && args[i]
+                && arg_provably_cannot_bind(*params[i], *arg_types[i], *args[i], d, st, scope, why)) {
+                why_not = "argument " + std::to_string(i + 1) + ": " + why;
+                return true;
+            }
         }
+        // `typename Bad<int>::type` that is read by nobody is reported as such.
+        const std::function<bool(const Node&)> unread = [&](const Node& n) {
+            return (n.kind == NodeKind::QualifiedName
+                    && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+                           return c && c->kind == NodeKind::TemplateId; }))
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && unread(*c); });
+        };
+        if (std::any_of(params.begin(), params.end(), [&](const NodePtr& p) { return p && unread(*p); })
+            || !explicit_specialization_refused(d, tpl_args, args, arg_types, st, scope)) return false;
+        why_not = "an argument does not convert to its parameter";
+        return true;
+    };
+    if (const Declaration* const sole = sole_function_named(functions)) return refused(*sole, why_out);
+    // Of several each template is refused; a function that is none is no candidate for `f<int>(x)`.
+    std::vector<std::pair<std::string, std::string>> proven;
+    std::vector<const Declaration*> judged;
+    for (const Declaration* d : functions) {
+        if (d && d->kind == DeclKind::Function && d->is_specialization && d->specialization_of) d = d->specialization_of;
+        if (!d || d->kind != DeclKind::Function) return false;
+        if (!d->is_template || std::find(judged.begin(), judged.end(), d) != judged.end()) continue;
+        judged.push_back(d);
+        std::string why;
+        if (!explicit_arguments_misfit(*d, *tpl_args, args.size(), scope, st, why) && !refused(*d, why)) return false;
+        proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
-    return false;
+    if (proven.empty()) return false;
+    why_out = "candidates: " + verdict_candidate_list(proven);
+    return true;
 }
 
 bool list_argument_refused(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,

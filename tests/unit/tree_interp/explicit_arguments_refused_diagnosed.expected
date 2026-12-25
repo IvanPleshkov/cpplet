@@ -1,0 +1,10 @@
+<unknown>:23:5: error: no matching function for call to 'pointer' with argument types (double): argument 1: no implicit conversion from 'double' to 'int*'
+<unknown>:24:5: error: no matching function for call to 'pack' with argument types (int*): argument 1: no implicit conversion from 'int*' to 'const int'
+<unknown>:25:5: error: no matching function for call to 'pointers' with argument types (int*, long int*): argument 1: no implicit conversion from 'int*' to 'long int*'
+<unknown>:26:5: error: no matching function for call to 'two' with argument types (int*): candidates: two(const T&) [argument 1: no implicit conversion from 'int*' to 'const int'], two(T*, int) [takes 2 arguments, 1 given]
+<unknown>:27:5: error: no matching function for call to 'kinds' with argument types (int): candidates: kinds(T*) [template argument 1 is of another kind], kinds(int*) [argument 1: no implicit conversion from 'int' to 'int*']
+<unknown>:28:5: error: no matching function for call to 'variadic' with argument types (double): candidates: variadic(T*) [argument 1: no implicit conversion from 'double' to 'int*']
+<unknown>:29:9: error: no matching function for call to 'f' with argument types (double): argument 1: no implicit conversion from 'double' to 'int*'
+<unknown>:30:5: error: no matching function for call to 'M::s' with argument types (double): argument 1: no implicit conversion from 'double' to 'int*'
+<unknown>:31:9: error: no matching function for call to 'p' with argument types (int*): argument 1: no implicit conversion from 'int*' to 'const int'
+<unknown>:32:5: error: no matching function for call to 'n::q' with argument types (double): argument 1: no implicit conversion from 'double' to 'int*'

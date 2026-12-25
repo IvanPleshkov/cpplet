@@ -1,0 +1,52 @@
+// A parameter whose type the call's template arguments give takes what converts to it, an element
+// of a pack too: `f<int>(&i)` is no call of `template <class... T> int f(const T&...)`
+// ([temp.arg.explicit]/6, [temp.deduct.call]).
+struct B {};
+struct D : B {};
+struct Conv { Conv(int) {} };
+struct ToPtr { operator int*() const { return nullptr; } };
+
+template <class... T> int pack(const T&...) { return 1; }
+template <class T> int pack(T*, long = 0) { return 2; }
+template <class... T> int by_value(T...) { return 1; }
+template <class T, class U> int by_value(U*, T) { return 2; }
+template <class T> int one(T*) { return 1; }
+template <class T> int one(T) { return 2; }
+template <class T> int kinds(T*) { return 1; }
+template <int N> int kinds(int) { return N; }
+template <class T> int pointer(T*) { return 3; }
+template <class... T> int pointers(T*...) { return sizeof...(T); }
+template <class T> struct Id { using type = T; };
+template <class T> int written(typename Id<T>::type) { return sizeof(T); }
+template <class T, int N> int bound(T (&)[N]) { return N; }
+template <class T> int list(const T (&)[2]) { return sizeof(T); }
+struct M {
+    template <class... T> int f(const T&...) const { return 1; }
+    template <class T> int f(T*, long = 0) const { return 2; }
+};
+template <class U> concept Takes = requires(U u) { pointer<int>(u); };
+template <class... T> int only(const T&...) { return 1; }
+template <class U> concept TakesPack = requires(U u) { only<int>(u); };
+
+int main() {
+    int i = 0;
+    long l = 0;
+    if (pack<int>(&i) != 2 || pack<int>(i) != 1 || pack<int>(2.5) != 1) return 50;
+    if (pack<int>(i, &i) != 1) return 51;                      // the rest of the pack is deduced
+    if (by_value<int>(&i, 1) != 2 || by_value<int>(1, &i) != 1) return 52;
+    if (one<int>(2.5) != 2) return 53;
+    if (kinds<3>(2) != 3 || kinds<int>(&i) != 1) return 54;
+    if (pointer<int>(0) != 3 || pointer<int>(nullptr) != 3) return 55;
+    D d;
+    if (pointer<B>(&d) != 3 || pointer<const void>("ab") != 3) return 56;
+    if (pointer<int>(ToPtr{}) != 3) return 57;
+    if (by_value<Conv>(3) != 1 || by_value<long, int>(1, 2, 3.5) != 1) return 58;
+    if (pointers<int>(&i, &l) != 2) return 59;
+    if (written<short>(3) != 2) return 60;
+    int a[3] = {};
+    if (bound<int>(a) != 3 || list<short>({1, 2}) != 2) return 61;
+    if (M{}.f<int>(&i) != 2 || M{}.f<int>(i) != 1) return 62;
+    if (!Takes<int*> || Takes<double>) return 63;
+    if (!TakesPack<int> || !TakesPack<double> || TakesPack<int*>) return 64;
+    return 42;
+}

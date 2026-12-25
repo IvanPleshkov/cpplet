@@ -1,0 +1,35 @@
+// A call whose template arguments give parameter types that an argument does not convert to has no
+// function to call ([over.match.viable]). Each of these ran the instance named by them.
+template <class T> int pointer(T*) { return 50; }
+template <class... T> int pack(const T&...) { return 50; }
+template <class... T> int pointers(T*...) { return 50; }
+template <class T> int two(const T&) { return 50; }
+template <class T> int two(T*, int) { return 50; }
+template <class T> int kinds(T*) { return 50; }
+template <int N> int kinds(int*) { return 50; }
+template <class T> int variadic(T*) { return 50; }
+int variadic(...) { return 50; }
+struct M {
+    template <class T> int f(T*) { return 50; }
+    template <class T> static int s(T*) { return 50; }
+    template <class... T> int p(const T&...) { return 50; }
+};
+namespace n { template <class T> int q(T*) { return 50; } }
+template <class U> int in_template() { return pointer<U>(3.5); }
+
+int main() {
+    int i = 0;
+    long l = 0;
+    pointer<int>(3.5);
+    pack<int>(&i);
+    pointers<long>(&i, &l);
+    two<int>(&i);
+    kinds<3>(2);
+    variadic<int>(3.5);
+    M{}.f<int>(3.5);
+    M::s<int>(3.5);
+    M{}.p<int>(&i);
+    n::q<int>(3.5);
+    in_template<int>();
+    return 50;
+}
