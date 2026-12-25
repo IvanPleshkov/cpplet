@@ -1716,6 +1716,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // `variant<B, D>(X{})`. The converted prvalue IS the object
             // at `p` (the funnel elides it, as the implicit-copy route
             // above does for a same-class prvalue).
+            // So it does where it is better than the constructor.
+            if (ok && ctor && conversion_makes_the_object(cls, arg_types, arg_asts)) ctor = nullptr;
             if (ok && !ctor && arg_irs.size() == 1 && args_holder
                 && direct_init_reaches_conversion_fn(cls, *args_holder)
                 && convert_via_source_conversion_fn(
@@ -2647,6 +2649,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // reading below, which applies only when no constructor is
             // viable ([dcl.init]/17.6.2.2), and D's copy/move is, through
             // the conversion function.
+            if (ok && ctor && conversion_makes_the_object(cls, arg_types, arg_asts)) ctor = nullptr;
             if (!ctor && ok && arg_irs.size() == 1
                 && direct_init_reaches_conversion_fn(cls, *args_holder)
                 && convert_via_source_conversion_fn(
@@ -6782,35 +6785,51 @@ static bool ctor_decl_is_explicit(const Function* f, const target::TargetInfo& t
 }
 
 // Contract in lower_internal.h.
-Lowerer::CopyRoute Lowerer::constructor_against_conversion(const Class* cls, TypePtr source,
-                                                           const Node& e, ConvInit init) {
+std::optional<CopyRoute> Lowerer::constructor_against_conversion(
+        const Class* cls, TypePtr source, const Node& e, ConvInit init) {
     if (source && source->kind == TypeKind::Reference) source = source->pointee;
     if (!cls || !cls->ast_back || !source || source->kind != TypeKind::Struct || !source->class_def
         || source->class_def == cls || callable_select::class_is_base_of(cls, source->class_def)
-        || callable_select::class_is_base_of(source->class_def, cls)
-        || callable_select::class_declares_conversion_template(source->class_def)) return CopyRoute::Unknown;
+        || callable_select::class_is_base_of(source->class_def, cls)) return std::nullopt;
     const bool direct = init == ConvInit::Direct;
     const bool const_operand = ast_receiver_is_const(e);
-    bool any = false, adds_const = true;
-    for (const Function* m : callable_select::conversion_functions_in_hierarchy(source->class_def)) {
-        if (!m || !m->return_type || (m->is_explicit && !direct)) continue;
+    const bool rvalue = ast_receiver_is_rvalue(e);
+    using Ref = Function::RefQualifier;
+    std::optional<ObjectBinding> best;
+    const auto consider = [&](const Function* m, bool is_template) {
+        if (!m || !m->return_type || (m->is_explicit && !direct)) return;
         const bool reference = m->return_type->kind == TypeKind::Reference;
         const TypePtr to = reference ? m->return_type->pointee : m->return_type;
-        if (!to || to->kind != TypeKind::Struct || to->class_def != cls || (reference && direct)) continue;
-        if (m->ref_qualifier != Function::RefQualifier::None) return CopyRoute::Unknown;
-        if (const_operand && !m->is_const_method) continue;
-        any = true;
-        adds_const = adds_const && m->is_const_method && !const_operand;
-    }
-    const Scope* const body = any ? st_.scope_for(cls->ast_back) : nullptr;
-    if (!body || !body->owning_decl) return CopyRoute::Unknown;
+        if (!to || to->kind != TypeKind::Struct || to->class_def != cls || (reference && direct)) return;
+        if ((const_operand && !m->is_const_method)
+            || (m->ref_qualifier == Ref::Rvalue && !rvalue)
+            || (m->ref_qualifier == Ref::Lvalue && rvalue && !m->is_const_method)) return;
+        const ObjectBinding c{m->is_const_method && !const_operand,
+                              m->ref_qualifier == Ref::None ? ObjectBinding::Ref::None
+                                  : m->ref_qualifier == Ref::Rvalue ? ObjectBinding::Ref::Rvalue : ObjectBinding::Ref::Lvalue,
+                              is_template};
+        const int order = best ? compare_object_bindings(c, *best, rvalue) : 1;
+        if (order > 0 || (order == 0 && best->is_template && !is_template)) best = c;
+    };
+    for (const Function* m : callable_select::conversion_functions_in_hierarchy(source->class_def))
+        if (m && !m->is_template_instance) consider(m, false);
+    // A template is asked for where it is used: when no function gives a `cls`.
+    if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true))
+        consider(instantiate_class_conversion_template(source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e), true);
+    const Scope* const body = best ? st_.scope_for(cls->ast_back) : nullptr;
+    if (!body || !body->owning_decl) return std::nullopt;
     const std::optional<ConvertingConstructor> ctor =
         converting_constructor_for(e, *body->owning_decl, st_, current_scope_, direct);
-    if (!ctor) return CopyRoute::Unknown;
-    if (ctor->converts) return CopyRoute::Function;
-    if (!const_operand && ctor->reference && ctor->to_const != adds_const)
-        return ctor->to_const ? CopyRoute::Function : CopyRoute::Constructor;
-    return direct ? CopyRoute::Constructor : ctor->is_template ? CopyRoute::Function : CopyRoute::Unknown;
+    if (!ctor) return std::nullopt;
+    return constructor_against_function(*ctor, *best, const_operand, rvalue, direct);
+}
+
+void Lowerer::report_tied_conversion(const Class* cls, TypePtr source, const Node& e) {
+    if (source && source->kind == TypeKind::Reference) source = source->pointee;
+    if (!source || !source->class_def || !deleted_call_reported_.insert(NodeKey{&e}).second) return;
+    report_lowering_error(diag_loc(e), "conversion from '" + std::string(source->class_def->name) + "' to '"
+        + std::string(cls->name) + "' is ambiguous: a constructor and a conversion function are equally good "
+          "([over.match.copy], [over.match.best])");
 }
 
 // Contract in lower_internal.h.
@@ -7345,8 +7364,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         veto_store = binding_veto({&deduce_src}, {arg.get()}, cat);
         veto = &veto_store;
     }
-    const CopyRoute route = probe ? CopyRoute::Unknown
+    const std::optional<CopyRoute> route = probe ? std::nullopt
         : constructor_against_conversion(class_t->class_def, probe_t, deduce_src, init_ctx);
+    if (route == CopyRoute::Tie) report_tied_conversion(class_t->class_def, probe_t, deduce_src);
     if (route == CopyRoute::Function && !ref_type
         && convert_via_source_conversion_fn(arg, class_t, src, init_ctx, &deduce_src)) return true;
     if (route == CopyRoute::Function && ref_type && callee && init_ctx == ConvInit::Copy) {

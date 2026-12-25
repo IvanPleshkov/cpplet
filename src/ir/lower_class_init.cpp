@@ -7700,11 +7700,14 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // A conversion function of the source that is better than the constructor is left to
     // the caller ([over.match.copy]/1).
     if (out.ctor && holder_args.size() == 1 && arg_types.size() == 1
-        && holder_args[0]->kind != NodeKind::InitList
-        && constructor_against_conversion(cls, arg_types[0], *holder_args[0], init_ctx) == CopyRoute::Function) {
-        out.ctor = nullptr;
-        out.needs_conversion = false;
-        return out;
+        && holder_args[0]->kind != NodeKind::InitList) {
+        const auto route = constructor_against_conversion(cls, arg_types[0], *holder_args[0], init_ctx);
+        if (route == CopyRoute::Tie) report_tied_conversion(cls, arg_types[0], *holder_args[0]);
+        if (route == CopyRoute::Function) {
+            out.ctor = nullptr;
+            out.needs_conversion = false;
+            return out;
+        }
     }
     // #2962 — a COPY-initialisation from one `cls` source whose copy
     // constructor is `explicit` (filtered out above): the rescue's

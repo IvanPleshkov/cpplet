@@ -30763,12 +30763,49 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     return waits ? std::nullopt : std::optional<bool>(!deleted);
 }
 
+// Is `arg` of a class that a constructor of the parameter's class and a conversion function convert
+// equally well ([over.match.copy], [over.best.ics.general]/10)?
+bool converts_two_ways(const Node& type, const Scope* type_scope, const Node& arg, SymbolTable& st, const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (tree_has_dependent_name_ref(type)) return false;
+    const Node* to = peel_type_alias_chain(&type, st, type_scope, registry);
+    // A temporary is made for `const T&` and `T&&`.
+    if (to && to->kind == NodeKind::ReferenceType && !to->children.empty() && to->children[0]) {
+        if (to->punct_id != PunctuatorId::LogicalAnd
+            && !(top_cv_quals(*to->children[0]) & kCvConst)) return false;
+        to = to->children[0].get();
+    }
+    const Declaration* const to_cls = to ? class_decl_for_type(strip_cv_ref(*to), st, type_scope, registry) : nullptr;
+    const NodePtr source = to_cls ? probed_operand_type(arg, st, scope, nullptr) : nullptr;
+    const Declaration* const from_cls = source ? class_decl_for_type(strip_cv_ref(*source), st, scope, registry) : nullptr;
+    const auto is_class = [](const Declaration* c) {
+        return c && c->ast_node && c->ast_node->kind == NodeKind::ClassDecl; };
+    if (!is_class(to_cls) || !is_class(from_cls) || from_cls == to_cls
+        || is_derived_from(from_cls, to_cls) || is_derived_from(to_cls, from_cls)) return false;
+    const refbind::Category category = arg_category(arg, source.get(), st, scope);
+    if (category == refbind::Category::Unknown) return false;
+    const Node& from = strip_cv_ref(*source);
+    const Node& object = source->kind == NodeKind::ReferenceType && !source->children.empty() ? *source->children[0] : *source;
+    const bool lvalue = category == refbind::Category::LValue;
+    const bool is_const = (top_cv_quals(object) & kCvConst) != 0;
+    const Declaration* function = nullptr;
+    NodePtr result;
+    bool undecided = false;
+    return user_conversion_exists(from, from_cls, strip_cv_ref(*to), to_cls, st, scope, lvalue, is_const,
+                                  /*to_lvalue_ref=*/false, /*allow_explicit=*/false, &function, /*ranking=*/false,
+                                  nullptr, &result, nullptr, &undecided)
+        && function && result && !undecided && result->kind != NodeKind::ReferenceType
+        && converting_ctor_rival(*function, from, *from_cls, *to_cls, st, scope, lvalue, is_const, nullptr)
+               == ConstructorRival::Ambiguous;
+}
+
 // Does the call of `d` from `scope` convert an argument by a deleted or inaccessible constructor or
 // conversion function, or to a base that is ambiguous or inaccessible ([conv.ptr]/3, [dcl.init.ref]/5)?
 bool uses_a_barred_conversion(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
                            const Scope* scope) {
     for (std::size_t i = 0; scope && i < args.size(); ++i) {
         const Node* const p = args[i] ? param_type_at(d, static_cast<int>(i)) : nullptr;
+        if (p && converts_two_ways(*p, d.owning_scope, *args[i], st, scope)) return true;
         const std::optional<bool> initialised =
             p ? parameter_initialised(*p, d.owning_scope, *args[i], st, scope) : std::nullopt;
         if (initialised == false) return true;
@@ -34565,7 +34602,30 @@ std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg,
     out.converts = rank >= kRankConversion;
     out.reference = type->kind == NodeKind::ReferenceType && !type->children.empty();
     out.to_const = out.reference && (top_cv_quals(*type->children[0]) & kCvConst) != 0;
+    out.to_rvalue = out.reference && type->punct_id == PunctuatorId::LogicalAnd;
+    out.chosen = pick.template_decl ? pick.template_decl : pick.concrete;
     return out;
+}
+
+int compare_object_bindings(const ObjectBinding& a, const ObjectBinding& b, bool rvalue) {
+    using Ref = ObjectBinding::Ref;
+    const int order = rvalue && a.ref != Ref::None && b.ref != Ref::None
+        ? int(a.ref == Ref::Rvalue) - int(b.ref == Ref::Rvalue) : 0;
+    return order != 0 ? order : int(b.adds_const) - int(a.adds_const);
+}
+
+CopyRoute constructor_against_function(const ConvertingConstructor& ctor, const ObjectBinding& function,
+                                       bool const_operand, bool rvalue, bool direct) {
+    if (ctor.converts) return CopyRoute::Function;
+    if (ctor.reference) {
+        const ObjectBinding by_ctor{ctor.to_const && !const_operand,
+                                    ctor.to_rvalue ? ObjectBinding::Ref::Rvalue : ObjectBinding::Ref::Lvalue,
+                                    ctor.is_template};
+        if (const int order = compare_object_bindings(by_ctor, function, rvalue))
+            return order > 0 ? CopyRoute::Constructor : CopyRoute::Function;
+    }
+    if (direct || (function.is_template && !ctor.is_template)) return CopyRoute::Constructor;
+    return ctor.is_template && !function.is_template ? CopyRoute::Function : CopyRoute::Tie;
 }
 
 // See overload.h.
@@ -35544,33 +35604,32 @@ ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_t
                                        SymbolTable& st, const Scope* scope,
                                        bool src_lvalue, bool src_const,
                                        const Declaration** ctor) {
-    if (to_cls.kind != DeclKind::Type || !to_cls.introduced_scope || fn.is_template)
+    if (to_cls.kind != DeclKind::Type || !to_cls.introduced_scope || &from_cls == &to_cls)
         return ConstructorRival::None;
-    ProbeRefShape src;
-    src.is_ref = src_lvalue;
-    src.is_const = src_const;
-    const Declaration* best = nullptr;
-    if (!converting_ctor_accepts(to_cls, from_type, st, scope ? scope : to_cls.owning_scope,
-                                 &src, false, &best)
-        || !best || best->is_template || !best->ast_node) return ConstructorRival::None;
-    const Node* declared = param_type_at(*best, 0);
-    if (!declared) return ConstructorRival::None;
-    const Node& param = *peel_type_alias_chain(declared, st, best->owning_scope,
-                                               st.instance_registry());
-    // Bound to a base of the source: a conversion, `fn`'s object is exact.
-    if (class_decl_for_type(strip_cv_ref(param), st, best->owning_scope,
-                            st.instance_registry()) != &from_cls) return ConstructorRival::None;
-    const ProbeRefShape ps = probe_ref_shape(param);
-    int order = 0;   // > 0: the constructor's binding is the better one
-    if (ps.is_ref) {
-        const MemberRefQual ref = member_ref_qual(&fn);
-        if (!src_lvalue && ref != MemberRefQual::None)
-            order = int(ps.is_rvalue_ref) - int(ref == MemberRefQual::Rvalue);
-        if (order == 0) order = int(fn.is_const_method) - int(ps.is_const);
+    NodePtr source = add_cv_wrappers(deep_copy(from_type), src_const ? kCvConst : 0u);
+    if (src_lvalue) {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = PunctuatorId::Amp;
+        ref->children.push_back(std::move(source));
+        source = std::move(ref);
     }
-    if (ctor) *ctor = best;
-    return order > 0 ? ConstructorRival::Better
-         : order < 0 ? ConstructorRival::None : ConstructorRival::Ambiguous;
+    const NodePtr arg = declval_expression(*source);
+    const std::optional<ConvertingConstructor> best = converting_constructor_for(
+        *arg, to_cls, st, scope ? scope : to_cls.owning_scope, /*allow_explicit=*/false);
+    if (!best) return ConstructorRival::None;
+    const MemberRefQual ref = member_ref_qual(&fn);
+    const ObjectBinding object{fn.is_const_method && !src_const,
+                               ref == MemberRefQual::None ? ObjectBinding::Ref::None
+                                   : ref == MemberRefQual::Rvalue ? ObjectBinding::Ref::Rvalue
+                                                                  : ObjectBinding::Ref::Lvalue,
+                               fn.is_template || (fn.specialization_of && fn.specialization_of->is_template)};
+    if (ctor) *ctor = best->chosen;
+    switch (constructor_against_function(*best, object, src_const, !src_lvalue, /*direct=*/false)) {
+    case CopyRoute::Constructor: return ConstructorRival::Better;
+    case CopyRoute::Tie: return ConstructorRival::Ambiguous;
+    default: return ConstructorRival::None;
+    }
 }
 
 bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope) {

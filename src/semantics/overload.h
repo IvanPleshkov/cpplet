@@ -672,12 +672,33 @@ ListTaker constructor_taking_list(const Node& list, const Declaration& cls, Symb
 struct ConvertingConstructor {
     bool is_template = false;
     bool converts = false;             // `arg` not by an identity: `T(const B&)` for a class derived from `B`
-    bool reference = false;            // the parameter is one, and to a const type
+    bool reference = false;            // the parameter is one, to a const type, an rvalue reference
     bool to_const = false;
+    bool to_rvalue = false;
+    const Declaration* chosen = nullptr;   // the constructor or its template
 };
 std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg, const Declaration& cls,
                                                                SymbolTable& st, const Scope* scope,
                                                                bool allow_explicit);
+
+// `T x = e;`, `e` of another class: that constructor of `T` against a conversion function of `e`
+// ([over.match.copy]/1). The object argument of a function is always an identity
+// ([over.match.funcs]/5), so it is better than a constructor that converts `e` to a base. Of two
+// bindings to `e` the one that adds no const is better ([over.ics.rank]/3.2.6), and for an rvalue
+// the rvalue reference, where the function has a ref-qualifier (/3.2.3). Otherwise what is no
+// template wins ([over.match.best]/2.5). Tie: neither. `T x(e);`: the constructor wins a tie
+// (CWG2327, as g++ and clang++ do).
+struct ObjectBinding {
+    enum class Ref : std::uint8_t { None, Lvalue, Rvalue };
+    bool adds_const = false;
+    Ref ref = Ref::None;
+    bool is_template = false;
+};
+// > 0: `a` is the better one.
+int compare_object_bindings(const ObjectBinding& a, const ObjectBinding& b, bool rvalue);
+enum class CopyRoute : std::uint8_t { Constructor, Function, Tie };
+CopyRoute constructor_against_function(const ConvertingConstructor& ctor, const ObjectBinding& function,
+                                       bool const_operand, bool rvalue, bool direct);
 
 // Why is `T{…}` of the class `cls`, no aggregate, known to be ill-formed: no constructor
 // is viable or none is the best ([over.match.list])? Null where it is not known to be.
@@ -756,7 +777,7 @@ bool user_conversion_exists(const Node& from_type,
 // converting constructors of `to_cls` are candidates of ONE choice, which
 // `user_conversion_exists` does not make: whether a constructor taking the
 // source expression ties with `fn` or beats it (then `*ctor`). One-sided:
-// `None` for a constructor template and for a set with no single best.
+// `None` for a set with no single best.
 enum class ConstructorRival { None, Ambiguous, Better };
 ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_type,
                                        const Declaration& from_cls, const Declaration& to_cls,

@@ -1,0 +1,2 @@
+<unknown>:9:11: error: conversion from 'S' to 'M' is ambiguous: a constructor and a conversion function are equally good ([over.match.copy], [over.match.best])
+<unknown>:10:14: error: conversion from 'S' to 'M' is ambiguous: a constructor and a conversion function are equally good ([over.match.copy], [over.match.best])

@@ -1,0 +1,112 @@
+// [over.match.copy]: the constructors of the target and the conversion functions of the source are
+// candidates of one overload resolution. The object `S` is bound to the parameter of a constructor
+// or to the object parameter of a function: the better binding ([over.ics.rank]/3.2) wins, then a
+// function that is no template ([over.match.best.general]/2.5), and equal ones are ambiguous.
+template <class M, class A> concept takes = requires(int (*f)(M), A&& a) { f(static_cast<A&&>(a)); };
+template <class M, class A> concept made = requires(A&& a) { M(static_cast<A&&>(a)); };
+
+// 1: a function for an rvalue object against `const S&`.
+struct S1 { template <class T> operator T() && { T t; t.n = 8; return t; } };
+struct M1 { int n = 0; M1() {} M1(const S1&) : n(2) {} };
+int f1(M1 m) { return m.n; }
+int r1(const M1& m) { return m.n; }
+M1 back1() { return S1(); }
+
+// 2: a function that is no template, not const, against `const S&`: it converts a non-const object.
+struct M2;
+struct S2 { operator M2(); };
+struct M2 { int n = 0; M2() {} M2(const S2&) : n(2) {} };
+S2::operator M2() { M2 m; m.n = 9; return m; }
+int f2(M2 m) { return m.n; }
+
+// 3: the constructor takes `S&&`, the function is const.
+struct M3;
+struct S3 { operator M3() const; };
+struct M3 { int n = 0; M3() {} M3(S3&&) : n(3) {} };
+S3::operator M3() const { M3 m; m.n = 9; return m; }
+int f3(M3 m) { return m.n; }
+
+// 4: `S&` and the object parameter of a function that is not const are alike: no template wins.
+struct S4 { template <class T> operator T() { T t; t.n = 8; return t; } };
+struct M4 { int n = 0; M4() {} M4(S4&) : n(4) {} };
+int f4(M4 m) { return m.n; }
+
+// 5: a constructor template against a function.
+struct M5;
+struct S5 { operator M5() const; };
+struct M5 { int n = 0; M5() {} template <class U> M5(const U&) : n(6) {} };
+S5::operator M5() const { M5 m; m.n = 9; return m; }
+int f5(M5 m) { return m.n; }
+
+// 6: equal ones.
+struct M6;
+struct S6 { operator M6() const; };
+struct M6 { int n = 0; M6() {} M6(const S6&) : n(2) {} };
+S6::operator M6() const { M6 m; m.n = 9; return m; }
+
+// 7: a constructor that no conversion of the source reaches.
+struct S7 { S7() = default; S7(const S7&) = default; template <class T> operator T() && { return T(); } };
+struct M7 { int n = 9; M7() {} M7(int) : n(1) {} };
+int f7(M7 m) { return m.n; }
+
+// 8: the object of `static_cast<decltype(a)>(a)` is as const as `a`.
+struct S8 {
+    int f() { return 1; }
+    int f() const { return 2; }
+    operator int() { return 3; }
+    operator long() const { return 4; }
+};
+
+// 9: `operator M() &&` binds an rvalue as `S&&` does, and `const S&` is worse.
+struct M9;
+struct S9 { operator M9() &&; };
+struct M9 { int n = 0; M9() {} M9(const S9&) : n(2) {} };
+S9::operator M9() && { M9 m; m.n = 9; return m; }
+int r9(const M9& m) { return m.n; }
+
+int main() {
+    S1 s1; const S1 c1;
+    if (f1(S1()) != 8) return 50;
+    if (f1(s1) != 2 || f1(c1) != 2) return 51;
+    if (r1(S1()) != 8 || r1(s1) != 2) return 52;
+    if (back1().n != 8) return 53;
+    { M1 m = S1(); if (m.n != 8) return 54; }
+    { struct A { M1 m; }; A a = {S1()}; if (a.m.n != 8) return 55; }
+
+    S2 s2; const S2 c2;
+    if (f2(S2()) != 9 || f2(s2) != 9) return 56;
+    if (f2(c2) != 2) return 57;
+    { M2 m(s2); if (m.n != 9) return 58; }   // CWG 2327: direct-initialization asks both too
+    { M2* m = new M2(s2); if (m->n != 9) return 59; delete m; }
+
+    S3 s3; const S3 c3;
+    if (f3(S3()) != 3) return 60;
+    if (f3(s3) != 9 || f3(c3) != 9) return 61;
+
+    S4 s4;
+    if (f4(s4) != 4) return 62;
+    if (f4(S4()) != 8) return 63;
+
+    S5 s5; const S5 c5;
+    if (f5(c5) != 9 || f5(s5) != 9) return 64;
+
+    if (takes<M6, const S6&> || takes<M6, S6&> || takes<M6, S6>) return 65;
+    if (!made<M6, const S6&> || !takes<M2, S2&> || !takes<M2, const S2&>) return 66;
+    if (__is_convertible(const S6&, M6) || !__is_convertible(S2&, M2) || !__is_convertible(S1, M1)) return 67;
+
+    { M7 m = S7(); if (m.n != 9) return 68; }
+    if (f7(S7()) != 9) return 69;
+
+    S8 s8; const S8 c8;
+    auto call = [](auto&& a) { return static_cast<decltype(a)>(a).f(); };
+    auto convert = [](auto&& a) { long d = static_cast<decltype(a)>(a); return d; };
+    if (call(s8) != 1 || call(c8) != 2) return 70;
+    if (convert(c8) != 4) return 71;
+    if (static_cast<decltype((c8))>(c8).f() != 2) return 72;
+
+    S9 s9;
+    if (r9(S9()) != 9 || r9(s9) != 2) return 73;
+    { M9 m(static_cast<S9&&>(s9)); if (m.n != 9) return 74; }
+    { M9 m{S9()}; if (m.n != 9 || M9(S9()).n != 9 || M9(s9).n != 2) return 75; }
+    return 42;
+}

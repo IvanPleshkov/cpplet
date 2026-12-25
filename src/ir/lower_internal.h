@@ -4515,6 +4515,8 @@ private:
     // #2586 — a variable declared `decltype(e)` (or `decltype(e)&`)
     // whose DENOTED type is const; needs `infer_decltype_type`.
     bool decltype_declared_type_is_const(const Declaration& d);
+    // `type`, written `decltype(e)` or a reference to it: is what it denotes, or refers to, const?
+    bool decltype_is_const(const Node& type, const Scope* scope);
     // #1239 — the member's LOWERED type is a reference or a pointer
     // (alias-free by construction; needs `lower_type`, so not static).
     bool member_decl_is_ref_or_pointer(const Declaration& d);
@@ -5599,15 +5601,17 @@ private:
                                       const IrNode& arg, const Node& src);
 
     // `T x = e;`, `e` of another class `source`: the constructor of `cls` that takes `e`
-    // against the conversion functions of `source` ([over.match.copy]/1). The object
-    // argument of a function is always an identity ([over.match.funcs]/5), so it is better
-    // than a constructor that converts `e` to a base; of two bindings to `e` the one that
-    // adds no const is better ([over.ics.rank]/3.2.6); otherwise a function wins against a
-    // template. Unknown: a tie, or not known. `T x(e);` has the functions that return a
-    // `T`, the explicit ones too, and the constructor wins a tie (CWG2327, as g++ and
-    // clang++ do).
-    enum class CopyRoute { Unknown, Constructor, Function };
-    CopyRoute constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
+    // against the conversion functions of `source` (`constructor_against_function`). `T x(e);`
+    // has the functions that return a `T`, the explicit ones too. Empty: not known.
+    std::optional<CopyRoute> constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
+    // The error for `T x = e;` with a constructor and a conversion function that tie.
+    void report_tied_conversion(const Class* cls, TypePtr source, const Node& e);
+    // `new T(e)`: does the conversion function of `e` win?
+    bool conversion_makes_the_object(const Class* cls, const std::vector<TypePtr>& types,
+                                     const std::vector<const Node*>& args) {
+        return types.size() == 1 && args.size() == 1 && args[0] && args[0]->kind != NodeKind::InitList
+            && constructor_against_conversion(cls, types[0], *args[0], ConvInit::Direct) == CopyRoute::Function;
+    }
 
     // Is the type that `t` declares, a type or a variable, known to be no reference?
     static bool declares_a_value(const Node* t);
@@ -7764,10 +7768,11 @@ private:
                     return expr;
                 }
             }
-            if (!allow_explicit
-                && constructor_against_conversion(dst_cls, self, operand ? *operand : src,
-                                                  ConvInit::Copy) == CopyRoute::Constructor) {
-                return expr;
+            if (!allow_explicit) {
+                const Node& e = operand ? *operand : src;
+                const auto route = constructor_against_conversion(dst_cls, self, e, ConvInit::Copy);
+                if (route == CopyRoute::Constructor) return expr;
+                if (route == CopyRoute::Tie) report_tied_conversion(dst_cls, self, e);
             }
             // Identity is the RETURN TYPE, not the spelling. #494: the
             // operator is written with whatever name is in scope at the

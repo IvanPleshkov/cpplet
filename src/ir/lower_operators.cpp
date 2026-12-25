@@ -4010,13 +4010,16 @@ bool Lowerer::decltype_declared_type_is_const(const Declaration& d) {
         || d.ast_node->children.empty() || !d.ast_node->children[0]) {
         return false;
     }
-    const Node* ty = d.ast_node->children[0].get();
+    return decltype_is_const(*d.ast_node->children[0], d.owning_scope ? d.owning_scope : current_scope_);
+}
+
+bool Lowerer::decltype_is_const(const Node& type, const Scope* scope) {
+    const Node* ty = &type;
     if (ty->kind == NodeKind::ReferenceType && !ty->children.empty()
         && ty->children[0]) {
         ty = ty->children[0].get();
     }
     if (ty->kind != NodeKind::DecltypeExpr) return false;
-    const Scope* scope = d.owning_scope ? d.owning_scope : current_scope_;
     NodePtr denoted = infer_decltype_type(*ty, st_, scope, &reg_);
     if (!denoted) return false;
     const Node* t = denoted.get();
@@ -4786,8 +4789,11 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             // (children[0], through one reference layer) decides, as a
             // declaration's does. `long d = static_cast<const Q&>(q);`
             // ran the non-const `operator int()` beside `operator
-            // long() const`.
-            return decl_ast_type_is_const(expr);
+            // long() const`. `static_cast<decltype(a)>(a)` has the type
+            // that the `decltype` denotes.
+            return decl_ast_type_is_const(expr)
+                || (!expr.children.empty() && expr.children[0]
+                    && decltype_is_const(*expr.children[0], current_scope_));
         default:
             return false;
     }

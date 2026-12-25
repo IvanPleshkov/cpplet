@@ -1,0 +1,11 @@
+// [over.match.copy], [over.match.best]: `M(const S&)` and `operator M() const` are equally good.
+struct M;
+struct S { operator M() const; };
+struct M { int n = 0; M() {} M(const S&) : n(2) {} };
+S::operator M() const { return M(); }
+int f(M m) { return m.n; }
+int main() {
+    const S s;
+    M m = s;
+    return f(s) + m.n;
+}
