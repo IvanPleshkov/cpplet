@@ -5890,7 +5890,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
         } else {
             emit_class_aggregate_assigns(block, elem_type->class_def,
                                           *lhs_prefix, elem_ast, nullptr,
-                                          false, array_storage_skips_nsdmi_);
+                                          false, array_storage_);
             return;
         }
     }
@@ -6011,7 +6011,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         || !innermost->class_def)
         return false;
     // An aggregate has no constructor to run, but where the storage build
-    // skips its default member initialisers (`array_storage_skips_nsdmi_`)
+    // skips its default member initialisers (`array_storage_`)
     // each element is initialised from `{}` like a written clause
     // ([dcl.init.aggr]/5.2). So is one whose empty list runs a constructor of a
     // member that no default constructor of the aggregate runs.
@@ -6020,7 +6020,8 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
                                       : empty_list_runs_ctor(innermost->class_def);
     if (!by_ctor && default_init) return false;
     if (!by_ctor
-        && !(array_storage_skips_nsdmi_ && innermost->class_def->nsdmi_ctor_owned)
+        && !(array_storage_ == NsdmiMode::CtorOwned && innermost->class_def->nsdmi_ctor_owned)
+        && !(array_storage_ == NsdmiMode::None && storage_applies_any_initializer(innermost))
         && !empty_list_builds_elements(innermost->class_def))
         return false;
     const Node& empty_init = synth_empty_init_list(src);
@@ -6550,8 +6551,7 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
     // #3173 — this declaration's storage build skips a
     // constructor-owned element class's default member initialisers
     // (`ctor_init_storage` below), so a braced element applies them.
-    const bool saved_skips = array_storage_skips_nsdmi_;
-    array_storage_skips_nsdmi_ = true;
+    const NsdmiMode outer_storage = std::exchange(array_storage_, NsdmiMode::CtorOwned);
     const std::size_t reached = emit_array_elements(
         *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
     // The elements the list leaves to `{}`, when they are aggregates: built
@@ -6562,7 +6562,7 @@ IrNodePtr Lowerer::build_array_list_init(Variable* v_ptr, const Node& init_list,
         innermost && innermost->kind == TypeKind::Struct && innermost->class_def
         && !empty_list_runs_ctor(innermost->class_def)
         && emit_array_default_ctors(*block, *make_var_ref(), v_ptr->type, reached, n);
-    array_storage_skips_nsdmi_ = saved_skips;
+    array_storage_ = outer_storage;
     // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
     // member by member (`P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}`)
     // has no constructor call to mark it complete, so the scope-exit

@@ -707,7 +707,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const std::size_t agg_first = into.children.size();
         const bool outer_unbuilt = std::exchange(base_elements_unbuilt_, true);
         const bool stored = emit_class_aggregate_assigns(into, base, *blv, list, nullptr, false,
-                                                         /*storage_skips_nsdmi=*/true);
+                                                         NsdmiMode::CtorOwned);
         base_elements_unbuilt_ = outer_unbuilt;
         if (!stored) {
             // (No constructor takes over what the elements could not.)
@@ -1968,16 +1968,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // (`member_nsdmi_mode`), which a brace list decomposing the
         // member never calls — `struct M { int a; T c = T(7); };` with
         // `P() : m{2} {}` left `m.c` unbuilt. The decomposition applies
-        // them itself then (`member_storage_skips_nsdmi`).
+        // them itself then (`member_storage`).
         const bool member_own_nsdmi =
             field_idx < cls->field_init_ast.size() && cls->field_init_ast[field_idx];
-        const bool member_storage_skips_nsdmi =
-            member_own_nsdmi ? cls->nsdmi_ctor_owned
-                             : (field_cls && member_storage_ctor_owned(field_cls));
+        const NsdmiMode member_storage = member_storage_mode(cls, field_idx, NsdmiMode::CtorOwned);
         const bool member_nsdmi_applied =
             !member_own_nsdmi
-            && !(member_storage_skips_nsdmi && field_cls
-                 && field_cls->nsdmi_ctor_owned);
+            && !(field_cls && own_initializer_left_out(field_cls, member_storage));
         // The list of an aggregate member is lowered like a default initializer
         // `= {…}`, one value built in place, where no storage build applied a
         // default initializer anywhere in the member.
@@ -2145,10 +2142,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // initialisers when the class's constructors own its
             // array members, or the member's own initializer is
             // replaced wholesale (`None`).
-            const bool saved_skips = array_storage_skips_nsdmi_;
-            array_storage_skips_nsdmi_ =
-                cls->array_field_owned_by_ctor(field_idx)
-                || (member_own_nsdmi && cls->nsdmi_ctor_owned);
+            const NsdmiMode outer_storage = std::exchange(array_storage_, member_storage);
             // `: m{1, 2, 3, 4}` for an `int m[2][2]` leaves out the braces of
             // its elements ([dcl.init.aggr]/16).
             std::size_t covered = 0;
@@ -2174,7 +2168,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 covered = emit_array_elements(*block, args_n, pos, *build_field_lvalue(),
                                               field_type, *c);
             }
-            array_storage_skips_nsdmi_ = saved_skips;
+            array_storage_ = outer_storage;
             if (covered < arr_len) {
                 auto lv = build_field_lvalue();
                 if (!emit_array_default_ctors(*block, *lv, field_type,
@@ -2265,7 +2259,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
                                                  member_nsdmi_applied,
-                                                 member_storage_skips_nsdmi)) {
+                                                 member_storage)) {
                     // C03 r2 — [except.ctor]/3: `: p{T(1), T(x)}` whose
                     // `T(x)` throws destroys `p.a` (the declaration's
                     // ladder, over the member's lvalue).
@@ -2628,7 +2622,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
                                                  member_nsdmi_applied,
-                                                 member_storage_skips_nsdmi)) {
+                                                 member_storage)) {
                     // C03 r2 — [except.ctor]/3, as for `: p{…}` above.
                     ladder_aggregate_init(*block, agg_first, nullptr, *c,
                                           /*element_marks=*/false, fa.get());

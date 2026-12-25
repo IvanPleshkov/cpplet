@@ -1,0 +1,36 @@
+// [dcl.init.aggr]/5 — a clause `{}` applies the default member initializers of
+// its element. Where the list replaces a member's own initializer
+// (`A0 f1[2] = { Q() }`), nothing has built the member before.
+int made = 0;
+int six() { ++made; return 6; }
+struct Q { int a, b = 6; };
+struct A0 { Q f0; };
+struct A1 { int f0; A0 f1[2] = { Q() }; A0 f2; };
+struct Z { A1 v[3]; Z() : v{87, {{}, Q()}} {} };
+struct Y { A1 v; Y() : v{87, {{}, Q()}} {} };
+struct D : A1 { D() : A1{87, {Q(), {}}} {} };
+struct E { int e; A0 g; int h = 4; };
+struct B1 { int f0; E f1[2] = { E() }; A0 f2; };
+struct X { B1 v; X() : v{7, {{1}, {1, {}, 2}}} {} };
+struct R { int a, b = six(); };                 // each initializer runs once
+struct R0 { R f0; };
+struct C1 { int f0; R0 f1[2] = { R() }; A0 f2; };
+struct W { C1 v; W() : v{7, {{}, {{1, 2}}}} {} };
+int main() {
+    Z z;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 2; ++j)
+            if (z.v[i].f1[j].f0.b != 6) return 50 + i * 2 + j;
+    if (z.v[0].f0 != 87 || z.v[1].f0 != 0 || z.v[2].f2.f0.b != 6) return 56;
+    Y y;
+    if (y.v.f1[0].f0.b != 6 || y.v.f1[1].f0.b != 6 || y.v.f1[0].f0.a != 0) return 57;
+    D d;
+    if (d.f1[0].f0.b != 6 || d.f1[1].f0.b != 6) return 58;
+    X x;
+    if (x.v.f1[0].e != 1 || x.v.f1[0].g.f0.b != 6 || x.v.f1[0].h != 4) return 59;
+    if (x.v.f1[1].e != 1 || x.v.f1[1].g.f0.b != 6 || x.v.f1[1].h != 2) return 60;
+    W w;
+    if (w.v.f1[0].f0.b != 6 || w.v.f1[1].f0.a != 1 || w.v.f1[1].f0.b != 2) return 61;
+    if (made != 1) return 62;
+    return 42;
+}

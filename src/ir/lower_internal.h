@@ -12,6 +12,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/callable_select.h"
 #include "ir/ir.h"
+#include "ir/object_init.h"
 #include "ir/result_lend.h"
 #include "ir/require_typed.h"
 #include "ir/use_units.h"
@@ -3972,16 +3973,26 @@ private:
     // #704 — `sibling_covered` (optional) reports whether every
     // sibling-reading NSDMI slot was supplied or re-emitted, which is
     // what licenses `ctor_init_storage` on the caller's VarDecl.
-    // #3173 — `storage_skips_nsdmi`: the storage build of the object
-    // being decomposed ran in a mode that skips the default member
-    // initialisers of an `nsdmi_ctor_owned` class (`CtorOwned`, or
-    // `None`), so no constructor of `cls` running here, the list must
-    // apply the ones it leaves out itself — see
-    // `emit_unsupplied_sibling_nsdmi`. Nested members inherit it through
-    // `member_storage_ctor_owned`, the interpreter's own rule.
+    // #3173 — `storage`: the mode the storage build of the object being
+    // decomposed ran in. `CtorOwned` skipped the default member initialisers
+    // of an `nsdmi_ctor_owned` class, `None` those of every class: no
+    // constructor of `cls` running here, the list must apply the ones it
+    // leaves out itself — see `emit_unsupplied_sibling_nsdmi`. Nested members
+    // have the mode of `member_storage_mode`, the interpreter's own rule.
     bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr,
                                       bool nsdmi_applied = false,
-                                      bool storage_skips_nsdmi = false);
+                                      NsdmiMode storage = NsdmiMode::Eager);
+    // The mode of member `fi` of an object of class `cls` whose storage was
+    // built in `mode`: a member whose own default member initializer was left
+    // out (`own_initializer_left_out`) is not built at all, so neither is
+    // anything inside it (`object_init::member_default`).
+    static bool own_initializer_left_out(const Class* cls, NsdmiMode mode) {
+        return mode == NsdmiMode::None || (mode == NsdmiMode::CtorOwned && cls->nsdmi_ctor_owned);
+    }
+    static NsdmiMode member_storage_mode(const Class* cls, std::size_t fi, NsdmiMode mode);
+    // Does an eager storage build of an object of type `t` apply a default
+    // member initializer?
+    static bool storage_applies_any_initializer(TypePtr t);
     // #3173 — the lowering face of `ir::member_ctor_owns_nsdmi`, the
     // interpreter's `member_nsdmi_mode` rule: a storage build that skips
     // the default member initialisers of a constructor-owned object
@@ -4005,10 +4016,9 @@ private:
     // default member initializer, withdrawn if the declaration's storage
     // build turns out to evaluate the initialisers itself.
     std::vector<const IrNode*>* aggr_nsdmi_emitted_ = nullptr;
-    // #3173 — `emit_array_assigns` decomposing a class element: the
-    // array's storage build skips its elements' default member
-    // initialisers when their class is constructor-owned.
-    bool array_storage_skips_nsdmi_ = false;
+    // #3173 — `emit_array_assigns` decomposing a class element: the mode
+    // the storage of the array's elements was built in.
+    NsdmiMode array_storage_ = NsdmiMode::Eager;
     // The elements stored are those of a base subobject (`: B{…}`): no default
     // constructor has built the bases that the clauses do not reach.
     bool base_elements_unbuilt_ = false;
@@ -4025,10 +4035,10 @@ private:
     // true for every slot the element loop already wrote.
     //
     // #3173 — a class-typed or array member the list leaves out is
-    // applied too, through `NsdmiInit`, when `storage_skips_nsdmi` says
-    // the storage build skipped it: nothing else would build it.
+    // applied too, through `NsdmiInit`, when the mode `storage` of the
+    // storage build skipped it: nothing else would build it.
     bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied, bool nsdmi_applied = false,
-                                       bool storage_skips_nsdmi = false);
+                                       NsdmiMode storage = NsdmiMode::Eager);
 
     // Retarget a member initializer that was lowered against the
     // synthetic receiver `self` so it reads through `base_lvalue`
