@@ -3328,6 +3328,9 @@ bool operand_is_type_dependent(const Node& n, int depth = 0,
     if (n.kind == NodeKind::NameRef && n.resolved_decl
         && n.resolved_decl->ast_node) {
         const Node& an = *n.resolved_decl->ast_node;
+        // A parameter whose type is substituted already (constraint.cpp `parameter_scope_of_atom`).
+        if (an.kind == NodeKind::ParamDecl && n.resolved_decl->synthesized_type
+            && !c6f4b_any_dependent(*n.resolved_decl->synthesized_type)) return false;
         if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl
              || an.kind == NodeKind::FieldDecl)
             && !an.children.empty() && an.children[0]
@@ -3468,11 +3471,33 @@ bool expr_is_dependent_in_pattern(const Node& n) {
     return operand_is_type_dependent(n);
 }
 
+// An operand of the expression `n` is a name that nothing declares outside: the parameter
+// `a` of `requires(T a) { requires __is_same(decltype(a), int); }`.
+static bool names_unpinned_object(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::NameRef: return !n.resolved_decl && !n.text.empty();
+    case NodeKind::MemberAccess:
+        return !n.children.empty() && n.children[0] && names_unpinned_object(*n.children[0]);
+    case NodeKind::CallExpr:   // the callee's name is `has_unpinned_named_call`'s
+        return !n.children.empty() && n.children[0]
+            && ((n.children[0]->kind == NodeKind::MemberAccess && names_unpinned_object(*n.children[0]))
+                || (n.children.size() > 1 && n.children[1] && names_unpinned_object(*n.children[1])));
+    case NodeKind::NamedCast: case NodeKind::CastExpr:
+        return n.children.size() > 1 && n.children[1] && names_unpinned_object(*n.children[1]);
+    case NodeKind::DecltypeExpr: case NodeKind::ParenExpr: case NodeKind::ArgList: case NodeKind::UnaryOp:
+    case NodeKind::PostfixUnaryOp: case NodeKind::BinaryOp: case NodeKind::SubscriptExpr:
+    case NodeKind::TernaryExpr: case NodeKind::CommaExpr:
+        return std::any_of(n.children.begin(), n.children.end(),
+                           [](const NodePtr& c) { return c && names_unpinned_object(*c); });
+    default: return false;
+    }
+}
+
 // w118 r2 (#2136) — see deduce.h.
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer) {
     if (!answer) return operand_is_type_dependent(decltype_expr)
-        || has_unpinned_named_call(decltype_expr);
+        || has_unpinned_named_call(decltype_expr) || names_unpinned_object(decltype_expr);
     // #2760 — the answer is still the bare NAME of a class template:
     // the operand names a variable declared with a placeholder for a
     // deduced class type (`B b(3);`, `std::vector v{1, 2, 3};`) read

@@ -4025,8 +4025,10 @@ const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& ma
 void pin_parameters(Node& n, const Scope& params) {
     if (n.kind == NodeKind::NameRef) {
         const auto* const hit = params.find_direct(n.text);
-        if (hit && (!n.resolved_decl || n.resolved_decl->ast_node == hit->front()->ast_node))
+        if (hit && (!n.resolved_decl || n.resolved_decl->ast_node == hit->front()->ast_node)) {
             n.resolved_decl = hit->front();
+            n.is_dependent = false;   // its type is the substituted one
+        }
     }
     for (const auto& c : n.children)
         if (c) pin_parameters(*c, params);
@@ -5000,11 +5002,80 @@ bool holds_noexcept_operator(const Node& n) {
 }
 }  // namespace
 
+// The scope of the requires-expression around `scope` that declares a name of `n` as its parameter.
+static const Scope* requirement_scope_named(const Node& n, const Scope* scope) {
+    if (n.kind == NodeKind::NameRef && !n.text.empty()) {
+        for (const Scope* s = scope; s && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent) {
+            const auto* const found = s->find_direct(n.text);
+            if (found && found->size() == 1 && found->front()->synthesized_type) return s;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        if (const Scope* s = requirement_scope_named(*c, scope)) return s;
+    }
+    return nullptr;
+}
+
+static void clear_dependence(Node& n) {
+    n.is_dependent = false;
+    for (const auto& c : n.children)
+        if (c) clear_dependence(*c);
+}
+
+// Replaces each `decltype(e)` in `n` whose `e` names a parameter of the template, or of the
+// requires-expression around the atom, by the type it denotes under the arguments: `substitute`
+// loses what such a name stands for. False when one of them denotes no type.
+static bool name_parameter_types(NodePtr& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                 SymbolTable& st, const Scope* scope, bool& changed) {
+    if (n->kind == NodeKind::RequiresExpr) return true;   // reads its operands in its own scope
+    if (n->kind != NodeKind::DecltypeExpr) {
+        for (auto& c : n->children)
+            if (c && !name_parameter_types(c, mapping, packs, st, scope, changed)) return false;
+        return true;
+    }
+    NodePtr type = param_decltype_through_mapping(*n, mapping, packs, st);
+    if (!type) {
+        const Scope* const params = parameter_scope_of_atom(*n, mapping, packs, st, scope);
+        const Scope* const required = requirement_scope_named(*n, scope);
+        if (params == scope && !required) return true;
+        SubstitutionResult sub = substitute(*n, mapping, packs, st.target_info());
+        if (!sub.ok || !sub.tree) return true;
+        if (params != scope) pin_parameters(*sub.tree, *params);
+        for (const Scope* s = required; s && s->ast_node && s->ast_node->kind == NodeKind::RequiresExpr; s = s->parent)
+            pin_parameters(*sub.tree, *s);
+        if (tree_has_dependent_name_ref(*sub.tree)) return true;
+        clear_dependence(*sub.tree);
+        if (type_provably_ill_formed(*sub.tree, st, params)) return false;
+        type = reduce_decltype_template_arg(*sub.tree, st, params);
+        if (!type) return true;
+    }
+    type->start_loc = n->start_loc;
+    type->end_loc = n->end_loc;
+    n = std::move(type);
+    return changed = true;
+}
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope) {
+    // `same<decltype(a), int>`, `Is<decltype(a)>::value`, `__is_same(decltype(a), int)`.
+    if ((expr.kind == NodeKind::TemplateId || expr.kind == NodeKind::QualifiedName
+         || expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp)
+        && !(expr.kind == NodeKind::BinaryOp && (expr.punct_id == PunctuatorId::LogicalAnd
+                                                 || expr.punct_id == PunctuatorId::LogicalOr))
+        && has_decltype(expr)) {
+        NodePtr named = deep_copy(expr);
+        bool changed = false;
+        if (!name_parameter_types(named, mapping, pack_mapping, st, scope, changed)) return {false, &expr, false};
+        if (changed) {
+            ConstraintResult r = evaluate_constraint(*named, mapping, pack_mapping, st, scope);
+            if (r.failed_at) r.failed_at = &expr;
+            return r;
+        }
+    }
     if (expr.kind == NodeKind::FoldExpr) {
         // Expand through the same pack substitution as an ordinary fold,
         // then evaluate its concept atoms and logical operators normally.

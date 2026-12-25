@@ -1,0 +1,73 @@
+// `decltype(e)` in a constraint, where `e` names a parameter of the template or of the
+// requires-expression around it: it denotes the type under the template arguments.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T, class U> struct is { static constexpr bool value = __is_same(T, U); };
+template <class T, class U> concept Same = same<T, U>;
+template <class T> T id(T);
+template <class T> T& lv();
+struct X { int m; const int c = 1; int f() const; long f(); int& operator[](int); X operator+(int); };
+
+// 1. the parameter of a requires-expression
+template <class T> concept V1 = requires(T a) { requires same<decltype(a), int>; };
+template <class T> concept V2 = requires(T a) { requires is<decltype(a + a), int>::value; };
+template <class T> concept V3 = requires(T a) { requires Same<decltype(id(a)), int>; };
+template <class T> concept V4 = requires(T a) { requires __is_same(decltype(a), int); };
+template <class T> concept V5 = requires(T a) { requires !same<decltype(a), int> && sizeof(decltype(a)) == 8; };
+// 2. of a function template: trailing requires-clauses, `auto`, members, generic lambdas
+template <class T> int trail(T a) requires same<decltype(a), int> { return 1; }
+template <class T> int trail(T a) { return 0; }
+template <class T> int call(T a) requires (is<decltype(id(a)), int>::value) { return 1; }
+template <class T> int call(T a) { return 0; }
+template <class T> int inner(T a) requires requires { requires Same<decltype(a + a), int>; } { return 1; }
+template <class T> int inner(T a) { return 0; }
+int abbreviated(auto a) requires __is_same(decltype(a), int) { return 1; }
+int abbreviated(auto a) { return 0; }
+template <class T> struct M {
+    int w(T a) requires same<decltype(a), int> { return 1; }
+    int w(T a) { return 0; }
+};
+// 3. `if constexpr`, a constant, `noexcept`
+template <class T> int branch(T a) { if constexpr (same<decltype(id(a)), int>) return 1; else return 0; }
+template <class T> int branch2(T a) { if constexpr (requires { requires same<decltype(a), int>; }) return 1; else return 0; }
+template <class T> int value(T a) { constexpr bool b = same<decltype(id(a)), int>; return b; }
+template <class T> int never(T a) noexcept(same<decltype(a), int>) { return 1; }
+// 4. the category of the operand
+template <class T> concept C1 = requires(T a) { requires same<decltype((a)), X&> && same<decltype(a.m), int> && same<decltype((a.m)), int&>; };
+template <class T> concept C2 = requires(T a) { requires same<decltype((a.c)), const int&> && same<decltype(a[0]), int&>; };
+template <class T> concept C3 = requires(const T& a) { requires same<decltype((a.m)), const int&> && same<decltype(a.f()), int>; };
+template <class T> concept C4 = requires(T& a) { requires same<decltype(a.f()), long> && same<decltype(a + 1), X> && same<decltype(&a), X*>; };
+template <class T> concept C5 = requires(T&& a) { requires same<decltype(a), X&&> && same<decltype(static_cast<const T&>(a)), const X&>; };
+template <class T> int cat(T* a) requires same<decltype(*a), X&> { return 1; }
+template <class T> int cat(T* a) { return 0; }
+template <class T> int cat2(const T a) requires same<decltype((a)), const X&> { return 1; }
+template <class T> int cat2(const T a) { return 0; }
+
+int main() {
+    if (!V1<int> || V1<long>) return 50;
+    if (!V2<int> || V2<long>) return 51;
+    if (!V3<int> || V3<long>) return 52;
+    if (!V4<int> || V4<long>) return 53;
+    if (V5<int> || !V5<long long>) return 54;
+    if (trail(1) != 1 || trail(1L) != 0) return 55;
+    if (call(1) != 1 || call(1L) != 0) return 56;
+    if (inner(1) != 1 || inner(1L) != 0) return 57;
+    if (abbreviated(1) != 1 || abbreviated(1L) != 0) return 58;
+    if (M<int>{}.w(1) != 1 || M<long>{}.w(1) != 0) return 59;
+    auto l = []<class T>(T a) { return requires { requires same<decltype(a), int>; }; };
+    if (!l(1) || l(1L)) return 60;
+    if (branch(1) != 1 || branch(1L) != 0) return 61;
+    if (branch2(1) != 1 || branch2(1L) != 0) return 62;
+    if (value(1) != 1 || value(1L) != 0) return 63;
+    if (!noexcept(never(1)) || noexcept(never(1L))) return 64;
+    if (!C1<X>) return 65;
+    if (!C2<X>) return 66;
+    if (!C3<X>) return 67;
+    if (!C4<X>) return 68;
+    if (!C5<X>) return 69;
+    X x{1};
+    int i = 0;
+    if (cat(&x) != 1 || cat(&i) != 0) return 70;
+    if (cat2(x) != 1 || cat2(1) != 0) return 71;
+    return 42;
+}
