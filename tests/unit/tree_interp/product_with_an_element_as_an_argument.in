@@ -1,0 +1,51 @@
+// `one(n * a[1])` is a call with a product: only a group that is known to be a parameter list
+// declares `n* a[1]` ([dcl.ambig.res]).
+int two(int a, int b) { return a * 10 + b; }
+int one(int a) { return a; }
+bool both(bool a, bool b) { return a && b; }
+int g = 2;
+int w[3] = {3, 2, 1};
+namespace n { int q = 3; int w[2] = {4, 5}; }
+struct K {
+    int v;
+    int m[2] = {6, 7};
+    K(int a, int b = 0) : v(a * 3 + b) {}
+    int f(int a) { return one(a * m[1]); }
+};
+struct S { int v; };
+template <class T> int in_template(T a) { T b[2] = {5, 6}; return one(a * b[1]) + two(a * b[0], a & b[1]); }
+int first(S* p[2]) { return p[1]->v; }
+int second(int k, S* p[2]) { return p[0]->v + k; }
+struct C { int r; C(S* p[2]) : r(p[1]->v) {} };
+int (*pointer)(S* p[2]) = first;
+int main() {
+    int p[4] = {4, 3, 2, 1}, h[2][2] = {{1, 2}, {3, 4}}, a = 7, b = 5, i = 1;
+    int* pp[2] = {p, p + 1};
+    if (one(g * p[1]) != 6) return 50;
+    if (two(1, a * p[i]) != 31) return 51;
+    if (two(a * p[1], b) != 215) return 52;
+    if (two(a * p[1], b * p[2]) != 220) return 53;
+    if (one(a * h[1][0]) != 21) return 54;
+    if (two(1, g * p[1] > *(int*)pp[1]) != 11) return 55;
+    if (!both(a & p[1], b && p[2])) return 56;
+    if (one(n::q * n::w[1]) != 15) return 57;
+    if ((g * w[1]) != 4) return 58;
+    K k(g * p[1]);
+    if (k.v != 18) return 59;
+    if (K(g * p[1], g * p[2]).v != 22) return 60;
+    if (k.f(2) != 14) return 61;
+    if (in_template(7) != 42 + 356) return 62;
+    int x(a * p[1]);
+    if (x != 21) return 63;
+    for (; g * p[1];) { x = 1; break; }
+    if (x != 1) return 64;
+    switch (g * p[1]) { case 6: break; default: return 65; }
+    // Still parameters.
+    S s{1}, t{2};
+    S* q[2] = {&s, &t};
+    if (first(q) != 2 || second(4, q) != 5) return 66;
+    if (C(q).r != 2 || pointer(q) != 2) return 67;
+    if ([](S* p[2]) { return p[1]->v; }(q) != 2) return 68;
+    for (S* z[2] = {&t, &s};;) { if (z[1]->v != 1) return 69; break; }
+    return 42;
+}

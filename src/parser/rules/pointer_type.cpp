@@ -757,7 +757,16 @@ public:
             // `int* aop[N];` — array of pointers. Fold pointer-type
             // first so the trailing brackets pair with the resulting
             // PointerType element via array-type next pass.
-            right_ok = !operand_follows_declarator_shape(p, i);
+            // `f(n * a[1])`: with a bound, and in a group that nothing
+            // proves a parameter list (`is_pack`), the name before the
+            // `*` is a factor, unless an initializer or the `;` of a
+            // header's first part follows.
+            const Node* tail = peek(p, i, 4);
+            const bool factor = t->kind == NodeKind::NameRef
+                && p.kind == NodeKind::ParenGroup && !p.is_pack && !term->children.empty()
+                && !is_punct(tail, PunctuatorId::Assign)
+                && !(is_punct(tail, PunctuatorId::Semicolon) && !peek_prev_alive(p, i));
+            right_ok = !factor && !operand_follows_declarator_shape(p, i);
         } else if (!term && p.kind == NodeKind::ParenGroup) {
             // Inside a ParenGroup with no following terminator we
             // could be at the end of a single-param declarator (e.g.
