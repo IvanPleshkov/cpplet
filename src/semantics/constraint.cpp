@@ -1661,6 +1661,11 @@ void make_qualifying_classes(const Node& name, SymbolTable& st, const Scope* sco
     for (std::size_t i = 0; i + 1 < name.children.size(); ++i) {
         const Node* const q = name.children[i].get();
         if (!q) continue;
+        // `I::m` with `using I = V<int>::it;`: `it` is a member of the instance `V<int>`.
+        if (i == 0 && q->kind == NodeKind::NameRef) {
+            const Node* const of = peel_type_alias_chain(q, st, scope, registry);
+            if (of && of != q && of->kind == NodeKind::QualifiedName) make_qualifying_classes(*of, st, scope, classes);
+        }
         make_qualifying_classes(*q, st, scope, classes);
         if (q->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*q)
             || class_instance_for_type(*q, st, scope, registry)) continue;

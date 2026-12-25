@@ -8845,7 +8845,14 @@ bool signature_type_prunes(const Node& t,
                     if (!of) return false;
                 }
                 const Node* const cls = peel_type_alias_chain(of.get(), st, scope, st.instance_registry());
-                if (!cls || (cls == of.get() && t.children.size() > 2)) return false;
+                if (!cls) return false;
+                if (cls == of.get() && t.children.size() > 2) {
+                    // Of a class that is not made yet, or a class itself: the whole name tells.
+                    const SubstitutionResult whole = substitute(t, mapping, pack_mapping, st.target_info());
+                    return whole.ok && whole.tree
+                        && member_named(*whole.tree, wanted, st, scope, g_substitution_scope, /*make_classes=*/true)
+                               == MemberAnswer::No;
+                }
                 Node member;
                 member.kind = NodeKind::QualifiedName;
                 member.children.push_back(deep_copy(*cls));

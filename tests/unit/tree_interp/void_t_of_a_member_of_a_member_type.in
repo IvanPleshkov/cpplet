@@ -1,0 +1,41 @@
+// The detection idiom: `vt<typename T::c>` is no type when `T` has no `c`,
+// also where `T` is a class inside an instance, named through an alias, and
+// `typename T::cat::in` is none when `T::cat` is `int` or has no `in`
+// ([temp.deduct.general]/11).
+template <class...> using vt = void;
+
+template <class T, class = void> struct HasC { static constexpr bool v = false; };
+template <class T> struct HasC<T, vt<typename T::c>> { static constexpr bool v = true; };
+template <class T, class = void> struct HasIn { static constexpr bool v = false; };
+template <class T> struct HasIn<T, vt<typename T::cat::in>> { static constexpr bool v = true; };
+template <class T, class = void> constexpr bool has_in = false;
+template <class T> constexpr bool has_in<T, vt<typename T::cat::in*>> = true;
+
+template <class T, class U> struct V {
+    struct it { using a = int; };
+    struct ct { using c = int; };
+};
+using It = V<int, int>::it;
+using Ct = V<int, long>::ct;
+namespace n {
+template <class T> struct W { class it { public: using a = T; }; };
+}
+using Nt = n::W<int>::it;
+
+struct With { using in = char; };
+struct Without {};
+template <class T> struct K { using cat = T; };
+template <class T> struct Nested { struct cat {}; };
+template <class T> struct NestedWith { struct cat { using in = T; }; };
+template <class T> struct Derived : K<T> {};
+
+int main() {
+    if (HasC<It>::v || !HasC<Ct>::v || HasC<Nt>::v) return 50;
+    if (HasC<V<char, int>::it>::v || !HasC<V<char, int>::ct>::v) return 51;
+    if (HasIn<K<int>>::v || HasIn<K<int*>>::v || HasIn<K<Without>>::v) return 52;
+    if (!HasIn<K<With>>::v) return 53;
+    if (HasIn<Nested<int>>::v || !HasIn<NestedWith<int>>::v) return 54;
+    if (HasIn<Derived<int>>::v || !HasIn<Derived<With>>::v) return 55;
+    if (has_in<K<char>> || !has_in<K<With>>) return 56;
+    return 42;
+}
