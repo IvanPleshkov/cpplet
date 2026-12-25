@@ -2470,33 +2470,41 @@ const Declaration* pinned_class_template(const Node& tid) {
     return d;
 }
 
-// `Al<int>::M` for a class, an enumeration or a class template `M` of the body that
-// the arguments select: an entity of its own, no alias of one.
-bool names_type_of_instance(const Node& path, SymbolTable& st) {
+// `M` of `Al<int>::M`, a class, an enumeration or a class template of the body that
+// the arguments select: an entity of its own, no alias of one. Null for anything else.
+const Declaration* type_of_instance(const Node& path, SymbolTable& st) {
     const Declaration* cls = nullptr;
     for (const auto& c : path.children) {
-        if (!c) return false;
-        if (!cls && c->kind == NodeKind::TemplateId) {
-            const Declaration* const primary = pinned_class_template(*c);
-            if (!primary) return false;
-            const SpecMatch m = select_specialization_for_template_id(st, *primary, *c);
-            if (m.undecided || m.constraint_undecided || m.ambiguous || m.needs_enclosing) return false;
+        if (!c) return nullptr;
+        const Node* id = c.get();
+        for (int hop = 0; hop < 16 && !cls && id && id->kind == NodeKind::NameRef; ++hop)
+            id = canonical::peel_alias_target(*id);
+        if (!cls && id && id->kind == NodeKind::TemplateId) {
+            const Declaration* const primary = pinned_class_template(*id);
+            if (!primary) return nullptr;
+            const SpecMatch m = select_specialization_for_template_id(st, *primary, *id);
+            if (m.undecided || m.constraint_undecided || m.ambiguous || m.needs_enclosing) return nullptr;
             cls = m.spec ? m.spec : primary;
             continue;
         }
-        if (c->kind != NodeKind::NameRef) return false;
+        if (c->kind != NodeKind::NameRef) return nullptr;
         if (!cls) continue;   // a namespace in front of the template
         const Scope* const scope = class_scope_of(*cls);
         const auto* const named = scope ? scope->find_direct(c->text) : nullptr;
-        if (!named || named->empty()) return false;
+        if (!named || named->empty()) return nullptr;
         const bool last = &c == &path.children.back();
         for (const Declaration* d : *named)
             if (!d || !d->ast_node || (d->ast_node->kind != NodeKind::ClassDecl
                                        && d->ast_node->kind != NodeKind::EnumDecl)
-                || (d->is_template && !last)) return false;
+                || (d->is_template && !last)) return nullptr;
         cls = named->front();
+        if (last) return cls;
     }
-    return cls != nullptr;
+    return nullptr;
+}
+
+bool names_type_of_instance(const Node& path, SymbolTable& st) {
+    return type_of_instance(path, st) != nullptr;
 }
 
 void collect_member_class_specs(const Node& n,
@@ -4220,6 +4228,70 @@ struct Request {
     int spec_waited_at = -1;
 };
 
+using TemplatesByName = std::unordered_map<std::string_view, const Node*>;
+
+// The class template `S` that the path `Q<char>::S` names, when the bare name finds
+// that of another class in `templates`, or in `local` first; null otherwise.
+const Node* member_template_of(const Node& path, const TemplatesByName& templates,
+                               const TemplatesByName* local, SymbolTable& st) {
+    if (path.kind != NodeKind::QualifiedName || path.children.size() < 2 || !path.children.back()
+        || path.children.back()->kind != NodeKind::NameRef) return nullptr;
+    const std::string_view name = path.children.back()->text;
+    const Node* by_name = nullptr;
+    if (const auto it = templates.find(name); it != templates.end()) by_name = it->second;
+    if (local)
+        if (const auto it = local->find(name); it != local->end()) by_name = it->second;
+    if (!by_name) return nullptr;
+    const Declaration* const named = type_of_instance(path, st);
+    const Node* const own = named && !named->is_specialization ? named->template_decl_node : nullptr;
+    // The copy in an instance of `Q` has the place of its pattern.
+    return own && (own->start_loc.line != by_name->start_loc.line
+                   || own->start_loc.column != by_name->start_loc.column) ? own : nullptr;
+}
+
+// The same for `S<int>` at `i` of the path `Q<char>::S<int>::t`.
+const Node* member_template_at(const Node& path, std::size_t i, const TemplatesByName& templates,
+                               const TemplatesByName* local, SymbolTable& st) {
+    const Node* const id = path.children[i].get();
+    if (path.kind != NodeKind::QualifiedName || i == 0 || !id || id->kind != NodeKind::TemplateId
+        || id->children.size() < 2 || !id->children[0] || !id->children[1]
+        || id->children[0]->kind != NodeKind::NameRef) return nullptr;
+    Node head;
+    head.kind = NodeKind::QualifiedName;
+    for (std::size_t k = 0; k < i; ++k) {
+        if (!path.children[k]) return nullptr;
+        head.children.push_back(deep_copy(*path.children[k]));
+    }
+    head.children.push_back(deep_copy(*id->children[0]));
+    return member_template_of(head, templates, local, st);
+}
+
+// Gives that `S<int>` the default arguments of its template `own`, which may name
+// the parameters of the class before it.
+void fill_defaults_in_path(const Node& path, std::size_t i, const Node& own, SymbolTable& st) {
+    const Node& part = *path.children[i];
+    if (is_default_filled(part)) return;
+    auto id = std::make_unique<Node>();
+    id->kind = NodeKind::TemplateId;
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::QualifiedName;
+    for (std::size_t k = 0; k < i; ++k) head->children.push_back(deep_copy(*path.children[k]));
+    head->children.push_back(deep_copy(*part.children[0]));
+    id->children.push_back(std::move(head));
+    id->children.push_back(deep_copy(*part.children[1]));
+    DefaultFillScratch scratch{id.get()};
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    if (!build_mapping(own, *id, mapping, packs, st)) return;
+    Node& args = const_cast<Node&>(*part.children[1]);
+    auto& filled = id->children[1]->children;
+    for (std::size_t k = args.children.size(); k < filled.size(); ++k) {
+        args.children.push_back(std::move(filled[k]));
+        args.live_ticket_.edited();
+    }
+    default_filled_tids().insert(NodeKey{&part});
+}
+
 // #845 — make instance-registry keys independent of default-fill
 // TIMING. `build_mapping` fills a use-site TemplateId's own missing
 // defaults exactly once (CB-120), but a NESTED user-written TID inside
@@ -4248,17 +4320,27 @@ struct Request {
 void prefill_nested_arg_defaults(
     const Node& n,
     const std::unordered_map<std::string_view, const Node*>& templates,
-    SymbolTable& st) {
-    for (const auto& c : n.children) {
-        if (c) prefill_nested_arg_defaults(*c, templates, st);
+    SymbolTable& st, bool in_path = false) {
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* c = n.children[i].get();
+        if (!c) continue;
+        const Node* const own = member_template_at(n, i, templates, nullptr, st);
+        prefill_nested_arg_defaults(*c, templates, st, own != nullptr);
+        if (own) fill_defaults_in_path(n, i, *own, st);
     }
-    if (n.kind != NodeKind::TemplateId) return;
+    if (n.kind != NodeKind::TemplateId || in_path) return;
     if (n.children.empty() || !n.children[0]) return;
     const Node* head = n.children[0].get();
     if (head->kind == NodeKind::QualifiedName && !head->children.empty()) {
         head = head->children.back().get();
     }
     if (!head || head->kind != NodeKind::NameRef) return;
+    if (const Node* own = member_template_of(*n.children[0], templates, nullptr, st)) {
+        SubstitutionMap mapping;
+        SubstitutionPackMap packs;
+        build_mapping(*own, n, mapping, packs, st);
+        return;
+    }
     auto it = templates.find(head->text);
     if (it == templates.end() || !it->second) return;
     if (head->resolved_decl && head->resolved_decl->ast_node) {
@@ -5315,6 +5397,10 @@ void scan_for_requests(const Node& n,
                 if (const Node* owned = pinned_class_template(n, nm)) {
                     chosen = owned;
                 }
+                // `S` of `Q<char>::S<int>`, by the body of `Q` that the
+                // arguments select: another class may have an `S` as well.
+                if (const Node* own = member_template_of(*n.children[0], templates, nullptr, st))
+                    chosen = own;
                 // #1347 — the same rule one scope out: a TU-LOCAL
                 // (unnamed-namespace) class template is invisible to
                 // both the namespace picker and the class-owner pin.
@@ -5677,7 +5763,12 @@ void scan_for_requests(const Node& n,
     // request and stamp it with `outer_use_site = OuterTID` so
     // the queue loop can find the materialised outer instance
     // and propagate its args into the inner mapping.
-    for (const auto& c : n.children) {
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* c = n.children[i].get();
+        if (const Node* own = member_template_at(n, i, templates, local_templates, st)) {
+            fill_defaults_in_path(n, i, *own, st);
+            c = c->children[1].get();
+        }
         scan_for_requests(*c, templates, depth, queue, st,
                            alias_templates, expanded_storage,
                            alias_depth, local_templates,

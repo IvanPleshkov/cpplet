@@ -1,0 +1,36 @@
+// `S` of `Q<char>::S<int>` is looked up in `Q<char>` ([basic.lookup.qual]): its default
+// arguments are not those of an `S` in another class, nor of an `S` at namespace scope.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class O> struct R {
+    template <class X, class Y = O*> struct S { using t = Y; static int f() { return 1; } };
+};
+template <class P> struct Q {
+    template <class X, class Y = P> struct S {
+        using t = Y;
+        Y y;
+        typename R<X*>::template S<Y>::t of_r;
+        static int f() { return sizeof(Y); }
+    };
+};
+template <class X, class Y = long> struct T3 { using t = X; };
+template <class P> struct Q3 { template <class X, class Y = P, class Z = X> struct T3 { using t = Y; using u = Z; }; };
+
+template <class O> struct Whole { template <class X, class Y = O> struct M { static constexpr int v = 1; }; };
+template <> struct Whole<char> { template <class X, class Y = long, class Z = X> struct M { using t = Y; using u = Z; }; };
+
+template <class P, class O> struct Two { template <class X, class Y = P> struct N { using t = Y; }; };
+template <class O, class P> struct Two<P, O*> { template <class X, class Y = P> struct N { using t = Y; using u = O; }; };
+
+int main() {
+    if (!Same<Q<char>::S<int>::t, char>::v || !Same<R<char>::S<int>::t, char*>::v) return 50;
+    if (Q<char>::S<int>::f() != 1 || R<int>::S<int>::f() != 1 || Q<short>::S<int, long long>::f() != 8) return 51;
+    Q<char>::S<int> a;
+    if (sizeof(a.y) != 1 || sizeof(a.of_r) != sizeof(int**)) return 52;
+    if (!Same<Q3<char>::T3<int>::t, char>::v || !Same<Q3<char>::T3<int>::u, int>::v || !Same<T3<int>::t, int>::v) return 53;
+    if (!Same<Whole<char>::M<int>::t, long>::v || !Same<Whole<char>::M<int>::u, int>::v || Whole<int>::M<int>::v != 1) return 54;
+    if (!Same<Two<int, char*>::N<long>::t, int>::v || !Same<Two<int, char*>::N<long>::u, char>::v) return 55;
+    if (!Same<Two<int, char>::N<long>::t, int>::v) return 56;
+    return 42;
+}
