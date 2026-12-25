@@ -963,6 +963,11 @@ const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
                             const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope);
 
+// The member that `V<int>::m`, or `VI::m` with `using VI = V<int>;`, names in the instance, where
+// a pin set before the instance was made is the member of the template. Null for any other name;
+// while there is no instance, null or the member of the template.
+const Declaration* member_in_instance(const Node& name, SymbolTable& st, const Scope* scope);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,

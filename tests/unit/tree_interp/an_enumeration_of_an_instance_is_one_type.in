@@ -1,0 +1,95 @@
+// An enumeration of a class template is a member of the instance: `V<int>::E` and, through
+// `using VI = V<int>;`, `VI::E` are one type and `V<int>::e` is a value of it, whatever was
+// named first and however deep the class is nested; `VI::e` has the value of the instance.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class T> struct V {
+    enum E { e = sizeof(T) };
+    enum class S : T { s = 3 };
+    enum { u = sizeof(T) + 2 };
+    struct N { enum E { e = sizeof(T) + 1 }; };
+};
+using VI = V<int>;
+using VC = V<char>;
+using NI = V<int>::N;
+template <int I> struct Z { static constexpr int v = I; };
+
+int by_value(VI::E) { return 1; }
+int by_value(int) { return 2; }
+int nested(VI::N::E) { return 1; }
+int scoped(VI::S) { return 1; }
+int scoped(...) { return 2; }
+int of_two(V<int>::E) { return 1; }
+int of_two(V<long>::E) { return 2; }
+int pointer(VI::E*) { return 1; }
+int pointer(const void*) { return 2; }
+template <class X> int same(X, X) { return 1; }
+int same(...) { return 2; }
+VI::E result() { return V<int>::e; }
+
+struct Holder {
+    VI::E e;
+    int k = VC::e + 8;
+    static constexpr int c = VI::e;
+    int f(VI::N::E) { return 1; }
+};
+
+constexpr int global_constant = VC::e;
+int global = VC::e + 1;
+int defaulted(int n = VI::e) { return n; }
+
+template <class X> int in_a_template() {
+    using W = V<X>;
+    typename V<X>::E x = V<X>::e;
+    switch (x) { case V<X>::e: return W::e + Z<W::e>::v; default: return 0; }
+}
+
+static_assert(VI::e == 4 && VC::e == 1 && VI::N::e == 5 && VI::u == 6);
+
+int main() {
+    // as an argument
+    if (by_value(V<int>::e) != 1) return 50;
+    if (by_value(VI::e) != 1) return 51;
+    if (nested(V<int>::N::e) != 1) return 52;
+    if (nested(NI::e) != 1) return 53;
+    if (scoped(V<int>::S::s) != 1) return 54;
+    if (scoped(VI::S::s) != 1) return 55;
+    if (of_two(VI::e) != 1) return 56;
+    if (of_two(V<long>::e) != 2) return 57;
+    if (same(V<int>::e, VI::e) != 1) return 58;
+    if (same(V<int>::e, V<long>::e) != 2) return 59;
+    // of an object, a pointer, a result, a member
+    V<int>::E x = VI::e;
+    if (pointer(&x) != 1) return 60;
+    V<int>::S s = VI::S::s;
+    if (scoped(s) != 1) return 61;
+    auto r = result();
+    auto y = V<int>::e;
+    if (by_value(r) != 1 || by_value(y) != 1) return 62;
+    Holder h{V<int>::e};
+    if (h.f(V<int>::N::e) != 1) return 63;
+    if (!Same<decltype(V<int>::e), VI::E>::v) return 64;
+    if (Same<decltype(V<int>::e), V<long>::E>::v) return 65;
+    // the value is the one of the instance
+    if (VI::e != 4) return 70;
+    if (VC::e != 1) return 71;
+    if (VI::N::e != 5) return 72;
+    if (VI::u != 6) return 73;
+    if (Z<VI::e>::v != 4) return 74;
+    if (Z<VI::N::e>::v != 5) return 75;
+    if (!Same<Z<VC::e>, Z<1>>::v) return 76;
+    if (global_constant != 1) return 77;
+    if (global != 2) return 78;
+    if (h.k != 9 || Holder::c != 4) return 79;
+    if (defaulted() != 4) return 80;
+    if (in_a_template<int>() != 8) return 81;
+    if (in_a_template<char>() != 2) return 82;
+    auto l = [] { return VI::e + 1; };
+    if (l() != 5) return 83;
+    switch (4) { case VI::e: break; default: return 84; }
+    if constexpr (VC::e != 1) return 85;
+    int a[VI::e];
+    if (sizeof a != 4 * sizeof(int)) return 86;
+    return 42;
+}

@@ -5617,6 +5617,11 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     if (!d) return mark_overload_set(placeholder(n, "qualified-name: unresolved"),
                                      qualified_function_candidates(n, nullptr));
     if (d->kind == DeclKind::Enumerator) {
+        // `VI::e` with `using VI = V<int>;`: the pin set before there was `V<int>` is the enumerator
+        // of the template, whose value may depend on its parameters.
+        if (declared_in_template(*d))
+            if (const Declaration* const own = member_in_instance(n, st_, nullptr); own && own->kind == DeclKind::Enumerator)
+                d = own;
         return enumerator_constant(*d, n);
     }
     if (d->kind == DeclKind::Variable) {

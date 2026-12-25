@@ -6969,6 +6969,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             if (!d && !expr.children.empty() && expr.children.back()) {
                 d = expr.children.back()->resolved_decl;
             }
+            // `V<int>::e`, named before there was `V<int>`: its pin is the enumerator of the
+            // template, and the enumeration of the instance is another type.
+            if (d && d->kind == DeclKind::Enumerator && declared_in_template(*d) && !tree_has_dependent_name_ref(expr))
+                if (const Declaration* const own = member_in_instance(expr, st, scope); own && own->kind == DeclKind::Enumerator)
+                    d = own;
             if (d) {
                 if (const Node* t = type_slot_of(*d)) {
                     NodePtr ty = deep_copy(*t);

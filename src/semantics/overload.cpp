@@ -14286,25 +14286,30 @@ const Node* verdict_class_body(const Declaration& cls) {
 
 }  // namespace
 
+// `V<int>::N`, and `VI::N` with `using VI = V<int>;`, as it is asked for in the instance: where
+// it was named before the instance was made, its pin is the member of the template. Null for any
+// other name.
+static NodePtr member_asked_in_instance(const Node& name) {
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2) return nullptr;
+    const Node* of = name.children[0].get();
+    for (int hop = 0; hop < 16 && of && of->kind == NodeKind::NameRef; ++hop)
+        of = canonical::peel_alias_target(*of);
+    if (!of || of->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*of)) return nullptr;
+    NodePtr whole = deep_copy(name);
+    whole->children[0] = deep_copy(*of);
+    whole->resolved_decl = nullptr;
+    for (std::size_t i = 1; i < whole->children.size(); ++i)
+        if (whole->children[i]) whole->children[i]->resolved_decl = nullptr;
+    return whole;
+}
+
 // Declared in overload.h (#2902).
 const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry) {
     const Declaration* found = class_decl_for_type(type, st, scope, registry);
     if (found && !found->template_decl_node) {
-        // `V<int>::N`, and `VI::N` with `using VI = V<int>;`, named before the instance was
-        // made: the pin is the member of the template.
-        if (type.kind != NodeKind::QualifiedName || type.children.size() < 2
-            || !StructuralTypeIdentity::decl_in_template(*found)) return found;
-        const Node* of = type.children[0].get();
-        for (int hop = 0; hop < 16 && of && of->kind == NodeKind::NameRef; ++hop)
-            of = canonical::peel_alias_target(*of);
-        if (!of || of->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*of)) return found;
-        const NodePtr whole = deep_copy(type);
-        whole->children[0] = deep_copy(*of);
-        whole->resolved_decl = nullptr;
-        for (std::size_t i = 1; i < whole->children.size(); ++i)
-            if (whole->children[i]) whole->children[i]->resolved_decl = nullptr;
-        const Declaration* const own = class_decl_for_type(*whole, st, scope, registry);
+        const NodePtr whole = StructuralTypeIdentity::decl_in_template(*found) ? member_asked_in_instance(type) : nullptr;
+        const Declaration* const own = whole ? class_decl_for_type(*whole, st, scope, registry) : nullptr;
         return own && !own->template_decl_node ? own : found;
     }
     // An alias-template id (`ANC<int>` for `template<class T> using ANC =
@@ -20111,7 +20116,11 @@ static const Declaration* enum_decl_of_type_node(const Node* probe,
             // (`enum E : T` of `H<long>`); ordinary lookup cannot walk a
             // template-id component.
             found = resolve_qname_member(*probe, st, scope);
+            if (!found) found = member_in_instance(*probe, st, scope);
             if (!found || !found->ast_node) return nullptr;
+        } else if (const Declaration* const own = member_in_instance(*probe, st, scope)) {   // `VI::N::E`
+            found = own;
+            if (!found->ast_node) return nullptr;
         } else {
             std::vector<std::string_view> path;
             if (probe->kind == NodeKind::NameRef) {
@@ -20139,7 +20148,11 @@ static const Declaration* enum_decl_of_type_node(const Node* probe,
             }
             if (!found) return nullptr;
         }
-        if (found->ast_node->kind == NodeKind::EnumDecl) return found;
+        if (found->ast_node->kind == NodeKind::EnumDecl) {
+            const Declaration* const own = StructuralTypeIdentity::decl_in_template(*found)
+                ? member_in_instance(*probe, st, scope) : nullptr;
+            return own && own->ast_node && own->ast_node->kind == NodeKind::EnumDecl ? own : found;
+        }
         if (found->kind != DeclKind::Type) return nullptr;
         const Node* tgt = ast_helpers::alias_target_of(*found->ast_node);
         if (!tgt) return nullptr;
@@ -20148,6 +20161,32 @@ static const Declaration* enum_decl_of_type_node(const Node* probe,
     }
     return nullptr;
 }
+
+}  // namespace
+
+// See overload.h.
+const Declaration* member_in_instance(const Node& name, SymbolTable& st, const Scope* scope) {
+    const NodePtr whole = member_asked_in_instance(name);
+    if (!whole) return nullptr;
+    if (const Declaration* const type = resolve_qname_member(*whole, st, scope)) return type;
+    // A member of a class in the instance, or an enumerator.
+    const Node* const leaf = whole->children.back().get();
+    if (!leaf || leaf->kind != NodeKind::NameRef) return nullptr;
+    const std::string_view text = leaf->text;
+    whole->children.pop_back();
+    const NodePtr owner = whole->children.size() > 1 ? deep_copy(*whole) : deep_copy(*whole->children[0]);
+    const Declaration* of = class_instance_for_type(*owner, st, scope, st.instance_registry());
+    if (!of) of = enum_decl_of_type_node(owner.get(), false, st, scope);
+    const Scope* in = of ? of->introduced_scope : nullptr;
+    if (in && in->kind == ScopeKind::TemplateParams) {
+        for (const Scope* const c : in->children)
+            if (c && c->kind == ScopeKind::Class) { in = c; break; }
+    }
+    const auto* const found = in ? in->find_direct(text) : nullptr;
+    return found && found->size() == 1 ? found->front() : nullptr;
+}
+
+namespace {
 
 // c2-r2 — true when `expr`'s type is provably an ENUMERATION (seen
 // through references and cv): the one class-or-enumeration operand
