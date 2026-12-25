@@ -9208,6 +9208,10 @@ private:
     // leaves its suspensions to the enclosing one; how the temporaries of each
     // full-expression of the body end; whether the body asks for one.
     std::string_view suspend_group_;
+    // The unwind cleanup of the array that the statement's initialization
+    // store builds in the coroutine frame (`lower_init_store`), which
+    // `lower_expr_stmt` puts around the full-expression.
+    IrNodePtr built_array_ends_;
     const Node* unsplit_stmt_ = nullptr;
     std::unordered_map<std::string_view, IrNodePtr> suspend_ends_;
     bool suspend_marks_ = false;

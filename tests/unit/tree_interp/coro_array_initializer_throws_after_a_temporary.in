@@ -1,0 +1,89 @@
+// An array of a coroutine lives in its frame. When the initializer of one element throws, the
+// temporaries of the initializers end first and then the elements that were made, as they do
+// for an array of an ordinary function: as g++ and clang++ do it (g++ ends a finished row twice).
+#include <coroutine>
+#include <initializer_list>
+
+struct E {};
+int due = 0;
+struct Log {
+    int at[64];
+    int n = 0;
+    void put(int v) { if (n < 64) at[n++] = v; }
+    bool is(std::initializer_list<int> l) {
+        bool same = n == static_cast<int>(l.size());
+        int i = 0;
+        for (int v : l) same = same && i < n && at[i] == v, ++i;
+        n = 0;
+        return same;
+    }
+} lg;
+struct S {
+    int k;
+    S(int k) : k(k) { if (due && --due == 0) throw E{}; lg.put(k); }
+    S(const S&) = delete;
+    ~S() { lg.put(-k); }
+};
+struct W {
+    S s;
+    W(const S& o) : s(o.k + 20) {}
+};
+
+struct Coro {
+    struct promise_type {
+        Coro get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void unhandled_exception() { lg.put(99); }
+        void return_void() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    void run(int throws) {
+        due = throws;
+        while (!h.done()) h.resume();
+        h.destroy();
+        due = 0;
+    }
+};
+
+Coro one() {
+    W v[2] = {S(1), S(2)};
+    co_await std::suspend_always{};
+    lg.put(v[1].s.k);
+}
+Coro rows() {
+    W v[2][2] = {{S(1), S(2)}, {S(3), S(4)}};
+    co_return;
+}
+Coro caught() {
+    try {
+        W v[2] = {S(1), S(2)};
+        co_await std::suspend_always{};
+    } catch (E&) {
+        lg.put(50);
+    }
+}
+void plain() {
+    W v[2] = {S(1), S(2)};
+}
+
+int main() {
+    one().run(0);
+    if (!lg.is({1, 21, 2, 22, -2, -1, 22, -22, -21})) return 50;
+    one().run(1);
+    if (!lg.is({99})) return 51;
+    one().run(2);
+    if (!lg.is({1, -1, 99})) return 52;
+    one().run(3);
+    if (!lg.is({1, 21, -1, -21, 99})) return 53;
+    one().run(4);
+    if (!lg.is({1, 21, 2, -2, -1, -21, 99})) return 54;
+    rows().run(6);
+    if (!lg.is({1, 21, 2, 22, 3, -3, -2, -1, -22, -21, 99})) return 55;
+    caught().run(3);
+    if (!lg.is({1, 21, -1, -21, 50})) return 56;
+    due = 3;
+    try { plain(); return 57; } catch (E&) {}
+    if (!lg.is({1, 21, -1, -21})) return 58;
+    return 42;
+}

@@ -1535,8 +1535,16 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
         // the element dtors carry the declaration's construction progress
         // (#696), so only the built elements run theirs.
         if (class_elements) {
-            if (IrNodePtr dtors = emit_local_dtor_call(x, init_n)) {
-                auto handler_body = make_node(IrKind::Block, init_n);
+            auto handler_body = make_node(IrKind::Block, init_n);
+            // The temporaries of the initializer end first, as for a local
+            // outside a coroutine; `split_suspended_stmt` places those of a
+            // full-expression with a suspension.
+            if (suspend_group_.empty() && extended_temps_.group.empty()) {
+                if (array_element_needs_dtor_call(dt)) {
+                    emit_array_dtor_calls(*handler_body, *place, dt, init_n, x, 0);
+                    built_array_ends_ = std::move(handler_body);
+                }
+            } else if (IrNodePtr dtors = emit_local_dtor_call(x, init_n)) {
                 handler_body->children.push_back(std::move(dtors));
                 decl = guard_with_unwind_cleanup(std::move(decl), std::move(handler_body),
                                                  init_n);

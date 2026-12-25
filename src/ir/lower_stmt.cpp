@@ -5450,6 +5450,7 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     // dtor; with elision in place an assignment from a by-value call
     // (`p = make_shared<T>(...)`) visibly leaked one strong ref
     // until block exit.
+    IrNodePtr enclosing_ends = std::exchange(built_array_ends_, nullptr);
     FullExprFrame frame(*this, FrameKind::FullExpr);
     auto out = make_node(IrKind::ExprStmt, n);
     if (!n.children.empty() && n.children[0]) {
@@ -5463,7 +5464,9 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
             own_discarded_value(lower_expr(*n.children[0]),
                                 *n.children[0]));
     }
-    return frame.close_around(std::move(out), n);
+    out = frame.close_around(std::move(out), n);
+    IrNodePtr ends = std::exchange(built_array_ends_, std::move(enclosing_ends));
+    return ends ? guard_with_unwind_cleanup(std::move(out), std::move(ends), n) : std::move(out);
 }
 
 IrNodePtr Lowerer::throw_default_constructed(Class* cls, const Node& src) {
