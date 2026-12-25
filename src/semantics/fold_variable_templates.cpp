@@ -5772,9 +5772,20 @@ NodePtr try_inline_class_member(
     // retain other initializers' existing fold behavior.
     if (maps.st && member_type) {
         SubstitutionResult mt = substitute(*member_type, mapping, pack_map, *maps.ti);
-        const Node* target = mt.tree ? peel_type_alias_chain(mt.tree.get(),
-            *maps.st, nullptr, maps.st->instance_registry()) : nullptr;
-        target = ast_helpers::peel_cv(target);
+        const Node* target = mt.tree.get();
+        for (const Node* seen = nullptr; target && target != seen; ) {      // `const str`, an alias in cv
+            seen = target;
+            target = ast_helpers::peel_cv(peel_type_alias_chain(target, *maps.st, nullptr,
+                                                                maps.st->instance_registry()));
+        }
+        // A member of class or array type is an object that its initializer constructs: `static
+        // const std::string s = "x";` has a size, the literal has none ([dcl.init.general]/16).
+        if (maps.template_arg_nesting == 0 && target
+            && (target->kind == NodeKind::ArrayType
+                || (target->kind == NodeKind::TemplateId
+                    && maps.collected->class_templates_all.count(template_id_name(*target)))
+                || class_decl_for_type(*target, *maps.st, nullptr, maps.st->instance_registry())))
+            return nullptr;
         if (target && target->kind == NodeKind::MemberPointerType) {
             NodePtr expression = deep_copy(*sub.tree);
             if (expression->kind == NodeKind::CallExpr

@@ -1,0 +1,74 @@
+// [class.static.data], [dcl.init.general]/16: a constant static data member of a class template
+// that has class or array type is an object that its initializer constructs. `C<int>::m` was
+// replaced by the initializer: `1` for `static const S m = 1;`, a literal for a string class.
+struct S {
+    int v;
+    constexpr S(int a) : v(a) {}
+    constexpr operator int() const { return v; }
+};
+struct Pair { int a, b; };
+int made = 0;
+struct Counted { int id; Counted() : id(++made) {} };
+
+template <class T> struct Text {
+    const T* p; int n;
+    Text(const T* s) : p(s), n(0) { while (s[n]) ++n; }
+    bool operator!=(const Text& o) const {
+        if (n != o.n) return true;
+        for (int i = 0; i < n; ++i) if (p[i] != o.p[i]) return true;
+        return false;
+    }
+};
+using text = Text<char>;
+
+template <class T> struct C {
+    static const S out;
+    static constexpr S in = 2;
+    static constexpr Pair list{3, 4};
+    static constexpr Pair assigned = {5, 6};
+    static constexpr S array[2] = {7, 8};
+    static const text name;
+    static const Text<char> spelled;
+    static const Counted counted;
+    static const T dependent;
+    static const S& reference;
+    static constexpr int number = in.v + 1;
+    static constexpr long wide = 5;
+};
+S base(9);
+template <class T> const S C<T>::out = 1;
+template <class T> const text C<T>::name = "any";
+template <class T> const Text<char> C<T>::spelled = "four";
+template <class T> const Counted C<T>::counted = Counted();
+template <class T> const T C<T>::dependent = 6;
+template <class T> const S& C<T>::reference = base;
+template <> const text C<char>::name = "char";
+
+int which(const S& s) { return s.v; }
+int which(int) { return 100; }
+int width(long) { return 1; }
+int width(int) { return 2; }
+template <class T> int inside() { return C<T>::out.v + C<T>::in.v * 10 + C<T>::list.a + C<T>::name.n; }
+
+int main() {
+    if (C<int>::out.v != 1) return 50;
+    if (C<int>::in.v != 2) return 51;
+    if (which(C<int>::out) != 1 || which(C<int>::in) != 2) return 52;
+    if (C<int>::list.a != 3 || C<int>::list.b != 4) return 53;
+    if (C<int>::assigned.b != 6) return 54;
+    if (C<int>::array[1].v != 8) return 55;
+    if (C<int>::name != "any") return 56;
+    if (C<int>::name.n != 3 || C<int>::spelled.n != 4) return 57;
+    if (C<char>::name.n != 4) return 58;
+    int first = C<int>::counted.id;
+    if (first != C<int>::counted.id || made != 1) return 59;
+    if (C<int>::dependent != 6 || C<S>::dependent.v != 6) return 60;
+    if (C<int>::reference.v != 9 || &C<int>::reference != &base) return 61;
+    if (C<int>::number != 3 || width(C<int>::wide) != 1) return 62;
+    auto copy = C<int>::in;
+    const S* address = &C<int>::out;
+    if (copy.v != 2 || address->v != 1) return 63;
+    if (inside<long>() != 27) return 64;
+    if (sizeof(C<int>::in) != sizeof(S)) return 65;
+    return 42;
+}
