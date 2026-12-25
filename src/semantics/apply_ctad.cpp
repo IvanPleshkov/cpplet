@@ -942,7 +942,8 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                                   // ctors) and stop. The caller uses it
                                   // to interleave that phase ahead of
                                   // the EXPLICIT second-phase guides.
-                                  bool init_list_phase_only = false) {
+                                  bool init_list_phase_only = false,
+                                  bool converting_only = false) {
     const Node* td = primary.template_decl_node;
     if (!td || td->kind != NodeKind::TemplateDecl) return nullptr;
     if (td->children.empty()) return nullptr;
@@ -1045,6 +1046,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         const Node& ctor_ast = *ctor_decl->ast_node;
         if (ctor_ast.kind != NodeKind::CtorDecl
             && ctor_ast.kind != NodeKind::CtorDef) continue;
+        if (converting_only && ctor_decl->is_explicit) continue;
         if (ctor_ast.children.size() < 2) continue;
         const Node& pl = *ctor_ast.children[1];
         if (pl.kind != NodeKind::ParamList) continue;
@@ -1511,10 +1513,12 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
 // from the initialiser / call arguments in `args_holder`. Returns the
 // deduced TemplateId on success (ownership transferred to the caller),
 // null when `type_n` isn't a bare class-template name or when no
-// deduction candidate matched.
+// deduction candidate matched. `converting_only`: for `B b = e;`, which
+// takes no explicit constructor.
 NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
                                  const Node& type_n,
-                                 const Node& args_holder, bool is_brace) {
+                                 const Node& args_holder, bool is_brace,
+                                 bool converting_only = false) {
     // CTAD fires only when the declared type omits template arguments
     // (`vector v{…}`) or supplies an empty `<>` list. If the user wrote
     // `vector<int> v{…}`, the missing trailing args are filled from the
@@ -1632,9 +1636,8 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     // 2) Constructor-derived implicit guides per
     //    [over.match.class.deduct]/1.7 — synthesise a guide from
     //    each non-template ctor and try to deduce against the call.
-    if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d,
-                                                     args_holder,
-                                                     is_brace)) {
+    if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d, args_holder, is_brace,
+                                                  /*init_list_phase_only=*/false, converting_only)) {
         rebind_head(deduced);
         return deduced;
     }
@@ -1710,7 +1713,23 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     const Node& init_n = *var_decl.children[2];
     bool is_brace = false;
     const Node* args_holder = call_args_of_init(init_n, is_brace);
-    if (!args_holder) return;
+    if (!args_holder) {
+        // `B b = e;`: `e` is the one argument ([over.match.class.deduct]/1).
+        if (!names_undeduced_class(type_n, scope)) return;
+        Node args;
+        args.kind = NodeKind::ArgList;
+        args.start_loc = init_n.start_loc;
+        args.end_loc = init_n.end_loc;
+        args.children.push_back(std::move(var_decl.children[2]));
+        NodePtr deduced = deduce_class_template_id(st, scope, type_n, args, /*is_brace=*/false,
+                                                   /*converting_only=*/true);
+        var_decl.children[2] = std::move(args.children[0]);
+        if (deduced) {
+            slot = std::move(deduced);
+            any_deduced = true;
+        }
+        return;
+    }
     if (args_holder->children.empty()) return;
     if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
                                                    *args_holder, is_brace)) {

@@ -1,0 +1,80 @@
+// `B b = e;` deduces the arguments of `B` as `B b(e);` does, from the constructors that
+// convert only ([over.match.class.deduct]/1, [dcl.init.general]/16.6.3).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> constexpr T value = 7;
+
+template <class T> struct Box {
+    T v;
+    int moved = 0;
+    int copied = 0;
+    Box(T v) : v(v) {}
+    Box(Box&& o) : v(o.v), moved(o.moved + 1), copied(o.copied) {}
+    Box(const Box& o) : v(o.v), moved(o.moved), copied(o.copied + 1) {}
+};
+template <class T> struct Exp {
+    int which;
+    explicit Exp(T*) : which(1) {}
+    Exp(T) : which(2) {}
+};
+template <class T> struct Ptr {
+    T* p;
+    Ptr(T* p) : p(p) {}
+};
+template <class T> T id(T t) { return t; }
+int calls = 0;
+int next() { return ++calls; }
+
+Box global = 5;
+struct Holder {
+    static inline Box b = 6;
+};
+template <class T> int in_a_template(T t) {
+    Box a = t;
+    Box b = a;
+    Box c = static_cast<Box<T>&&>(a);
+    Box d = value<T>;
+    Box e = id(t);
+    static_assert(same<decltype(b), Box<T>> && same<decltype(c), Box<T>> && same<decltype(e), Box<T>>);
+    return b.copied == 1 && b.moved == 0 && c.moved == 1 && d.v == 7 && e.v == t;
+}
+template <class T> int of_a_class_with_arguments(T t) {
+    Box<T> a(t);
+    Box b(a);
+    Box c = a;
+    return same<decltype(b), Box<T>> && same<decltype(c), Box<T>> && c.v == t;
+}
+
+int main() {
+    Box a = 5;
+    Box b = a;
+    const Box c = 'a';
+    Box d = c;
+    static_assert(same<decltype(a), Box<int>> && same<decltype(b), Box<int>>);
+    static_assert(same<decltype(c), const Box<char>> && same<decltype(d), Box<char>>);
+    if (a.v != 5 || a.moved || a.copied || b.copied != 1) return 50;
+    if (d.v != 'a') return 51;
+    Box e = next();
+    if (e.v != 1 || calls != 1) return 52;
+    Box f = Box(6L);
+    static_assert(same<decltype(f), Box<long>>);
+    if (f.moved || f.copied) return 53;
+    Box g = id(2.5);
+    static_assert(same<decltype(g), Box<double>>);
+    int k = 3;
+    Exp x = &k;
+    static_assert(same<decltype(x), Exp<int*>>);
+    if (x.which != 2) return 54;
+    int ar[2] = {3, 4};
+    Ptr p = ar;
+    if (p.p[1] != 4) return 55;
+    if (global.v != 5 || Holder::b.v != 6) return 56;
+    if (Box i = 5; i.v != 5) return 57;
+    int sum = 0;
+    for (Box i = 0; i.v < 3; i.v++) sum += i.v;
+    if (sum != 3) return 58;
+    if (!in_a_template(3) || !in_a_template('c')) return 59;
+    if (!of_a_class_with_arguments(3)) return 60;
+    if ([](auto y) { Box z = y; return z.v + 1; }(4) != 5) return 61;
+    return 42;
+}
