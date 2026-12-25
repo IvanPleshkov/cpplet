@@ -5751,14 +5751,28 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         for (std::size_t i = 0; params && params->kind == NodeKind::ParamList
                  && i < params->children.size() && i < args_holder.children.size(); ++i) {
             const Node* const param = params->children[i].get();
-            const Node* const list = args_holder.children[i].get();
+            const Node* const arg = args_holder.children[i].get();
             if (!param || param->is_pack || param->children.empty() || !param->children[0]) break;
-            if (!list || list->kind != NodeKind::InitList) continue;
+            if (!arg) continue;
             const SubstitutionResult type =
                 substitute(*param->children[0], mapping, pack_mapping, st_.target_info());
-            if (type.ok && type.tree
-                && list_provably_unconvertible(*list, *type.tree, st_, current_scope_, enclosing_scope))
+            if (!type.ok || !type.tree) continue;
+            if (arg->kind == NodeKind::InitList) {
+                if (list_provably_unconvertible(*arg, *type.tree, st_, current_scope_, enclosing_scope)) return nullptr;
+                continue;
+            }
+            // Nor is a template viable whose reference does not bind the argument: `T(U&)` for
+            // an rvalue ([dcl.init.ref]/5).
+            if (type.tree->kind != NodeKind::ReferenceType) continue;
+            const NodePtr from = infer_operand_type(*arg, st_, current_scope_, &reg_);
+            if (!from) continue;
+            const auto category = i != 0 || first_arg_cat == InitCategory::AsWritten
+                ? argument_value_category(*arg, from.get(), st_, current_scope_)
+                : init_category_is_xvalue(first_arg_cat) ? refbind::Category::XValue : refbind::Category::LValue;
+            if (reference_param_refuses_argument(*type.tree, *from, category, st_, current_scope_, enclosing_scope)) {
+                ++ctor_tmpl_category_refusals_;
                 return nullptr;
+            }
         }
         return instantiate_member_template_late(member, mapping, pack_mapping,
                                                 cls, outer_inst, loc_src);

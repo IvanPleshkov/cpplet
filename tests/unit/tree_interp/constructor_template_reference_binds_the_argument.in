@@ -1,0 +1,93 @@
+// A constructor template whose reference parameter cannot bind the argument is not
+// viable ([over.match.viable]/4, [dcl.init.ref]/5): `T(U&)` with an rvalue of a class
+// derived from `T`. The copy or the move constructor makes the object of the base (#3322).
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    T(const T& o) : v(o.v) {}
+    T(T&& o) : v(o.v + 100) {}
+    template <class U> T(U& u) : v(u.v + 10) {}
+};
+struct D : T {
+    D(int a) : T(a) {}
+};
+const D cd(6);
+
+struct M {   // the same without a move constructor of its own
+    int v;
+    M(int x) : v(x) {}
+    template <class U> M(U& u) : v(u.v + 10) {}
+};
+struct E : M {
+    int w;
+    E(int a) : M(a), w(a) {}
+};
+
+struct R {   // `R(U&&)` binds either
+    int v;
+    R(int x) : v(x) {}
+    R(const R& o) : v(o.v) {}
+    template <class U> R(U&& u) : v(u.v + 10) {}
+};
+struct F : R {
+    F(int a) : R(a) {}
+};
+
+int take(T t) { return t.v; }
+int take_m(M m) { return m.v; }
+int take_r(R r) { return r.v; }
+int bind(const T& t) { return t.v; }
+D make(int a) { return D(a); }
+T slice(int a) { return D(a); }
+struct H {
+    T t;
+    H(int a) : t(D(a)) {}
+    H(D& d) : t(d) {}
+};
+struct N {
+    T t = D(8);
+};
+template <class C, class A> int through(A&& a) { C c = static_cast<A&&>(a); return c.v; }
+
+int main() {
+    D d(1);
+    if (take(D(4)) != 104) return 50;
+    if (take(make(4)) != 104) return 51;
+    if (take(d) != 11) return 52;
+    if (take(cd) != 16) return 53;
+    if (take(static_cast<D&&>(d)) != 101) return 54;
+    T t = D(4);
+    if (t.v != 104) return 55;
+    T u(D(5));
+    if (u.v != 105) return 56;
+    T w = d;
+    if (w.v != 11) return 57;
+    if (bind(D(4)) != 4) return 58;
+    if (slice(3).v != 103) return 59;
+    if (H(2).t.v != 102) return 60;
+    if (H(d).t.v != 11) return 61;
+    if (N().t.v != 108) return 62;
+    T* p = new T(D(7));
+    if (p->v != 107) return 63;
+    delete p;
+    T a[2] = {D(1), d};
+    if (a[0].v != 101 || a[1].v != 11) return 64;
+    if (through<T>(D(9)) != 109) return 65;
+    if (through<T>(d) != 11) return 66;
+    E e(1);
+    if (take_m(E(4)) != 4) return 67;
+    if (take_m(e) != 11) return 68;
+    M m = E(4);
+    if (m.v != 4) return 69;
+    M n(static_cast<E&&>(e));
+    if (n.v != 1) return 70;
+    F f(1);
+    if (take_r(F(4)) != 14) return 71;
+    if (take_r(f) != 11) return 72;
+    auto l = [](T x) { return x.v; };
+    if (l(D(4)) != 104) return 73;
+    if (static_cast<T>(D(4)).v != 104) return 74;
+    T z = 1 ? D(3) : D(4);
+    if (z.v != 103) return 75;
+    return 42;
+}
