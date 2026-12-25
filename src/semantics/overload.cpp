@@ -4031,6 +4031,10 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                     && derives_from_spelled_base(xc, *y, st, 0, seen)) {
                     return Rel::Compatible;
                 }
+                // An enumeration is no base and has none.
+                const auto is_enum = [](const Declaration* d) {
+                    return d->ast_node && d->ast_node->kind == NodeKind::EnumDecl; };
+                if (is_enum(xc) != is_enum(yc)) return Rel::Unrelated;
                 // S6 review (#2276 item 2) — two DIFFERENT classes, the
                 // referent not a base of the argument's class: NOT
                 // reference-related ([dcl.init.ref]/4), whatever
@@ -9945,12 +9949,12 @@ int rank_template_candidate(const Declaration& cand,
         if (pattern.kind == NodeKind::PointerType && cv_parameter_is_function(pattern, out_mapping, st,
                                                                               scope))
             return kRankIncompat;
-        if (reference_param_kind(&template_decl, pattern)
-                == ReferenceParamKind::RValue
-            && (value_category::is_lvalue_expr_shape(*args[arg_i])
-                || literal_at_bare_parameter(*args[arg_i], pattern, out_mapping))) {
+        const bool rvalue_reference = reference_param_kind(&template_decl, pattern)
+                                      == ReferenceParamKind::RValue;
+        const bool lvalue_at_rvalue_reference =
+            rvalue_reference && value_category::is_lvalue_expr_shape(*args[arg_i]);
+        if (rvalue_reference && literal_at_bare_parameter(*args[arg_i], pattern, out_mapping))
             return kRankIncompat;
-        }
 
         SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
@@ -9993,6 +9997,14 @@ int rank_template_candidate(const Declaration& cand,
                 || (core && template_id_names_alias_template(*core))) {
                 reduce_inferred_alias_ids(sub.tree, st);
             }
+        }
+        // /5.4.1: an lvalue of another type is converted, and the reference binds the temporary.
+        if (lvalue_at_rvalue_reference) {
+            const NodePtr type = infer_operand_type(*args[arg_i], st, scope);
+            if (!type || sub.tree->kind != NodeKind::ReferenceType
+                || refbind::ref_binding(*type, top_cv_quals(*type), refbind::Category::LValue, *sub.tree, st,
+                                        scope, param_scope, /*allow_udc=*/true).verdict
+                       != refbind::Verdict::ViaTemporary) return kRankIncompat;
         }
 
         if (args[arg_i]->kind == NodeKind::InitList) {

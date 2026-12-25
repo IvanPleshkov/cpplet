@@ -1,0 +1,67 @@
+// A parameter `X&&` of a function template, where X is no deduced parameter, takes an lvalue of
+// another type: the lvalue is converted and the reference binds the temporary ([dcl.init.ref]/5.4.1).
+// An lvalue of X itself, or of a class derived from X, is refused (/5.4.4).
+struct Number { long v; operator long() const { return v; } };
+struct Any { int v; template <class T> operator T() const { return T(v); } };
+struct Base { int v; };
+struct Derived : Base {};
+struct MakesDerived { int v; operator Derived() const { return Derived{{v}}; } };
+enum struct Color { red, green };
+enum Plain { one = 1, two = 2 };
+
+template <class U> long wide(U, long&& x) { return x; }
+template <class U> int color(U, Color&& c) { return c == Color::green ? 1 : 0; }
+template <class U> int base(U, Base&& b) { return b.v; }
+template <class U> int base(U, const Base& b) { return b.v + 100; }
+template <class U> long* pointer(U, long*&& p) { return p; }
+template <class U> int exact(U, long&&) { return 1; }
+template <class U> int exact(U, const long&) { return 2; }
+template <class T> struct Holder { using type = T; };
+template <class U> long member_type(U, typename Holder<long>::type&& x) { return x + (long)sizeof(U); }
+
+struct Calls {
+    template <class T> int f(T, Color&&) const { return 1; }
+    int f(Color&&, Color) { return 3; }
+    template <class T> int g(T, long&& x) { return (int)x; }
+    template <class T> int operator()(T, unsigned&& x) const { return (int)x; }
+};
+template <class T> concept TakesLong = requires(T& t) { wide(1, t); };
+template <class T> concept TakesConstLong = requires(const T& t) { wide(1, t); };
+
+int main() {
+    Number n{7};
+    const Number cn{8};
+    Any a{1};
+    const Any ca{1};
+    if (wide(1, n) != 7) return 50;
+    if (wide(1, cn) != 8) return 51;
+    if (wide(1, a) != 1) return 52;
+    int i = 5; char c = 'c'; double d = 2.75; Plain p = two;
+    if (wide(1, i) != 5) return 53;
+    if (wide(1, c) != 'c') return 54;
+    if (wide(1, d) != 2) return 55;
+    if (wide(1, p) != 2) return 56;
+    if (color(1, a) != 1) return 57;
+    if (color(1, ca) != 1) return 58;
+    MakesDerived m{9};
+    if (base(1, m) != 9) return 59;
+    Derived der{{4}};
+    if (base(1, der) != 104) return 60;
+    if (base(1, static_cast<Derived&&>(der)) != 4) return 61;
+    // An lvalue of the type itself, and one that is converted.
+    long l = 3;
+    if (exact(1, l) != 2) return 62;
+    if (exact(1, i) != 1) return 63;
+    if (exact(1, 3L) != 1) return 64;
+    if (member_type(c, i) != 6) return 65;
+    Calls calls;
+    const Calls cc{};
+    if (cc.f(n, ca) != 1) return 66;
+    if (calls.g(1, n) != 7) return 67;
+    if (cc(1, i) != 5) return 68;
+    if (!TakesLong<int> || !TakesLong<Number> || !TakesConstLong<Any>) return 69;
+    if (TakesLong<long> || TakesConstLong<long> || TakesLong<Color> || TakesLong<Base>) return 70;
+    i = 6;
+    if (wide(1, i) != 6 || i != 6) return 71;
+    return 42;
+}
