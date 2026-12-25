@@ -69,6 +69,9 @@ struct Instance {
     // specialisation replaced (`template<> int S<int>::g() { … }`,
     // spliced into this tree): the same rule, per member.
     std::vector<const Node*> explicit_member_specializations;
+    // A specialization of a variable template that the body names is not chosen yet: its constraint
+    // waits for a class it asked for. `refold_waiting_instances` asks again.
+    bool awaits_variable_pick = false;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same
     // tree on every cache hit — instances whose body still contains
@@ -362,6 +365,8 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
 struct DeclaredTypeSweepState {
     bool root_done = false;
     std::size_t instances_done = 0;
+    // The concept-ids that wait for a class they asked for; they are asked again.
+    std::vector<NodePtr> waiting;
 };
 void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
                                       const InstanceRegistry& registry,
@@ -687,6 +692,9 @@ bool request_qualifying_classes(const Node& n, SymbolTable& st);
 // How many times a request answered "waits" so far: a constraint that is undecided while
 // this grew is to be asked again after the round.
 long class_requests_waited_for();
+// Folds the bodies that wait (`Instance::awaits_variable_pick`) again, after a round has made the
+// classes their constraints asked for. True while one of them still waits.
+bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics);
 // Cheap pre-check (unsubstituted): does the constraint hold a
 // `decltype`, directly or through an alias template's pattern?
 bool constraint_reaches_decltype(const Node& constraint);

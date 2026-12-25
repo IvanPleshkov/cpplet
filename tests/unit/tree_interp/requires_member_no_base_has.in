@@ -1,0 +1,35 @@
+// #2838 — a requirement that names a member no class of the hierarchy has ([class.member.lookup]).
+template <class T> T dv() noexcept;
+struct M0 {};
+struct M1 : M0 {};
+struct M2 { operator int(); int a; void f(); };
+struct M3 : M2 {};
+struct M4 : M3, M0 {};
+struct G0 { template <class T> operator T(); };
+struct G1 : G0 {};
+typedef int I;
+struct K0 { operator I(); };
+struct K1 : K0 {};
+template <class T> struct P0 { operator T(); T b; };
+struct P1 : P0<int> {};
+struct P2 : P0<char> {};
+template <class T> struct P3 : P0<T> {};
+template <class T> concept Conv = requires { dv<T>().operator int(); };
+template <class T> concept Data = requires { dv<T>().a; };
+template <class T> concept Call = requires(T& t) { t.f(); };
+template <class T> concept B = requires { dv<T>().b; };
+
+int main() {
+    if (Conv<M0> || Conv<M1>) return 50;
+    if (!Conv<M2> || !Conv<M3> || !Conv<M4>) return 51;
+    if (!Conv<G0>) return 52;
+    if (!Conv<K0> || !Conv<K1>) return 53;
+    if (!Conv<P1> || Conv<P2>) return 54;
+    if (!Conv<P3<int>> || Conv<P3<long>>) return 55;
+    if (Data<M0> || Data<M1> || Data<G1> || Data<P1>) return 56;
+    if (!Data<M2> || !Data<M3> || !Data<M4>) return 57;
+    if (Call<M0> || Call<M1> || Call<P3<int>>) return 58;
+    if (!Call<M2> || !Call<M3> || !Call<M4>) return 59;
+    if (B<M1> || B<M3> || !B<P1> || !B<P2> || !B<P3<long>>) return 60;
+    return 42;
+}

@@ -1,0 +1,75 @@
+// A requirement that creates an object of `W<T>` asks for that class, and what depends on its
+// answer is decided when the class is made: the specialization of a variable template, wherever
+// the variable is named, and a concept-id that asks for one class after the other.
+template <class T> T&& dv() noexcept;
+struct M { int m; };
+template <class T> struct W {};
+template <class T> struct V { T t; V() = default; V(T x) : t(x) {} int n() const { return 1; } operator int() const { return 1; } };
+template <class T> struct Loud { T t; int operator+(int) { return 1; } };
+template <class T> struct No { No() = delete; No(int, T); ~No() = delete; int m; };
+template <class T> struct D : V<T> { using V<T>::V; };
+template <class T> struct Id { using type = T; };
+int number(int);
+
+template <class T> constexpr bool a = false;
+template <class T> requires requires() { W<T>(); } constexpr bool a<T> = true;
+template <class T> constexpr bool b = false;
+template <class T> requires requires { No<T>(); } constexpr bool b<T> = true;
+template <class T> constexpr bool c = false;
+template <class T> requires requires { V<T>(dv<T>()); } constexpr bool c<T*> = true;
+template <class T> constexpr int d = 0;
+template <class T> requires requires { D<T>(dv<T>()); dv<D<T>>().n(); } constexpr int d<T> = 1;
+template <class T> constexpr int e = 0;
+template <class T> requires requires { number(dv<V<T>>()); { dv<Loud<T>&>() + 1 } noexcept; } constexpr int e<T> = 1;
+template <class T> constexpr int f = 0;
+template <class T> requires requires { number(dv<V<T>>()); requires noexcept(W<T>()); } constexpr int f<T> = 1;
+template <class T> constexpr bool g = false;
+template <class T> requires requires { new W<T>(); delete dv<W<T>*>(); } constexpr bool g<T> = true;
+struct In {}; struct Ex { Ex() noexcept(false) {} };
+template <class T> constexpr bool q = false;
+template <class T> requires requires { W<T>(); } constexpr bool q<T> = noexcept(T());
+
+template <bool> struct Two { static constexpr int v = 1; };
+template <> struct Two<true> { static constexpr int v = 2; };
+template <class T> struct Holds { int x[a<T> + 1]; int y[b<T> + 1]; };
+template <class T> int in_a_function() { if constexpr (a<T>) return 1; else return 0; }
+template <class T> int in_a_call(T) { return Two<a<T>>::v; }
+template <class T> int in_a_lambda(T t) { auto l = [](auto x) { return a<decltype(x)> && !b<decltype(x)> ? 1 : 0; }; return l(t); }
+
+template <class T> concept C1 = requires { typename Id<decltype(dv<V<T>&>().n())>::type; };
+template <class T> concept C2 = requires { typename Id<decltype(dv<V<T>&>().none())>::type; };
+template <class T> concept C3 = requires { requires sizeof(decltype(dv<V<T>&>().n())) == sizeof(int); };
+template <class T> using n_t = decltype(dv<V<T>&>().n());
+template <class T> concept C4 = requires { requires sizeof(n_t<T>) == sizeof(int); };
+
+// A destructor named by the template of a class that nothing has made yet.
+template <class T> struct Ds {};
+template <class T> struct Dd { ~Dd() = delete; };
+template <class T> T dval() noexcept;
+template <class T> concept E1 = requires { dval<Ds<T>&>().~Ds(); };
+template <class T> concept E2 = requires { dval<Dd<T>&>().~Dd(); };
+template <class T> constexpr int e3 = 0;
+template <class T> requires requires { dval<Dd<T>&>().~Dd(); } constexpr int e3<T> = 1;
+
+int main() {
+    if (!a<M> || !a<int>) return 50;
+    if (b<M> || b<char>) return 51;
+    if (!c<M*> || c<M>) return 52;
+    if (d<M> != 1) return 53;
+    if (e<M> != 0) return 54;
+    if (f<M> != 1) return 55;
+    if (!g<M>) return 56;
+    if (!q<In> || q<Ex>) return 57;
+    if (sizeof(Holds<M>) != 3 * sizeof(int)) return 58;
+    if (in_a_function<M>() != 1) return 59;
+    if (in_a_call(M{}) != 2) return 60;
+    auto generic = [](auto y) { return in_a_lambda(y); };
+    if (generic(M{}) != 1 || generic('c') != 1) return 61;
+    if (!C1<char> || C2<char>) return 62;
+    if (!C3<char> || !C4<char>) return 63;
+    static_assert(a<long>);
+    static_assert(!b<long>);
+    if (!E1<int> || E2<int>) return 64;
+    if (e3<int> != 0) return 65;
+    return 42;
+}

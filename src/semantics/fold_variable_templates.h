@@ -42,7 +42,12 @@ void append_structural_key(const Node& n, std::string& out);
 // `tuple_size<Wrap>`, …) win over the primary's default. Null `st`
 // keeps the legacy primary-only path for dump pipelines that don't
 // construct a SymbolTable.
-void fold_variable_templates(Node& root, SymbolTable* st = nullptr);
+//
+// True when a specialization was not chosen because its constraint has no
+// verdict yet: a class it asked for (`request_class_instance`) is not made.
+bool fold_variable_templates(Node& root, SymbolTable* st = nullptr);
+// How often a specialization was not chosen for that reason so far.
+long variable_picks_without_a_verdict();
 
 // Same rewrite, but with the target declarations taken from
 // `decl_sources` instead of from `subtree` itself.

@@ -1,0 +1,40 @@
+// In a requirement `x.m` and `x.f()` name members of the class that `x` has, which is a
+// specialization of the template: the primary template can have others, or none.
+template <class T> T&& dv() noexcept;
+struct M {};
+template <class T> struct U;
+template <> struct U<char> { int f(); int m; using type = char; };
+template <class T> struct P { int only_primary(); int in_both(int); };
+template <class T> struct P<T*> { int f(); int in_both(); T* m; };
+template <> struct P<long> { int f() const; void gone() = delete; };
+template <class T> struct Base { int inherited(); };
+template <class T> struct P<T&> : Base<T> { int f() &; };
+
+template <class T> using u_t = decltype(dv<U<T>&>().f());
+template <class T> concept F1 = requires { typename u_t<T>; };
+template <class T> concept F2 = requires { dv<U<T>&>().f(); };
+template <class T> concept F3 = requires { dv<U<T>&>().m; };
+template <class T> concept F4 = requires(U<T>* p) { p->f(); p->m; };
+template <class T> concept F5 = requires { dv<U<T>&>().none; };
+template <class T> concept G1 = requires(P<T> x) { x.f(); };
+template <class T> concept G2 = requires(P<T> x) { x.only_primary(); };
+template <class T> concept G3 = requires(P<T> x) { x.in_both(); };
+template <class T> concept G4 = requires(P<T> x) { x.in_both(1); };
+template <class T> concept G5 = requires(P<T> x) { x.m; };
+template <class T> concept G6 = requires(const P<T> x) { x.f(); };
+template <class T> concept G7 = requires(P<T> x) { x.inherited(); };
+template <class T> concept G8 = requires(P<T> x) { x.gone(); };
+
+int main() {
+    if (!F1<char> || !F2<char> || !F3<char> || !F4<char>) return 50;
+    if (F5<char>) return 51;
+    if (!G1<int*> || !G1<long> || !G1<int&> || G1<int>) return 52;
+    if (!G2<int> || G2<int*> || G2<long> || G2<int&>) return 53;
+    if (!G3<int*> || G3<int> || G3<long>) return 54;
+    if (!G4<int> || G4<int*>) return 55;
+    if (!G5<int*> || G5<int> || G5<long>) return 56;
+    if (!G6<long> || G6<int*> || G6<int&>) return 57;
+    if (!G7<int&> || G7<int*> || G7<int>) return 58;
+    if (G8<long>) return 59;
+    return 42;
+}

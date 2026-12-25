@@ -1716,7 +1716,18 @@ int Compiler::run_pipeline(Stage stop) {
             // they are load-bearing, so the unified pipeline runs them in both
             // --dump-tree-ir and --execute.
             const ClassInstancesForLayout sizes(registry, diagnostics_);
-            STEP("fold_variable_templates#post-instantiate", semantics::fold_variable_templates(*root, &st));
+            bool waiting = false;
+            STEP("fold_variable_templates#post-instantiate", waiting = semantics::fold_variable_templates(*root, &st));
+            // `requires requires { W<T>(); } constexpr bool v<T> = true;`: the requirement asks
+            // for the class it creates, and `v<int>` has its value when that class is made.
+            waiting |= refold_waiting_instances(st, registry, diagnostics_);
+            for (int round = 0; waiting && round < 8 && has_object_call_requests(st); ++round) {
+                STEP("drain_object_call_requests#folds", drain_object_call_requests(st, registry, diagnostics_));
+                STEP("instantiate_all#folds", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
+                STEP("mark_dependent_names#folds", mark_dependent_names_with_instances(st, *root, registry));
+                STEP("fold_variable_templates#folds", waiting = semantics::fold_variable_templates(*root, &st));
+                waiting |= refold_waiting_instances(st, registry, diagnostics_);
+            }
             STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         }
         // `&st` enables the #876 concept-id fold — `if constexpr
@@ -1848,6 +1859,9 @@ int Compiler::run_pipeline(Stage stop) {
                              chain_round + 1, inst_created);
             timed(("mark_dependent_names#chain" + suffix).c_str(), [&] {
                 mark_dependent_names_with_instances(st, *root, registry);
+            });
+            timed(("refold_waiting_instances#chain" + suffix).c_str(), [&] {
+                refold_waiting_instances(st, registry, diagnostics_);
             });
             timed(("fold_intrinsics#chain" + suffix).c_str(), [&] {
                 semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_);

@@ -2021,6 +2021,9 @@ std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
 
 NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st);
 
+// How often a constraint of a specialization had no verdict yet.
+long g_picks_without_a_verdict = 0;
+
 // `enclosing` (optional): the class a member template is named through, in
 // which its patterns are read (#3262). A pick that waits for the arguments
 // of that class is undecided.
@@ -2170,6 +2173,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // never folds reads the instance, whose pick waits for those
     // classes (instantiate.cpp `g_spec_pick_wait_out`).
     if (spec_match.constraint_undecided) {
+        ++g_picks_without_a_verdict;
         spec_match = SpecMatch{};
         if (decided) *decided = false;
         return FoldSpecPick::Undecided;
@@ -7976,7 +7980,10 @@ MemberConstant member_constant_of_instance(const Node& expr,
     return undecided ? unknown : MemberConstant{};
 }
 
-void fold_variable_templates(Node& root, SymbolTable* st) {
+long variable_picks_without_a_verdict() { return g_picks_without_a_verdict; }
+
+bool fold_variable_templates(Node& root, SymbolTable* st) {
+    const long without_a_verdict = g_picks_without_a_verdict;
     if (st) name_enclosing_classes(root, *st);
     const std::shared_ptr<const CollectedMaps> collected =
         collect_maps_from({&root}, st);
@@ -7990,7 +7997,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2171 — this pass evaluates its own picks (#2058):
     // `pick_specialization_evaluating_args` stays off inside it.
     NttpArgEvaluationGuard own_evaluation;
-    if (!collected->names_a_target()) return;
+    if (!collected->names_a_target()) return false;
     if (!collected->var_templates.empty()) note_addressed_templates(root, *st);
     TargetMaps maps(st->target_info(), collected);
     // #2058 (round 2, N1) — before any pick compares two template-ids
@@ -8003,6 +8010,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2791 — only into a TU: a constraint's one-expression wrapper
     // (constraint.cpp) is a temporary the objects would be lost with.
     drain_var_template_objects(root, *st);
+    return g_picks_without_a_verdict != without_a_verdict;
 }
 
 void fold_variable_templates_in(Node& subtree,

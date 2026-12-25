@@ -597,6 +597,11 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
     reduce_alias_types_deep(sub.tree, st);
+    // `Same<decltype(t.f()), int>` where no `f` can be called is not satisfied: the operand is
+    // judged before its type, which is read from the declaration of `f`, stands for it.
+    if (std::any_of(sub.tree->children.begin(), sub.tree->children.end(), [&](const NodePtr& a) {
+            return a && has_decltype(*a) && !tree_has_dependent_name_ref(*a)
+                && type_provably_ill_formed(*a, st, scope); })) return false;
     reduce_decltype_types_deep(sub.tree, st, this_typing_scope(args, scope));
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
@@ -1212,7 +1217,18 @@ ConstraintResult check_compound_result_type(const Node& expr,
     parens->kind = NodeKind::ParenExpr;
     parens->children.push_back(std::move(sub_expr.tree));
     decltype_expr.children.push_back(std::move(parens));
-    NodePtr ty = infer_decltype_type(decltype_expr, st, scope, st.instance_registry());
+    NodePtr ty;
+    const Node* const operand = ast_helpers::peel_parens(decltype_expr.children[0].get());
+    if (operand->kind == NodeKind::CallExpr && !operand->children.empty() && operand->children[0]
+        && operand->children[0]->is_destructor_name) {
+        ty = std::make_unique<Node>();   // [expr.prim.id.dtor]/3
+        ty->kind = NodeKind::BuiltinType;
+        ty->keyword_id = KeywordId::Void;
+        ty->start_loc = expr.start_loc;
+        ty->end_loc = expr.end_loc;
+    } else {
+        ty = infer_decltype_type(decltype_expr, st, scope, st.instance_registry());
+    }
     if (!ty) return {true, nullptr, true};
     SubstitutionResult sub_concept = substitute(concept_ref, mapping,
                                                 pack_mapping, st.target_info());
@@ -1464,6 +1480,17 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         default:
             break;
         }
+        // The members of an enumeration are its enumerators, and none of them is a type.
+        if (const Node* const enumeration = semantics::enumeration_named(peeled ? *peeled : *prefix)) {
+            if (type || i + 1 < n || last->kind != NodeKind::NameRef) return Named::No;
+            bool defined = false;
+            for (const NodePtr& c : enumeration->children) {
+                if (!c || c->kind != NodeKind::Enumerator || c->children.empty() || !c->children[0]) continue;
+                defined = true;
+                if (c->children[0]->text == last->text) return Named::Yes;
+            }
+            return defined ? Named::No : Named::Undecided;
+        }
         const Declaration* const pin = prefix->resolved_decl;
         if (pin && pin->kind == DeclKind::Namespace) continue;
         const Declaration* const cls = class_body(member) ? member
@@ -1546,6 +1573,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     if (re.children.empty()) return {true, nullptr};
     const Node& body = *re.children.back();
     if (body.kind != NodeKind::Block) return {true, nullptr, true};
+    const long asked = class_requests_waited_for();
 
     // Synthesise a scope binding the requires-expr's parameters to
     // their substituted types. `infer_type` runs against this scope
@@ -1781,6 +1809,53 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         return waiting;
     };
+    // The scope with the members of an object of type `type`. A specialization of a class template
+    // does not have those of the primary template: the instance is asked, and there is no answer
+    // (null) before it is made.
+    const auto members_of_object = [&](const Node& type) -> const Scope* {
+        const Node* named = &type;
+        if (type.kind == NodeKind::TemplateId && !type.children.empty() && type.children[0]) {
+            if (const Scope* const own =
+                    class_body(class_instance_for_type(type, st, eval_scope, st.instance_registry()))) return own;
+            named = type.children[0].get();
+        }
+        if (named->kind != NodeKind::NameRef && named->kind != NodeKind::QualifiedName) return nullptr;
+        const Declaration* const cls = resolve_class_decl_for_concept(*named, st, eval_scope);
+        if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return nullptr;
+        if (named != &type && !st.specializations_of(cls).empty()) {
+            if (request_class_instance(type, st)) req_undecided = true;
+            return nullptr;
+        }
+        const Scope* const body = cls->introduced_scope;
+        if (body->kind == ScopeKind::TemplateParams)
+            for (const Scope* const c : body->children)
+                if (c && c->kind == ScopeKind::Class) return c;
+        return body;
+    };
+    // `template <class U> operator U();` is what `x.operator int()` may name.
+    const auto has_conversion_template = [&](const Declaration& cls) {
+        std::vector<const Declaration*> classes{&cls};
+        for (std::size_t i = 0; i < classes.size() && i < 64; ++i) {
+            if (const Scope* const body = class_body(classes[i]))
+                for (const auto& [name, declared] : body->by_name)
+                    if (name.rfind("operator ", 0) == 0
+                        && std::any_of(declared.begin(), declared.end(), [](const Declaration* d) {
+                               return d && d->is_template; })) return true;
+            for (const Declaration* const b : concrete_member_bases(classes[i], st, st.instance_registry()))
+                if (b) classes.push_back(b);
+        }
+        return false;
+    };
+    // A member the class itself does not declare: no base has it, as far as they are known.
+    const auto no_base_has_member = [&](const Scope* member_scope, const Node& name) {
+        if (member_scope->owning_decl && name.kind == NodeKind::NameRef && name.text.rfind("operator ", 0) == 0
+            && has_conversion_template(*member_scope->owning_decl)) return false;
+        if (!bases_may_hide_member(member_scope)) return true;
+        const Declaration& cls = *member_scope->owning_decl;
+        if (cls.is_template) return false;
+        const ClassMembers members = class_member_lookup(cls, name, st);
+        return !members.found && !members.unknown;
+    };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         // `T1<V>{}`, `T1<V>::f()` where the constraints of `T1` refuse `V`.
@@ -1790,6 +1865,15 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children[0]->is_destructor_name && !e.children[0]->children.empty()
             && e.children[0]->children[0]) {
             if (!well_formed(*e.children[0]->children[0])) return false;
+            // The type after `~` is no reference ([expr.prim.id.dtor]/2). A template parameter stands
+            // there under its own name.
+            const Node* named = e.children[0]->children.size() > 1 ? e.children[0]->children[1].get() : nullptr;
+            if (named && named->kind == NodeKind::NameRef) {
+                const auto argument = mapping.find(named->text);
+                if (argument != mapping.end() && argument->second) named = argument->second;
+            }
+            if (named) named = peel_type_alias_chain(named, st, eval_scope, st.instance_registry());
+            if (named && named->kind == NodeKind::ReferenceType) return false;
             const NodePtr type = destroyed_type(*e.children[0], st, eval_scope);
             if (!type) {
                 req_undecided = true;
@@ -1797,7 +1881,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             }
             if (type->kind == NodeKind::ArrayType || type->kind == NodeKind::FunctionType) return false;
             const std::optional<bool> callable = semantics::destructor_callable(*type, st, eval_scope, false);
-            if (!callable) req_undecided = true;
+            if (!callable) {
+                if (type->kind == NodeKind::TemplateId) request_class_instance(*type, st);
+                req_undecided = true;
+            }
             // From inside a class a destructor that is not public may be accessible.
             bool in_class = false;
             for (const Scope* c = access_scope; c && !in_class; c = c->parent) in_class = c->kind == ScopeKind::Class;
@@ -1910,15 +1997,6 @@ ConstraintResult eval_requires_expr(const Node& re,
                     if (base && base->kind == NodeKind::ArrayType) {
                         // OK — fall through to recurse children below.
                     }
-                    // For a TemplateId base (`forward_list<int>`)
-                    // peek at the template's primary class. The
-                    // primary's `introduced_scope` has the same
-                    // member names we want to check.
-                    else if (base && base->kind == NodeKind::TemplateId
-                        && !base->children.empty()
-                        && base->children[0]) {
-                        base = base->children[0].get();
-                    }
                     // CPO call on a non-class non-array type (`int`,
                     // `int*`, function type, …) is ill-formed: the
                     // std/ranges CPO has no overload matching it.
@@ -1932,31 +2010,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         && base->kind != NodeKind::TemplateId) {
                         return false;
                     }
-                    if (base
-                        && (base->kind == NodeKind::NameRef
-                             || base->kind == NodeKind::QualifiedName)) {
-                        const Declaration* cls =
-                            resolve_class_decl_for_concept(*base, st, eval_scope);
-                        if (cls && cls->kind == DeclKind::Type
-                            && cls->introduced_scope) {
-                            // For class templates the
-                            // `introduced_scope` is the
-                            // TemplateParams wrapper; the actual
-                            // member body lives on the
-                            // `ScopeKind::Class` child. Walk one
-                            // level down so `find_direct(nm)`
-                            // sees the declared methods.
-                            const Scope* member_scope =
-                                cls->introduced_scope;
-                            if (member_scope->kind
-                                    == ScopeKind::TemplateParams) {
-                                for (Scope* c : member_scope->children) {
-                                    if (c && c->kind == ScopeKind::Class) {
-                                        member_scope = c;
-                                        break;
-                                    }
-                                }
-                            }
+                    if (base && base->kind != NodeKind::ArrayType) {
+                        if (const Scope* const member_scope = members_of_object(*base)) {
                             const auto* hit =
                                 member_scope->find_direct(nm);
                             if ((!hit || hit->empty())
@@ -2034,33 +2089,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                     && !base->children.empty()) {
                     base = peel_ref_cv(base->children[0].get());
                 }
-                if (base && base->kind == NodeKind::TemplateId
-                    && !base->children.empty()
-                    && base->children[0]) {
-                    base = base->children[0].get();
-                }
-                if (base
-                    && (base->kind == NodeKind::NameRef
-                         || base->kind == NodeKind::QualifiedName)) {
-                    const Declaration* cls =
-                        resolve_class_decl_for_concept(*base, st, eval_scope);
-                    if (cls && cls->kind == DeclKind::Type
-                        && cls->introduced_scope) {
-                        const Scope* member_scope = cls->introduced_scope;
-                        if (member_scope->kind
-                                == ScopeKind::TemplateParams) {
-                            for (Scope* c : member_scope->children) {
-                                if (c && c->kind == ScopeKind::Class) {
-                                    member_scope = c;
-                                    break;
-                                }
-                            }
-                        }
+                if (base) {
+                    if (const Scope* const member_scope = members_of_object(*base)) {
                         const auto* hit =
                             member_scope->find_direct(conversion_function_member_key(
                                 member_scope, method_ref, st.target_info()));
                         if (!hit || hit->empty()) {
-                            if (!bases_may_hide_member(member_scope)) {
+                            if (no_base_has_member(member_scope, method_ref)) {
                                 return false;
                             }
                         } else {
@@ -3411,14 +3446,6 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // ([over.ref]/1): operands_provably_refused has looked there.
                 return true;
             }
-            // Template-instance receiver: peek through to the
-            // primary class so the member-existence check runs
-            // against its declared body.
-            if (base && base->kind == NodeKind::TemplateId
-                && !base->children.empty()
-                && base->children[0]) {
-                base = base->children[0].get();
-            }
             if (!base) {             // couldn't infer — permissive
                 req_undecided = true;
                 return true;
@@ -3438,37 +3465,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                 || base->kind == NodeKind::MemberPointerType) {
                 return false;
             }
-            if (base->kind != NodeKind::NameRef
-                && base->kind != NodeKind::QualifiedName) {
-                return true;
-            }
-            // Resolve the type name to its class Declaration. Pinned
-            // `resolved_decl` slots / ordinary lookup / TemplateId
-            // peeling / forward-decl-to-definition chase all sit
-            // inside `resolve_class_decl_for_concept` so the three
-            // member-existence call sites below stay in sync.
-            const Declaration* cls =
-                resolve_class_decl_for_concept(*base, st, eval_scope);
-            if (!cls || cls->kind != DeclKind::Type
-                || !cls->introduced_scope) {
-                return true;
-            }
-            // Walk through `TemplateParams` to the actual class
-            // body — see the CPO branch above for rationale.
-            const Scope* member_scope = cls->introduced_scope;
-            if (member_scope->kind == ScopeKind::TemplateParams) {
-                for (Scope* c : member_scope->children) {
-                    if (c && c->kind == ScopeKind::Class) {
-                        member_scope = c;
-                        break;
-                    }
-                }
-            }
+            const Scope* const member_scope = members_of_object(*base);
+            if (!member_scope) return true;
             const auto* hit =
                 member_scope->find_direct(conversion_function_member_key(
                     member_scope, *e.children[1], st.target_info()));
             if ((!hit || hit->empty())
-                && !bases_may_hide_member(member_scope)) {
+                && no_base_has_member(member_scope, *e.children[1])) {
                 return false;
             }
         }
@@ -3517,8 +3520,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // #2150 — an alias-template-id whose expansion is
                 // provably ill-formed (a `decltype` of a call with no
                 // viable candidate) names no type.
+                // So does a member of a class with such an argument (`typename id<decltype(…)>::type`).
                 if (!tree_has_dependent_name_ref(*sub.tree)
-                    && type_provably_ill_formed(*sub.tree, st, eval_scope)) {
+                    && (type_provably_ill_formed(*sub.tree, st, eval_scope)
+                        || (sub.tree->kind == NodeKind::QualifiedName
+                            && std::any_of(sub.tree->children.begin(), sub.tree->children.end(), [&](const NodePtr& c) {
+                                   return c && c->kind == NodeKind::TemplateId
+                                       && type_provably_ill_formed(*c, st, eval_scope); })))) {
                     return {false, next};
                 }
                 // Member-type existence check for `T::name` shape.
@@ -3699,7 +3707,8 @@ ConstraintResult eval_requires_expr(const Node& re,
             }
         }
     }
-    return {true, nullptr, req_undecided};
+    // What waits for a class it has asked for has no verdict before the class is made.
+    return {true, nullptr, req_undecided || class_requests_waited_for() != asked};
 }
 
 // Byte size of a type-shape AST node — see
@@ -4087,6 +4096,19 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
                  || operand->kind == NodeKind::PostfixUnaryOp
                  || operand->kind == NodeKind::SubscriptExpr) {
             if (!expression_well_formed(*operand, st, scope)) return false;
+        }
+    }
+    // `sizeof(member_t<T>)` with `template <class T> using member_t = decltype(dv<W<T>&>().f());`
+    if (!inferred && (operand->kind == NodeKind::DecltypeExpr || operand->kind == NodeKind::TemplateId)
+        && !tree_has_dependent_name_ref(*operand)) {
+        NodePtr named = deep_copy(*operand);
+        reduce_inferred_alias_ids(named, st);
+        if (named && named->kind == NodeKind::DecltypeExpr) named = reduce_decltype_template_arg(*named, st, scope);
+        if (named && named->kind != NodeKind::DecltypeExpr) {
+            inferred = std::move(named);
+            operand = inferred.get();
+            if (operand->kind == NodeKind::ReferenceType && !operand->children.empty() && operand->children[0])
+                operand = operand->children[0].get();
         }
     }
     // A parameter of a requires-expression around the atom has no pin.

@@ -1,0 +1,62 @@
+// #2838 — `typename fun_t<A>` where `A` is a `decltype` or an alias of one: the call in `fun_t` is
+// judged for the class it names, in a function template as in a concept.
+template <class T> T&& dv();
+template <class T> struct W { int fun() requires (sizeof(T) <= 4); int gun(int); int hun() = delete; int zun(); };
+template <class T> using Dt = decltype(dv<W<T>>());
+template <class T> using Rt = W<T>&&;
+template <class T> using Vt = decltype(W<T>());
+template <class Q> using fun_t = decltype(dv<Q&>().fun());
+template <class Q> using gun_t = decltype(dv<Q&>().gun());
+template <class Q> using hun_t = decltype(dv<Q&>().hun());
+template <class Q> using nun_t = decltype(dv<Q&>().nun());
+template <class Q> using zun_t = decltype(dv<Q&>().zun());
+template <class T> struct id { using type = T; };
+
+#define ASK(N, ...) \
+    template <class T> int N() { return requires { __VA_ARGS__; }; } \
+    template <class T> concept N##c = requires { __VA_ARGS__; };
+#define FIVE(N, A) \
+    ASK(N##1, typename fun_t<A>) ASK(N##2, typename gun_t<A>) ASK(N##3, typename hun_t<A>) \
+    ASK(N##4, typename nun_t<A>) ASK(N##5, typename zun_t<A>)
+FIVE(a, Dt<T>)
+FIVE(b, Rt<T>)
+FIVE(c, Vt<T>)
+FIVE(d, decltype(dv<W<T>>()))
+FIVE(e, W<T>)
+ASK(f, dv<Dt<T>&>().gun())
+ASK(g, typename id<gun_t<Dt<T>>>::type)
+ASK(h, typename id<zun_t<Dt<T>>>::type)
+
+// The argument of a concept.
+template <class T, class U> struct sm { static constexpr bool v = false; };
+template <class T> struct sm<T, T> { static constexpr bool v = true; };
+template <class T, class U> concept Same = sm<T, U>::v;
+template <class T> concept k1 = requires { requires Same<decltype(dv<W<T>&>().fun()), int>; };
+template <class T> concept k2 = Same<decltype(dv<W<T>&>().fun()), int>;
+template <class T> concept k3 = Same<fun_t<Dt<T>>, int>;
+template <class T> concept k4 = Same<decltype(dv<W<T>&>().gun()), int>;
+template <class T> concept k5 = !Same<decltype(dv<W<T>&>().zun()), long>;
+
+#define YES(N) (N<int>() && N##c<int>)
+#define NO(N) (!N<int>() && !N##c<int> && !N<double>() && !N##c<double>)
+#define CHECK(N, code) \
+    if (!YES(N##1) || N##1<double>() || N##1c<double>) return code; \
+    if (!NO(N##2) || !NO(N##3) || !NO(N##4)) return code + 1; \
+    if (!YES(N##5) || !N##5<double>()) return code + 2;
+
+int main() {
+    CHECK(a, 50)
+    CHECK(b, 53)
+    CHECK(c, 56)
+    CHECK(d, 59)
+    CHECK(e, 62)
+    if (!NO(f)) return 65;
+    if (!NO(g)) return 66;
+    if (!YES(h)) return 67;
+    if (!k1<int> || k1<double>) return 68;
+    if (!k2<int> || k2<double>) return 69;
+    if (!k3<int> || k3<double>) return 70;
+    if (k4<int> || k4<double>) return 71;
+    if (!k5<int> || !k5<double>) return 72;
+    return 42;
+}

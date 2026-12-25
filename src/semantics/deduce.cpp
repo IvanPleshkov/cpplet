@@ -6165,6 +6165,18 @@ static NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st) {
     if (!head->resolved_decl && head->kind == NodeKind::QualifiedName && !head->children.empty()
         && head->children.back()) head = head->children.back().get();
     const Declaration* f = head->resolved_decl;
+    // The name may stand for the instance already (`dv<decltype(e)&>` in a copied `decltype`).
+    if (f && f->kind == DeclKind::Function && !f->is_template && f->ast_node
+        && (f->ast_node->kind == NodeKind::FuncDecl || f->ast_node->kind == NodeKind::FuncDef)
+        && f->ast_node->children.size() >= 3 && f->ast_node->children[0] && f->ast_node->children[1]
+        && f->ast_node->children[1]->kind == NodeKind::NameRef
+        && f->ast_node->children[1]->text.size() > head->text.size()
+        && f->ast_node->children[1]->text.substr(0, head->text.size()) == head->text
+        && f->ast_node->children[1]->text[head->text.size()] == '<'
+        && f->ast_node->children[0]->kind == NodeKind::ReferenceType
+        && !type_contains_auto_anchor(*f->ast_node->children[0])
+        && !tree_has_dependent_name_ref(*f->ast_node->children[0]))
+        return deep_copy(*f->ast_node->children[0]);
     if (!f || f->kind != DeclKind::Function || !f->is_template || !f->template_decl_node
         || f->associated_constraints() || f->template_decl_node->children.empty()
         || !f->template_decl_node->children[0]) return nullptr;

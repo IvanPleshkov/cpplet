@@ -7923,6 +7923,7 @@ namespace {
 void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
                                            const InstanceRegistry& reg,
                                            int depth,
+                                           std::vector<NodePtr>& waiting,
                                            bool type_constraint = false) {
     // An uninstantiated primary is dependent by definition: no
     // request may come out of it (its instances are walked instead).
@@ -7963,7 +7964,8 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         if (hd && hd->kind == DeclKind::Concept && !has_dependent(n)
             && !tree_has_dependent_name_ref(n)) {
             bool satisfied = false;
-            (void)evaluate_concept_id_to_bool(n, st, &st.root(), satisfied);
+            if (!evaluate_concept_id_to_bool(n, st, &st.root(), satisfied) && has_object_call_requests(st))
+                waiting.push_back(deep_copy(n));
             return;
         }
     }
@@ -7976,12 +7978,12 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
                                                       /*allow_partial=*/true);
         if (r) {
             sweep_declared_type_object_calls_walk(*r, st, reg, depth + 1,
-                                                  type_constraint);
+                                                  waiting, type_constraint);
         }
     }
     for (const auto& c : n.children) {
         if (c) sweep_declared_type_object_calls_walk(*c, st, reg, depth,
-                                                     type_constraint);
+                                                     waiting, type_constraint);
     }
 }
 }  // namespace
@@ -7989,15 +7991,19 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
 void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
                                       const InstanceRegistry& registry,
                                       DeclaredTypeSweepState& state) {
+    const std::vector<NodePtr> again = std::move(state.waiting);
+    state.waiting.clear();
+    for (const NodePtr& id : again)
+        sweep_declared_type_object_calls_walk(*id, st, registry, 0, state.waiting);
     if (!state.root_done) {
-        sweep_declared_type_object_calls_walk(root, st, registry, 0);
+        sweep_declared_type_object_calls_walk(root, st, registry, 0, state.waiting);
         state.root_done = true;
     }
     const auto& entries = registry.entries();
     for (std::size_t i = state.instances_done; i < entries.size(); ++i) {
         const auto& inst = entries[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        sweep_declared_type_object_calls_walk(*inst->tree, st, registry, 0);
+        sweep_declared_type_object_calls_walk(*inst->tree, st, registry, 0, state.waiting);
     }
     state.instances_done = entries.size();
 }
@@ -12881,6 +12887,7 @@ Instance* materialize_one(const Node& template_decl,
     // `typename Trait<A>::type` argument is now
     // `typename Trait<int>::type`, which must reduce to `int` before
     // the next `instantiate_all` round keys a nested instance off it.
+    const long no_verdict = semantics::variable_picks_without_a_verdict();
     if (sub_result.tree) {
         reduce_typename_member_aliases_in_template_args(*sub_result.tree, st);
         // …and the sibling-alias arguments this body still spells in
@@ -12906,6 +12913,7 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
+    inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict;
     // Stash the synth TemplateArgList so a downstream member-
     // template instantiation under this class instance can read
     // the outer args without re-deducing them — see the
@@ -13307,6 +13315,7 @@ Instance* materialize_one(const Node& template_decl,
         return false;
     };
     const bool redo_arg_reductions = has_dependent_decltype(*inst->tree);
+    const long still_no_verdict = semantics::variable_picks_without_a_verdict();
     const std::size_t member_reads = st.member_variable_template_reads;
     mark_dependent_names(st, *inst->tree);
     const ClassInstancesForLayout sizes(registry, diagnostics);
@@ -13339,6 +13348,7 @@ Instance* materialize_one(const Node& template_decl,
         semantics::materialize_var_template_objects_in(
             *inst->tree, st, registry.root_ast(), g_member_variable_specs);
     }
+    inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict;
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
     // to their values BEFORE its body is scanned for requests. The
@@ -14447,6 +14457,24 @@ thread_local InstanceRegistry* g_layout_registry = nullptr;
 thread_local Diagnostics* g_layout_diagnostics = nullptr;
 thread_local int g_layout_instances_deep = 0;
 }  // namespace
+
+bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics) {
+    if (!registry.root_ast()) return false;
+    const ClassInstancesForLayout sizes(registry, diagnostics);
+    bool waiting = false;
+    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+        Instance* const inst = registry.entries()[i].get();
+        if (!inst || inst->pruned || !inst->tree || !inst->awaits_variable_pick) continue;
+        const long no_verdict = semantics::variable_picks_without_a_verdict();
+        fold_nttp_args_in_instance_body(*inst->tree, st, registry.root_ast());
+        semantics::materialize_var_template_objects_in(*inst->tree, st, registry.root_ast());
+        semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
+        complete_array_bounds_in_instance(st, *inst->tree);
+        inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict;
+        waiting |= inst->awaits_variable_pick;
+    }
+    return waiting;
+}
 
 ClassInstancesForLayout::ClassInstancesForLayout(InstanceRegistry& registry,
                                                  Diagnostics& diagnostics)

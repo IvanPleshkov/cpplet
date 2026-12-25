@@ -1,0 +1,28 @@
+// An enumeration has enumerators and no other member, and none of them is a type; the name after
+// `~` denotes no reference.
+enum E : unsigned char { one = 1 };
+enum class S { a, b };
+struct K { struct type { static constexpr int v = 1; }; static constexpr int one = 1; };
+template <class...> using Void = void;
+template <class V, class T> struct Has { static constexpr bool v = false; };
+template <class T> struct Has<Void<decltype(T::type::v)>, T> { static constexpr bool v = true; };
+template <class T> concept Q1 = requires { T::type::v; };
+template <class T> concept Q2 = requires { T::one; };
+template <class T> concept Q3 = requires { typename T::one; };
+template <class T> concept Q4 = requires { typename T::type; };
+template <class T> concept Q5 = requires { T::a; };
+template <class T> concept D1 = requires(T& t) { t.~T(); };
+template <class T> concept D2 = requires(T* t) { t->~T(); };
+
+int main() {
+    if (Has<void, E>::v || Has<void, S>::v || Has<void, int>::v || !Has<void, K>::v) return 50;
+    if (Q1<E> || Q1<S> || Q1<int> || !Q1<K>) return 51;
+    if (!Q2<E> || Q2<S> || !Q2<K>) return 52;
+    if (Q3<E> || Q3<S> || Q3<K>) return 53;
+    if (Q4<E> || Q4<S> || !Q4<K>) return 54;
+    if (Q5<E> || !Q5<S> || Q5<K>) return 55;
+    if (!D1<K> || !D1<int> || !D1<E> || !D1<const K>) return 56;
+    if (D1<K&> || D1<K&&> || D1<int[2]> || D1<void()>) return 57;
+    if (!D2<K> || !D2<int>) return 58;
+    return 42;
+}
