@@ -22010,7 +22010,10 @@ static bool operator_args_fully_read(SymbolTable& st,
 // (`-j` beside `template<class T> long operator-(const X<T>&, const X<T>&)`).
 // A function of another name may have some: `m.f(1)` calls `f(int, int = 0)`.
 static bool operator_arity_refused(const Declaration& d, bool member, std::size_t operands) {
-    if (d.name.compare(0, 8, "operator") != 0 || d.name == "operator()" || d.name == "operator[]" || !d.ast_node
+    const std::string_view name = d.name;
+    const bool is_operator = name.size() > 8 && name.substr(0, 8) == "operator" && name[8] != '_'
+        && !std::isalnum(static_cast<unsigned char>(name[8]));
+    if (!is_operator || name == "operator()" || name == "operator[]" || !d.ast_node
         || (d.ast_node->kind != NodeKind::FuncDef && d.ast_node->kind != NodeKind::FuncDecl)
         || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) return false;
     if (ast_helpers::has_explicit_object_parameter(*d.ast_node)) member = false;

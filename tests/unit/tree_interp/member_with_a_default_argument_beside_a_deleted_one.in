@@ -1,0 +1,28 @@
+// [over.match.viable]/2: a function with default arguments takes fewer arguments than it has parameters, also where
+// another one of its name is deleted.
+struct Pointer { int f(long, int = 0) const; int f(int(*)(int)) volatile = delete; };
+struct Worse { int f(long, int = 0) const; int f(int) const = delete; };
+struct Rvalue { template <class T> int f(const T&&) const& = delete; int f(int, int = 0) const&; int f(char*) &&; };
+struct Base { int f(const Rvalue&&) &; int f(const Rvalue) const&; };
+struct Uses : Base { using Base::f; int f(long, int = 0) const; int f(int*) volatile = delete; };
+struct Two { int f(long, int = 0, char = 'c'); int f(void*, int) = delete; int f(char*, char*, int = 0) = delete; };
+struct Converts { operator int() const; };
+struct OperatorName { int operator_f(long, int = 0) const; int operator_f(int*) = delete; };
+struct Call { int operator()(long, int = 0) const; int operator()(int*) const = delete; };
+
+template <class T, class... U> concept F = requires(T& t, U&... u) { t.f(u...); };
+template <class T, class U> concept Name = requires(T& t, U& u) { t.operator_f(u); };
+template <class T, class U> concept Calls = requires(T& t, U& u) { t(u); };
+
+int main() {
+    if (!F<Pointer, char> || !F<Pointer, long> || F<Pointer, char*> || !F<Pointer, long, int> || F<Pointer, int(int)>) return 50;
+    if (F<Worse, int> || F<Worse, char> || !F<Worse, long> || !F<Worse, int, int>) return 51;
+    if (!F<Rvalue, int> || !F<Rvalue, Converts> || F<Rvalue, char*>) return 52;
+    if (!F<Uses, char> || !F<Uses, Rvalue> || F<Uses, int*>) return 53;
+    if (!F<Two, int> || !F<Two, int, int> || F<Two, char*> || F<Two, int*, int> || F<Two, char*, char*>) return 54;
+    if (!Name<OperatorName, int> || Name<OperatorName, int*>) return 55;
+    if (!Calls<Call, int> || Calls<Call, int*>) return 56;
+    Uses uses; char c = 'c';
+    if (!requires { uses.f(c); }) return 57;
+    return 42;
+}
