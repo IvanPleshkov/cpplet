@@ -4701,6 +4701,19 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             }
             if (IrNodePtr cell = lower_named_static_local(*d, n)) return cell;
             if (auto object = constexpr_member_object(*d, n)) return object;
+            // In a lambda that does not capture it, a constant is the variable itself
+            // ([expr.prim.lambda.capture]/7), not the copy in a closure around it: a
+            // member of that closure, or, in an instance, its Capture.
+            {
+                const Scope* const own = current_class_ && current_class_->ast_back
+                    ? st_.scope_for(current_class_->ast_back) : nullptr;
+                const bool copy = d->ast_node && d->ast_node->kind == NodeKind::Capture
+                    ? !(own && own->lambda_enclosing && own->find_direct(n.text))
+                    : d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+                        && d->owning_scope->lambda_enclosing && d->owning_scope != own;
+                const Declaration* const v = copy ? entity_behind_capture(st_, *d, n.tu_order) : nullptr;
+                if (v) d = v;
+            }
             // #3136 — an AUTOMATIC variable of an enclosing function,
             // named in a lambda's body without a capture: the closure's
             // frame has no slot for it (var_map_ missed above), and the

@@ -1,0 +1,28 @@
+// [expr.prim.lambda.capture]/7: a constant that a lambda reads by value is not captured;
+// it is the variable itself, also where a lambda around it has a copy of it.
+template <class T> int deduced(T) {
+    const int k = 21;
+    return [=](auto a) { return k + [a] { return k + 0; }() + a; }(0);
+}
+template <class T> int by_reference(T) {
+    const int k = sizeof(T);
+    return [&]() { return k + [] { return k + 34; }(); }();
+}
+template <class T> struct Of {
+    int run() {
+        constexpr T k = 14;
+        return [k]() { return k + [] { return k + [] { return k; }(); }(); }();
+    }
+};
+int main() {
+    const int k = 3;
+    if ([=]() { return k + [] { return k + 1; }(); }() != 7) return 50;
+    if ([=](auto a) { return k + [a] { return k * a; }(); }(4) != 15) return 51;
+    if ([k]() mutable { return k + [] { return sizeof(k) == 4 ? k : 0; }(); }() != 6) return 52;
+    if (deduced(1) != 42 || deduced('a') != 42) return 53;
+    if (by_reference(1) != 42 || by_reference(1.0) != 50) return 54;
+    if (Of<int>().run() != 42 || Of<long>().run() != 42) return 55;
+    const double d = 0.5;
+    if ([d]() { int a[k]{}; return sizeof(a) / 4 + (d > 0); }() != 4) return 56;
+    return 42;
+}
