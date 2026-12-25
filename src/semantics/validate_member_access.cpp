@@ -1147,6 +1147,8 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
     if (access.kind != NodeKind::MemberAccess || access.children.empty()
         || !access.children[0] || !member.owning_scope
         || member.owning_scope->kind != ScopeKind::Class) return false;
+    // `p->~T()`: the type name was checked where it was written, not where a template uses it.
+    if (member.kind != DeclKind::Function && member.kind != DeclKind::Variable) return false;
     // An explicit base qualifier names that base's member, irrespective of
     // a hiding using-declaration on the receiver. The PRE validator owns it.
     if (access.children.size() > 1 && access.children[1]

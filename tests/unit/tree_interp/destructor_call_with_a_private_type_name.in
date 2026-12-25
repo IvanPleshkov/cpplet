@@ -1,0 +1,43 @@
+// `p->~T()` in a template: the argument for `T` may be named by a private alias or be a private class. The access of
+// that name was checked where it was written ([class.access.general]/4), the template names no private member.
+int gone = 0;
+template <class T> struct Two { T e[2]; };
+template <class T> void end(T* p) { p->~T(); }
+template <class T> void end_at(T& r) { r.~T(); }
+template <class T> struct Holder {
+    alignas(T) unsigned char room[sizeof(T)];
+    T* get() { return reinterpret_cast<T*>(room); }
+    ~Holder() { get()->~T(); }
+};
+void* operator new(decltype(sizeof 0), void* p) noexcept { return p; }
+
+class V {
+    struct Loud { int n; ~Loud() { gone += n; } };
+    using L = Loud;
+    using Ints = Two<int>;
+    using I = int;
+  public:
+    int run() {
+        Holder<Ints> h;
+        new (h.room) Ints{{40, 2}};
+        const int sum = h.get()->e[0] + h.get()->e[1];
+        end(h.get());
+        I i = 1;
+        end(&i);
+        end_at(i);
+        if (sum != 42) return 50;
+        {
+            Holder<L> l;
+            new (l.room) L{7};
+        }
+        if (gone != 7) return 51;
+        alignas(L) unsigned char room[sizeof(L)];
+        end(new (room) L{8});
+        if (gone != 15) return 52;
+        end_at(*new (room) Loud{9});
+        if (gone != 24) return 53;
+        return 42;
+    }
+};
+
+int main() { return V().run(); }
