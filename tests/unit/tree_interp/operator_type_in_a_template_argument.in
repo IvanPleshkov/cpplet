@@ -1,0 +1,98 @@
+// [dcl.type.decltype], [over.match.oper]: the type of an operator expression of a class is
+// what the function returns that it calls, in a template argument within a template as well,
+// where the operands are types of each instance.
+template <class T> T& lv();
+template <int N> struct R { int n = N; };
+template <class T> constexpr int num = 9;
+template <int N> constexpr int num<R<N>> = N;
+template <> constexpr int num<bool> = 8;
+template <class T> constexpr int num<T*> = 7;
+
+// Members, functions, and both.
+struct M {
+    R<1> operator&();
+    R<1> operator*();
+    R<1> operator-();
+    R<1> operator!();
+    R<1> operator++();
+    R<1> operator++(int);
+    R<1> operator==(int);
+    R<1> operator!=(int);
+    R<1> operator<(int);
+    R<1> operator&&(int);
+    R<1> operator||(int);
+    R<1> operator,(int);
+    R<1> operator+(int);
+    R<1> operator[](int);
+};
+struct F {};
+R<2> operator&(F&);
+R<2> operator*(F&);
+R<2> operator-(F&);
+R<2> operator!(F&);
+R<2> operator++(F&);
+R<2> operator++(F&, int);
+R<2> operator==(F&, int);
+R<2> operator!=(F&, int);
+R<2> operator<(F&, int);
+R<2> operator&&(F&, int);
+R<2> operator||(F&, int);
+R<2> operator,(F&, int);
+R<2> operator+(F&, int);
+struct B {
+    R<1> operator-() const&;
+    R<1> operator!() const&;
+    R<1> operator==(int) const;
+    R<1> operator<(long) const;
+    R<1> operator+(long);
+};
+R<2> operator-(B&);
+R<2> operator==(const B&, long);
+R<2> operator<(B, int);
+R<2> operator+(B&, int);
+namespace of_all {
+struct T1 {
+    R<1> operator-() const&;
+    R<1> operator!() const&;
+};
+template <class T> R<2> operator-(T);
+template <class T> R<2> operator!(T);
+}
+struct None {
+    operator int() const { return 1; }
+};
+
+template <class T> constexpr int unary() {
+    return num<decltype(&lv<T>())> * 100000 + num<decltype(*lv<T>())> * 10000 + num<decltype(-lv<T>())> * 1000
+        + num<decltype(!lv<T>())> * 100 + num<decltype(++lv<T>())> * 10 + num<decltype(lv<T>()++)>;
+}
+template <class T> constexpr int binary() {
+    return num<decltype(lv<T>() == 1)> * 1000000 + num<decltype(lv<T>() != 1)> * 100000 + num<decltype(lv<T>() < 1)> * 10000
+        + num<decltype(lv<T>() && 1)> * 1000 + num<decltype(lv<T>() || 1)> * 100 + num<decltype((lv<T>(), 1))> * 10
+        + num<decltype(lv<T>() + 1)>;
+}
+template <class T> constexpr int some_unary() { return num<decltype((-lv<T>()))> * 10 + num<decltype((!lv<T>()))>; }
+template <class T> constexpr int compared() { return num<decltype(lv<T>() == 1)> * 10 + num<decltype((lv<T>() < 1))>; }
+template <class T> constexpr int sum() { return num<decltype(lv<T>() + 1)>; }
+template <class T> struct Box {
+    static constexpr int equal = num<decltype(lv<T>() == 1)>;
+    static constexpr int address = num<decltype(&lv<T>())>;
+    static constexpr int first = num<decltype(lv<T>()[1])>;
+};
+
+int main() {
+    if (unary<M>() != 111111) return 50;
+    if (unary<F>() != 222222) return 51;
+    if (binary<M>() != 1111111) return 52;
+    if (binary<F>() != 2222222) return 53;
+    if (some_unary<B>() != 21) return 54;
+    if (compared<B>() != 12 || sum<B>() != 2) return 55;
+    if (some_unary<of_all::T1>() != 11) return 56;
+    if (compared<None>() != 88) return 57;
+    if (compared<int>() != 88 || sum<int>() != 9) return 58;
+    if (Box<M>::equal != 1 || Box<F>::equal != 2 || Box<None>::equal != 8) return 59;
+    if (Box<M>::address != 1 || Box<M>::first != 1) return 60;
+    if (num<decltype(&lv<F>())> != 2 || num<decltype(*lv<F>())> != 2) return 61;
+    if (num<decltype(&lv<None>())> != 7 || num<decltype((lv<None>(), true))> != 8) return 62;
+    return 42;
+}

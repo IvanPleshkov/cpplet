@@ -3995,7 +3995,9 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         }
         std::vector<const Node*> args;
         for (const auto& c : expr.children) {
-            if (!infer_type(*c, st, scope, registry)) return nullptr;
+            const NodePtr type = infer_type(*c, st, scope, registry);
+            // Which one takes a `T` is a question for each instance.
+            if (!type || tree_has_dependent_name_ref(*type)) return nullptr;
             args.push_back(c.get());
         }
         if (!non_member && !subscript) {
@@ -6353,7 +6355,9 @@ static NodePtr selected_enum_operator_return_type(const Declaration* sel) {
 //                          candidate the unevaluated ranker selects
 //                          (`unevaluated_member_operator_type`), else
 //                          `bool` as above;
-//   null, `pending` true   the resolver has not decided it yet: left
+//   null, `pending` true   the type of an operand is dependent or not known,
+//                          the unevaluated ranker cannot tell, or
+//                          the resolver has not decided it yet: left
 //                          untyped for the pin to answer, with the
 //                          deferral `enum_operands_reading` uses, so a
 //                          comparison it leaves unpinned is typed `bool`
@@ -6372,6 +6376,7 @@ static NodePtr class_comparison_reading(const Node& expr, SymbolTable& st,
         if (!c) return nullptr;
         args.push_back(c.get());
         NodePtr t = infer_type(*c, st, scope, registry);
+        pending |= t ? tree_has_dependent_name_ref(*t) : t_unevaluated_operand != nullptr;
         peel_arith_operand_type(t, expr, st.target_info());
         reduce_arith_operand_aliases(t, st, expr);
         // [over.match.oper]/1: no operand of class or enumeration type is
@@ -6384,13 +6389,16 @@ static NodePtr class_comparison_reading(const Node& expr, SymbolTable& st,
                    && !enum_decl_named_by_type(t.get())))
             class_or_unknown = true;
     }
-    if (!class_or_unknown) return nullptr;
-    if (!operator_may_select_non_bool(st, args, scope, name, registry))
+    pending = pending && class_or_unknown;
+    if (pending || !class_or_unknown || !operator_may_select_non_bool(st, args, scope, name, registry))
         return nullptr;
     if (t_unevaluated_operand) {
         const Scope* sc = scope ? scope : t_unevaluated_operand->scope();
-        return unevaluated_member_operator_type(expr, st, sc, registry,
-                                                /*comparison=*/true);
+        NodePtr selected = unevaluated_member_operator_type(expr, st, sc, registry,
+                                                            /*comparison=*/true);
+        const OperatorChoice choice = selected ? OperatorChoice{} : choose_operator(expr, st, sc);
+        pending = !selected && !choice.rewritten && !choice.built_in;
+        return selected;
     }
     if (st.operator_pins_final()) return nullptr;
     st.note_operator_typing_deferred();
@@ -7371,8 +7379,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     // y)), int>` with a viable `operator,(const X&, const
                     // Y&)` was typed as `y`. Its "nothing viable" is a
                     // proof there only when nothing was ranked.
-                    if (!cands.complete || cands.any_viable
-                        || (!scope && cands.any()))
+                    if ((!cands.complete || cands.any_viable || (!scope && cands.any()))
+                        && !(expr.children.size() == 2 && choose_operator(expr, st, scope).built_in))
                         return nullptr;
                 }
                 return qualify_member_expression_type(
@@ -7412,6 +7420,17 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
                 // `&f<int>` before `f` is resolved: which function it names is not known yet.
                 if (inner_ty && is_the_operand_itself(*inner_ty, *expr.children[0])) return nullptr;
+                // In a `decltype` nothing pins it.
+                if (inner_ty && !member && t_unevaluated_operand && !expr.is_builtin_addressof
+                    && (tu_may_declare_nonmember_operator(st, "operator&", 1)
+                        || class_declares_unary_member_amp(inner_ty.get(), st, scope, registry))) {
+                    const Scope* const from = scope ? scope : t_unevaluated_operand->scope();
+                    if (NodePtr called = unevaluated_member_operator_type(expr, st, from, registry)) return called;
+                    const OperatorCandidates user = operator_candidates(
+                        st, {expr.children[0].get()}, from, "operator&", registry);
+                    if ((!user.complete || (from ? user.any_viable : user.any()))
+                        && !choose_operator(expr, st, from).built_in) return nullptr;
+                }
                 // L7 (#1776) — an UNPINNED `&x` whose operand's class
                 // declares a unary member `operator&` is not provably
                 // the built-in address-of ([over.match.oper]/3: that
@@ -9080,6 +9099,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                     return r;
                                 }
                             }
+                            // Typed before its scope is known: later, where a function may be better.
+                            if (t_unevaluated_operand && !scope && !t_unevaluated_operand->scope()
+                                && tu_may_declare_nonmember_operator(st, "operator*", 1)) return nullptr;
                             if (const Scope* cs = class_scope_of(*cd)) {
                                 if (NodePtr r = member_return_type(
                                         *cs, "operator*")) {
