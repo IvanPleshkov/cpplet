@@ -19306,6 +19306,24 @@ bool class_provably_converts_to_no_object_pointer(const Declaration& cls, Symbol
     return class_has_no_conversion_function(cls, 0, &st, st.instance_registry(), &target);
 }
 
+bool class_provably_converts_to_no_operand_with(const Declaration& cls, const Node& other, SymbolTable& st,
+                                                const Scope* scope) {
+    const Node* const t = ast_helpers::peel_cv(peel_type_alias_chain(&other, st, scope, st.instance_registry()));
+    if (!t) return false;
+    if (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType)
+        return class_provably_converts_to_no_object_pointer(cls, st);
+    const Declaration* const d = class_decl_for_type(*t, st, scope, st.instance_registry());
+    const bool enumeration = d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl;
+    if (!enumeration && !semantics::int_kind_of(*t) && !semantics::float_kind_of(*t, st.target_info())) return false;
+    Node number;
+    number.kind = NodeKind::BuiltinType;
+    number.keyword_id = KeywordId::Double;
+    number.text = "double";
+    const ConversionTarget arithmetic{number, st, cls.introduced_scope}, own{*t, st, scope};
+    return class_has_no_conversion_function(cls, 0, &st, st.instance_registry(), &arithmetic)
+        && (!enumeration || class_has_no_conversion_function(cls, 0, &st, st.instance_registry(), &own));
+}
+
 // The type that `t` stands for, with the cv written around and inside each alias;
 // a reference stays one, `decltype(nullptr)` is `nullptr_t`. Null: `t` itself.
 static NodePtr type_behind_aliases(const Node& t, SymbolTable& st, const Scope* scope) {
@@ -21627,8 +21645,7 @@ bool operator_non_members_provably_unviable(SymbolTable& st, const OperatorCandi
         if (operator_arity_refused(*d, false, args.size())) continue;
         // A non-member template: the resolver's own ranking, deduction
         // and associated constraints included, refuses it or not.
-        if (!args_read
-            || !operator_template_provably_unviable(st, d, args, scope, registry))
+        if (!operator_template_provably_unviable(st, d, args, scope, registry))
             return false;
     }
     return true;

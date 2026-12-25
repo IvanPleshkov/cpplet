@@ -542,6 +542,11 @@ bool class_may_take_a_list(const Declaration& cls, SymbolTable& st);
 // Is no conversion function of the class one to a pointer to an object or to `void`?
 bool class_provably_converts_to_no_object_pointer(const Declaration& cls, SymbolTable& st);
 
+// Is there provably no built-in comparison of an object of `cls` with an operand of the type `other`, a scalar one:
+// no conversion function to a pointer for a pointer, to a number or to that enumeration for another?
+bool class_provably_converts_to_no_operand_with(const Declaration& cls, const Node& other, SymbolTable& st,
+                                                const Scope* scope);
+
 // refbind S5 (#2275) — the IR constructor picker's questions, asked of
 // the ONE semantic answer instead of a second set of binding rules.
 //

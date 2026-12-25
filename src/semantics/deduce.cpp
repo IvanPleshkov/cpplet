@@ -3674,7 +3674,12 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             };
             const Declaration* lc = class_decl_for_type(*lt, st, scope, registry);
             const Declaration* rcls = class_decl_for_type(*rt, st, scope, registry);
-            if (!is_class(lc) || (one_type && lc != rcls)) return nullptr;
+            if (one_type ? !is_class(lc) || lc != rcls : !is_class(lc) && !is_class(rcls)) return nullptr;
+            // `s <=> 1`, `s <=> "x"`: the built-in candidates are no better where the class converts to
+            // no operand of theirs ([over.match.oper]/3.3).
+            if (is_class(lc) != is_class(rcls)
+                && !class_provably_converts_to_no_operand_with(is_class(lc) ? *lc : *rcls, is_class(lc) ? *rs.core : *ls.core,
+                                                               st, scope)) return nullptr;
             std::function<bool(const Node&)> placeholder = [&](const Node& n) {
                 if (n.kind == NodeKind::BuiltinType
                     && n.keyword_id == KeywordId::Auto) {
@@ -3712,9 +3717,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             // Anything else — two different types, an order nothing
             // types — stays declined, as before. Like the one-type arm,
             // an ambiguity is typed (the permissive direction; the
-            // requirement's well-formedness check owns it), and only
-            // class operands are answered.
-            if (!is_class(rcls)) return nullptr;
+            // requirement's well-formedness check owns it).
             Node swapped;
             swapped.kind = NodeKind::BinaryOp;
             swapped.punct_id = PunctuatorId::Spaceship;

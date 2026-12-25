@@ -1,0 +1,43 @@
+// `{ t <=> u } -> C` with an object of a class and a number, a pointer or an enumeration:
+// the operator function of the class says what the type is, a reversed one too.
+#include <compare>
+#include <concepts>
+
+template <class T, class C> concept Is = std::same_as<T, C>;
+template <class T, class U> concept Strong = requires (T t, U u) { { t <=> u } -> Is<std::strong_ordering>; };
+template <class T, class U> concept Partial = requires (T t, U u) { { t <=> u } -> Is<std::partial_ordering>; };
+
+enum E { A };
+struct Number {
+    int m;
+    std::strong_ordering operator<=>(int i) const { return m <=> i; }
+};
+struct Text {
+    std::partial_ordering operator<=>(const char*) const { return std::partial_ordering::unordered; }
+};
+struct OfEnum {
+    std::strong_ordering operator<=>(E) const { return std::strong_ordering::less; }
+};
+struct Free {};
+std::strong_ordering operator<=>(const Free&, long) { return std::strong_ordering::equal; }
+struct FromInt {
+    FromInt(int) {}
+    std::strong_ordering operator<=>(const FromInt&) const { return std::strong_ordering::greater; }
+};
+struct None {};
+template <class T> struct Of {
+    std::strong_ordering operator<=>(T) const { return std::strong_ordering::equal; }
+};
+
+int main() {
+    static_assert(Strong<Number, int> && !Partial<Number, int>);
+    if (!Strong<Number, int> || !Strong<int, Number> || !Strong<Number, char>) return 50;
+    if (!Partial<Text, const char*> || !Partial<const char*, Text> || Strong<Text, const char*>) return 51;
+    if (!Strong<OfEnum, E> || !Strong<E, OfEnum> || Strong<OfEnum, int>) return 52;
+    if (!Strong<Free, int> || !Strong<long, Free>) return 53;
+    if (!Strong<FromInt, int> || !Strong<int, FromInt>) return 54;
+    if (Strong<None, int> || Partial<int, None>) return 55;
+    if (!Strong<Of<long>, int> || Strong<Of<char*>, int>) return 56;
+    if ((Number{3} <=> 2) != std::strong_ordering::greater || (2 <=> Number{3}) != std::strong_ordering::less) return 57;
+    return 42;
+}
