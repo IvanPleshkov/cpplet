@@ -1,0 +1,46 @@
+// `str::iterator` with `using str = Str<char>;` is `char*`: it takes the
+// partial specialisation `Tr<T*>` with `T` = `char`, and the member type of
+// that one is `char`, not the parameter of `Str`.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+
+template <class T> struct Str {
+    using iterator = T*;
+    using ref = T&;
+};
+using str = Str<char>;
+namespace n { using string = Str<short>; }
+struct Q { using s = Str<char>; };
+
+template <class T> struct Tr { using value = int; static constexpr int n = 1; };
+template <class T> struct Tr<T*> { using value = T; static constexpr int n = 2; };
+template <class T> struct Tr<T&> { using value = T; static constexpr int n = 3; };
+template <> struct Tr<short*> { using value = long long; static constexpr int n = 4; };
+template <class U> using Value = typename Tr<U>::value;
+
+using G = str::iterator;
+template <class T> int size_of_value(T) { return sizeof(typename Tr<T>::value); }
+template <class T> struct Holder {
+    using s = Str<T>;
+    using it = typename s::iterator;
+    using value = typename Tr<it>::value;
+};
+
+int main() {
+    using I = str::iterator;
+    if (!Same<Tr<I>::value, char>::v || Tr<I>::n != 2) return 50;
+    if (!Same<Tr<G>::value, char>::v || !Same<Value<G>, char>::v) return 51;
+    if (sizeof(Tr<I>::value) != 1 || sizeof(Tr<str::iterator>::value) != 1) return 52;
+    using J = Q::s::iterator;
+    if (!Same<Tr<J>::value, char>::v) return 53;
+    using K = n::string::iterator;
+    if (!Same<Tr<K>::value, long long>::v || Tr<K>::n != 4) return 54;
+    using R = str::ref;
+    if (!Same<Tr<R>::value, char>::v || Tr<R>::n != 3) return 55;
+    I i = nullptr;
+    if (size_of_value(i) != 1) return 56;
+    if (!Same<Holder<char>::value, char>::v || !Same<Holder<int>::value, int>::v) return 57;
+    Tr<I>::value c = 'x';
+    if (sizeof(c) != 1 || c != 'x') return 58;
+    return 42;
+}
