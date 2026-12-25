@@ -1,0 +1,65 @@
+// A deleted operator function that takes an operand of a class or of an enumeration as it is: a
+// built-in operator has to convert that operand, so it is not the better one, and the expression is
+// ill-formed ([over.match.best.general]/2, [dcl.fct.def.delete]/2) - a constraint that does not hold.
+template <class T> T&& dv();
+template <class T> concept Plus = requires(T t) { t + 1; };
+template <class T> concept PlusLong = requires(T t) { t + 1L; };
+template <class T> concept Less = requires(T a, T b) { a < b; };
+template <class T> concept Equal = requires(T a, T b) { a == b; };
+template <class T> concept Unequal = requires(T a, T b) { a != b; };
+template <class T> concept Comma = requires(T t) { t, 1; };
+template <class T> concept Address = requires(T t) { &t; };
+template <class T> concept Negate = requires(T t) { -t; };
+template <class T> concept Sum = requires(T t) { t + t; };
+template <class T> concept Complement = requires(T t) { ~t; };
+template <class T> concept Or = requires(T t) { t | t; };
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept And = requires(T t) { t && true; };
+template <class T> auto add(T t, int) -> decltype((void)(t + 1), 1) { return 1; }
+template <class T> int add(T, long) { return 0; }
+
+struct Exact { operator int() const { return 1; } };
+void operator+(const Exact&, int) = delete;
+struct Converted { operator int() const { return 1; } };
+void operator+(const Converted&, double) = delete;      // `t + 1` ties with `int + int`
+struct Member { operator int() const { return 1; } int operator+(int) const = delete; };
+struct MemberOfLvalue { operator int() const { return 1; } int operator+(int) && = delete; };
+struct Template { operator int() const { return 1; } };
+template <class T> void operator+(const Template&, T) = delete;
+struct Compared { operator int() const { return 1; } };
+bool operator==(const Compared&, const Compared&) = delete;
+bool operator<(const Compared&, const Compared&) = delete;
+struct Another { operator int() const { return 1; } };
+struct CommaDeleted { void operator,(int) = delete; };
+struct AddressDeleted { AddressDeleted* operator&() = delete; };
+struct AddressOfConst { AddressOfConst* operator&() const&& = delete; };
+struct DeletedNot { bool operator!() const = delete; operator bool() const; };
+class HidesNot { bool operator!() const; public: operator bool() const; };
+enum Flags { one = 1, two = 2 };
+Flags operator|(Flags, Flags) = delete;
+enum Free { zero };
+
+// [over.match.oper]/3.2: with no operand of a class type a function is a candidate only when it takes
+// the enumeration, not what the enumeration converts to.
+enum struct Scoped { a };
+struct FromScoped { FromScoped(Scoped) {} };
+int operator-(FromScoped);
+int operator+(FromScoped, FromScoped);
+int operator~(const Scoped&);
+
+int main() {
+    if (Plus<Exact> || add(Exact{}, 0) != 0) return 50;
+    if (Plus<Converted> || add(Converted{}, 0) != 0) return 51;
+    if (Plus<Member> || PlusLong<Member>) return 52;
+    if (!Plus<MemberOfLvalue>) return 53;
+    if (Plus<Template> || PlusLong<Template>) return 54;
+    if (Less<Compared> || Equal<Compared> || Unequal<Compared>) return 55;
+    if (!Less<Another> || !Equal<Another> || !Unequal<Another> || !Plus<Another>) return 56;
+    if (Comma<CommaDeleted> || !Comma<Another>) return 57;
+    if (Address<AddressDeleted> || !Address<AddressOfConst>) return 58;
+    if (Or<Flags> || !Or<Free>) return 59;
+    if (Negate<Scoped> || Sum<Scoped> || !Complement<Scoped>) return 60;
+    if (add(Another{}, 0) != 1) return 61;
+    if (Not<DeletedNot> || !And<DeletedNot> || Not<HidesNot> || !And<HidesNot>) return 62;
+    return 42;
+}

@@ -21019,6 +21019,13 @@ bool operator_candidate_may_be_viable(SymbolTable& st, const Declaration* d,
         st, d, member, args, operator_args_fully_read(st, args, scope), scope);
 }
 
+static bool operands_are_enum_only(const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* registry,
+                                   std::vector<const Declaration*>& operand_enums);
+static bool enum_only_operator_excludes(const Declaration* fn, const std::vector<const Node*>& args,
+                                        const std::vector<const Declaration*>& operand_enums,
+                                        SymbolTable& st, const InstanceRegistry* registry);
+
 // #2509 — every user-declared candidate of `@x` / `x @ y`
 // ([over.match.oper]/3.1-3.2): the members named `operator@` of the first
 // operand's class and its bases, and `operator_non_member_candidates`.
@@ -21114,6 +21121,10 @@ OperatorCandidates operator_candidates(SymbolTable& st,
             out.non_members.push_back(d);
         }
     }
+    std::vector<const Declaration*> operand_enums;
+    if (!out.non_members.empty() && operands_are_enum_only(args, st, scope, registry, operand_enums))
+        out.non_members.erase(std::remove_if(out.non_members.begin(), out.non_members.end(), [&](const Declaration* d) {
+            return enum_only_operator_excludes(d, args, operand_enums, st, registry); }), out.non_members.end());
     const bool args_read = operator_args_fully_read(st, args, scope);
     for (const Declaration* d : out.members)
         if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope)) {
@@ -31691,6 +31702,65 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     if (tree_has_dependent_name_ref(e)) return false;
     std::vector<NodePtr> types;
     if (!typed(operands, types)) return false;
+    const auto barred = [&](const Declaration* d, bool member, const Declaration* object_class = nullptr) {
+        return (member ? deleted_or_inaccessible(d, access_from, object_class, st) : decl_is_deleted(d))
+            || (throwing && d && declared_throwing(*d, st, nullptr));
+    };
+    const auto names_its_parameter = [](const Declaration& d, const Node& type) {
+        std::vector<const Node*> todo{&type};
+        while (!todo.empty()) {
+            const Node* const n = todo.back();
+            todo.pop_back();
+            if (n->kind == NodeKind::NameRef && is_template_parameter_of(d, n->text)) return true;
+            for (const auto& c : n->children) if (c) todo.push_back(c.get());
+        }
+        return false;
+    };
+    // Is `d` viable by standard conversions, and does it take an operand of a class or an enumeration
+    // as what it is? A built-in candidate has to convert that operand, so it is not the better one.
+    const auto beats_built_in = [&](const Declaration* d, bool member, const std::vector<const Node*>& args,
+                                    const std::vector<NodePtr>& at) {
+        if (!d || !d->ast_node || (!d->is_template && d->associated_constraints()) || decl_has_c_ellipsis(*d)
+            || ast_helpers::has_explicit_object_parameter(*d->ast_node)
+            || param_count(*d) + (member ? 1 : 0) != static_cast<int>(args.size())) return false;
+        ObjectArg object;
+        if (member && (!expression_object_arg(*args[0], scope, object, &st)
+                       || object_param_rank(*d, object) == kRankIncompat)) return false;
+        bool as_it_is = member;
+        if (d->is_template) {
+            UnevaluatedOperandScope unevaluated(scope);
+            PickProbe probe;
+            const std::vector<const Node*> given(args.begin() + (member ? 1 : 0), args.end());
+            if (!pick_best({d}, given, st, scope, nullptr, nullptr, &probe).template_decl || probe.ambiguous
+                || probe.undecided) return false;
+        }
+        for (std::size_t i = member ? 1 : 0; i < args.size(); ++i) {
+            const Node* const p = param_type_at(*d, static_cast<int>(i) - (member ? 1 : 0));
+            if (p && d->is_template && (tree_has_dependent_name_ref(*p) || names_its_parameter(*d, *p))) {
+                as_it_is |= class_instance_for_type(*at[i], st, scope, registry) != nullptr;   // deduced from it
+                continue;
+            }
+            if (!p || tree_has_dependent_name_ref(*p)) return false;
+            const StandardSequence s = standard_sequence(*args[i], *at[i], arg_category(*args[i], at[i].get(), st, scope),
+                                                         *p, st, scope, d->owning_scope);
+            if (s.state != StandardSequence::State::Viable) return false;
+            as_it_is |= s.yields.named && s.yields.levels.size() == 1 && (s.yields.is_class || s.identity);
+        }
+        return as_it_is;
+    };
+    const auto barred_one_beats_built_in = [&](const std::string& op, const std::vector<const Node*>& args,
+                                               const std::vector<NodePtr>& at) {
+        const OperatorCandidates cands = operator_candidates(st, args, scope, op, registry);
+        const Declaration* const object_class = class_instance_for_type(*at[0], st, scope, registry);
+        return cands.complete
+            && (std::any_of(cands.members.begin(), cands.members.end(), [&](const Declaration* d) {
+                    return barred(d, true, object_class) && beats_built_in(d, true, args, at); })
+                || std::any_of(cands.non_members.begin(), cands.non_members.end(), [&](const Declaration* d) {
+                    return barred(d, false) && beats_built_in(d, false, args, at); }));
+    };
+    const std::vector<const Node*> reversed{operands.back(), operands.front()};
+    std::vector<NodePtr> reversed_types;
+    if (comparison && !typed(reversed, reversed_types)) return false;
     // No built-in candidate can be viable: one operand is a class that
     // converts to nothing. (`,` and unary `&` have no built-in candidates
     // at all, [over.match.oper]/3.3, but fall back to the built-in
@@ -31701,27 +31771,15 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         bool blocked = false;
         for (const NodePtr& t : types)
             if (type_reaches_no_builtin_operator(st, *t, scope, takes_null)) { blocked = true; break; }
-        // `operator|(E, E)` takes an enumeration as it is; a built-in operator promotes it.
-        const auto enumeration = [&](const Node& t) {
-            const Node& type = strip_cv_ref(t);
-            return names_scalar_type(&type, st, scope, /*enums=*/true)
-                && !names_scalar_type(&type, st, scope, /*enums=*/false);
-        };
-        const auto takes_as_it_is = [&](const Declaration* d) {
-            if (!d || d->is_template || d->associated_constraints() || param_count(*d) != static_cast<int>(types.size())
-                || !(decl_is_deleted(d) || (throwing && declared_throwing(*d, st, nullptr)))) return false;
-            for (std::size_t i = 0; i < types.size(); ++i) {
-                const Node* const p = param_type_at(*d, static_cast<int>(i));
-                if (!p || tree_has_dependent_name_ref(*p)
-                    || (p->kind == NodeKind::ReferenceType
-                        && (p->punct_id != PunctuatorId::Amp || !(top_cv_quals(*p) & kCvConst)))) return false;
-                if (!same_canonical_type(strip_cv_ref(*p), strip_cv_ref(*types[i]), st.target_info())) return false;
-            }
-            return true;
-        };
-        if (!blocked && std::any_of(types.begin(), types.end(), [&](const NodePtr& t) { return enumeration(*t); })) {
-            const OperatorCandidates cands = operator_candidates(st, operands, scope, name, registry);
-            blocked = cands.complete && std::any_of(cands.non_members.begin(), cands.non_members.end(), takes_as_it_is);
+        const auto user_type = [&](const NodePtr& t) {
+            return !names_scalar_type(&strip_cv_ref(*t), st, scope, /*enums=*/false); };
+        if (!blocked && std::any_of(types.begin(), types.end(), user_type)) {
+            blocked = barred_one_beats_built_in(name, operands, types)
+                || ((name == "operator==" || name == "operator<=>")
+                    && barred_one_beats_built_in(name, reversed, reversed_types));
+            for (const std::string& op : rewritten)
+                blocked = blocked || barred_one_beats_built_in(op, operands, types)
+                    || barred_one_beats_built_in(op, reversed, reversed_types);
         }
         if (!blocked) return false;
     }
@@ -31738,8 +31796,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         const bool args_read = operator_args_fully_read(st, operands, scope);
         const Declaration* const object_class = class_instance_for_type(*types[0], st, scope, registry);
         for (const Declaration* d : cands.members) {
-            if (deleted_or_inaccessible(d, access_from, object_class, st)
-                || (throwing && declared_throwing(*d, st, nullptr))) { any_deleted = true; continue; }
+            if (barred(d, true, object_class)) { any_deleted = true; continue; }
             if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
                                                cands.members, scope)
                 && operator_candidate_may_be_viable(st, d, true, operands, args_read,
@@ -31747,7 +31804,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
                 return false;
         }
         for (const Declaration* d : cands.non_members) {
-            if (decl_is_deleted(d) || (throwing && d && declared_throwing(*d, st, nullptr))) {
+            if (barred(d, false)) {
                 any_deleted = true;
                 deleted_non_members.push_back(d);
                 continue;
@@ -31762,9 +31819,6 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     };
     if (!refused(name, operands, types)) return false;
     if (comparison) {
-        std::vector<const Node*> reversed{operands[1], operands[0]};
-        std::vector<NodePtr> reversed_types;
-        if (!typed(reversed, reversed_types)) return false;
         if (name == "operator==" || name == "operator<=>") rewritten.push_back(name);
         for (const std::string& op : rewritten)
             if ((op != name && !refused(op, operands, types))
@@ -31774,9 +31828,9 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     if (!builtin_fallback) return true;
     // `,` / unary `&`: only a deleted candidate that IS viable makes the
     // expression ill-formed; with none viable the built-in operator
-    // applies. A deleted member's viability depends on the object's cv
-    // and value category, so only a non-member is read, through the
-    // ranker: a unique, decided winner among the deleted non-members.
+    // applies: one that takes the operands by standard conversions, or
+    // a unique, decided winner among the deleted non-members.
+    if (barred_one_beats_built_in(name, operands, types)) return true;
     if (deleted_non_members.empty()) return false;
     UnevaluatedOperandScope unevaluated(scope);
     PickProbe probe;
