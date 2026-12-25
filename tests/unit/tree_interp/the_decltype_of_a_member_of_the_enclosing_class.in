@@ -1,0 +1,68 @@
+// `decltype(m)` in a member alias is the type of the member `m` of the class or of a
+// class around it ([dcl.type.decltype]/1, [basic.lookup.unqual]/7).
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T> struct Box { using type = T; };
+int f(int);
+long m;
+
+template <class T> struct Al {
+    using st = T;
+    using p = T*;
+    enum E { x };
+    enum class F { z };
+    struct M { T x; };
+    T m;
+    static st n;
+    static M c;
+    static p q;
+    static char f(T);
+    static const T g(int);
+    using s = decltype(m);
+    using t = decltype((n));
+    struct N {
+        using a = decltype(m);
+        using b = decltype((n));
+        using c = decltype(&n);
+        using d = decltype(Al::c.x);
+        using e = decltype(Al::c);
+        using f = decltype(Al::f(T()));
+        using g = decltype(Al::g(1));
+        using h = decltype(x);
+        using i = decltype(F::z);
+        using j = decltype(*q);
+        using k = Box<decltype(m)>;
+        struct I { using t = decltype(m); };
+    };
+    struct Own { long m; using s = decltype(m); };
+    struct Fun { using s = decltype(f(T())); };
+    template <class U> struct K { U n; using s = decltype(m); using t = decltype(n); };
+};
+struct Long { long m; };
+template <class T> struct Q { long m; };
+template <class T> struct H {
+    T m;
+    struct A : Long { using s = decltype(m); };
+    struct B : Q<T> { using s = decltype(m); };
+};
+template <class T> struct Ptr { };
+template <class T> struct Ptr<T*> { T m; struct N { using s = decltype(m); }; };
+
+int main() {
+    using A = Al<int>;
+    if (!Same<A::s, int>::v || !Same<A::t, int&>::v) return 50;
+    if (!Same<A::N::a, int>::v) return 51;
+    if (!Same<A::N::b, int&>::v || !Same<A::N::c, int*>::v) return 52;
+    if (!Same<A::N::d, int>::v || !Same<A::N::e, A::M>::v) return 53;
+    if (!Same<A::N::f, char>::v || !Same<A::Fun::s, char>::v) return 54;
+    if (!Same<A::N::g, int>::v) return 55;
+    if (!Same<A::N::h, A::E>::v || !Same<A::N::i, A::F>::v) return 56;
+    if (!Same<A::N::j, int&>::v) return 57;
+    if (!Same<A::N::k, Box<int>>::v) return 58;
+    if (!Same<A::N::I::t, int>::v) return 59;
+    if (!Same<A::Own::s, long>::v) return 60;
+    if (!Same<A::K<char>::s, int>::v || !Same<A::K<char>::t, char>::v) return 61;
+    if (!Same<H<int>::A::s, long>::v || !Same<H<int>::B::s, int>::v) return 62;
+    if (!Same<Ptr<int*>::N::s, int>::v) return 63;
+    return 42;
+}

@@ -2316,6 +2316,202 @@ void fold_member_decltypes_through_mapping(
     }
 }
 
+void type_member_expressions(NodePtr& slot, const Node& qname, const Declaration& cls,
+                             const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& pack_mapping, SymbolTable& st);
+
+// c6f1p-k2 — the target is carried OUT of the class: it is
+// spliced where `Head::member` was written (a default template
+// argument, a key, a use site), so every name in it that the
+// class's own scope bound must still mean that entity there. Three
+// steps: (1) copy — a plain class's target is concrete as written,
+// so it is COPIED with its pins (`substitute`'s [E1] policy would
+// drop a Function's), a template's is substituted with the head's
+// mapping as before; (2) every `decltype` the class's own scope
+// can answer becomes that type (`fold_decltypes_in_class_scope`);
+// (3) every remaining name the class declares is qualified by the
+// head (`rehome_class_member_names`), judged against the names the
+// class's WRITTEN target spells (`own_names`) so that a spliced-in
+// argument is never taken for a member. A target that cannot be
+// carried declines the whole reduction (the pre-c6f1p key).
+static SubstitutionResult carry_out_of_class(const Node& t, const Node& qname,
+                                             const Declaration& body_decl, bool plain_body,
+                                             const SubstitutionMap& mapping,
+                                             const SubstitutionPackMap& pack_mapping,
+                                             SymbolTable& st) {
+    SubstitutionResult r;
+    if (plain_body) {
+        r.tree = deep_copy(t);
+    } else {
+        r = substitute(t, mapping, pack_mapping, st.target_info());
+        if (!r.ok || !r.tree) return r;
+        fold_member_decltypes_through_mapping(r.tree, body_decl,
+                                              mapping, pack_mapping, st);
+        type_member_expressions(r.tree, qname, body_decl, mapping, pack_mapping, st);
+    }
+    fold_decltypes_in_class_scope(r.tree, st,
+                                  class_scope_of(body_decl));
+    std::unordered_set<std::string_view> own_names;
+    std::function<void(const Node&)> names = [&](const Node& x) {
+        if (x.kind == NodeKind::NameRef && !x.text.empty()) {
+            own_names.insert(x.text);
+        }
+        for (const auto& ch : x.children) {
+            if (ch) names(*ch);
+        }
+    };
+    names(t);
+    if (!rehome_class_member_names(r.tree, qname, body_decl,
+                                   own_names, st)) {
+        r.ok = false;
+        r.tree.reset();
+    }
+    return r;
+}
+
+// `decltype` nodes of a type: one written there, and (`through_aliases`) any
+// alias-template id, whose type-id may be one.
+static bool holds_decltype(const Node& n, bool through_aliases) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (through_aliases && n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) return true;
+    }
+    for (const auto& c : n.children)
+        if (c && holds_decltype(*c, through_aliases)) return true;
+    return false;
+}
+
+// Every `decltype` of the target of a member alias, `slot`, whose operand reads a
+// member of the class `cls` or of a class around it: `m`, `(m)`, `&m`, `*m`, `m.x` or
+// a call `f(...)` of its only function `f`. The type is written in the class that
+// declares the member and carried out of that class, as an alias there would be.
+// Any other operand stays. `qname` names `cls` with `mapping`: `Al<int>::N::s`.
+void type_member_expressions(NodePtr& slot, const Node& qname, const Declaration& cls,
+                             const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
+    if (!slot) return;
+    if (slot->kind != NodeKind::DecltypeExpr || slot->children.size() != 1 || !slot->children[0]) {
+        for (auto& c : slot->children)
+            type_member_expressions(c, qname, cls, mapping, pack_mapping, st);
+        return;
+    }
+    NodePtr probe = deep_copy(*slot);
+    // The member the operand begins with.
+    Node* first = probe->children[0].get();
+    bool address = false;
+    const Node* call = nullptr;
+    while (first) {
+        const bool takes_address = first->kind == NodeKind::UnaryOp && !address && !call
+            && (first->punct_id == PunctuatorId::Amp || first->punct_id == PunctuatorId::Star);
+        const bool calls = first->kind == NodeKind::CallExpr && !call && !address;
+        const bool reads_member = first->kind == NodeKind::MemberAccess
+            && first->punct_id == PunctuatorId::Dot && !call;
+        if ((!takes_address && !calls && !reads_member && first->kind != NodeKind::ParenExpr)
+            || first->children.empty()) break;
+        address = address || takes_address;
+        if (calls) call = first;
+        first = first->children[0].get();
+    }
+    // `Al::m` is `m` of `Al`.
+    std::string_view of;
+    if (first && first->kind == NodeKind::QualifiedName && !first->is_global_qualified && !address
+        && first->children.size() == 2 && first->children[0]->kind == NodeKind::NameRef
+        && first->children[1]->kind == NodeKind::NameRef) {
+        of = first->children[0]->text;
+        first->text = first->children[1]->text;
+        first->kind = NodeKind::NameRef;
+        first->resolved_decl = nullptr;
+        first->children.clear();
+    }
+    if (!first || first->kind != NodeKind::NameRef || is_global_qualified_name(*first)) return;
+    // The class that declares it, `out` classes out of `cls`.
+    const Declaration* in = &cls;
+    const Declaration* member = nullptr;
+    std::size_t out = 0;
+    for (; in; ++out) {
+        if (!of.empty() && of != template_or_self(*in).name) {
+            // `F::z` of a scoped enumeration `F` is an `F`.
+            std::vector<const Declaration*> found;
+            if (class_declares_member(*in, of, &found) != ClassMember::No) {
+                if (found.size() != 1 || !found[0]->ast_node || first != probe->children[0].get()
+                    || found[0]->ast_node->kind != NodeKind::EnumDecl) return;
+                first->text = of;
+                member = found[0];
+                break;
+            }
+            const Scope* const around = class_scope_around(in->owning_scope);
+            in = around ? around->owning_decl : nullptr;
+            continue;
+        }
+        std::vector<const Declaration*> found;
+        const ClassMember is = class_declares_member(*in, first->text, &found);
+        const Scope* const scope = class_scope_of(*in);
+        if (is != ClassMember::No) {
+            if (is == ClassMember::Yes && found.size() == 1 && found[0]->owning_scope == scope)
+                member = found[0];
+            break;
+        }
+        if (uninstantiated_base_with_type(st, in, first->text, nullptr, true)) return;
+        const Scope* const around = scope ? class_scope_around(in->owning_scope) : nullptr;
+        in = around ? around->owning_decl : nullptr;
+    }
+    if (!member || out + 2 > qname.children.size()
+        || (first->resolved_decl && first->resolved_decl != member)) return;
+    first->resolved_decl = member;
+    // Its type as the class writes it.
+    NodePtr written;
+    if (member->kind == DeclKind::Function) {
+        const Node* fn = call && !member->is_template && !member->template_decl_node
+            ? member->ast_node : nullptr;
+        if (fn && fn->kind == NodeKind::DeclModifierList && !fn->children.empty())
+            fn = fn->children.back().get();
+        if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
+            || fn->children.empty() || !fn->children[0]
+            || call != ast_helpers::peel_parens(probe->children[0].get())) return;
+        written = deep_copy(*fn->children[0]);
+    } else if (!of.empty() && member->kind == DeclKind::Type) {
+        written = deep_copy(*first);
+    } else if (!call && (member->kind == DeclKind::Variable || member->kind == DeclKind::Enumerator)) {
+        written = infer_decltype_type(*probe, st, class_scope_of(*in));
+    }
+    if (!written || type_contains_auto_placeholder(*written)) return;
+    NodePtr named = deep_copy(qname);
+    named->children.erase(named->children.end() - static_cast<std::ptrdiff_t>(out + 1),
+                          named->children.end());
+    named->children.push_back(deep_copy(*first));
+    SubstitutionResult type = carry_out_of_class(*written, *named, *in, /*plain_body=*/false,
+                                                 mapping, pack_mapping, st);
+    if (!type.ok || !type.tree || has_dependent(*type.tree)
+        || holds_decltype(*type.tree, /*through_aliases=*/false)) return;
+    // Nothing in it may still mean a member of the template.
+    const Declaration* outermost = &cls;
+    while (const Scope* const around = class_scope_around(outermost->owning_scope)) {
+        if (!around->owning_decl) return;
+        outermost = around->owning_decl;
+    }
+    const Scope* const inside = class_scope_of(*outermost);
+    const std::function<bool(const Node&)> names_member = [&](const Node& n) {
+        for (const Scope* s = n.kind == NodeKind::NameRef && n.resolved_decl
+                 ? n.resolved_decl->owning_scope : nullptr; s; s = s->parent)
+            if (s == inside) return true;
+        return std::any_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return c && names_member(*c); });
+    };
+    if (names_member(*type.tree)) return;
+    // A prvalue of a type that is no class has no `const` ([expr.type]/2).
+    if (const Node* const bare = ast_helpers::peel_cv(type.tree.get()); call && bare != type.tree.get()) {
+        if (bare->kind != NodeKind::BuiltinType && bare->kind != NodeKind::PointerType) return;
+        type.tree = deep_copy(*bare);
+    }
+    type.tree->start_loc = slot->start_loc;
+    type.tree->end_loc = slot->end_loc;
+    slot = std::move(type.tree);
+}
+
 // #2172 — bumped by every alias-member read whose specialisation pick
 // was undecided (SpecMatch::undecided); see
 // `try_reduce_alias_template_id_decided`.
@@ -2425,48 +2621,8 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
         }
         return found;
     }
-    // c6f1p-k2 — the target is carried OUT of the class: it is
-    // spliced where `Head::member` was written (a default template
-    // argument, a key, a use site), so every name in it that the
-    // class's own scope bound must still mean that entity there. Three
-    // steps: (1) copy — a plain class's target is concrete as written,
-    // so it is COPIED with its pins (`substitute`'s [E1] policy would
-    // drop a Function's), a template's is substituted with the head's
-    // mapping as before; (2) every `decltype` the class's own scope
-    // can answer becomes that type (`fold_decltypes_in_class_scope`);
-    // (3) every remaining name the class declares is qualified by the
-    // head (`rehome_class_member_names`), judged against the names the
-    // class's WRITTEN target spells (`own_names`) so that a spliced-in
-    // argument is never taken for a member. A target that cannot be
-    // carried declines the whole reduction (the pre-c6f1p key).
-    auto copy_target = [&](const Node& t) -> SubstitutionResult {
-        SubstitutionResult r;
-        if (plain_body) {
-            r.tree = deep_copy(t);
-        } else {
-            r = substitute(t, mapping, pack_mapping, st.target_info());
-            if (!r.ok || !r.tree) return r;
-            fold_member_decltypes_through_mapping(r.tree, *body_decl,
-                                                  mapping, pack_mapping, st);
-        }
-        fold_decltypes_in_class_scope(r.tree, st,
-                                      class_scope_of(*body_decl));
-        std::unordered_set<std::string_view> own_names;
-        std::function<void(const Node&)> names = [&](const Node& x) {
-            if (x.kind == NodeKind::NameRef && !x.text.empty()) {
-                own_names.insert(x.text);
-            }
-            for (const auto& ch : x.children) {
-                if (ch) names(*ch);
-            }
-        };
-        names(t);
-        if (!rehome_class_member_names(r.tree, qname, *body_decl,
-                                       own_names, st)) {
-            r.ok = false;
-            r.tree.reset();
-        }
-        return r;
+    const auto copy_target = [&](const Node& t) {
+        return carry_out_of_class(t, qname, *body_decl, plain_body, mapping, pack_mapping, st);
     };
     SubstitutionResult sr = copy_target(*alias_target);
     if (!sr.ok || !sr.tree) return nullptr;
@@ -2826,22 +2982,6 @@ bool explicit_member_class_spec_for(
     if (!proof) return false;
     out = found;
     return true;
-}
-
-// `decltype` nodes of a type: one written there, and (`through_aliases`) any
-// alias-template id, whose type-id may be one.
-static bool holds_decltype(const Node& n, bool through_aliases) {
-    if (n.kind == NodeKind::DecltypeExpr) return true;
-    if (through_aliases && n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
-        const Node& head = *n.children[0];
-        const Declaration* d = head.resolved_decl;
-        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
-            d = head.children.back()->resolved_decl;
-        if (d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) return true;
-    }
-    for (const auto& c : n.children)
-        if (c && holds_decltype(*c, through_aliases)) return true;
-    return false;
 }
 
 // A member alias that names the next instance (`R<N>::type` as `typename
