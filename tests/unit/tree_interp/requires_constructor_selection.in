@@ -1,0 +1,61 @@
+// One overload resolution over the constructors of the class, the implicit copy and move among them, decides
+// `T(e)`, `T{e}`, `new T(e)`, the initialization of a parameter, and `__is_constructible` ([over.match.ctor],
+// [class.copy.ctor]).
+template <class T> T&& dv();
+template <class T> void take(T);
+template <class T, class A> constexpr bool parens = requires { T(dv<A>()); };
+template <class T, class A> constexpr bool braces = requires { T{dv<A>()}; };
+template <class T, class A> constexpr bool heap = requires { new T(dv<A>()); };
+template <class T, class A> constexpr bool passed = requires { take<T>(dv<A>()); };
+template <class T, class A> constexpr bool trait = __is_constructible(T, A);
+template <class T, class A> constexpr bool all = parens<T, A> && braces<T, A> && heap<T, A> && passed<T, A> && trait<T, A>;
+template <class T, class A> constexpr bool none = !parens<T, A> && !braces<T, A> && !heap<T, A> && !passed<T, A> && !trait<T, A>;
+template <class T> struct To { operator T() const; };
+
+// Two copy constructors for one argument.
+struct Two { Two(); Two(const Two&); Two(const Two&, int = 0); };
+struct TwoOnly { TwoOnly(); TwoOnly(const TwoOnly&); TwoOnly(TwoOnly&, int = 0); };
+// The second one does not take a const object.
+struct FromLvalue { FromLvalue(); FromLvalue(FromLvalue&); };
+struct FromLvalueToo { FromLvalueToo(); FromLvalueToo(FromLvalueToo&); FromLvalueToo(const FromLvalueToo&); };
+struct Volatile { Volatile(); Volatile(const volatile Volatile&); };
+struct Plain { int a; };
+struct Deleted { Deleted(); Deleted(const Deleted&) = delete; };
+struct MoveOnly { MoveOnly(); MoveOnly(MoveOnly&&); };
+class Barred { protected: Barred(const Barred&); public: Barred(); Barred(Barred&); };
+struct Derived : Barred { Derived(); Derived(const Derived&); };
+// `C(...)` is worse than every other one, and takes the rest.
+struct Rest { Rest(); Rest(int); Rest(...); };
+struct RestOnly { RestOnly(); RestOnly(...) = delete; RestOnly(int); };
+struct Value { template <class U> Value(U); Value(); };
+struct ValueOnly { ValueOnly(); template <class U> ValueOnly(U); ValueOnly(const ValueOnly&) = delete; };
+struct Forwards { Forwards(); template <class U> Forwards(U&&) = delete; };
+struct Explicit { Explicit(); explicit Explicit(const Explicit&); explicit Explicit(int); };
+// Specializations in a namespace, and a base that is one.
+namespace in {
+template <class X> struct Link { int* at; Link(); explicit Link(int*); };
+template <class X> struct Base { Base(); Base(Base&, int = 0); Base(double); };
+template <class X> struct Over : Base<X> { Over(); Over(const Over&); };
+}
+
+int main() {
+    if (!none<Two, const Two&> || !none<Two, Two&> || !none<Two, Two>) return 50;
+    if (!all<TwoOnly, const TwoOnly&> || !all<TwoOnly, TwoOnly&>) return 51;
+    if (!none<FromLvalue, const FromLvalue&> || !none<FromLvalue, FromLvalue> || !all<FromLvalue, FromLvalue&>) return 52;
+    if (!all<FromLvalueToo, FromLvalueToo&> || !all<FromLvalueToo, const FromLvalueToo&>) return 53;
+    if (!all<Volatile, volatile Volatile&> || !all<Volatile, const volatile Volatile&>) return 54;
+    if (!none<Plain, volatile Plain&> || !none<Plain, const volatile Plain&> || !all<Plain, const Plain&>) return 55;
+    if (!none<Deleted, Deleted&> || !none<MoveOnly, MoveOnly&> || !all<MoveOnly, MoveOnly>) return 56;
+    if (!none<Barred, const Derived&> || !all<Barred, Derived&> || !none<Barred, Barred>) return 57;
+    if (!all<Rest, int*> || !all<Rest, Plain> || !none<RestOnly, int*> || !all<RestOnly, char>) return 58;
+    if (!all<Value, Value&> || !all<Value, int> || !none<ValueOnly, ValueOnly&> || !all<ValueOnly, int>) return 59;
+    if (!all<Forwards, const Forwards&> || !none<Forwards, Forwards&> || !none<Forwards, int>) return 60;
+    if (parens<Explicit, int> != 1 || passed<Explicit, int> || passed<Explicit, Explicit&> || !trait<Explicit, Explicit&>) return 61;
+    // What a conversion function returns is the object itself.
+    if (!all<Deleted, To<Deleted>> || !all<MoveOnly, To<MoveOnly>>) return 62;
+    if (!all<Two, To<Two>> || !none<Plain, To<int*>>) return 63;
+    if (!all<in::Link<int>, in::Link<int>> || !all<in::Link<int>, const in::Link<int>&>) return 64;
+    if (!all<in::Base<int>, in::Over<int>&> || !none<in::Base<int>, const in::Over<int>&>) return 65;
+    if (!all<in::Over<int>, in::Over<int>> || !none<in::Link<int>, volatile in::Link<int>&>) return 66;
+    return 42;
+}

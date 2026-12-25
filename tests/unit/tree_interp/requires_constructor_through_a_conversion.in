@@ -1,0 +1,69 @@
+// The constructors that take the class through an alias, and those that take what a conversion function of
+// the argument returns, are chosen like any other ([dcl.init.general]/16.6, [over.match.copy], [dcl.ref]/1, /6).
+template <class T> T&& dv();
+template <class T> void take(T);
+template <class T, class A> constexpr int forms = (requires { T(dv<A>()); } ? 1 : 0) + (requires { T{dv<A>()}; } ? 2 : 0)
+    + (requires { new T(dv<A>()); } ? 4 : 0) + (requires { take<T>(dv<A>()); } ? 8 : 0) + (__is_constructible(T, A) ? 16 : 0);
+constexpr int all = 31, direct = 23, none = 0;
+template <class T> struct To { operator T() const; };
+template <class T> struct Explicitly { explicit operator T() const; };
+
+struct Base { int v; };
+struct Derived : Base {};
+using Lvalue = Base&;
+using Constant = const Base;
+using Rvalue = Base&&;
+struct FromLvalue { FromLvalue(Lvalue); };
+struct FromConstLvalue { FromConstLvalue(const Lvalue); };   // the `const` is dropped
+struct FromConstant { FromConstant(Constant&); };
+struct FromRvalue { FromRvalue(Rvalue); };
+
+struct Copied { using Ref = const Copied&; Copied(Ref); Copied(Copied&&) = delete; };
+struct Moved { using Ref = Moved&&; Moved(Ref); };
+struct Object { Object(const Object&) = delete; Object(Object&&) = delete; };
+struct Changed { Changed(Changed&, int = 0); };
+struct ChangedChild : Changed { ChangedChild(); };
+struct Rest { Rest(const Rest&) = delete; Rest(...); };
+struct Tie { Tie(const Tie&); Tie(const Tie&, int = 0); };
+
+template <class T> struct Word { Word(const char*); Word(const Word&); };
+struct Named { Named(Word<int>); };
+struct NamedRef { NamedRef(const Word<long>&); };
+namespace names { template <class T> struct Text { Text(); Text(const Text&); }; using Line = Text<int>; }
+struct Edits { Edits(names::Line&); };
+
+void changes(const Lvalue);
+// Two arguments: `int` becomes a `Pair` for the first parameter alone.
+struct Pair { Pair(...); Pair(const Pair&, int); Pair(const Pair&) = delete; };
+template <class T> constexpr bool listed = requires { take<T>({dv<int>(), dv<int>()}); };
+template <class T> constexpr bool changed = requires { changes(dv<T>()); };
+
+int main() {
+    if (forms<FromLvalue, Base&> != all || forms<FromLvalue, Derived&> != all) return 50;
+    if (forms<FromLvalue, const Base&> != none || forms<FromLvalue, Base> != none) return 51;
+    if (forms<FromConstLvalue, Base&> != all || forms<FromConstLvalue, const Base&> != none || forms<FromConstLvalue, Base> != none) return 52;
+    if (forms<FromConstant, const Base&> != all || forms<FromConstant, Base> != all) return 53;
+    if (forms<FromRvalue, Base> != all || forms<FromRvalue, Base&> != none || forms<FromRvalue, const Base> != none) return 54;
+    if (!changed<Base&> || changed<Base> || changed<const Base&>) return 55;
+    // A copy or move constructor through an alias.
+    if (forms<Copied, Copied&> != all || forms<Copied, Copied> != none) return 56;
+    if (forms<Moved, Moved> != all || forms<Moved, Moved&> != none || forms<Moved, const Moved&> != none) return 57;
+    // What a conversion function returns by value is the object, `const` or not.
+    if (forms<Object, To<Object>> != all || forms<Object, To<const Object>> != all) return 58;
+    if (forms<Object, Explicitly<Object>> != direct || forms<Object, Explicitly<const Object>> != direct) return 59;
+    // What it returns by reference, or an object of a derived class, is copied or moved.
+    if (forms<Object, To<Object&>> != none || forms<Object, To<Object&&>> != none) return 60;
+    if (forms<Moved, To<Moved&&>> != all || forms<Moved, To<Moved&>> != none || forms<Moved, To<const Moved&&>> != none) return 61;
+    if (forms<Changed, To<Changed&>> != all || forms<Changed, To<ChangedChild&>> != all) return 62;
+    if (forms<Changed, To<const Changed&>> != none || forms<Changed, To<Changed&&>> != none || forms<Changed, To<ChangedChild>> != none) return 63;
+    if (forms<Tie, To<Tie>> != all || forms<Tie, To<Tie&>> != none) return 64;
+    // `C(...)` is worse than a deleted constructor that takes the object.
+    if (forms<Rest, To<Rest&>> != none || forms<Rest, Explicitly<Rest>> != all || forms<Rest, To<Rest>> != all) return 65;
+    // The class of a parameter is made to convert the argument.
+    if (forms<Named, const char*> != direct || forms<NamedRef, const char*> != direct || forms<Named, int> != none) return 66;
+    if (forms<Edits, names::Line&> != all || forms<Edits, names::Line> != none || forms<Edits, const names::Line&> != none) return 67;
+    // A reference binds to what the function returns.
+    if (__is_constructible(Base&&, To<Base&>) || __is_constructible(Base&&, To<const Base>) || !__is_constructible(const Base&, To<Base&>)) return 68;
+    if (!listed<Pair> || !__is_constructible(Pair, int, int)) return 69;
+    return 42;
+}
