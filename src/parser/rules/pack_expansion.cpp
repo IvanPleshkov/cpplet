@@ -175,6 +175,7 @@ public:
                 case PunctuatorId::Spaceship: case PunctuatorId::LeftShift:
                 case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
                 case PunctuatorId::ArrowStar: case PunctuatorId::DotStar:
+                case PunctuatorId::Dot: case PunctuatorId::Arrow:   // `{x.k...}`
                     return {};
                 default:
                     break;
