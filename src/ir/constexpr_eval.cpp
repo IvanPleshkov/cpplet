@@ -24,7 +24,8 @@ DiagnosticLocation loc_of(const StaticAssert& sa) {
 }  // namespace
 
 void evaluate_static_asserts(Module& module, ConstantEvaluator& evaluator,
-                              Diagnostics& diag) {
+                              Diagnostics& diag,
+                              const std::function<bool(const ::Node& instance)>& only_named) {
     for (const StaticAssert& sa : module.static_asserts) {
         if (!sa.cond) {
             diag.error(loc_of(sa),
@@ -34,6 +35,7 @@ void evaluate_static_asserts(Module& module, ConstantEvaluator& evaluator,
         try {
             Value v = evaluator.evaluate_expr(*sa.cond);
             if (value_truth(v)) continue;   // the executor's rule (ir.h)
+            if (sa.instance && only_named && only_named(*sa.instance)) continue;
             std::string msg = "static_assert failed";
             if (!sa.message.empty()) {
                 msg += ": ";
@@ -65,6 +67,7 @@ void evaluate_static_asserts(Module& module, ConstantEvaluator& evaluator,
             }
             diag.error(loc_of(sa), std::move(msg));
         } catch (const std::exception& e) {
+            if (sa.instance && only_named && only_named(*sa.instance)) continue;
             // P2900R14: a contract violation during constant
             // evaluation makes the evaluation non-constant. The
             // interpreter raises the violation as a runtime_error

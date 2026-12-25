@@ -69,6 +69,7 @@
 #include "ir/dump.h"
 #include "ir/ir.h"
 #include "ir/lower.h"
+#include "ir/named_only.h"
 
 #include <algorithm>
 #include <array>
@@ -1349,6 +1350,25 @@ int Compiler::run_pipeline(Stage stop) {
     // TU's CHARACTER owners (the Preprocessor buffers, the resolver's and the concatenator's storage) stay alive — the token vectors are freed after their consumers (mem4): the merged nodes hold
     // `string_view`s into them.
     const bool linking = tu_paths.size() > 1;
+    const auto tokens_of = [&](TuFrontEnd& tu, VirtualFileSystem::File file, const std::string& path,
+                               Diagnostics& diagnostics, std::unordered_map<std::size_t, std::string>* anon_ids) {
+        tu.preprocessor = std::make_unique<Preprocessor>(
+            file_system_, diagnostics, *target_, std::move(file.path),
+            std::move(file.contents), cpp_standard_, header_cache.get());
+        // Each token vector is a local released right after its one
+        // consumer (see the TuFrontEnd comment: they hold views into the
+        // owners above, nothing holds a view into them).
+        std::vector<PreprocessedToken> preprocessed = tu.preprocessor->run();
+        tu.resolver = std::make_unique<LiteralEscapeResolver>(diagnostics, path, target_->info);
+        std::vector<PreprocessedToken> resolved = tu.resolver->run(preprocessed);
+        std::vector<PreprocessedToken>().swap(preprocessed);
+        tu.concatenator = std::make_unique<StringLiteralConcatenator>(diagnostics, path, target_->info);
+        std::vector<PreprocessedToken> concatenated = tu.concatenator->run(resolved);
+        std::vector<PreprocessedToken>().swap(resolved);
+        if (anon_ids) *anon_ids = anon_tag_identities(concatenated);
+        TokenLexer token_lexer(diagnostics, path);
+        return token_lexer.run(concatenated);
+    };
     semantics::ProgramMerger merger(diagnostics_);
     std::vector<std::unique_ptr<TuFrontEnd>> tus;
     for (std::size_t tu_i = 0; tu_i < tu_paths.size(); ++tu_i) {
@@ -1359,37 +1379,9 @@ int Compiler::run_pipeline(Stage stop) {
             return 1;
         }
         auto tu = std::make_unique<TuFrontEnd>();
-        tu->preprocessor = std::make_unique<Preprocessor>(
-            file_system_, diagnostics_, *target_, std::move(source_file->path),
-            std::move(source_file->contents), cpp_standard_,
-            header_cache.get());
-        // Each token vector is a local released right after its one
-        // consumer (see the TuFrontEnd comment: they hold views into the
-        // owners above, nothing holds a view into them).
-        std::vector<Token> tokens;
         std::unordered_map<std::size_t, std::string> anon_ids;
-        {
-            std::vector<PreprocessedToken> preprocessed =
-                tu->preprocessor->run();
-            tu->resolver =
-                std::make_unique<LiteralEscapeResolver>(diagnostics_, path,
-                                                        target_->info);
-            std::vector<PreprocessedToken> resolved =
-                tu->resolver->run(preprocessed);
-            std::vector<PreprocessedToken>().swap(preprocessed);
-            tu->concatenator =
-                std::make_unique<StringLiteralConcatenator>(diagnostics_,
-                                                            path,
-                                                            target_->info);
-            std::vector<PreprocessedToken> concatenated =
-                tu->concatenator->run(resolved);
-            std::vector<PreprocessedToken>().swap(resolved);
-            if (linking) {
-                anon_ids = anon_tag_identities(concatenated);
-            }
-            TokenLexer token_lexer(diagnostics_, path);
-            tokens = token_lexer.run(concatenated);
-        }  // `concatenated` freed here
+        std::vector<Token> tokens =
+            tokens_of(*tu, std::move(*source_file), path, diagnostics_, linking ? &anon_ids : nullptr);
         StepTraceFile step_trace(path);
         // Hand-rolled STEP: the macro's `--dump-after` path prints the
         // merged `root`, which doesn't exist yet — dump this TU's tree
@@ -2220,9 +2212,32 @@ int Compiler::run_pipeline(Stage stop) {
         }
     }
 
+    // The question of a failed `static_assert` in a class template's instance. The trees are read
+    // again for it: the ones here have been worked on.
+    std::vector<std::unique_ptr<TuFrontEnd>> read_again;
+    std::unique_ptr<ir::NamedOnly> named_only;
+    const auto only_named = [&](const Node& instance) {
+        if (!named_only) {
+            Diagnostics unheard;
+            std::vector<NodePtr> written;
+            for (const std::string& path : tu_paths) {
+                auto source_file = read_input(file_system_, path, unheard);
+                if (!source_file) return false;
+                read_again.push_back(std::make_unique<TuFrontEnd>());
+                const std::vector<Token> tokens =
+                    tokens_of(*read_again.back(), std::move(*source_file), path, unheard, nullptr);
+                written.push_back(parse_tokens_spike(
+                    tokens, parser_options(nullptr, unheard, path, max_parse_passes_)));
+            }
+            if (unheard.has_errors()) return false;
+            named_only = std::make_unique<ir::NamedOnly>(registry, *module, target_->info, std::move(written));
+        }
+        return named_only->holds(instance);
+    };
+
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
-        timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, evaluator, diagnostics_); });
+        timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, evaluator, diagnostics_, only_named); });
         if (dbg_timing) node_census(*root, st, registry, instance_alias_lookup.owned());
         timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
         diagnostics_.emit_to(std::cerr);
@@ -2236,7 +2251,7 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     }
     // Compile-time checks — abort the run if any static_assert fails.
-    ir::evaluate_static_asserts(*module, evaluator, diagnostics_);
+    ir::evaluate_static_asserts(*module, evaluator, diagnostics_, only_named);
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
         return 1;

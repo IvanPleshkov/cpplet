@@ -2561,6 +2561,7 @@ struct StaticAssert {
     IrNodePtr        message_expr;
     SourceLocation   loc{};
     const ::Node*    ast_back = nullptr;
+    const ::Node*    instance = nullptr;   // the class template's instance it is written in
 };
 
 // The functions of a module by class (null: none) and `Function::name`, each

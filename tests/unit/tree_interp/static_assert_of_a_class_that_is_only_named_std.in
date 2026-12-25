@@ -1,0 +1,30 @@
+// [temp.inst]/2 beside the library, whose templates name members and functions of all kinds: a class
+// whose `static_assert` fails is only named here, and nothing asks for its completeness.
+#include <string>
+#include <type_traits>
+#include <vector>
+
+template <class T> struct Bx {
+    static_assert(sizeof(T) == 4, "Bx");
+    T value;
+    using type = T;
+    T* data() { return &value; }
+};
+
+using C = Bx<char>;
+
+C* none() { return nullptr; }
+
+int main() {
+    std::vector<int> v{40, 2};
+    std::string s = "abc";
+    C* p = none();
+    if (p || v[0] + v[1] != 42 || s.size() != 3) return 50;
+    if (!std::is_same_v<C, Bx<char>> || !std::is_same_v<std::add_pointer_t<C>, C*>) return 51;
+    std::remove_pointer_t<C*>* q = p;
+    std::conditional_t<true, C, int>* r = q;
+    if (q || r) return 52;
+    if (!std::is_reference_v<decltype(std::declval<C&>())>) return 53;
+    Bx<int> b{42};
+    return *b.data();
+}

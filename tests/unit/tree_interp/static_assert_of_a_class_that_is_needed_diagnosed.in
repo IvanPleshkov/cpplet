@@ -1,0 +1,97 @@
+// [temp.inst]/2: the `static_assert`s of a class template's specialization are judged where the class
+// is needed complete: each of these but the last three does so in its own way.
+
+template <class T> struct Object { static_assert(sizeof(T) == 4, "object"); T t; };
+
+template <class T> struct Sizeof { static_assert(sizeof(T) == 4, "sizeof"); T t; };
+
+template <class T> struct Arithmetic { static_assert(sizeof(T) == 4, "arithmetic"); T t; };
+Arithmetic<char>* arithmetic(Arithmetic<char>* p) { return p + 1; }
+
+template <class T> struct Arrow { static_assert(sizeof(T) == 4, "arrow"); T t; int v; };
+int arrow(Arrow<char>* p) { return p->v; }
+
+template <class T> struct StaticMember { static_assert(sizeof(T) == 4, "static_member"); T t; static int v; };
+int static_member() { return StaticMember<char>::v; }
+
+template <class T> struct MemberClass { static_assert(sizeof(T) == 4, "member_class"); T t; struct In { int x; }; };
+MemberClass<char>::In* member_class = nullptr;
+
+template <class T> struct Base { static_assert(sizeof(T) == 4, "base"); T t; };
+struct Derived : Base<char> { };
+
+template <class T> struct DataMember { static_assert(sizeof(T) == 4, "data_member"); T t; };
+struct Holder { DataMember<char> held; };
+
+template <class T> struct Result { static_assert(sizeof(T) == 4, "result"); T t; };
+Result<char> result(Result<char>* p) { return *p; }
+
+template <class T> struct Deletion { static_assert(sizeof(T) == 4, "deletion"); T t; };
+void deletion(Deletion<char>* p) { delete p; }
+
+template <class T> struct Creation { static_assert(sizeof(T) == 4, "creation"); T t; };
+void* creation() { return new Creation<char>; }
+
+template <class T> struct ConversionToABase { static_assert(sizeof(T) == 4, "conversion_to_a_base"); T t; };
+struct Other { };
+void takes(Other*) { }
+void takes(...) { }
+void conversion_to_a_base(ConversionToABase<char>* p) { ::takes(p); }
+
+template <class T> struct FoundByArgument { static_assert(sizeof(T) == 4, "found_by_argument"); T t; };
+void by_argument(void*) { }
+void found_by_argument(FoundByArgument<char>* p) { by_argument(p); }
+
+template <class T> struct OperatorOfAHolder { static_assert(sizeof(T) == 4, "operator_of_a_holder"); T t; };
+template <class T> struct Held { T* p = nullptr; };
+void* operator_of_a_holder(Held<OperatorOfAHolder<char>>& h) { return &h; }
+
+template <class T> struct TemplateArgument { static_assert(sizeof(T) == 4, "template_argument"); T t; };
+template <int I> struct Number { };
+Number<sizeof(TemplateArgument<char>)>* template_argument = nullptr;
+
+template <class T> struct ArrayBound { static_assert(sizeof(T) == 4, "array_bound"); T t; };
+int array_bound[sizeof(ArrayBound<char>)];
+
+template <class T> struct NoexceptOperand { static_assert(sizeof(T) == 4, "noexcept_operand"); T t; int f(); };
+bool noexcept_operand(NoexceptOperand<char>* p) { return noexcept(p->f()); }
+
+template <class T> struct Discarded { static_assert(sizeof(T) == 4, "discarded"); T t; };
+void discarded(Discarded<char>* p) { if (false) p + 1; }
+
+template <class T> struct InATemplate { static_assert(sizeof(T) == 4, "in_a_template"); T t; };
+template <class T> int size_of(T*) { return sizeof(T); }
+int in_a_template(InATemplate<char>* p) { return ::size_of(p); }
+
+template <class T> struct InAConstraint { static_assert(sizeof(T) == 4, "in_a_constraint"); T t; };
+template <class T> concept Small = sizeof(T) < 100;
+template <Small T> int constrained(T*) { return 1; }
+int in_a_constraint(InAConstraint<char>* p) { return ::constrained(p); }
+
+template <class T> struct InALambdaTemplate { static_assert(sizeof(T) == 4, "in_a_lambda_template"); T t; };
+int in_a_lambda_template(InALambdaTemplate<char>* p) { return []<Small T>(T*) { return 1; }(p); }
+
+template <class T> struct ThroughATrait { static_assert(sizeof(T) == 4, "through_a_trait"); T t; };
+template <class T> struct Trait { struct In { int x; }; };
+template <> struct Trait<int> { using type = ThroughATrait<char>; };
+template <class T> int through() { return sizeof(typename Trait<T>::type); }
+int through_a_trait() { return through<int>(); }
+
+template <class T> struct MemberOfATemplate { static_assert(sizeof(T) == 4, "member_of_a_template"); T t; };
+template <class T> struct Next { static int f(T* p) { return p + 1 != p; } };
+int member_of_a_template(MemberOfATemplate<char>* p) { return Next<MemberOfATemplate<char>>::f(p); }
+
+template <class T> struct OnlyAPointer { static_assert(sizeof(T) == 4, "only_a_pointer"); T t; };
+OnlyAPointer<char>* only_a_pointer = nullptr;
+
+template <class T> struct OnlyAnArgument { static_assert(sizeof(T) == 4, "only_an_argument"); T t; };
+Held<OnlyAnArgument<char>> only_an_argument;
+
+template <class T> struct OnlyADeclaration { static_assert(sizeof(T) == 4, "only_a_declaration"); T t; };
+OnlyADeclaration<char> only_a_declaration(OnlyADeclaration<char>);
+
+int main() {
+    Object<char> object;
+    (void)sizeof(Sizeof<char>);
+    return 42;
+}

@@ -1,0 +1,94 @@
+// [temp.inst]/2: a specialization of a class template is instantiated, and its `static_assert`s are
+// judged, only where its completeness is needed. Nothing here needs one of `Bx<char>`.
+template <class T> struct Bx {
+    static_assert(sizeof(T) == 4, "Bx");
+    T t;
+    int v;
+    static int count;
+    using type = T;
+    struct In { int x; };
+};
+
+using C = Bx<char>;
+typedef Bx<char>* P;
+
+Bx<char>* global = nullptr;
+extern Bx<char> elsewhere;
+Bx<char> declared(Bx<char>);
+int by_reference(const Bx<char>&) { return 1; }
+int by_pointer(C* p) { return p ? 0 : 2; }
+int two(int, C* = nullptr) { return 3; }
+
+struct Holder {
+    P p = nullptr;
+    C** pp = &p;
+    C* get() const { return p; }
+    static C* shared;
+};
+C* Holder::shared = nullptr;
+
+template <class T> struct Id { using type = T; };
+template <class A, class B> struct Same { static constexpr bool value = false; };
+template <class A> struct Same<A, A> { static constexpr bool value = true; };
+template <class T> struct Pointee { using type = void; };
+template <class T> struct Pointee<T*> { using type = T; };
+template <class T> struct Link { T* to = nullptr; int n = 7; Link* next = nullptr; T* follow() { return to; } };
+template <class... T> struct Count { static constexpr int value = sizeof...(T); };
+template <class T> using Ptr = Bx<T>*;
+template <class T> constexpr int number = 8;
+template <class T> concept Pointer = Same<T, typename Pointee<T>::type*>::value;
+
+template <class T> int deduced(Bx<T>* p) { return p ? 0 : sizeof(T); }
+template <class T> int any(T* p) { return p ? 0 : 5; }
+template <class T> T* none() { return nullptr; }
+template <Pointer T> int constrained(T p) { return p ? 0 : 6; }
+template <class T> int with_a_local() { Bx<T>* p = nullptr; return p == nullptr ? 9 : 0; }
+int abbreviated(auto* p) { return p ? 0 : 10; }
+
+// A template that only declares another class of it.
+template <class T> struct Lazy { Bx<T>* p = nullptr; Bx<T> make(); int n = 11; };
+
+// `Bx<int>` is complete, and used beside `Bx<char>`.
+int good() { Bx<int> b{1, 2}; Bx<int>* p = &b; Bx<int>::In in{4}; return p->v + (p + 1 != p) + in.x + sizeof(b.t); }
+
+int main() {
+    C* p = nullptr;
+    const C* const q = p;
+    Bx<char>* a[2] = {p, nullptr};
+    auto copy = p;
+    if (p || q || a[0] || copy || global) return 50;
+    if (::by_pointer(a[1]) != 2 || two(1) != 3) return 51;
+    int (*f)(const C&) = &by_reference;
+    if (!f) return 52;
+
+    Holder h;
+    if (h.p || *h.pp || h.get() || Holder::shared) return 53;
+    Holder k = h;
+    k = h;
+    if (k.p != h.p) return 54;
+
+    using Alias = Id<C>::type;
+    if (!Same<Alias, Bx<char>>::value || Same<C, Bx<int>>::value) return 55;
+    static_assert(Same<Pointee<C*>::type, C>::value && Same<P, Ptr<char>>::value);
+    static_assert(sizeof(C*) == sizeof(void*) && __is_same(C, Bx<char>) && __is_class(C));
+    if (Count<C, C*, C&>::value != 3 || number<C> != 8 || !Pointer<C*>) return 56;
+
+    if (::deduced(p) != 1 || ::any(p) != 5 || ::none<C>() || ::constrained(p) != 6) return 57;
+    if (with_a_local<char>() != 9 || ::abbreviated(p) != 10) return 58;
+
+    Link<C> link;
+    link.next = nullptr;
+    if (link.to || link.n != 7 || link.follow()) return 59;
+    Lazy<char> lazy;
+    if (lazy.p || lazy.n != 11) return 60;
+
+    auto l = [p](C* other) { return p == other ? 12 : 0; };
+    if (l(nullptr) != 12) return 61;
+    auto g = [](auto* other) { return other ? 0 : 13; };
+    if (g(p) != 13) return 62;
+
+    void* v = p;
+    if (v || static_cast<C*>(v) != p || reinterpret_cast<C*>(&h) == p || (p ? p : nullptr)) return 63;
+    if (good() != 11) return 64;
+    return 42;
+}

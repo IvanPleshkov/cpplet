@@ -1143,8 +1143,12 @@ public:
         const auto lower_static_asserts = [&] {
             for (; asserted_instances < reg_.entries().size(); ++asserted_instances) {
                 const Instance* const inst = reg_.entries()[asserted_instances].get();
-                if (inst && !inst->pruned && inst->tree && !instance_of_superseded_closure(*inst))
-                    collect_static_asserts(*inst->tree, &st_.root());
+                if (!inst || inst->pruned || !inst->tree || instance_of_superseded_closure(*inst)) continue;
+                std::size_t made = module_->static_asserts.size();
+                collect_static_asserts(*inst->tree, &st_.root());
+                for (; made < module_->static_asserts.size(); ++made)
+                    if (inst->tree->kind == NodeKind::ClassDecl && !inst->explicit_specialization)
+                        module_->static_asserts[made].instance = inst->tree.get();
             }
             lower_bodies();
             while (complete_pending_special_members()) lower_bodies();
