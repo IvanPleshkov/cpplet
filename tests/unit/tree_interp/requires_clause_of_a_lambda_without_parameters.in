@@ -1,0 +1,19 @@
+// `[]<class T, class U> requires (C<T, U>) { … }`: the parentheses are the constraint, not the
+// parameters of a requires-expression with the body of the lambda.
+template <class T, class U> struct Size { static constexpr bool same = sizeof(T) == sizeof(U); };
+template <class T> concept Small = sizeof(T) == 1;
+template <class F, class T> concept Takes = requires (F f) { f.template operator()<T>(); };
+
+int main() {
+    auto f = []<class T = int, class U = unsigned> requires (Size<T, U>::same) { return 10; };
+    auto g = []<class T, class U = char> requires (Size<T, U>::same) { return 11; };
+    auto h = []<class T = Size<int, Size<int, int>>> requires (Small<T>) { return 12; };
+    auto e = []<class T = int> requires requires (T t) { t + 1; } { return 13; };
+    auto c = []<class T = char> requires (Small<T> && requires (T t) { t + 1; }) { return 14; };
+    if (f() != 10 || f.operator()<int, int>() != 10) return 50;
+    if (g.operator()<char>() != 11 || !Takes<decltype(g), bool> || Takes<decltype(g), int>) return 51;
+    if (h() != 12 || Takes<decltype(h), int>) return 52;
+    if (e() != 13 || Takes<decltype(e), Size<int, int>>) return 53;
+    if (c() != 14 || Takes<decltype(c), int>) return 54;
+    return 42;
+}

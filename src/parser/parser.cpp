@@ -821,6 +821,21 @@ bool opens_requirement_body(const std::vector<NodePtr>& sibs) {
     }
 }
 
+// Is the `requires` that ends `sibs` behind the template parameters of a lambda, `[]<class T, class U> requires`?
+bool ends_template_parameters_of_lambda(const std::vector<NodePtr>& sibs) {
+    std::size_t k = sibs.size();
+    const Node* t = prefold_live_before(sibs, k);   // `requires`
+    for (int depth = 0; (t = prefold_live_before(sibs, k)) && !rules::is_punct(t, PunctuatorId::Semicolon);) {
+        if (rules::is_punct(t, PunctuatorId::Greater)) ++depth;
+        else if (rules::is_punct(t, PunctuatorId::RightShift)) depth += 2;
+        else if (rules::is_punct(t, PunctuatorId::Less)) --depth;
+        if (depth > 0) continue;
+        const Node* const head = rules::is_punct(t, PunctuatorId::Less) ? prefold_live_before(sibs, k) : nullptr;
+        return head && head->kind == NodeKind::BracketGroup;
+    }
+    return false;
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -862,10 +877,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             // A requires-expression owns a parameter list, and its body follows it:
             // `requires (C<T> && ...);` is a nested requirement. A preceding
             // marked function/lambda signature instead makes this a
-            // trailing requires-clause's parenthesized constraint.
+            // trailing requires-clause's parenthesized constraint, and so do the
+            // template parameters of a lambda without `()`.
             if (prev->kind == NodeKind::TokenKw
                 && prev->keyword_id == KeywordId::Requires
-                && rules::is_punct(next, PunctuatorId::LeftBrace)) {
+                && rules::is_punct(next, PunctuatorId::LeftBrace)
+                && !ends_template_parameters_of_lambda(sibs)) {
                 decl_context = true;
                 bool skipped = false;
                 for (std::size_t k = sibs.size(); k-- > 0;) {

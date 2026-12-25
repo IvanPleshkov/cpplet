@@ -24,6 +24,21 @@ static bool names_constructor_or_conversion(const Node& call) {
     return last.kind == NodeKind::NameRef && cls && cls->kind == NodeKind::NameRef && cls->text == last.text;
 }
 
+// `[]<class T> requires (C<T>) { … }`, of which the template parameters are not folded yet.
+static bool behind_template_parameters_of_lambda(Node& p, std::size_t i) {
+    int depth = 0;
+    for (long back = -1; const Node* const t = peek(p, i, back); --back) {
+        if (is_punct(t, PunctuatorId::Greater)) ++depth;
+        else if (is_punct(t, PunctuatorId::RightShift)) depth += 2;
+        else if (is_punct(t, PunctuatorId::Less)) --depth;
+        else if (depth == 0 || is_punct(t, PunctuatorId::Semicolon)) return false;
+        if (depth > 0) continue;
+        const Node* const head = peek(p, i, back - 1);
+        return head && head->kind == NodeKind::BracketGroup;
+    }
+    return false;
+}
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Requires)) return std::nullopt;
@@ -31,6 +46,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t cur = i + 1;
     const Node* maybe_pg = peek(p, cur);
     bool has_params = false;
+    if (maybe_pg && (maybe_pg->kind == NodeKind::ParenGroup || maybe_pg->kind == NodeKind::ParenExpr)
+        && behind_template_parameters_of_lambda(p, i)) return std::nullopt;
     // Discriminator vs trailing-requires-clause: when the signature's
     // parameter list sits to our LEFT, we're a clause on a function
     // declarator and the `{ body }` belongs to the function, not to
