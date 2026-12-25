@@ -5265,10 +5265,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // Accept any unambiguous base and narrow the receiver
             // to that base's subobject below, exactly as the
             // explicit-receiver path does.
+            // `L::g()` where `g` is of a base that this class has more than
+            // once and `L` once: that of the `L` ([class.member.lookup]/1).
+            Class* named_base = nullptr;
+            const Node* const qualified = callee.kind == NodeKind::TemplateId && !callee.children.empty()
+                ? callee.children[0].get() : &callee;
+            if (target->owning_class && current_class_
+                && qualified && qualified->kind == NodeKind::QualifiedName
+                && qualified->children.size() >= 2
+                && qualified->children[qualified->children.size() - 2]
+                && base_is_repeated(current_class_, target->owning_class)) {
+                named_base = class_for_qualifier(*qualified->children[qualified->children.size() - 2]);
+                std::vector<std::size_t> path;
+                bool ambig = false;
+                if (named_base == current_class_
+                    || !path_to_subobject(current_class_, named_base, path, ambig)
+                    || !path_to_subobject(named_base, target->owning_class, path, ambig))
+                    named_base = nullptr;
+            }
             const bool implicit_owner_ok =
                 target->owning_class
                 && current_class_
-                && (target->owning_class == current_class_
+                && (named_base
+                    || target->owning_class == current_class_
                     || [&] {
                           std::vector<std::size_t> probe;
                           bool ambig = false;
@@ -5314,6 +5333,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // #1050 B8 — `this` is a pointer, never an owner.
                 IrNodePtr recv = decay(std::move(var_ref),
                                        "implicit `this` receiver", n);
+                // The address of the `L`: base_adjust.cpp goes on from there.
+                if (named_base) {
+                    auto base = make_node(IrKind::UnaryOp, n);
+                    base->un_op = UnOp::Deref;
+                    base->type = module_->types.struct_of(current_class_);
+                    base->children.push_back(std::move(recv));
+                    recv = make_node(IrKind::UnaryOp, n);
+                    recv->un_op = UnOp::AddrOf;
+                    recv->type = module_->types.pointer_to(module_->types.struct_of(named_base));
+                    recv->children.push_back(std::move(base));
+                }
                 // A virtual target still dispatches on the dynamic
                 // type of `*this` — `m()` is `this->m()`, and an
                 // override in a derived class must win. Emit the
@@ -6392,7 +6422,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // are remapped against the runtime (most-derived) class via
         // the same KFieldBase machinery already used when the same
         // object is reached through a base pointer (`B* p = &d; p->g();`).
-        TypePtr addr_pointee = module_->types.struct_of(cls);
+        // Where the class of the method is a base of the object more than
+        // once, the qualifier says which one (`d.L::f()`): the address is
+        // that of the `L` ([class.member.lookup]/1, [expr.ref]/6), and
+        // base_adjust.cpp goes on from there.
+        const bool named_subobject = method_qualifier && lookup_cls != cls
+            && base_is_repeated(cls, method->owning_class);
+        TypePtr addr_pointee = module_->types.struct_of(named_subobject ? lookup_cls : cls);
 
         // Synthesise `this` argument as `AddrOf(obj)`. The object
         // must be an lvalue for AddrOf to make sense — in idiomatic

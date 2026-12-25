@@ -1,0 +1,93 @@
+// `d.L::g()` of a `g` declared in a base `B` that `D` has twice, once by `L`
+// and once by `R`, is called for the `B` of the `L`
+// ([class.member.lookup]/1, [class.mfct.non.static]/3). (#2355)
+int trace = 0;
+struct B {
+    int x = 40;
+    ~B() { trace = trace * 100 + x; }
+    template<class T> int f(T n) { return x + n; }
+    int g(int n) { return x + n; }
+    int h() const { return x; }
+    int two() && { return x + 1000; }
+    int two() & { return x + 2000; }
+    virtual int v() { return x; }
+    int operator[](int n) const { return x * n; }
+    void set(int n) { x = n; }
+    B* self() { return this; }
+    static int s(int n) { return n + 1; }
+};
+struct L : B {};
+struct R : B { R() { x = 7; } };
+struct D : R, L {
+    int own() { return L::g(0) * 100 + R::g(0); }
+    int own_this() const { return this->L::h() * 100 + this->R::h(); }
+    int own_template() { return L::f<int>(1) * 100 + R::template f<int>(1); }
+    void own_set() { L::set(41); R::set(8); }
+    int in_lambda() { return [this] { return this->L::g(1) * 100 + this->R::g(1); }(); }
+    B* left() { return L::self(); }
+    B* right() { return R::self(); }
+};
+
+// The base of the two is deeper than one level.
+struct LL : L { int pad = 1; };
+struct RR : R { int pad = 2; };
+struct E : RR, LL { int own() { return LL::g(0) * 100 + RR::g(0); } int own_l() { return L::g(0) * 100 + R::g(0); } };
+
+// One virtual `B` and one of its own.
+struct VL : virtual B {};
+struct VR : virtual B {};
+struct VO : B { VO() { x = 5; } };
+struct V : VL, VR, VO { int own() { return VL::g(0) * 100 + VO::g(0); } };
+
+template<class A, class C> struct T : A, C {
+    int own() { return C::g(0) * 100 + A::g(0); }
+    int own_this() { return this->C::g(0) * 100 + this->A::g(0); }
+};
+template<class X, class U> int call(U& u) { return u.X::g(3); }
+template<class X, class U> int call(U* u) { return u->X::h(); }
+
+int main() {
+    {
+        D d;
+        D* p = &d;
+        const D& cr = d;
+        if (d.L::g(2) != 42 || d.R::g(2) != 9) return 50;
+        if (d.L::f<int>(2) != 42 || d.R::f<int>(2) != 9) return 51;
+        if (p->L::f<int>(1) != 41 || p->R::f<int>(1) != 8) return 52;
+        if (cr.L::h() != 40 || cr.R::h() != 7) return 53;
+        if (d.own() != 4007) return 54;
+        if (d.own_this() != 4007) return 55;
+        if (d.own_template() != 4108) return 56;
+        if (d.in_lambda() != 4108) return 57;
+        if (d.L::two() != 2040 || static_cast<D&&>(d).L::two() != 1040) return 58;
+        if (d.L::v() != 40 || d.R::v() != 7) return 59;
+        if (d.L::operator[](2) != 80 || d.R::operator[](2) != 14) return 60;
+        if (d.left() != static_cast<L*>(&d) || d.right() != static_cast<R*>(&d)) return 61;
+        if (d.L::self() != static_cast<L*>(p) || p->R::self() != static_cast<R*>(p)) return 62;
+        if (d.L::s(2) != 3 || p->R::s(3) != 4) return 63;
+        if (call<L>(d) != 43 || call<R>(d) != 10 || call<L>(p) != 40 || call<R>(p) != 7) return 64;
+        d.own_set();
+        if (static_cast<L&>(d).x != 41 || static_cast<R&>(d).x != 8) return 65;
+        p->L::set(42);
+        if (static_cast<L&>(d).x != 42 || static_cast<R&>(d).x != 8) return 66;
+    }
+    if (trace != 4208) return 67;
+    {
+        E e;
+        if (e.own() != 4007 || e.own_l() != 4007) return 68;
+        if (e.LL::g(1) != 41 || e.RR::g(1) != 8 || e.L::g(1) != 41 || e.R::g(1) != 8) return 69;
+    }
+    {
+        V v;
+        if (v.own() != 4005) return 70;
+        if (v.VL::g(1) != 41 || v.VR::g(1) != 41 || v.VO::g(1) != 6) return 71;
+    }
+    {
+        T<R, L> t;
+        if (t.own() != 4007 || t.own_this() != 4007) return 72;
+        if (t.L::g(1) != 41 || t.R::g(1) != 8) return 73;
+        if (call<L>(t) != 43 || call<R>(t) != 10) return 74;
+    }
+    if (D().L::g(2) != 42 || D().R::g(2) != 9) return 75;
+    return 42;
+}

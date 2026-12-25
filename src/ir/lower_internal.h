@@ -4370,6 +4370,12 @@ private:
     // it (legal-but-rejected per C++ ambiguity rules). `start == target`
     // yields an empty path.
     bool path_to_subobject(Class* start, Class* target, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+    // Is `target` a base of `start` more than once (an ambiguous one)?
+    bool base_is_repeated(Class* start, Class* target) {
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        return !path_to_subobject(start, target, path, ambiguous) && ambiguous;
+    }
 
     void path_to_subobject_collect(Class* cls, Class* target, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
 
