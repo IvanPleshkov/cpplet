@@ -1,0 +1,29 @@
+// A class with the name of a member of std::vector and std::allocator.
+#include <algorithm>
+#include <vector>
+
+struct size_type { int n = 1; };
+struct difference_type { int n = 1; };
+
+template <class T> int check() {
+    std::vector<T> c{{3}, {1}, {2}};
+    int r = 0;
+    for (auto& x : c) r = r * 10 + x.n;
+    if (r != 312) return 1;
+    for (auto it = c.rbegin(); it != c.rend(); ++it) r = r * 10 + it->n;
+    if (r != 312213) return 2;
+    std::sort(c.begin(), c.end(), [](const T& a, const T& b) { return a.n < b.n; });
+    if (c[0].n != 1 || c[1].n != 2 || c[2].n != 3) return 3;
+    auto it = std::find_if(c.begin(), c.end(), [](const T& x) { return x.n == 2; });
+    if (it - c.begin() != 1 || (*it).n != 2) return 4;
+    c.insert(c.begin(), T{5});
+    c.erase(c.begin() + 1);
+    if (c.size() != 3 || c.front().n != 5 || c.back().n != 3) return 5;
+    return 0;
+}
+
+int main() {
+    if (int r = check<size_type>()) return 49 + r;
+    if (int r = check<difference_type>()) return 59 + r;
+    return 42;
+}

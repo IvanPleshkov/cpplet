@@ -1,0 +1,72 @@
+// The type a member alias names is looked up where the argument was written
+// ([temp.arg.type], [basic.lookup.unqual]): `value_type` of `Al<size_type>` is
+// the class `size_type`, not the member `size_type` beside it.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class A, class B> struct Pair { A a; B b; };
+
+struct size_type { int n = 4; };
+struct type { int n = 5; };
+enum value { zero, one };
+using word = short;
+
+template <class T> struct Al {
+    using value_type = T;
+    using size_type = char;
+    using word = int;
+    using both = Pair<T, size_type>;
+    using own = size_type;
+    using again = value_type;
+    T x;
+    using of_member = decltype(x);
+};
+template <class T> struct Al<T*> { typedef T value_type; typedef short size_type; };
+template <class T> struct Id { using type = T; };
+template <class T> struct En { using result = T; enum value { q }; };
+struct Base { using size_type = char; };
+template <class T> struct Der : Base { using value_type = T; using own = size_type; };
+
+template <class A> struct Traits { using pointer = typename A::value_type*; };
+template <class T, class A = Al<T>> struct Vec {
+    using size_type = unsigned long;
+    using pointer = typename Traits<A>::pointer;
+    using iterator = pointer;
+    T d[3];
+    typename A::value_type e;
+    iterator begin() { return d; }
+    iterator end() { return d + 3; }
+    typename A::value_type& last() { return e; }
+};
+int which(size_type*) { return 1; }
+int which(char*) { return 2; }
+template <class A> int read(A) { typename A::value_type* p = nullptr; return which(p); }
+
+// The members of a specialization of a member class name each other.
+template <class T> struct Out { struct In { using type = char; }; };
+template <> struct Out<long>::In { using a = int; using type = a; };
+
+int main() {
+    if (!Same<Al<size_type>::value_type, size_type>::v) return 50;
+    if (Same<Al<size_type>::value_type, char>::v) return 51;
+    if (!Same<Al<size_type>::size_type, char>::v || !Same<Al<size_type>::own, char>::v) return 52;
+    if (!Same<Al<size_type>::again, size_type>::v) return 53;
+    if (!Same<Al<size_type>::both, Pair<size_type, char>>::v) return 54;
+    if (!Same<Al<size_type>::of_member, size_type>::v) return 55;
+    if (!Same<Al<size_type*>::value_type, size_type>::v) return 56;
+    if (!Same<Al<word>::value_type, short>::v || !Same<Al<word>::word, int>::v) return 57;
+    if (!Same<Id<type>::type, type>::v || !Same<Id<Id<type>>::type, Id<type>>::v) return 58;
+    if (!Same<En<value>::result, value>::v) return 59;
+    if (!Same<Der<size_type>::value_type, size_type>::v || !Same<Der<size_type>::own, char>::v) return 60;
+    if (!Same<Out<long>::In::type, int>::v || !Same<Out<int>::In::type, char>::v) return 61;
+    Vec<size_type> v;
+    int sum = 0;
+    for (auto& x : v) sum += x.n;
+    if (sum != 12) return 62;
+    auto it = v.begin();
+    if (it->n != 4 || (*it).n != 4) return 63;
+    if (v.last().n != 4 || sizeof(v.e) != sizeof(int)) return 64;
+    if (which(v.begin()) != 1 || read(Al<size_type>{}) != 1) return 65;
+    struct size_type { char c[7]; };
+    if (sizeof(Al<size_type>::value_type) != 7 || !Same<Al<size_type>::value_type, size_type>::v) return 66;
+    return 42;
+}

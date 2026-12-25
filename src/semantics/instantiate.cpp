@@ -2309,8 +2309,11 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     // unreduced spelling. Chase the chain here, with the SAME mapping,
     // so the reduction reaches the concrete type it exists to produce.
     // Bounded like every alias walk in this file (a self-naming or
-    // cyclic alias simply stops).
-    for (int hop = 0; hop < 4 && sr.tree->kind == NodeKind::NameRef; ++hop) {
+    // cyclic alias simply stops). Where the class has a scope the names of
+    // its members are qualified by now, and a bare one came with an argument:
+    // `size_type` for `T` in `using value_type = T;` of `Al<size_type>`.
+    const bool members_are_qualified = class_scope_of(*body_decl) != nullptr;
+    for (int hop = 0; hop < 4 && !members_are_qualified && sr.tree->kind == NodeKind::NameRef; ++hop) {
         const Node* next = find_member_alias(sr.tree->text);
         if (!next) break;
         SubstitutionResult sr2 = copy_target(*next);
