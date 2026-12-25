@@ -568,7 +568,8 @@ private:
 
     enum class BraceKind {
         Function,    // the body after `name ( … )`
-        Statement,   // a compound statement, a lambda's body, a braced list
+        Statement,   // a compound statement, a lambda's body, a braced list, a body
+                     // behind a trailing return type or a requires-clause
         Other,       // of a class, an enumeration, a namespace, or not known
     };
     struct Brace {
@@ -588,6 +589,7 @@ private:
             if (is_kw(intro, KeywordId::If) || is_kw(intro, KeywordId::For)
                 || is_kw(intro, KeywordId::While) || is_kw(intro, KeywordId::Switch)
                 || is_kw(intro, KeywordId::Constexpr) || is_kw(intro, KeywordId::Catch)
+                || is_kw(intro, KeywordId::Requires)
                 || is_punct(intro, PunctuatorId::RightBracket)) {   // a lambda
                 b.kind = BraceKind::Statement;
             } else if ((is_id(intro) && !is_intrinsic(intro))
@@ -610,7 +612,12 @@ private:
             || is_punct(intro, PunctuatorId::Assign)
             || is_punct(intro, PunctuatorId::Comma)
             || is_punct(intro, PunctuatorId::LeftParen)
-            || is_kw(intro, KeywordId::Return)) b.kind = BraceKind::Statement;
+            || is_kw(intro, KeywordId::Return)
+            // `int x{`, `S<int>{`, `int{`, and `auto f() -> int {`
+            || ((is_id(intro) || is_type_keyword(intro) || is_kw(intro, KeywordId::True)
+                 || is_kw(intro, KeywordId::False) || is_punct(intro, PunctuatorId::Greater)
+                 || is_punct(intro, PunctuatorId::RightShift))
+                && !is_class_brace(o) && !is_namespace_brace(o))) b.kind = BraceKind::Statement;
         return b;
     }
 

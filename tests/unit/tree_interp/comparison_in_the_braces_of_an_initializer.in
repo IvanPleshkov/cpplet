@@ -1,0 +1,35 @@
+// A name in the braces of an initializer finds the member of its own class: `a < 3 > c` compares
+// in `int z{a < 3 > c}` too, whatever template another namespace calls `a`.
+namespace n { template <class T> constexpr int a = 4; }
+template <class T> struct St { static constexpr int v = 3; };
+struct P { int k, l; };
+using I = int;
+struct Z {
+    int c = 2, a = 9;
+    int run(int b) const {
+        int z1{int(((I)-a < St<St<I>>::v > [&] { return a; }()))};
+        if (z1 != 0) return 50;
+        int z2{a < 3 > c};
+        if (z2 != 0) return 51;
+        int z3{(-a < 3 > -c)};
+        if (z3 != 1) return 52;
+        if (int{a < 3 > (c)} != 0) return 53;
+        if (P{a < 10, c > 1}.l != 1) return 54;
+        P p{a < 10, c > 2};
+        if (p.k != 1 || p.l != 0) return 55;
+        int q[]{(I)-a < 3 > c, 4};
+        if (sizeof(q) != 2 * sizeof(int) || q[0] != 0) return 56;
+        auto l = [&]() -> int { return -a < 3 > -c; };
+        if (l() != 1) return 57;
+        // Still the template.
+        int t1{n::a<I>};
+        if (t1 != 4) return 58;
+        return b == 3 ? named_again(b) : 60;
+    }
+    int named_again(int b) const {
+        using n::a;
+        int t{a<I> > b};
+        return t == 1 ? 42 : 59;
+    }
+};
+int main() { return Z().run(3); }
