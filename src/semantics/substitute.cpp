@@ -803,6 +803,7 @@ NodePtr walk(const Node& subtree,
         const bool deferred_slot =
             is_function_body_slot(subtree.kind, c.kind)
             || c.kind == NodeKind::NoexceptSpec // [temp.inst]: instantiate on use
+            || c.kind == NodeKind::RequiresExpr // [expr.prim.req.general]/5: it is false then
             || (subtree.kind == NodeKind::VarDecl
                 && subtree.is_out_of_line_static_def && i == 2);
         bool& child_ok = deferred_slot ? body_ok : ok;
@@ -1242,6 +1243,7 @@ SubstitutionResult substitute(const Node& subtree,
     result.tree = walk(subtree, mapping, pack_mapping, injected, ti,
                         /*in_template_id_head=*/false,
                         /*parent_is_type_shape=*/false, result.ok);
+    if (subtree.kind == NodeKind::RequiresExpr) result.ok = true;   // as for one inside `subtree`
     return result;
 }
 

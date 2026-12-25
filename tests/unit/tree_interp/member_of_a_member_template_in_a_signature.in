@@ -1,0 +1,29 @@
+// `typename T::template cat<int>::in`: a member of the class or of the type that a member
+// template gives, looked for in the bases too. Where there is none, the candidate goes.
+template <class...> using void_t = void;
+template <class T> struct W {};
+template <class T> struct Holds { using in = T; };
+struct Class { template <class U> struct cat { using in = U; }; };
+struct Alias { template <class U> using cat = U; };
+struct AliasOfClass { template <class U> using cat = Holds<U>; };
+template <class T> struct ClassT { template <class U> struct cat { using in = U; }; };
+template <class T> struct AliasT { template <class U> using cat = U; };
+template <class T> struct FromClassT : ClassT<T> {};
+template <class T> struct FromAliasT : AliasT<T> {};
+template <class T> using Named = FromClassT<T>;
+
+template <class T> int in_signature(W<typename T::template cat<int>::in>*);
+template <class T> char in_signature(...);
+template <class T, class = void> struct has { static constexpr bool v = false; };
+template <class T> struct has<T, void_t<typename T::template cat<int>::in>> { static constexpr bool v = true; };
+template <class T> constexpr bool required = requires { typename T::template cat<int>::in; };
+template <class T> constexpr int all =
+    (sizeof(in_signature<T>(nullptr)) == sizeof(int)) | has<T>::v << 1 | required<T> << 2;
+
+int main() {
+    if (all<Class> != 7 || all<AliasOfClass> != 7) return 50;
+    if (all<Alias> != 0 || all<W<int>> != 0 || all<int> != 0) return 51;
+    if (all<ClassT<int>> != 7 || all<FromClassT<char>> != 7 || all<Named<long>> != 7) return 52;
+    if (all<AliasT<int>> != 0 || all<FromAliasT<char>> != 0) return 53;
+    return 42;
+}

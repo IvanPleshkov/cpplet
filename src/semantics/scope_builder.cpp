@@ -2650,6 +2650,88 @@ void note_members_of_non_public_bases(SymbolTable& st, const Node& sd, const Dec
     }
 }
 
+// Walks the ClassBody of the class `sd`, declared by `decl`, so that member declarations land in
+// `class_scope`. It is sequential rather than `visit_children`, for it keeps the access level
+// that `public:` / `private:` / `protected:` set and gives it to each member's Declaration. At
+// first it is public in a `struct` / `union` and private in a `class` ([class.access.general]).
+void visit_class_body(SymbolTable& st, const Node& sd, const Declaration& decl, Scope* class_scope) {
+    note_members_of_non_public_bases(st, sd, decl);
+    Declaration::Access current_access = Declaration::Access::Public;
+    if (sd.keyword_id == KeywordId::Class) {
+        current_access = Declaration::Access::Private;
+    }
+    for (const auto& c : sd.children) {
+        if (c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            if (member->kind == NodeKind::AccessSpec) {
+                switch (member->keyword_id) {
+                    case KeywordId::Public:
+                        current_access = Declaration::Access::Public; break;
+                    case KeywordId::Private:
+                        current_access = Declaration::Access::Private; break;
+                    case KeywordId::Protected:
+                        current_access = Declaration::Access::Protected; break;
+                    default: break;
+                }
+                continue;
+            }
+            // Visit the member. Whatever Declaration(s) it registers
+            // land in `class_scope->by_name`; walk back from
+            // ast_node to apply the current access. For chained
+            // DeclModifierList wrappers (`static inline …`) the
+            // inner registers the Declaration; we find it via
+            // member's ast_node by chasing through wrappers.
+            // #2919 — a member of function type is a member function.
+            reread_function_typed_member(st, *member, class_scope);
+            const Node* registration_target = member.get();
+            // Strip DeclModifierList wrappers — the inner declaration
+            // is what carries the Declaration's `ast_node`. Stop at
+            // the inner-most non-modifier-list node.
+            while (registration_target
+                   && registration_target->kind == NodeKind::DeclModifierList
+                   && !registration_target->children.empty()) {
+                registration_target =
+                    registration_target->children.back().get();
+            }
+            visit(st, *member, class_scope);
+            // `using B::f;`, read by `using_declaration_access`.
+            if (current_access != Declaration::Access::Public && member->kind == NodeKind::UsingDecl
+                && !member->children.empty() && member->children[0] && !member->children[0]->children.empty()) {
+                const Node* const leaf = member->children[0]->children.back().get();
+                if (leaf && !leaf->text.empty()) st.note_non_public_member(st.intern(leaf->text));
+            }
+            if (current_access != Declaration::Access::Unspecified
+                && registration_target) {
+                // An unscoped enumeration's enumerators are members too.
+                const auto declares_enumerator = [&](const Declaration& d) {
+                    return d.kind == DeclKind::Enumerator
+                        && registration_target->kind == NodeKind::EnumDecl
+                        && std::any_of(registration_target->children.begin(),
+                                       registration_target->children.end(),
+                                       [&](const NodePtr& c) { return c.get() == d.ast_node; });
+                };
+                for (auto& [_, decls] : class_scope->by_name) {
+                    for (Declaration* d : decls) {
+                        // #2237 — a member TEMPLATE registers its
+                        // Declaration on the wrapped FuncDef/ClassDecl;
+                        // the TemplateDecl is the class-body member.
+                        if (d->ast_node == registration_target
+                            || declares_enumerator(*d)
+                            || (d->template_decl_node
+                                && d->template_decl_node
+                                       == registration_target)) {
+                            d->access = current_access;
+                            if (current_access != Declaration::Access::Public) st.note_non_public_member(d->name);
+                        }
+                    }
+                }
+            }
+        }
+        break;
+    }
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -2935,93 +3017,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             }
         }
     }
-    // Walk the ClassBody contents so member declarations land in the
-    // class scope. ClassDecl children may be `(Name, ClassBody)` or
-    // `(Name, BaseSpec, ClassBody)` — find the ClassBody rather than
-    // assuming a fixed index.
-    //
-    // The walk is sequential rather than `visit_children` because we
-    // track the current access level as we encounter `public:` /
-    // `private:` / `protected:` markers (`AccessSpec` siblings) and
-    // pin it on each member Declaration registered during the
-    // member's visit. Default access mirrors the class-key:
-    // `struct` / `union` start at public, `class` at private — per
-    // [class.access.general].
-    note_members_of_non_public_bases(st, sd, *decl);
-    Declaration::Access current_access = Declaration::Access::Public;
-    if (sd.keyword_id == KeywordId::Class) {
-        current_access = Declaration::Access::Private;
-    }
-    for (const auto& c : sd.children) {
-        if (c->kind != NodeKind::ClassBody) continue;
-        for (const auto& member : c->children) {
-            if (!member) continue;
-            if (member->kind == NodeKind::AccessSpec) {
-                switch (member->keyword_id) {
-                    case KeywordId::Public:
-                        current_access = Declaration::Access::Public; break;
-                    case KeywordId::Private:
-                        current_access = Declaration::Access::Private; break;
-                    case KeywordId::Protected:
-                        current_access = Declaration::Access::Protected; break;
-                    default: break;
-                }
-                continue;
-            }
-            // Visit the member. Whatever Declaration(s) it registers
-            // land in `class_scope->by_name`; walk back from
-            // ast_node to apply the current access. For chained
-            // DeclModifierList wrappers (`static inline …`) the
-            // inner registers the Declaration; we find it via
-            // member's ast_node by chasing through wrappers.
-            // #2919 — a member of function type is a member function.
-            reread_function_typed_member(st, *member, class_scope);
-            const Node* registration_target = member.get();
-            // Strip DeclModifierList wrappers — the inner declaration
-            // is what carries the Declaration's `ast_node`. Stop at
-            // the inner-most non-modifier-list node.
-            while (registration_target
-                   && registration_target->kind == NodeKind::DeclModifierList
-                   && !registration_target->children.empty()) {
-                registration_target =
-                    registration_target->children.back().get();
-            }
-            visit(st, *member, class_scope);
-            // `using B::f;`, read by `using_declaration_access`.
-            if (current_access != Declaration::Access::Public && member->kind == NodeKind::UsingDecl
-                && !member->children.empty() && member->children[0] && !member->children[0]->children.empty()) {
-                const Node* const leaf = member->children[0]->children.back().get();
-                if (leaf && !leaf->text.empty()) st.note_non_public_member(st.intern(leaf->text));
-            }
-            if (current_access != Declaration::Access::Unspecified
-                && registration_target) {
-                // An unscoped enumeration's enumerators are members too.
-                const auto declares_enumerator = [&](const Declaration& d) {
-                    return d.kind == DeclKind::Enumerator
-                        && registration_target->kind == NodeKind::EnumDecl
-                        && std::any_of(registration_target->children.begin(),
-                                       registration_target->children.end(),
-                                       [&](const NodePtr& c) { return c.get() == d.ast_node; });
-                };
-                for (auto& [_, decls] : class_scope->by_name) {
-                    for (Declaration* d : decls) {
-                        // #2237 — a member TEMPLATE registers its
-                        // Declaration on the wrapped FuncDef/ClassDecl;
-                        // the TemplateDecl is the class-body member.
-                        if (d->ast_node == registration_target
-                            || declares_enumerator(*d)
-                            || (d->template_decl_node
-                                && d->template_decl_node
-                                       == registration_target)) {
-                            d->access = current_access;
-                            if (current_access != Declaration::Access::Public) st.note_non_public_member(d->name);
-                        }
-                    }
-                }
-            }
-        }
-        break;
-    }
+    visit_class_body(st, sd, *decl, class_scope);
 }
 
 void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
@@ -4619,12 +4615,7 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
         // `B<void>::operator()<int, int>`).
         class_scope->owning_decl = spec;
         st.bind_node_scope(&wrapped, class_scope);
-        for (const auto& c : wrapped.children) {
-            if (c->kind == NodeKind::ClassBody) {
-                visit_children(st, *c, class_scope);
-                break;
-            }
-        }
+        visit_class_body(st, wrapped, *spec, class_scope);
     }
 }
 

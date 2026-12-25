@@ -2924,7 +2924,7 @@ bool decltype_asks_classes(const Node& n, bool inside = false) {
                        [inside](const NodePtr& c) { return c && decltype_asks_classes(*c, inside); });
 }
 
-bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
+bool matched_spec_is_viable(SymbolTable& st, const Declaration& primary, const Declaration& spec,
                             const std::vector<const Node*>& requested_args,
                             const SpecMatch& m, bool* undecided) {
     // Explicit specialisations carry no constraint and nothing to
@@ -2974,7 +2974,8 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
             // and is never re-judged; only what the spec wrote can fail.
             if (type_provably_ill_formed_under(*a, m.spec_mapping,
                                                m.spec_pack_mapping, st,
-                                               scope)) {
+                                               scope, wanted_by_parameter(ast_helpers::template_param_for_argument(
+                                                          primary.template_decl_node, at)), undecided)) {
                 if (g_dbg_spec) {
                     std::fprintf(stderr, "spec-match: argument of %s is a "
                                  "substitution failure\n",
@@ -4398,7 +4399,7 @@ SpecMatch select_specialization(SymbolTable& st,
         }
         if ((bound == BoundMatch::Match
              || try_match_spec(st, primary, *spec, requested_args, cand.match))
-            && matched_spec_is_viable(st, *spec, requested_args, cand.match, &undecided)
+            && matched_spec_is_viable(st, primary, *spec, requested_args, cand.match, &undecided)
             && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard

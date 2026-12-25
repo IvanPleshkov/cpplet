@@ -1181,7 +1181,7 @@ bool requires_parameter_provably_ill_formed(const Node& re, const SubstitutionMa
         if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
             || !p->children[0]) continue;
         const Node& type = *p->children[0];
-        if (type_provably_ill_formed_under(type, mapping, pack_mapping, st, scope)) return true;
+        if (type_provably_ill_formed_under(type, mapping, pack_mapping, st, scope, MemberWanted::Type)) return true;
         // `T t` with `T = void`, also in an instance body, which spells the
         // type; `(void)` itself declares no parameter.
         const bool named = p->children.size() > 1 && p->children[1] && !p->children[1]->text.empty();
@@ -1418,12 +1418,34 @@ NodePtr bound_to_global_scope(const Node& name, SymbolTable& st, bool& known) {
 }
 
 // Does `name`, `A::B::m`, name a member of the class before the last `::`, looked for in
-// that class (an instance, through aliases) and its bases? With `type`, one that is a type
-// and accessible from `from` ([expr.prim.req.type], [temp.deduct.general]/8). Undecided
+// that class (an instance, through aliases) and its bases, and is it what is wanted? A type is
+// accessible from `from` ([expr.prim.req.type], [temp.deduct.general]/8). Undecided
 // while the class has no instance, and for a class this cannot read.
-enum class Named { Yes, No, Undecided, Waiting };
-Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope* scope,
-                      const Scope* from, const Declaration** member_type = nullptr) {
+using Named = MemberAnswer;
+struct NamedMember {
+    const Declaration* type = nullptr;   // the type it is, if it is one
+    ClassMembers all;                    // what the lookup finds
+};
+// What `C::template a<int>` stands for when `a` is a member alias template; null otherwise.
+NodePtr type_of_member_alias_id(const Node& id, const Declaration& member, SymbolTable& st) {
+    const Node* const declared = member.template_decl_node ? template_wrapped_decl(*member.template_decl_node) : nullptr;
+    if (!declared || declared->kind != NodeKind::UsingAliasDecl
+        || id.kind != NodeKind::TemplateId || id.children.size() != 2 || !id.children[1]) return nullptr;
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::NameRef;
+    head->text = member.name;
+    head->resolved_decl = const_cast<Declaration*>(&member);
+    auto type = std::make_unique<Node>();
+    type->kind = NodeKind::TemplateId;
+    type->children.push_back(std::move(head));
+    type->children.push_back(deep_copy(*id.children[1]));
+    const NodePtr written = deep_copy(*type);
+    reduce_inferred_alias_ids(type, st);
+    return type && !types_equal(*type, *written) ? std::move(type) : nullptr;
+}
+
+Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope,
+                      const Scope* from, NamedMember* named_member = nullptr, bool request = true) {
     const InstanceRegistry* const registry = st.instance_registry();
     // `P::template rebind<U>` is a template-id with a qualified head.
     if (name.kind == NodeKind::TemplateId && name.children.size() == 2 && name.children[0]
@@ -1436,15 +1458,16 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         id->children.push_back(std::move(moved->children.back()));
         id->children.push_back(deep_copy(*name.children[1]));
         moved->children.back() = std::move(id);
-        return member_is_named(*moved, type, st, scope, from, member_type);
+        return member_is_named(*moved, wanted, st, scope, from, named_member, request);
     }
     const std::size_t n = name.children.size();
     if (name.kind != NodeKind::QualifiedName || n < 2 || tree_has_dependent_name_ref(name))
         return Named::Undecided;
     bool known = true;
     if (const NodePtr bound = bound_to_global_scope(name, st, known))
-        return member_is_named(*bound, type, st, scope, from, member_type);
+        return member_is_named(*bound, wanted, st, scope, from, named_member, request);
     if (!known) return Named::Undecided;
+    const bool type = wanted == MemberWanted::Type;
     Named answer = Named::Undecided;
     const Declaration* member = nullptr;   // what the components before name
     for (std::size_t i = 1; i < n; ++i) {
@@ -1460,7 +1483,19 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
                 && owned->children.back()->kind == NodeKind::NameRef)
                 owned->children.back()->resolved_decl = const_cast<Declaration*>(member);
             owned->resolved_decl = owned->children.back()->resolved_decl;
+            // `C::template a<int>::m` of a member alias template: of the type that it stands for.
+            if (NodePtr aliased = member ? type_of_member_alias_id(*name.children[i - 1], *member, st) : nullptr) {
+                owned = std::move(aliased);
+                member = nullptr;
+            }
             prefix = owned.get();
+        } else if (prefix && prefix->kind == NodeKind::TemplateId && !prefix->children.empty() && prefix->children[0]
+                   && prefix->children[0]->kind == NodeKind::QualifiedName) {
+            NamedMember head;
+            const Named named = member_is_named(*prefix, MemberWanted::Type, st, scope, from, &head, request);
+            if (named == Named::No || named == Named::Waiting) return named;
+            owned = head.type ? type_of_member_alias_id(*prefix, *head.type, st) : nullptr;
+            if (owned) prefix = owned.get();
         }
         while (prefix && prefix->kind == NodeKind::QualifiedType && !prefix->children.empty())
             prefix = prefix->children[0].get();
@@ -1499,7 +1534,7 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         const Scope* const body = class_body(cls);
         if (!body) {
             for (const Node* t : {prefix, peeled})
-                if (t && t->kind == NodeKind::TemplateId && request_class_instance(*t, st))
+                if (request && t && t->kind == NodeKind::TemplateId && request_class_instance(*t, st))
                     return Named::Waiting;
             return Named::Undecided;
         }
@@ -1516,25 +1551,198 @@ Named member_is_named(const Node& name, bool type, SymbolTable& st, const Scope*
         const Declaration* found = nullptr;
         for (const Declaration* d : *hit)
             if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) found = d;
-        if (member_type && i + 1 == n) *member_type = found;
-        if (!must_be_type) continue;
-        if (!found) {
-            // `using B::t;` names what the base declares.
-            const bool functions_or_data = std::all_of(hit->begin(), hit->end(),
-                [](const Declaration* d) {
-                    return d && (d->kind == DeclKind::Function || d->kind == DeclKind::Variable);
-                });
-            return functions_or_data ? Named::No : Named::Undecided;
+        if (named_member && i + 1 == n) *named_member = {found, members};
+        const Named kind = members_are_wanted(*hit, must_be_type ? MemberWanted::Type : wanted,
+                                              last->kind == NodeKind::TemplateId);
+        if (kind != Named::Yes) return kind;
+        if (!must_be_type) {
+            if (from && wanted != MemberWanted::Any
+                && std::all_of(hit->begin(), hit->end(), [&](const Declaration* d) {
+                       return d && class_member_provably_inaccessible(*cls, members, *d, from); }))
+                return Named::No;
+            continue;
         }
         if (!last->replaces_template_param && class_member_provably_inaccessible(*cls, members, *found, from))
             return Named::No;
-        if (last->kind == NodeKind::TemplateId
-            && std::none_of(hit->begin(), hit->end(), [](const Declaration* d) {
-                   return d && (d->is_template || d->template_decl_node);
-               })) return Named::No;
         member = found;
     }
     return answer;
+}
+
+// Makes the instances that the qualifiers of `name` are, or requests them where none may be made.
+struct QualifyingClasses {
+    bool made = false, missing = false;
+};
+void make_qualifying_classes(const Node& name, SymbolTable& st, const Scope* scope, QualifyingClasses& classes) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    // `C::template t<int>` is a template-id with a qualified head.
+    if (name.kind == NodeKind::TemplateId && !name.children.empty() && name.children[0])
+        return make_qualifying_classes(*name.children[0], st, scope, classes);
+    if (!registry || name.kind != NodeKind::QualifiedName) return;
+    for (std::size_t i = 0; i + 1 < name.children.size(); ++i) {
+        const Node* const q = name.children[i].get();
+        if (!q) continue;
+        make_qualifying_classes(*q, st, scope, classes);
+        if (q->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*q)
+            || class_instance_for_type(*q, st, scope, registry)) continue;
+        NodePtr cls = deep_copy(*q);
+        reduce_inferred_alias_ids(cls, st);
+        if (!cls || cls->kind != NodeKind::TemplateId) continue;
+        if (class_instance_for_layout(*cls, st)) {
+            classes.made = true;
+        } else {
+            classes.missing |= request_class_instance(*cls, st);
+        }
+    }
+}
+// `member_is_named`, which makes the classes it needs.
+Named member_is_named_in_made_class(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope,
+                                    const Scope* from, NamedMember* named_member) {
+    Named named = member_is_named(name, wanted, st, scope, from, named_member);
+    if (named == Named::Yes || named == Named::No) return named;
+    QualifyingClasses classes;
+    make_qualifying_classes(name, st, scope, classes);
+    if (classes.made) named = member_is_named(name, wanted, st, scope, from, named_member);
+    return named == Named::Undecided && classes.missing ? Named::Waiting : named;
+}
+
+const Node* peel_ref_cv(const Node* n) {
+    while (n && (n->kind == NodeKind::QualifiedType || n->kind == NodeKind::ReferenceType) && !n->children.empty())
+        n = n->children[0].get();
+    return n;
+}
+
+// The type that a member names: what an alias stands for, or the class or enumeration itself.
+NodePtr type_named_by(const Declaration* member) {
+    if (!member || member->is_template || member->template_decl_node) return nullptr;
+    if (const Node* const target = member->ast_node ? ast_helpers::alias_target_of(*member->ast_node) : nullptr)
+        return tree_has_dependent_name_ref(*target) ? nullptr : deep_copy(*target);
+    if (member->kind != DeclKind::Type) return nullptr;
+    auto name = std::make_unique<Node>();
+    name->kind = NodeKind::NameRef;
+    name->text = member->name;
+    name->resolved_decl = const_cast<Declaration*>(member);
+    return name;
+}
+
+// `typename C::t(1)`, `typename C::t{}`: puts the type that `C::t` names there.
+void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
+    if (e.kind == NodeKind::RequiresExpr || e.kind == NodeKind::LambdaExpr) return;
+    for (const NodePtr& c : e.children)
+        if (c) name_constructed_types(*c, st, scope);
+    if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]
+        || e.children[0]->kind != NodeKind::QualifiedName) return;
+    NamedMember named;
+    if (member_is_named_in_made_class(*e.children[0], MemberWanted::Any, st, scope, nullptr, &named) != Named::Yes) return;
+    if (NodePtr type = type_named_by(named.type)) e.children[0] = std::move(type);
+}
+
+// Where `C::m` or `object.m` stands in an expression.
+enum class MemberUse { Value, Callee, Address };
+
+// Is `e` a member that may not stand there: a type for a value, a non-static function that is
+// neither called nor `&C::f` ([expr.prim.id.general]/3, [expr.ref]/7), a value of no class
+// that is called ([expr.call]/1), an enumerator after `&`?
+bool member_provably_misused(const Node& e, MemberUse use, SymbolTable& st, const Scope* scope, const Scope* from) {
+    ClassMembers members;
+    if (e.kind == NodeKind::QualifiedName || e.kind == NodeKind::TemplateId) {
+        NamedMember named;
+        // `typename C::t(0)`: the tree keeps no `typename`.
+        if (member_is_named_in_made_class(e, use == MemberUse::Callee ? MemberWanted::Any : MemberWanted::Value,
+                                          st, scope, from, &named) == Named::No) return true;
+        members = named.all;
+    } else if (e.kind == NodeKind::MemberAccess && e.children.size() == 2 && e.children[0] && e.children[1]
+               && !tree_has_dependent_name_ref(e)) {
+        const bool arrow = e.punct_id == PunctuatorId::Arrow;
+        const NodePtr type = arrow ? arrow_pointer_type(*e.children[0], st, scope)
+                                   : infer_operand_type(*e.children[0], st, scope, st.instance_registry());
+        const Node* const object = !type || !arrow ? type.get()
+                                 : type->children.empty() ? nullptr : type->children[0].get();
+        const Declaration* const cls = object ? class_for_access(*object, st, scope) : nullptr;
+        const Node* name = e.children[1].get();
+        if (name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+        if (!class_body(cls) || !name || name->kind != NodeKind::NameRef || name->text == cls->name) return false;
+        members = class_member_lookup(*cls, *name, st);
+    }
+    if (!members.found || members.found->empty()) return false;
+    const auto all_are = [&](auto&& is) {
+        return std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) { return d && is(*d); });
+    };
+    if (all_are([](const Declaration& d) { return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias; }))
+        return use != MemberUse::Callee || e.kind == NodeKind::MemberAccess;
+    const bool enumerator = all_are([](const Declaration& d) { return d.kind == DeclKind::Enumerator; });
+    switch (use) {
+    case MemberUse::Address:
+        if (e.kind != NodeKind::MemberAccess) return enumerator;
+        [[fallthrough]];
+    case MemberUse::Value:
+        return all_are([](const Declaration& d) { return d.kind == DeclKind::Function && !d.is_static_member; });
+    case MemberUse::Callee: break;
+    }
+    if (enumerator) return true;
+    // `C::f()` needs an object, which `this` may be in a class.
+    if (e.kind != NodeKind::MemberAccess && all_are([](const Declaration& d) {
+            return d.kind == DeclKind::Function && !d.is_static_member; })) {
+        const Scope* const of = members.holder ? members_scope(members.holder) : nullptr;
+        for (const Scope* s : {scope, from})
+            for (; s; s = s->parent)
+                if (s->kind == ScopeKind::Class && (s == of || bases_may_hide_member(s))) return false;
+        return true;
+    }
+    if (!all_are([](const Declaration& d) { return d.kind == DeclKind::Variable; })) return false;
+    NodePtr type = infer_operand_type(e, st, scope, st.instance_registry());
+    if (!type) {
+        Node pinned;
+        pinned.kind = NodeKind::NameRef;
+        pinned.text = members.found->front()->name;
+        pinned.resolved_decl = members.found->front();
+        type = infer_type(pinned, st, members.found->front()->owning_scope, st.instance_registry());
+    }
+    const Node* called = type ? peel_ref_cv(peel_type_alias_chain(peel_ref_cv(type.get()), st, scope, st.instance_registry()))
+                              : nullptr;
+    if (called && called->kind == NodeKind::PointerType && !called->children.empty() && called->children[0]) {
+        const Node* const to = peel_type_alias_chain(called->children[0].get(), st, scope, st.instance_registry());
+        called = to ? peel_ref_cv(to) : nullptr;
+        return called && (called->kind == NodeKind::BuiltinType || called->kind == NodeKind::PointerType);
+    }
+    return called && ((called->kind == NodeKind::BuiltinType && called->keyword_id != KeywordId::Auto)
+                      || called->kind == NodeKind::ArrayType || called->kind == NodeKind::MemberPointerType);
+}
+
+// The same for every member that the operands of the expression `e` name.
+bool names_misused_member(const Node& e, MemberUse use, SymbolTable& st, const Scope* scope, const Scope* from) {
+    const auto child = [&](std::size_t k, MemberUse as) {
+        return k < e.children.size() && e.children[k] && names_misused_member(*e.children[k], as, st, scope, from);
+    };
+    std::size_t first = 0;
+    MemberUse as = MemberUse::Value;
+    switch (e.kind) {
+    case NodeKind::QualifiedName: case NodeKind::TemplateId:
+        return member_provably_misused(e, use, st, scope, from);
+    case NodeKind::MemberAccess:
+        return child(0, MemberUse::Value) || member_provably_misused(e, use, st, scope, from);
+    case NodeKind::CallExpr:
+        if (child(0, MemberUse::Callee)) return true;
+        first = 1;
+        break;
+    case NodeKind::ParenExpr:
+        if (use == MemberUse::Callee) as = use;
+        break;
+    case NodeKind::UnaryOp:
+        if (e.punct_id == PunctuatorId::Amp) as = MemberUse::Address;
+        break;
+    case NodeKind::CastExpr: case NodeKind::NamedCast:
+        first = 1;
+        break;
+    case NodeKind::PostfixUnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr: case NodeKind::CommaExpr:
+    case NodeKind::ArgList: case NodeKind::SubscriptExpr:
+        break;
+    default:
+        return false;
+    }
+    for (std::size_t k = first; k < e.children.size(); ++k)
+        if (child(k, as)) return true;
+    return false;
 }
 
 // Does `n` name a member of a template parameter whose argument is no class
@@ -1561,7 +1769,7 @@ bool names_member_of_scalar(const Node& n, const SubstitutionMap& mapping) {
 bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
     if (n.kind == NodeKind::RequiresExpr) return false;
     if (n.kind == NodeKind::QualifiedName)
-        return member_is_named(n, /*type=*/false, st, scope, nullptr) == Named::No;
+        return names_no_member(n, MemberWanted::Any, st, scope);
     return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
         return c && names_missing_member(*c, st, scope);
     });
@@ -1605,22 +1813,6 @@ ConstraintResult eval_requires_expr(const Node& re,
     // Recursive helper: peel through `QualifiedType` (cv) and
     // `ReferenceType` so a `T&&` receiver lands on the underlying
     // class-name node.
-    auto peel_ref_cv = [](const Node* n) {
-        while (n) {
-            if (n->kind == NodeKind::QualifiedType
-                && !n->children.empty()) {
-                n = n->children[0].get();
-                continue;
-            }
-            if (n->kind == NodeKind::ReferenceType
-                && !n->children.empty()) {
-                n = n->children[0].get();
-                continue;
-            }
-            break;
-        }
-        return n;
-    };
 
     // Walk a substituted simple-requirement expression and check
     // that each `recv.method(...)` / `recv.field` site resolves to
@@ -3392,7 +3584,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         // direct member `m`. Class templates, classes with bases and
         // unresolvable names keep the permissive default.
         if (e.kind == NodeKind::QualifiedName
-            && member_is_named(e, /*type=*/false, st, eval_scope, nullptr) == Named::No)
+            && member_is_named(e, MemberWanted::Any, st, eval_scope, nullptr) == Named::No)
             return false;
         if (qualified_name_provably_inaccessible(e, st, eval_scope, access_scope)
             || member_access_provably_inaccessible(e, st, eval_scope, access_scope)) return false;
@@ -3475,6 +3667,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && no_base_has_member(member_scope, *e.children[1])) {
                 return false;
             }
+            // [expr.ref]/7: a nested type is no member that `.` can name.
+            if (hit && !hit->empty()
+                && std::all_of(hit->begin(), hit->end(), [](const Declaration* d) {
+                       return d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias); })) return false;
         }
         return true;
     };
@@ -3484,6 +3680,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (!sub.ok || !sub.tree) return false;
         if (!tree_has_dependent_name_ref(*sub.tree)
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
+        if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
+        name_constructed_types(*sub.tree, st, eval_scope);
         return well_formed(*sub.tree);
     };
 
@@ -3512,6 +3710,15 @@ ConstraintResult eval_requires_expr(const Node& re,
             const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 const Node& type_expr = *next->children[0];
+                // `typename T::t(1);` is an expression.
+                if (type_expr.kind == NodeKind::CallExpr && !type_expr.children.empty() && type_expr.children[0]) {
+                    const SubstitutionResult made = substitute(*type_expr.children[0], mapping, pack_mapping,
+                                                               st.target_info());
+                    if (!made.ok || !made.tree
+                        || member_is_named(*made.tree, MemberWanted::Type, st, eval_scope, access_scope) == Named::No
+                        || !check_substitute_ok(type_expr)) return {false, next};
+                    continue;
+                }
                 SubstitutionResult sub = substitute(type_expr, mapping,
                                                       pack_mapping, st.target_info());
                 if (!sub.ok || !sub.tree
@@ -3537,7 +3744,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // when the base isn't a recognised class — e.g. a
                 // dependent / template-id receiver whose scope we
                 // can't yet introspect.
-                const Named named = member_is_named(*sub.tree, /*type=*/true, st, eval_scope,
+                const Named named = member_is_named(*sub.tree, MemberWanted::Type, st, eval_scope,
                                                     access_scope);
                 if (named == Named::No) return {false, next};
                 if (named == Named::Waiting) req_undecided = true;
@@ -3983,6 +4190,51 @@ void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
 
 }  // namespace
 
+MemberAnswer member_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope, const Scope* from,
+                          bool make_classes) {
+    return make_classes ? member_is_named_in_made_class(name, wanted, st, scope, from, nullptr)
+                        : member_is_named(name, wanted, st, scope, from, nullptr, /*request=*/false);
+}
+
+MemberAnswer members_are_wanted(const std::vector<Declaration*>& members, MemberWanted wanted, bool with_arguments) {
+    const auto all_are = [&](auto&& is) {
+        return std::all_of(members.begin(), members.end(), [&](const Declaration* d) { return d && is(*d); });
+    };
+    const auto is_type = [](const Declaration& d) { return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias; };
+    const auto is_template = [](const Declaration& d) { return d.is_template || d.template_decl_node; };
+    switch (wanted) {
+    case MemberWanted::Any:
+        return Named::Yes;
+    case MemberWanted::Constant:
+        if (all_are([](const Declaration& d) {
+                return d.kind == DeclKind::Function || (d.kind == DeclKind::Variable && !d.is_static_member); }))
+            return Named::No;
+        [[fallthrough]];
+    case MemberWanted::Value:
+        return all_are(is_type) ? Named::No : Named::Yes;
+    case MemberWanted::Type:
+        break;
+    }
+    // `using B::t;` names what the base declares.
+    if (std::none_of(members.begin(), members.end(), [&](const Declaration* d) { return d && is_type(*d); }))
+        return all_are([](const Declaration& d) {
+                   return d.kind == DeclKind::Function || d.kind == DeclKind::Variable || d.kind == DeclKind::Enumerator; })
+            ? Named::No : Named::Undecided;
+    // A template is no type without its arguments.
+    if (with_arguments ? std::none_of(members.begin(), members.end(), [&](const Declaration* d) { return d && is_template(*d); })
+                       : all_are(is_template)) return Named::No;
+    return Named::Yes;
+}
+
+MemberWanted wanted_by_parameter(const Node* param) {
+    if (!param) return MemberWanted::Any;
+    if (param->kind == NodeKind::TemplateTypeParam) return MemberWanted::Type;
+    if (param->kind != NodeKind::TemplateNonTypeParam) return MemberWanted::Any;
+    const Node* const type = param->children.empty() ? nullptr : param->children[0].get();
+    return type && type->kind == NodeKind::BuiltinType && type->keyword_id != KeywordId::Auto
+        ? MemberWanted::Constant : MemberWanted::Value;
+}
+
 // The scope an atom's operands are read in: the function parameters that `atom` names
 // (`requires (sizeof(x + 1L) == 8)`), with their substituted types, inside `scope`.
 // `substitute` drops the pin of such a name.
@@ -4129,17 +4381,12 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     }
     // `sizeof(typename X<T>::type)`: no such member, or one a base declares.
     if (operand->kind == NodeKind::QualifiedName && !tree_has_dependent_name_ref(*operand)) {
-        const Declaration* member = nullptr;
-        if (member_is_named(*operand, /*type=*/false, st, scope, nullptr, &member) == Named::No)
+        NamedMember found;
+        if (member_is_named(*operand, MemberWanted::Any, st, scope, nullptr, &found) == Named::No)
             return false;
-        const Node* named = member && member->ast_node
-            ? ast_helpers::alias_target_of(*member->ast_node) : nullptr;
-        if (named && !tree_has_dependent_name_ref(*named)) operand = named;
-        if (!named && member && member->kind == DeclKind::Type && !member->is_template) {
-            inferred = std::make_unique<Node>();
-            inferred->kind = NodeKind::NameRef;
-            inferred->text = member->name;
-            inferred->resolved_decl = const_cast<Declaration*>(member);
+        const Declaration* const member = found.type;
+        if (NodePtr type = type_named_by(member)) {
+            inferred = std::move(type);
             operand = inferred.get();
         }
     }

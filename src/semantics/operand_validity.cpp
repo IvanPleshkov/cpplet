@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
@@ -59,7 +60,10 @@ public:
           waits_(waits) {}
 
     bool refused(const Node& e) {
-        if (e.is_dependent || e.resolved_decl || e.children.empty() || !e.children[0]) return false;
+        // `A()` is bound to the class `A`.
+        const bool bound = e.resolved_decl && !(e.kind == NodeKind::CallExpr
+            && (e.resolved_decl->kind == DeclKind::Type || e.resolved_decl->kind == DeclKind::TypeAlias));
+        if (e.is_dependent || bound || e.children.empty() || !e.children[0]) return false;
         switch (e.kind) {
         case NodeKind::CallExpr: return !tree_has_dependent_name_ref(e) && conversion_refused(e);
         case NodeKind::NewExpr: return !tree_has_dependent_name_ref(e) && new_refused(e);
@@ -300,6 +304,29 @@ private:
         return true;
     }
 
+    // The type `written` with the class or enumeration behind its aliases by its own name, bound:
+    // `V::in` of `struct V { struct in0 {}; using in = in0; }` leads to a name of the scope of `V`.
+    static NodePtr with_bound_name(const Node& written, const TypeView& v) {
+        if (!v.named || !v.core || v.core->kind != NodeKind::NameRef) return deep_copy(written);
+        auto type = std::make_unique<Node>();
+        type->kind = NodeKind::NameRef;
+        type->text = v.named->name;
+        type->resolved_decl = const_cast<Declaration*>(v.named);
+        const auto wrap = [&](NodeKind kind) -> Node& {
+            auto outer = std::make_unique<Node>();
+            outer->kind = kind;
+            outer->children.push_back(std::move(type));
+            type = std::move(outer);
+            return *type;
+        };
+        if (v.is_volatile) wrap(NodeKind::QualifiedType).keyword_id = KeywordId::Volatile;
+        if (v.is_const) wrap(NodeKind::QualifiedType).keyword_id = KeywordId::Const;
+        if (v.ref != TypeView::None)
+            wrap(NodeKind::ReferenceType).punct_id =
+                v.ref == TypeView::LValue ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        return type;
+    }
+
     // Could the operand initialise an object or a reference of the type `target`, directly or
     // with `copy` as `=` does? No value when that is not known.
     std::optional<bool> initialises(const Node& target, const TypeView& to, const Operand& from, bool copy = false) {
@@ -312,12 +339,13 @@ private:
         // The object that the operand makes ([dcl.init.general]/16.6.1).
         if (to.kind == Kind::Class && from.prvalue && from.view.kind == Kind::Class && same_named(to, from.view))
             return true;
+        const NodePtr bound = with_bound_name(target, to);
         const auto made_from = [&](const Node& source) -> std::optional<bool> {
             bool undecided = false;
-            const bool made = can_construct_type(target, {&source}, st_, scope_, false, false, copy, &undecided);
+            const bool made = can_construct_type(*bound, {&source}, st_, scope_, false, false, copy, &undecided);
             return undecided ? std::nullopt : std::optional<bool>(made);
         };
-        const std::optional<bool> made = made_from(*from.type);
+        const std::optional<bool> made = made_from(*with_bound_name(*from.type, from.view));
         if (made != false || !from.zero) return made;
         auto null = std::make_unique<Node>();
         null->kind = NodeKind::BuiltinType;
@@ -411,7 +439,9 @@ private:
         switch (to.kind) {
         case Kind::Arithmetic:
             if (f.kind == Kind::Arithmetic) return to.floating || similar(to, f) == false;
-            return to.floating || to.boolean || (!pointer && f.kind != Kind::Null);
+            // /4: a type that has room for the pointer.
+            return to.floating || to.boolean || (!pointer && f.kind != Kind::Null)
+                || semantics::ast_sizeof(*to.core, st_, scope_) < st_.target_info().pointer_rep(target::AddressSpace::Data).size;
         case Kind::Enum: return f.kind != Kind::Enum || similar(to, f) == false;
         case Kind::Null: return !null;
         case Kind::Member: return f.kind != Kind::Member && !(null && c_style);
@@ -475,7 +505,19 @@ private:
         return semantics::class_lacks_default_init(*cls.core, st_, scope_, waits_);
     }
 
-    static bool names_a_type(const Node& n) {
+    // The name `n`, not bound yet, is of a class or an enumeration that nothing hides.
+    bool finds_a_type(const Node& n) {
+        if (n.kind != NodeKind::NameRef || !view(n).named) return false;
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = const_cast<Scope*>(scope_);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup(st_, req);
+        return found.found_any() && std::all_of(found.candidates.begin(), found.candidates.end(), [](const Declaration* d) {
+            return d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias); });
+    }
+
+    bool names_a_type(const Node& n) {
         switch (n.kind) {
         case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::MemberPointerType:
         case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::ReferenceType:
@@ -487,7 +529,7 @@ private:
                 && names_a_type(*n.children[0]);
         case NodeKind::NameRef: case NodeKind::QualifiedName: {
             const Declaration* const d = n.resolved_decl;
-            return d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias);
+            return d ? d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias : finds_a_type(n);
         }
         default: return false;
         }
@@ -508,6 +550,10 @@ private:
                     || (to.kind == Kind::Class && default_refused(to, braced));
             return (!braced && to.kind == Kind::Array) || (to.kind == Kind::Class && default_refused(to, braced));
         }
+        // `T(1, 2)` makes no reference and no `void`.
+        if (args.size() > 1 && (to.kind == Kind::Void || (!braced && to.ref != TypeView::None))
+            && std::none_of(args.begin(), args.end(), [](const NodePtr& a) {
+                   return !a || a->is_pack || a->kind == NodeKind::PackExpansion; })) return true;
         if (args.size() != 1 || !args[0] || args[0]->is_pack || args[0]->kind == NodeKind::PackExpansion
             || args[0]->kind == NodeKind::InitList) return false;
         if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;

@@ -1,0 +1,76 @@
+// `typename T::cat`, `T::cat`, `&T::cat`, `decltype(T::cat)` in the argument of a partial
+// specialisation, a signature or a default argument: a substitution failure where `cat` is
+// not what stands there ([temp.deduct.general]/8), whatever the class it is looked for in.
+template <class...> using void_t = void;
+template <class T> T dv();
+template <class T> struct W {};
+template <int N> struct IC {};
+struct Type { using cat = int; };
+struct Nested { struct cat { using in = int; }; };
+struct Value { static constexpr int cat = 1; };
+struct Enum { enum { cat = 1 }; };
+struct Fn { int cat(); };
+struct Static { static int cat(); };
+struct Field { int cat; };
+struct Tmpl { template <class U> using cat = U; };
+struct None { using cut = int; };
+class Private { using cat = int; };
+struct Derived : Type {};
+struct DerivedFn : Fn {};
+class PrivateBase : Type {};
+template <class T> struct K { using cat = T; };
+template <class T> struct KBase : K<T> {};
+template <class T> struct KNot { using cat = T; };
+template <> struct KNot<int> { int cut; };
+template <class T> struct KValue { static constexpr int cat = sizeof(T); };
+template <class T> using KAlias = K<T>;
+
+template <class T, class = void> struct has_type { static constexpr bool v = false; };
+template <class T> struct has_type<T, void_t<typename T::cat>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_value { static constexpr bool v = false; };
+template <class T> struct has_value<T, void_t<decltype(T::cat)>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_address { static constexpr bool v = false; };
+template <class T> struct has_address<T, void_t<decltype(&T::cat)>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_call { static constexpr bool v = false; };
+template <class T> struct has_call<T, void_t<decltype(dv<T>().cat())>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_member { static constexpr bool v = false; };
+template <class T> struct has_member<T, void_t<decltype(dv<T>().cat)>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_template { static constexpr bool v = false; };
+template <class T> struct has_template<T, void_t<typename T::template cat<int>>> { static constexpr bool v = true; };
+template <class T, class = void> struct has_constant { static constexpr bool v = false; };
+template <class T> struct has_constant<T, void_t<IC<T::cat>>> { static constexpr bool v = true; };
+
+template <class T> int in_signature(W<typename T::cat>*);
+template <class T> char in_signature(...);
+template <class T> auto in_return(int) -> decltype(T::cat, 0);
+template <class T> char in_return(...);
+template <class T, class = typename T::cat> int in_default(int);
+template <class T> char in_default(...);
+template <class T> int in_bound(int (*)[T::cat]);
+template <class T> char in_bound(...);
+
+template <class T> constexpr int mask =
+    has_type<T>::v | has_value<T>::v << 1 | has_address<T>::v << 2 | has_call<T>::v << 3 | has_member<T>::v << 4
+    | has_template<T>::v << 5 | has_constant<T>::v << 6;
+template <class T> constexpr int sig =
+    (sizeof(in_signature<T>(nullptr)) == 4) | (sizeof(in_return<T>(0)) == 4) << 1
+    | (sizeof(in_default<T>(0)) == 4) << 2 | (sizeof(in_bound<T>(nullptr)) == 4) << 3;
+
+int main() {
+    if (mask<Type> != 1 || mask<Nested> != 1 || mask<Derived> != 1) return 50;
+    if (mask<Value> != 2 + 4 + 16 + 64) return 51;
+    if (mask<Enum> != 2 + 16 + 64) return 52;
+    if (mask<Fn> != 4 + 8 || mask<DerivedFn> != 4 + 8) return 53;
+    if (mask<Static> != 2 + 4 + 8 + 16) return 54;
+    if (mask<Field> != 2 + 4 + 16) return 55;
+    if (mask<Tmpl> != 32) return 56;
+    if (mask<None> != 0 || mask<Private> != 0 || mask<PrivateBase> != 0 || mask<int> != 0) return 57;
+    if (mask<K<int>> != 1 || mask<KBase<char>> != 1 || mask<KAlias<long>> != 1) return 58;
+    if (mask<KNot<int>> != 0 || mask<KNot<char>> != 1) return 59;
+    if (mask<KValue<int>> != 2 + 4 + 16 + 64) return 60;
+    if (sig<Type> != 5 || sig<Nested> != 5 || sig<KBase<short>> != 5) return 61;
+    if (sig<Value> != 10 || sig<Enum> != 10 || sig<KValue<short>> != 10) return 62;
+    if (sig<Fn> != 0 || sig<Static> != 2 || sig<Field> != 2) return 63;
+    if (sig<None> != 0 || sig<Private> != 0 || sig<PrivateBase> != 0 || sig<KNot<int>> != 0 || sig<int> != 0) return 64;
+    return 42;
+}

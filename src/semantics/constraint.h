@@ -50,6 +50,20 @@ struct ConstraintResult {
     bool undecided = false;
 };
 
+// What a name has to be where it stands: a type accessible from the place that asks, an
+// expression, or a constant of a fundamental type.
+enum class MemberWanted { Any, Type, Value, Constant };
+// Does `name`, `A::B::m`, name such a member of the class before the last `::`? Waiting: an
+// instance is requested that will tell.
+enum class MemberAnswer { Yes, No, Undecided, Waiting };
+// With `make_classes`, makes or requests the instances that it needs.
+MemberAnswer member_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope, const Scope* from,
+                          bool make_classes);
+// Are `members`, what the name `m` or `m<args>` finds in a class, what is wanted?
+MemberAnswer members_are_wanted(const std::vector<Declaration*>& members, MemberWanted wanted, bool with_arguments);
+// What an argument for the template parameter `param` has to be.
+MemberWanted wanted_by_parameter(const Node* param);
+
 // The scope an expression of a function's declaration is read in: the function
 // parameters `atom` names, with their types substituted, inside `scope`. A name
 // without a pin is looked for in `function`, the function's own scope.

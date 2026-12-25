@@ -429,6 +429,18 @@ inline std::string_view template_param_name(const Node& p) {
     return n ? std::string_view(n->text) : std::string_view();
 }
 
+// The parameter of the template `template_decl` that argument `k` stands for; a pack takes the rest.
+inline const Node* template_param_for_argument(const Node* template_decl, std::size_t k) {
+    const Node* const params = template_decl && template_decl->kind == NodeKind::TemplateDecl
+        && !template_decl->children.empty() ? template_decl->children[0].get() : nullptr;
+    if (!params || params->kind != NodeKind::TemplateParamList) return nullptr;
+    for (std::size_t i = 0; i < params->children.size(); ++i) {
+        const Node* const p = params->children[i].get();
+        if (p && (i == k || (p->is_pack && i < k))) return p;
+    }
+    return nullptr;
+}
+
 // The parameter's default template argument, or null when it has none.
 inline const Node* template_param_default(const Node& p) {
     // The non-type parameter always carries its name slot (a real name

@@ -7942,7 +7942,16 @@ static bool verdict_keep_trait(bool dbg, const Node* leaf) {
 bool signature_type_prunes(const Node& t, const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st, const Scope* scope,
-                           const Node* param_list);
+                           const Node* param_list, MemberWanted wanted = MemberWanted::Type);
+
+// What argument `k` of the template-id `id` has to be.
+MemberWanted wanted_argument(const Node& id, std::size_t k) {
+    const Node* head = id.children.empty() ? nullptr : id.children[0].get();
+    if (head && !head->resolved_decl && head->kind == NodeKind::QualifiedName && !head->children.empty())
+        head = head->children.back().get();
+    const Declaration* const d = head ? head->resolved_decl : nullptr;
+    return wanted_by_parameter(d ? ast_helpers::template_param_for_argument(d->template_decl_node, k) : nullptr);
+}
 
 // Is `d` (a class template primary or specialisation) DEFINED here, with
 // a body whose members the scope builder filed? A declaration-only
@@ -7994,7 +8003,7 @@ static bool concrete_template_id_names_nothing(
         const Node& tid, const Declaration& prim, std::string_view leaf,
         const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
         SymbolTable& st, const Scope* scope, bool dbg,
-        const Node* param_list, bool* supplied) {
+        const Node* param_list, bool* supplied, MemberWanted wanted = MemberWanted::Any) {
     if (g_concrete_tid_probe_depth > 8) return false;
     struct DepthGuard {
         DepthGuard() { ++g_concrete_tid_probe_depth; }
@@ -8007,7 +8016,8 @@ static bool concrete_template_id_names_nothing(
     // alias-template-id's arguments (#1763, #2135).
     if (tid.children.size() >= 2 && tid.children[1]
         && tid.children[1]->kind == NodeKind::TemplateArgList) {
-        for (const auto& a : tid.children[1]->children) {
+        for (std::size_t k = 0; k < tid.children[1]->children.size(); ++k) {
+            const auto& a = tid.children[1]->children[k];
             // #3042 — with the signature's own parameter list: an
             // argument `decltype(c.size())` names the function's
             // parameter `c`, which the caller's scope does not see (a
@@ -8015,7 +8025,7 @@ static bool concrete_template_id_names_nothing(
             // only candidate).
             if (a && a->kind != NodeKind::PackExpansion
                 && signature_type_prunes(*a, mapping, pack_mapping, st,
-                                         scope, param_list)) {
+                                         scope, param_list, wanted_argument(tid, k))) {
                 if (dbg) {
                     std::fprintf(stderr, "sfinae-probe   an argument of %s "
                                  "is ill-formed: the template-id names "
@@ -8174,14 +8184,16 @@ static bool concrete_template_id_names_nothing(
     }
     if (member_scope->kind != ScopeKind::Class) return false;
     const auto* hit = member_scope->find_direct(leaf);
-    const bool missing = !(hit && !hit->empty());
+    const MemberAnswer named = !hit || hit->empty() ? MemberAnswer::No
+        : members_are_wanted(*hit, wanted, /*with_arguments=*/false);
+    const bool missing = named == MemberAnswer::No;
     if (dbg) {
         std::fprintf(stderr, "sfinae-probe   concrete pick %s -> %s: %s\n",
                      std::string(prim.name).c_str(),
                      sm.spec ? "specialisation" : "primary",
                      missing ? "lacks" : "supplies");
     }
-    *supplied = !missing;
+    *supplied = named == MemberAnswer::Yes && (!g_substitution_scope || !st.may_be_inaccessible(leaf));
     return missing;
 }
 
@@ -8197,12 +8209,9 @@ static bool concrete_template_id_names_nothing(
 // passes, so it can only ever drop a candidate that a conforming
 // compiler drops too. The first leg is the former #606 gate, which
 // used to run on NTTP types only.
-bool qualified_member_provably_missing(const Node& qn,
-                                       const SubstitutionMap& mapping,
-                                       const SubstitutionPackMap& pack_mapping,
-                                       SymbolTable& st,
-                                       const Scope* scope,
-                                       const Node* param_list = nullptr) {
+static bool member_missing_in_declared_class(const Node& qn, const SubstitutionMap& mapping,
+                                             const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope,
+                                             const Node* param_list, MemberWanted wanted, bool* supplied) {
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) {
         return false;
     }
@@ -8283,15 +8292,14 @@ bool qualified_member_provably_missing(const Node& qn,
             if (hit && !hit->empty()) return false;
             return !bases_may_hide_member(member_scope);
         };
-        bool supplied = false;
         if (concrete_template_id_names_nothing(tid, *prim, leaf->text,
                                                mapping, pack_mapping, st,
-                                               scope, dbg, param_list, &supplied)) {
+                                               scope, dbg, param_list, supplied, wanted)) {
             return true;
         }
         // #3276 — the selector alone, `!W<T>::b::value`, is read below by an
         // evaluator that takes what it cannot read for true.
-        if (supplied) return false;
+        if (*supplied) return false;
         if (!class_provably_lacks_leaf(prim)) return false;
         // #2150 r3 — `specializations_of` lists only specialisations
         // whose head is a bare TemplateId; one declared through a
@@ -8541,6 +8549,25 @@ bool qualified_member_provably_missing(const Node& qn,
     if (hit && !hit->empty()) return verdict("found", bound, false);
     return verdict("class", bound, !bases_may_hide_member(member_scope));
 }
+// An instance that exists tells; then what the template declares; then an instance made for it.
+bool qualified_member_provably_missing(const Node& qn, const SubstitutionMap& mapping,
+                                       const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope,
+                                       const Node* param_list = nullptr, MemberWanted wanted = MemberWanted::Type) {
+    SubstitutionResult name;
+    if (qn.kind == NodeKind::QualifiedName
+        || (qn.kind == NodeKind::TemplateId && !qn.children.empty() && qn.children[0]
+            && qn.children[0]->kind == NodeKind::QualifiedName))
+        name = substitute(qn, mapping, pack_mapping, st.target_info());
+    const auto ask = [&](bool make_classes) {
+        return name.ok && name.tree
+            ? member_named(*name.tree, wanted, st, scope, g_substitution_scope, make_classes) : MemberAnswer::Undecided;
+    };
+    const MemberAnswer known = ask(false);
+    if (known == MemberAnswer::Yes || known == MemberAnswer::No) return known == MemberAnswer::No;
+    bool supplied = false;
+    if (member_missing_in_declared_class(qn, mapping, pack_mapping, st, scope, param_list, wanted, &supplied)) return true;
+    return !supplied && ask(true) == MemberAnswer::No;
+}
 
 // Walk a signature TYPE down through its wrappers (`const`, `*`, `&`,
 // `[]`, `C::*`) to the qualified name at its core and ask the probe.
@@ -8572,7 +8599,7 @@ bool expression_argument_type_prunes(const Node& e,
     switch (e.kind) {
         case NodeKind::TemplateId:
             return !top && signature_type_prunes(e, mapping, pack_mapping, st,
-                                                 scope, param_list);
+                                                 scope, param_list, MemberWanted::Any);
         case NodeKind::PointerType:
         case NodeKind::ReferenceType:
         case NodeKind::QualifiedType:
@@ -8693,12 +8720,27 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
     }
 }
 
+// `T::m`, `T::a + T::b`: an operand of the constant expression `e` names no member that has a value.
+bool constant_operand_missing(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+                              SymbolTable& st, const Scope* scope, const Node* param_list) {
+    switch (e.kind) {
+    case NodeKind::QualifiedName:
+        return qualified_member_provably_missing(e, mapping, pack_mapping, st, scope, param_list, MemberWanted::Constant);
+    case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::TernaryExpr:
+        return !(e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp)
+            && std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+                   return c && constant_operand_missing(*c, mapping, pack_mapping, st, scope, param_list); });
+    default:
+        return false;
+    }
+}
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st,
                            const Scope* scope,
-                           const Node* param_list = nullptr) {
+                           const Node* param_list, MemberWanted wanted) {
     if (compound_type_cannot_be_formed(t, mapping, pack_mapping, st, scope)) return true;
     switch (t.kind) {
         case NodeKind::QualifiedName: {
@@ -8710,7 +8752,7 @@ bool signature_type_prunes(const Node& t,
                 if (cls.ok && cls.tree && class_constraints_fail(*cls.tree, st, scope)) return true;
             }
             if (qualified_member_provably_missing(t, mapping, pack_mapping,
-                                                  st, scope, param_list)) return true;
+                                                  st, scope, param_list, wanted)) return true;
             if (!g_substitution_scope || names_a_public_member(t, st)) return false;
             const SubstitutionResult name = substitute(t, mapping, pack_mapping, st.target_info());
             return name.ok && name.tree
@@ -8722,7 +8764,10 @@ bool signature_type_prunes(const Node& t,
         case NodeKind::ArrayType:
         case NodeKind::MemberPointerType:
             if (t.kind == NodeKind::ArrayType
-                && array_bound_not_positive(t, mapping, pack_mapping, st, scope)) return true;
+                && (array_bound_not_positive(t, mapping, pack_mapping, st, scope)
+                    || (t.children.size() > 1 && t.children[1]
+                        && constant_operand_missing(*t.children[1], mapping, pack_mapping, st, scope, param_list))))
+                return true;
             return !t.children.empty() && t.children[0]
                 && signature_type_prunes(*t.children[0], mapping, pack_mapping,
                                          st, scope, param_list);
@@ -8760,6 +8805,7 @@ bool signature_type_prunes(const Node& t,
             // Substitute the deduced arguments in, unfold the alias
             // one step, and probe what it names. Everything already
             // substituted: the recursive probe gets an empty mapping.
+            if (qualified_member_provably_missing(t, mapping, pack_mapping, st, scope, param_list, wanted)) return true;
             SubstitutionResult sub = substitute(t, mapping, pack_mapping, st.target_info());
             if (!sub.tree) return false;
             // H2 (#1763) — a template-id whose ARGUMENT is a provably
@@ -8776,10 +8822,14 @@ bool signature_type_prunes(const Node& t,
             // probed — and refused — as if the pattern had written it).
             if (t.children.size() >= 2 && t.children[1]
                 && t.children[1]->kind == NodeKind::TemplateArgList) {
-                for (const auto& a : t.children[1]->children) {
+                for (std::size_t k = 0; k < t.children[1]->children.size(); ++k) {
+                    const auto& a = t.children[1]->children[k];
+                    const MemberWanted argument = wanted_argument(t, k);
                     if (a && a->kind != NodeKind::PackExpansion
                         && (signature_type_prunes(*a, mapping, pack_mapping,
-                                                  st, scope, param_list)
+                                                  st, scope, param_list, argument)
+                            || (argument == MemberWanted::Constant && a->kind != NodeKind::QualifiedName
+                                && constant_operand_missing(*a, mapping, pack_mapping, st, scope, param_list))
                             || expression_argument_type_prunes(
                                    *a, mapping, pack_mapping, st, scope,
                                    param_list, /*top=*/true))) {
@@ -8809,17 +8859,23 @@ bool signature_type_prunes(const Node& t,
 // requires-expression's type requirement (`typename sel_t<T, Ts...>;`,
 // [expr.prim.req.type]): an alias-template-id whose expansion is
 // provably ill-formed names no type.
-bool type_provably_ill_formed(const Node& type, SymbolTable& st,
-                              const Scope* scope) {
+bool type_provably_ill_formed(const Node& type, SymbolTable& st, const Scope* scope, MemberWanted wanted) {
     return signature_type_prunes(type, SubstitutionMap{},
-                                 SubstitutionPackMap{}, st, scope);
+                                 SubstitutionPackMap{}, st, scope, nullptr, wanted);
+}
+
+bool names_no_member(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope) {
+    return qualified_member_provably_missing(name, {}, {}, st, scope, nullptr, wanted);
 }
 
 bool type_provably_ill_formed_under(const Node& pattern,
                                     const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& pack_mapping,
-                                    SymbolTable& st, const Scope* scope) {
-    return signature_type_prunes(pattern, mapping, pack_mapping, st, scope);
+                                    SymbolTable& st, const Scope* scope, MemberWanted wanted, bool* waits) {
+    const long before = class_requests_waited_for();
+    const bool ill_formed = signature_type_prunes(pattern, mapping, pack_mapping, st, scope, nullptr, wanted);
+    if (waits && class_requests_waited_for() != before) *waits = true;
+    return ill_formed;
 }
 
 bool expression_names_ill_formed_type(const Node& e, const SubstitutionMap& mapping,
@@ -9572,6 +9628,7 @@ int rank_template_candidate(const Declaration& cand,
         if (substitution_fails) *substitution_fails = true;
         return kRankIncompat;
     };
+    const long signature_waited_before = class_requests_waited_for();
     // #2150 — a USED default template argument that is provably
     // ill-formed after substitution removes the candidate.
     if (used_template_default_prunes(template_decl, out_mapping,
@@ -9717,6 +9774,11 @@ int rank_template_candidate(const Declaration& cand,
                                      g_substitution_scope)) {
             return signature_fails();
         }
+    }
+    // The signature names a member of a class that has no instance yet.
+    if (undecided && class_requests_waited_for() != signature_waited_before) {
+        *undecided = true;
+        return kRankIncompat;
     }
 
     std::vector<const Node*> param_decls;

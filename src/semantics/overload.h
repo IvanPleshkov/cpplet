@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "semantics/constraint.h"
 #include "semantics/ref_binding.h"
 #include "semantics/substitute.h"
 #include "semantics/fold_constants.h"
@@ -899,16 +900,21 @@ private:
 const Scope* current_substitution_scope();
 
 // #2150 — `signature_type_prunes` on a type with nothing left to
-// substitute: true when it is provably ill-formed (one-sided).
+// substitute: true when it is provably ill-formed (one-sided). `wanted`: what `A::m` has to
+// be where it stands.
 bool type_provably_ill_formed(const Node& type, SymbolTable& st,
-                              const Scope* scope);
+                              const Scope* scope, MemberWanted wanted = MemberWanted::Any);
+// `A::B::m` provably names nothing that is wanted there. Asks for an instance only when what
+// the class template declares does not settle it.
+bool names_no_member(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope);
 // #2135 — the same oracle on a PATTERN under bindings (a partial
 // specialisation's argument with its matched mapping): only what the
 // pattern itself writes is judged, never a bound argument.
 bool type_provably_ill_formed_under(const Node& pattern,
                                     const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& pack_mapping,
-                                    SymbolTable& st, const Scope* scope);
+                                    SymbolTable& st, const Scope* scope,
+                                    MemberWanted wanted = MemberWanted::Any, bool* waits = nullptr);
 
 // A type that the expression `e` names in a template argument, `is_same_v<iter_t<T>, int>`,
 // is provably ill-formed once the mapping is substituted.

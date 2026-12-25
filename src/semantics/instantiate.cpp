@@ -2772,6 +2772,42 @@ NodePtr member_of_decltype_class(const Node& qname, SymbolTable& st) {
     return path;
 }
 
+// #3263 — a MEMBER TEMPLATE of a class-template specialisation as the head:
+// `O<int>::K<char>::dur` parses (and `typename C::dur` substitutes for
+// `C = O<int>::K<char>`) as `QualifiedName(TemplateId(QualifiedName(O<int>, K),
+// <char>), dur)`, whose template name `O<int>::K` carries no pin of its own. It
+// names what the flat `O<int>::K<char>::dur` names: the member of the
+// specialisation `K<char>` of the member template `K` of `O<int>` ([temp.mem]/1,
+// [temp.mem.class]). Returns that spelling, null for any other name.
+NodePtr with_flat_member_template_head(const Node& qname) {
+    const Node* const head = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    if (!head || !qname.children[1] || head->kind != NodeKind::TemplateId || head->children.size() < 2
+        || !head->children[0] || head->children[0]->kind != NodeKind::QualifiedName
+        || !head->children[1] || head->children[1]->kind != NodeKind::TemplateArgList) return nullptr;
+    const Node& tq = *head->children[0];
+    if (tq.children.size() < 2 || !tq.children.back() || tq.children.back()->kind != NodeKind::NameRef
+        || !std::all_of(tq.children.begin(), tq.children.end(), [](const NodePtr& c) { return c != nullptr; })
+        || !std::any_of(tq.children.begin(), tq.children.end() - 1,
+                        [](const NodePtr& c) { return c->kind == NodeKind::TemplateId; })) return nullptr;
+    NodePtr flat = std::make_unique<Node>();
+    flat->kind = NodeKind::QualifiedName;
+    flat->start_loc = qname.start_loc;
+    flat->end_loc = qname.end_loc;
+    flat->tu_index = qname.tu_index;
+    flat->is_global_qualified = tq.is_global_qualified;
+    for (std::size_t i = 0; i + 1 < tq.children.size(); ++i) flat->children.push_back(deep_copy(*tq.children[i]));
+    NodePtr member = std::make_unique<Node>();
+    member->kind = NodeKind::TemplateId;
+    member->start_loc = head->start_loc;
+    member->end_loc = head->end_loc;
+    member->tu_index = head->tu_index;
+    member->children.push_back(deep_copy(*tq.children.back()));
+    member->children.push_back(deep_copy(*head->children[1]));
+    flat->children.push_back(std::move(member));
+    flat->children.push_back(deep_copy(*qname.children[1]));
+    return flat;
+}
+
 NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     struct Level {
         Level() { ++g_member_chain; }
@@ -2785,6 +2821,10 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         if (NodePtr r = cls ? reduce_member_of_class_in_instance(*read, *cls, st)
                             : try_reduce_qname_member(*read, st)) return r;
     }
+    // Only when the walk of nested members decides; and before the guard, which knows both
+    // spellings by one name.
+    if (const NodePtr flat = with_flat_member_template_head(qname))
+        if (NodePtr r = try_reduce_qname_member(*flat, st)) return r;
     // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
     // has (canonical_name.h `MemberExpansionGuard`). Both routes back
     // here close at this line: the tail recursion at the bottom of
@@ -2868,57 +2908,6 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         }
         flat->children.push_back(deep_copy(leaf));
         return try_reduce_qname_member(*flat, st);
-    }
-    // #3263 — a MEMBER TEMPLATE of a class-template specialisation as
-    // the head: `O<int>::K<char>::dur` parses (and `typename C::dur`
-    // substitutes for `C = O<int>::K<char>`) as `QualifiedName(
-    // TemplateId(QualifiedName(O<int>, K), <char>), dur)`, whose
-    // template name `O<int>::K` carries no pin of its own, so the
-    // TemplateId arm below found no primary and the key kept the
-    // spelling `O<int>::K<char>::dur` — a decoy `TP<O<int>::K<char>,
-    // O<int>::K<char>::dur>` beside `TP<O<int>::K<char>, char>`. It
-    // names what the flat `O<int>::K<char>::dur` names: the member of
-    // the specialisation `K<char>` of the member template `K` of
-    // `O<int>` ([temp.mem]/1, [temp.mem.class]); read it so, through the
-    // nested-member walk below. Only when that walk decides — anything
-    // it declines keeps the route this head always had.
-    if (qname.children.size() == 2 && head_p
-        && head_p->kind == NodeKind::TemplateId
-        && head_p->children.size() >= 2 && head_p->children[0]
-        && head_p->children[0]->kind == NodeKind::QualifiedName
-        && head_p->children[1]
-        && head_p->children[1]->kind == NodeKind::TemplateArgList) {
-        const Node& tq = *head_p->children[0];
-        const bool shape_ok =
-            tq.children.size() >= 2 && tq.children.back()
-            && tq.children.back()->kind == NodeKind::NameRef
-            && std::all_of(tq.children.begin(), tq.children.end(),
-                           [](const NodePtr& c) { return c != nullptr; })
-            && std::any_of(tq.children.begin(), tq.children.end() - 1,
-                           [](const NodePtr& c) {
-                               return c->kind == NodeKind::TemplateId;
-                           });
-        if (shape_ok) {
-            NodePtr flat = std::make_unique<Node>();
-            flat->kind = NodeKind::QualifiedName;
-            flat->start_loc = qname.start_loc;
-            flat->end_loc = qname.end_loc;
-            flat->tu_index = qname.tu_index;
-            flat->is_global_qualified = tq.is_global_qualified;
-            for (std::size_t i = 0; i + 1 < tq.children.size(); ++i) {
-                flat->children.push_back(deep_copy(*tq.children[i]));
-            }
-            NodePtr member = std::make_unique<Node>();
-            member->kind = NodeKind::TemplateId;
-            member->start_loc = head_p->start_loc;
-            member->end_loc = head_p->end_loc;
-            member->tu_index = head_p->tu_index;
-            member->children.push_back(deep_copy(*tq.children.back()));
-            member->children.push_back(deep_copy(*head_p->children[1]));
-            flat->children.push_back(std::move(member));
-            flat->children.push_back(deep_copy(leaf));
-            if (NodePtr r = try_reduce_qname_member(*flat, st)) return r;
-        }
     }
     // #3138 — `O<int>::I::type`: the head is a class NESTED (at any
     // depth, through plain names) in a class-template specialisation.
@@ -5234,6 +5223,7 @@ void scan_for_requests(const Node& n,
                 // the same [temp.deduct]/8 probe the picker applies —
                 // instead of blindly the first collected. Everything
                 // the probe cannot introspect keeps today's order.
+                bool arm_undecided = false;   // its signature names a member of a class not made yet
                 if (!pinned_arm) {
                     auto oit = g_fn_overloads.find(nm);
                     // The index is by BARE name, so `operator()` holds
@@ -5303,6 +5293,7 @@ void scan_for_requests(const Node& n,
                             if (!build_mapping(*arm, *probe, m, pm, st)) continue;
                             const Scope* sc = st.scope_for(arm);
                             if (!sc) sc = &st.root();
+                            const long waited_before = class_requests_waited_for();
                             if (function_template_signature_prunes(*arm, m, pm,
                                                                    st, sc)
                                 || used_template_default_prunes(*arm, m, pm,
@@ -5311,6 +5302,7 @@ void scan_for_requests(const Node& n,
                             }
                             chosen = arm;
                             arm_found = true;
+                            arm_undecided = class_requests_waited_for() != waited_before;
                             break;
                         }
                     }
@@ -5343,8 +5335,8 @@ void scan_for_requests(const Node& n,
                 // dead instance whose body substituted the pack with
                 // nothing. The call site's own deduction (the C3
                 // picker through `instantiate_on_demand`) files the
-                // complete key.
-                if (fn_template_pack_left_to_deduction(*chosen, n)) {
+                // complete key. So does it for an arm that is not decided yet.
+                if (arm_undecided || fn_template_pack_left_to_deduction(*chosen, n)) {
                     if (std::getenv("CPPLET_DBG_CHAIN")) {
                         std::fprintf(stderr,
                                       "[DBG-CHAIN] scan_for_requests reject"

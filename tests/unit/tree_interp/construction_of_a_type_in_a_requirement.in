@@ -1,0 +1,46 @@
+// `T(…)`, `T{…}`, `typename T::in(…)` in a requirement or in `decltype`: whether the
+// construction is well-formed ([expr.type.conv]), whatever names the type.
+template <class...> using void_t = void;
+template <class T> constexpr bool none = requires { T(); };
+template <class T> constexpr bool braces = requires { T{}; };
+template <class T> constexpr bool one = requires { T(1); };
+template <class T> constexpr bool two = requires { T(1, 2); };
+template <class T> constexpr bool list = requires { T{1}; };
+template <class T> constexpr bool pointer = requires(void* p) { T(p); };
+template <class T> constexpr bool reinterpreted = requires(void* p) { reinterpret_cast<T>(p); };
+template <class T> constexpr int in =
+    requires { typename T::in(); } | requires { typename T::in(1); } << 1 | requires { typename T::in{}; } << 2
+    | requires { typename T::in{1}; } << 3 | requires { static_cast<typename T::in>(1); } << 4;
+template <class T, class = void> struct made { static constexpr bool v = false; };
+template <class T> struct made<T, void_t<decltype(typename T::in())>> { static constexpr bool v = true; };
+template <class T, class = void> struct cast { static constexpr bool v = false; };
+template <class T> struct cast<T, void_t<decltype(static_cast<typename T::in>(1))>> { static constexpr bool v = true; };
+template <class T> int in_return(int, decltype((typename T::in)(1))* = nullptr);
+template <class T> char in_return(...);
+
+struct One { One(int); };
+struct Any { Any(); Any(int); Any(int, int); };
+struct Deleted { Deleted() = delete; Deleted(int); };
+struct Aggregate { int x; };
+enum Loose { loose };
+enum Fixed : int { fixed };
+template <class T> struct With { using in = T; };
+struct Alias { struct own { own(int); }; using in = own; };
+struct Own { struct in { in(); in(int); }; };
+
+int main() {
+    if (none<One> || braces<One> || !one<One> || two<One> || !list<One>) return 50;
+    if (!none<Any> || !braces<Any> || !one<Any> || !two<Any>) return 51;
+    if (none<Deleted> || !one<Deleted>) return 52;
+    if (!none<int> || none<int&> || none<Aggregate&> || !none<Loose>) return 53;
+    if (two<int> || two<int&> || two<const int&> || two<void>) return 54;
+    if (list<Loose> || !list<Fixed> || !one<Loose> || !list<Aggregate>) return 55;
+    if (pointer<short> || pointer<char> || pointer<Loose> || !pointer<bool> || pointer<double>) return 56;
+    if (!reinterpreted<decltype(sizeof(0))> || reinterpreted<short> || reinterpreted<bool>) return 57;
+    if (in<With<One>> != 2 + 8 + 16 || in<Alias> != 2 + 8 + 16 || in<Own> != 31) return 58;
+    if (in<With<int>> != 31 || in<With<Loose>> != 1 + 2 + 4 + 16) return 59;
+    if (made<With<One>>::v || made<Alias>::v || !made<Own>::v || !made<With<int>>::v) return 60;
+    if (!cast<With<One>>::v || !cast<Alias>::v || !cast<Own>::v || cast<With<int*>>::v) return 61;
+    if (sizeof(in_return<Alias>(0)) != 4 || sizeof(in_return<With<One>>(0)) != 4 || sizeof(in_return<One>(0)) != 1) return 62;
+    return 42;
+}
