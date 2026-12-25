@@ -5129,6 +5129,7 @@ void clear_satisfaction_cache() {
 void note_cut_evaluation() {
     ++g_cut_evaluations;
 }
+long cut_evaluation_count() { return g_cut_evaluations; }
 
 ConstraintResult evaluate_associated_constraints(
         const AssociatedConstraints& c, const SubstitutionMap& mapping,

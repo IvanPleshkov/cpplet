@@ -350,6 +350,18 @@ NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
                                               const Scope* scope,
                                               const InstanceRegistry* registry);
 
+// While one is alive the answers of `infer_decltype_type` are kept: a question about a
+// specialization asks for the type of one `decltype` thousands of times, and makes no class, binds
+// no name between them. An answer that was cut short is not kept, nor any beyond the next instance.
+class DecltypeAnswersKept {
+public:
+    DecltypeAnswersKept();
+    ~DecltypeAnswersKept();
+    DecltypeAnswersKept(const DecltypeAnswersKept&) = delete;
+    DecltypeAnswersKept& operator=(const DecltypeAnswersKept&) = delete;
+    static unsigned long question();   // a number of the outermost one alive; 0 without one
+};
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,

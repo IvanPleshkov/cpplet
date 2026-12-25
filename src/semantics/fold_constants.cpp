@@ -5775,8 +5775,20 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     } nest;
     auto holder = std::make_unique<Node>();
     holder->children.push_back(deep_copy(condition));
-    const NoexceptIndex index(*root, &st);
-    fold_noexcept_operator_rec(*holder, index, &st, scope, settle, nullptr);
+    // Within one question about a specialization the program does not change.
+    static thread_local std::shared_ptr<const NoexceptIndex> kept;
+    static thread_local unsigned long kept_question = 0;
+    static thread_local std::size_t kept_instances = 0;
+    const unsigned long question = DecltypeAnswersKept::question();
+    const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+    std::shared_ptr<const NoexceptIndex> index = kept;
+    if (!index || question == 0 || question != kept_question || instances != kept_instances) {
+        index = std::make_shared<const NoexceptIndex>(*root, &st);
+        kept = question ? index : nullptr;
+        kept_question = question;
+        kept_instances = instances;
+    }
+    fold_noexcept_operator_rec(*holder, *index, &st, scope, settle, nullptr);
     return evaluate_exception_condition(*holder->children[0], st, scope);
 }
 

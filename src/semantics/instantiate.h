@@ -344,6 +344,7 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
 // reads it before and after a walk it does not drive itself (the
 // environment's alias reductions — overload.cpp `same_type_by_structure`).
 long undecided_alias_pick_count();
+void note_undecided_alias_pick();   // for a kept answer that rests on one
 // A question asked inside a pick whose guesses are not the pick's.
 class UndecidedAliasPicksApart {
 public:
@@ -708,6 +709,7 @@ bool request_qualifying_classes(const Node& n, SymbolTable& st);
 // How many times a request answered "waits" so far: a constraint that is undecided while
 // this grew is to be asked again after the round.
 long class_requests_waited_for();
+void note_class_request_waited_for();   // for a kept answer that waits
 // Folds the bodies that wait (`Instance::awaits_variable_pick`) again, after a round has made the
 // classes their constraints asked for. True while one of them still waits.
 bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics);

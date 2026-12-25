@@ -4671,10 +4671,67 @@ const Scope* scope_of_static_member_call(const Node& call) {
 }
 }  // namespace
 
-NodePtr infer_decltype_type(const Node& decltype_expr,
-                             SymbolTable& st,
-                             const Scope* scope,
-                             const InstanceRegistry* registry) {
+namespace {
+struct DecltypeAnswers {
+    struct Answer {
+        NodePtr type;
+        bool waits = false;     // rests on a class that is asked for, or on an undecided pick
+        bool guesses = false;
+    };
+    int users = 0;
+    unsigned long question = 0;
+    std::size_t instances = 0;
+    std::unordered_map<std::string, Answer> known;
+};
+thread_local DecltypeAnswers t_decltype_answers;
+
+NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
+                          const InstanceRegistry* registry);
+}  // namespace
+
+DecltypeAnswersKept::DecltypeAnswersKept() {
+    if (t_decltype_answers.users++ == 0) ++t_decltype_answers.question;
+}
+unsigned long DecltypeAnswersKept::question() { return t_decltype_answers.users ? t_decltype_answers.question : 0; }
+DecltypeAnswersKept::~DecltypeAnswersKept() {
+    if (--t_decltype_answers.users == 0) t_decltype_answers.known.clear();
+}
+
+NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
+                            const InstanceRegistry* registry) {
+    DecltypeAnswers& kept = t_decltype_answers;
+    if (kept.users == 0 || decltype_expr.kind != NodeKind::DecltypeExpr)
+        return decltype_type_now(decltype_expr, st, scope, registry);
+    const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
+    if (kept.instances != instances()) {
+        kept.known.clear();
+        kept.instances = instances();
+    }
+    std::string key;
+    for (const void* const part : {static_cast<const void*>(&st), static_cast<const void*>(scope),
+                                   static_cast<const void*>(registry),
+                                   static_cast<const void*>(decltype_expr.decltype_definition_scope),
+                                   static_cast<const void*>(current_substitution_scope())})
+        key += std::to_string(reinterpret_cast<std::uintptr_t>(part)) + ',';
+    key += std::to_string(decltype_expr.tu_order) + ',';
+    append_node_shape(decltype_expr, key);
+    if (const auto hit = kept.known.find(key); hit != kept.known.end()) {
+        if (hit->second.waits) note_class_request_waited_for();
+        if (hit->second.guesses) note_undecided_alias_pick();
+        return hit->second.type ? deep_copy(*hit->second.type) : nullptr;
+    }
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
+    const long guesses = undecided_alias_pick_count();
+    NodePtr type = decltype_type_now(decltype_expr, st, scope, registry);
+    if (cuts == cut_evaluation_count() && kept.instances == instances())
+        kept.known[key] = {type ? deep_copy(*type) : nullptr, waits != class_requests_waited_for(),
+                           guesses != undecided_alias_pick_count()};
+    return type;
+}
+
+namespace {
+NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
+                          const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
 
     if (decltype_expr.children.size() != 1 || !decltype_expr.children[0]) {
@@ -4972,6 +5029,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
         DecltypeCategoryContext{&st, scope, registry,
                                 decltype_expr.decltype_definition_scope});
 }
+}  // namespace
 
 const Declaration* class_decl_for_type(const Node& type_node,
                                         SymbolTable& st,

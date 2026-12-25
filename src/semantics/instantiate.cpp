@@ -8202,6 +8202,7 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
 }
 
 long undecided_alias_pick_count() { return g_undecided_alias_picks; }
+void note_undecided_alias_pick() { ++g_undecided_alias_picks; }
 UndecidedAliasPicksApart::UndecidedAliasPicksApart() : before_(g_undecided_alias_picks) {}
 UndecidedAliasPicksApart::~UndecidedAliasPicksApart() { g_undecided_alias_picks = before_; }
 
@@ -8865,6 +8866,7 @@ thread_local long g_class_requests_waited_for = 0;
 }  // namespace
 
 long class_requests_waited_for() { return g_class_requests_waited_for; }
+void note_class_request_waited_for() { ++g_class_requests_waited_for; }
 
 bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const Node& head,
                               std::string_view name, const Node*& spec) {

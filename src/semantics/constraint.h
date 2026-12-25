@@ -140,6 +140,7 @@ void clear_satisfaction_cache();
 // An evaluation that needed its own result was cut short: what is
 // being computed around it is no answer to keep.
 void note_cut_evaluation();
+long cut_evaluation_count();
 
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
 
