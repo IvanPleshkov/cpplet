@@ -334,6 +334,8 @@ bool args_are_concrete_at(const Node& subtree,
         if (d && !d->is_template && d->ast_node && d->owning_scope
             && (d->owning_scope->kind == ScopeKind::Block
                 || d->owning_scope->kind == ScopeKind::Function)) {
+            // `constexpr int n = sizeof(T);` has a value in an instance only.
+            if (semantics::constant_of_dependent_value(subtree)) return false;
             if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
                 std::vector<const Declaration*> local_aliases;
                 auto* active = active_aliases ? active_aliases : &local_aliases;
@@ -11454,6 +11456,20 @@ bool has_decltype_template_argument(const Node& n, bool in_arguments) {
     });
 }
 
+// Is there an id of a variable template in `n`, outside the templates that it declares?
+bool has_variable_template_id(const Node& n) {
+    if (n.kind == NodeKind::TemplateDecl) return false;
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Node* head = n.children[0].get();
+        if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+            head = head->children.back().get();
+        const Declaration* const d = head->resolved_decl;
+        if (d && d->is_template && d->kind == DeclKind::Variable) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && has_variable_template_id(*c); });
+}
+
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                       const Node* pattern) {
     int& fresh_id = g_pack_closure_fresh_id;
@@ -13709,7 +13725,9 @@ Instance* materialize_one(const Node& template_decl,
     // `Same<decltype(k), T>` in the body of `[k]`, or `Same<decltype(a), T>` in
     // the one of `[k](auto a)`: the type is known since the member is typed and
     // `a` is bound to this instance's parameter.
-    if (registry.root_ast() && has_decltype_template_argument(*inst->tree, false))
+    // `same<R, int>` after `using R = T;` waits in the same way: `R` is bound now.
+    if (registry.root_ast()
+        && (has_decltype_template_argument(*inst->tree, false) || has_variable_template_id(*inst->tree)))
         semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
 
     return inst;

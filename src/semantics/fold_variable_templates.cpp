@@ -2350,6 +2350,39 @@ long g_arguments_without_a_type = 0;
 // no specialisation, or every argument in a non-type slot is a value
 // (as written, or after this very evaluation, with nothing cut or
 // untrusted on the way) and none matched. Left false otherwise.
+// What the local alias `n` stands for. `R::type` is read as a member of a class.
+const Node* target_of_local_alias(const Node& n) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    return d && d->ast_node && !d->is_template && d->owning_scope
+            && (d->owning_scope->kind == ScopeKind::Block || d->owning_scope->kind == ScopeKind::Function)
+        ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+}
+bool names_local_alias(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName) return false;
+    return target_of_local_alias(n)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_local_alias(*c); });
+}
+
+// `same<R*, int*>` with a local `using R = decltype(f(a));`: puts the type in the place of
+// each such name in `n`. The scope of the alias answers for the operand.
+bool name_types_of_decltype_aliases(NodePtr& n, SymbolTable& st, int hops = 0) {
+    if (!n || hops > 16 || n->kind == NodeKind::QualifiedName) return false;
+    if (const Node* target = target_of_local_alias(*n)) {
+        NodePtr type = target->kind == NodeKind::DecltypeExpr
+            ? infer_decltype_type(*target, st, n->resolved_decl->owning_scope, st.instance_registry())
+            : deep_copy(*target);
+        if (!type || any_dependent_name_ref(*type)
+            || (!name_types_of_decltype_aliases(type, st, hops + 1) && target->kind != NodeKind::DecltypeExpr))
+            return false;
+        n = std::move(type);
+        return true;
+    }
+    bool named = false;
+    for (auto& c : n->children) named |= name_types_of_decltype_aliases(c, st, hops);
+    return named;
+}
+
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
@@ -2385,6 +2418,13 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // moment it reaches it.
     bool values_exposed = false;
     if (!maps.st->specializations_of(primary).empty()) {
+        for (const Node*& r : requested) {
+            if (!r || !names_local_alias(*r)) continue;
+            NodePtr copy = deep_copy(*r);
+            if (!name_types_of_decltype_aliases(copy, *maps.st)) continue;
+            r = copy.get();
+            pad_storage.push_back(std::move(copy));
+        }
         for (const Node*& r : requested) {
             if (!r || !mentions_alias_template(*r)) continue;
             NodePtr copy = deep_copy(*r);
@@ -5697,6 +5737,47 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
     return type_alias_template_for_use(*head, maps) ? head : nullptr;
 }
 
+// The variable that `n` names, as declared; null for anything else.
+const Node* declared_variable(const Node& n) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node : nullptr;
+    return v && (v->kind == NodeKind::VarDecl || v->kind == NodeKind::ParamDecl) && !v->children.empty()
+        && v->children[0] ? v : nullptr;
+}
+
+// Does the type of `e`, the operand of a `sizeof`, depend on that of a variable: `sizeof(t)`
+// with `T t` or `auto t`?
+bool names_variable_of_dependent_type(const Node& e, int hops = 0) {
+    if (const Node* v = declared_variable(e)) {
+        if (any_dependent_name_ref(*v->children[0])) return true;
+        if (!ast_helpers::is_auto_builtin(*v->children[0]) || hops > 16) return false;
+        return v->kind == NodeKind::ParamDecl || v->children.size() < 3 || !v->children[2]
+            || any_dependent_name_ref(*v->children[2]) || names_variable_of_dependent_type(*v->children[2], hops + 1);
+    }
+    return std::any_of(e.children.begin(), e.children.end(),
+                       [&](const NodePtr& c) { return c && names_variable_of_dependent_type(*c, hops); });
+}
+
+}  // namespace
+
+bool constant_of_dependent_value(const Node& n) {
+    static thread_local int depth = 0;
+    const Node* const v = declared_variable(n);
+    if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[2] || depth > 16) return false;
+    const std::function<bool(const Node&)> depends = [&](const Node& e) {
+        if (e.kind == NodeKind::SizeofExpr && names_variable_of_dependent_type(e)) return true;
+        return std::any_of(e.children.begin(), e.children.end(),
+                           [&](const NodePtr& c) { return c && depends(*c); });
+    };
+    ++depth;
+    const bool answer = any_dependent_name_ref(*v->children[0]) || any_dependent_name_ref(*v->children[2])
+        || depends(*v->children[2]);
+    --depth;
+    return answer;
+}
+
+namespace {
+
 // Sibling of `inline_value_alias_expr` for the `Cls<args>::type` shape.
 // Consults `select_specialization` (when a SymbolTable is available)
 // to pick a partial/explicit spec, then substitutes the spec's
@@ -5710,7 +5791,7 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
 // outer `Cls<T>::type` shape with a bare `T` and destroying the
 // alias body for any later use-site fold.
 bool any_dependent_name_ref(const Node& n) {
-    if (n.kind == NodeKind::NameRef && n.is_dependent) return true;
+    if (n.kind == NodeKind::NameRef && (n.is_dependent || constant_of_dependent_value(n))) return true;
     // #1493 — `decltype(value)` for `const U& value` is TYPE-dependent
     // ([temp.dep.expr]/3) while no NameRef under it carries the flag:
     // `value` names a variable, not a parameter. Its declared type is
@@ -5809,6 +5890,11 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     }
     static thread_local std::vector<const Declaration*> active;
     const Declaration* decl = n.resolved_decl;
+    // `R` of `using R = decltype(t);` in an instance whose names are not bound yet.
+    if (st && n.kind == NodeKind::NameRef && !decl && !n.is_dependent) {
+        ++g_arguments_without_a_type;
+        return true;
+    }
     if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
         decl = n.children[0]->resolved_decl;
         if (decl && decl->is_template && decl->ast_node
@@ -5850,9 +5936,14 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         }
     }
     const bool below = nested || n.kind == NodeKind::TemplateId;
-    for (const auto& child : n.children)
-        if (child && has_unresolved_decltype_argument(*child, st, below, scope))
+    for (const auto& child : n.children) {
+        const bool names_no_argument = n.kind == NodeKind::QualifiedName
+            || (n.kind == NodeKind::TemplateId && &child == &n.children[0])
+            || (n.kind == NodeKind::MemberAccess && &child != &n.children[0]);
+        if (child && !(names_no_argument && child->kind == NodeKind::NameRef && !child->resolved_decl)
+            && has_unresolved_decltype_argument(*child, st, below, scope))
             return true;
+    }
     return false;
 }
 
@@ -8605,9 +8696,18 @@ void fold_variable_templates_in(Node& subtree,
 
 void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st) {
     std::vector<Node*> parents;
+    int aliases = 0;
     const std::function<bool(const Node&)> names_a_type_of_an_expression = [&](const Node& n) {
-        return n.kind == NodeKind::DecltypeExpr
-            || std::any_of(n.children.begin(), n.children.end(),
+        if (n.kind == NodeKind::DecltypeExpr) return true;
+        const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+        if (const Node* target = d && d->ast_node && !d->is_template && aliases < 16
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr) {
+            ++aliases;   // `using R = decltype(f(a));`
+            const bool over_an_expression = names_a_type_of_an_expression(*target);
+            --aliases;
+            return over_an_expression;
+        }
+        return std::any_of(n.children.begin(), n.children.end(),
                            [&](const NodePtr& c) { return c && names_a_type_of_an_expression(*c); });
     };
     const std::function<void(Node&)> walk = [&](Node& parent) {

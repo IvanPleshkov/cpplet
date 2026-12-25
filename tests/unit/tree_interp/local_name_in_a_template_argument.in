@@ -1,0 +1,85 @@
+// The name of a local type or constant of a template, in an argument of a class or variable
+// template, stands for what it is in the instance ([temp.dep.type], [temp.dep.constexpr]/2).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> struct same_t { static constexpr bool value = false; };
+template <class A> struct same_t<A, A> { static constexpr bool value = true; };
+template <int N> constexpr int number = 1;
+template <> constexpr int number<4> = 2;
+template <int N> struct Number { static constexpr int value = 1; };
+template <> struct Number<4> { static constexpr int value = 2; };
+template <class T> struct Traits { using type = T*; };
+template <class T> T id(T t) { return t; }
+
+template <class T> int types(T t) {
+    using A = T;
+    using B = T*;
+    using C = typename Traits<T>::type;
+    using D = decltype(t);
+    using E = decltype(id(t));
+    using F = E;
+    typedef const F& G;
+    if (!same<A, T> || !same<A, int> || !same<B, int*> || !same<C, int*>) return 1;
+    if (!same<D, int> || !same<E, int> || !same<F, int>) return 2;
+    if (!same<G, const int&> || !same<E*, B>) return 3;
+    if (!same_t<A, int>::value || !same_t<E, int>::value) return 4;
+    if constexpr (!same<E, int>) return 5;
+    static_assert(same<E, int> && same<C, int*>);
+    for (;;) {
+        using H = decltype(id(t));
+        return same<H, int> ? 0 : 6;
+    }
+}
+template <class T> int constants(T t) {
+    constexpr int a = sizeof(T);
+    constexpr int b = a;
+    const int c = sizeof(t);
+    static constexpr int d = sizeof(T) == 4 ? 4 : 3;
+    constexpr auto e = sizeof(T);
+    if (number<a> != 2 || number<b> != 2 || number<c> != 2 || number<d> != 2 || number<e> != 2) return 1;
+    if (number<a + 0> != 2 || number<a + 1> != 1) return 2;
+    if (Number<a>::value != 2 || Number<b>::value != 2 || Number<c>{}.value != 2) return 3;
+    if constexpr (Number<a>::value != 2 || number<d> != 2) return 4;
+    if (!same<char[a], char[4]> || !same_t<char[b], char[4]>::value) return 5;
+    return 0;
+}
+template <int M> int from_a_value() {
+    constexpr int n = M + 1;
+    return number<n> * 10 + Number<n>::value;
+}
+template <class F, class A> int called(F f, A a) {
+    using R = decltype(f(a));
+    if constexpr (same<R, void>) {
+        f(a);
+        return 5;
+    } else {
+        R r = f(a);
+        return r;
+    }
+}
+template <class T> struct X {
+    T t;
+    int f() {
+        auto l = [this](auto a) { return a + t; };
+        using R = decltype(l(1));
+        return same<R, T>;
+    }
+};
+
+int main() {
+    if (int r = types(1)) return 49 + r;
+    if (int r = constants(1)) return 59 + r;
+    if (constants('a') != 1) return 65;
+    if (from_a_value<3>() != 22 || from_a_value<4>() != 11) return 66;
+    if (called([](auto a) { return a + 1; }, 1) != 2 || called([](auto) {}, 1) != 5) return 67;
+    if (X<int>{1}.f() != 1 || X<long>{1}.f() != 1 || X<char>{1}.f() != 0) return 68;
+    auto size = [](auto a) {
+        constexpr int n = sizeof(a);
+        return number<n> * 10 + Number<n>::value;
+    };
+    if (size(1) != 22 || size('a') != 11) return 69;
+    auto l = [](auto a) { return a(); };
+    using R = decltype(l([] { return 1; }));
+    if (!same<R, int> || !same_t<R, int>::value) return 70;
+    return 42;
+}

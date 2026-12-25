@@ -71,6 +71,10 @@ void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st = nullptr);
 
+// Has the constant that `name` names a value in an instance only ([temp.dep.constexpr]/2):
+// `constexpr int n = sizeof(T);`?
+bool constant_of_dependent_value(const Node& name);
+
 // The ids left in the tree and in the instances whose argument is the type of an expression:
 // `same<decltype(f(a)), int>` has a value only when overload resolution has chosen `f`.
 void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st);
