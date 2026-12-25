@@ -6987,6 +6987,21 @@ refbind::Category operand_given_category(const Node& e, SymbolTable& st, const S
     return xc == Category::XValue && yc == Category::XValue ? Category::XValue : Category::PRValue;
 }
 
+// The category of a cast to a reference that its type does not spell as one: `static_cast<L&&>(x)`
+// where `L` is an alias template or a member type that names `T&`, and `decltype(r)(r)`, where the
+// declaration of `r` does not tell for the name of a tuple-like structured binding.
+refbind::Category category_of_cast(const Node& e, SymbolTable& st, const Scope* scope) {
+    const bool cast = (e.kind == NodeKind::NamedCast || e.kind == NodeKind::CastExpr) && !e.children.empty();
+    const Node* const to = cast ? e.children[0].get() : value_category::functional_cast_target(e);
+    if (!to || tree_has_dependent_name_ref(*to)) return refbind::Category::Unknown;
+    NodePtr denoted = type_a_decltype_denotes(*to, st, scope);
+    if (!cast && !denoted) return refbind::Category::Unknown;
+    NodePtr target = collapsed_reference_argument(denoted ? *denoted : *to, st, scope);
+    if (!target && denoted && denoted->kind == NodeKind::ReferenceType) target = std::move(denoted);
+    if (!target) return refbind::Category::Unknown;
+    return target->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
+}
+
 refbind::Category arg_category(const Node& arg, const Node* inferred,
                                SymbolTable& st, const Scope* scope,
                                int depth) {
@@ -7026,12 +7041,7 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
             operand_given_category(*e, st, scope, depth, answered);
         if (answered) return c;
     }
-    // `static_cast<L&&>(x)` where `L` is an alias template or a member type that names `T&`.
-    if ((e->kind == NodeKind::NamedCast || e->kind == NodeKind::CastExpr) && !e->children.empty()
-        && e->children[0] && !tree_has_dependent_name_ref(*e->children[0])) {
-        if (const NodePtr target = collapsed_reference_argument(*e->children[0], st, scope))
-            return target->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
-    }
+    if (const auto c = category_of_cast(*e, st, scope); c != refbind::Category::Unknown) return c;
     if (arg_is_lvalue(arg, inferred)) return refbind::Category::LValue;
     const refbind::Category rvalue = proven_rvalue_category(arg, inferred);
     // A call without a pin, `declval<T>()` of a requirement, is what the return type found
@@ -18077,6 +18087,10 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             // #2043 r3 — the TARGET through the one reader that follows
             // an alias BEFORE the reference test (`static_cast<OR>(g)`
             // with `using OR = O&;` is an lvalue, not a prvalue).
+            if (st) {
+                const refbind::Category c = category_of_cast(e, *st, scope);
+                if (c != refbind::Category::Unknown) return c == refbind::Category::LValue ? RecvCat::LValue : RecvCat::RValue;
+            }
             const RecvCat cat = category_of_declared_type(e.children[0].get());
             // `static_cast<Ref<T>>(x)`: an alias template no pin leads through.
             if (cat == RecvCat::Unknown && st && e.children[0]->kind == NodeKind::TemplateId) {

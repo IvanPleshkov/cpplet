@@ -3010,7 +3010,14 @@ bool arg_is_lvalue_for_deduction(const Node& arg,
     // for the BUILT-IN shapes only (a user-defined `operator[]` / `->`
     // answers below by its return type, as before). So of `E1.*E2`, a
     // conditional and a comma, which pass such a category on.
-    if (value_category::has_category_of_operands(arg)) {
+    // `decltype(r)(r)` and `static_cast<decltype(r)&&>(r)`: only the type says it for the name `r`
+    // of a structured binding.
+    const Node* const written = ast_helpers::peel_parens(&arg);
+    const Node* to = (written->kind == NodeKind::CastExpr || written->kind == NodeKind::NamedCast)
+            && !written->children.empty()
+        ? written->children[0].get() : value_category::functional_cast_target(*written);
+    while (to && to->kind == NodeKind::ReferenceType && !to->children.empty()) to = to->children[0].get();
+    if (value_category::has_category_of_operands(arg) || (to && to->kind == NodeKind::DecltypeExpr)) {
         // `inferred` carries the const a member of a const object
         // takes ([expr.ref]/6.2 combines the cv of E1 and E2, and an
         // array's cv is its elements', [basic.type.qualifier]/3), so

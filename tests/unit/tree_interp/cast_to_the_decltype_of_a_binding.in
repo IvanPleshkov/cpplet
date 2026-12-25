@@ -1,0 +1,52 @@
+// `decltype(b)(b)` and `static_cast<decltype(b)&&>(b)` for the names `b` of a structured binding:
+// the category is that of the element's type, `int&`, `int&&` or a plain `int`.
+#include <tuple>
+
+int kind(int&) { return 1; }
+int kind(int&&) { return 3; }
+template <class T> int deduced(T&&) { return std::is_lvalue_reference_v<T> ? 1 : 3; }
+
+struct M {
+    int v = 1;
+    M() {}
+    M(const M& o) : v(o.v + 10) {}
+    M(M&& o) : v(o.v + 100) {}
+    int f() & { return 1; }
+    int f() && { return 3; }
+};
+struct Members { int& a; int&& b; int c; };
+
+template <class T> int in_template(T& t) {
+    auto& [a, b] = t;
+    return kind(decltype(a)(a)) * 1000 + kind(decltype(b)(b)) * 100 + deduced(decltype(a)(a)) * 10 + deduced(decltype(b)(b));
+}
+
+int main() {
+    int i = 0, j = 5;
+    std::tuple<int&, int&&, int> t(i, static_cast<int&&>(j), 7);
+    auto& [ra, rb, rc] = t;
+    if (kind(decltype(ra)(ra)) != 1 || kind(decltype(rb)(rb)) != 3 || kind(decltype(rc)(rc)) != 3) return 50;
+    if (deduced(decltype(ra)(ra)) != 1 || deduced(decltype(rb)(rb)) != 3 || deduced(decltype(rc)(rc)) != 3) return 51;
+    if (deduced(static_cast<decltype(ra)&&>(ra)) != 1 || deduced(static_cast<decltype(rb)&&>(rb)) != 3
+        || deduced(static_cast<decltype(rc)&&>(rc)) != 3) return 52;
+    (decltype(ra)(ra)) = 9;
+    if (i != 9) return 53;
+    auto in_lambda = [&] { return kind(decltype(ra)(ra)) * 10 + kind(decltype(rc)(rc)); };
+    if (in_lambda() != 13) return 54;
+
+    std::tuple<int&, int&&> two(i, static_cast<int&&>(j));
+    if (in_template(two) != 1313) return 55;
+
+    Members m{i, static_cast<int&&>(j), 0};
+    auto& [a, b, c] = m;
+    if (kind(decltype(a)(a)) != 1 || kind(decltype(b)(b)) != 3 || deduced(decltype(c)(c)) != 3) return 56;
+
+    M object;
+    std::tuple<M&, M&&> objects(object, static_cast<M&&>(object));
+    auto& [oa, ob] = objects;
+    if (decltype(oa)(oa).f() != 1 || decltype(ob)(ob).f() != 3 || static_cast<decltype(oa)&&>(oa).f() != 1) return 57;
+    M copied = decltype(oa)(oa);
+    M moved = decltype(ob)(ob);
+    if (copied.v != 11 || moved.v != 101) return 58;
+    return 42;
+}
