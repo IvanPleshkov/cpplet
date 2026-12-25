@@ -231,6 +231,13 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     if (!rhs) return false;
     const Node* after_rhs = peek(p, i, 2);
 
+    // `(T)int(x)`: builtin-functional-cast folds the operand (`follows_a_cast`).
+    if ((rhs->kind == NodeKind::BuiltinType || rhs->kind == NodeKind::DecltypeExpr)
+        && after_rhs && (after_rhs->kind == NodeKind::ParenGroup
+                         || after_rhs->kind == NodeKind::ParenExpr)) {
+        return i == 0 || paren_group_may_start_cast(p, i);
+    }
+
     // `(T)vt<1 | 2>`, `(T)s.g<1 | 2>(3)`: the operand's template-id waits for
     // its arguments (angle_roles.h).
     if (is_expr_kind(rhs->kind)) {

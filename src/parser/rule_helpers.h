@@ -3995,10 +3995,18 @@ inline bool type_starts_statement(const Node& p, std::size_t t) {
     const Node* b = peek(p, t, -back);
     // #2733 — `typedef int (*F1)(), (*F2)();` names a type with every
     // declarator; the keyword opens the statement like `static` does.
-    while (is_declarator_specifier_kw(b) || is_kw(b, KeywordId::Typedef)) {
-        b = peek(p, t, -++back);
+    for (;;) {
+        if (is_declarator_specifier_kw(b) || is_kw(b, KeywordId::Typedef)) {
+            ++back;
+        } else if (b && (b->kind == NodeKind::ParenExpr || b->kind == NodeKind::ParenGroup)
+                   && is_kw(peek(p, t, -back - 1), KeywordId::Alignas)) {
+            back += 2;   // `alignas(8) int(x);`
+        } else {
+            break;
+        }
+        b = peek(p, t, -back);
     }
-    if (!b) return true;
+    if (!b || opens_braceless_body(p, t, -back)) return true;   // `if (c) int(x) = 1;`
     const bool raw_token = static_cast<int>(b->kind)
                            <= static_cast<int>(NodeKind::TokenEof);
     if (!raw_token) return !is_expr_kind(b->kind) && !is_type_kind(b->kind);

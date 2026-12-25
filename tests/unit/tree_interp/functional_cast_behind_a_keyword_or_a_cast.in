@@ -1,0 +1,53 @@
+// `int(x)` is an expression behind the parentheses of a C-style cast and
+// behind `throw` / `sizeof`; at the start of a substatement and behind
+// `alignas(8)` it declares x.
+typedef long L;
+namespace n { typedef long L; }
+template <class T> using Id = T;
+struct S { int v; S(int i) : v(i) {} };
+struct No {};
+
+template <class T> auto takes(T t, int) -> decltype((void)int(t), true) { return true; }
+template <class T> bool takes(T, ...) { return false; }
+template <class T> concept Counts = requires(T t) { (void)int(t), 1; };
+
+template <class T> int cast_to(double d) { return (T)int(d); }
+template <class T> int cast_to_member(double d) { return (typename T::type)int(d); }
+struct Holds { typedef long type; long v = (L)int(4.5); };
+template <long N> struct V { static constexpr int v = N; };
+
+int takes_long(long a, int b) { return a * 10 + b; }
+
+int main() {
+    double d = 4.5;
+    // 50: the operand of a cast to a built-in type
+    if ((long)int(d) != 4 || sizeof((long)int(d)) != sizeof(long) || (int)(long)int(d) != 4) return 50;
+    if ((long)int(d) + 1 != 5 || 1 + (long)int(d) != 5 || !(bool)int(d)) return 51;
+    // 52: ... to a named one
+    if ((L)int(d) != 4 || (n::L)int(d) != 4 || (Id<long>)int(d) != 4) return 52;
+    if (((S)int(d)).v != 4 || ((const S&)int(d)).v != 4 || (decltype(1L))int(d) != 4) return 53;
+    if (cast_to<long>(d) != 4 || cast_to_member<Holds>(d) != 4 || Holds().v != 4) return 54;
+    // 55: in lists
+    if (takes_long((L)int(d), (long)int(d)) != 44 || V<(L)int(4.5)>::v != 4) return 55;
+    long a[2] = {(long)int(d), (L)int(d)};
+    if (a[(long)int(1.5)] != 4) return 56;
+    // 57: as a statement and in a comma expression
+    (void)int(d);
+    (L)int(d);
+    int k = ((void)int(d), 7);
+    if (k != 7) return 57;
+    // 58: in a signature, where a class has no such conversion
+    if (!takes(d, 0) || takes(No(), 0) || !Counts<double> || Counts<No>) return 58;
+    // 59: throw, sizeof
+    if (sizeof int(d) != 4) return 59;
+    try { throw int(d); } catch (int i) { if (i != 4) return 60; }
+    // 61: a substatement `int(x) = 1;` is a declaration
+    int i = 4;
+    if (i) int(i) = 5;
+    while (i == 5) int(j) = 1;
+    if (!i) int(i) = 5; else int(i) = 6;
+    if (i != 4) return 61;
+    alignas(16) int(x) = 8;
+    if (x != 8 || (unsigned long)&x % 16 != 0) return 62;
+    return 42;
+}

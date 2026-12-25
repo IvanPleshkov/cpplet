@@ -80,6 +80,30 @@ bool continues_an_expression(const Node* after) {
         || is_punct(after, PunctuatorId::Question);
 }
 
+// `(void)int(x), 1`, `(T)int(x)`: is what precedes the type at `i` the
+// parenthesised type of a C-style cast? No declaration goes on behind one, so
+// `T(e)` is its operand ([expr.cast]/1). The parentheses of `if (c)` and
+// `alignas(T)` belong to their keyword.
+bool follows_a_cast(const Node& p, std::size_t i) {
+    const Node* group = peek_prev_alive(p, i);
+    if (!group || (group->kind != NodeKind::ParenGroup && group->kind != NodeKind::ParenExpr)
+        || group->children.size() != 1 || !group->children[0]) return false;
+    switch (group->children[0]->kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::QualifiedType:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::DecltypeExpr:
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+            return paren_group_may_start_cast(p, index_alive_offset(p, i, -1));
+        default:
+            return false;
+    }
+}
+
 // #1564 — an operand no parameter-declaration can spell, so `T(e)` has no
 // function-type reading ([dcl.fct]/1: a parameter is a decl-specifier-seq
 // and a declarator). `never_a_declarator`'s set, minus the binary `*` /
@@ -487,7 +511,15 @@ public:
                 || unmatched_less
                 || unmatched_greater
                 || less_value_operand
-                || less_comparison)) {
+                || less_comparison
+                || follows_a_cast(p, i)
+                // `throw int(x)`, `sizeof int(x)`, `co_yield int(x)`: no
+                // declaration goes on behind these either.
+                || is_kw(left, KeywordId::Throw)
+                || is_kw(left, KeywordId::Sizeof)
+                || is_kw(left, KeywordId::CoReturn)
+                || is_kw(left, KeywordId::CoYield)
+                || is_kw(left, KeywordId::CoAwait))) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
