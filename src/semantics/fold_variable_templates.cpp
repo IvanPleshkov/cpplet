@@ -1531,6 +1531,13 @@ constexpr int kMaxInlineDepth = 1024;   // #480 — see `rewrite`; two for each
 constexpr int kMaxEvalRounds = 32;    // #2171 — see `pick_specialization_for_fold`
 enum class FoldSpecPick { Primary, Spec, Undecided };
 
+// `int(char) noexcept` and `int(char)`, `int (C::*)() volatile` and `int
+// (C::*)()` are two types ([dcl.fct]/13) that differ in a flag alone.
+void append_function_qualifiers(const Node& n, std::string& out) {
+    if (n.is_noexcept) out += 'N';
+    if (n.is_volatile_method) out += 'V';
+}
+
 // #2058 (round 2, F2) — a structural fingerprint of one pick request:
 // the primary's identity and every requested argument's shape, text,
 // literal value and pin. Two requests with the same fingerprint are
@@ -1553,6 +1560,7 @@ void append_pick_fingerprint(const Node& n, std::string& out) {
     if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::ParenExpr)
         out += '@' + std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope));
+    append_function_qualifiers(n, out);
     out += n.is_dependent ? "d(" : "(";
     for (const auto& c : n.children) {
         if (c) append_pick_fingerprint(*c, out);
@@ -6957,6 +6965,7 @@ void append_slot_fingerprint(const Node& n, std::string& out) {
     if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::ParenExpr)
         out += '@' + std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope));
+    append_function_qualifiers(n, out);
     out += n.is_dependent ? "d(" : "(";
     for (const auto& c : n.children) {
         if (c) append_slot_fingerprint(*c, out);

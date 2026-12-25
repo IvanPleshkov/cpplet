@@ -496,6 +496,23 @@ bool starts_template_parameter(const Node& p, std::size_t i) {
     return enclosing.found && head_matches(enclosing.head, kHeadTemplateHead);
 }
 
+bool ptr_operator_in_template_argument(const Node& p, std::size_t i) {
+    const Node* const before = peek(p, i, -1);
+    const Node* const group = peek(p, i, 2);
+    if ((!is_punct(before, PunctuatorId::Less) && !is_punct(before, PunctuatorId::Comma))
+        || !group || (group->kind != NodeKind::ParenGroup && group->kind != NodeKind::ParenExpr))
+        return false;
+    const std::size_t behind = rules::index_alive_offset(p, i, 3);
+    if (behind >= p.children.size()) return false;
+    const Node* const after = p.children[behind].get();
+    if (!rules::function_qualifiers_end_slot(p, behind)
+        && !(rules::is_no_value_type(*peek(p, i))
+             && (is_punct(after, PunctuatorId::Greater) || is_punct(after, PunctuatorId::RightShift)
+                 || is_punct(after, PunctuatorId::Comma)))) return false;
+    const Enclosing e = find_enclosing_angle(p, i, kBackBinaryOpPrecedence);
+    return e.found && head_matches(e.head, kHeadNameQualifiedOrTemplateId);
+}
+
 bool closes_template_head(const Node& p, std::size_t gt_idx) {
     if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody
         && p.kind != NodeKind::ClassBody) {

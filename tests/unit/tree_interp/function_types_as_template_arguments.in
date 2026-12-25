@@ -1,0 +1,73 @@
+// A function type with its qualifiers, `T(U) const & noexcept`, or with a
+// pointer or a reference as return type, `T*(T)`, as a template argument, in
+// the head of a specialization and as a default argument.
+template <class> struct Kind { static constexpr int v = 0; };
+template <class T, class U> struct Kind<T(U)> { static constexpr int v = 1; };
+template <class T, class U> struct Kind<T(U) const> { static constexpr int v = 2; };
+template <class T, class U> struct Kind<T(U) volatile> { static constexpr int v = 3; };
+template <class T, class U> struct Kind<T(U) &> { static constexpr int v = 4; };
+template <class T, class U> struct Kind<T(U) &&> { static constexpr int v = 5; };
+template <class T, class U> struct Kind<T(U) noexcept> { static constexpr int v = 6; };
+template <class T, class U> struct Kind<T(U) const & noexcept> { static constexpr int v = 7; };
+
+template <class, class> struct Pair { static constexpr int v = 0; };
+template <class T> struct Pair<T, T*(T)> { static constexpr int v = 1; };
+template <class T> struct Pair<T, T&(T)> { static constexpr int v = 2; };
+template <class T> struct Pair<T, const T*(T, int)> { static constexpr int v = 3; };
+template <class T> struct Pair<T, T(T) noexcept> { static constexpr int v = 4; };
+template <class T> struct Pair<T, T*(T) const> { static constexpr int v = 5; };
+
+template <class T, class F = T(T) noexcept> struct Plain { using type = F; };
+template <class T, class F = T*(T)> struct Pointer { using type = F; };
+template <class T, class F = T&(T)> struct Reference { using type = F; };
+template <class T, class F = T*(T, int)> struct Two { using type = F; };
+
+// The default of a parameter of a template template parameter.
+template <class A, class B = A*> struct Box { static constexpr int v = sizeof(B); };
+template <template <class X, class Y = X*> class TT> struct Use {
+    static constexpr int v = TT<char>::v;
+};
+template <template <class X, class Y = X(X)> typename TT> struct UseFunction {
+    static constexpr int v = TT<char>::v;
+};
+template <class A, class B = A(A)> struct Shape { static constexpr int v = Kind<B>::v; };
+
+template <class F> constexpr int number = 0;
+template <class R, class A> constexpr int number<R(A)> = 1;
+template <class R, class A> constexpr int number<R(A) const> = 2;
+template <class R, class A> constexpr int number<R(A) noexcept> = 3;
+
+template <int N, int M = 1> struct Product { static constexpr int v = N * M; };
+template <int N, int M> constexpr int product() {
+    return Product<N*(M)>::v * 100 + Product<N*(M), 2>::v;
+}
+
+int main() {
+    if (Kind<int(char)>::v != 1) return 50;
+    if (Kind<int(char) const>::v != 2) return 51;
+    if (Kind<int(char) volatile>::v != 3) return 52;
+    if (Kind<int(char) &>::v != 4) return 53;
+    if (Kind<int(char) &&>::v != 5) return 54;
+    if (Kind<int(char) noexcept>::v != 6) return 55;
+    if (Kind<int(char) const & noexcept>::v != 7) return 56;
+    if (Kind<int(char) const &>::v != 0) return 57;
+    if (Pair<int, int*(int)>::v != 1) return 58;
+    if (Pair<int, int&(int)>::v != 2) return 59;
+    if (Pair<int, const int*(int, int)>::v != 3) return 60;
+    if (Pair<int, int(int) noexcept>::v != 4) return 61;
+    if (Pair<int, int*(int) const>::v != 5) return 62;
+    if (Pair<int, int(int)>::v != 0) return 63;
+    if (Pair<int, char*(int)>::v != 0) return 64;
+    if (Kind<Plain<int>::type>::v != 6) return 65;
+    if (Pair<int, Pointer<int>::type>::v != 1) return 66;
+    if (Pair<int, Reference<int>::type>::v != 2) return 67;
+    if (Pair<int, Two<int>::type>::v != 0) return 68;
+    if (Kind<Two<int>::type>::v != 0) return 69;
+    if (Use<Box>::v != sizeof(char*)) return 70;
+    if (UseFunction<Shape>::v != 1) return 71;
+    if (number<int(char)> != 1) return 72;
+    if (number<int(char) const> != 2) return 73;
+    if (number<int(char) noexcept> != 3) return 74;
+    if (product<6, 7>() != 4284) return 75;
+    return 42;
+}

@@ -522,99 +522,6 @@ public:
     }
 };
 
-// The declarator suffix a POINTER-TO-MEMBER-FUNCTION type may carry
-// after its parameter list — `cv-qualifier-seq_opt ref-qualifier_opt
-// noexcept-specifier_opt` ([dcl.fct]/1, [dcl.mptr]). Plain function
-// pointers can only carry the exception spec (`int (*)() const` is
-// ill-formed), which is why this leg lives with the two member rules
-// rather than in `absorb_exception_spec` itself.
-//
-// #795: without the cv leg, `int (S::*g)() const = &S::get;` never
-// reached its `=` / `;` terminator, member-func-pointer-decl declined,
-// and the ENTIRE declaration survived as unfolded tokens — the name
-// `g` was then undeclared at every use. The non-const spelling worked,
-// which is what made the gap look like a semantic bug.
-//
-// Returns the index of the first sibling past the suffix, or -1 when
-// the scan walks off the end of the child list.
-//
-// #835: "walks off the end" is not an error in PARAMETER position — a
-// parameter's suffix legitimately ENDS the enclosing parameter
-// ParenGroup (`f(int (S::*g)() const)` has the `const` as its last
-// live child), and there is no sibling past it to name. `out_hit_end`
-// distinguishes that from "no suffix here": it is set only on a -1
-// return, and a -1 return can ONLY happen after at least one suffix
-// token was consumed, so every live child from `idx` on belongs to the
-// suffix and the caller can claim through the last one. Both cv and
-// noexcept verdicts are recorded BEFORE that return, which the
-// pre-#835 ordering dropped on exactly this path.
-// #1983 — everything the suffix spells, recorded for the POINTED-TO
-// function type. `ref` is `Amp` (`&`), `LogicalAnd` (`&&`) or
-// `Invalid` — the same encoding a member FuncDef's `punct_id` uses.
-struct MemberFnSuffix {
-    bool is_const = false;
-    bool is_volatile = false;
-    bool is_noexcept = false;
-    // `noexcept(condition)` as written (`absorb_exception_spec`).
-    NodePtr condition;
-    PunctuatorId ref = PunctuatorId::Invalid;
-};
-
-// #1983 — stamp a parsed suffix onto the member pointer's FunctionType
-// with the carriers a member FuncDef / FuncDecl already uses for its
-// own qualifiers (`keyword_id` = Const, `is_volatile_method`,
-// `punct_id` = the ref-qualifier, `is_noexcept`), so "which cv / ref
-// does this member function type carry" reads the same on both sides
-// of [over.over]. Before #1983 only `const` and `noexcept` were
-// recorded, `volatile` / `&` / `&&` were absorbed and DROPPED, and
-// nothing downstream read the `const` either — so
-// `int (M::*b)() const = &M::im;` bound the non-const overload.
-void stamp_member_fn_suffix(Node& fn_type, const MemberFnSuffix& s) {
-    fn_type.is_noexcept = s.is_noexcept;
-    attach_exception_condition(fn_type, s.condition ? deep_copy(*s.condition) : nullptr);
-    if (s.is_const) fn_type.keyword_id = KeywordId::Const;
-    if (s.is_volatile) fn_type.is_volatile_method = true;
-    if (s.ref != PunctuatorId::Invalid) fn_type.punct_id = s.ref;
-}
-
-std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
-                                    MemberFnSuffix* out,
-                                    bool* out_hit_end = nullptr) {
-    bool* out_is_noexcept = &out->is_noexcept;
-    const auto hit_end = [&]() {
-        if (out_hit_end) *out_hit_end = true;
-        return static_cast<std::size_t>(-1);
-    };
-    // cv-qualifier-seq: `const` and/or `volatile`, either order, at
-    // most one of each ([dcl.fct]/7). Shared with the three member-
-    // declarator rules since #852 — `absorb_cv_qualifier_seq` also
-    // records the const verdict before reporting the walked-off-the-
-    // end -1, which is what this site needs.
-    idx = absorb_cv_qualifier_seq(p, idx, &out->is_const, &out->is_volatile);
-    if (idx == static_cast<std::size_t>(-1)) return hit_end();
-    // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
-    if (is_punct(p.children[idx].get(), PunctuatorId::Amp)
-        || is_punct(p.children[idx].get(), PunctuatorId::LogicalAnd)) {
-        out->ref = p.children[idx]->punct_id;
-        idx = index_alive_offset(p, idx, 1);
-        if (idx == static_cast<std::size_t>(-1)) return hit_end();
-    }
-    // A BARE `noexcept` that ends the child list: `absorb_exception_spec`
-    // needs a sibling after the keyword to classify the spec, so it
-    // reports -1 without recording the verdict. Recognise the tail
-    // spelling here — the same special case `func-pointer-param`
-    // carries for `int (*fp)(int) noexcept`. #835.
-    if (is_kw(p.children[idx].get(), KeywordId::Noexcept)
-        && index_alive_offset(p, idx, 1) == static_cast<std::size_t>(-1)) {
-        if (out_is_noexcept) *out_is_noexcept = true;
-        return hit_end();
-    }
-    const std::size_t after = absorb_exception_spec(p, idx, out_is_noexcept,
-                                                    &out->condition);
-    if (after == static_cast<std::size_t>(-1)) return hit_end();
-    return after;
-}
-
 // `Type (Class::*)(Params)` — unnamed function-pointer-to-member
 // type, used in `using A = int (Cls::*)(int);` aliases and
 // trait-intrinsic arguments. Same shape as MemberFuncPointerDecl
@@ -2274,13 +2181,14 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* pg = peek(p, i, 1);
-        bool is_noexcept = false;
-        NodePtr exception_condition;
-        const std::size_t term_index = absorb_exception_spec(
-            p, index_alive_offset(p, i, 2), &is_noexcept, &exception_condition);
-        const Node* term = term_index < p.children.size() ? p.children[term_index].get() : nullptr;
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
+        // `R(A) const &` is a function type as well ([dcl.fct]/8).
+        MemberFnSuffix suffix;
+        std::size_t term_index = index_alive_offset(p, i, 2);
+        if (term_index < p.children.size())
+            term_index = absorb_member_fn_suffix(p, term_index, &suffix);
+        const Node* term = term_index < p.children.size() ? p.children[term_index].get() : nullptr;
         // #2873 — an intrinsic's call silhouette is a CALL in every
         // argument position, cv-qualified or not:
         // `sz<int, __underlying_type(S)>` / `sz<const
@@ -2408,12 +2316,7 @@ public:
             //     instance of this rule and takes `& x` of
             //     `W<int()>& x` before the FunctionType exists, so the
             //     declaration never forms (wave d08).
-            const bool head_is_unambiguous_type =
-                t->kind == NodeKind::BuiltinType
-                || t->kind == NodeKind::QualifiedType
-                || t->kind == NodeKind::PointerType
-                || t->kind == NodeKind::ReferenceType
-                || t->kind == NodeKind::MemberPointerType;
+            const bool head_is_unambiguous_type = is_no_value_type(*t);
             if (pg->kind == NodeKind::ParenGroup && !head_is_unambiguous_type) {
                 bool any_alive = false;
                 for (const auto& c : pg->children) if (c) { any_alive = true; break; }
@@ -2488,10 +2391,9 @@ public:
             pl->children.push_back(std::move(pd));
             pl->children.push_back(fresh(NodeKind::VariadicEllipsis, *pg, *pg));
             auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
-            fnt->is_noexcept = is_noexcept;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
-            attach_exception_condition(*fnt, std::move(exception_condition));
+            stamp_member_fn_suffix(*fnt, suffix);
             return {term_index - i, std::move(fnt), {}, {}};
         }
         // #1565 — `W<void(Sz, Sz)>`, `W<int(Sz, int)>`: a keyword-headed
@@ -2514,7 +2416,8 @@ public:
             && pg->children[0]->kind == NodeKind::ArgList
             && pg->children[0]->children.size() >= 2;
         // As in `struct Q<R(A(), int)>` a name that is a type parameter does.
-        if ((t->kind == NodeKind::BuiltinType || names_head_type_parameter(p, i, *t))
+        const bool type_head = is_no_value_type(*t);
+        if ((type_head || names_head_type_parameter(p, i, *t))
             && (comma_list || arg_list)) {
             std::vector<const Node*> ops;
             bool ok = true;
@@ -2527,8 +2430,7 @@ public:
                 collect_comma_operands(pg->children[0].get(), ops);
             }
             for (const Node* op : ops) {
-                if (!(t->kind == NodeKind::BuiltinType ? reads_as_type_id(op)
-                                                       : operand_reads_as_parameter(p, i, *t, op))
+                if (!(type_head ? reads_as_type_id(op) : operand_reads_as_parameter(p, i, *t, op))
                     || op->kind == NodeKind::PackExpansion) ok = false;
             }
             if (ok) {
@@ -2539,10 +2441,9 @@ public:
                     pl->children.push_back(std::move(pd));
                 }
                 auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
-                fnt->is_noexcept = is_noexcept;
                 fnt->children.push_back(std::move(p.children[i]));
                 fnt->children.push_back(std::move(pl));
-                attach_exception_condition(*fnt, std::move(exception_condition));
+                stamp_member_fn_suffix(*fnt, suffix);
                 return {term_index - i, std::move(fnt), {}, {}};
             }
         }
@@ -2550,8 +2451,7 @@ public:
             if (!is_param_paren_alive_aware(pg)) return {};
             auto fn_type = build_function_type(std::move(p.children[i]),
                                                  *p.children[index_alive_offset(p, i, 1)]);
-            fn_type->is_noexcept = is_noexcept;
-            attach_exception_condition(*fn_type, std::move(exception_condition));
+            stamp_member_fn_suffix(*fn_type, suffix);
             return {term_index - i, std::move(fn_type), {}, {}};
         }
         // #3081 — `Fn<int(N* p)>`: a sole named pointer / reference
@@ -2563,8 +2463,7 @@ public:
         if (is_vexing_param_paren_expr(pg)) {
             auto fn_type = build_function_type(std::move(p.children[i]),
                                                  *p.children[index_alive_offset(p, i, 1)]);
-            fn_type->is_noexcept = is_noexcept;
-            attach_exception_condition(*fn_type, std::move(exception_condition));
+            stamp_member_fn_suffix(*fn_type, suffix);
             return {term_index - i, std::move(fn_type), {}, {}};
         }
         // Single-arg case: `(SingleType)` got lifted by paren-expr to
@@ -2583,17 +2482,17 @@ public:
             pl->children.push_back(std::move(pd));
             auto fnt = std::make_unique<Node>();
             fnt->kind = NodeKind::FunctionType;
-            fnt->is_noexcept = is_noexcept;
             fnt->start_loc = t->start_loc;
             fnt->end_loc = pg->end_loc;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
-            attach_exception_condition(*fnt, std::move(exception_condition));
+            stamp_member_fn_suffix(*fnt, suffix);
             return {term_index - i, std::move(fnt), {}, {}};
         }
         // `val<int(ar[2])>`, `X<int(S[2])>`: a cast until the resolver has
         // looked the name up.
-        if (!strict_ && !is_noexcept && t->kind == NodeKind::BuiltinType && pg->kind == NodeKind::ParenExpr
+        if (!strict_ && term_index == index_alive_offset(p, i, 2)
+            && t->kind == NodeKind::BuiltinType && pg->kind == NodeKind::ParenExpr
             && pg->children.size() == 1 && pg->children[0]
             && (pg->children[0]->kind == NodeKind::CallExpr || pg->children[0]->kind == NodeKind::SubscriptExpr)) {
             auto cast = fresh(NodeKind::CallExpr, *t, *pg);

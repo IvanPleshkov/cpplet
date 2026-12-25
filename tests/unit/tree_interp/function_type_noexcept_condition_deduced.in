@@ -1,0 +1,65 @@
+// `T(U) noexcept(E)` in the head of a specialization deduces `E`
+// ([temp.deduct.type]/8), and `int(char) noexcept` beside `int(char)` is a
+// type of its own wherever the choice of a specialization is remembered.
+template <class> struct S { static constexpr int v = 0; };
+template <class R, class... A, bool E> struct S<R(A...) noexcept(E)> {
+    static constexpr int v = 1 + E;
+    static R call(A... a) { return (a + ... + (E ? 10 : 20)); }
+};
+template <class R, class... A, bool E> struct S<R (*)(A...) noexcept(E)> {
+    static constexpr int v = 3 + E;
+};
+template <class C, class R, class... A, bool E> struct S<R (C::*)(A...) const noexcept(E)> {
+    static constexpr int v = 5 + E;
+};
+struct M {
+    int f(int) const noexcept;
+    int g(int) const;
+    int h(int);
+};
+
+// The more specialized of two.
+template <class> struct Order { static constexpr int v = 0; };
+template <class T, bool E> struct Order<T(T) noexcept(E)> { static constexpr int v = 1; };
+template <class T> struct Order<T(T) noexcept> { static constexpr int v = 2; };
+
+// Two conditions that have to agree, and one that is given.
+template <class, class> struct Both { static constexpr int v = 0; };
+template <class A, class B, bool E> struct Both<A(A) noexcept(E), B(B) noexcept(E)> {
+    static constexpr int v = 1 + E;
+};
+template <class, bool> struct Given { static constexpr int v = 0; };
+template <class A, bool E> struct Given<A(A) noexcept(E), E> { static constexpr int v = 1 + E; };
+
+template <class> constexpr int number = 0;
+template <class T, bool E> constexpr int number<T(T) noexcept(E)> = 1 + E;
+
+template <class T> struct Name { static constexpr int v = 1; };
+template <class T> struct Name<T(char) noexcept> { static constexpr int v = 2; };
+template <class T> constexpr int name = Name<T>::v;
+
+int main() {
+    if (S<int(char)>::v != 1) return 50;
+    if (S<int(char) noexcept>::v != 2) return 51;
+    if (S<int(int, int)>::call(1, 2) != 23) return 52;
+    if (S<int(int) noexcept>::call(4) != 14) return 53;
+    if (S<int (*)(int)>::v != 3) return 54;
+    if (S<int (*)(int) noexcept>::v != 4) return 55;
+    if (S<decltype(&M::g)>::v != 5) return 56;
+    if (S<decltype(&M::f)>::v != 6) return 57;
+    if (S<decltype(&M::h)>::v != 0) return 58;
+    if (Order<int(int)>::v != 1) return 59;
+    if (Order<int(int) noexcept>::v != 2) return 60;
+    if (Both<int(int), char(char)>::v != 1) return 61;
+    if (Both<int(int) noexcept, char(char) noexcept>::v != 2) return 62;
+    if (Both<int(int) noexcept, char(char)>::v != 0) return 63;
+    if (Given<int(int) noexcept, (2 > 1)>::v != 2) return 64;
+    if (Given<int(int), (1 > 2)>::v != 1) return 65;
+    if (Given<int(int), true>::v != 0) return 66;
+    if (number<int(int)> != 1) return 67;
+    if (number<int(int) noexcept> != 2) return 68;
+    if (name<int(char)> != 1) return 69;
+    if (name<int(char) noexcept> != 2) return 70;
+    if (Name<int(char)>::v * 10 + Name<int(char) noexcept>::v != 12) return 71;
+    return 42;
+}

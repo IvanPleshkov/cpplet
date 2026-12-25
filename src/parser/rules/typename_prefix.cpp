@@ -84,6 +84,7 @@ public:
         // The keyword is what proves the declaration to func-call and
         // paren-declarator; drop it once the name is out of its parentheses.
         if (typename_opens_declaration(p, i)) return {};
+        if (is_template_template_parameter_key(p, i)) return {};
         // `for (typename T::type(x); …)`: ask again when `T::type` is one
         // node.
         if (p.kind == NodeKind::ParenGroup

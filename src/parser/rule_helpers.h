@@ -1181,7 +1181,7 @@ inline bool under_template_head(const Node& parent, std::size_t i) {
 // not re-check for a shape with no cv-qualifier at all).
 //
 // `volatile` is ABSORBED AND DROPPED as a SEMANTIC — the same
-// treatment `absorb_member_fn_suffix` (rules/func_pointer.cpp, #795)
+// treatment `absorb_member_fn_suffix` (#795)
 // already gives it on the pointer-to-member side. Nothing downstream
 // models volatile, and a volatile member function otherwise behaves
 // exactly like the unqualified one. `out_is_volatile` still reports
@@ -1354,6 +1354,133 @@ inline std::size_t absorb_exception_spec(const Node& parent,
 // `stamp_exception_specs`). No-op for a null condition.
 inline void attach_exception_condition(Node& fn_type, NodePtr condition) {
     if (condition) fn_type.children.push_back(std::move(condition));
+}
+
+// The declarator suffix a POINTER-TO-MEMBER-FUNCTION type may carry
+// after its parameter list — `cv-qualifier-seq_opt ref-qualifier_opt
+// noexcept-specifier_opt` ([dcl.fct]/1, [dcl.mptr]). Plain function
+// pointers can only carry the exception spec (`int (*)() const` is
+// ill-formed), which is why this leg is not in `absorb_exception_spec`
+// itself; a function type by itself (`F<int(char) const>`) carries it too.
+//
+// #795: without the cv leg, `int (S::*g)() const = &S::get;` never
+// reached its `=` / `;` terminator, member-func-pointer-decl declined,
+// and the ENTIRE declaration survived as unfolded tokens — the name
+// `g` was then undeclared at every use. The non-const spelling worked,
+// which is what made the gap look like a semantic bug.
+//
+// Returns the index of the first sibling past the suffix, or -1 when
+// the scan walks off the end of the child list.
+//
+// #835: "walks off the end" is not an error in PARAMETER position — a
+// parameter's suffix legitimately ENDS the enclosing parameter
+// ParenGroup (`f(int (S::*g)() const)` has the `const` as its last
+// live child), and there is no sibling past it to name. `out_hit_end`
+// distinguishes that from "no suffix here": it is set only on a -1
+// return, and a -1 return can ONLY happen after at least one suffix
+// token was consumed, so every live child from `idx` on belongs to the
+// suffix and the caller can claim through the last one. Both cv and
+// noexcept verdicts are recorded BEFORE that return, which the
+// pre-#835 ordering dropped on exactly this path.
+// #1983 — everything the suffix spells, recorded for the POINTED-TO
+// function type. `ref` is `Amp` (`&`), `LogicalAnd` (`&&`) or
+// `Invalid` — the same encoding a member FuncDef's `punct_id` uses.
+struct MemberFnSuffix {
+    bool is_const = false;
+    bool is_volatile = false;
+    bool is_noexcept = false;
+    // `noexcept(condition)` as written (`absorb_exception_spec`).
+    NodePtr condition;
+    PunctuatorId ref = PunctuatorId::Invalid;
+};
+
+// #1983 — stamp a parsed suffix onto the member pointer's FunctionType
+// with the carriers a member FuncDef / FuncDecl already uses for its
+// own qualifiers (`keyword_id` = Const, `is_volatile_method`,
+// `punct_id` = the ref-qualifier, `is_noexcept`), so "which cv / ref
+// does this member function type carry" reads the same on both sides
+// of [over.over]. Before #1983 only `const` and `noexcept` were
+// recorded, `volatile` / `&` / `&&` were absorbed and DROPPED, and
+// nothing downstream read the `const` either — so
+// `int (M::*b)() const = &M::im;` bound the non-const overload.
+inline void stamp_member_fn_suffix(Node& fn_type, const MemberFnSuffix& s) {
+    fn_type.is_noexcept = s.is_noexcept;
+    attach_exception_condition(fn_type, s.condition ? deep_copy(*s.condition) : nullptr);
+    if (s.is_const) fn_type.keyword_id = KeywordId::Const;
+    if (s.is_volatile) fn_type.is_volatile_method = true;
+    if (s.ref != PunctuatorId::Invalid) fn_type.punct_id = s.ref;
+}
+
+inline std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
+                                           MemberFnSuffix* out,
+                                           bool* out_hit_end = nullptr) {
+    bool* out_is_noexcept = &out->is_noexcept;
+    const auto hit_end = [&]() {
+        if (out_hit_end) *out_hit_end = true;
+        return static_cast<std::size_t>(-1);
+    };
+    // cv-qualifier-seq: `const` and/or `volatile`, either order, at
+    // most one of each ([dcl.fct]/7). Shared with the three member-
+    // declarator rules since #852 — `absorb_cv_qualifier_seq` also
+    // records the const verdict before reporting the walked-off-the-
+    // end -1, which is what this site needs.
+    idx = absorb_cv_qualifier_seq(p, idx, &out->is_const, &out->is_volatile);
+    if (idx == static_cast<std::size_t>(-1)) return hit_end();
+    // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
+    if (is_punct(p.children[idx].get(), PunctuatorId::Amp)
+        || is_punct(p.children[idx].get(), PunctuatorId::LogicalAnd)) {
+        out->ref = p.children[idx]->punct_id;
+        idx = index_alive_offset(p, idx, 1);
+        if (idx == static_cast<std::size_t>(-1)) return hit_end();
+    }
+    // A BARE `noexcept` that ends the child list: `absorb_exception_spec`
+    // needs a sibling after the keyword to classify the spec, so it
+    // reports -1 without recording the verdict. Recognise the tail
+    // spelling here — the same special case `func-pointer-param`
+    // carries for `int (*fp)(int) noexcept`. #835.
+    if (is_kw(p.children[idx].get(), KeywordId::Noexcept)
+        && index_alive_offset(p, idx, 1) == static_cast<std::size_t>(-1)) {
+        if (out_is_noexcept) *out_is_noexcept = true;
+        return hit_end();
+    }
+    const std::size_t after = absorb_exception_spec(p, idx, out_is_noexcept,
+                                                    &out->condition);
+    if (after == static_cast<std::size_t>(-1)) return hit_end();
+    return after;
+}
+
+// `T(U) const`, `T(U) & noexcept` before the `>`, `,` or `...` of a template's
+// list: `T(U)`, with `idx` behind its `)`, is no call.
+inline bool function_qualifiers_end_slot(const Node& p, std::size_t idx) {
+    if (idx >= p.children.size()) return false;
+    MemberFnSuffix suffix;
+    const std::size_t end = absorb_member_fn_suffix(p, idx, &suffix);
+    if (end == idx || end >= p.children.size()) return false;
+    const Node* const next = p.children[end].get();
+    return is_punct(next, PunctuatorId::Greater) || is_punct(next, PunctuatorId::RightShift)
+        || is_punct(next, PunctuatorId::Comma) || is_punct(next, PunctuatorId::Ellipsis);
+}
+
+// `class TT` in `template <template <class X, class Y = X*> class TT>`, whose
+// inner head still waits for the default or has just become a list: a name
+// behind it and before a `>`, `,` or `=` is a parameter's, no type.
+inline bool is_template_template_parameter_key(const Node& p, std::size_t i) {
+    const Node* const before = peek(p, i, -1);
+    const Node* const name = peek(p, i, 1);
+    const Node* const next = peek(p, i, 2);
+    return before
+        && (is_punct(before, PunctuatorId::Greater) || is_punct(before, PunctuatorId::RightShift)
+            || before->kind == NodeKind::TemplateParamList)
+        && name && name->kind == NodeKind::NameRef
+        && (is_punct(next, PunctuatorId::Greater) || is_punct(next, PunctuatorId::RightShift)
+            || is_punct(next, PunctuatorId::Comma) || is_punct(next, PunctuatorId::Assign));
+}
+
+// `int`, `const T`, `T*`: a type that no expression spells.
+inline bool is_no_value_type(const Node& t) {
+    return t.kind == NodeKind::BuiltinType || t.kind == NodeKind::QualifiedType
+        || t.kind == NodeKind::PointerType || t.kind == NodeKind::ReferenceType
+        || t.kind == NodeKind::MemberPointerType;
 }
 
 // Scan past the virt-specifier-seq (`override` / `final`, in any order

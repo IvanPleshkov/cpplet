@@ -195,7 +195,8 @@ public:
         // New declarators have no name; `*` precedes an initializer or
         // an array bound, and cannot be multiplication here.
         if (left_is_new_type(p, i) || angle::starts_template_parameter(p, i)
-            || ptr_operator_in_function_type(p, i)) {
+            || ptr_operator_in_function_type(p, i) || is_type_param_default_slot(p, i)
+            || angle::ptr_operator_in_template_argument(p, i)) {
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

@@ -504,6 +504,10 @@ bool head_matches(const Node* head, const HeadMask& mask);
 bool closes_template_head(const Node& p, std::size_t gt_idx);
 // The decl-specifier position of an NTTP, excluding its default.
 bool starts_template_parameter(const Node& p, std::size_t i);
+// `int* (T)` in `D<T, int*(T)>`, `T& (U) const` in `D<T&(U) const>`: the type
+// at `i` and the ptr-operator behind it are the return type of a function type.
+// `T * (U)` alone may be a product.
+bool ptr_operator_in_template_argument(const Node& p, std::size_t i);
 
 // ------------------------------------------------------------
 //  COMMA CONTEXT — three predicates, one judgement (#482)

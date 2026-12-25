@@ -12106,6 +12106,15 @@ static const Node* strip_top_level_cv(const Node& arg, KeywordId kw,
 // #3268 — see deduce.h `strict_wildcard_accept_count`.
 long g_strict_wildcard_accepts = 0;
 
+// The condition of `T(U) noexcept(E)` whose value is not known yet; a function
+// type with a decided one has the flag instead.
+static const Node* undecided_noexcept_condition(const Node& function_type) {
+    for (const auto& c : function_type.children)
+        if (c && c->kind == NodeKind::NoexceptSpec && c->children.size() == 1)
+            return c->children[0].get();
+    return nullptr;
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -12721,9 +12730,35 @@ bool deduce_pattern(const Node& pattern,
             // must not absorb `int (M::*)() const noexcept`. A call
             // argument keeps [conv.fctptr]'s noexcept-dropping
             // conversion, so the check is partial-spec only.
-            if (strict_partial_spec
-                && pattern.is_noexcept != arg.is_noexcept) {
-                return false;
+            // `K<T(U) noexcept(E)>` deduces `E` ([temp.deduct.type]/8), also
+            // from the condition of another specialisation when the two are
+            // ordered; that one is no match for a pattern without a condition.
+            if (strict_partial_spec) {
+                const Node* const pattern_cond = undecided_noexcept_condition(pattern);
+                const Node* const arg_cond = undecided_noexcept_condition(arg);
+                if (pattern_cond && deducible_parameter_name(*pattern_cond, type_param_names)) {
+                    NodePtr value;
+                    if (arg_cond) {
+                        value = deep_copy(*arg_cond);
+                    } else {
+                        value = std::make_unique<Node>();
+                        value->kind = NodeKind::BoolLit;
+                        value->keyword_id = arg.is_noexcept ? KeywordId::True : KeywordId::False;
+                        value->int_value = arg.is_noexcept ? 1 : 0;
+                        value->start_loc = arg.start_loc;
+                        value->end_loc = arg.end_loc;
+                    }
+                    const auto bound = mapping.find(pattern_cond->text);
+                    if (bound != mapping.end()
+                        && !same_deduction(pattern_cond->text, *bound->second, *value, ti)) return false;
+                    if (bound == mapping.end()) {
+                        owned_storage.push_back(std::move(value));
+                        mapping[pattern_cond->text] = owned_storage.back().get();
+                    }
+                } else if (!pattern_cond != !arg_cond
+                           || pattern.is_noexcept != arg.is_noexcept) {
+                    return false;
+                }
             }
         }
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],

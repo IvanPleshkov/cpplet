@@ -219,6 +219,7 @@ public:
             // `struct` here is part of the enum-key, not an
             // elaborated-type-specifier.
             if (is_kw(before, KeywordId::Enum)) return {};
+            if (is_template_template_parameter_key(p, i)) return {};
             if (before && before->kind == NodeKind::TemplateParamList) {
                 return {};
             }
