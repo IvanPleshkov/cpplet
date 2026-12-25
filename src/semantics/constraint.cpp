@@ -1000,7 +1000,6 @@ namespace {
 
 struct SatisfactionCache {
     const SymbolTable* st = nullptr;
-    std::size_t instances = 0;
     std::unordered_map<std::string, bool> satisfied;
 };
 
@@ -1035,22 +1034,15 @@ bool every_name_is_bound(const Node& n) {
 
 std::string address(const void* p) { return std::to_string(reinterpret_cast<std::uintptr_t>(p)); }
 
-std::size_t registry_size(const SymbolTable& st) {
-    const InstanceRegistry* registry = st.instance_registry();
-    return registry ? registry->entries().size() : 0;
-}
-
 // What the satisfaction of `constraint` depends on, a concept (`Declaration`) or a requires-expression
 // (its node and serial): empty when an argument is dependent.
 std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapping,
                              const SubstitutionPackMap& packs, SymbolTable& st,
                              const Scope* scope) {
     SatisfactionCache& cache = satisfaction_cache();
-    const std::size_t instances = registry_size(st);
-    if (cache.st != &st || cache.instances != instances) {
+    if (cache.st != &st) {
         cache.satisfied.clear();
         cache.st = &st;
-        cache.instances = instances;
     }
     std::vector<std::string> parts;
     // Satisfaction does not depend on the place that asks; a name still to
@@ -1081,7 +1073,7 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
 }
 
 // The verdict that `evaluate` gives, computed once for each `key`. One that waits for an instance or
-// was cut short is not kept, and none outlives the next instance.
+// was cut short is not kept; the others stay what they are when the program grows ([temp.constr.atomic]/3).
 template <class Evaluate>
 ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, const SymbolTable& st,
                                    const Evaluate& evaluate) {
@@ -1090,11 +1082,10 @@ ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, con
     if (const auto hit = known.find(key); hit != known.end())
         return {hit->second, hit->second ? nullptr : &atom, false};
     const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
-    const std::size_t instances = satisfaction_cache().instances;
     const ConstraintResult result = evaluate();
     SatisfactionCache& cache = satisfaction_cache();
     if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
-        && cache.st == &st && cache.instances == instances && registry_size(st) == instances)
+        && cache.st == &st)
         cache.satisfied.emplace(key, result.satisfied);
     return result;
 }
