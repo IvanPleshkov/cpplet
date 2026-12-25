@@ -93,6 +93,55 @@ bool def_layout(NodeKind k, DefLayout& out) {
     }
 }
 
+// `constexpr` / `inline` / `consteval` on the definition wrap it in a
+// DeclModifierList (#1933: every such definition was skipped, at
+// namespace scope and under a template head alike). The in-class
+// declaration carries the specifiers that matter ([dcl.constexpr]/1
+// makes every declaration of a constexpr function say so), so the
+// wrapper is dropped with the slot and only the definition moves.
+NodePtr* definition_slot(NodePtr& src) {
+    if (src->kind != NodeKind::DeclModifierList) return &src;
+    NodePtr* slot = nullptr;
+    for (auto& c : src->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::CtorDef
+            || c->kind == NodeKind::OutOfLineDtorDef
+            || c->kind == NodeKind::VarDecl) {
+            if (slot) return nullptr;
+            slot = &c;
+        } else if (c->kind != NodeKind::TokenKw) {
+            return nullptr;
+        }
+    }
+    return slot;
+}
+
+// A function or constructor definition with every part in its place. The
+// optional mem-initializer list of a constructor moves the body slot.
+bool defines_function(const Node& def) {
+    if (def.kind != NodeKind::FuncDef && def.kind != NodeKind::CtorDef) return false;
+    DefLayout lay;
+    def_layout(def.kind, lay);
+    if (def.children.size() < lay.param_idx + 2 || !def.children[lay.name_idx]) return false;
+    const Node* body = def.kind == NodeKind::CtorDef
+        ? def.children.back().get() : def.children[3].get();
+    return body && is_function_body(*body);
+}
+
+// The name under which the specialisation of a member function hides the
+// primary's definition (`spec_leaves`).
+std::string specialized_function_leaf(const Node& def) {
+    if (def.kind == NodeKind::OutOfLineDtorDef) return "~()";
+    DefLayout lay;
+    if (!def_layout(def.kind, lay) || def.children.size() <= lay.name_idx
+        || !def.children[lay.name_idx]) return "()";
+    const Node* name = def.children[lay.name_idx].get();
+    if (name->kind == NodeKind::QualifiedName && !name->children.empty()
+        && name->children.back()) name = name->children.back().get();
+    return name->kind == NodeKind::NameRef ? std::string(name->text) + "()"
+                                           : "operator()";
+}
+
 // Address the declaration in `list[i]`, looking through a
 // `DeclModifierList` (`static`/`inline`/`explicit`/… prefix) to the
 // declaration it wraps.
@@ -796,7 +845,7 @@ void carry_default_args(Node& decl, Node& def) {
 }
 
 // The bodiless in-class declaration of a MEMBER TEMPLATE — a
-// `TemplateDecl` in `body` wrapping a `FuncDecl` (possibly behind a
+// `TemplateDecl` in `body` wrapping a `FuncDecl` / `CtorDecl` (possibly behind a
 // `static`/`inline` `DeclModifierList`). Reported through `out` as the
 // `FuncDecl`'s slot, so the splice keeps the in-class head and its
 // modifiers and only swaps the bodiless declaration for the definition.
@@ -819,6 +868,10 @@ bool find_member_template_target(Node& body, const Node& name,
                                  MemberTemplate& out) {
     const Node& template_params = *mem.children[0];
     const std::vector<std::string_view> mem_from = param_names(template_params);
+    const NodeKind want = def.kind == NodeKind::CtorDef ? NodeKind::CtorDecl
+                                                        : NodeKind::FuncDecl;
+    DefLayout lay;
+    def_layout(want, lay);
     std::vector<MemberTemplate> found;
     for (auto& d : body.children) {
         if (!d || d->kind != NodeKind::TemplateDecl) continue;
@@ -837,9 +890,9 @@ bool find_member_template_target(Node& body, const Node& name,
         MemberTemplate m;
         if (!inner_decl_slot(d->children, d->children.size() - 1, m.slot)) continue;
         const Node* fn = m.slot.node();
-        if (!fn || fn->kind != NodeKind::FuncDecl) continue;
-        if (fn->children.size() <= 2 || !fn->children[1]) continue;
-        if (!same_member_name(*fn->children[1], name)) continue;
+        if (!fn || fn->kind != want) continue;
+        if (fn->children.size() <= lay.param_idx || !fn->children[lay.name_idx]) continue;
+        if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
         if (param_count(*fn) != param_count(def)) continue;
         m.tpl = d.get();
         m.from = from;
@@ -881,13 +934,15 @@ bool find_member_template_target(Node& body, const Node& name,
 // declaration is itself a `TemplateDecl` — the parser folds that
 // inside-out. (a) has no class head at all and names its owner with a
 // bare `C`. Either way the definition is spliced over the bodiless
-// in-class `FuncDecl`, INSIDE the in-class template head, so the
-// member's own parameters keep the declaration's spelling.
+// in-class `FuncDecl` (a constructor template's `CtorDecl`, #1110),
+// INSIDE the in-class template head, so the member's own parameters keep
+// the declaration's spelling.
 //
 // Returns true when `decls[i]` was consumed and must be erased.
 // Deliberately mutation-free until a target is known (#514).
 bool try_merge_member_template(ChildList& decls, std::size_t i,
-                               const std::vector<ChildList*>& scope) {
+                               const std::vector<ChildList*>& scope,
+                               const std::set<std::string>& spec_leaves) {
     Node& outer = *decls[i];
     if (outer.children.size() < 2 || !outer.children[0] || !outer.children.back()) {
         return false;
@@ -902,11 +957,13 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
         if (mem.children[0]->kind != NodeKind::TemplateParamList) return false;
     }
 
-    Node& def = *mem.children.back();
-    if (def.kind != NodeKind::FuncDef) return false;
-    if (def.children.size() < 4 || !def.children[1] || !def.children[3]) return false;
-    if (!is_function_body(*def.children[3])) return false;
-    Node& qn = *def.children[1];
+    NodePtr* const slot = definition_slot(mem.children.back());
+    if (!slot || !defines_function(**slot)) return false;
+    Node& def = **slot;
+    if (def.kind == NodeKind::CtorDef && spec_leaves.count(specialized_function_leaf(def))) return false;
+    DefLayout lay;
+    def_layout(def.kind, lay);
+    Node& qn = *def.children[lay.name_idx];
     // Leg (b) is always two components (`C<T>` / `N::C<T>` fold into a
     // single TemplateId); leg (a) spells a namespace inline, so
     // `N::C::get` arrives as three flat NameRefs. The member is always
@@ -947,16 +1004,16 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     // `C<T>::f` → `f`. Hoist the bare name out before overwriting the
     // slot: the assignment destroys the QualifiedName it lives in.
     NodePtr bare_name = std::move(qn.children[member_idx]);
-    def.children[1] = std::move(bare_name);
+    def.children[lay.name_idx] = std::move(bare_name);
     if (!target.from.empty()) {
         for (std::size_t k = 0; k < def.children.size(); ++k) {
-            if (k == 1 || !def.children[k]) continue;
+            if (k == lay.name_idx || !def.children[k]) continue;
             rename_template_params(*def.children[k], target.from, target.to);
         }
     }
     carry_default_args(*target.slot.node(), def);
 
-    NodePtr fn = std::move(mem.children.back());
+    NodePtr fn = std::move(*slot);
     ChildList& list = *target.slot.list;
     auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.slot.idx));
     list.insert(pos, std::move(fn));
@@ -1460,18 +1517,6 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
 // specialization of a member of an explicitly specialized class, whose
 // members are ordinary members even though the definition restates the
 // head.
-std::string specialized_function_leaf(const Node& def) {
-    if (def.kind == NodeKind::OutOfLineDtorDef) return "~()";
-    DefLayout lay;
-    if (!def_layout(def.kind, lay) || def.children.size() <= lay.name_idx
-        || !def.children[lay.name_idx]) return "()";
-    const Node* name = def.children[lay.name_idx].get();
-    if (name->kind == NodeKind::QualifiedName && !name->children.empty()
-        && name->children.back()) name = name->children.back().get();
-    return name->kind == NodeKind::NameRef ? std::string(name->text) + "()"
-                                           : "operator()";
-}
-
 bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
                           const HeadParams* head,
                           const std::set<std::string>* spec_leaves = nullptr,
@@ -1499,28 +1544,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         return try_merge_static_member_def(scope, src->children.back(), head,
                                            spec_leaves, &inner);
     }
-    // `constexpr` / `inline` / `consteval` on the definition wrap it in a
-    // DeclModifierList (#1933: every such definition was skipped, at
-    // namespace scope and under a template head alike). The in-class
-    // declaration carries the specifiers that matter ([dcl.constexpr]/1
-    // makes every declaration of a constexpr function say so), so the
-    // wrapper is dropped with the slot and only the definition moves.
-    NodePtr* slot = &src;
-    if (src->kind == NodeKind::DeclModifierList) {
-        slot = nullptr;
-        for (auto& c : src->children) {
-            if (!c) continue;
-            if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::CtorDef
-                || c->kind == NodeKind::OutOfLineDtorDef
-                || c->kind == NodeKind::VarDecl) {
-                if (slot) return false;
-                slot = &c;
-            } else if (c->kind != NodeKind::TokenKw) {
-                return false;
-            }
-        }
-        if (!slot) return false;
-    }
+    NodePtr* const slot = definition_slot(src);
+    if (!slot) return false;
     Node& def = **slot;
     if (inner_head && def.kind != NodeKind::VarDecl
         && spec_leaves->count(specialized_function_leaf(def)) != 0) {
@@ -1562,21 +1587,9 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     }
 
     const bool is_ctor = def.kind == NodeKind::CtorDef;
-    if (def.kind != NodeKind::FuncDef && !is_ctor) return false;
+    if (!defines_function(def)) return false;
     DefLayout lay;
-    if (!def_layout(def.kind, lay)) return false;
-    if (def.children.size() <= lay.param_idx) return false;
-    if (!def.children[lay.name_idx]) return false;
-    if (is_ctor) {
-        // (Name, ParamList, [MemInitList], Block) — the optional
-        // mem-initializer list moves the body slot.
-        if (!def.children.back()
-            || !is_function_body(*def.children.back())) return false;
-    } else {
-        if (def.children.size() < 4 || !def.children[3]) return false;
-        if (!is_function_body(*def.children[3])) return false;
-    }
-
+    def_layout(def.kind, lay);
     Node& qn = *def.children[lay.name_idx];
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) return false;
     const Node* member = qn.children.back().get();
@@ -1801,7 +1814,7 @@ void process_decl_list(ChildList& decls,
         // first: leg (a) reaches here as a lone head over a `C::f`
         // definition, which the class-template path below would read as
         // a malformed one.
-        if (try_merge_member_template(decls, i, scope)) {
+        if (try_merge_member_template(decls, i, scope, spec_leaves)) {
             merged.push_back(i);
             continue;
         }
@@ -1969,7 +1982,9 @@ void collect_specialized_static_leaves(const Node& n,
         // #3227 — a function specialisation `member_specialization_of`
         // does not take: the primary's own definition must not hide that
         // it is missing.
-        if (d && n.children[1]->kind == NodeKind::TemplateDecl
+        // One of a constructor template (`template <> S::S(int) {…}`)
+        // neither (#1110).
+        if (d && (n.children[1]->kind == NodeKind::TemplateDecl || d->kind == NodeKind::CtorDef)
             && d->kind != NodeKind::VarDecl) {
             out.insert(specialized_function_leaf(*d));
             return;

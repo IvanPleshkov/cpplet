@@ -791,10 +791,7 @@ bool ctor_param_takes_pointer_as_bool(TypePtr param_t);
 // (definitions are merged), so the ladder counts none of them.
 bool ctor_is_declared_only(const Function* f);
 
-// The ONE spelling of the reason those Placeholders carry. An instance
-// of a constructor TEMPLATE defined out of line gets a different text
-// (#1110): it has no body because cpplet never binds that definition,
-// not because the program left it out.
+// The ONE spelling of the reason those Placeholders carry.
 std::string declared_only_ctor_reason(const Class* cls, const Function* ctor);
 
 // #1113 — a mem-initializer (delegating or base) whose pick is a DELETED

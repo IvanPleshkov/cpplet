@@ -1,0 +1,86 @@
+// A constructor template declared in the class and defined outside it
+// (#1110): the definition is put into the class like the one of any other
+// member template. Its instances had no body, and every object
+// initialized by one stopped the program. g++ and clang++: 42.
+int trace = 0;
+struct Part {
+    int k;
+    Part(int a) : k(a) { trace = trace * 10 + k; }
+    ~Part() { trace = trace * 10 + 9 - k; }
+};
+
+struct P {
+    int a;
+    template <class U> P(U u);
+    template <class U> P(U* u);
+    template <class U> P(U u, int more);
+    P(int, int, int);
+    template <class... U> P(char, int, int, U... u);
+};
+template <class U> P::P(U u) : a(u + 1) {}
+template <class V> P::P(V*) : a(sizeof(V)) {}
+template <class U> P::P(U u, int more) : a(u * more) {}
+P::P(int, int, int) : a(77) {}
+template <class... W> P::P(char, int, int, W... u) : a((0 + ... + u)) {}
+struct Q { int a; template <class U, class V = char> explicit Q(U u, int more = 3); };
+template <class U, class V> Q::Q(U u, int more) : a(u * more + sizeof(V)) {}
+struct H { P p{6}; };
+struct M { P p; M(int v) : p(v) {} };
+
+struct Parts {
+    Part x, y;
+    template <class U> Parts(U u);
+};
+template <class U> Parts::Parts(U u) : x(u), y(u + 1) { trace = trace * 10; if (u == 5) throw u; }
+
+struct K { template <class U> constexpr K(U u); int v; };
+template <class U> constexpr K::K(U u) : v(u + 2) {}
+
+namespace n {
+template <class T> struct C {
+    T v;
+    C(T, T);
+    template <class U> C(U u);
+    struct In { int v; template <class U> In(U u); };
+};
+}
+template <class T> n::C<T>::C(T a, T b) : v(a - b) {}
+template <class A> template <class B> n::C<A>::C(B u) : v(u + sizeof(A) + sizeof(B)) {}
+template <class A> template <class B> n::C<A>::In::In(B u) : v(u + sizeof(B)) {}
+
+struct Base { int v; template <class U> Base(U u); };
+template <class U> Base::Base(U u) : v(u + 1) {}
+struct Derived : Base { using Base::Base; };
+struct Delegate {
+    int v;
+    template <class U> Delegate(U u) : Delegate(u, 1) {}
+    template <class U> Delegate(U u, int k);
+};
+template <class U> Delegate::Delegate(U u, int k) : v(u + k) {}
+
+int main() {
+    H h;
+    M m(1);
+    P q = P(2);
+    if (h.p.a != 7 || m.p.a != 2 || q.a != 3) return 50;
+    P r(8, 2), s("x"), t(1, 1, 1), u('a', 1, 1, 4, 5);
+    if (r.a != 16 || s.a != 1 || t.a != 77 || u.a != 9) return 51;
+    if (Q(5).a != 16 || Q(5, 2).a != 11) return 57;
+
+    { Parts p(1); }
+    if (trace != 12078) return 52;
+    trace = 0;
+    try { Parts p(5); } catch (int) { trace = trace * 10; }
+    if (trace != 560340) return 53;
+
+    constexpr K k('\1');
+    static_assert(k.v == 3);
+    if (K(4L).v != 6) return 54;
+
+    n::C<int> c(1), d(9, 2);
+    n::C<long>::In e('\2');
+    if (c.v != 9 || d.v != 7 || e.v != 3) return 55;
+
+    if (Derived(4).v != 5 || Delegate(7).v != 8) return 56;
+    return 42;
+}
