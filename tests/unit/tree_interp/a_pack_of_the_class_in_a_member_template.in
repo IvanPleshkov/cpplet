@@ -1,0 +1,64 @@
+// `A... a` in a member of `S<int, char>` declares a parameter for each argument of the
+// class, also in a member template and in a member of a nested class ([temp.variadic]/5).
+template <class T> struct Id { using type = T; };
+
+template <class... A> struct S {
+    int n = 0;
+    S() = default;
+    template <class X> S(X x, A... a) : n(x + (a + ... + 0)) {}
+    template <class X> static int sum(X x, A... a) { return x + (a + ... + 0); }
+    template <class X> static int count(X, A&&... a) { return sizeof...(a) * 10 + sizeof(X); }
+    template <class X> int last(A... a, X x) const { return (a + ... + 0) * 10 + x; }
+    template <class F> static auto call(F f, A... a) -> decltype(f(a...)) { return f(a...); }
+    template <class F> int operator()(F f, const A&... a) const {
+        auto l = [&](int k) { return f(a...) + k; };
+        return l(1);
+    }
+    template <class... X> static int two(A... a, X... x) { return (a + ... + 0) * 10 + (x + ... + 0); }
+    template <class X> static int none(X x, typename Id<A>::type...) { return x + sizeof...(A); }
+    template <class X> static int same_name(X x, A... a) {
+        auto l = [](auto... a) { return sizeof...(a); };
+        int s = 0;
+        for (int a = 0; a < 3; ++a) s += a;
+        return l(1, 2, 3) * 100 + s * 10 + (a + ... + x);
+    }
+    template <class X> static int through(X x, A... a) { return sum(x, a...); }
+    template <class X> int later(X x, A... a);
+    template <class X> friend int near(S, X x, A... a) { return x + (a + ... + 0); }
+    template <class X> requires (sizeof(X) == 1) static int pick(X, A...) { return 1; }
+    template <class X> requires (sizeof(X) > 1) static int pick(X, A...) { return 2; }
+    struct N {
+        int s;
+        N(A... a) : s((a + ... + 0)) {}
+        static int f(A... a) { return (a * ... * 1); }
+        template <class X> int g(X x, A... a) { return s * x + f(a...); }
+    };
+};
+template <class... A> template <class X> int S<A...>::later(X x, A... a) { return x * (a + ... + 0); }
+
+template <class F> struct Sig;
+template <class R, class... A> struct Sig<R(A...)> {
+    R (*p)(A...);
+    template <class X> R with(X x, A... a) const { return p(a...) * x; }
+};
+int sub(int a, char b) { return a - b; }
+
+int main() {
+    if (S<int, char>::sum(1, 2, 3) != 6 || S<>::sum(4) != 4) return 50;
+    if (S<int, char>::count('x', 2, 3) != 21) return 51;
+    S<int, int> s(1, 2, 3);
+    if (s.n != 6 || s.last(1, 2, 3) != 33) return 52;
+    if (S<int, int>::call(sub, 5, 2) != 3 || s(sub, 5, 2) != 4) return 53;
+    if (S<int, int>::two(1, 2, 3, 4) != 37 || S<int, int>::two(1, 2) != 30) return 54;
+    if (S<int, char>::none(5, 1, 'a') != 7) return 55;
+    if (S<int, int>::same_name(1, 2, 3) != 336) return 56;
+    if (S<int, int>::through(1, 2, 3) != 6 || s.later(2, 3, 4) != 14 || near(s, 1, 2, 3) != 6) return 57;
+    if (S<int>::pick('a', 1) != 1 || S<int>::pick(1, 1) != 2) return 58;
+    S<int, int>::N n(2, 3);
+    if (n.s != 5 || n.f(2, 3) != 6 || n.g(10, 4, 5) != 70) return 59;
+    Sig<int(int, char)> g{sub};
+    if (g.with(3, 7, 2) != 15) return 60;
+    int (*p)(int, int, int) = S<int, int>::sum<int>;
+    if (p(1, 2, 3) != 6) return 61;
+    return 42;
+}

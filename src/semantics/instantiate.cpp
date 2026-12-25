@@ -12315,6 +12315,41 @@ namespace {
 bool* g_spec_pick_wait_out = nullptr;
 }  // namespace
 
+// Does an expansion in the member template `member` run over a pack of its own and
+// over a function parameter pack that `packs` has beside `outer`, as `f(a, x)...`?
+static bool expands_with_own_pack(const Node& member, const SubstitutionPackMap& packs,
+                                  const SubstitutionPackMap& outer) {
+    std::unordered_set<std::string_view> own;
+    const std::function<void(const Node&)> collect = [&](const Node& n) {
+        if (n.is_pack && (n.kind == NodeKind::ParamDecl || n.kind == NodeKind::TemplateTypeParam
+                          || n.kind == NodeKind::TemplateNonTypeParam
+                          || n.kind == NodeKind::TemplateTemplateParam))
+            for (const auto& c : n.children)
+                if (c && c->kind == NodeKind::NameRef) own.insert(c->text);
+        for (const auto& c : n.children)
+            if (c) collect(*c);
+    };
+    collect(member);
+    const std::function<bool(const Node&, bool, std::string_view&)> names =
+        [&](const Node& n, bool of_class, std::string_view& other) {
+            if (n.kind == NodeKind::NameRef && n.text != other
+                && (of_class ? packs.count(n.text) && !outer.count(n.text) : own.count(n.text) != 0)) {
+                other = n.text;
+                return true;
+            }
+            return std::any_of(n.children.begin(), n.children.end(),
+                               [&](const NodePtr& c) { return c && names(*c, of_class, other); });
+        };
+    const std::function<bool(const Node&)> mixed = [&](const Node& n) {
+        std::string_view name;
+        if ((n.kind == NodeKind::PackExpansion || n.kind == NodeKind::FoldExpr)
+            && names(n, true, name) && names(n, false, name)) return true;
+        return std::any_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return c && mixed(*c); });
+    };
+    return mixed(member);
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -13006,9 +13041,10 @@ Instance* materialize_one(const Node& template_decl,
     // body using effective_pack_mapping; the per-method PackExpansion
     // references in bodies have been pre-substituted inline by
     // walking each method with its own combined map.
-    if (local_body->kind == NodeKind::ClassDecl) {
+    // The members of a nested class (`struct N { void f(A... a); };`) the same.
+    const std::function<void(Node&)> expand_members = [&](Node& cls) {
         Node* class_body = nullptr;
-        for (auto& c : local_body->children) {
+        for (auto& c : cls.children) {
             if (c && c->kind == NodeKind::ClassBody) {
                 class_body = c.get();
                 break;
@@ -13017,6 +13053,10 @@ Instance* materialize_one(const Node& template_decl,
         if (class_body) {
             for (auto& member : class_body->children) {
                 if (!member) continue;
+                if (member->kind == NodeKind::ClassDecl) {
+                    expand_members(*member);
+                    continue;
+                }
                 // Find the inner fn-like node (peeling
                 // DeclModifierList without losing the wrapper).
                 Node* fn_node = member.get();
@@ -13032,6 +13072,14 @@ Instance* materialize_one(const Node& template_decl,
                             break;
                         }
                     }
+                }
+                // Of a member template too: `template <class X> int call(X, A... a)`
+                // of `S<int, char>` has a parameter for each argument of its class.
+                NodePtr member_template;
+                if (fn_node->kind == NodeKind::TemplateDecl) {
+                    member_template = deep_copy(*member);
+                    fn_node = const_cast<Node*>(template_wrapped_decl(*fn_node));
+                    if (!fn_node) continue;
                 }
                 const NodeKind k = fn_node->kind;
                 std::size_t params_idx = SIZE_MAX;
@@ -13057,6 +13105,10 @@ Instance* materialize_one(const Node& template_decl,
                 // rewrite to the fresh per-method names AND the
                 // wrapping modifiers (`virtual`, `constexpr`) stay
                 // attached.
+                if (member_template && expands_with_own_pack(*member, per_method, effective_pack_mapping)) {
+                    member = std::move(member_template);   // it waits for that pack
+                    continue;
+                }
                 if (per_method.size() > effective_pack_mapping.size()) {
                     SubstitutionResult pre =
                         substitute(*member, effective_mapping,
@@ -13067,7 +13119,8 @@ Instance* materialize_one(const Node& template_decl,
                 }
             }
         }
-    }
+    };
+    if (local_body->kind == NodeKind::ClassDecl) expand_members(*local_body);
 
     // Injected-class-name expansion: when materialising a class
     // template, bare NameRef references to the class itself inside
