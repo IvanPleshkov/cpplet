@@ -1,0 +1,40 @@
+// `new T(a, b)` in a requirement holds when an object of `T` can be initialized by `(a, b)`
+// ([expr.new]/27), and a scalar takes one initializer ([dcl.init]/16).
+#include <new>
+template <class T> T&& dv();
+struct Three { Three(int, int, int = 0); };
+struct Pair { int a, b; };
+struct Barred { Barred(int, int) = delete; Barred(int, double); Barred(int); };
+struct Closed { explicit Closed(int, int); private: Closed(int, int, int); };
+struct Any { template <class... U> Any(U...); };
+struct Same { template <class U> Same(U, U); };
+struct Owner { Owner(const Three&, const char*); };
+enum Color { red };
+template <class T, class A, class B> constexpr bool two = requires { new T(dv<A>(), dv<B>()); };
+template <class T, class A, class B> constexpr bool two_listed = requires { new T{dv<A>(), dv<B>()}; };
+template <class T, class A, class B, class C> constexpr bool three = requires { new T(dv<A>(), dv<B>(), dv<C>()); };
+template <class T> constexpr bool placed = requires { new (dv<void*>()) T(1, 2); };
+template <class T> constexpr bool literal = requires { new T(1, 2); };
+template <class T> constexpr bool nulls = requires { new T(nullptr, 1); };
+template <class T> int choice() {
+  if constexpr (requires { new T(1, 2); }) return 1;
+  else return 2;
+}
+int main() {
+  if (!two<Three, int, int> || !two_listed<Three, int, int> || !three<Three, int, int, int>) return 50;
+  if (two<Three, int, void*> || two_listed<Three, int, double> || three<Three, int, int, Pair>) return 51;
+  if (!two<Pair, int, int> || !two_listed<Pair, int, int>) return 52;
+  if (three<Pair, int, int, int> || two<Pair, int, void*> || two_listed<Pair, int, double>) return 53;
+  if (two<Barred, int, int> || two_listed<Barred, int, int>) return 54;
+  if (!two<Barred, int, double>) return 55;
+  if (!two<Closed, int, int> || !two_listed<Closed, int, int> || three<Closed, int, int, int>) return 56;
+  if (!two<Any, int, void*> || !three<Any, int, int, Pair>) return 57;
+  if (!two<Same, int, int> || two<Same, int, long>) return 58;
+  if (!two<Owner, Three, const char*> || two<Owner, int, const char*>) return 59;
+  if (two<int, int, int> || two_listed<int, int, int> || two<int*, int*, int> || two<Color, Color, Color>) return 60;
+  if (!placed<Three> || placed<Barred> || placed<int>) return 61;
+  if (!literal<Pair> || literal<Barred> || literal<Color>) return 62;
+  if (nulls<Three> || nulls<Pair> || !nulls<Any>) return 63;
+  if (choice<Three>() != 1 || choice<Barred>() != 2 || choice<int>() != 2) return 64;
+  return 42;
+}

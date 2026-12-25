@@ -1054,9 +1054,10 @@ private:
                         && semantics::class_lacks_default_init(target, st_, scope_, waits_));
             return !init && (to.is_const || element.is_const);   // [dcl.init.general]/7.4
         }
-        if (init->children.size() != 1 || !init->children[0]
-            || init->children[0]->is_pack || init->children[0]->kind == NodeKind::PackExpansion
-            || (init->children[0]->kind == NodeKind::InitList && to.kind != Kind::Class)) return false;
+        if (std::any_of(init->children.begin(), init->children.end(), [&](const NodePtr& c) {
+                return !c || c->is_pack || c->kind == NodeKind::PackExpansion
+                    || (c->kind == NodeKind::InitList && to.kind != Kind::Class); })) return false;
+        if (init->children.size() != 1 && to.kind != Kind::Class) return to.kind != Kind::Array;
         const Operand from = to.kind == Kind::Class ? Operand{} : operand(*init->children[0]);
         if (to.kind == Kind::Array)
             return init->children[0]->kind != NodeKind::StringLit
