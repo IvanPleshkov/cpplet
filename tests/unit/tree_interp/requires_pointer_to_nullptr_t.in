@@ -1,0 +1,35 @@
+// What a pointer points to can be `std::nullptr_t`: an object type like any other
+// ([basic.fundamental]/16), so the pointer is one that is read, moved and compared.
+using N = decltype(nullptr);
+template <class T> concept Read = requires (T* p) { *p; };
+template <class T> concept At = requires (T* p, int i) { p[i]; i[p]; };
+template <class T> concept Move = requires (T* p, int i) { p + i; i + p; p - i; p += i; ++p; p--; };
+template <class T> concept Between = requires (T* p, const T* q) { p - q; p == q; p < q; +p; };
+template <class T> concept Write = requires (T* p, T v) { *p = v; };
+template <class T> concept Copy = requires (T* p) { T(*p); new T(*p); delete p; static_cast<T&&>(*p); };
+template <class T> concept Array = requires (T (&a)[3]) { *a; a[1]; a + 1; a - a; };
+template <class T> concept Negate = requires (T* p) { -p; };
+template <class T> concept Sum = requires (T* p) { p + p; };
+template <class T> concept Member = requires (T* p) { p->a; };
+template <class T> concept Value = requires (T v) { *v; };
+template <class T> concept Step = requires (T v) { v + 1; };
+
+// `t` is converted by `explicit operator bool`, whatever else the class converts to.
+struct V { };
+struct A { explicit operator bool() const; operator int V::*() const; };
+struct B { operator int V::*() const; explicit operator bool() const; };
+struct C : A { };
+template <class T> concept ToBool = requires (T t) { static_cast<bool>(t); bool(t); !t; t ? 1 : 2; t && t; };
+
+int main() {
+    if (!Read<N> || !Read<N*> || !Read<int> || Read<void>) return 50;
+    if (!At<N> || !At<const N> || At<void>) return 51;
+    if (!Move<N> || !Move<N*> || Move<void>) return 52;
+    if (!Between<N> || !Between<int>) return 53;
+    if (!Write<N> || Write<const N> || !Write<N*>) return 54;
+    if (!Copy<N> || !Copy<int>) return 55;
+    if (!Array<N> || !Array<N*>) return 56;
+    if (Negate<N> || Sum<N> || Member<N> || Value<N> || Step<N>) return 57;
+    if (!ToBool<A> || !ToBool<B> || !ToBool<C>) return 58;
+    return 42;
+}

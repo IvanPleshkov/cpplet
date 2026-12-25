@@ -24,7 +24,7 @@
 
 namespace {
 
-enum class Kind { Unknown, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function };
+enum class Kind { Unknown, None, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function };
 
 // A type, its aliases followed and its references collapsed ([dcl.ref]/6).
 struct TypeView {
@@ -284,13 +284,25 @@ private:
         return public_functions(cls, {name, "~"});
     }
 
+    // The parser has read each operator function of the class and of its bases: `operator int V::*()`
+    // is left in pieces.
+    bool operators_read(const Declaration& cls) {
+        std::vector<const Declaration*> todo{&cls};
+        for (std::size_t i = 0; i < todo.size(); ++i) {
+            if (!todo[i] || todo.size() > 64 || class_has_unfolded_operator_member(todo[i])) return false;
+            for (const Declaration* base : concrete_member_bases(todo[i], st_, registry_)) todo.push_back(base);
+        }
+        return true;
+    }
+
     // Could the operand initialise an object or a reference of the type `target`, directly or
     // with `copy` as `=` does? No value when that is not known.
     std::optional<bool> initialises(const Node& target, const TypeView& to, const Operand& from, bool copy = false) {
         if (!from.type || to.kind == Kind::Unknown || from.view.kind == Kind::Unknown
             || (to.kind == Kind::Array && (from.view.kind == Kind::Array || from.view.kind == Kind::Class))
             || (to.kind == Kind::Class && !public_construction(*to.named))
-            || (from.view.kind == Kind::Class && !public_functions(*from.view.named, {"operator "})))
+            || (from.view.kind == Kind::Class
+                && (!public_functions(*from.view.named, {"operator "}) || !operators_read(*from.view.named))))
             return std::nullopt;
         // The object that the operand makes ([dcl.init.general]/16.6.1).
         if (to.kind == Kind::Class && from.prvalue && from.view.kind == Kind::Class && same_named(to, from.view))
@@ -637,18 +649,18 @@ private:
     static bool integral(const TypeView& t) { return number(t) && !t.floating; }
 
     // What the pointer that `t` is or becomes points to: `Unknown` with `known` false where
-    // that is not read, `t` no pointer at all where it is `Null`.
+    // that is not read, `t` no pointer at all where it is `None`.
     TypeView target_of(const TypeView& t) {
         if (t.kind == Kind::Function) return t;
         if (t.kind == Kind::Pointer || t.kind == Kind::Array) return under(t);
         TypeView none;
-        none.kind = Kind::Null;
+        none.kind = Kind::None;
         return none;
     }
     // A pointer that can be moved ([expr.add]/1).
     bool steps(const TypeView& t) {
         const Kind to = target_of(t).kind;
-        return to != Kind::Null && to != Kind::Void && to != Kind::Function;
+        return to != Kind::None && to != Kind::Void && to != Kind::Function;
     }
 
     // The composite type of two pointers, of two pointers to members or of one and a null pointer
@@ -675,8 +687,8 @@ private:
         if (t.kind == Kind::Unknown) return true;
         switch (use) {
         case Use::Dereference:
-            return target_of(t).kind != Kind::Null && target_of(t).kind != Kind::Void;
-        case Use::Plus: return number(t) || target_of(t).kind != Kind::Null;
+            return target_of(t).kind != Kind::None && target_of(t).kind != Kind::Void;
+        case Use::Plus: return number(t) || target_of(t).kind != Kind::None;
         case Use::Minus: return number(t);
         case Use::Complement: return integral(t);
         case Use::Step:
