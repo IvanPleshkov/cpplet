@@ -22,8 +22,8 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]× to fixpoint (`--max-overload-hops`, default 32; hitting it = error) |
 | **CB200** | (apply_ctad in the tree and in all instances · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)× to fixpoint (`--max-resolve-rounds`, default 8; hitting it = error) |
 | **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
-| **FINAL** | mark_dependent_names · fold_intrinsics · evaluate_if_constexpr (#876 — the INST-segment run cannot see instances the picker materialises during CHAIN/CB200, so a deduced-arg function template's `if constexpr` is folded only here) |
-| **LOWER** | lower_to_ir · load_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · fold_enum_constants_with_backend · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
+| **FINAL** | mark_dependent_names · fold_intrinsics · evaluate_if_constexpr (#876 — the INST-segment run cannot see instances the picker materialises during CHAIN/CB200, so a deduced-arg function template's `if constexpr` is folded only here) · validate_array_initializers · validate_member_types · validate_placeholders · validate_deduced_const_mutations |
+| **LOWER** | lower_to_ir · load_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · fold_enum_constants_with_backend · re-instantiate/lower/compile if folded) · validate_scalar_conversions (last of the checks, so that the lowering, which says more, reports first) · evaluate_static_asserts |
 | **RUN** | ProgramRunner::run |
 
 ### Error gates between segments (#299)
@@ -35,7 +35,7 @@ remaining pass:
 | After | Gate | Reached by |
 |---|---|---|
 | parse (per TU) | `has_fatal()` — #298 depth / #316 non-convergence | every mode |
-| **PRE** | `has_errors()` — the twelve `validate_*` passes | PRELUDE and below |
+| **PRE** | `has_errors()` — its `validate_*` passes | PRELUDE and below |
 | **CORO** | `has_errors()` — resolve / instantiate / coroutine lowering | FINAL + LOWER (`--dump-tree-ir`, `--execute`) |
 
 The gates sit *after* the mode's own early-stop, so `--dump-ast` and
