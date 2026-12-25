@@ -1,0 +1,59 @@
+// [expr.prim.req.general]/5, [temp.constr.atomic]/3: a requirement and a constraint that name what the
+// argument does not have are false; the class template that holds them has an instance all the same.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct Good {
+    using type = int;
+    static constexpr bool k = true;
+    int m;
+    template <class U> using re = U*;
+};
+struct Bad {};
+template <class T> concept Sized = sizeof(T) > 0;
+
+#define HOLDS(Name, ...) template <class T> struct Name { \
+    static constexpr bool holds = __VA_ARGS__; \
+    static constexpr bool fails = !(__VA_ARGS__); \
+    static bool asked() { return __VA_ARGS__; } \
+    int call(int) requires (__VA_ARGS__) { return 1; } \
+    int call(...) { return 0; } \
+    bool member = __VA_ARGS__; };
+HOLDS(Type, requires { typename T::type; })
+HOLDS(Value, requires { T::k; })
+HOLDS(Data, requires(T x) { x.m; })
+HOLDS(Nested, requires { requires T::k; })
+HOLDS(Alias, requires { typename T::template re<int>; })
+HOLDS(Size, requires { sizeof(typename T::type); })
+HOLDS(Parameter, requires(typename T::type x) { x; })
+HOLDS(Either, requires { typename T::type; } || __is_same(T, int))
+HOLDS(Compound, requires { { T::k } -> Sized; })
+HOLDS(Address, requires { &T::m; })
+template <class T> struct Head { template <class U> requires (T::k) int f(U) { return 1; } template <class U> int f(U) { return 0; } };
+template <class T> struct Base { using type = int; };
+template <class T> struct Inherits : Base<T> { static constexpr bool v = requires { typename T::type; } == requires { T::k; }; };
+
+#define ALL(C) C<int>::holds, C<int>::fails, C<int>::asked(), C<int>().call(0) == 1, C<int>().member, \
+    C<Good>::holds, C<Good>::fails, C<Good>::asked(), C<Good>().call(0) == 1, C<Good>().member, \
+    C<Bad>::holds, C<Bad>::fails, C<Bad>::asked(), C<Bad>().call(0) == 1, C<Bad>().member, \
+    C<char*>::holds, C<char*>::fails, C<char*>::asked(), C<char*>().call(0) == 1, C<char*>().member
+
+int main() {
+    row(50, "01000101110100001000", ALL(Type));
+    row(51, "01000101110100001000", ALL(Value));
+    row(52, "01000101110100001000", ALL(Data));
+    row(53, "01000101110100001000", ALL(Nested));
+    row(54, "01000101110100001000", ALL(Alias));
+    row(55, "01000101110100001000", ALL(Size));
+    row(56, "01000101110100001000", ALL(Parameter));
+    row(57, "10111101110100001000", ALL(Either));
+    row(58, "01000101110100001000", ALL(Compound));
+    row(59, "01000101110100001000", ALL(Address));
+    if (Head<int>().f(1) != 0 || Head<Good>().f(1) != 1 || Head<char*>().f(1) != 0) return 60;
+    if (!Inherits<int>::v || !Inherits<Good>::v || !Inherits<int&>::v) return 61;
+    return failed ? failed : 42;
+}

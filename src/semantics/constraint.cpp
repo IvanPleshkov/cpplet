@@ -1758,10 +1758,11 @@ bool names_misused_member(const Node& e, MemberUse use, SymbolTable& st, const S
 bool names_member_of_scalar(const Node& n, const SubstitutionMap& mapping) {
     // There the missing member is the answer (`!requires { V::b; }`).
     if (n.kind == NodeKind::RequiresExpr) return false;
-    if (n.kind == NodeKind::QualifiedName && n.children.size() >= 2 && n.children[0]
-        && n.children[0]->kind == NodeKind::NameRef) {
+    if (n.kind == NodeKind::QualifiedName && n.children.size() >= 2 && n.children[0]) {
         const auto it = mapping.find(n.children[0]->text);
-        const Node* arg = it == mapping.end() ? nullptr : ast_helpers::peel_cv(it->second);
+        const Node* arg = n.children[0]->kind != NodeKind::NameRef   // in the body of an instance
+            ? ast_helpers::peel_cv(n.children[0].get())
+            : it == mapping.end() ? nullptr : ast_helpers::peel_cv(it->second);
         if (arg && (arg->kind == NodeKind::PointerType || arg->kind == NodeKind::ReferenceType
                     || arg->kind == NodeKind::ArrayType || arg->kind == NodeKind::FunctionType
                     || arg->kind == NodeKind::MemberPointerType

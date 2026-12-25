@@ -803,7 +803,10 @@ NodePtr walk(const Node& subtree,
         const bool deferred_slot =
             is_function_body_slot(subtree.kind, c.kind)
             || c.kind == NodeKind::NoexceptSpec // [temp.inst]: instantiate on use
-            || c.kind == NodeKind::RequiresExpr // [expr.prim.req.general]/5: it is false then
+            // What a constraint or a requirement makes of `T` is its value, false where it names
+            // nothing ([temp.constr.atomic]/3, [expr.prim.req.general]/5), in a class too.
+            || c.kind == NodeKind::RequiresClause || c.kind == NodeKind::RequiresExpr
+            || subtree.kind == NodeKind::RequiresExpr
             || (subtree.kind == NodeKind::VarDecl
                 && subtree.is_out_of_line_static_def && i == 2);
         bool& child_ok = deferred_slot ? body_ok : ok;
