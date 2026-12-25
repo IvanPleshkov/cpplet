@@ -3845,7 +3845,6 @@ void spill_structured_binding(SymbolTable& st, Node& sbd, Scope* search_root,
                                          + std::to_string(local_counter++));
         if (!add_awaiter_field(st, frame_body, member_type.get(), fld, sbd)) return;
         Node& member = *frame_body->children.back();
-        member.is_init_assign = true;
         if (frame_scope)
             st.make_declaration(fld, DeclKind::Variable, frame_scope, &member)->location =
                 sbd.start_loc;
@@ -4067,12 +4066,6 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
                                  fld, c)) {
             continue;
         }
-        // The member is constructed by this declaration (in place, every
-        // time it is reached), never by the frame's default constructor
-        // (ast.h `is_init_assign` on a frame member VarDecl, ir `Field::
-        // constructed_by_owner`).
-        if (!frame_body->children.empty() && frame_body->children.back())
-            frame_body->children.back()->is_init_assign = true;
         // The member is declared in the frame class's scope too: the
         // `__frame->field` every use of the local becomes is then a
         // member access the lowering can type (`infer_type`) — an
@@ -5254,6 +5247,9 @@ std::string_view owner_class_of(const Scope* func_scope) {
 // Add an `<awaiter_type> <field_name>;` VarDecl to the frame
 // class's ClassBody. Returns true on success. The field's name is
 // stored interned so the synth NameRef's string_view stays valid.
+// The member is constructed by the store that reaches it, in place and every
+// time, never by the frame's default constructor (ast.h `is_init_assign` on a
+// frame member VarDecl, ir `Field::constructed_by_owner`).
 bool add_awaiter_field(SymbolTable& st, Node* body, const Node* awaiter_type,
                          std::string_view field_name, const Node& src) {
     if (!body || !awaiter_type) return false;
@@ -5268,6 +5264,7 @@ bool add_awaiter_field(SymbolTable& st, Node* body, const Node* awaiter_type,
     nm->start_loc = src.start_loc;
     nm->end_loc = src.end_loc;
     vd->children.push_back(std::move(nm));
+    vd->is_init_assign = true;
     body->children.push_back(std::move(vd));
     return true;
 }
