@@ -826,8 +826,12 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
             unsupported(&n, "an immediate invocation whose value is no number");
     }
     // (An operation the front end itself calls has no parameters declared.)
-    for (std::size_t i = 0; i < n.children.size(); ++i)
+    const bool right_first = n.right_operand_first && f.params.size() == 2;
+    for (std::size_t k = 0; k < n.children.size(); ++k) {
+        const std::size_t i = right_first ? 1 - k : k;
         extra(i < f.params.size() ? f.params[i]->type : f.is_intrinsic_stub ? strip_ref(child(n, i).type) : nullptr, child(n, i));
+    }
+    if (right_first) std::swap(args.end()[-1], args.end()[-2]);
     // (`x++` calls `operator++(T&, int)` without its second argument)
     for (std::size_t i = n.children.size(); i < f.params.size(); ++i) {
         const Ty t = mb_.scalar(f.params[i]->type);

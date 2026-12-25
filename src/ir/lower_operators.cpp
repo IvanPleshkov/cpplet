@@ -1580,6 +1580,31 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
 }
 
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
+    if (!rules::is_assign_punct(n.punct_id) || n.is_init_assign || n.is_named_assign)
+        return lower_binary_operands(n);
+    const std::size_t before = registered_temps();
+    IrNodePtr e = lower_binary_operands(n);
+    if (e) sequence_right_operand_first(*e, n, before);
+    return e;
+}
+
+void Lowerer::sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before) {
+    IrNode* at = &e;
+    while (at->children.size() == 1 && at->children[0] && at->kind != IrKind::Call
+           && at->kind != IrKind::VirtualCall)
+        at = at->children[0].get();
+    // A built-in `a += b` is a block that holds `b`, then the place of `a`.
+    if (at->kind == IrKind::ExprBlock) { order_temps_by_element(before, at->children); return; }
+    if (at->children.size() != 2 || !at->children[0] || !at->children[1] || at->ast_back != &n) return;
+    if (at->kind == IrKind::Call || at->kind == IrKind::VirtualCall)
+        at->right_operand_first = at->callee && at->callee->name.find("operator") != std::string_view::npos;
+    if (!ir::evaluates_right_first(*at)) return;
+    std::swap(at->children[0], at->children[1]);
+    order_temps_by_element(before, at->children);
+    std::swap(at->children[0], at->children[1]);
+}
+
+IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     if (n.is_init_assign)
         if (IrNodePtr r = lower_init_store(n)) return r;
     if (rules::is_assign_punct(n.punct_id) && !n.children.empty() && n.children[0])
@@ -2406,6 +2431,10 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                          || t->kind == TypeKind::Float);
         };
         const bool arith_operands = is_arith(elem_t) && is_arith(rhs_t);
+        // `p += n` keeps its shape where the order of the operands does not show.
+        const bool holds_rhs = arith_operands
+            || (elem_t && elem_t->kind == TypeKind::Pointer && is_arith(rhs_t)
+                && !(ir::result_lend::pure_place(*lhs_lv) && ir::result_lend::pure_place(*rhs)));
         // [expr.ass]/7 + [expr.arith.conv]: `E1 op= E2` is `E1 = E1 op
         // E2`, so the operation runs in the operands' COMMON type (the
         // floating one, the wider of two floating types, the usual
@@ -2494,10 +2523,10 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // the right operand sequenced before the left, so a side effect
         // in E2 must land before E1's lvalue is computed).
         Variable* rhs_var = nullptr;
-        if (arith_operands) {
+        if (holds_rhs) {
             // The once-evaluated right operand of a compound
-            // assignment on arithmetic operands: a scalar scratch
-            // slot, not an owned object (#1050 B8).
+            // assignment: a scalar scratch slot, not an owned
+            // object (#1050 B8).
             rhs_var = mint_temp(
                 rhs_t, n, SlotPolicy::ConsumerOwns,
                 TempSpec{"__cr_", /*numbered=*/true, /*is_temp=*/false});

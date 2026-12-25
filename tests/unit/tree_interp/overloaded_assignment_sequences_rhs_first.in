@@ -1,0 +1,137 @@
+// [over.match.oper]/2, [expr.ass]/1: the operands of an overloaded `a = b` and `a += b` are
+// evaluated in the order of the built-in operator, the right one first. Written as a call of the
+// function the object comes first, and the operands of the other operators keep their order.
+#include <map>
+#include <string>
+#include <vector>
+
+int lg[32], n = 0;
+void put(int v) { if (n < 32) lg[n++] = v; }
+template <int N> bool is(const int (&l)[N]) {
+    bool same = n == N;
+    for (int i = 0; i < N; ++i) same = same && i < n && lg[i] == l[i];
+    n = 0;
+    return same;
+}
+template <class T> T& l(T& x) { put(1); return x; }
+template <class T> T r(T x) { put(2); return x; }
+template <class T> T& r2(T& x) { put(3); return x; }
+
+struct M {
+    int v = 0;
+    M& operator=(const M& o) { v = o.v; put(10); return *this; }
+    M& operator=(int k) { v = k; put(11); return *this; }
+    M& operator+=(const M& o) { v += o.v; put(12); return *this; }
+    M& operator<<=(M o) { v <<= o.v; put(13); return *this; }
+    M& operator<<(const M&) { put(14); return *this; }
+    M& operator[](int) { put(15); return *this; }
+    bool operator==(const M&) const { put(16); return true; }
+    bool operator<=(const M&) const { put(17); return true; }
+    M(int v = 0) : v(v) {}
+    M(const M&) = default;
+};
+struct F { int v; };
+F& operator-=(F& a, const F& b) { a.v -= b.v; put(20); return a; }
+struct T {
+    template <class U> T& operator=(const U&) { put(21); return *this; }
+    template <class U> T& operator|=(U&&) { put(22); return *this; }
+};
+struct V {
+    virtual V& operator+=(const M&) { put(30); return *this; }
+    virtual V& operator-=(M) { put(31); return *this; }
+};
+struct W : V {
+    W& operator+=(const M&) override { put(32); return *this; }
+    W& operator-=(M m) override { put(33 + m.v); return *this; }
+};
+struct Implicit { M m; int k = 0; };
+struct Plain { int k[3]; };
+
+// The temporaries of the right operand are made first and end last.
+struct S {
+    int k;
+    S(int k) : k(k) { put(k); }
+    ~S() { put(-k); }
+};
+struct O {
+    O& operator=(const S&) { put(50); return *this; }
+    O& operator+=(const S&) { put(51); return *this; }
+};
+O& with(O& o, const S&) { return o; }
+
+template <class A> bool in_a_template(A& a) {
+    l(a) = r2(a);
+    l(a) += r(A(1));
+    return true;
+}
+
+int main() {
+    M m, k;
+    l(m) = r(M(4));
+    if (!is({2, 1, 10}) || m.v != 4) return 50;
+    l(m) = r(5);
+    if (!is({2, 1, 11}) || m.v != 5) return 51;
+    l(m) += r2(k);
+    if (!is({3, 1, 12})) return 52;
+    l(m) <<= r(M(1));
+    if (!is({2, 1, 13}) || m.v != 10) return 53;
+    F f{9};
+    l(f) -= r(F{2});
+    if (!is({2, 1, 20}) || f.v != 7) return 54;
+    T t;
+    l(t) = r(1);
+    if (!is({2, 1, 21})) return 55;
+    l(t) |= r(1);
+    if (!is({2, 1, 22})) return 56;
+    W w;
+    V& v = w;
+    l(v) += r(M(1));
+    if (!is({2, 1, 32})) return 57;
+    l(v) -= r(M(4));
+    if (!is({2, 1, 37})) return 58;
+    Implicit a, b;
+    l(a) = r2(b);
+    if (!is({3, 1, 10})) return 59;
+    Plain p{}, q{{1, 2, 3}};
+    l(p) = r(q);
+    if (!is({2, 1}) || p.k[2] != 3) return 60;
+    l(m) = l(k) = r(M(3));
+    if (!is({2, 1, 10, 1, 10}) || m.v != 3) return 61;
+    l(m)[r(1)] = r2(k);
+    if (!is({3, 1, 2, 15, 10})) return 62;
+    if (!in_a_template(m) || !is({3, 1, 10, 2, 1, 12})) return 63;
+
+    l(m) << r(M(1));
+    if (!is({1, 2, 14})) return 64;
+    l(m).operator=(r(M(1)));
+    if (!is({1, 2, 10})) return 65;
+    l(v).operator+=(r(M(1)));
+    if (!is({1, 2, 32})) return 66;
+
+    O o;
+    with(o, S(5)) = S(6);
+    if (!is({6, 5, 50, -5, -6})) return 67;
+    (o += S(5)) += S(6);
+    if (!is({6, 5, 51, 51, -5, -6})) return 68;
+
+    std::map<int, std::string> names;
+    names[7] = std::to_string(names.size());
+    if (names[7] != "0") return 69;
+    std::vector<std::string> list{"a", "b", "c"};
+    int i = 0;
+    list[i++] = list[i + 1];
+    if (list[0] != "b" || i != 1) return 70;
+    list[i++] += std::to_string(i);
+    if (list[1] != "b1") return 71;
+
+    // The built-in operator with a pointer on the left.
+    int cells[9];
+    int* x = cells;
+    l(x) += r(4);
+    if (!is({2, 1}) || x != cells + 4) return 72;
+    (l(x) -= r(1)) -= r2(i);
+    if (!is({3, 2, 1}) || x != cells + 1) return 73;
+    x += (x = cells + 2, 3);
+    if (x != cells + 5) return 74;
+    return 42;
+}

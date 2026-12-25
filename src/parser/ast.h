@@ -1494,6 +1494,9 @@ struct NodePayload {
     // constructor (ir `Field::constructed_by_owner`, class members only).
     // On the operand of the ramp's `return`: the local IS the result.
     bool is_init_assign = false;
+    // On a `BinaryOp =` that was written `x.operator=(y)`: `x` is evaluated
+    // before `y`, as in any call.
+    bool is_named_assign = false;
     // #2095 — set on an `ExprStmt` lower_coroutines.cpp synthesizes where a
     // coroutine local's LIFETIME ENDS (the end of its block, a `break` /
     // `continue` leaving it, a `co_return`): its one child names the

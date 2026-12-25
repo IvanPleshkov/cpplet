@@ -1,5 +1,6 @@
 #include "ir/object_init.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -180,6 +181,12 @@ BlockOrder block_order(const IrNode& block) {
     return bo;
 }
 
+bool evaluates_right_first(const IrNode& n) {
+    return n.children.size() == 2
+        && (n.right_operand_first
+            || (n.kind == IrKind::Assign && n.trivial_bitwise != 3));   // (3: a placement `new`)
+}
+
 std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n) {
     std::unordered_map<const Variable*, MadeAt> made;
     std::unordered_map<const Variable*, std::uint32_t> whole;
@@ -193,8 +200,11 @@ std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n) {
         if (at->ctor_progress_whole && at->ctor_progress_var) whole.emplace(at->ctor_progress_var, rank++);
         if (at->var_ref && (at->kind == IrKind::VarDecl || at->kind == IrKind::Materialize || at->kind == IrKind::Construct)
             && made.emplace(at->var_ref, MadeAt{rank, rank}).second) ++rank;
+        const std::size_t first = todo.size();
         for (const auto& c : at->children)
             if (c) todo.push_back(c.get());
+        if (evaluates_right_first(*at))
+            std::reverse(todo.begin() + static_cast<std::ptrdiff_t>(first), todo.end());
     }
     for (const auto& [v, r] : whole)
         if (const auto it = made.find(v); it != made.end()) it->second.whole = r;

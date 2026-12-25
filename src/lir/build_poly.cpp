@@ -474,9 +474,12 @@ Val FunctionBuilder::virtual_call(const IrNode& n, const Place* built_at) {
     if (slot < 0 || !f.owning_class) unsupported(&n, "a virtual call of a function without a vtable slot");
     std::vector<Reg> args{kNoReg};
     result_argument(f.return_type, args, built_at, n);
+    const bool right_first = n.right_operand_first && n.children[1] && f.params.size() == 2;
+    const Reg right = right_first ? argument(*n.children[1], f.params[1]->type) : kNoReg;
     const Reg self = argument(*n.children[0], f.params[0]->type);
     args.push_back(self);
-    for (std::size_t i = 1; i < n.children.size(); ++i) {
+    if (right_first) args.push_back(right);
+    for (std::size_t i = right_first ? 2 : 1; i < n.children.size(); ++i) {
         if (!n.children[i]) unsupported(&n, "a node with a missing operand");
         if (i < f.params.size()) args.push_back(argument(*n.children[i], f.params[i]->type));
         else discard(*n.children[i]);

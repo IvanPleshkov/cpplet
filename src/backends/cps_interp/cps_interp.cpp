@@ -8762,7 +8762,10 @@ private:
                                                     ? reg_.type : e.fn->params[0]->type,
                                                 at);
                         push_return_adjustment(e, vn.type);
-                        if (construct_arg_count(vn) <= 1) {
+                        if (vn.right_operand_first) {   // it is there already
+                            if (!result_lends_.empty()) arm_result_lend(vn);
+                            enter_function(*e.fn, {this_v, c.held});
+                        } else if (construct_arg_count(vn) <= 1) {
                             if (!result_lends_.empty()) arm_result_lend(vn);
                             enter_function(*e.fn, {this_v});
                         } else {
@@ -8777,6 +8780,11 @@ private:
                     boom("virtual-call: null receiver");
                 }
                 case Ctrl::KVCallArg: {
+                    if (!c.callee) {   // `right_operand_first`: now the object
+                        Ctrl k = mk(Ctrl::KVCallThis); k.node = c.node; k.held = reg_;
+                        push(std::move(k)); push_node(Ctrl::EvalRV, c.node->children[0].get());
+                        break;
+                    }
                     c.args.push_back(reg_);
                     if (c.idx + 1 < construct_arg_count(*c.node)) {
                         Ctrl k = mk(Ctrl::KVCallArg); k.node = c.node;
@@ -9969,7 +9977,7 @@ private:
             if (pm) k.held.payload = *pm;
             k.idx = 0; k.args = std::move(seed);
         }
-        push_node(Ctrl::EvalRV, arg_node(n, 0));
+        push_node(Ctrl::EvalRV, arg_node(n, n.right_operand_first ? 1 : 0));
     }
 
     void kont_call_arg(Ctrl& c) {   // the trampoline's popped entry
@@ -10018,8 +10026,9 @@ private:
             const IrNode* call = c.node;
             c.idx = next;
             push(std::move(c));
-            push_node(Ctrl::EvalRV, arg_node(*call, next));
+            push_node(Ctrl::EvalRV, arg_node(*call, call->right_operand_first ? 0 : next));
         } else {
+            if (c.node->right_operand_first) std::swap(c.args.end()[-1], c.args.end()[-2]);
             // #2300 T7d-1 — a call through a pointer to member function no
             // longer re-resolves here by name (#611): a virtual function's
             // pointer is the Virtual form, resolved through the vtable once
@@ -11027,6 +11036,11 @@ private:
             case IrKind::VirtualCall: {
                 if (!n.callee) boom("virtual-call with null static callee");
                 if (n.children.empty()) boom("virtual-call missing this");
+                if (n.right_operand_first) {
+                    Ctrl k = mk(Ctrl::KVCallArg); k.node = &n; k.callee = nullptr;
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get());
+                    return;
+                }
                 Ctrl k = mk(Ctrl::KVCallThis); k.node = &n;
                 push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                 return;

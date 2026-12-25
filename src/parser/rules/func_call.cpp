@@ -98,6 +98,7 @@ NodePtr assignment_of_named_assign_call(NodePtr& callee, NodePtr& args) {
     }
     auto rep = fresh(NodeKind::BinaryOp, *lhs, *args);
     rep->punct_id = PunctuatorId::Assign;
+    rep->is_named_assign = true;
     rep->children.push_back(std::move(lhs));
     rep->children.push_back(std::move(args->children[0]));
     return rep;

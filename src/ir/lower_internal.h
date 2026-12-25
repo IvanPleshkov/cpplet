@@ -4372,6 +4372,11 @@ private:
     Function* prefer_definition_over_declaration(Function* target);
 
     IrNodePtr lower_binary_op(const Node& n);
+    IrNodePtr lower_binary_operands(const Node& n);
+    // The right operand of the assignment `e`, lowered from `n`, is evaluated
+    // first: marks the call of an overloaded operator, and gives the temporaries
+    // registered since `before` that order.
+    void sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before);
     // #2095 / #2505 — a `BinaryOp =` a desugaring synthesized from an
     // INITIALIZATION (ast.h `is_init_assign`: lower_coroutines.cpp's
     // frame stores) is lowered as the initialization it is, never through

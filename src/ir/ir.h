@@ -1417,6 +1417,10 @@ struct IrNodePayload {
     // statement builds whole (the arms of a conditional,
     // `Lowerer::yield_conditional_slot`): nothing is initialised here.
     bool bare_storage = false;
+    // On a `Call` / `VirtualCall` of two operands: an overloaded assignment
+    // operator written as an operator, `a = b`, `a += b`. The right operand is
+    // sequenced before the left one ([over.match.oper]/2, [expr.ass]/1).
+    bool right_operand_first = false;
     // [except.ctor]/2 (#696) — construction-progress tracking for
     // block-scope objects. A constructor-call STATEMENT carries
     // `(ctor_progress_var, ctor_progress_index)` with

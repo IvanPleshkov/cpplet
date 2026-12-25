@@ -77,29 +77,14 @@ bool is_class_object(TypePtr t) {
     return t && t->kind == TypeKind::Struct && t->class_def;
 }
 
-// [expr.ass]/1, [over.match.oper]/2 — `a = b`, `a += b`: the right operand is
-// sequenced before the left one, an overloaded operator's included; written
-// as a call (`a.operator=(b)`) the object comes first, as in any call.
-bool is_assignment_operator_call(const IrNode& n) {
-    if ((n.kind != IrKind::Call && n.kind != IrKind::VirtualCall) || !n.callee
-        || n.children.size() != 2 || !n.ast_back || n.ast_back->kind != NodeKind::BinaryOp)
-        return false;
-    const std::string_view name = n.callee->name;
-    return has_prefix(name, "operator") && name.back() == '=' && name != "operator=="
-           && name != "operator!=" && name != "operator<=" && name != "operator>=";
-}
-
 // The order in which the children of `n` are evaluated.
 std::vector<std::size_t> evaluation_order(const IrNode& n) {
     std::vector<std::size_t> order;
     const std::size_t k = n.children.size();
-    if (k == 2 && (n.kind == IrKind::Assign || is_assignment_operator_call(n))) {
-        order.push_back(1);
-        order.push_back(0);
-        return order;
-    }
     for (std::size_t i = 0; i < k; ++i) order.push_back(i);
-    if (n.kind == IrKind::Subscript && n.bool_value) std::reverse(order.begin(), order.end());
+    if (evaluates_right_first(n) || (n.kind == IrKind::Assign && k == 2)
+        || (n.kind == IrKind::Subscript && n.bool_value))
+        std::reverse(order.begin(), order.end());
     return order;
 }
 
@@ -1565,8 +1550,6 @@ struct Lowerer::SuspendSplitter {
             hoist(c);
             if (k < last) save(c, is_place_slot(*n, order[k], false));
         }
-        // What is left is evaluated from left to right.
-        if (is_assignment_operator_call(*n) && last == 0) save(n->children[1], false);
     }
 };
 

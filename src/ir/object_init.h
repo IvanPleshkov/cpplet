@@ -80,6 +80,9 @@ struct BlockOrder {
     std::unordered_map<const Variable*, std::uint32_t> decls;
 };
 BlockOrder block_order(const IrNode& block);
+// Is the second of the two operands of `n` evaluated first ([expr.ass]/1)?
+bool evaluates_right_first(const IrNode& n);
+
 // The variables built within `n`, an initializer: its temporaries and the
 // arrays of its lists, each with its rank in the reverse of the order in which
 // they are made (0: the last). An array that is whole counts from its last
