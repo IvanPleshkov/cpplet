@@ -4038,13 +4038,19 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
             // refbind S4 — a fundamental type and a class are never
             // reference-related ([dcl.init.ref]/4: neither is the other
             // nor a base of it). Only the referent conversion — a
-            // user-defined one, into a temporary — can join them.
+            // user-defined one, into a temporary — can join them. Nor
+            // are a pointer or an enumeration and a class.
             auto fundamental = [](const Node* n) {
                 return n->kind == NodeKind::BuiltinType
                     && n->keyword_id != KeywordId::Auto
                     && n->keyword_id != KeywordId::Decltype;
             };
+            const bool to_class = yc && yc->ast_node && yc->ast_node->kind == NodeKind::ClassDecl;
             if (fundamental(x) && yc) return Rel::Unrelated;
+            if (to_class
+                && (x->kind == NodeKind::PointerType || x->kind == NodeKind::MemberPointerType
+                    || enum_decl_of_type_node(x, false, st, scope)))
+                return Rel::Unrelated;
             if (fundamental(y) && xc) return Rel::Unrelated;
         }
         if (inner >= kRankUserConversion) return Rel::Unrelated;

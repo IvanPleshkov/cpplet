@@ -1,0 +1,38 @@
+// [dcl.init.ref]/5.4: `C&&` from an lvalue `const char* const`: the two types are not related, so
+// a temporary is made by a constructor of `C`, and the `const` of the pointer says nothing.
+template <class T> T&& dv() noexcept;
+enum E { e0 };
+struct S { int a; };
+struct Str { Str(const char*); };
+struct Bool { Bool(const bool&&); };
+struct Plain { Plain(bool); };
+struct Num { Num(long); };
+struct Mem { Mem(int S::*); };
+struct En { En(E); };
+void s(Str&&);
+void b(Bool&&);
+void p(Plain&&, int);
+void n(Num&&);
+void m(Mem&&);
+void e(En&&);
+template <class T> concept ToStr = requires { s(dv<T>()); };
+template <class T> concept ToBool = requires(const T& a) { b(a); };
+template <class T> concept ToPlain = requires(T a) { p(a, 1); };
+template <class T> concept ToNum = requires { n(dv<T>()); };
+template <class T> concept ToMem = requires { m(dv<T>()); };
+template <class T> concept ToEn = requires { e(dv<T>()); };
+
+int f(Bool&&) { return 1; }
+Bool::Bool(const bool&&) {}
+
+int main() {
+    if (!ToStr<char*> || !ToStr<char* const> || !ToStr<char* const&> || !ToStr<const char* const&>) return 50;
+    if (ToStr<int* const&> || ToStr<const int&> || ToStr<void* const&>) return 51;
+    if (!ToBool<const char*> || !ToBool<int*> || !ToBool<int> || !ToBool<int S::*>) return 52;
+    if (!ToPlain<const char* const> || !ToPlain<int S::*>) return 53;
+    if (!ToNum<const int&> || ToNum<char* const&>) return 54;
+    if (!ToMem<int S::* const&> || ToMem<char* const&>) return 55;
+    if (!ToEn<const E&> || ToEn<const int&> || ToEn<char* const&>) return 56;
+    const char* const text = "x";
+    return f(text) == 1 ? 42 : 57;
+}
