@@ -1998,6 +1998,10 @@ private:
     TypePtr reflection_info_type();
     // An enumerator value's IR type (its enum's storage; lower_expr.cpp).
     TypePtr enumerator_type(const Declaration& d, std::int64_t value);
+    // The enumerator `d` as a value at `src`, whichever way it is named
+    // (`v`, `S::v`, `x.v`). No value (an initialiser that does not fold)
+    // is a Placeholder, never a 0 (#1607).
+    IrNodePtr enumerator_constant(const Declaration& d, const Node& src);
     // #2300 T3 / #2314 — the IR type of an enumeration (`ed` its
     // EnumDecl): its STORAGE kind (`semantics::enum_underlying_type`, the
     // target ABI's choice for one with no fixed type), decorated with its

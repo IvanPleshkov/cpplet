@@ -3412,6 +3412,10 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     }
     const std::string_view nm = name_of(name_slot, st);
     if (nm.empty()) return;
+    if (parent && parent->kind == ScopeKind::Class) {
+        const Node* t = ast_helpers::peel_cv(vd.children[0].get());
+        if (t && t->kind == NodeKind::ArrayType) st.member_array_names.insert(nm);
+    }
 
     // #956 — `extern T g;` and the matching `T g = …;` declare ONE
     // entity ([basic.def]/1, [basic.link]/6). Registering a second
@@ -6100,6 +6104,9 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                 auto it = src->by_name.find(en);
                 if (it == src->by_name.end()) continue;
                 auto& dst = current->by_name[en];
+                if (current->kind == ScopeKind::Class) {
+                    st.member_enumerator_names.insert(en);
+                }
                 for (Declaration* e : it->second) {
                     if (e->kind != DeclKind::Enumerator) continue;
                     if (e->ast_node != c.get()) continue;
@@ -6938,6 +6945,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 d->location = e.start_loc;
                 d->enum_decl_node = &node;
                 d->enum_type_decl = enum_type_decl;
+                if (enumerator_scope == decl_scope && decl_scope->kind == ScopeKind::Class) {
+                    st.member_enumerator_names.insert(en);
+                }
                 // #1837 — under `--program` an enumerator is declared
                 // only where its enum DEFINITION is: an enumerator
                 // cannot be redeclared, so unless the merger folded

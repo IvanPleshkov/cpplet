@@ -1,0 +1,63 @@
+// [expr.ref]/6.5: `x.e`, where `e` is an enumerator of the class of `x`, is
+// that enumerator, a prvalue; the object is evaluated.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+struct B {
+    enum { v = 7 };
+    enum E { w = 3 };
+    enum class S : unsigned char { a = 4 };
+    using enum S;
+    E k = w;
+};
+int n = 0;
+struct D : B {
+    int v2 = 1;
+    int f() { return this->v; }
+    int g() const { return (*this).v + this->B::v; }
+};
+D& get() { ++n; static D d; return d; }
+D make() { ++n; return {}; }
+int operator,(const D&, B::E) { return 99; }
+int h(B::E&&) { return 1; }
+int h(const B::E&) { return 2; }
+int pick(int) { return 1; }
+int pick(B::S) { return 2; }
+template <class T> int through(T& t) { auto u = t; return u.v + (u.k == u.w); }
+template <int> struct In {};
+template <class T> struct Ke { enum { v = 5 }; };
+template <class T> struct Tm { enum { v = sizeof(T) + 1 }; };
+template <class T> struct Dt : Tm<T> { int f() { return this->v; } };
+template <int N> struct Num { static constexpr int k = N; };
+struct Ptr { D d; D* operator->() { return &d; } };
+struct Hide : B { int v = 20; };
+// A member initializer is a list of arguments: one here, not two.
+struct Vt { template <int N> static constexpr int v = N; };
+struct Init { int m, k; Init() : m(B().v), k(Vt().v<6>) {} };
+int two(int a, int b) { return a * 10 + b; }
+
+int main() {
+    D d; D* p = &d; const D c{};
+    if (d.v != 7 || p->v != 7 || c.v != 7) return 50;
+    if (d.f() != 7 || d.g() != 14) return 51;
+    if (get().v != 7 || n != 1) return 52;
+    if (make().w != 3 || n != 2) return 53;
+    if (h(d.w) != 1) return 54;
+    if (pick(d.a) != 2 || sizeof(d.a) != 1) return 55;
+    if (!Same<decltype(d.w), B::E> || !Same<decltype((p->a)), B::S>) return 56;
+    if (through(d) != 8) return 57;
+    if (Tm<int>{}.v != sizeof(int) + 1 || Ke<In<1>>{}.v != 5) return 58;
+    Dt<char> t;
+    if (t.f() != 2 || t.v != 2) return 59;
+    if (Num<D{}.v>::k != 7) return 60;
+    Ptr q;
+    if (q->v != 7) return 61;
+    Hide o;
+    if (o.v != 20 || o.B::v != 7) return 62;
+    auto l = [d](auto x) { return d.v + x.v; };
+    if (l(c) != 14) return 63;
+    const auto& r = d.w; auto s = d.w;
+    if (r != B::w || s != B::w) return 64;
+    Init i;
+    if (i.m != 7 || i.k != 6 || two(B().v, B{}.w) != 73) return 66;
+    switch (d.k) { case D{}.w: return 42; default: return 65; }
+}

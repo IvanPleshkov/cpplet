@@ -1,0 +1,41 @@
+// #2565: `a->m` of an array is `(*a).m` ([expr.ref]/2), with the cv of the
+// elements.
+struct S {
+    int a = 2;
+    enum E { v = 6 };
+    int f() { return 3; }
+    char f() const { return 4; }
+    virtual int g() const { return a; }
+};
+struct D : S { int g() const override { return a + 10; } };
+struct T { S s[2]; int b[2] = {3, 4}; int sum() { return s->a + this->s->a; } };
+struct Q { T t[2]; };
+using Arr = S[2];
+int h(int&) { return 1; }
+int h(const int&) { return 2; }
+int h(int&&) { return 3; }
+int ref(const S (&r)[2]) { return r->a * 10 + r->f(); }
+template <class U> int through(U& r) { return r->a + r->f(); }
+S g[1];
+int main() {
+    S s[2]; const S c[1]; S two[2][2]; D d[1]; Q q[1]; Arr r;
+    s->a = 5;
+    if (s[0].a != 5 || (s + 1)->a != 2) return 50;
+    if (h(s->a) != 1 || h(c->a) != 2) return 51;
+    if (s->f() != 3 || c->f() != 4 || sizeof(c->f()) != 1) return 52;
+    if (d->g() != 12 || d->S::g() != 2) return 53;
+    if (ref(s) != 54) return 54;
+    if (through(s) != 8 || through(c) != 6) return 55;
+    if (q->t->s->a != 2 || q->t[1].b[1] != 4 || q->t->sum() != 4) return 56;
+    two[1]->a = 9; (*two)->a = 8;
+    if (two[1][0].a != 9 || two[0][0].a != 8) return 57;
+    S (*p)[2] = &s;
+    if ((*p)->a != 5) return 58;
+    if (s->v != 6 || r->a != 2) return 59;
+    auto l = [s] { return s->a; };
+    if (l() != 5) return 60;
+    g->a = 7; int* x = &g->a; auto y = g->a;
+    if (*x != 7 || y != 7 || sizeof(g->a) != sizeof(int)) return 61;
+    static_assert(sizeof(g->a) == sizeof(int));
+    return 42;
+}

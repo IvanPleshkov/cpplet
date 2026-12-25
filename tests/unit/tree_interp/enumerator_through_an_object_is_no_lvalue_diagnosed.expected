@@ -1,0 +1,1 @@
+<unknown>:3:31: error: cannot bind non-const lvalue reference 'B::E&' to an rvalue of type 'B::E'

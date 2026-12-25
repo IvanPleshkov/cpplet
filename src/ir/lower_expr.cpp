@@ -118,6 +118,16 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
     return ut;
 }
 
+IrNodePtr Lowerer::enumerator_constant(const Declaration& d, const Node& src) {
+    const std::optional<std::int64_t> v =
+        semantics::enumerator_value(d, module_->target.info);
+    if (!v) return placeholder(src, "enumerator: value does not fold");
+    auto out = make_node(IrKind::IntConst, src);
+    out->int_value = *v;
+    out->type = enumerator_type(d, *v);
+    return out;
+}
+
 // A literal with a `ud_suffix` is a *call* to the matching literal
 // operator ([lex.ext]/2), not the constant it is spelled with.
 // `resolve_udl` (semantics/overload.cpp) already looks the operator up
@@ -4745,16 +4755,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (res.candidates.size() == 1) {
         const Declaration* d = res.candidates.front();
         if (d->kind == DeclKind::Enumerator) {
-            // Enumerator-as-expression: the ONE enumerator fold (n1).
-            // No value (an initialiser that does not fold) is loud —
-            // never the 0 the old scope-build field read (#1607).
-            const std::optional<std::int64_t> v =
-                semantics::enumerator_value(*d, module_->target.info);
-            if (!v) return placeholder(n, "enumerator: value does not fold");
-            auto out = make_node(IrKind::IntConst, n);
-            out->int_value = *v;
-            out->type = enumerator_type(*d, *v);
-            return out;
+            return enumerator_constant(*d, n);
         }
         if (d->kind == DeclKind::Variable) {
             if (auto bf = bitfield_binding_map_.find(d);
@@ -5581,12 +5582,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     if (!d) return mark_overload_set(placeholder(n, "qualified-name: unresolved"),
                                      qualified_function_candidates(n, nullptr));
     if (d->kind == DeclKind::Enumerator) {
-        const std::optional<std::int64_t> v = semantics::enumerator_value(*d, module_->target.info);
-        if (!v) return placeholder(n, "enumerator: value does not fold");
-        auto out = make_node(IrKind::IntConst, n);
-        out->int_value = *v;
-        out->type = enumerator_type(*d, *v);
-        return out;
+        return enumerator_constant(*d, n);
     }
     if (d->kind == DeclKind::Variable) {
         if (auto it = global_var_map_.find(d); it != global_var_map_.end()) {

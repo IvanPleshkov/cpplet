@@ -5025,6 +5025,11 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
     const auto* hit = cls_scope->find_direct(name);
     if (!hit) return nullptr;
     for (const Declaration* sd : *hit) {
+        // `x.v` where `v` is an enumerator of an enumeration of the class
+        // is that enumerator, a prvalue ([expr.ref]/6.5).
+        if (sd && sd->kind == DeclKind::Enumerator) {
+            return enumerator_constant(*sd, src);
+        }
         if (!sd || sd->kind != DeclKind::Variable) continue;
         if (auto it = global_var_map_.find(sd);
             it != global_var_map_.end()) {

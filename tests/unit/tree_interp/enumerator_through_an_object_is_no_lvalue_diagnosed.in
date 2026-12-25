@@ -1,0 +1,3 @@
+// [expr.ref]/6.5: `x.e` is a prvalue, no reference to non-const binds it.
+struct B { enum E { w = 3 }; };
+int main() { B b; B::E& r = b.w; return r; }

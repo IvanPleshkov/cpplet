@@ -17,6 +17,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -838,21 +839,29 @@ void name_injected_class(NodePtr& type, const SymbolTable& st) {
 // becomes the spelling `fold_variable_templates` folds, `::O::vt<args>`: the
 // member of the class the object has, whatever `O` means here. An object
 // whose evaluation does something is evaluated first.
-bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
+// `o.e` where `e` is an enumerator of an enumeration of the class is that
+// enumerator, a prvalue ([expr.ref]/6.5): likewise it becomes `::O::e`, so that
+// every reader of an enumerator's name (its type, its value, which `f(E&&)` /
+// `f(const E&)` it is given to) reads this one.
+bool try_static_member_through_object(Node& ma, Scope* current, SymbolTable& st) {
     if (ma.kind != NodeKind::MemberAccess || ma.children.size() != 2
         || (ma.punct_id != PunctuatorId::Dot && ma.punct_id != PunctuatorId::Arrow)
         || !ma.children[0] || !ma.children[1])
         return false;
     const Node& obj = *ma.children[0];
     Node& tid = *ma.children[1];
-    if (tid.kind != NodeKind::TemplateId
+    const bool enumerator = tid.kind == NodeKind::NameRef;
+    if (!enumerator && (tid.kind != NodeKind::TemplateId
         || tid.children.size() != 2 || !tid.children[0] || !tid.children[1]
         || tid.children[0]->kind != NodeKind::NameRef
-        || tid.children[1]->kind != NodeKind::TemplateArgList) return false;
-    const std::string_view name = tid.children[0]->text;
+        || tid.children[1]->kind != NodeKind::TemplateArgList)) return false;
+    // Where the member is named: what the new spelling replaces.
+    NodePtr& named_here = enumerator ? ma.children[1] : tid.children[0];
+    const std::string_view name = named_here->text;
     const bool own = obj.kind == NodeKind::ThisExpr;
     // The object's type is asked only where some class has such a member.
-    if (!st.member_variable_template_names.count(name)) return false;
+    if (!(enumerator ? st.member_enumerator_names
+                     : st.member_variable_template_names).count(name)) return false;
     NodePtr type;
     const Node* t = nullptr;
     const Declaration* cls = nullptr;
@@ -896,26 +905,53 @@ bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
         const LookupResult r = lookup(st, req);
         if (r.candidates.size() != 1 || r.is_ambiguous) return nullptr;
         const Declaration* d = r.candidates[0];
+        if (enumerator) return d && d->kind == DeclKind::Enumerator ? d : nullptr;
         return d && d->kind == DeclKind::Variable && d->is_template && d->owning_scope
                 && d->owning_scope->kind == ScopeKind::Class
             ? d : nullptr;
     };
     const Declaration* v = look(cls->introduced_scope);
     if (!v) return false;
+    const auto declares = [&](const Scope* s) {
+        const auto* hit = s->find_direct(name);
+        return hit && std::find(hit->begin(), hit->end(), v) != hit->end();
+    };
+    if (enumerator) {
+        // The lookup goes on in the scopes around the class; `o.e` names a member.
+        for (const Scope* s = cls->introduced_scope->parent; s; s = s->parent)
+            if (declares(s)) return false;
+    }
     NodePtr head;
-    if (own && look(current) == v) {
-        head = std::move(tid.children[0]);
+    // An enumerator of a base is not found by its bare name where the base is dependent.
+    if (own && enumerator && !declares(cls->introduced_scope)) {
+        head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->start_loc = named_here->start_loc;
+        head->end_loc = named_here->end_loc;
+        head->tu_index = named_here->tu_index;
+        auto of = std::make_unique<Node>();
+        of->kind = NodeKind::NameRef;
+        of->text = cls->name;
+        of->start_loc = named_here->start_loc;
+        of->end_loc = named_here->end_loc;
+        of->tu_index = named_here->tu_index;
+        of->resolved_decl = cls;
+        named_here->resolved_decl = v;
+        head->children.push_back(std::move(of));
+        head->children.push_back(std::move(named_here));
+    } else if (own && look(current) == v) {
+        head = std::move(named_here);
         head->resolved_decl = v;
-    } else if (NodePtr named = spell_from_global(*v, *tid.children[0])) {
+    } else if (NodePtr named = spell_from_global(*v, *named_here)) {
         head = std::move(named);
     } else if (t && t->kind == NodeKind::TemplateId) {
         head = std::make_unique<Node>();
         head->kind = NodeKind::QualifiedName;
-        head->start_loc = tid.start_loc;
-        head->end_loc = tid.children[0]->end_loc;
-        head->tu_index = tid.tu_index;
+        head->start_loc = named_here->start_loc;
+        head->end_loc = named_here->end_loc;
+        head->tu_index = named_here->tu_index;
         head->children.push_back(deep_copy(*t));
-        head->children.push_back(std::move(tid.children[0]));
+        head->children.push_back(std::move(named_here));
     } else {
         // A class with no name outside its block, named as it is from here.
         if (!t || t->kind != NodeKind::NameRef || !current) return false;
@@ -928,14 +964,14 @@ bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
             return false;
         head = std::make_unique<Node>();
         head->kind = NodeKind::QualifiedName;
-        head->start_loc = tid.start_loc;
-        head->end_loc = tid.children[0]->end_loc;
-        head->tu_index = tid.tu_index;
+        head->start_loc = named_here->start_loc;
+        head->end_loc = named_here->end_loc;
+        head->tu_index = named_here->tu_index;
         head->children.push_back(deep_copy(*t));
-        head->children.push_back(std::move(tid.children[0]));
+        head->children.push_back(std::move(named_here));
     }
-    tid.children[0] = std::move(head);
-    ++st.member_variable_template_reads;
+    named_here = std::move(head);
+    if (!enumerator) ++st.member_variable_template_reads;
     if (names_only(obj)) {
         collapse_to(ma, std::move(ma.children[1]));
         return true;
@@ -951,10 +987,93 @@ bool try_static_member_var_template(Node& ma, Scope* current, SymbolTable& st) {
     discarded->end_loc = obj.end_loc;
     discarded->children.push_back(std::move(none));
     discarded->children.push_back(std::move(ma.children[0]));
-    ma.kind = NodeKind::CommaExpr;
-    ma.punct_id = PunctuatorId::Comma;
-    ma.children[0] = std::move(discarded);
+    // In its own parentheses: a bare comma expression among arguments is a list.
+    auto both = std::make_unique<Node>();
+    both->kind = NodeKind::CommaExpr;
+    both->punct_id = PunctuatorId::Comma;
+    both->start_loc = ma.start_loc;
+    both->end_loc = ma.end_loc;
+    both->tu_index = ma.tu_index;
+    both->children.push_back(std::move(discarded));
+    both->children.push_back(std::move(ma.children[1]));
+    ma.kind = NodeKind::ParenExpr;
+    ma.punct_id = PunctuatorId::Invalid;
+    ma.children.clear();
+    ma.children.push_back(std::move(both));
     return true;
+}
+
+// May the declaration of what `e` names give it an array type? A question
+// asked of names only, before the type of anything is.
+bool may_name_an_array(const Node& e, Scope* current, SymbolTable& st) {
+    switch (e.kind) {
+    case NodeKind::ParenExpr:
+    case NodeKind::SubscriptExpr:
+        return !e.children.empty() && e.children[0]
+            && may_name_an_array(*e.children[0], current, st);
+    case NodeKind::UnaryOp:
+        return e.punct_id == PunctuatorId::Star && !e.children.empty() && e.children[0]
+            && may_name_an_array(*e.children[0], current, st);
+    case NodeKind::MemberAccess: {
+        const Node* leaf = e.children.size() == 2 ? e.children[1].get() : nullptr;
+        if (leaf && leaf->kind == NodeKind::QualifiedName && !leaf->children.empty())
+            leaf = leaf->children.back().get();
+        return leaf && leaf->kind == NodeKind::NameRef
+            && st.member_array_names.count(leaf->text) != 0;
+    }
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName: {
+        const Declaration* d = e.resolved_decl;
+        if (!d && e.kind == NodeKind::QualifiedName && !e.children.empty() && e.children.back())
+            d = e.children.back()->resolved_decl;
+        if (!d || d->kind != DeclKind::Variable || !d->ast_node || d->ast_node->children.empty())
+            return false;
+        const Node* t = d->ast_node->children[0].get();
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) t = t->children[0].get();
+        while (t && t->kind == NodeKind::PointerType && !t->children.empty())
+            t = t->children[0].get();   // `S (*p)[2]`: `(*p)->a`
+        if (!t || t->kind == NodeKind::ArrayType) return t != nullptr;
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) return false;
+        const Node* target = peel_type_alias_chain(t, st, current, st.instance_registry());
+        return target && target->kind == NodeKind::ArrayType;
+    }
+    default:
+        return false;
+    }
+}
+
+// #2565 — `a->m` of an array is `(*a).m` ([expr.ref]/2), and is written so:
+// `*a` is read as the first element, with the cv of the elements, everywhere.
+void arrow_of_array_names_its_element(Node& ma, Scope* current, SymbolTable& st) {
+    if (ma.punct_id != PunctuatorId::Arrow || ma.children.size() != 2 || !ma.children[0]
+        || !may_name_an_array(*ma.children[0], current, st)) return;
+    const NodePtr type = infer_type(*ma.children[0], st, current, st.instance_registry());
+    const Node* t = type.get();
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        const Node* target = peel_type_alias_chain(t, st, current, st.instance_registry());
+        if (!target || target == t) break;
+        t = target;
+    }
+    if (!t || t->kind != NodeKind::ArrayType) return;
+    const auto around = [](NodeKind kind, NodePtr inner) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = inner->start_loc;
+        n->end_loc = inner->end_loc;
+        n->tu_index = inner->tu_index;
+        n->children.push_back(std::move(inner));
+        return n;
+    };
+    NodePtr element = around(NodeKind::UnaryOp, std::move(ma.children[0]));
+    element->punct_id = PunctuatorId::Star;
+    ma.children[0] = around(NodeKind::ParenExpr, std::move(element));
+    ma.punct_id = PunctuatorId::Dot;
 }
 
 // #1578 — the same [temp.arg]/3 rule for an ARRAY type-id whose element
@@ -1510,9 +1629,10 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     // slot where the parser had to guess. Scoped to a TemplateArgList's
     // own children: that IS the "template-argument" position the rule
     // names, and nothing outside it may be re-read as a type.
-    // #3090 — `o.vt<21>` names the static member variable template.
+    // #3090 — `o.vt<21>` names the static member variable template, `o.e` the enumerator.
     if (t_names_bound && node.kind == NodeKind::MemberAccess) {
-        try_static_member_var_template(node, here, st);
+        arrow_of_array_names_its_element(node, here, st);
+        try_static_member_through_object(node, here, st);
     }
     if (t_names_bound) {
         if (node.kind == NodeKind::TemplateArgList) {
