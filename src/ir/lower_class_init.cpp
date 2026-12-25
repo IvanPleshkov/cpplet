@@ -6737,12 +6737,19 @@ callable_select::BindingAnswer SemanticBindingVeto::class_converts_from(const Fu
 }
 
 // Contract in callable_select.h. Only for a call with an argument of a class
-// other than `cls`: that is where a user-defined conversion can tie.
+// other than `cls`, where a user-defined conversion can tie, or with a list of
+// several elements, which the scorer does not rank.
 Function* SemanticBindingVeto::best_of_tied(
         const Class& cls, const std::vector<Function*>& tied) const {
     if (!st || !cls.ast_back || args.empty()) return nullptr;
     bool converts = false;
+    std::vector<const Node*> given = args;
     for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i] && i < lists.size() && lists[i] && lists[i]->children.size() > 1) {
+            given[i] = lists[i];
+            converts = true;
+            continue;
+        }
         if (!args[i] || !facts_for(i)) return nullptr;
         converts = converts || (shapes[i].kind == IrOperandShape::Kind::Class
                                 && shapes[i].class_ast != cls.ast_back);
@@ -6750,7 +6757,7 @@ Function* SemanticBindingVeto::best_of_tied(
     const Scope* cs = converts ? st->scope_for(cls.ast_back) : nullptr;
     const ::Declaration* decl = cs ? cs->owning_decl : nullptr;
     const ::Declaration* best =
-        decl ? best_constructor_if_plain(*decl, args, *st, scope, reg) : nullptr;
+        decl ? best_constructor_if_plain(*decl, given, *st, scope, reg) : nullptr;
     if (!best || !best->ast_node) return nullptr;
     for (Function* f : tied) {
         if (f->ast_back == best->ast_node) return f;
