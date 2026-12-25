@@ -29293,6 +29293,14 @@ bool member_object_is_const(const Node& member_access, const Scope* scope, Symbo
 static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked,
                                             std::optional<std::size_t> given = std::nullopt);
 
+// Is the class of a parameter of the type `t` a specialization without an instance yet? It is requested.
+static bool request_parameter_class(const Node& t, const Scope* scope, SymbolTable& st) {
+    const Node* const written = peel_type_alias_chain(&strip_cv_ref(t), st, scope, st.instance_registry());
+    const Node* const cls = written ? &strip_cv_ref(*written) : nullptr;
+    return cls && cls->kind == NodeKind::TemplateId && !class_instance_for_type(*cls, st, scope, st.instance_registry())
+        && request_class_instance(*cls, st);
+}
+
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
 // ranks (`member_call_candidates`: concrete methods AND member
 // templates) ranked as it ranks: #2043 — the receiver is the implicit
@@ -29334,12 +29342,18 @@ UnevaluatedPick pick_unevaluated_among(
     PickProbe probe;
     const Node* const written = member_access.children.size() == 2 && member_access.children[1]
         ? explicit_template_args_of(*member_access.children[1]) : nullptr;
-    PickResult pick = pick_best(all, args_v, st, scope, written, nullptr,
+    PickResult pick = pick_best(all, args_v, st, scope, written, st.instance_registry(),
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
         if (nothrow) *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick,
                                                  args_v.size());
         return unevaluated_pick_of(pick, st, scope, args_v);
+    }
+    // No candidate is viable while the class of a parameter has no instance: a later pass selects one.
+    if (nothrow && !semantics::in_final_fold()) {
+        for (const Declaration* d : all)
+            for (int i = 0; i < param_count(*d) && !d->is_template; ++i)
+                if (const Node* const p = param_type_at(*d, i)) (void)request_parameter_class(*p, d->owning_scope, st);
     }
     return {};
 }
@@ -35531,10 +35545,7 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
 // without an instance yet is requested (`class_requests_waited_for`).
 static bool passing_throws(const Node& to, const Scope* to_scope, const Node& value, SymbolTable& st, const Scope* scope) {
     const InstanceRegistry* const registry = st.instance_registry();
-    const Node* const written = peel_type_alias_chain(&strip_cv_ref(to), st, to_scope, registry);
-    if (written && strip_cv_ref(*written).kind == NodeKind::TemplateId && !semantics::in_final_fold()
-        && !class_instance_for_type(strip_cv_ref(*written), st, to_scope, registry)
-        && request_class_instance(strip_cv_ref(*written), st)) return false;
+    if (!semantics::in_final_fold() && request_parameter_class(to, to_scope, st)) return false;
     if (value.kind == NodeKind::InitList) {
         if (construction_nothrow(strip_cv_ref(to), value, st, to_scope, nullptr) == false) return true;
     } else if (initialization_nothrow(to, to_scope, {&value}, st, scope, true) == false) {

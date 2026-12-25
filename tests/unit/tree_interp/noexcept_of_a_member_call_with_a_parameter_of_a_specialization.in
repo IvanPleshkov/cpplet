@@ -1,0 +1,37 @@
+// `noexcept(m.f(x))` where the parameter of `f` is a specialization made for this call: the
+// constructor that converts `x` is asked, once the class has an instance.
+template <class T> struct Of { Of(const T*) {} };
+template <class T> struct Quiet { Quiet(const T*) noexcept {} };
+template <class T> struct Ends { Ends(const T*) noexcept {} ~Ends() noexcept(false) {} };
+using Alias = Of<short>;
+struct M {
+    int f(Of<char>) noexcept { return 1; }
+    int q(Quiet<char>) noexcept { return 2; }
+    int e(const Ends<char>&) noexcept { return 3; }
+    int a(int, Alias) noexcept { return 4; }
+    static int s(Of<long>) noexcept { return 5; }
+    int two(Of<int>) noexcept { return 6; }
+    int two(int) noexcept { return 7; }
+    int later(int, Of<unsigned> o = {nullptr}) noexcept { return 8; }
+    Of<bool> made(const bool* b) noexcept { return b; }
+};
+struct Heir : M {};
+template <class T> struct In { int f(Of<T>) noexcept { return 9; } };
+
+template <class T, class A> concept Calls = requires (T t, A a) { { t.f(a) } noexcept; };
+
+int main() {
+    M m;
+    Heir h;
+    const char* c = "x";
+    const short* s = nullptr;
+    const long* l = nullptr;
+    const int* i = nullptr;
+    if (noexcept(m.f(c)) || noexcept(m.f("x")) || !noexcept(m.q(c)) || !noexcept(m.q("x"))) return 50;
+    if (noexcept(m.e(c)) || noexcept(m.a(1, s)) || noexcept(m.s(l)) || noexcept(M::s(l))) return 51;
+    if (noexcept(m.two(i)) || !noexcept(m.two(1)) || noexcept(m.later(1)) || !noexcept(m.made(nullptr))) return 52;
+    if (noexcept(h.f(c)) || noexcept((&m)->f(c)) || noexcept(In<char>().f(c)) || noexcept(M().f(c))) return 53;
+    if (Calls<M, const char*> || Calls<Heir, const char*>) return 54;
+    if (m.f(c) + m.q(c) + m.e(c) + m.a(1, s) + M::s(l) + m.two(i) + m.two(1) + m.later(1) + In<char>().f(c) != 45) return 55;
+    return 42;
+}
