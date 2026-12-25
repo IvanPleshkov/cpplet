@@ -142,7 +142,9 @@ struct atomic {
     using difference_type = T;
     static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T));
 
-    atomic() noexcept = default;
+    // [atomics.types.operations]/1-3: holds the value of T().
+    constexpr atomic() noexcept(is_nothrow_default_constructible_v<T>) requires is_default_constructible_v<T>
+        : value_() {}
     constexpr atomic(T desired) noexcept : value_(desired) {}
     atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
@@ -243,7 +245,7 @@ struct atomic<T*> {
     // non-CAS ops, `compare_exchange_*` (CB-195: `T*&` reference-
     // to-pointer param), and `operator T*()` (CB-196: pointer-
     // returning conversion operator).
-    atomic() noexcept = default;
+    constexpr atomic() noexcept = default;
     constexpr atomic(T* desired) noexcept : value_(desired) {}
     atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
@@ -300,7 +302,7 @@ template<> struct atomic<FP> { \
     using value_type = FP; \
     using difference_type = FP; \
     static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(FP)); \
-    atomic() noexcept = default; \
+    constexpr atomic() noexcept = default; \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
     atomic& operator=(const atomic&) = delete; \

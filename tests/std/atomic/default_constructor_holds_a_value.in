@@ -1,0 +1,44 @@
+// `std::atomic<T>` made without an argument holds T() ([atomics.types.operations]/1-3), so its
+// default constructor is not trivial; an object of static storage has it before any code runs.
+#include <atomic>
+#include <type_traits>
+
+struct Point { int x; int y; };
+struct FromInt { FromInt(int v) : k(v) {} int k; };
+
+extern std::atomic<int> counted;
+extern std::atomic<int*> pointer;
+extern std::atomic<double> real;
+extern std::atomic<int> three;
+struct Early { Early() { ++counted; ++three; pointer = &k; real.store(2.5); } int k; } early;
+std::atomic<int> counted;
+std::atomic<int*> pointer;
+std::atomic<double> real;
+std::atomic<int> three{3};
+
+struct Holds { std::atomic<int> a[3]; std::atomic<bool> b; };
+Holds global;
+thread_local std::atomic<long> per_thread;
+int calls() { static std::atomic<int> n; return ++n; }
+
+int main() {
+    std::atomic<int> a;
+    if (a.load() != 0) return 50;
+    auto* p = new std::atomic<Point>;
+    if (p->load().x != 0 || p->load().y != 0) return 51;
+    delete p;
+    Holds h;
+    if (h.a[2] != 0 || h.b) return 52;
+    if (global.a[1] != 0 || per_thread != 0) return 53;
+    if (calls() != 1 || calls() != 2) return 54;
+    if (counted != 1 || three != 4) return 55;
+    if (pointer != &early.k || real.load() != 2.5) return 56;
+    if (std::is_trivially_default_constructible_v<std::atomic<int>>) return 57;
+    if (std::is_trivial_v<std::atomic<int>>) return 58;
+    if (!std::is_nothrow_default_constructible_v<std::atomic<int>>) return 59;
+    if (!std::is_nothrow_default_constructible_v<std::atomic<double>>) return 60;
+    std::atomic<FromInt> n(FromInt(4));
+    if (n.load().k != 4) return 61;
+    constexpr std::atomic<int> constant;
+    return constant.load() == 0 ? 42 : 62;
+}
