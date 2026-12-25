@@ -1,0 +1,14 @@
+// #2838 — a function type has no cv-qualifiers ([dcl.fct]/7): `const T&` with `T` = `int()` casts
+// no constness away.
+template <class T> T dv();
+template <class T> concept A = requires { reinterpret_cast<int&>(dv<const T&>()); };
+template <class T> concept B = requires { reinterpret_cast<const int&>(dv<const T&>()); };
+template <class T> concept C = requires { reinterpret_cast<int&>(dv<T&>()); };
+struct S {};
+int main() {
+    if (!A<int()> || !B<int()> || !C<int()>) return 50;
+    if (A<int> || A<S> || A<int*> || A<int[2]>) return 51;
+    if (!B<int> || !B<S> || !B<int*> || !B<int[2]>) return 52;
+    if (!C<int> || !C<S> || !C<int*> || !C<int[2]>) return 53;
+    return 42;
+}

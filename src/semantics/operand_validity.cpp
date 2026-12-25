@@ -398,7 +398,9 @@ private:
         const TypeView& f = from.view;
         if (to.kind == Kind::Unknown || !from.type || f.kind == Kind::Unknown) return false;
         if (f.kind == Kind::Void) return true;
-        if (to.ref != TypeView::None) return from.literal || (!c_style && drops_cv(f, to));
+        // A function type has no cv-qualifiers: `const T&` is `T&`.
+        if (to.ref != TypeView::None)
+            return from.literal || (!c_style && f.kind != Kind::Function && drops_cv(f, to));
         const bool null = from.zero || f.kind == Kind::Null;
         const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
         switch (to.kind) {
