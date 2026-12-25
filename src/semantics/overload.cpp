@@ -7829,6 +7829,7 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
     const Node& args = *tid.children[1];
     SubstitutionMap m;
     SubstitutionPackMap pm;
+    std::vector<NodePtr> defaults;   // `class U = T`, of the arguments before it
     for (std::size_t i = 0; i < params.children.size(); ++i) {
         const Node* tp = params.children[i].get();
         if (!tp) return nullptr;
@@ -7870,10 +7871,15 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
         const Node* value = i < args.children.size() ? args.children[i].get()
                                                      : dflt;
         if (!value) return nullptr;
+        if (value == dflt) {
+            defaults.push_back(std::move(substitute(*dflt, m, pm, st.target_info()).tree));
+            if (!(value = defaults.back().get())) return nullptr;
+        }
         m[name->text] = value;
     }
+    // `int::type` for `typename T::type` is given as it is: the caller judges it.
     SubstitutionResult sub = substitute(*wrapped->children[1], m, pm, st.target_info());
-    if (!sub.ok || !sub.tree) return nullptr;
+    if (!sub.tree) return nullptr;
     if (d->owning_scope) bind_zero_arg_calls_at_definition(*sub.tree, d->owning_scope, st);
     if (definition_scope) *definition_scope = d->owning_scope;
     return std::move(sub.tree);
@@ -8517,17 +8523,16 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
                                               : mapping.end();
     const Node* bound = (it != mapping.end() && it->second) ? it->second
                                                              : qual;
-    while (bound
-           && (bound->kind == NodeKind::QualifiedType
-               || bound->kind == NodeKind::ReferenceType)
-           && !bound->children.empty()) {
+    while (bound && bound->kind == NodeKind::QualifiedType && !bound->children.empty()) {
         bound = bound->children[0].get();
     }
     if (!bound) return false;
     switch (bound->kind) {
         case NodeKind::BuiltinType:
         case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
         case NodeKind::ArrayType:
+        case NodeKind::FunctionType:
         case NodeKind::MemberPointerType:
             // `int::leaf` — nothing that can hold a member.
             return verdict("scalar", bound, true);
@@ -8538,6 +8543,12 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
             break;
         default:
             return verdict("other", bound, false);
+    }
+    if (const Declaration* const enumeration = enum_decl_of_type_node(bound, true, st, scope)) {
+        const auto& in = enumeration->ast_node->children;
+        return verdict("enum", bound, std::none_of(in.begin(), in.end(), [&](const NodePtr& c) {
+            return c && c->kind == NodeKind::Enumerator && !c->children.empty() && c->children[0]
+                && c->children[0]->text == leaf->text; }));
     }
     const Declaration* cls = resolve_class_decl_for_concept(*bound, st, scope);
     if (!cls || cls->kind != DeclKind::Type || cls->is_template
@@ -8577,6 +8588,9 @@ bool qualified_member_provably_missing(const Node& qn, const SubstitutionMap& ma
 // parameter list, so an operand naming a parameter (`decltype(t.m)`)
 // can be typed — `param_list` is the candidate's ParamList, null when
 // the caller has none.
+bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope);
+
 // #3139 — a template-id's NON-TYPE argument is an expression, and a type
 // it names is substituted with it: `enable_if_t<is_convertible_v<T,
 // inner_t<T>>>` (whose variable template the fold has already inlined to
@@ -8603,11 +8617,21 @@ bool expression_argument_type_prunes(const Node& e,
                                                  scope, param_list, MemberWanted::Any);
         case NodeKind::PointerType:
         case NodeKind::ReferenceType:
-        case NodeKind::QualifiedType:
         case NodeKind::ArrayType:
         case NodeKind::MemberPointerType:
+        case NodeKind::FunctionType:
+            if (!top && compound_type_cannot_be_formed(e, mapping, pack_mapping, st, scope)) return true;
+            [[fallthrough]];
+        case NodeKind::QualifiedType:
         case NodeKind::DecltypeExpr:
             if (top) return false;
+            break;
+        case NodeKind::SizeofExpr:   // `sizeof(T[2])`, read as an expression
+            if (e.children.size() == 1 && e.children[0] && e.children[0]->kind == NodeKind::SubscriptExpr) {
+                const NodePtr array = deep_copy(*e.children[0]);
+                array->kind = NodeKind::ArrayType;
+                if (compound_type_cannot_be_formed(*array, mapping, pack_mapping, st, scope)) return true;
+            }
             break;
         case NodeKind::RequiresExpr:
         case NodeKind::LambdaExpr:
@@ -8644,7 +8668,7 @@ bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
 
 // The compound type `t` cannot be formed from the types its parts are substituted by
 // ([temp.deduct.general]/11): a reference to `void`, a pointer to a reference, an array of
-// `void`, references or functions, a pointer to a member of no class, a function that
+// `void`, references, functions or arrays without a bound, a pointer to a member of no class, a function that
 // returns an array or a function or has a `void` parameter.
 bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& pack_mapping, SymbolTable& st,
@@ -8659,9 +8683,21 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
         for (int hops = 0; v && hops < 16; ++hops) {
             while (v && v->kind == NodeKind::QualifiedType)
                 v = v->children.empty() ? nullptr : v->children[0].get();
+            if (v && v->kind == NodeKind::DecltypeExpr) {
+                NodePtr denoted = infer_decltype_type(*v, st, scope, st.instance_registry());
+                if (!denoted || denoted->kind == NodeKind::DecltypeExpr) return nullptr;
+                owned = std::move(denoted);
+                v = owned.get();
+                continue;
+            }
             if (!v || (v->kind != NodeKind::NameRef && v->kind != NodeKind::QualifiedName
                        && v->kind != NodeKind::TemplateId)) break;
-            const Node* const next = peel_type_alias_chain(v, st, scope, st.instance_registry());
+            const Node* next = peel_type_alias_chain(v, st, scope, st.instance_registry());
+            if (next == v && v->kind == NodeKind::TemplateId)   // of an alias template
+                if (NodePtr unfolded = unfold_alias_template_once(*v, st, scope)) {
+                    owned = std::move(unfolded);
+                    next = owned.get();
+                }
             if (!next || next == v) return nullptr;
             v = next;
         }
@@ -8680,8 +8716,8 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
     }
     case NodeKind::ArrayType: {
         const Node* const p = part(t.children[0].get());
-        return p && (is_void(p) || p->kind == NodeKind::ReferenceType
-                     || p->kind == NodeKind::FunctionType);
+        return p && (is_void(p) || p->kind == NodeKind::ReferenceType || p->kind == NodeKind::FunctionType
+                     || (p->kind == NodeKind::ArrayType && (p->children.size() < 2 || !p->children[1])));
     }
     case NodeKind::MemberPointerType: {
         const Node* const p = t.children.size() > 1 ? part(t.children[1].get()) : nullptr;
@@ -8736,6 +8772,31 @@ bool signature_type_prunes(const Node& t,
                 SubstitutionResult cls =
                     substitute(*t.children[0], mapping, pack_mapping, st.target_info());
                 if (cls.ok && cls.tree && class_constraints_fail(*cls.tree, st, scope)) return true;
+            }
+            // `typename Hd<T>::type::type2` is of the type `Hd<T>::type`, `typename Al<T>::type2` of what
+            // the alias template names.
+            if (t.children.size() > 2 || (t.children.size() == 2 && t.children[0]
+                                          && t.children[0]->kind == NodeKind::TemplateId
+                                          && template_id_names_alias_template(*t.children[0]))) {
+                SubstitutionResult name = substitute(t, mapping, pack_mapping, st.target_info());
+                if (!name.ok || !name.tree || tree_has_dependent_name_ref(*name.tree)) return false;
+                NodePtr leaf = std::move(name.tree->children.back());
+                name.tree->children.pop_back();
+                name.tree->resolved_decl = nullptr;   // what the whole name denotes
+                NodePtr of = name.tree->children.size() == 1 ? std::move(name.tree->children[0]) : std::move(name.tree);
+                if (!leaf || !of) return false;
+                if (signature_type_prunes(*of, SubstitutionMap{}, SubstitutionPackMap{}, st, scope)) return true;
+                if (of->kind == NodeKind::TemplateId) {
+                    of = unfold_alias_template_once(*of, st, scope);
+                    if (!of) return false;
+                }
+                const Node* const cls = peel_type_alias_chain(of.get(), st, scope, st.instance_registry());
+                if (!cls || (cls == of.get() && t.children.size() > 2)) return false;
+                Node member;
+                member.kind = NodeKind::QualifiedName;
+                member.children.push_back(deep_copy(*cls));
+                member.children.push_back(std::move(leaf));
+                return signature_type_prunes(member, SubstitutionMap{}, SubstitutionPackMap{}, st, scope);
             }
             if (qualified_member_provably_missing(t, mapping, pack_mapping,
                                                   st, scope, param_list, wanted)) return true;
@@ -8822,11 +8883,15 @@ bool signature_type_prunes(const Node& t,
                     }
                 }
             }
+            // `typename int::template re<int>`.
+            if (!sub.tree->children.empty() && sub.tree->children[0] && qualified_member_provably_missing(
+                    *sub.tree->children[0], SubstitutionMap{}, SubstitutionPackMap{}, st, scope)) return true;
             if (!sub.ok) return false;
             if (qualified_name_provably_inaccessible(*sub.tree, st, scope, g_substitution_scope)) return true;
+            if (class_constraints_fail(*sub.tree, st, scope)) return true;   // of a class or an alias
             const Scope* alias_scope = nullptr;
             NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope, &alias_scope);
-            if (!unfolded) return class_constraints_fail(*sub.tree, st, scope);
+            if (!unfolded) return false;
             // The alias body may itself be a wrapped type or another
             // alias; recurse with an empty mapping (all substituted).
             const SubstitutionContext written_in(alias_scope);
@@ -8954,6 +9019,17 @@ bool used_template_default_prunes(const Node& template_decl,
     std::size_t index = 0;
     for (const auto& tp : template_decl.children[0]->children) {
         const std::size_t this_index = index++;
+        if (tp && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack && this_index >= explicit_count) {
+            // `int = vt<T>`: a template-id there names something for `T`.
+            const Node* const value = ast_helpers::template_param_default(*tp);
+            const std::string_view name = ast_helpers::template_param_name(*tp);
+            if (!value || (!name.empty() && (!pl || subtree_mentions_name(*pl, name)))) continue;
+            const SubstitutionResult sub = substitute(*value, mapping, pack_mapping, st.target_info());
+            if (sub.tree && !default_still_dependent(*sub.tree, *template_decl.children[0])
+                && expression_argument_type_prunes(*sub.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope,
+                                                   pl, /*top=*/false)) return true;
+            continue;
+        }
         if (!tp || tp->kind != NodeKind::TemplateTypeParam) continue;
         // Unnamed with a default: `[default]` (see the CB-42 loop in
         // `rank_template_candidate` for the shapes). #2138 — or NAMED
@@ -14016,7 +14092,7 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
     for (const auto& kv : cls.introduced_scope->by_name) {
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ") {
             for (const Declaration* d : kv.second) {
-                if (!d || d->kind != DeclKind::Function) continue;
+                if (!d || d->kind != DeclKind::Function || (st && conversion_refused(*d, *st))) continue;
                 if (to && to->const_object && !d->is_const_method && !d->is_template
                     && member_ref_qual(d) == MemberRefQual::None) {
                     to->uncallable = true;
@@ -14057,8 +14133,8 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
     for (const auto& kv : cls.introduced_scope->by_name)
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ")
             for (const Declaration* d : kv.second)
-                if (d && d->kind == DeclKind::Function && (d->is_const_method || callable(d->ast_node)))
-                    return false;
+                if (d && d->kind == DeclKind::Function && (d->is_const_method || callable(d->ast_node))
+                    && !conversion_refused(*d, st)) return false;
     for (const auto& m : body->children) {
         if (!m || m->kind != NodeKind::TemplateDecl) continue;
         const Node* const fn = template_wrapped_decl(*m);
@@ -20614,11 +20690,12 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
                                              bool args_read, const Scope* scope) {
     if (!d || !d->ast_node) return true;
     if (operator_arity_refused(*d, member, args.size())) return false;
-    if (d->is_template) return true;
     std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0), args.end());
     // Without a use site, rank in the candidate's own scope (where
     // its parameter types are named).
     const Scope* rs = scope ? scope : d->owning_scope;
+    if (candidate_substitution_fails(st, d, ranked, rs)) return false;
+    if (d->is_template) return true;
     // The ranker takes an array, a function or a pointer to a member for a class whose
     // constructors it does not read, and does not read them as arguments of other types.
     const auto reached = [&] {
@@ -20709,9 +20786,9 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                 work.pop_back();
                 if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
                 seen.push_back(c);
-                // A template base (the scope builder answers a template-id
-                // base with its PRIMARY, CB-211) holds a template-parameter
-                // scope, not the instance's members.
+                // A base whose instance is not made yet is still the primary
+                // template, which holds a template-parameter scope, not the
+                // instance's members.
                 if (!c || !c->introduced_scope || c->is_template
                     || seen.size() > 64) {
                     out.complete = false;
@@ -20721,7 +20798,7 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                     for (const Declaration* f : *hit)
                         if (f && f->kind == DeclKind::Function)
                             out.members.push_back(f);
-                for (const Declaration* b : c->bases) {
+                for (const Declaration* b : concrete_member_bases(c, st, registry)) {
                     if (!b) { out.complete = false; return out; }
                     work.push_back(b);
                 }
@@ -29805,9 +29882,13 @@ bool argument_form_differs(const Declaration& d, const Node& p, const Node& a, S
                      : plain && (p.keyword_id != given->keyword_id
                                  || semantics::int_kind_of(p) != semantics::int_kind_of(*given))
                          && !types_equal(p, *given));
-    if (p.kind == NodeKind::TemplateId)
-        return deduces_a_parameter(d, p)
-            && (composite(*given) || plain || enum_decl_of_type_node(given, false, st, scope));
+    if (p.kind == NodeKind::TemplateId) {
+        if (!deduces_a_parameter(d, p)) return false;
+        if (composite(*given) || plain || enum_decl_of_type_node(given, false, st, scope)) return true;
+        const Declaration* const primary = deduced_class_template(d, peel_ref_cv(p));
+        const Declaration* const cls = class_decl_for_type(*given, st, scope, st.instance_registry());
+        return primary && cls && cls->kind == DeclKind::Type && class_provably_no_specialization_of(*cls, primary->name, st);
+    }
     if (!composite(p)) return false;
     if (given->kind != p.kind) {
         const Declaration* const named = class_decl_for_type(*given, st, scope, st.instance_registry());
@@ -30019,6 +30100,26 @@ bool has_no_default_argument(const Declaration& d) {
 // different types ([temp.deduct.type]/2), or when a `T&` meets an rvalue of a type that is
 // not const ([dcl.init.ref]/5). `Box<T>&` refuses what is no `Box` and derives from none
 // ([temp.deduct.call]/4). Every other pattern is unknown.
+// Are the types `a` and `b`, without aliases and top-level cv, two types?
+bool deduced_cores_differ(const Node& a, const Node& b, SymbolTable& st, const Scope* scope, int depth = 0) {
+    const auto named = [](const Node& n) {
+        return n.kind != NodeKind::BuiltinType && n.kind != NodeKind::PointerType;
+    };
+    if (named(a) && named(b)) return provably_different_canonical_type(a, b, st.target_info());
+    if (a.kind != b.kind) return true;
+    if (a.kind == NodeKind::BuiltinType) {
+        std::string sa, sb;
+        return canonical::spell(a, sa, st.target_info()) && canonical::spell(b, sb, st.target_info())
+            && !sa.empty() && !sb.empty() && sa != sb;
+    }
+    if (depth > 8 || a.children.empty() || b.children.empty() || !a.children[0] || !b.children[0]) return false;
+    const DeducedTypeView x = view_deduced_type(*a.children[0], st, scope);
+    const DeducedTypeView y = view_deduced_type(*b.children[0], st, scope);
+    return x.core && y.core
+        && (x.is_const != y.is_const || x.is_volatile != y.is_volatile
+            || deduced_cores_differ(*x.core, *y.core, st, scope, depth + 1));
+}
+
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
                               const std::vector<NodePtr>& arg_types, const Scope* scope) {
@@ -30126,22 +30227,10 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
         for (const Deduced& other : deduced) {
             if (other.name != p.core->text) continue;
             const Node &a = *other.type.core, &b = *type.core;
-            const auto named = [](const Node& n) {
-                return n.kind != NodeKind::BuiltinType && n.kind != NodeKind::PointerType;
-            };
             if (cv_known && other.cv_known
                 && (other.type.is_const != type.is_const
                     || other.type.is_volatile != type.is_volatile)) return true;
-            if (named(a) && named(b)) {
-                if (provably_different_canonical_type(a, b, st.target_info())) return true;
-            } else if (named(a) || named(b) || a.kind != b.kind) {
-                return true;
-            } else if (a.kind == NodeKind::BuiltinType) {
-                std::string sa, sb;
-                if (canonical::spell(a, sa, st.target_info())
-                    && canonical::spell(b, sb, st.target_info())
-                    && !sa.empty() && !sb.empty() && sa != sb) return true;
-            }
+            if (deduced_cores_differ(a, b, st, scope)) return true;
         }
         deduced.push_back({p.core->text, type, cv_known});
     }
@@ -31126,6 +31215,25 @@ static bool closure_call_provably_not_viable(SymbolTable& st,
     return true;
 }
 
+// See overload.h.
+bool operator_template_refuses(SymbolTable& st, const Declaration& d, bool member,
+                               const std::vector<const Node*>& args, const Scope* scope) {
+    if (!d.is_template || !d.ast_node || !scope) return false;
+    if (ast_helpers::has_explicit_object_parameter(*d.ast_node)) member = false;
+    const std::vector<const Node*> given(args.begin() + (member ? 1 : 0), args.end());
+    std::vector<NodePtr> types;
+    for (const Node* a : given) {
+        types.push_back(infer_operand_type(*a, st, scope, st.instance_registry()));
+        if (!types.back() || tree_has_dependent_name_ref(*types.back())) return false;
+    }
+    if (deduction_provably_fails(st, d, given, types, scope)
+        || candidate_refused_by_proof(st, &d, given, types, {&d}, scope)) return true;
+    PickProbe probe;
+    const PickResult pick = pick_best({&d}, given, st, scope, nullptr, st.instance_registry(), &probe);
+    return !pick.concrete && !pick.template_decl && !probe.undecided && !probe.ambiguous && probe.viable == 0
+        && ranker_models_the_call({&d}, given, types, st, scope, [](const Declaration*) { return false; });
+}
+
 // #2872 — an expression `declval<T>()` stands for, as the ranker reads
 // it: `static_cast<T&&>(…)`, so `T&` is an lvalue and `T` / `T&&` an
 // xvalue ([declval]). The cast's operand is never read.
@@ -31370,7 +31478,8 @@ CallOperatorPick pick_call_operator_of_type(
                         || conversion->children.empty()
                         || !conversion->children[0]
                         || (object_known
-                            && object_param_rank(*d, object_arg) == kRankIncompat)) {
+                            && object_param_rank(*d, object_arg) == kRankIncompat)
+                        || conversion_refused(*d, st)) {
                         continue;
                     }
                     bool undecided = false;
@@ -31498,6 +31607,16 @@ CallOperatorPick pick_call_operator_of_type(
         pick.concrete ? nullptr : &pick.template_mapping,
         pick.concrete ? nullptr : &pick.template_pack_mapping);
     return out;
+}
+
+// See overload.h.
+bool constraints_refuse(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope) {
+    return candidate_substitution_fails(st, &d, args, scope);
+}
+
+// See overload.h.
+bool conversion_refused(const Declaration& d, SymbolTable& st) {
+    return !d.is_template && d.associated_constraints() && constraints_refuse(d, {}, st, d.owning_scope);
 }
 
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument
@@ -32624,7 +32743,7 @@ bool user_conversion_exists(const Node& from_type,
             }
             for (const Declaration* d : candidates) {
                 if (!d || d->kind != DeclKind::Function) continue;
-                if ((!allow_explicit && d->is_explicit) || !d->ast_node) continue;
+                if ((!allow_explicit && d->is_explicit) || !d->ast_node || conversion_refused(*d, st)) continue;
                 const Node& fn = *d->ast_node;
                 if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) {
                     continue;

@@ -106,19 +106,21 @@ public:
                 return d->is_template
                     || (d != found.front() && !same_parameters(*d, *found.front())); });
         };
-        const auto member = [&](const TypeView& cls, const Node& name, bool object) {
+        const auto member = [&](const TypeView& cls, const Node& written, bool object) {
+            const bool one = written.kind == NodeKind::TemplateId && !written.children.empty() && written.children[0];
+            const Node& name = one ? *written.children[0] : written;
             if (cls.kind != Kind::Class || name.kind != NodeKind::NameRef || name.text.empty()
                 || name.text[0] == '~' || name.text.substr(0, 8) == "operator") return false;
             const ClassMembers members = class_member_lookup(*cls.named, name, st_);
             if (!members.found || members.unknown) return false;
             const std::vector<const Declaration*> found(members.found->begin(), members.found->end());
-            return several(found)
+            return (!one && several(found))
                 || (object && std::all_of(found.begin(), found.end(), [](const Declaration* d) {
                        return d && d->kind == DeclKind::Function && d->ast_node && !d->is_static_member; }));
         };
         switch (bare.kind) {
         case NodeKind::NameRef: {
-            const auto found = functions_named({bare.text});
+            const auto found = declared_as({bare.text});
             return several(found);
         }
         case NodeKind::QualifiedName: {
@@ -135,7 +137,7 @@ public:
             if (cls.kind == Kind::Class) return member(cls, *bare.children.back(), !address && !in_class());
             return cls.kind == Kind::Unknown
                 && std::none_of(path.begin(), path.end(), [](std::string_view p) { return p.empty(); })
-                && several(functions_named(path));
+                && several(declared_as(path));
         }
         case NodeKind::MemberAccess: {
             if (bare.children.size() != 2 || !bare.children[0] || !bare.children[1] || bare.is_destructor_name)
@@ -149,15 +151,30 @@ public:
         }
         case NodeKind::UnaryOp:
             return alone && bare.punct_id == PunctuatorId::Amp && bare.children.size() == 1 && bare.children[0]
-                && (bare.children[0]->kind == NodeKind::NameRef || bare.children[0]->kind == NodeKind::QualifiedName)
+                && (bare.children[0]->kind == NodeKind::NameRef || bare.children[0]->kind == NodeKind::QualifiedName
+                    || bare.children[0]->kind == NodeKind::TemplateId)
                 && names_no_one_function(*bare.children[0], /*alone=*/false, /*address=*/true);
-        case NodeKind::TemplateId: {   // `f<int>` of a template with a second parameter
+        case NodeKind::TemplateId: {   // `f<int>` of a template with a second parameter, or refused by constraints
             const Node* const args = bare.children.size() == 2 ? bare.children[1].get() : nullptr;
-            if (!args || !bare.children[0] || bare.children[0]->kind != NodeKind::NameRef) return false;
-            const auto found = functions_named({bare.children[0]->text});
+            const Node* const name = args ? bare.children[0].get() : nullptr;
+            if (!name || (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName)) return false;
+            std::vector<const Declaration*> found;
+            if (name->kind == NodeKind::NameRef) {
+                found = declared_as({name->text});
+            } else if (name->children.size() == 2 && name->children[0] && name->children[1]
+                       && name->children[1]->kind == NodeKind::NameRef) {
+                const TypeView cls = view(*name->children[0]);
+                if (cls.kind == Kind::Class) {
+                    const ClassMembers members = class_member_lookup(*cls.named, *name->children[1], st_);
+                    if (members.found && !members.unknown) found.assign(members.found->begin(), members.found->end());
+                } else if (name->children[0]->kind == NodeKind::NameRef) {
+                    found = declared_as({name->children[0]->text, name->children[1]->text});
+                }
+            }
             return !found.empty() && std::all_of(found.begin(), found.end(), [&](const Declaration* d) {
                 if (!d || !d->is_template || d->kind != DeclKind::Function || !d->template_decl_node
                     || d->template_decl_node->children.empty() || !d->template_decl_node->children[0]) return false;
+                if (template_constraints_fail(*d, *args, st_, scope_)) return true;
                 const auto& params = d->template_decl_node->children[0]->children;
                 return params.size() > args->children.size()
                     && std::none_of(args->children.begin(), args->children.end(), [](const NodePtr& a) {
@@ -200,7 +217,7 @@ private:
         return true;
     }
 
-    std::vector<const Declaration*> functions_named(const std::vector<std::string_view>& path) {
+    std::vector<const Declaration*> declared_as(const std::vector<std::string_view>& path) {
         LookupRequest req;
         for (const std::string_view p : path) req.path.push_back(p);
         req.from_scope = const_cast<Scope*>(scope_);
@@ -867,12 +884,14 @@ private:
         return !members.found && !members.unknown;
     }
 
-    // Every `operator->` of the class is a plain function that is not `const`.
-    bool has_const_arrow(const TypeView& cls, const Node& arrow) {
+    // Is every `operator->` of the class a plain function that is not `const` for a const object, or
+    // one whose constraints are not satisfied?
+    bool arrow_refused(const TypeView& cls, const Node& arrow) {
         const ClassMembers members = class_member_lookup(*cls.named, arrow, st_);
-        return !members.found || std::any_of(members.found->begin(), members.found->end(), [](const Declaration* d) {
-            return !d || d->kind != DeclKind::Function || d->is_const_method || d->is_template || !d->ast_node
-                || ast_helpers::has_explicit_object_parameter(*d->ast_node);
+        return members.found && std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) {
+            return d && d->kind == DeclKind::Function && !d->is_template && d->ast_node
+                && ((cls.is_const && !d->is_const_method && !ast_helpers::has_explicit_object_parameter(*d->ast_node))
+                    || constraints_refuse(*d, {}, st_, scope_));
         });
     }
 
@@ -888,7 +907,7 @@ private:
             arrow.text = "operator->";
             NodePtr pointer;
             for (int hop = 0; object.kind == Kind::Class; ++hop) {
-                if (lacks_member(object, arrow) || (object.is_const && !has_const_arrow(object, arrow))) return true;
+                if (lacks_member(object, arrow) || arrow_refused(object, arrow)) return true;
                 if (hop == 16) return false;
                 pointer = class_arrow_call(e, pointer ? std::move(pointer) : deep_copy(*e.children[0]));
                 object = value_type(*pointer);
@@ -1020,6 +1039,7 @@ private:
                 for (const Declaration* d : decls) {
                     if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
                     if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
+                    if (::conversion_refused(*d, st_)) continue;
                     if (t.is_const && !d->is_const_method && d->ast_node->keyword_id != KeywordId::Const
                         && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
                     // `operator int() &` takes an lvalue and `operator int() &&` none.
@@ -1150,12 +1170,17 @@ private:
         if (std::any_of(c.members.begin(), c.members.end(), converts_by_template)
             || std::any_of(c.non_members.begin(), c.non_members.end(), converts_by_template)) return false;
         if (!c.any_viable) return true;
-        if (c.any_non_member_viable && !operator_non_members_provably_unviable(st_, c, args, scope_, registry_))
+        const auto refuses = [&](const Declaration* d, bool member) {
+            return d && operator_template_refuses(st_, *d, member, args, scope_); };
+        if (c.any_non_member_viable && !operator_non_members_provably_unviable(st_, c, args, scope_, registry_)
+            && !std::all_of(c.non_members.begin(), c.non_members.end(), [&](const Declaration* d) {
+                   return refuses(d, false) || !operator_candidate_may_be_viable(st_, d, false, args, scope_); }))
             return false;
         // Members alone, each deleted, one a const operand cannot call, or one
         // the other operand does not convert to.
         return std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) {
             return d->is_deleted || (!d->is_template && !operator_candidate_may_be_viable(st_, d, true, args, scope_))
+                || refuses(d, true)
                 || (first.is_const && !d->is_static_member && !d->is_const_method && d->ast_node
                     && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)
                     && !ast_helpers::has_explicit_object_parameter(*d->ast_node));

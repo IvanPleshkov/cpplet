@@ -4984,7 +4984,7 @@ static const Node* builtin_scalar_target(const Node* ty, SymbolTable& st,
 // when the walk cannot be complete (a base that does not resolve, or a
 // cycle guard reached): the list is then a lower bound only.
 static bool conversion_functions_in_hierarchy(
-        const Declaration* cls,
+        const Declaration* cls, SymbolTable& st,
         std::vector<std::pair<const Declaration*, const Scope*>>& out) {
     bool complete = true;
     std::vector<const Declaration*> tier{cls};
@@ -5010,7 +5010,7 @@ static bool conversion_functions_in_hierarchy(
                 }
                 tier_names.push_back(name);
                 for (const Declaration* d : decls) {
-                    if (d && d->kind == DeclKind::Function && d->ast_node) {
+                    if (d && d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st)) {
                         out.emplace_back(d, s);
                     }
                 }
@@ -5048,7 +5048,7 @@ static void builtin_operand_class_conversion(
     // H5 r1 — [over.match.conv]/1: the conversion functions of the class
     // AND its bases (`conversion_functions_in_hierarchy`).
     std::vector<std::pair<const Declaration*, const Scope*>> cand_scope;
-    (void)conversion_functions_in_hierarchy(cls, cand_scope);
+    (void)conversion_functions_in_hierarchy(cls, st, cand_scope);
     for (const auto& cs_pair : cand_scope) cands.push_back(cs_pair.first);
     auto scope_of = [&](const Declaration* d) -> const Scope* {
         for (const auto& [cd, s] : cand_scope) {
@@ -5403,7 +5403,7 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                 if (name.substr(9, 3) == "new" || name.substr(9, 6) == "delete")
                     continue;
                 for (const Declaration* d : decls)
-                    if (d && d->kind == DeclKind::Function && d->ast_node)
+                    if (d && d->kind == DeclKind::Function && d->ast_node && !conversion_refused(*d, st))
                         convs.emplace_back(d, s);
             }
             for (const Declaration* base : c->bases) todo.push_back(base);

@@ -1,0 +1,111 @@
+// [temp.deduct.general]/11, [temp.alias]/2: `typename Q::type2` behind an alias template is a
+// substitution failure where `Q` is no class or has no such member, however the alias is named.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct H { using type2 = int; template <class U> using re = U; static constexpr int k = 1; };
+struct N {};
+struct Hr { using type2 = int&; };
+enum E { e1 };
+template <class T> struct Hd { using type = T; };
+template <class Q> using ty = typename Q::type2;
+template <class Q> using typ = typename Q::type2*;
+template <class Q> using tcv = const typename Q::type2;
+template <class Q> using ty2 = ty<Q>;
+template <class Q> using tre = typename Q::template re<int>;
+template <class Q> using td = decltype(Q::k);
+template <class Q> using tw = Hd<typename Q::type2>;
+template <class Q> using tn = typename Hd<Q>::type::type2;
+
+template <class T> int f1(ty<T>*) { return 1; }
+template <class T> int f1(...) { return 0; }
+template <class T> int f2(typ<T>) { return 1; }
+template <class T> int f2(...) { return 0; }
+template <class T, class = ty<T>> int f3(int) { return 1; }
+template <class T> int f3(...) { return 0; }
+template <class T, ty<T>* = nullptr> int f4(int) { return 1; }
+template <class T> int f4(...) { return 0; }
+template <class T> int f5(ty2<T>*) { return 1; }
+template <class T> int f5(...) { return 0; }
+template <class T> int f6(tw<T>*) { return 1; }
+template <class T> int f6(...) { return 0; }
+template <class T> int f7(tn<T>*) { return 1; }
+template <class T> int f7(...) { return 0; }
+template <class T> auto fa(int) -> Hd<ty<T>> { return {}; }
+template <class T> auto fa(...) -> int { return 0; }
+template <class...> using vt = void;
+template <class T, class = void> struct S1 { static constexpr int v = 0; };
+template <class T> struct S1<T, vt<ty<T>>> { static constexpr int v = 1; };
+template <class T, class = void> struct S2 { static constexpr int v = 0; };
+template <class T> struct S2<T, vt<ty2<T>>> { static constexpr int v = 1; };
+template <class T, class = void> struct S3 { static constexpr int v = 0; };
+template <class T> struct S3<T, vt<tre<T>>> { static constexpr int v = 1; };
+
+#define REQ(Name, ...) template <class T> concept Name = requires { __VA_ARGS__; };
+REQ(C1, typename ty<T>)
+REQ(C2, typename typ<T>)
+REQ(C3, typename tcv<T>)
+REQ(C4, typename ty2<T>)
+REQ(C5, typename tre<T>)
+REQ(C6, typename td<T>)
+REQ(C7, typename tw<T>)
+REQ(C8, typename tn<T>)
+REQ(C9, typename Hd<const T>::type::type2)
+REQ(Ca, typename Hd<T>::type::type2)
+REQ(Cb, typename Hd<T&>::type::type2)
+REQ(Cc, typename Hd<T*>::type::type2)
+REQ(Cd, typename ty<const T>)
+REQ(Ce, typename ty<ty<T>>)
+REQ(Cf, sizeof(ty<T>))
+REQ(Cg, static_cast<ty<T>*>(nullptr))
+REQ(Ch, f1<T>(nullptr))
+
+#define ALL(C) C<H>, C<N>, C<int>, C<int*>, C<E>, C<int[2]>, C<Hr>
+#define CALL(f, ...) f<H>(__VA_ARGS__) == 1, f<N>(__VA_ARGS__) == 1, f<int>(__VA_ARGS__) == 1, f<int*>(__VA_ARGS__) == 1, f<E>(__VA_ARGS__) == 1, f<const int>(__VA_ARGS__) == 1
+#define SPEC(S) S<H>::v == 1, S<N>::v == 1, S<int>::v == 1, S<int*>::v == 1, S<E>::v == 1, S<int&>::v == 1, S<const int>::v == 1, S<void>::v == 1
+// Every part of a longer name is read in its turn.
+struct Outer { struct In { using type = int; struct Deep { using type = long; }; }; using Self = Outer; using Short = int; };
+template <class T> int longer() {
+    return requires { typename T::In::type; } + requires { typename T::In::Deep::type; }
+         + requires { typename T::Self::Self::In::type; } + requires { typename T::Self::In::Deep; }
+         + 10 * (requires { typename T::Short::type; } + requires { typename T::In::type::type; }
+                 + requires { typename T::Self::In::none; });
+}
+
+int main() {
+    row(50, "1000001", ALL(C1));
+    row(51, "1000000", ALL(C2));
+    row(52, "1000001", ALL(C3));
+    row(53, "1000001", ALL(C4));
+    row(54, "1000000", ALL(C5));
+    row(55, "1000000", ALL(C6));
+    row(56, "1000001", ALL(C7));
+    row(57, "1000001", ALL(C8));
+    row(58, "1000001", ALL(C9));
+    row(59, "1000001", ALL(Ca));
+    row(60, "0000000", ALL(Cb));
+    row(61, "0000000", ALL(Cc));
+    row(62, "1000001", ALL(Cd));
+    row(63, "0000000", ALL(Ce));
+    row(64, "1000001", ALL(Cf));
+    row(65, "1000000", ALL(Cg));
+    row(66, "1111111", ALL(Ch));
+    row(67, "100000", CALL(f1, nullptr));
+    row(68, "100000", CALL(f2, nullptr));
+    row(69, "100000", CALL(f3, 1));
+    row(70, "100000", CALL(f4, 1));
+    row(71, "100000", CALL(f5, nullptr));
+    row(72, "100000", CALL(f6, nullptr));
+    row(73, "100000", CALL(f7, nullptr));
+    row(74, "10000000", SPEC(S1));
+    row(75, "10000000", SPEC(S2));
+    row(76, "10000000", SPEC(S3));
+    if (__is_same(decltype(fa<H>(1)), int) || !__is_same(decltype(fa<N>(1)), int) || !__is_same(decltype(fa<int>(1)), int)) return 90;
+    if (longer<Outer>() != 4 || longer<H>() != 0) return 91;
+    if (!requires { typename Outer::In::type; typename Outer::Self::In::Deep::type; }) return 92;
+    return failed ? failed : 42;
+}

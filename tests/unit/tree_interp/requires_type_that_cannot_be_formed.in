@@ -1,0 +1,67 @@
+// [temp.deduct.general]/11: a pointer to a reference, a reference to `void`, an array of references,
+// functions, `void` or arrays without a bound, and a pointer to a member of no class fail the
+// requirement whose expression names them.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct H {};
+template <class T> T&& dv();
+template <class T> using Id = T;
+template <class T> struct S { using type = T; };
+
+#define REQ(Name, ...) template <class T> concept Name = requires { __VA_ARGS__; };
+REQ(C1, (T*)nullptr)
+REQ(C2, static_cast<T*>(nullptr))
+REQ(C3, sizeof(T*))
+REQ(C4, new T*)
+REQ(C5, reinterpret_cast<T*>(1ul))
+REQ(C6, dv<T*>())
+REQ(C7, sizeof(T[2]))
+REQ(C8, static_cast<Id<T>*>(nullptr))
+REQ(C9, sizeof(typename S<T>::type*))
+REQ(Ca, static_cast<typename S<T>::type*>(nullptr))
+REQ(Cb, dv<T(*)()>())
+REQ(Cc, static_cast<T const*>(nullptr))
+REQ(Cd, sizeof(typename S<T>::type[2]))
+REQ(Ce, dv<typename S<T>::type&>())
+REQ(Cf, (T**)nullptr)
+REQ(Cg, (int T::*)nullptr)
+REQ(Ch, dv<T[3]>())
+REQ(Ci, static_cast<T(*)[2]>(nullptr))
+REQ(Cj, new T[2])
+REQ(Ck, noexcept(static_cast<T*>(nullptr)))
+REQ(Cl, S<T*>{})
+template <class T> int pick(T&&) requires requires { static_cast<T*>(nullptr); } { return 1; }
+int pick(...) { return 2; }
+
+#define ALL(C) C<int>, C<int&>, C<int&&>, C<void>, C<int()>, C<int[2]>, C<int[]>, C<H>, C<const int>, C<int*>
+int main() {
+    row(50, "1001111111", ALL(C1));
+    row(51, "1001111111", ALL(C2));
+    row(52, "1001111111", ALL(C3));
+    row(53, "1001111111", ALL(C4));
+    row(54, "1001111111", ALL(C5));
+    row(55, "1001111111", ALL(C6));
+    row(56, "1000010111", ALL(C7));
+    row(57, "1001111111", ALL(C8));
+    row(58, "1001111111", ALL(C9));
+    row(59, "1001111111", ALL(Ca));
+    row(60, "1111000111", ALL(Cb));
+    row(61, "1001111111", ALL(Cc));
+    row(62, "1000010111", ALL(Cd));
+    row(63, "1110111111", ALL(Ce));
+    row(64, "1001111111", ALL(Cf));
+    row(65, "0000000100", ALL(Cg));
+    row(66, "1000010111", ALL(Ch));
+    row(67, "1000010111", ALL(Ci));
+    row(68, "1000010101", ALL(Cj));
+    row(69, "1001111111", ALL(Ck));
+    row(70, "1001111111", ALL(Cl));
+    int i = 0;
+    if (pick(1) != 1 || pick(i) != 2) return 80;
+    return failed ? failed : 42;
+}

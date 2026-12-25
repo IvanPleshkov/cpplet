@@ -124,8 +124,8 @@ ConstraintResult evaluate_associated_constraints(
     const SubstitutionPackMap& pack_mapping, SymbolTable& st,
     const Scope* scope);
 
-// Is `tid`, with its arguments put in, a class template-id whose constraints
-// are not satisfied? It names no type ([temp.names]/8). False when undecided.
+// Is `tid`, with its arguments put in, an id of a class, alias or variable template whose
+// constraints are not satisfied? It names nothing ([temp.names]/8). False when undecided.
 // The satisfaction of a concept for given arguments is asked many times
 // ([temp.constr.atomic]/3: it is the same everywhere). A decided answer is
 // kept until a class or function is instantiated or the next pass begins.
@@ -136,6 +136,10 @@ void clear_satisfaction_cache();
 void note_cut_evaluation();
 
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope);
+
+// Are the constraints of the template `of` not satisfied for the arguments written? Of a function
+// those of its head alone. False when undecided.
+bool template_constraints_fail(const Declaration& of, const Node& args, SymbolTable& st, const Scope* scope);
 
 // #1518 — is a DECIDED "not satisfied" for `c` under this mapping a PROOF,
 // good enough to reject the call? The evaluator answers some decided `false`

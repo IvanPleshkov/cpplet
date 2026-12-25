@@ -1,0 +1,61 @@
+// [temp.alias]/2, [temp.param]: an alias template written with fewer arguments than it has parameters
+// stands for what its defaults make of it, and a type that cannot be formed there is a substitution
+// failure of the declaration that names it.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+template <class T> T& lv() noexcept;
+struct None { int v; };
+struct Less { int v; bool operator<(const Less&) const; };
+
+struct Compares {
+    template <class T, class U> constexpr int operator()(const T& a, const U& b) const requires requires { a < b; b < a; } { return 0; }
+};
+inline constexpr Compares compares{};
+template <class T, class U = T> using Result = decltype(compares(lv<T>(), lv<U>()));
+template <class T, class U = T*> using Through = decltype(*lv<U>() < lv<T>());
+template <class T, class U = T, class V = U> using Sum = decltype(lv<V>() + 1);
+template <class T, int N = sizeof(T), class U = T> using Array = decltype(lv<U>() < lv<T>())[N];
+template <class T, class U = typename T::type> using Member = U;
+template <class T> struct Has { using type = T; };
+
+template <class T> struct A {};
+template <class T> Result<T> operator<(const A<T>&, const A<T>&);
+template <class T> Through<T> through(const A<T>&);
+template <class T> Sum<T> sum(const A<T>&);
+template <class T> int array(const A<T>&, Array<T>* = nullptr);
+template <class T> Member<T> member(const A<T>&);
+template <class T, class = Result<T>> int argument(const A<T>&);
+template <class T> int either(const A<T>&, Result<T>) { return 1; }
+template <class T> int either(const A<T>&, ...) { return 2; }
+template <class T, class = void> struct Partial { static constexpr int v = 1; };
+template <class T> using Void = void;
+template <class T> struct Partial<T, Void<Result<T>>> { static constexpr int v = 2; };
+
+template <class T> concept Ordered = requires(const A<T>& a) { a < a; };
+template <class T> concept HasThrough = requires(const A<T>& a) { through(a); };
+template <class T> concept HasSum = requires(const A<T>& a) { sum(a); };
+template <class T> concept HasArray = requires(const A<T>& a) { array(a); };
+template <class T> concept HasMember = requires(const A<T>& a) { member(a); };
+template <class T> concept HasArgument = requires(const A<T>& a) { argument(a); };
+template <class T> concept Names = requires { typename Result<T>; };
+template <class T> concept NamesBoth = requires { typename Result<T, int>; };
+#define ALL(C) C<None>, C<Less>, C<int>, C<int*>, C<Has<int>>
+
+int main() {
+    row(50, "01110", ALL(Ordered));
+    row(51, "01110", ALL(HasThrough));
+    row(52, "00110", ALL(HasSum));
+    row(53, "01110", ALL(HasArray));
+    row(54, "00001", ALL(HasMember));
+    row(55, "01110", ALL(HasArgument));
+    row(56, "01110", ALL(Names));
+    row(57, "00100", ALL(NamesBoth));
+    if (either(A<None>{}, 0) != 2 || either(A<Less>{}, 0) != 1) return 60;
+    if (Partial<None>::v != 1 || Partial<int>::v != 2 || Partial<Less>::v != 2) return 61;
+    return failed ? failed : 42;
+}

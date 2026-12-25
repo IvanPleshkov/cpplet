@@ -1,0 +1,112 @@
+// [over.match.viable]/3: an operator or a conversion function of a class template whose requires-clause
+// is not satisfied is no candidate, in the class and in one derived from it.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct K { int k; };
+struct Cls { int v; };
+template <class T> concept Small = sizeof(T) <= 4;
+template <class T> struct W {
+    int v;
+    int operator+(int) requires (sizeof(T) <= 4);
+    int operator[](int) requires (sizeof(T) <= 4);
+    int operator-() requires (sizeof(T) <= 4);
+    int operator()(int) requires Small<T>;
+    bool operator==(int) const requires (sizeof(T) <= 4);
+    W& operator+=(int) requires (sizeof(T) <= 4);
+    int operator*() requires Small<T>;
+    K* operator->() requires (sizeof(T) <= 4);
+    W& operator++() requires (sizeof(T) <= 4);
+    W& operator=(int) requires (sizeof(T) <= 4);
+    bool operator!() requires (sizeof(T) <= 4);
+    int f(int) requires (sizeof(T) <= 4);
+    template <class U> int operator-(U) requires (sizeof(U) <= 4);
+    template <Small U> int operator%(U);
+};
+template <class T> struct D : W<T> {};
+template <class T> struct F {
+    friend int operator+(F, int) requires (sizeof(T) <= 4) { return 1; }
+    friend int operator-(F) requires (sizeof(T) <= 4) { return 1; }
+};
+template <class T> struct Two { int operator+(int) requires (sizeof(T) <= 4); int operator+(int) requires (sizeof(T) > 4); int operator+(const char*); };
+template <class T> struct ToInt { operator int() const requires (sizeof(T) <= 4); };
+template <class T> struct ToPtr { operator int*() requires (sizeof(T) <= 4); };
+template <class T> struct ToCls { operator Cls() const requires (sizeof(T) <= 4); };
+template <class T> struct ToRef { operator int&() const requires (sizeof(T) <= 4); };
+template <class T> struct DToInt : ToInt<T> {};
+struct FromInt { FromInt(int); };
+void fi(int);
+void fp(int*);
+void fc(Cls);
+
+#define REQ(Name, ...) template <class T> concept Name = requires(T& x, T* p, const T& c, int i) { __VA_ARGS__; };
+REQ(Plus, x + 1)
+REQ(Index, x[1])
+REQ(Minus, -x)
+REQ(Call, x(1))
+REQ(Equal, x == 1)
+REQ(NotEqual, x != 1)
+REQ(Reversed, 1 == x)
+REQ(PlusAssign, x += 1)
+REQ(Star, *x)
+REQ(Arrow, x->k)
+REQ(Increment, ++x)
+REQ(Assign, x = 1)
+REQ(Not, !x)
+REQ(Function, x.f(1))
+REQ(Written, x.operator+(1))
+REQ(Pointee, (*p)[1])
+REQ(Generic, x - 1)
+REQ(GenericWide, x - 1.0)
+REQ(Head, x % 1)
+REQ(HeadWide, x % 1.0)
+REQ(String, x + "a")
+REQ(TakesInt, fi(x))
+REQ(TakesPtr, fp(x))
+REQ(TakesCls, fc(x))
+REQ(CastInt, static_cast<int>(x))
+REQ(CastPtr, (int*)x)
+REQ(Names, x.operator int())
+REQ(Condition, x ? 1 : 2)
+REQ(Stores, i = x)
+REQ(News, new int(x))
+REQ(Builds, FromInt(x))
+#define ALL(C) C<W<char>>, C<W<double>>, C<D<int>>, C<D<double>>, C<F<int>>, C<F<double>>, C<Two<int>>, C<Two<double>>
+#define CONV(C) C<ToInt<int>>, C<ToInt<double>>, C<ToPtr<int>>, C<ToPtr<double>>, C<ToCls<int>>, C<ToCls<double>>, C<ToRef<int>>, C<ToRef<double>>, C<DToInt<int>>, C<DToInt<double>>
+#define TRAIT(Of, ...) __is_constructible(__VA_ARGS__, Of<int>&), __is_constructible(__VA_ARGS__, Of<double>&), __is_convertible(Of<int>&, __VA_ARGS__), __is_convertible(Of<double>&, __VA_ARGS__)
+
+int main() {
+    row(50, "101010111010001010", ALL(Plus), CONV(Plus));
+    row(51, "10100000", ALL(Index));
+    row(52, "101010001000001010", ALL(Minus), CONV(Minus));
+    row(53, "10100000", ALL(Call));
+    row(54, "10100000", ALL(Equal));
+    row(55, "10100000", ALL(NotEqual));
+    row(56, "10100000", ALL(Reversed));
+    row(57, "10100000", ALL(PlusAssign));
+    row(58, "101000000010000000", ALL(Star), CONV(Star));
+    row(59, "10100000", ALL(Arrow));
+    row(60, "10100000", ALL(Increment));
+    row(61, "10000000", ALL(Assign));
+    row(62, "101000001010001010", ALL(Not), CONV(Not));
+    row(63, "10100000", ALL(Function));
+    row(64, "10100011", ALL(Written));
+    row(65, "10100000", ALL(Pointee));
+    row(66, "11110000000000001111000000000000", ALL(Generic), ALL(GenericWide), ALL(Head), ALL(HeadWide));
+    row(67, "00000011", ALL(String));
+    row(68, "1000001010", CONV(TakesInt));
+    row(69, "0010000000", CONV(TakesPtr));
+    row(70, "0000100000", CONV(TakesCls));
+    row(71, "10000010100010000000", CONV(CastInt), CONV(CastPtr));
+    row(72, "1000000010", CONV(Names));
+    row(73, "1010001010", CONV(Condition));
+    row(74, "1000001010", CONV(Stores));
+    row(75, "1000001010", CONV(News));
+    row(76, "1000001010", CONV(Builds));
+    row(77, "1010101010101010101010100000", TRAIT(ToInt, int), TRAIT(ToPtr, int*), TRAIT(ToCls, Cls), TRAIT(DToInt, int), TRAIT(ToRef, int&), TRAIT(ToInt, bool), TRAIT(ToPtr, int));
+    return failed ? failed : 42;
+}

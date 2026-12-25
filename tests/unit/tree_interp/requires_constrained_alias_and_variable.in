@@ -1,0 +1,90 @@
+// [temp.names]/8: a template-id of an alias, a variable or a member template whose constraints are not
+// satisfied names nothing, which fails a requirement and a substitution.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+template <class T> concept Fl = __is_same(T, float) || __is_same(T, double);
+template <class T, class U> concept Same = __is_same(T, U);
+template <Fl T> using Al = T*;
+template <class T> requires (sizeof(T) > 2) using Ar = T;
+template <class T, class U> requires Same<T, U> using A2 = T;
+template <Fl T> struct Wd {};
+template <class T> using AW = Wd<T>;
+template <Fl T> using Alb = Al<T>;
+template <class T> using Alt = Al<T>;
+template <Fl T> constexpr int vv = 1;
+template <class T> requires (sizeof(T) > 2) int vr = 1;
+template <int N> requires (N > 2) constexpr int vn = N;
+struct M {
+    template <Fl T> int m();
+    template <class T> requires (sizeof(T) > 2) int r();
+    template <class T> int t() requires (sizeof(T) > 2);
+    template <Fl T> static int s();
+    template <Fl T> int a(T);
+    template <Fl T> using MA = T;
+    template <Fl T> static constexpr int mv = 1;
+    template <Fl T> struct I {};
+};
+
+#define REQ(Name, ...) template <class T> concept Name = requires(M x, M* p, T t) { __VA_ARGS__; };
+REQ(C1, typename Al<T>)
+REQ(C2, typename Ar<T>)
+REQ(C3, typename A2<T, int>)
+REQ(C4, typename AW<T>)
+REQ(C5, typename Alb<T>)
+REQ(C6, typename Alt<T>)
+REQ(C7, vv<T>)
+REQ(C8, vr<T>)
+REQ(C9, vn<sizeof(T)>)
+REQ(Ca, x.template m<T>())
+REQ(Cb, x.template r<T>())
+REQ(Cc, x.template t<T>())
+REQ(Cd, M::s<T>())
+REQ(Ce, x.template a<T>(t))
+REQ(Cf, x.a(t))
+REQ(Cg, typename M::MA<T>)
+REQ(Ch, M::mv<T>)
+REQ(Ci, typename M::I<T>)
+REQ(Cj, p->template m<T>())
+REQ(Ck, vv<T> + 1)
+REQ(Cl, Al<T>{})
+REQ(Cm, static_cast<Al<T>>(nullptr))
+REQ(Cn, sizeof(Al<T>))
+REQ(Co, vv<const T>)
+REQ(Cp, x.template m<T>)
+REQ(Cq, &M::template m<T>)
+template <class T> int o1(Al<T>) { return 1; }
+template <class T> int o1(...) { return 0; }
+template <class T, class = Al<T>> int o2(int) { return 1; }
+template <class T> int o2(...) { return 0; }
+template <class T, int = vv<T>> int o3(int) { return 1; }
+template <class T> int o3(...) { return 0; }
+template <class...> using vt = void;
+template <class T, class = void> struct Ps { static constexpr int v = 0; };
+template <class T> struct Ps<T, vt<Al<T>>> { static constexpr int v = 1; };
+template <class T> int used() { return vv<T> + *Al<T>(new T(1)) == 2; }
+
+#define ALL(C) C<float>, C<int>, C<char>, C<M>
+int main() {
+    row(50, "1000110001001000", ALL(C1), ALL(C2), ALL(C3), ALL(C4));
+    row(51, "10001000", ALL(C5), ALL(C6));
+    row(52, "1000", ALL(C7));
+    row(53, "11001100", ALL(C8), ALL(C9));
+    row(54, "100011001100", ALL(Ca), ALL(Cb), ALL(Cc));
+    row(55, "100010001000", ALL(Cd), ALL(Ce), ALL(Cf));
+    row(56, "1000", ALL(Cg));
+    row(57, "1000", ALL(Ch));
+    row(58, "10001000", ALL(Ci), ALL(Cj));
+    row(59, "1000", ALL(Ck));
+    row(60, "100010001000", ALL(Cl), ALL(Cm), ALL(Cn));
+    row(61, "0000", ALL(Co));
+    row(62, "00001000", ALL(Cp), ALL(Cq));
+    row(63, "1010", o1<float>(nullptr) == 1, o1<int>(nullptr) == 1, o2<double>(1) == 1, o2<int>(1) == 1);
+    row(64, "1010", o3<float>(1) == 1, o3<int>(1) == 1, Ps<float>::v == 1, Ps<int>::v == 1);
+    if (vv<float> != 1 || vn<3> != 3 || M::mv<double> != 1 || vr<int> != 1 || used<float>() != 1) return 80;
+    return failed ? failed : 42;
+}

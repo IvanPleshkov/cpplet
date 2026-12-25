@@ -1,0 +1,80 @@
+// [temp.deduct.type]/2, [temp.deduct.call]/4: an operator template is no candidate for operands from which
+// one parameter is deduced twice in two ways, or not at all, as a function template is none for them.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+template <class T> T&& dv() noexcept;
+template <class T> struct V {};
+template <class T, int N> struct A {};
+struct Derived : V<int> {};
+struct Two : V<int>, A<int, 2> {};
+struct No {};
+using A2 = A<int, 2>;
+using A3 = A<int, 3>;
+
+template <class T> int mul(T, V<T>);
+template <class T> int operator*(T, V<T>);
+template <class T> int add(const V<T>&, const V<T>&);
+template <class T> int operator+(const V<T>&, const V<T>&);
+template <class T, int N> int sub(A<T, N>, A<T, N>);
+template <class T, int N> int operator-(A<T, N>, A<T, N>);
+template <class T> int over(V<T>&, T*);
+template <class T> int operator/(V<T>&, T*);
+template <class T> int neg(const V<T>&);
+template <class T> int operator-(const V<T>&);
+template <class T> int moved(V<T>&&);
+template <class T> int operator!(V<T>&&);
+struct M {
+    template <class T> int operator%(V<T>);
+    template <class T> int operator()(T, T);
+    template <class T> int operator[](V<T>*);
+    template <class T> int m(T, T);
+};
+
+#define REQ(Name, ...) template <class T, class U> concept Name = requires { __VA_ARGS__; };
+REQ(MulF, mul(dv<T>(), dv<U>()))
+REQ(Mul, dv<T>() * dv<U>())
+REQ(AddF, add(dv<T>(), dv<U>()))
+REQ(Add, dv<T>() + dv<U>())
+REQ(SubF, sub(dv<T>(), dv<U>()))
+REQ(Sub, dv<T>() - dv<U>())
+REQ(OverF, over(dv<T>(), dv<U>()))
+REQ(Over, dv<T>() / dv<U>())
+REQ(NegF, neg(dv<T>()))
+REQ(Neg, -dv<T>())
+REQ(MovedF, moved(dv<T>()))
+REQ(Not, !dv<T>())
+REQ(ModF, dv<M&>().operator%(dv<U>()))
+REQ(Mod, dv<M&>() % dv<U>())
+REQ(CallF, dv<M&>().m(dv<T>(), dv<U>()))
+REQ(Call, dv<M&>()(dv<T>(), dv<U>()))
+REQ(Index, dv<M&>()[dv<U*>()])
+#define WITH(C, T) C<T, V<int>>, C<T, V<long>>, C<T, V<int>&>, C<T, const V<int>&>, C<T, A2>, C<T, A3>, C<T, Derived>, \
+    C<T, No>, C<T, int*>, C<T, long*>
+#define ALL(C) WITH(C, int), WITH(C, long), WITH(C, V<int>), WITH(C, V<int>&), WITH(C, const V<int>&), WITH(C, A2), \
+    WITH(C, Derived&), WITH(C, No), WITH(C, int*)
+
+int main() {
+    row(50, "101100100001000000000000000000000000000000000000000000000000000000000000000000000000000000", ALL(MulF));
+    row(51, "101100100001000000000000000000000000000000000000000000000000000000000000000000000000000000", ALL(Mul));
+    row(52, "000000000000000000001011001000101100100010110010000000000000101100100000000000000000000000", ALL(AddF));
+    row(53, "000000001100000000111011001000101100100010110010000000000000101100100000000000000000000000", ALL(Add));
+    row(54, "000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000", ALL(SubF));
+    row(55, "000000000000000000000000000000000000000000000000000000100000000000000000000000000000000010", ALL(Sub));
+    row(56, "000000000000000000000000000000000000001000000000000000000000000000001000000000000000000000", ALL(OverF));
+    row(57, "000000000000000000000000000000000000001000000000000000000000000000001000000000000000000000", ALL(Over));
+    row(58, "000000000000000000001111111111111111111111111111110000000000111111111100000000000000000000", ALL(NegF));
+    row(59, "111111111111111111111111111111111111111111111111110000000000111111111100000000000000000000", ALL(Neg));
+    row(60, "000000000000000000001111111111000000000000000000000000000000000000000000000000000000000000", ALL(MovedF));
+    row(61, "111111111111111111111111111111000000000000000000000000000000000000000000000000001111111111", ALL(Not));
+    row(62, "111100100011110010001111001000111100100011110010001111001000111100100011110010001111001000", ALL(ModF));
+    row(63, "111100100011110010001111001000111100100011110010001111001000111100100011110010001111001000", ALL(Mod));
+    row(64, "000000000000000000001011000000101100000010110000000000100000000000100000000001000000000010", ALL(CallF));
+    row(65, "000000000000000000001011000000101100000010110000000000100000000000100000000001000000000010", ALL(Call));
+    row(66, "110000100011000010001100001000110000100011000010001100001000110000100011000010001100001000", ALL(Index));
+    return failed ? failed : 42;
+}

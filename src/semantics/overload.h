@@ -800,6 +800,10 @@ CallOperatorPick pick_call_operator_of_type(
         const Node& object_type, const std::vector<const Node*>& arg_types,
         SymbolTable& st, const Scope* scope,
         std::string_view op = "operator()");
+// Do the constraints of the function `d`, or its signature after deduction, refuse a call with `args`?
+bool constraints_refuse(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope);
+// Is the conversion function `d`, which is no template, no candidate for its constraints?
+bool conversion_refused(const Declaration& d, SymbolTable& st);
 // `declval<T>()` as an expression of type and value category `type`
 // names (a `static_cast<T&&>`), for a question asked of types alone.
 NodePtr declval_expression(const Node& type);
@@ -1105,6 +1109,11 @@ bool operator_template_provably_unviable(SymbolTable& st, const Declaration* d,
                                          const std::vector<const Node*>& args,
                                          const Scope* scope,
                                          const InstanceRegistry* registry);
+// Does the operator function template `d`, a member or not, provably not take the operands `args`: a
+// template parameter has two values or none ([temp.deduct.type]/2, `T` in `operator*(T, V<T>)` for an
+// `int` and a `V<long>`), or an operand does not reach its parameter?
+bool operator_template_refuses(SymbolTable& st, const Declaration& d, bool member,
+                               const std::vector<const Node*>& args, const Scope* scope);
 std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,

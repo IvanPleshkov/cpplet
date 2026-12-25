@@ -865,13 +865,30 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return false;
-    const Declaration* d = tid.children[0]->resolved_decl;
-    if (!d && tid.children[0]->kind == NodeKind::QualifiedName
-        && !tid.children[0]->children.empty() && tid.children[0]->children.back())
-        d = tid.children[0]->children.back()->resolved_decl;
-    if (!d || d->kind != DeclKind::Type || !d->is_template || !d->template_decl_node
-        || !d->associated_constraints() || tree_has_dependent_name_ref(*tid.children[1]))
-        return false;
+    const Node& name = *tid.children[0];
+    const Declaration* d = name.resolved_decl;
+    if (!d && name.kind == NodeKind::QualifiedName && !name.children.empty() && name.children.back()) {
+        d = name.children.back()->resolved_decl;
+        const Declaration* const cls = !d && name.children.size() == 2 && name.children[0]
+                && name.children.back()->kind == NodeKind::NameRef
+            ? class_instance_for_type(*name.children[0], st, scope, st.instance_registry()) : nullptr;
+        if (cls) {
+            const ClassMembers members = class_member_lookup(*cls, *name.children.back(), st);
+            if (members.found && !members.unknown && members.found->size() == 1) d = members.found->front();
+        }
+    }
+    return d && (d->kind == DeclKind::Type || d->kind == DeclKind::Variable)
+        && template_constraints_fail(*d, *tid.children[1], st, scope);
+}
+
+// See constraint.h.
+bool template_constraints_fail(const Declaration& of, const Node& args, SymbolTable& st, const Scope* scope) {
+    const Declaration* const d = &of;
+    if (!d->is_template || !d->template_decl_node || tree_has_dependent_name_ref(args)) return false;
+    AssociatedConstraints constraints = d->associated_constraints();
+    // The trailing requires-clause of a function may name its parameters.
+    if (d->kind == DeclKind::Function) constraints.trailing = nullptr;
+    if (!constraints) return false;
     // A constraint that names the class itself.
     static thread_local int depth = 0;
     if (depth > 16) return false;
@@ -880,10 +897,8 @@ bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope
     SubstitutionPackMap packs;
     std::vector<NodePtr> storage;
     bool fail = false;
-    if (build_concept_arg_mapping(*d, *tid.children[1], {}, {}, storage, mapping, packs, st,
-                                  scope)) {
-        const ConstraintResult r = evaluate_associated_constraints(
-            d->associated_constraints(), mapping, packs, st, scope);
+    if (build_concept_arg_mapping(*d, args, {}, {}, storage, mapping, packs, st, scope)) {
+        const ConstraintResult r = evaluate_associated_constraints(constraints, mapping, packs, st, scope);
         fail = !r.satisfied && !r.undecided;
     }
     --depth;
@@ -3682,7 +3697,8 @@ ConstraintResult eval_requires_expr(const Node& re,
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
         if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
         name_constructed_types(*sub.tree, st, eval_scope);
-        return well_formed(*sub.tree) && !names_no_one_function(*sub.tree, st, eval_scope);
+        return well_formed(*sub.tree) && !names_no_one_function(*sub.tree, st, eval_scope)
+            && !expression_names_ill_formed_type(*sub.tree, {}, {}, st, eval_scope);
     };
 
     // #2846 — the body's siblings are read one REQUIREMENT at a

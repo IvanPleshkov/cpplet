@@ -3,6 +3,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/canonical_name.h"
+#include "semantics/constraint.h"
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
@@ -7159,11 +7160,15 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     const bool dependent_args =
         any_dependent_name_ref(*tid.children[1])
         || has_unresolved_decltype_argument(*tid.children[1], maps.st);
+    const bool constrained = primary && primary->associated_constraints();
     if (dependent_args
-        && (has_specs || object_primary
+        && (has_specs || object_primary || constrained
             || (primary && primary_names_object(*primary_tdecl, maps.st, true)))) {
         return nullptr;
     }
+    // It names nothing where its constraints refuse the arguments ([temp.names]/8).
+    if (constrained && template_constraints_fail(*primary, *tid.children[1], *maps.st, primary->owning_scope))
+        return nullptr;
     // #3337 — a member variable template specialised for this instance of
     // its class (`template <> template <> constexpr int R<int>::vt<long>
     // = 7;`) is in no list of `primary`, which every instance shares.
