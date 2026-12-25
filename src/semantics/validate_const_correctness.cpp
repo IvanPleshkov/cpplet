@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -358,6 +359,12 @@ struct Checker {
         if (assign) return false;
         if (const auto* own = body->find_direct(name); own && own->size() != members.size())
             return true;   // a friend declared in the class
+        // A friend that only its definition in the class declares, a base's or
+        // a specialization's too, is found by the operand alone.
+        std::vector<const Node*> operands;
+        for (const auto& c : op.children) if (c) operands.push_back(c.get());
+        const AdlAssociated associated = associated_entities(operands, st, s, st.instance_registry());
+        if (!adl_lookup_functions(name, associated.namespaces, associated.classes).empty()) return true;
         if (const Scope* home = cls.owning_scope) {
             while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
             if (home) {
@@ -417,6 +424,28 @@ struct Checker {
         return false;
     }
 
+    // The class of `const auto p = P{};` and of `const Box<int> b;` is known
+    // when types are deduced and instances are made.
+    static bool class_is_read_later(const Node& type) {
+        const Node* core = &type;
+        while (core && (core->kind == NodeKind::QualifiedType || core->kind == NodeKind::ReferenceType))
+            core = child_at(*core, 0);
+        return core && (core->kind == NodeKind::TemplateId || ast_helpers::is_auto_builtin(*core));
+    }
+
+    // That object then: no operator of its class takes a constant.
+    void check_const_class_object(const Node& op, Scope* s, bool in_const_method,
+                                  const char* verb) const {
+        const Node* name = target_name(child_at(op, 0), in_const_method);
+        if (!name || name->text.empty() || diag.has_error_at(loc_of(*name))) return;
+        const Declaration* d = sole(name->text, s, name->tu_order);
+        const Node* type = d && d->kind == DeclKind::Variable ? declared_type_of(*d) : nullptr;
+        const Declaration* cls = type ? class_decl_for_type(*type, st, s, st.instance_registry()) : nullptr;
+        if (!cls || !names_const(*d) || class_operator_may_bind_const(*cls, op, s)) return;
+        diag.error(loc_of(*name), "cannot " + std::string(verb) + " const variable '"
+                                      + std::string(name->text) + "'");
+    }
+
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
         // #2505 — a desugared INITIALIZATION spelled `=` (ast.h
@@ -435,6 +464,8 @@ struct Checker {
             } else if (const Node* rv = rvalue_builtin_mutation_target(op, s);
                        rv && !diag.has_error_at(loc_of(*rv))) {
                 diag.error(loc_of(*rv), "cannot " + std::string(verb) + " an rvalue");
+            } else {
+                check_const_class_object(op, s, in_const_method, verb);
             }
             return;
         }
@@ -457,9 +488,9 @@ struct Checker {
         // #2840 — a CLASS object whose written type names a class with
         // an operator that may bind a const object is overload
         // resolution's to judge (its no-viable verdicts), not this pass's.
-        if (const Declaration* cls = type
-                ? class_decl_for_type(*type, st, s, st.instance_registry()) : nullptr;
-            cls && class_operator_may_bind_const(*cls, op, s)) {
+        const Declaration* cls = type
+            ? class_decl_for_type(*type, st, s, st.instance_registry()) : nullptr;
+        if (cls ? class_operator_may_bind_const(*cls, op, s) : type && class_is_read_later(*type)) {
             return;
         }
         if (names_const(*d)) {

@@ -1,0 +1,1 @@
+<unknown>:7:21: error: no viable 'operator+=' for operand types (const M, int); candidates: operator+=(M&, int) [argument 1: binding reference 'M&' to an lvalue of type 'const M' discards qualifiers]

@@ -1,0 +1,7 @@
+// No friend takes a constant left operand here.
+struct M {
+    int q = 0;
+    friend int operator+=(M& m, int v) { return m.q += v; }
+};
+const M cm{};
+int main() { return cm += 1; }

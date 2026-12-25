@@ -1,0 +1,55 @@
+// `cm += x` for a constant `cm` calls a friend that takes the left operand by
+// value or by a reference to const ([over.match.oper]/3). 42 = passed.
+int vc = 3;
+struct ByValue {
+    int q = 4;
+    friend int operator+=(ByValue m, const int& v) { return m.q * 10 + v; }
+    friend int operator+=(ByValue&, const char* const&) { return 3; }
+};
+struct ByConst {
+    int q = 5;
+    friend int operator-=(const ByConst& m, int v) { return m.q * 10 + v; }
+    friend int operator++(const ByConst& m) { return m.q; }
+};
+template <class T> struct Box {
+    T q = 6;
+    friend int operator<<=(Box m, int v) { return m.q * 10 + v; }
+};
+struct Child : ByValue {};
+const Child ch{};
+template <class T> struct Member {
+    T q = 1;
+    int operator+=(int v) const { return q + v; }
+};
+struct Local {
+    int k;
+    int operator++() const { return k; }
+};
+const Member<int> cm{};
+const ByValue cv{};
+const ByConst cc{};
+const Box<int> cb{};
+int read(const ByValue& m) { return m += vc; }
+int main() {
+    if ((cv += vc) != 43) return 50;
+    int r = vc > 2 ? (cv += (vc)) : 0;
+    if (r != 43) return 51;
+    if ((cc -= 1) != 51) return 52;
+    if (++cc != 5) return 53;
+    if ((cb <<= 2) != 62) return 54;
+    if (read(ByValue{7}) != 73) return 55;
+    const ByValue local{8};
+    if ((local += vc) != 83) return 56;
+    if ((ch += vc) != 43) return 57;
+    // The class of these is known later than the declaration is read.
+    if ((cm += 4) != 5) return 58;
+    const auto deduced = Local{9};
+    if (++deduced != 9) return 59;
+    auto generic = [](const auto& a) { return ++a; };
+    if (generic(Local{10}) != 10) return 60;
+    auto nested = [](const auto a) { return [=] { return ++a; }(); };
+    if (nested(Local{11}) != 11) return 61;
+    // Nobody calls it: no type of `a` makes it ill-formed for sure.
+    auto unused = [=](const auto& a) { return [=]() mutable { return ++a; }(); };
+    return 42;
+}
