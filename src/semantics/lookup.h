@@ -411,10 +411,9 @@ AcrossInstances across_instances(SymbolTable& st, const Declaration& d, int dept
 // Callers pass the NAME node (the one the rule stamped), and the call is
 // safe to place unconditionally at every request-building site.
 //
-// A name whose first component is known to be a type starts where that is
-// declared. In an instance it may have come with a template argument: `In`
-// of `S` in `struct D<S::In> : In` or `In::f()` is no name of the scope
-// around the template, or another class there.
+// A name whose first component came with a template argument starts where
+// that is declared: `In` of `S` in `struct D<S::In> : In` or `In::f()` is no
+// name of the scope around the template, or another class there.
 // #1242 — does this name node ask for the GLOBAL namespace? True for the
 // stamped NameRef / QualifiedName and for a TemplateId whose HEAD is
 // stamped (`::tmpl<int>`): the parser marks the name the `::` introduced,

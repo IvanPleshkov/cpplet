@@ -262,9 +262,11 @@ bool is_function_body_slot(NodeKind parent_kind, NodeKind child_kind) {
     }
 }
 
-// Marks the qualified names of a template argument: who wrote them has access to what they
-// name, the template need not ([temp.deduct.general]/8 is about the names of the template).
+// Marks the names of a template argument: they are looked up where they were written, and who
+// wrote them has access to what they name, the template need not ([temp.deduct.general]/8 is about
+// the names of the template).
 void mark_names_of_argument(Node& n) {
+    if (n.kind == NodeKind::NameRef) n.replaces_template_param = true;
     if (n.kind == NodeKind::QualifiedName) {
         n.replaces_template_param = true;
         for (NodePtr& c : n.children) if (c && c->kind != NodeKind::IntegerLit) c->replaces_template_param = true;

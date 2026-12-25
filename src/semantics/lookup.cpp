@@ -3070,7 +3070,8 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
         const Node* first = &name_node;
         if (first->kind == NodeKind::QualifiedName && !first->children.empty())
             first = first->children[0].get();
-        const Declaration* d = first && first->kind == NodeKind::NameRef ? first->resolved_decl : nullptr;
+        const Declaration* d = first && first->kind == NodeKind::NameRef && first->replaces_template_param
+            ? first->resolved_decl : nullptr;
         if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) && d->owning_scope) {
             req.from_scope = d->owning_scope;
             // The body of a template stands in front of a local class that
