@@ -4722,6 +4722,14 @@ bool fold_atom_verdict(const Node& expr,
 
 }  // namespace
 
+// Contract in constraint.h.
+void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope* scope) {
+    std::vector<const Node*> used;
+    variable_templates_used(tree, st, scope, used);
+    if (!used.empty()) semantics::fold_variable_templates_in(tree, used, &st);
+    inline_static_member_constants(tree, st, scope, 0);
+}
+
 ClassMembers class_member_lookup(const Declaration& cls, const Node& name, SymbolTable& st) {
     ClassMembers out;
     struct Reached { const Declaration* cls; bool by_public_bases; };

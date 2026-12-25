@@ -328,3 +328,8 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
 // special-member model (intrinsics.cpp), so the two cannot drift.
 bool member_more_constrained(const Node& a, const Node& b, SymbolTable& st,
                              const Scope* scope);
+
+// Puts the value in for every `v<args>` and `X<args>::m` of `tree`, the body of a function
+// template with its arguments filled in: a pick of a specialisation asks for it before
+// `X<args>` is an instance. What cannot be read stays as it is.
+void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope* scope);

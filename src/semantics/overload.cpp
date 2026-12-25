@@ -28639,6 +28639,8 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
             list->children.push_back(std::move(param));
         }
     }
+    if (Node* const body = sr.tree->children.empty() ? nullptr : sr.tree->children.back().get())
+        read_constants_of_specializations(*body, st, d->owning_scope);
     return definition_of_copy(st, *d, std::move(sr.tree));
 }
 
