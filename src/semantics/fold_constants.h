@@ -38,8 +38,9 @@ namespace semantics {
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti);
 // The same with the calls of constexpr functions overload resolution has not pinned
-// (`n<int>() == 4`) and the sizes of classes; a name is looked up from `scope`.
-NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope);
+// (`n<int>() == 4`) and the sizes of classes; a name is looked up from `scope`. `enumerators`:
+// only the value counts, so an enumerator is one too (elsewhere it keeps its name and type).
+NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope, bool enumerators = false);
 
 // #1840 — is the operator expression `expr` (a BinaryOp / UnaryOp) a CALL
 // of an operator function rather than the built-in operator? True when

@@ -1,0 +1,52 @@
+// An enumerator is a constant: `noexcept(on)`, `explicit(off)` and `c ? bool(on) :
+// bool(off)` of a constraint read its value ([except.spec]/1, [dcl.fct.spec]/3,
+// [temp.constr.atomic]/3). 42 = right; 50 and up number the wrong check.
+enum Flag { off, on };
+enum class Mode { quiet, loud };
+
+void f() noexcept(on) {}
+void g() noexcept(off) {}
+void h() noexcept(static_cast<bool>(Mode::loud)) {}
+void i() noexcept(Mode::quiet == Mode::loud) {}
+void j() noexcept(on == 1) {}
+void k() noexcept(!on) {}
+void l() noexcept(sizeof(int) == 4 ? on : off) {}
+
+struct S {
+    enum { no, yes };
+    void f() noexcept(yes) {}
+    void g() noexcept(no) {}
+    void h() noexcept(yes == 1) {}
+};
+template <class T> struct Of {
+    enum { small = sizeof(T) < 2 };
+    void f() noexcept(small) {}
+};
+
+struct Open { explicit(off) Open(int) {} };
+struct Closed { explicit(on) Closed(int) {} };
+template <class S> struct To {
+    static constexpr int by(S) { return 1; }
+    static constexpr int by(...) { return 0; }
+};
+
+template <class T> requires (sizeof(T) == 4 ? bool(on) : bool(off)) int pick(T, int) { return 1; }
+template <class T> int pick(T, long) { return 2; }
+
+int main() {
+    if (!noexcept(f())) return 50;
+    if (noexcept(g())) return 51;
+    if (!noexcept(h())) return 52;
+    if (noexcept(i())) return 53;
+    if (!noexcept(j())) return 54;
+    if (noexcept(k())) return 55;
+    if (!noexcept(l())) return 56;
+    if (!noexcept(S().f()) || noexcept(S().g())) return 57;
+    if (!noexcept(S().h())) return 58;
+    if (!noexcept(Of<char>().f()) || noexcept(Of<int>().f())) return 59;
+    if (To<Open>::by(1) != 1) return 60;
+    if (To<Closed>::by(1) != 0) return 61;
+    if (pick(1, 1) != 1) return 62;
+    if (pick('a', 1) != 2) return 63;
+    return 42;
+}

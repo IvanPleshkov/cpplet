@@ -2873,7 +2873,7 @@ NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
     return fold_to_literal(expr, EvalCtx(ti));
 }
 
-NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope) {
+NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope, bool enumerators) {
     const SizeofQuery sizes = [&st, scope](const Node& query) {
         return ast_sizeof_query(query, st, scope);
     };
@@ -2884,6 +2884,7 @@ NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope)
     ctx.sizeof_query = &sizes;
     ctx.selected_definition = &calls;
     ctx.call_scope = const_cast<Scope*>(scope);
+    if (enumerators) ctx.leg = EnumLeg::Any;
     return fold_to_literal(expr, ctx);
 }
 

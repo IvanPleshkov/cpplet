@@ -5441,7 +5441,7 @@ NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Sco
     name_members_of_objects(wrapper);
     semantics::fold_variable_templates_in(wrapper, {st.tu_root()}, &st);
     inline_static_member_constants(wrapper, st, scope, 0);
-    return semantics::try_fold_constant(*wrapper.children[0], st, scope);
+    return semantics::try_fold_constant(*wrapper.children[0], st, scope, /*enumerators=*/true);
 }
 }  // namespace
 
