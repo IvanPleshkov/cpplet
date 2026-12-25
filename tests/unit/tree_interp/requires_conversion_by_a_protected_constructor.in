@@ -1,0 +1,52 @@
+// [over.match.best]/4, [class.access.general]/4: a call that converts an argument by a private or protected
+// constructor or conversion function is ill-formed where that one is not accessible.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+class Source;
+class Target { protected: Target(int); private: Target(long*); public: Target(char*); Target() = default; };
+struct Derived : Target { using Target::Target; Derived(short*); };
+class Hidden { Hidden(int); };
+struct Open { Open(int); Open(long*); Open(short*); Open(char*); };
+class Source { operator int() const; protected: operator long*() const; public: operator char*() const; };
+void plain(Target); void reference(const Target&); void moved(Target&&);
+void number(int); void pointer(long*); void text(char*);
+template <class T> void take(T); template <class T> void refer(const T&);
+template <class T> struct Maker { Maker(T); void set(T); static void give(const T&); };
+template <class T> T&& dv() noexcept;
+#define REQ(Name, ...) template <class T, class A> concept Name = requires { __VA_ARGS__; };
+REQ(Take, take<T>(dv<A>()))
+REQ(Refer, refer<T>(dv<A>()))
+REQ(Make, Maker<T>(dv<A>()))
+REQ(Set, dv<Maker<T>&>().set(dv<A>()))
+REQ(Give, Maker<T>::give(dv<A>()))
+REQ(Direct, T(dv<A>()))
+REQ(Pointer, dv<void (*)(T)>()(dv<A>()))
+REQ(PointerConst, dv<void (*)(const T&)>()(dv<A>()))
+REQ(PointerMoved, dv<void (*)(T&&)>()(dv<A>()))
+template <class T, class A> concept Trait = __is_constructible(Maker<T>, A);
+#define EACH(C, T) C<T, int>, C<T, long*>, C<T, short*>, C<T, char*>, C<T, int&>
+#define ALL(C) EACH(C, Target), EACH(C, Derived), EACH(C, Hidden), EACH(C, Open), C<int, Source>, C<long*, Source>, C<char*, Source>
+#define ONE(Name, ...) template <class A> concept Name = requires { __VA_ARGS__; };
+ONE(Plain, plain(dv<A>())) ONE(Reference, reference(dv<A>())) ONE(Moved, moved(dv<A>()))
+ONE(Number, number(dv<A>())) ONE(OfLong, pointer(dv<A>())) ONE(Text, text(dv<A>()))
+
+int main() {
+    row(50, "00010001100000011111001", ALL(Take));
+    row(51, "00010001100000011111001", ALL(Refer));
+    row(52, "00010001100000011111001", ALL(Make));
+    row(53, "00010001100000011111001", ALL(Set));
+    row(54, "00010001100000011111001", ALL(Give));
+    row(55, "00010001100000011111001", ALL(Direct));
+    row(56, "00010001100000011111001", ALL(Pointer));
+    row(57, "00010001100000011111001", ALL(PointerConst));
+    row(58, "00010001100000011111001", ALL(PointerMoved));
+    row(59, "00010001100000011111001", ALL(Trait));
+    row(60, "001001010010", Plain<int>, Plain<long*>, Plain<char*>, Reference<int>, Reference<long*>, Reference<char*>, Moved<int>, Moved<char*>,
+        Number<Source>, OfLong<Source>, Text<Source>, Plain<Source>);
+    return failed ? failed : 42;
+}

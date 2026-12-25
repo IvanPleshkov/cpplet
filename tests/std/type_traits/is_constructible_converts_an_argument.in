@@ -1,0 +1,39 @@
+// [meta.unary.prop]/9: a class with a constructor of a `std::string` is constructible from what converts to one.
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct Name { Name(std::string) {} };
+struct NameRef { explicit NameRef(const std::string& s) : size(s.size()) {} std::size_t size; };
+struct NameMove { NameMove(std::string&& s) : text(std::move(s)) {} std::string text; };
+struct NameLvalue { NameLvalue(std::string&) {} };
+struct Words { Words(std::vector<int>) {} };
+struct Pair { Pair(std::string, int) {} };
+
+template <class T, class... A> constexpr int count = (std::is_constructible_v<T, A> + ... + 0);
+template <class T, class... A> concept Makes = requires { T(std::declval<A>()...); };
+
+template <class T, class A> int make(A&& a) {
+    if constexpr (std::is_constructible_v<T, A>) return T(static_cast<A&&>(a)).size; else return -1;
+}
+
+int main() {
+    if (count<Name, const char*, char*, const char(&)[4], std::string, std::string&, const std::string&> != 6) return 50;
+    if (count<Name, int, double, char, std::string_view, void*, std::nullptr_t> != 0) return 51;
+    if (count<NameRef, const char*, char*, const char(&)[4], std::string, std::string&, const std::string&> != 6) return 52;
+    if (count<NameRef, int, double, char, std::string_view, void*> != 0) return 53;
+    if (count<NameMove, const char*, const char(&)[4], std::string> != 3) return 54;
+    if (count<NameMove, int, std::string&, const std::string&, std::string_view> != 0) return 55;
+    if (count<NameLvalue, std::string&> != 1) return 56;
+    if (count<NameLvalue, const char*, std::string, const std::string&> != 0) return 57;
+    if (count<Words, std::vector<int>, std::vector<int>&> != 2) return 58;
+    if (count<Words, int, unsigned long> != 0) return 59;
+    if (!std::is_constructible_v<Pair, const char*, int> || std::is_constructible_v<Pair, int, int>) return 60;
+    if (std::is_convertible_v<const char*, Name> || !std::is_convertible_v<std::string, Name>) return 61;
+    if (std::is_nothrow_constructible_v<Name, const char*>) return 62;
+    if (!Makes<Name, const char*> || !Makes<NameRef, const char*> || !Makes<Pair, const char*, int> || Makes<Name, int>) return 63;
+    if (make<NameRef>("four") != 4 || make<NameRef>(4) != -1) return 64;
+    return 42;
+}

@@ -15,6 +15,7 @@
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_member_access.h"
 
 #include <algorithm>
 #include <memory>
@@ -505,25 +506,25 @@ private:
         return ref;
     }
 
-    // Every declaration of the class whose name begins with one of `names` is public: from a
-    // friend or a member another one could be used too.
-    static bool public_functions(const Declaration& cls, std::initializer_list<std::string_view> names) {
+    // Every declaration of the class whose name begins with one of `names` is public or cannot be
+    // used from here: a friend or a member may use another one too.
+    bool access_known(const Declaration& cls, std::initializer_list<std::string_view> names) {
         if (!cls.introduced_scope) return false;
         for (const auto& bucket : cls.introduced_scope->by_name) {
             const std::string_view name = bucket.first;
             if (std::none_of(names.begin(), names.end(), [&](std::string_view n) {
                     return name.substr(0, n.size()) == n; })) continue;
             for (const Declaration* d : bucket.second)
-                if (d && (d->access == Declaration::Access::Private
-                          || d->access == Declaration::Access::Protected)) return false;
+                if (d && (d->access == Declaration::Access::Private || d->access == Declaration::Access::Protected)
+                    && !(scope_ && selected_conversion_provably_inaccessible(*d, scope_))) return false;
         }
         return true;
     }
-    static bool public_construction(const Declaration& cls) {
+    bool construction_access_known(const Declaration& cls) {
         std::string_view name = cls.name;
         name = name.substr(0, name.find('<'));
         if (const std::size_t at = name.rfind("::"); at != std::string_view::npos) name.remove_prefix(at + 2);
-        return public_functions(cls, {name, "~"});
+        return access_known(cls, {name, "~"});
     }
 
     // The parser has read each operator function of the class and of its bases: `operator int V::*()`
@@ -565,9 +566,9 @@ private:
     std::optional<bool> initialises(const Node& target, const TypeView& to, const Operand& from, bool copy = false) {
         if (!from.type || to.kind == Kind::Unknown || from.view.kind == Kind::Unknown
             || (to.kind == Kind::Array && (from.view.kind == Kind::Array || from.view.kind == Kind::Class))
-            || (to.kind == Kind::Class && !public_construction(*to.named))
+            || (to.kind == Kind::Class && !construction_access_known(*to.named))
             || (from.view.kind == Kind::Class
-                && (!public_functions(*from.view.named, {"operator "}) || !operators_read(*from.view.named))))
+                && (!access_known(*from.view.named, {"operator "}) || !operators_read(*from.view.named))))
             return std::nullopt;
         // The object that the operand makes ([dcl.init.general]/16.6.1).
         if (to.kind == Kind::Class && from.prvalue && from.view.kind == Kind::Class && same_named(to, from.view))
@@ -750,10 +751,19 @@ private:
                                       && reinterpret_cast_refused(target, from, true)));
     }
 
+    // `X(args)` or `X{args}`
+    bool construction_refused(const Node& target, NodePtr args) {
+        Node made;
+        made.kind = NodeKind::CallExpr;
+        made.children.push_back(deep_copy(target));
+        made.children.push_back(std::move(args));
+        return construction_provably_ill_formed(st_, made, scope_);
+    }
+
     // `T()`, `T{}`, `new T`: not from nothing.
     bool default_refused(const TypeView& cls, bool braced) {
         if (semantics::class_is_abstract(*cls.named)) return true;
-        if (!public_construction(*cls.named)
+        if (!construction_access_known(*cls.named)
             || (braced && (semantics::is_aggregate_class(cls.named) || class_may_take_a_list(*cls.named, st_))))
             return false;
         bool undecided = false;
@@ -920,23 +930,22 @@ private:
             if (semantics::destructor_callable(*element.core, st_, scope_, false) != true) return false;
         }
         if (!init || init->children.empty()) {
-            if (element.kind == Kind::Class) return default_refused(element, braced);
+            if (element.kind == Kind::Class)   // `const` counts without an initializer
+                return default_refused(element, braced)
+                    || (!init && semantics::class_lacks_default_init(target, st_, scope_, waits_));
             return !init && (to.is_const || element.is_const);   // [dcl.init.general]/7.4
         }
         if (init->children.size() != 1 || !init->children[0]
             || init->children[0]->is_pack || init->children[0]->kind == NodeKind::PackExpansion
-            || init->children[0]->kind == NodeKind::InitList) return false;
-        const Operand from = operand(*init->children[0]);
+            || (init->children[0]->kind == NodeKind::InitList && to.kind != Kind::Class)) return false;
+        const Operand from = to.kind == Kind::Class ? Operand{} : operand(*init->children[0]);
         if (to.kind == Kind::Array)
             return init->children[0]->kind != NodeKind::StringLit
                 && (braced ? scalar_refuses(*element.core, element, from, true) : array_refuses(to, from));
         if (to.kind == Kind::Class) {
-            Node made;   // `X(args)` or `X{args}`
-            made.kind = NodeKind::CallExpr;
-            made.children.push_back(deep_copy(target));
-            made.children.push_back(deep_copy(*init));
-            if (braced) made.children[1]->kind = NodeKind::InitList;
-            return construction_provably_ill_formed(st_, made, scope_);
+            NodePtr args = deep_copy(*init);
+            if (braced) args->kind = NodeKind::InitList;
+            return construction_refused(target, std::move(args));
         }
         return scalar_refuses(target, to, from, braced);
     }
@@ -1450,7 +1459,7 @@ private:
                 && one->kind != NodeKind::DesignatedInit && scalar_refuses(*t.core, view(*t.core), operand(*one), true);
         }
         const Scope* const body = t.named->introduced_scope;
-        if (!body || !public_functions(*t.named, {"operator=", t.named->name})) return false;
+        if (!body || !access_known(*t.named, {"operator=", t.named->name})) return false;
         std::vector<Declaration*> declared;
         class_own_member_set(body, "operator=", declared);
         for (const Declaration* d : declared) {
@@ -1486,7 +1495,7 @@ private:
         const Operand to = operand(*e.children[0]), from = operand(*e.children[1]);
         if (!to.type || !from.type || to.view.kind == Kind::Unknown) return false;
         if (to.view.kind == Kind::Array || to.view.kind == Kind::Function) return true;
-        if (to.view.kind == Kind::Class && !public_functions(*to.view.named, {"operator=", to.view.named->name}))
+        if (to.view.kind == Kind::Class && !access_known(*to.view.named, {"operator=", to.view.named->name}))
             return false;
         auto null = std::make_unique<Node>();
         null->kind = NodeKind::BuiltinType;

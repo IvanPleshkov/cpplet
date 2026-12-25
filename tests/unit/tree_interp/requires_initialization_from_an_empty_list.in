@@ -1,0 +1,64 @@
+// [dcl.init.aggr]/5, [dcl.init.list]/3, [over.ics.list]: a requirement `T{}`, `T({})` or `f({})` fails where a
+// member without an initializer is not made from nothing, and where no constructor takes the list.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct NoDefault { NoDefault(int); };
+struct Explicit { explicit Explicit(); };
+struct Deleted { Deleted() = delete; };
+struct Plain { int a; };
+struct User { User() {} };
+struct Ref { int& r; };
+struct Member { NoDefault n; };
+struct Array { NoDefault n[2]; };
+struct Nested { Member m; };
+struct Given { int a = 1; NoDefault n = 3; };
+struct GivenRef { int a; int& r = a; };
+struct Second { int a; const int& r; };
+struct Third { int a; NoDefault n; };
+struct OfPlain { Plain p; User u; const int k; };
+struct Copied { Copied(const Copied&); };
+struct FromList { FromList(int*, int = 0); };
+struct OfExplicit { Explicit e; };
+template <class T> struct Box { T value; };
+template <class T> struct Maker { Maker(T); void set(T); static void give(const T&); };
+template <class T> void take(T);
+template <class T> T&& dv() noexcept;
+#define REQ(Name, ...) template <class T> concept Name = requires { __VA_ARGS__; };
+REQ(Braces, T{})
+REQ(Parens, T({}))
+REQ(NewParens, new T({}))
+REQ(Twice, T{{}})
+REQ(Inside, Box<T>{})
+REQ(Take, take<T>({}))
+REQ(Make, Maker<T>({}))
+REQ(Set, dv<Maker<T>&>().set({}))
+REQ(Give, Maker<T>::give({}))
+template <class T> concept Pointer = requires(void (*f)(T)) { f({}); };
+template <class T> concept PointerConst = requires(void (*f)(const T&)) { f({}); };
+template <class T> concept PointerRef = requires(void (*f)(T&)) { f({}); };
+template <class T> concept PointerMoved = requires(void (*f)(T&&)) { f({}); };
+#define CLASSES(C) C<NoDefault>, C<Explicit>, C<Deleted>, C<Plain>, C<Ref>, C<Member>, C<Array>, C<Nested>, C<Given>, \
+    C<GivenRef>, C<Second>, C<Third>, C<OfPlain>, C<Copied>, C<FromList>, C<OfExplicit>
+#define ALL(C) CLASSES(C), C<User>, C<int>, C<int*>
+
+int main() {
+    row(50, "0101000011001000111", ALL(Braces));
+    row(51, "1001000011001010100", ALL(Parens));
+    row(52, "1001000011001010", CLASSES(NewParens));
+    row(53, "1001000011001010000", ALL(Twice));
+    row(54, "00010000110010001", CLASSES(Inside), Inside<User>);
+    row(55, "0001000011001000111", ALL(Take));
+    row(56, "0001000011001000111", ALL(Make));
+    row(57, "0001000011001000111", ALL(Set));
+    row(58, "0001000011001000111", ALL(Give));
+    row(59, "0001000011001000111", ALL(Pointer));
+    row(60, "0001000011001000111", ALL(PointerConst));
+    row(61, "0000000000000000000", ALL(PointerRef));
+    row(62, "0001000011001000111", ALL(PointerMoved));
+    return failed ? failed : 42;
+}

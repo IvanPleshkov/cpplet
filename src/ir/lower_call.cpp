@@ -8368,8 +8368,10 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             const Node& param = *callee->params[pidx]->ast_back;
             if (param.kind == NodeKind::ParamDecl && !param.children.empty() && param.children[0]) {
                 const Scope* target_scope = callee->ast_back ? st_.scope_for(callee->ast_back) : nullptr;
-                if (const char* error = implicit_conversion_access_error(*a, *param.children[0], st_, current_scope_, target_scope))
-                    report_lowering_error(diag_loc(*a), error);
+                bool deleted_constructor = false;
+                const char* const error = implicit_conversion_access_error(*a, *param.children[0], st_, current_scope_,
+                                                                           target_scope, &deleted_constructor);
+                if (error && !deleted_constructor) report_lowering_error(diag_loc(*a), error);
             }
         }
         TypePtr ref_type = nullptr;

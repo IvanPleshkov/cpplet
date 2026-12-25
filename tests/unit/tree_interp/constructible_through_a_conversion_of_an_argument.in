@@ -1,0 +1,58 @@
+// [meta.unary.prop]/9, [over.best.ics]/4: `S x(1)` with `S(Text)` and `Text(int)` converts the argument for the
+// constructor's parameter by a user-defined conversion, so S is constructible from an int. An initialization of an
+// `S` by `=` would need two of them.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct Text { Text(int); Text(const char*) noexcept; };
+struct Both { template <class U> Both(U); };
+class Guarded { protected: Guarded(int); public: Guarded(char*); };
+struct Gone { Gone(int) = delete; Gone(char*); };
+struct Hard { explicit Hard(int); };
+struct Value { Value(Text); };
+struct Ref { Ref(const Text&); };
+struct Moved { Moved(Text&&) noexcept; };
+struct Named { Named(Text&); };
+struct Only { explicit Only(Text); };
+struct Two { Two(Text, int); Two(int*, int*, int* = nullptr); };
+struct Choice { Choice(Text) noexcept; Choice(long*); };
+struct Better { Better(Text) noexcept; Better(long); };
+struct Tie { Tie(Text); Tie(Both); };
+struct OfGuarded { OfGuarded(Guarded); };
+struct OfGone { OfGone(Gone); };
+struct OfHard { OfHard(Hard); };
+struct Private { private: Private(Text); };
+struct Child : Value { using Value::Value; };
+template <class T> struct Box { Box(T); };
+struct Closed { Closed(Text) = delete; };
+
+#define TRAIT(Name, ...) template <class T, class A> constexpr bool Name = __VA_ARGS__;
+TRAIT(made, __is_constructible(T, A))
+TRAIT(quiet, __is_nothrow_constructible(T, A))
+TRAIT(copied, __is_convertible(A, T))
+template <class T, class A> concept Paren = requires(A (*a)()) { T(a()); };
+template <class T, class A> concept Brace = requires(A (*a)()) { T{a()}; };
+template <class T, class A> concept Cast = requires(A (*a)()) { static_cast<T>(a()); };
+template <class T, class A> concept New = requires(A (*a)()) { new T(a()); };
+#define EACH(C, A) C<Value, A>, C<Ref, A>, C<Moved, A>, C<Named, A>, C<Only, A>, C<Two, A>, C<Choice, A>, C<Better, A>, C<Tie, A>, \
+    C<OfGuarded, A>, C<OfGone, A>, C<OfHard, A>, C<Private, A>, C<Child, A>, C<Box<Text>, A>, C<Box<Both>, A>, C<Box<Guarded>, A>, \
+    C<Closed, A>, C<Box<Box<Text>>, A>
+#define SOME(C) EACH(C, int), EACH(C, const char*), EACH(C, int&), EACH(C, char*), EACH(C, void*)
+#define ALL(C) SOME(C), EACH(C, double)
+
+int main() {
+    row(50, "111010110000011100011101011000001110001110101100000111000111010110110011110000000000100000010001110101100000111000", ALL(made));
+    row(51, "000000000000000000000100011000000000000000000000000000000001000110000000000000000000000000000000000000000000000000", ALL(quiet));
+    row(52, "000000010000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000100000000000", ALL(copied));
+    row(53, "111010110000011100011101011000001110001110101100000111000111010110110011110000000000100000010001110101100000111000", ALL(Paren));
+    row(54, "11101011000001110001110101100000111000111010110000011100011101011011001111000000000010000001000", SOME(Brace));
+    row(55, "111010110000011100011101011000001110001110101100000111000111010110110011110000000000100000010001110101100000111000", ALL(Cast));
+    row(56, "111010110000011100011101011000001110001110101100000111000111010110110011110000000000100000010001110101100000111000", ALL(New));
+    row(57, "11010", __is_constructible(Two, int, int), __is_constructible(Two, const char*, int), __is_constructible(Two, int, char*),
+        __is_constructible(Two, int*, int*), __is_constructible(Two, void*, int));
+    return failed ? failed : 42;
+}

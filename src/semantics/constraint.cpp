@@ -2116,6 +2116,9 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (type_provably_ill_formed(*e.children[0], st, eval_scope)) return false;
             const NodePtr expression_type = infer_type(*e.children[0], st, eval_scope);
             const Node* type = expression_type ? expression_type.get() : e.children[0].get();
+            const NodePtr denoted = type->kind == NodeKind::DecltypeExpr
+                ? infer_decltype_type(*type, st, eval_scope, st.instance_registry()) : nullptr;
+            if (denoted) type = denoted.get();
             if (type->kind == NodeKind::ReferenceType && !type->children.empty())
                 type = type->children[0].get();
             const Node* array = peel_type_alias_chain(type, st, eval_scope,

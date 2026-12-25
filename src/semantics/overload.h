@@ -990,8 +990,10 @@ NodePtr numeric_literal_arguments(const Node& literal, NumericLiteralProtocol pr
 const char* array_initialization_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope);
 
+// `deleted_constructor`: set where a deleted constructor converts, which every initialization
+// reports by the name of its class.
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
-    SymbolTable& st, const Scope* scope, const Scope* target_scope);
+    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor = nullptr);
 
 // Shared receiver cv proof, including member chains and reference/mutable
 // exceptions. False includes an unknown receiver.
