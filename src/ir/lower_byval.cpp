@@ -1713,9 +1713,23 @@ bool Lowerer::derived_prvalue_slices_to_base(const IrNode& raw,
     return !pick || ctor_is_own_copy_or_move(pick, cls);
 }
 
-OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
+// The element of a list with one element, `{x}`; with `all` through lists in it, `{{x}}`.
+static const Node& lone_element(const Node& e, bool all) {
+    const Node* n = &e;
+    while (n->kind == NodeKind::InitList && n->children.size() == 1 && n->children[0]
+           && n->children[0]->kind != NodeKind::DesignatedInit) {
+        n = n->children[0].get();
+        if (!all) break;
+    }
+    return *n;
+}
+
+OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
                              ConsumerKind kind, SlotPolicy policy,
                              InitCategory cat, Variable* into) {
+    // `take({x})`: the object `x` itself arrives here, for a list that builds an object is
+    // lowered before. Its constructor is called with `x` ([dcl.init.list]/3.7), an lvalue.
+    const Node& src = raw && classify_arg(*raw) != ArgShape::Prvalue ? lone_element(written, false) : written;
     // B2 review nit 2: `ModuleStatic` has no producer until the
     // `__ginit_` hole is closed — with `reg` false and nothing adopting
     // the slot, such a value would be built into an unregistered temp
@@ -2914,11 +2928,13 @@ Function* Lowerer::copy_ctor_by_source_constness(
 }
 
 Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
-                                          const Node& src, int shape_i,
+                                          const Node& written, int shape_i,
                                           TypePtr peeled_ref_t,
                                           InitCategory cat, bool copy_init,
                                           bool const_xvalue_cat) {
     Class* cls = param_t->class_def;
+    // `{x}` is an argument of its own for the constructors, but it means `x`.
+    const Node& src = lone_element(written, true);
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     const bool force_copy = shape == ArgShape::AliasImage;
     const value_category::MemberProof mproof = member_proof_of(&arg, src);
@@ -3080,7 +3096,7 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
             holder.kind = NodeKind::ArgList;
             holder.start_loc = src.start_loc;
             holder.end_loc = src.end_loc;
-            holder.children.push_back(deep_copy(src));
+            holder.children.push_back(deep_copy(written));
             if (Function* tf = copy_init_ctor_template_only(
                     cls, holder, &arg, src,
                     const_xvalue_cat ? InitCategory::ConstRvalue : cat)) {
@@ -3118,7 +3134,7 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         holder.kind = NodeKind::ArgList;
         holder.start_loc = src.start_loc;
         holder.end_loc = src.end_loc;
-        holder.children.push_back(deep_copy(src));
+        holder.children.push_back(deep_copy(written));
         ctor = prefer_self_ctor_template(cls, ctor, src, cat, holder, src,
                                          /*allow_explicit=*/false);
     }
@@ -3182,7 +3198,7 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
             holder.kind = NodeKind::ArgList;
             holder.start_loc = src.start_loc;
             holder.end_loc = src.end_loc;
-            holder.children.push_back(deep_copy(src));
+            holder.children.push_back(deep_copy(written));
             if (ctor) {
                 ctor = prefer_better_ctor_template(
                     cls, ctor, std::vector<TypePtr>{derived_probe},

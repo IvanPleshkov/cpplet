@@ -1,0 +1,85 @@
+// [dcl.init.list]/3.7: `take({x})` calls a constructor of the parameter with `x`, an lvalue:
+// `x` is copied, and keeps its value. The parameter was moved from it.
+struct T {
+    int value, from = 0;                     // from: 1 a copy, 2 a move, 3 the template
+    explicit T(int v) : value(v) {}
+    T(const T& o) : value(o.value), from(1) {}
+    T(T&& o) : value(o.value), from(2) { o.value = 0; }
+};
+int take(T t) { return t.value * 10 + t.from; }
+int take_two(T a, T b) { return take(a) + b.from * 100; }
+template <class X> int take_with(X, T t) { return t.value * 10 + t.from; }
+
+struct Object {
+    int seen;
+    Object(T t, int) : seen(t.value * 10 + t.from) {}
+    Object() : seen(0) {}
+    int operator()(T t) { return t.value * 10 + t.from; }
+    int operator[](T t) { return t.value * 10 + t.from; }
+    int operator+(T t) { return t.value * 10 + t.from; }
+    Object& operator=(T t) { seen = t.value * 10 + t.from; return *this; }
+    virtual int of(T t) { return t.value * 10 + t.from; }
+};
+struct Pair { T first; int second; };
+struct Holder {
+    T t{5};
+    int run() { return take({t}) * 1000 + take({this->t}); }
+};
+
+struct Greedy {
+    int from = 0;
+    Greedy() {}
+    Greedy(const Greedy&) : from(1) {}
+    Greedy(Greedy&&) : from(2) {}
+    template <class U> Greedy(U&&) : from(3) {}
+};
+int greedy(Greedy g) { return g.from; }
+struct Both {
+    int from = 0;
+    Both() {}
+    Both(Both&) : from(3) {}
+    Both(const Both&) : from(1) {}
+};
+int both(Both b) { return b.from; }
+
+int main() {
+    T x(4);
+    const T c(6);
+    if (take({x}) != 41 || x.value != 4) return 50;
+    if (take({c}) != 61 || c.value != 6) return 51;
+    if (take({{x}}) != 41 || x.value != 4) return 52;
+    if (take_two({x}, {x}) != 141 || x.value != 4) return 53;
+    if (take_with(1, {x}) != 41 || x.value != 4) return 54;
+    // A glvalue of another form.
+    T* p = &x;
+    T& r = x;
+    T&& rr = static_cast<T&&>(x);
+    T a[2] = {T(7), T(8)};
+    if (take({*p}) != 41 || take({r}) != 41 || take({rr}) != 41 || x.value != 4) return 55;
+    if (take({a[1]}) != 81 || take({true ? a[0] : x}) != 71 || a[0].value != 7 || a[1].value != 8) return 56;
+    // The other calls.
+    Object o({x}, 1), q{{x}, 1};
+    if (o.seen != 41 || q.seen != 41 || x.value != 4) return 57;
+    if (o({x}) != 41 || o[{x}] != 41 || o.of({x}) != 41 || x.value != 4) return 58;
+    o = {x};
+    if (o.seen != 41 || x.value != 4) return 59;
+    int (*f)(T) = take;
+    auto closure = [](T t) { return t.value * 10 + t.from; };
+    if (f({x}) != 41 || closure({x}) != 41 || x.value != 4) return 60;
+    // A member of an aggregate.
+    Pair s{{x}, 1};
+    if (s.first.from != 1 || s.first.value != 4 || x.value != 4) return 61;
+    Holder h;
+    if (h.run() != 51051 || h.t.value != 5) return 62;
+    // An rvalue is moved from.
+    if (take({static_cast<T&&>(x)}) != 42 || x.value != 0) return 63;
+    if (take({T(3)}) / 10 != 3) return 64;
+    // A constructor for a non-const lvalue is the best one ([over.ics.rank]/3.2.6).
+    Greedy g;
+    const Greedy cg;
+    if (greedy({g}) != 3 || greedy({cg}) != 1 || greedy({{g}}) != 1) return 65;
+    Both b;
+    const Both cb;
+    if (both({b}) != 3 || both({cb}) != 1) return 66;
+    return 42;
+}
