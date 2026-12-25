@@ -1,0 +1,68 @@
+// A pointer, a reference and a pointer to member convert between a class and its base only where the base is
+// unambiguous and accessible, and to a member of the class only where it is not virtual ([conv.ptr]/3,
+// [conv.mem]/2, [expr.static.cast]/5, /11, [expr.dynamic.cast]/5). A cast `(T)e` goes to an inaccessible base too.
+template <class T> T&& dv();
+struct A { virtual ~A() {} int a; };
+struct N { int n; };
+struct L : A {}; struct R : A {}; struct Twice : L, R {};
+struct VL : virtual A {}; struct VR : virtual A {}; struct Once : VL, VR {};
+struct Private : private A {}; struct Protected : protected A {}; struct Below : Private {};
+struct NL : N {}; struct NR : N {}; struct NTwice : NL, NR {}; struct NVirtual : virtual N {}; struct NPrivate : private N {};
+struct Other { virtual ~Other() {} };
+
+template <class T, class F> constexpr bool up = requires(F* p) { static_cast<T*>(p); } && requires(F& r) { static_cast<T&>(r); }
+    && requires(F* p) { dynamic_cast<T*>(p); };
+template <class T, class F> constexpr bool any_up = requires(F* p) { static_cast<T*>(p); } || requires(F& r) { static_cast<T&>(r); }
+    || requires(F* p) { dynamic_cast<T*>(p); };
+template <class T, class F> constexpr bool bound = requires { static_cast<T&&>(dv<F>()); };   // no aggregate is made in parentheses for a reference
+template <class T, class F> constexpr bool down = requires(F* p) { static_cast<T*>(p); } && requires(F& r) { static_cast<T&>(r); };
+template <class T, class F> constexpr bool any_down = requires(F* p) { static_cast<T*>(p); } || requires(F& r) { static_cast<T&>(r); };
+template <class T, class F> constexpr bool at_run_time = requires(F* p) { dynamic_cast<T*>(p); } && requires(F& r) { dynamic_cast<T&>(r); };
+template <class T, class F> constexpr bool c_style = requires(F* p) { (T*)p; } && requires(F& r) { (T&)r; };
+template <class T, class F> constexpr bool any_c_style = requires(F* p) { (T*)p; } || requires(F& r) { (T&)r; };
+template <class T, class F> constexpr bool members = requires(int F::*p) { static_cast<int T::*>(p); } && requires(void (F::*p)()) { static_cast<void (T::*)()>(p); };
+template <class T, class F> constexpr bool any_member = requires(int F::*p) { static_cast<int T::*>(p); } || requires(void (F::*p)()) { static_cast<void (T::*)()>(p); };
+template <class T, class F> constexpr bool compared = requires(F* p, T* o) { p == o; } && requires(F* p, T* o, bool b) { b ? p : o; };
+template <class T, class F> constexpr bool any_compared = requires(F* p, T* o) { p == o; } || requires(F* p, T* o, bool b) { b ? p : o; };
+
+template <class T> struct Takes { static void pointer(T*); static void reference(T&); static void constant(const T&); static void member(int T::*); static void first(T*); static void first(...); };
+template <class T, class F> constexpr bool passed = requires(F* p) { Takes<T>::pointer(p); } && requires(F& r) { Takes<T>::reference(r); }
+    && requires(F& r) { Takes<T>::constant(r); } && requires(F* p) { Takes<T>::first(p); }
+    && requires(F* p, void (*f)(T*)) { f(p); } && requires(F& r, void (*f)(T&)) { f(r); };
+template <class T, class F> constexpr bool any_passed = requires(F* p) { Takes<T>::pointer(p); } || requires(F& r) { Takes<T>::reference(r); }
+    || requires(F& r) { Takes<T>::constant(r); } || requires(F* p) { Takes<T>::first(p); }
+    || requires(F* p, void (*f)(T*)) { f(p); } || requires(F& r, void (*f)(T&)) { f(r); };
+template <class T, class F> constexpr bool traits = __is_convertible(F*, T*) && __is_constructible(T*, F*) && __is_assignable(T*&, F*) && requires(F* p, T* o) { o = p; };
+template <class T, class F> constexpr bool any_trait = __is_convertible(F*, T*) || __is_constructible(T*, F*) || __is_assignable(T*&, F*) || requires(F* p, T* o) { o = p; };
+template <class T, class F> constexpr bool member_passed = requires(int F::*p, void (*f)(int T::*)) { f(p); } && requires(int F::*p) { Takes<T>::member(p); }
+    && __is_convertible(int F::*, int T::*) && __is_constructible(int T::*, int F::*);
+template <class T, class F> constexpr bool any_member_passed = requires(int F::*p, void (*f)(int T::*)) { f(p); } || requires(int F::*p) { Takes<T>::member(p); }
+    || __is_convertible(int F::*, int T::*) || __is_constructible(int T::*, int F::*);
+
+// From inside the class its private base is accessible.
+struct Inside : private A {
+    template <class T> static constexpr bool up = requires(T* p) { static_cast<A*>(p); } && requires(T* p) { dynamic_cast<A*>(p); };
+    template <class T> static constexpr bool down = requires(A* p) { static_cast<T*>(p); };
+};
+struct Aggregate { int i; long j; };
+
+int main() {
+    if (!up<A, L> || !up<A, Once> || !up<A, VL> || !up<A, A>) return 50;
+    if (any_up<A, Twice> || any_up<A, Private> || any_up<A, Protected> || any_up<A, Below>) return 51;
+    if (!down<L, A> || !down<NL, N>) return 52;
+    if (any_down<Twice, A> || any_down<VL, A> || any_down<Private, A> || any_down<NVirtual, N> || any_down<NPrivate, N>) return 53;
+    if (!at_run_time<Twice, A> || !at_run_time<Private, A> || !at_run_time<VL, A> || !at_run_time<Other, A> || at_run_time<Twice, N>) return 54;
+    if (!c_style<A, Private> || !c_style<Private, A> || !c_style<NPrivate, N>) return 55;
+    if (any_c_style<A, Twice> || any_c_style<N, NTwice> || any_c_style<Twice, A> || any_c_style<VL, A>) return 56;
+    if (!members<L, A> || !members<A, L> || any_member<Twice, A> || any_member<A, Twice> || any_member<VL, A> || any_member<Private, A>) return 57;
+    if (!compared<A, L> || !compared<A, Once> || any_compared<A, Twice> || any_compared<A, Private> || any_compared<Twice, A>) return 58;
+    if (!passed<A, L> || !passed<A, Once> || any_passed<A, Twice> || any_passed<A, Private> || any_passed<A, Below>) return 59;
+    if (!traits<A, L> || any_trait<A, Twice> || any_trait<A, Protected> || any_trait<N, NTwice>) return 60;
+    if (!member_passed<L, A> || !member_passed<A, A> || any_member_passed<A, L> || any_member_passed<Twice, A>
+        || any_member_passed<VL, A> || any_member_passed<Private, A> || any_member_passed<Other, A>) return 61;
+    if (!Inside::up<Inside> || !Inside::down<Inside>) return 62;
+    if (up<A, Inside> || down<Inside, A>) return 63;
+    if (any_up<NL, NR> || bound<NL, NR> || bound<Aggregate, int> || bound<Aggregate, N> || !bound<N, NL> || !bound<Aggregate, Aggregate>) return 64;
+    if (!__is_constructible(Aggregate, int)) return 65;
+    return 42;
+}

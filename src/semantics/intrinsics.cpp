@@ -3067,7 +3067,7 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
             // A base written as a template-id (#1960).
             const BaseRelation base = concrete_base_relation(ud, td, st);
             if (base == BaseRelation::None) return std::nullopt;
-            if (base == BaseRelation::Unusable) return false;
+            if (base != BaseRelation::Convertible) return false;
         }
     } else if (!types_equal_with_identity(*t0, *u0, ti)) {
         return std::nullopt;
@@ -6889,6 +6889,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     || to->kind == NodeKind::MemberPointerType)) {
                 return make_bool_lit(true, call);
             }
+            if (from->kind == NodeKind::MemberPointerType && to->kind == NodeKind::MemberPointerType) {   // [conv.mem]
+                const bool converts = can_construct_type(*to, {from}, st, scope, false, false, /*copy_init=*/true,
+                                                         &awaits_class);
+                return awaits_class && !t_final_fold ? nullptr : make_bool_lit(converts, call);
+            }
             // An ABSTRACT class is never a return type ([class.abstract]/3),
             // so a by-value abstract To is never reached.
             if (!to_ref_single && to_written
@@ -7164,7 +7169,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // converting constructor from the derived class itself is not
         // looked for).
         if (is_derived_from(fd, td)
-            || concrete_base_relation(fd, td, st) == BaseRelation::Unusable) {
+            || concrete_base_relation(fd, td, st) != BaseRelation::None) {
             return make_bool_lit(false, call);
         }
         // #1939 — two DIFFERENT classes: a converting constructor of To

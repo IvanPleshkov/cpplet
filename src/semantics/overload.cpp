@@ -7540,6 +7540,17 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
     const Node* const t = peeled(&arg_type, scope);
     if (!t) return rank;
     const Scope* const at = param_scope ? param_scope : scope;
+    if (t->kind == NodeKind::MemberPointerType && rank != kRankIncompat) {   // [conv.mem]
+        const auto known = [&](const Node& type, const Scope* in) {
+            const Declaration* const c = type.children.size() == 2 && !tree_has_dependent_name_ref(type)
+                ? class_instance_for_type(*type.children[1], st, in, st.instance_registry()) : nullptr;
+            return c && !c->is_template && !c->template_decl_node;
+        };
+        const Node* const to = peeled(&param, at);
+        return to && to->kind == NodeKind::MemberPointerType && known(*t, scope) && known(*to, at)
+                && conversion_rank(*t, *to, st, scope, at, false, refbind::Category::Unknown) == kRankIncompat
+            ? kRankIncompat : rank;
+    }
     if (t->kind != NodeKind::PointerType && t->kind != NodeKind::ArrayType
         && t->kind != NodeKind::FunctionType && t->kind != NodeKind::BuiltinType
         && !enum_decl_of_type_node(t, false, st, scope)) {
@@ -26122,7 +26133,8 @@ bool probe_construct(const Node& target_type,
                                        conversion->owning_scope, undecided));
         }
         // Built-in conversions are trivial and nothrow.
-        return true;
+        const Scope* const at = scope ? scope : &st.root();
+        return !converts_to_a_barred_base(*src, at, *t, at, st, at);
     }
 
     if (t->kind != NodeKind::NameRef
@@ -27134,11 +27146,11 @@ bool probe_assign(const Node& target_type,
                                   /*allow_udc=*/false,
                                   refbind::Category::Unknown);   // probe types
         // Built-in assignment is trivial + nothrow.
-        if (r != kRankIncompat) return true;
+        const Scope* at = scope ? scope : &st.root();
+        if (r != kRankIncompat) return !converts_to_a_barred_base(*u, at, *t, at, st, at);
         // A class source converts by its conversion function first
         // ([expr.assign]/3, [conv.general]/3), an explicit one never.
         if (require_trivial) return false;
-        const Scope* at = scope ? scope : &st.root();
         const Declaration* source = class_instance_for_type(*u, st, at, st.instance_registry());
         if (!source) source = probe_resolve_class_decl(*u, st, scope);
         const ProbeRefShape shape = probe_ref_shape(source_type);
@@ -29980,7 +29992,7 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
 }
 
 // Does the call of `d` from `scope` convert an argument by a deleted or inaccessible constructor or
-// conversion function?
+// conversion function, or to a base that is ambiguous or inaccessible ([conv.ptr]/3, [dcl.init.ref]/5)?
 bool uses_a_barred_conversion(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
                            const Scope* scope) {
     for (std::size_t i = 0; scope && i < args.size(); ++i) {
@@ -29990,6 +30002,15 @@ bool uses_a_barred_conversion(const Declaration& d, const std::vector<const Node
         if (initialised == false) return true;
         if (!initialised && p && !tree_has_dependent_name_ref(*p)
             && implicit_conversion_access_error(*args[i], *p, st, scope, d.owning_scope)) return true;
+        const NodePtr source = p && !tree_has_dependent_name_ref(*p) ? probed_operand_type(*args[i], st, scope, nullptr)
+                                                                     : nullptr;
+        if (!source || !converts_to_a_barred_base(*source, scope, *p, d.owning_scope, st, scope)) continue;
+        // An object is made by a constructor, which may take the derived class.
+        const Node* const t = peel_type_alias_chain(ast_helpers::peel_cv(p), st, d.owning_scope, st.instance_registry());
+        bool undecided = false;
+        if (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::PointerType
+                  || (!can_construct_type(*p, {source.get()}, st, d.owning_scope, false, false, /*copy_init=*/true, &undecided)
+                      && !undecided))) return true;
     }
     return false;
 }
@@ -34160,8 +34181,45 @@ BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* b
     };
     visit(visit, cls, {cls}, true);
     if (subobjects.empty()) return BaseRelation::None;
-    return subobjects.size() == 1 && accessible_path ? BaseRelation::Convertible
-                                                     : BaseRelation::Unusable;
+    return subobjects.size() > 1 ? BaseRelation::Ambiguous
+        : accessible_path ? BaseRelation::Convertible : BaseRelation::Inaccessible;
+}
+
+bool base_conversion_refused(const Declaration* cls, const Declaration* base, SymbolTable& st,
+                             const Scope* from) {
+    const BaseRelation relation = concrete_base_relation(cls, base, st);
+    return relation == BaseRelation::Ambiguous
+        || (relation == BaseRelation::Inaccessible && context_is_unprivileged(*cls, from));
+}
+
+bool converts_to_a_barred_base(const Node& from, const Scope* from_scope, const Node& to, const Scope* to_scope,
+                               SymbolTable& st, const Scope* access) {
+    const auto bare = [&](const Node* n, const Scope* at) {
+        for (int hop = 0; n && hop < 16; ++hop) {
+            const Node* const next = peel_type_alias_chain(ast_helpers::peel_cv(n), st, at, st.instance_registry());
+            if (next == n) break;
+            n = next;
+        }
+        return n;
+    };
+    const auto inner = [&](const Node* n, const Scope* at) {
+        return n && !n->children.empty() ? bare(n->children[0].get(), at) : nullptr;
+    };
+    const Node *f = bare(&from, from_scope), *t = bare(&to, to_scope);
+    if (f && f->kind == NodeKind::ReferenceType) f = inner(f, from_scope);
+    if (t && t->kind == NodeKind::ReferenceType) t = inner(t, to_scope);
+    if (t && t->kind == NodeKind::PointerType) {
+        if (!f || (f->kind != NodeKind::PointerType && f->kind != NodeKind::ArrayType)) return false;
+        f = inner(f, from_scope);
+        t = inner(t, to_scope);
+    }
+    const auto class_of = [&](const Node* n, const Scope* at) -> const Declaration* {
+        if (!n || tree_has_dependent_name_ref(*n)) return nullptr;
+        const Declaration* const d = class_instance_for_type(*n, st, at, st.instance_registry());
+        return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
+    };
+    const Declaration *const cls = class_of(f, from_scope), *const base = cls ? class_of(t, to_scope) : nullptr;
+    return base && base != cls && base_conversion_refused(cls, base, st, access);
 }
 
 bool concrete_base_convertible(const Declaration* cls, const Declaration* base,

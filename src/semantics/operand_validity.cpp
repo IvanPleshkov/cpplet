@@ -425,6 +425,25 @@ private:
             || concrete_base_relation(b.named, a.named, st_) != BaseRelation::None
             || !bases_read(a) || !bases_read(b);
     }
+    // No conversion from `cls` to its base `base`, and none back ([expr.static.cast]/11).
+    bool base_refused(const TypeView& cls, const TypeView& base) {
+        return base_conversion_refused(cls.named, base.named, st_, access_scope_);
+    }
+    bool no_way_back(const TypeView& base, const TypeView& cls) {
+        return base_refused(cls, base) || semantics::base_provably_virtual(cls.named, base.named);
+    }
+    bool is_base(const TypeView& base, const TypeView& cls) {
+        return !same_named(base, cls) && concrete_base_relation(cls.named, base.named, st_) != BaseRelation::None;
+    }
+    // A static_cast between pointers or references to the two classes, whatever their cv.
+    bool class_cast_refused(const TypeView& from, const TypeView& to) {
+        return is_base(to, from) ? base_refused(from, to) : is_base(from, to) ? no_way_back(from, to) : !related(from, to);
+    }
+    // ... to pointers to members of them ([conv.mem]/2, [expr.static.cast]/12).
+    bool member_owner_refused(const TypeView& from, const TypeView& to) {
+        if (from.kind != Kind::Class || to.kind != Kind::Class) return false;
+        return is_base(from, to) ? no_way_back(from, to) : is_base(to, from) ? no_way_back(to, from) : !related(from, to);
+    }
     bool bases_read(const TypeView& cls) {
         Node nothing;
         nothing.kind = NodeKind::NameRef;
@@ -637,6 +656,15 @@ private:
         if (f.kind == Kind::Void) return true;
         if (to.boolean && to.ref == TypeView::None && f.kind == Kind::Class && f.named->ast_node
             && is_closure_class_decl(*f.named->ast_node)) return !converts_to_function_pointer(*f.named);
+        // No aggregate is made in parentheses for a reference ([dcl.init.ref]/5.4).
+        if (to.ref != TypeView::None && to.kind == Kind::Class && f.kind != Kind::Unknown
+            && semantics::is_aggregate_class(to.named)) {
+            std::vector<TypeView> given;
+            bool to_a_class = false;
+            if (f.kind != Kind::Class) return true;
+            if (!same_named(to, f) && !is_base(to, f) && offers(f, false, given, /*direct=*/true, &to_a_class) && !to_a_class)
+                return !related(to, f) || reference_cast_refused(to, f);
+        }
         if (!(to.kind == Kind::Array && f.kind == Kind::Array) && initialises(target, to, from) != false) return false;
         if (to.ref != TypeView::None) return reference_cast_refused(to, f);
         const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
@@ -654,8 +682,13 @@ private:
                            return made_to_ask(t) || similar(t, to) != false; }));
         }
         case Kind::Null: return !from.zero && f.kind != Kind::Null;
-        case Kind::Member:
-            return !from.zero && f.kind != Kind::Null && f.kind != Kind::Member;
+        case Kind::Member: {
+            if (from.zero || f.kind == Kind::Null) return false;
+            if (f.kind != Kind::Member) return true;
+            const TypeView p = under(to), q = under(f);
+            return similar(p, q) == false || (q.kind != Kind::Function && q.kind != Kind::Unknown && drops_cv(q, p))
+                || member_owner_refused(owner(f), owner(to));
+        }
         case Kind::Pointer: {
             if (from.zero || f.kind == Kind::Null) return false;
             if (!pointer) return true;
@@ -664,18 +697,23 @@ private:
             if (p.kind == Kind::Unknown || q.kind == Kind::Unknown) return false;
             if (q.kind != Kind::Function && drops_cv(q, p)) return true;
             if (q.kind == Kind::Void) return p.kind == Kind::Function;
-            if (p.kind == Kind::Class && q.kind == Kind::Class) return !related(p, q);
+            if (p.kind == Kind::Class && q.kind == Kind::Class) return class_cast_refused(q, p);
             return similar(p, q) == false;
         }
         default: return false;
         }
     }
 
+    // The class that a pointer to member is for.
+    TypeView owner(const TypeView& member) {
+        return member.core->children.size() == 2 && member.core->children[1] ? view(*member.core->children[1]) : TypeView{};
+    }
+
     // /2 and /3 where the reference `to` is not initialised by `f`.
     bool reference_cast_refused(const TypeView& to, const TypeView& f) {
         const bool to_lvalue = to.ref == TypeView::LValue, lvalue = f.ref == TypeView::LValue;
         if (to.kind == Kind::Class && f.kind == Kind::Class && related(to, f))
-            return drops_cv(f, to) || (to_lvalue && !lvalue);
+            return drops_cv(f, to) || (to_lvalue && !lvalue) || class_cast_refused(f, to);
         const std::optional<bool> one = similar(to, f);
         if (!one) return false;
         if (!*one) return true;
@@ -753,8 +791,7 @@ private:
         if (t.kind == Kind::Unknown || s.kind == Kind::Unknown) return false;
         if ((t.kind != Kind::Class && (reference || t.kind != Kind::Void)) || s.kind != Kind::Class) return true;
         if (drops_cv(s, t) || (reference && to.ref == TypeView::LValue && f.ref == TypeView::RValue)) return true;
-        if (t.kind == Kind::Class
-            && (same_named(s, t) || concrete_base_relation(s.named, t.named, st_) != BaseRelation::None)) return false;
+        if (t.kind == Kind::Class && (same_named(s, t) || is_base(t, s))) return !same_named(s, t) && base_refused(s, t);   // /5
         return bases_read(s) && !semantics::class_is_polymorphic(*s.named, st_, waits_);
     }
 
@@ -769,8 +806,33 @@ private:
         }
     }
 
+    // The class before the cast `(T)x` and the one after it, of pointers, references or pointers to
+    // members, where one is a base of the other: a static_cast ([expr.cast]/4), also to an inaccessible
+    // base, is it. None from or to an ambiguous one, nor back from a virtual one.
+    bool cast_between_bases_refused(const TypeView& to, const TypeView& f) {
+        TypeView a, b;
+        if (to.ref != TypeView::None) {
+            a = f;
+            b = to;
+        } else if (to.kind == Kind::Pointer && (f.kind == Kind::Pointer || f.kind == Kind::Array)) {
+            a = under(f);
+            b = under(to);
+        } else if (to.kind == Kind::Member && f.kind == Kind::Member && similar(under(to), under(f)) == true) {
+            a = owner(f);
+            b = owner(to);
+        }
+        if (a.kind != Kind::Class || b.kind != Kind::Class) return false;
+        const bool up = is_base(b, a);
+        if (!up && !is_base(a, b)) return false;
+        const Declaration* const cls = up ? a.named : b.named;
+        const Declaration* const base = up ? b.named : a.named;
+        return concrete_base_relation(cls, base, st_) == BaseRelation::Ambiguous
+            || ((!up || to.kind == Kind::Member) && semantics::base_provably_virtual(cls, base));
+    }
+
     // `(T)x` and `T(x)` ([expr.cast]/4).
     bool cast_refused(const Node& target, const Operand& from) {
+        if (from.type && !from.function_set && cast_between_bases_refused(view(target), from.view)) return true;
         return static_cast_refused(target, from)
             && (from.function_set || makes_what_is_only_declared(view(target)) || (from.type && const_cast_refused(target, from)
                                       && reinterpret_cast_refused(target, from, true)));
@@ -1105,12 +1167,14 @@ private:
         if (!null_or(l) || !null_or(r)) return true;
         if (l.kind == Kind::Null || r.kind == Kind::Null) return false;
         if ((l.kind == Kind::Member) != (r.kind == Kind::Member)) return true;
-        if (l.kind == Kind::Member) return similar(under(l), under(r)) == false;
+        if (l.kind == Kind::Member)
+            return similar(under(l), under(r)) == false || member_owner_refused(owner(l), owner(r));
         const TypeView p = target_of(l), q = target_of(r);
         if (p.kind == Kind::Unknown || q.kind == Kind::Unknown) return false;
         if ((p.kind == Kind::Function) != (q.kind == Kind::Function)) return true;
         if (p.kind == Kind::Void || q.kind == Kind::Void) return false;
-        return p.kind == Kind::Class && q.kind == Kind::Class ? !related(p, q) : similar(p, q) == false;
+        if (p.kind != Kind::Class || q.kind != Kind::Class) return similar(p, q) == false;
+        return is_base(p, q) ? base_refused(q, p) : is_base(q, p) ? base_refused(p, q) : !related(p, q);
     }
 
     enum class Use { Dereference, Plus, Minus, Complement, Step, Condition, Not };
@@ -1180,8 +1244,9 @@ private:
     // What an operand of the type `t` can be to a built-in operation: itself, or what the
     // conversion functions of a class give that can be called for it ([over.match.oper]/3.3,
     // [over.match.conv]/1.1), the `explicit` ones for a `direct` initialisation. False where one of
-    // them is not known.
-    bool offers(const TypeView& t, bool condition, std::vector<TypeView>& out, bool direct = false) {
+    // them is not known. `to_a_class`: there is one to a class, which `out` does not have.
+    bool offers(const TypeView& t, bool condition, std::vector<TypeView>& out, bool direct = false,
+                bool* to_a_class = nullptr) {
         if (t.kind == Kind::Unknown) return false;
         if (t.kind != Kind::Class) {
             out.push_back(t);
@@ -1212,9 +1277,11 @@ private:
                     const TypeView given = d->is_template ? conversion_template_gives(*d)
                         : view(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) {
-                        if (!d->is_template && names_some_class(*d->ast_node->children[0], c->introduced_scope)) continue;
-                        return false;
+                        if (d->is_template || !names_some_class(*d->ast_node->children[0], c->introduced_scope)) return false;
+                        if (to_a_class) *to_a_class = true;
+                        continue;
                     }
+                    if (to_a_class && (given.kind == Kind::Class || given.kind == Kind::Any)) *to_a_class = true;
                     // One user-defined conversion only ([over.best.ics]/4).
                     if (given.kind == Kind::Class
                         || (d->is_explicit && !direct && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;
@@ -1617,7 +1684,8 @@ private:
         const TypeView &l = a.view, &r = b.view;
         if (l.kind == Kind::Unknown || r.kind == Kind::Unknown) return false;
         if (l.kind == Kind::Void || r.kind == Kind::Void) return l.kind != r.kind;
-        if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r)) return false;
+        if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r))
+            return is_base(l, r) ? base_refused(r, l) : is_base(r, l) && base_refused(l, r);
         std::vector<TypeView> left, right;
         if (!offers(l, false, left) || !offers(r, false, right)) return false;
         // A conversion function template is asked for the type of the other operand, or for one that

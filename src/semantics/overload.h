@@ -889,9 +889,16 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
                                SymbolTable& st);
 // The same walk, telling a class that is no base at all from one that is
 // inaccessible or ambiguous.
-enum class BaseRelation { None, Convertible, Unusable };
+enum class BaseRelation { None, Convertible, Inaccessible, Ambiguous };
 BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* base,
                                     SymbolTable& st);
+// There is no conversion to the base `base` ([conv.ptr]/3): it is ambiguous, or `from`, a place without
+// more access than any other, cannot name it.
+bool base_conversion_refused(const Declaration* cls, const Declaration* base, SymbolTable& st,
+                             const Scope* from);
+// The same for a pointer, a reference or an object of the type `from` that converts to the type `to`.
+bool converts_to_a_barred_base(const Node& from, const Scope* from_scope, const Node& to, const Scope* to_scope,
+                               SymbolTable& st, const Scope* access);
 
 // The direct bases of class `cd` with every base written as a
 // template-id mapped to its INSTANCE (`Declaration::bases` records the
