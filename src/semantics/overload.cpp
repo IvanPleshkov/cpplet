@@ -26073,13 +26073,16 @@ bool probe_construct(const Node& target_type,
             || winner->access == Declaration::Access::Private
             || winner->access == Declaration::Access::Protected) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
-        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st,
-                winner->owning_scope, undecided,
-                pick.template_decl ? &pick.template_mapping : nullptr,
-                pick.template_decl ? &pick.template_pack_mapping : nullptr)) {
-            return false;
+        if (!require_nothrow) return true;
+        // `C() = default;` beside a constructor template throws what its members and bases do.
+        if (!pick.template_decl && defaulted_without_exception_spec(*winner->ast_node)) {
+            if (arg_types.empty()) return implicit_default_nothrow(cls_decl, st, undecided);
+            const Node* const p0 = ctor_param_type_at(*winner, 0);
+            return implicit_copy_nothrow(cls_decl, false, p0 && probe_ref_shape(*p0).is_rvalue_ref, st, undecided);
         }
-        return true;
+        return function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided,
+                                   pick.template_decl ? &pick.template_mapping : nullptr,
+                                   pick.template_decl ? &pick.template_pack_mapping : nullptr);
     }
 
     ProbeCandidates cands;

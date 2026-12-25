@@ -1,0 +1,27 @@
+// #2838 — a defaulted constructor beside a constructor template has the exception specification of
+// an implicit one ([except.spec]/8).
+struct Loud { Loud(); Loud(const Loud&); };
+struct Fine {};
+struct C0 { template <class T> C0(); C0() = default; };
+struct C1 { template <class T> C1(); C1() = default; Loud l; };
+struct C2 { template <class T> C2(T); C2() = default; int a = 1; };
+struct C3 { template <class T> C3(T, int); C3(const C3&) = default; Fine f; };
+struct C4 { template <class T> C4(T, int); C4(const C4&) = default; Loud l; };
+struct C5 { template <class T> C5(T); C5() noexcept(false); };
+template <class T> struct W0 { T t; };
+template <class T> constexpr int H = 7;
+template <class T> requires requires { W0<T>(); } constexpr int H<T> = noexcept(W0<T>());
+
+int main() {
+    if (!__is_nothrow_constructible(C0)) return 50;
+    if (__is_nothrow_constructible(C1)) return 51;
+    if (!__is_nothrow_constructible(C2)) return 52;
+    if (!__is_nothrow_constructible(C3, const C3&)) return 53;
+    if (__is_nothrow_constructible(C4, const C4&)) return 54;
+    if (__is_nothrow_constructible(C5)) return 55;
+    if (H<C0> != 1) return 56;
+    if (H<C1> != 0) return 57;
+    if (H<C2> != 1) return 58;
+    if (H<C3> != 7) return 59;
+    return 42;
+}
