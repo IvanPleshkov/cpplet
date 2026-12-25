@@ -1,0 +1,41 @@
+// A lambda in a template names a local `const auto k = 2;` where a constant is
+// required: no capture is needed ([basic.def.odr]/5), with any capture list.
+template <int N> struct Num { static constexpr int m = N; };
+constexpr int two() { return 2; }
+constexpr int hidden = 9;
+using I = int;
+
+template <class T> int by_value() { const auto v = 2; return [=] { return Num<v * 2>::m; }(); }
+template <class T> int by_reference() { const auto v = 2; return [&] { return Num<v * 2>::m; }(); }
+template <class T> int no_capture() { const auto v = 2; return [] { return Num<v>::m; }(); }
+template <class T> int nested() { const auto v = 2; return [=] { return [=] { return Num<v>::m; }(); }(); }
+template <class T> int called() { const auto v = two(); return [=] { return Num<v>::m; }(); }
+template <class T> int through_alias() { const I v = 2; return [=] { return Num<v>::m; }(); }
+template <class T> int of_instance() { const auto v = sizeof(T); return [=] { return Num<v>::m; }(); }
+template <class T> int hides() { const auto hidden = 2; return [] { return Num<hidden>::m; }(); }
+template <class T> int bound() { const auto v = 2; return [=] { int a[v]; return int(sizeof(a) / sizeof(int)); }(); }
+template <class T> int asserted() { const auto v = 2; return [=] { static_assert(v == 2); return v; }(); }
+template <class T> int label() { const auto v = 2; return [=] { switch (T(2)) { case v: return 7; } return 1; }(); }
+template <class T> struct Member {
+    int k = 3;
+    int f() { const auto v = 2; return [this] { return Num<v>::m + k; }(); }
+    int g() { const auto v = 2; return [=] { return Num<v * 2>::m + int(sizeof(decltype(v))); }(); }
+};
+
+int main() {
+    if (by_value<int>() != 4) return 50;
+    if (by_reference<int>() != 4) return 51;
+    if (no_capture<int>() != 2) return 52;
+    if (nested<int>() != 2) return 53;
+    if (called<int>() != 2) return 54;
+    if (through_alias<int>() != 2) return 55;
+    if (of_instance<int>() != 4 || of_instance<char>() != 1) return 56;
+    if (hides<int>() != 2) return 57;
+    if (bound<int>() != 2) return 58;
+    if (asserted<int>() != 2) return 59;
+    if (label<int>() != 7) return 60;
+    if (Member<int>{}.f() != 5) return 61;
+    if (Member<int>{}.g() != 8) return 62;
+    if (by_value<char>() + by_value<long>() != 8) return 63;
+    return 42;
+}

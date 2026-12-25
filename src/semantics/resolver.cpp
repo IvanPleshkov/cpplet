@@ -1802,17 +1802,21 @@ void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope*
 // one constant in all instances.
 const Declaration* local_around_closure_in_template(SymbolTable& st, LookupRequest req, const Node& name) {
     req.lambda_template_stop = false;
+    // Naming a constant captures nothing. The walk knows one by its type, which
+    // `const auto k = 2;` does not have yet.
+    const bool unevaluated = std::exchange(req.unevaluated_operand, true);
     const LookupResult res = lookup_visible_at(st, req, name.tu_order);
     if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
     const Declaration* d = res.candidates.front();
     if (d->kind != DeclKind::Variable || !d->owning_scope
         || (d->owning_scope->kind != ScopeKind::Block && d->owning_scope->kind != ScopeKind::Function)) return nullptr;
+    if (!unevaluated && !d->is_constexpr && !d->is_static_local && !const_with_initializer(*d)) return nullptr;
     // A function that nothing calls is not lowered, nor is its static variable.
-    if (d->is_static_local && !req.unevaluated_operand) {
+    if (d->is_static_local && !unevaluated) {
         const Node* init = d->ast_node && d->ast_node->children.size() > 2 ? d->ast_node->children[2].get() : nullptr;
         if (!init || !semantics::is_template_arg_literal(*init)) return nullptr;
     }
-    return req.unevaluated_operand || across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
+    return unevaluated || across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
 }
 
 // `cls::name`, a path `cls` written out.

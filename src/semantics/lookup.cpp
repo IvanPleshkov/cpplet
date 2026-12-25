@@ -2385,7 +2385,7 @@ static const Declaration* captured_from(SymbolTable& st, const Declaration& d, s
 // `const auto v = 2;`, `const E v = e;`: whether the type is integral is known
 // later. Where a constant is required, naming the copy in the closure is right
 // for none of these.
-static bool const_with_initializer(const Declaration& d) {
+bool const_with_initializer(const Declaration& d) {
     const Node* v = d.ast_node;
     if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[0] || !v->children[2]) return false;
     bool is_const = false;
