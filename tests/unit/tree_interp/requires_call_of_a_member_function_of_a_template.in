@@ -1,0 +1,67 @@
+// A requirement that calls a member function of the class template around it by its name alone:
+// `requires { q("a"); }` with `int q(T);`. In `S<int>` the function is `q(int)` ([temp.inst]/3).
+template <bool B> struct Bo { static constexpr int v = B ? 7 : 3; };
+
+template <class T> struct S {
+    int q(T) { return 1; }
+    int value() { return requires { q("a"); } ? 7 : 3; }
+    int statement() { if constexpr (requires { q("a"); }) return 7; else return 3; }
+    int clause() requires requires { q("a"); } { return 7; }
+    int clause() { return 3; }
+    int argument() { return Bo<requires { q("a"); }>::v * 10 + Bo<requires { q(T()); }>::v; }
+    template <class U> int of_a_template(U u) { return requires { q(u); } ? 7 : 3; }
+    template <class U> int as_an_argument(U u) { return Bo<requires { q(u); }>::v; }
+    int in_a_lambda() { return [&](auto u) { return requires { q(u); } ? 7 : 3; }("a"); }
+};
+template <class T> struct Two {
+    int q(T) { return 1; }
+    int q(T, T) { return 1; }
+    int f(T t) { return (requires { q(t); } ? 7 : 3) * 10 + (requires { q("a", t); } ? 7 : 3); }
+};
+template <class T> struct Tm {
+    template <class U> int q(U, T) { return 1; }
+    template <class U> int r(T) { return 1; }
+    int f(T t) { return (requires { q(1, t); } ? 7 : 3) * 10 + (requires { q(1, "a"); } ? 7 : 3); }
+    int g(T t) { return (requires { r<int>(t); } ? 7 : 3) * 10 + (requires { r<int>("a"); } ? 7 : 3); }
+};
+template <class T> struct St {
+    static int q(T) { return 1; }
+    static int f(T t) { return (requires { q(t); } ? 7 : 3) * 10 + (requires { q("a"); } ? 7 : 3); }
+};
+template <class T> struct Out {
+    struct In {
+        int q(T) { return 1; }
+        int f(T t) { return (requires { q(t); } ? 7 : 3) * 10 + (requires { q("a"); } ? 7 : 3); }
+    };
+};
+template <class T> struct Part;
+template <class T> struct Part<T*> {
+    int q(T) { return 1; }
+    int f(T t) { return (requires { q(t); } ? 7 : 3) * 10 + (requires { q("a"); } ? 7 : 3); }
+};
+// What hides the member is what is called.
+template <class T> struct Hidden {
+    int q(T) { return 1; }
+    int f(T t) {
+        auto q = [](int, int) { return 1; };
+        return (requires { q(t); } ? 7 : 3) * 10 + (requires { q(t, t); } ? 7 : 3);
+    }
+};
+
+int main() {
+    if (S<int>().value() != 3 || S<const char*>().value() != 7) return 50;
+    if (S<int>().statement() != 3 || S<const char*>().statement() != 7) return 51;
+    if (S<int>().clause() != 3 || S<const char*>().clause() != 7) return 52;
+    if (S<int>().argument() != 37 || S<const char*>().argument() != 77) return 53;
+    if (S<int>().of_a_template("a") != 3 || S<int>().of_a_template(1) != 7) return 54;
+    if (S<int>().as_an_argument("a") != 3 || S<int>().as_an_argument(1) != 7) return 55;
+    if (S<int>().in_a_lambda() != 3 || S<const char*>().in_a_lambda() != 7) return 56;
+    if (Two<int>().f(1) != 73) return 57;
+    if (Tm<int>().f(1) != 73) return 58;
+    if (Tm<int>().g(1) != 73) return 59;
+    if (St<int>::f(1) != 73) return 60;
+    if (Out<int>::In().f(1) != 73) return 61;
+    if (Part<int*>().f(1) != 73) return 62;
+    if (Hidden<int>().f(1) != 37) return 63;
+    return 42;
+}

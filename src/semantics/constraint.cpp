@@ -1145,6 +1145,17 @@ const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
     return from && to && from != to && !to->owning_decl->is_template
             && declared_class_name(*from->owning_decl) == declared_class_name(*to->owning_decl) ? to : written;
 }
+// The scope that the function `call` names is looked up from, written in `written`: a member
+// function is the one of the instance, `q(int)` for `int q(T);`.
+const Scope* lookup_scope_of_call(const Node& call, const Scope* written, const Scope* scope) {
+    const Node* name = call.children.empty() ? nullptr : call.children[0].get();
+    if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+    if (!name || name->kind != NodeKind::NameRef) return written;
+    const Scope* s = written;
+    while (s && s->kind != ScopeKind::Class && !s->find_direct(name->text)) s = s->parent;
+    return s && s->kind == ScopeKind::Class && s->find_direct(name->text) ? scope_in_instance(written, scope) : written;
+}
+
 // Where the concept being evaluated is named: in the declaration whose
 // constraints or signature are asked for, else in the expression at `scope`.
 const Scope* concept_use_scope(const Scope* scope, const Scope* definition) {
@@ -2537,7 +2548,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (e.kind == NodeKind::CallExpr && e.children.size() == 2
             && e.children[0]
             && (call_provably_has_no_viable_candidate(
-                    st, e, const_cast<Scope*>(eval_scope), definition_scope, &waits)
+                    st, e, const_cast<Scope*>(eval_scope), lookup_scope_of_call(e, definition_scope, scope), &waits)
                 || object_call_provably_ill_formed(st, e, eval_scope))) {
             return false;
         }
