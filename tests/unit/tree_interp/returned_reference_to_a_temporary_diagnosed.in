@@ -1,0 +1,45 @@
+// [dcl.init.ref]/5: a function that returns a reference to non-const needs an lvalue of the type,
+// written or deduced.
+struct B { int k = 42; };
+struct D : B { };
+struct N { operator int() { return 1; } } n;
+enum E { e0 } ge;
+using IR = int&;
+int i = 42;
+int* p = &i;
+int B::* m = &B::k;
+int value() { return 1; }
+int&& moved() { return static_cast<int&&>(i); }
+B base() { return {}; }
+D derived() { return {}; }
+int& f1() { return value(); }             // error
+int& f2() { return moved(); }             // error
+int& f3() { return i + 1; }               // error
+int& f4() { return i++; }                 // error
+B& f5() { return base(); }                // error
+B& f6() { return derived(); }             // error
+int& f7() { return base().k; }            // error
+int& f8() { return derived().*m; }        // error
+int& f9() { return n; }                   // error
+long& g1() { return i; }                  // error
+int& g2() { return ge; }                  // error
+int*& g3() { return &i; }                 // error
+int& g4(bool b) { return b ? value() : i; }   // error
+volatile int& g5() { return value(); }    // error
+IR g6() { return value(); }               // error
+D& g7() { static B b; return b; }         // error
+auto& h1() { return value(); }            // error
+auto& h2() { return base(); }             // error
+auto& h3() { return i + 1; }              // error
+auto& h4() { return moved(); }            // error
+auto& h5() { return &i; }                 // error
+auto& h6() { return e0; }                 // error
+struct T {
+    int& f() { return value(); }          // error
+    auto& g() { return this; }            // error
+};
+int main() {
+    auto l = []() -> int& { return value(); };   // error
+    auto k = []() -> auto& { return value(); };  // error
+    return 0;
+}

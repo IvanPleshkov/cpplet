@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
@@ -61,6 +62,12 @@ private:
     }
 };
 
+bool is_literal(const Node& n) {
+    const Node& e = *ast_helpers::peel_parens(&n);
+    return e.kind == NodeKind::IntegerLit || e.kind == NodeKind::FloatLit || e.kind == NodeKind::BoolLit
+        || e.kind == NodeKind::CharLit || e.kind == NodeKind::NullPtrLit;
+}
+
 }  // namespace
 
 bool returned_value_refused(const Node& type, const Node& operand, SymbolTable& st, const Scope* scope,
@@ -70,7 +77,15 @@ bool returned_value_refused(const Node& type, const Node& operand, SymbolTable& 
         why = "a return type is not deduced from a braced list";   // [dcl.spec.auto.general]/9
         return true;
     }
-    return false;
+    // A returned literal is the lowering's (P2748, `returning a reference to a literal temporary`),
+    // and a name that is moved from is the question of an rvalue reference.
+    const Node* const written = peel_type_alias_chain(&type, st, scope, registry);
+    if (!written || written->kind != NodeKind::ReferenceType || written->punct_id != PunctuatorId::Amp
+        || type_has_auto_placeholder(*written) || operand.kind == NodeKind::InitList || is_literal(operand)) return false;
+    Declaration returned;
+    returned.kind = DeclKind::Variable;
+    returned.owning_scope = const_cast<Scope*>(scope);
+    return reference_init_provably_ill_formed(*written, operand, returned, st, scope, why);
 }
 
 void validate_placeholders(SymbolTable& st, const InstanceRegistry& registry, Diagnostics& diag, const Node& root) {

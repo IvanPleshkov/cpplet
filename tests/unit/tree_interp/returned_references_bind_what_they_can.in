@@ -1,0 +1,68 @@
+// A returned reference that binds its operand, and one that nothing uses.
+struct B { int k = 42; B& self() { return *this; } };
+struct D : B { } d;
+int i = 42;
+const int c = 42;
+int a[3] = {42, 1, 2};
+int* p = &i;
+int B::* m = &B::k;
+struct C { operator int&() { return i; } operator B&() { return d; } } conv;
+struct P { int* q; int& operator*() { return *q; } };
+struct V { int v[2] = {42, 1}; int& operator[](int n) { return v[n]; } } v;
+struct M { mutable int k = 42; int& r = i; int& f() const { return k; } int& g() const { return r; } };
+using IR = int&;
+using CIR = const int&;
+int value() { return 1; }
+int& ref() { return i; }
+template <class T> T& same(T& t) { return t; }
+
+int& f1() { return conv; }
+B& f2() { return conv; }
+B& f3() { return d; }
+int& f4() { return const_cast<int&>(c); }
+int& f5(int n) { return n ? i : a[0]; }
+int& f6() { return value(), i; }
+int& f7() { return i = 42; }
+int& f8() { return i += 0; }
+int& f9() { return *P{p}; }
+B& g1() { return D().self(); }
+int& g2() { return same(i); }
+IR g3() { return ref(); }
+CIR g4() { return i; }
+const char (&g5())[3] { return "ab"; }
+int (&g6())[3] { return a; }
+int (&g7())() { return value; }
+int*& g8() { return p; }
+int& g9() { return d.*m; }
+int& h1() { return v[0]; }
+int& h2() { static int s = 42; return s; }
+int& h3(bool b) { return b ? throw 1 : i; }
+D& h4() { B& b = d; return static_cast<D&>(b); }
+volatile int& h5() { return i; }
+int&& h6(int&& x) { return static_cast<int&&>(x); }
+auto& h7() { return a[0]; }
+auto& h8() { return c; }
+template <class T> T& unused() { return value(); }
+template <class T> struct Q { T& bad() { return value(); } int good() { return 42; } };
+template <class T> T& chosen() {
+    if constexpr (sizeof(T) == 1) return value();
+    else return i;
+}
+
+int main() {
+    if (f1() != 42 || f2().k != 42 || f3().k != 42 || f4() != 42) return 50;
+    if (f5(1) != 42 || f5(0) != 42 || f6() != 42 || f7() != 42 || f8() != 42 || f9() != 42) return 51;
+    g1();
+    if (g2() != 42 || g3() != 42 || g4() != 42 || g5()[1] != 'b') return 52;
+    if (g6()[1] != 1 || g7()() != 1 || *g8() != 42 || g9() != 42) return 53;
+    if (h1() != 42 || h2() != 42 || h3(false) != 42 || h4().k != 42 || h5() != 42) return 54;
+    if (h6(42) != 42 || h7() != 42 || h8() != 42) return 55;
+    if (M().f() != 42 || M().g() != 42) return 56;
+    if (Q<int>().good() != 42 || chosen<int>() != 42) return 57;
+    int x = 42;
+    auto l = [&]() -> int& { return x; };
+    auto k = [x]() mutable -> int& { return x; };
+    auto g = [](auto& y) -> auto& { return y; };
+    if (l() != 42 || k() != 42 || g(x) != 42) return 58;
+    return 42;
+}

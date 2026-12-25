@@ -1,0 +1,13 @@
+// The same in the body of an instance that the program uses.
+template <class T> T value() { return T(); }
+template <class T> T& written() { return value<T>(); }     // error
+template <class T> auto& deduced() { return value<T>(); }  // error
+template <class T> struct Q { T& f() { return value<T>(); } };   // error
+int main() {
+    auto l = [](auto x) -> auto& { return x + 1; };        // error
+    written<int>();
+    deduced<int>();
+    Q<int>().f();
+    l(1);
+    return 0;
+}
