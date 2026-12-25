@@ -13,17 +13,16 @@ jobs:
     # an oracle table is only valid for the compilers it was measured
     # with — a STALE entry FAILs by design. ubuntu-latest moved to an
     # image with clang 21 / g++ 15 (CI run 48456875310, 2026-12-10), where
-    # that step fails and every unit-suite step after it is skipped.
+    # that step (the `oracle` job below) fails.
     # Recalibrating the tables for clang 21 / g++ 15 is a separate task
     # (it needs those compilers to measure with); move this pin only
     # together with it.
     runs-on: ubuntu-24.04
-    # The unit suite per target (x86_64; i386 since #2300 T7e stage 4;
-    # aarch64 since T6 S7), each through both runners, plus the oracles:
-    # ~25-27 minutes measured with two targets. The third target's two
-    # steps took 158 s + 196 s pinned to 4 cores (docs/design/
-    # target-abi.md §8.1 "S7 as landed"). 70 leaves room for a slow runner.
-    timeout-minutes: 70
+    # Three jobs side by side since 2026-12-25: one after another the steps take about 75
+    # minutes on a runner, and the single job was cancelled at its limit before it reached
+    # the i386 and aarch64 suites. Measured: the oracle 26-32 min, the steps of `unit` here
+    # about 36 min, one suite of a target about 9.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -42,6 +41,43 @@ jobs:
         run: tools/check-layers.sh
       - name: Rung host self-test
         run: tests/run-rung-host-selftest.sh
+      # Primary: the linked harness (#906/#907). Faster, and it is the
+      # only one that can tell "passed" from "never executed".
+      # C6 ARMED (docs/design/consolidation.md §5, 2026-09-25): every
+      # NON-EXEMPT untyped operand is a compile error in the gate. The
+      # knob is an env var, not a driver flag (#901), and it is set only
+      # here and in the server gate — a developer's local run is unchanged.
+      - name: Unit suite (cpplet-test)
+        run: ./cpplet-test --suite tests/unit
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+      # The behavioural tests again as generated C (docs/design/codegen.md
+      # §8), against the same goldens: what differs is listed in
+      # tests/backend-c.txt, which also pins how many must pass.
+      - name: Unit suite as generated C
+        run: ./cpplet-test --backend=c --suite tests/unit
+        env:
+          CPPLET_CC: gcc -O0
+      # Secondary, deliberately kept after the harness retired the bash
+      # runner from primary duty (#908): cpplet-test links the same
+      # objects as the compiler, so a defect in driver::parse_command_line
+      # or in a global initialiser reaches the harness too. run-unit.sh
+      # shares no code with the subject, costs ~49s, and turns any drift
+      # between the two into a loud failure instead of a silent one.
+      # Delete this step only together with the bash runners themselves.
+      - name: Unit suite (bash cross-check)
+        run: tests/run-unit.sh
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+
+  oracle:
+    # PINNED for the same reason as `unit`: the tables are measured with these compilers.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(nproc)"
       # #2300 — every fact of src/target/ against the real compilers:
       # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
       # compiled by clang++ --target=T and the triple's g++ (the host g++
@@ -82,62 +118,31 @@ jobs:
           clang++ --version | head -1
           g++ --version | head -1
           tools/target-oracle.sh
-      # Primary: the linked harness (#906/#907). Faster, and it is the
-      # only one that can tell "passed" from "never executed".
-      # C6 ARMED (docs/design/consolidation.md §5, 2026-09-25): every
-      # NON-EXEMPT untyped operand is a compile error in the gate. The
-      # knob is an env var, not a driver flag (#901), and it is set only
-      # here and in the server gate — a developer's local run is unchanged.
+  targets:
+    # #2300 T7e stage 4 and T6 S7 — the WHOLE unit suite for i386 and for aarch64 (LP64,
+    # unsigned `char`, binary128 `long double`, ARM member-function pointers), through both
+    # runners (`--target=` / `CPPLET_TARGET=`), executing kinds included. A test whose answer
+    # differs for a target carries a `<name>.<triple>.expected` / `.exit` override (aarch64's
+    # are measured with aarch64-linux-gnu-g++ under qemu-aarch64, docs/design/target-abi.md
+    # §8.1), and one blocked for a target only a `<name>.<triple>.skip` naming its issue
+    # (tests/lib/target.sh). driver/ and build/ run unchanged (their .args are whole
+    # invocations; the runners never add the target).
+    strategy:
+      fail-fast: false
+      matrix:
+        triple: [i386-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    name: unit suite (${{ matrix.triple }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CPPLET_UNTYPED_STRICT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(nproc)"
       - name: Unit suite (cpplet-test)
-        run: ./cpplet-test --suite tests/unit
-        env:
-          CPPLET_UNTYPED_STRICT: "1"
-      # The behavioural tests again as generated C (docs/design/codegen.md
-      # §8), against the same goldens: what differs is listed in
-      # tests/backend-c.txt, which also pins how many must pass.
-      - name: Unit suite as generated C
-        run: ./cpplet-test --backend=c --suite tests/unit
-        env:
-          CPPLET_CC: gcc -O0
-      # Secondary, deliberately kept after the harness retired the bash
-      # runner from primary duty (#908): cpplet-test links the same
-      # objects as the compiler, so a defect in driver::parse_command_line
-      # or in a global initialiser reaches the harness too. run-unit.sh
-      # shares no code with the subject, costs ~49s, and turns any drift
-      # between the two into a loud failure instead of a silent one.
-      # Delete this step only together with the bash runners themselves.
+        run: ./cpplet-test --target=${{ matrix.triple }} --suite tests/unit
       - name: Unit suite (bash cross-check)
         run: tests/run-unit.sh
         env:
-          CPPLET_UNTYPED_STRICT: "1"
-      # #2300 T7e stage 4 — the WHOLE unit suite for i386, through both
-      # runners (`--target=` / `CPPLET_TARGET=`), executing kinds included:
-      # `--execute` runs for i386 since stage 4. A test whose answer
-      # differs for i386 carries a `<name>.i386-unknown-linux-gnu.expected`
-      # / `.exit` override, and one blocked for i386 only a
-      # `<name>.i386-unknown-linux-gnu.skip` naming its issue
-      # (tests/lib/target.sh). driver/ and build/ run unchanged (their
-      # .args are whole invocations; the runners never add the target).
-      - name: Unit suite for i386 (cpplet-test)
-        run: ./cpplet-test --target=i386-unknown-linux-gnu --suite tests/unit
-        env:
-          CPPLET_UNTYPED_STRICT: "1"
-      - name: Unit suite for i386 (bash cross-check)
-        run: tests/run-unit.sh
-        env:
-          CPPLET_TARGET: i386-unknown-linux-gnu
-          CPPLET_UNTYPED_STRICT: "1"
-      # #2300 T6 S7 — the WHOLE unit suite for aarch64 (LP64, unsigned
-      # `char`, binary128 `long double`, ARM member-function pointers),
-      # through both runners, exactly as i386 above. Its overrides are
-      # `<name>.aarch64-unknown-linux-gnu.expected` / `.exit`, each
-      # measured with aarch64-linux-gnu-g++ under qemu-aarch64 (§8.1).
-      - name: Unit suite for aarch64 (cpplet-test)
-        run: ./cpplet-test --target=aarch64-unknown-linux-gnu --suite tests/unit
-        env:
-          CPPLET_UNTYPED_STRICT: "1"
-      - name: Unit suite for aarch64 (bash cross-check)
-        run: tests/run-unit.sh
-        env:
-          CPPLET_TARGET: aarch64-unknown-linux-gnu
-          CPPLET_UNTYPED_STRICT: "1"
+          CPPLET_TARGET: ${{ matrix.triple }}
