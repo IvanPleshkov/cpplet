@@ -208,6 +208,11 @@ bool using_declaration_hides(const Scope* from, const Declaration& found,
 bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
                                   const Declaration& found, std::string_view name);
 
+// Is `from` in the body of `template <> int C<int>::f() {...}`, which is read in the template `C`,
+// and may the instance have a member that hides `found`, declared outside, and that the template does
+// not have: one of a base that depends on a parameter, or of a specialization of `C`?
+bool member_of_instance_may_hide(const Scope* from, const Declaration& found);
+
 // One base class on the way from a class to a member's: the type the base
 // specifier writes, in the scope `at`, and, for an instance not made yet, its
 // template.

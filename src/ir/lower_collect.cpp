@@ -3845,6 +3845,13 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                 } else if (!ok) {
                     d = explicit_spec_static_member_of(name_n,
                                                        parent_scope);
+                    // `template <> int C<int>::n = m;`: the copy in the instance, in whose class
+                    // the names of the initializer are looked up ([basic.lookup.unqual]/8).
+                    if (d && d->ast_node && d->ast_node != &n && d->ast_node->is_out_of_line_static_def
+                        && d->ast_node->children.size() == n.children.size()) {
+                        collect_globals_inner(*d->ast_node, d->owning_scope, is_thread_local, is_inline);
+                        return;
+                    }
                     // The state the plain-class route reaches through
                     // scope_builder's `register_var_decl` re-point: the
                     // in-class Declaration names its DEFINITION, so a

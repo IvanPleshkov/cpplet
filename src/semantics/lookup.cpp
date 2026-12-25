@@ -2704,6 +2704,42 @@ bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
     return false;
 }
 
+namespace {
+bool names_a_dependent(const Node& n) {
+    return (n.kind == NodeKind::NameRef && n.is_dependent)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_a_dependent(*c); });
+}
+// Does the function declare a member of a specialization, `C<int>::f`?
+bool is_member_of_template_id(const Node* fn) {
+    if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::CtorDef
+                && fn->kind != NodeKind::OutOfLineDtorDef)) return false;
+    const std::size_t at = fn->kind == NodeKind::FuncDef ? 1 : 0;
+    const Node* const name = at < fn->children.size() ? fn->children[at].get() : nullptr;
+    const auto is_id = [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; };
+    return name && (name->kind == NodeKind::TemplateId
+                    || (name->kind == NodeKind::QualifiedName
+                        && std::any_of(name->children.begin(), name->children.end(), is_id)));
+}
+}  // namespace
+
+bool member_of_instance_may_hide(const Scope* from, const Declaration& found) {
+    if (found.kind == DeclKind::Namespace) return false;
+    bool in_block = false, inside = false;
+    for (const Scope* s = from; s && s != found.owning_scope;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        in_block = in_block || s->kind == ScopeKind::Block;
+        inside = inside || (in_block && s->kind == ScopeKind::Function && is_member_of_template_id(s->ast_node));
+        const Declaration* const cls = s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+        if (!inside || !cls) continue;
+        if (cls->has_specialization) return true;
+        if (cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl)
+            for (const auto& c : cls->ast_node->children)
+                if (c && c->kind != NodeKind::ClassBody && names_a_dependent(*c)) return true;
+    }
+    return false;
+}
+
 void pin_type_names(SymbolTable& st, Node& n, const Scope* at) {
     if (n.kind == NodeKind::QualifiedName) return;
     if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {

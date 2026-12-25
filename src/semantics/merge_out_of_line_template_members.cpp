@@ -2089,6 +2089,46 @@ Node* nested_owner_body(Node& class_decl, const Node& qn) {
     return body;
 }
 
+// The function that a member template declares, specifiers aside; null for another template.
+const Node* templated_function(const Node& tmpl) {
+    const Node* n = tmpl.children.size() == 2 ? tmpl.children[1].get() : nullptr;
+    while (n && n->kind == NodeKind::DeclModifierList)
+        n = n->children.empty() ? nullptr : n->children.back().get();
+    return n && (n->kind == NodeKind::FuncDef || n->kind == NodeKind::FuncDecl) ? n : nullptr;
+}
+
+// `template <> template <class U> int C<int>::m(U) {...}` in the instance: `def` takes the place of
+// the one member template that has its name, its qualifiers and as many parameters of both kinds.
+Node* splice_member_template_of_instance(Node& class_decl, const Node& def) {
+    const Node& fn = *templated_function(def);
+    const Node& name = *fn.children[1];
+    Node* const body = nested_owner_body(class_decl, name);
+    Node* target = nullptr;
+    for (std::size_t i = 0; body && i < body->children.size(); ++i) {
+        Node* const m = body->children[i].get();
+        const Node* const f = m && m->kind == NodeKind::TemplateDecl ? templated_function(*m) : nullptr;
+        if (!f || f->children.size() < 3 || !f->children[1] || f->children[1]->kind != NodeKind::NameRef
+            || f->children[1]->text != name.children.back()->text || !m->children[0]
+            || m->children[0]->children.size() != def.children[0]->children.size()
+            || param_count(*f) != param_count(fn) || !same_member_quals(*f, fn)) continue;
+        if (target) return nullptr;
+        target = m;
+    }
+    if (!target) return nullptr;
+    NodePtr copy = deep_copy(fn);
+    copy->children[1] = deep_copy(*name.children.back());
+    // The specifiers of the declaration in the class, `static` for one, stay.
+    Node* around = target;
+    while (around->children.back()->kind == NodeKind::DeclModifierList) around = around->children.back().get();
+    carry_default_args(*around->children.back(), *copy);
+    around->children.pop_back();
+    around->children.push_back(std::move(copy));
+    ChildList& parts = target->children;
+    parts.erase(parts.begin());
+    parts.insert(parts.begin(), deep_copy(*def.children[0]));
+    return target;
+}
+
 // The `template <> R C<int>::m(…) { … }` shape, if `d` is one: the
 // qualifier TemplateId and the definition come back through `out`.
 // The empty template head is what tells a member SPECIALIZATION from
@@ -2108,8 +2148,19 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     bool multiple_heads = false;
     while (nested && nested->kind == NodeKind::TemplateDecl) {
         if (nested->children.size() != 2 || !nested->children[0]
-            || nested->children[0]->kind != NodeKind::TemplateParamList
-            || !nested->children[0]->children.empty()) return false;
+            || nested->children[0]->kind != NodeKind::TemplateParamList) return false;
+        if (!nested->children[0]->children.empty()) {
+            // `template <> template <class U> int C<int>::m(U) {...}`: the member template of
+            // one instance ([temp.expl.spec]/15).
+            const Node* const fn = templated_function(*nested);
+            const Node* const name = fn && fn->kind == NodeKind::FuncDef && fn->children.size() > 3
+                ? fn->children[1].get() : nullptr;
+            if (!name || !is_template_id_then_names(*name)
+                || name->children.back()->kind != NodeKind::NameRef) return false;
+            out.qualifier = name->children[0].get();
+            out.def = nested;
+            return true;
+        }
         multiple_heads = true;
         ++heads;
         innermost = nested;
@@ -2436,6 +2487,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
         // `template <>` head: copied in unqualified, right after the
         // instance's member template (see `member_specialization_of`).
         if (def.children.size() != 2 || !def.children[1]) return nullptr;
+        if (!def.children[0]->children.empty()) return splice_member_template_of_instance(class_decl, def);
         if (const Node* vqn = member_variable_template_spec_name(def)) {
             return splice_member_variable_template_spec(class_decl, def, *vqn);
         }

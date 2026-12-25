@@ -9867,6 +9867,27 @@ std::string namespace_of_qualifier(const Node& qualifier) {
     return out;
 }
 
+// An unqualified name in an explicit specialization of a member may be a member of the instance
+// that the template does not have: one of a base, or of a partial specialization.
+void unbind_unqualified_names(Node& n) {
+    const Declaration* const d = n.resolved_decl;
+    if (n.kind == NodeKind::NameRef && d && d->owning_scope
+        && (d->owning_scope->kind == ScopeKind::Namespace || d->owning_scope->kind == ScopeKind::Global))
+        n.resolved_decl = nullptr;
+    // `n::x` names a member of `n` alone, `o.x` one of the class of `o`.
+    const std::size_t last = n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess
+        ? 1 : n.children.size();
+    for (std::size_t i = 0; i < last && i < n.children.size(); ++i)
+        if (n.children[i]) unbind_unqualified_names(*n.children[i]);
+}
+// The names in the copy `n` of an explicit specialization of a member are looked up again, in the
+// instance: they were bound to the members of the template and to the locals of the definition.
+void bind_names_in_the_instance(Node& n, const InjectedClassNameMap& injected, SymbolTable& st) {
+    SubstitutionResult own = substitute(n, SubstitutionMap{}, SubstitutionPackMap{}, injected, st.target_info());
+    if (own.tree) n.children = std::move(own.tree->children);
+    unbind_unqualified_names(n);
+}
+
 // Apply every collected specialization whose qualifier spells the same
 // canonical name as this instance. Runs BEFORE `register_declaration`:
 // splicing afterwards would leave the bodiless declaration's
@@ -9883,6 +9904,7 @@ void apply_member_specializations(SymbolTable& st,
                                   bool member_of_instance,
                                   const std::string& canonical,
                                   const std::string& bare,
+                                  const InjectedClassNameMap& injected,
                                   NodePtr& class_tree,
                                   std::vector<const Node*>& spliced) {
     if (g_member_specs.empty()) return;
@@ -9930,17 +9952,19 @@ void apply_member_specializations(SymbolTable& st,
         }
         if (ms.replaces_class) {
             NodePtr replacement = deep_copy(*ms.def);
+            bind_names_in_the_instance(*replacement, injected, st);
             replacement->children[0] = std::move(class_tree->children[0]);
             class_tree = std::move(replacement);
             spliced.push_back(class_tree.get());
             continue;
         }
 
-        if (const Node* sp =
+        if (Node* const sp =
                 semantics::splice_member_specialization(*class_tree, *ms.def,
                                                         ms.member_template,
                                                         &speller)) {
-            const_cast<Node*>(sp)->is_concrete_member_specialization = true;
+            bind_names_in_the_instance(*sp, injected, st);
+            sp->is_concrete_member_specialization = true;
             spliced.push_back(sp);
         }
     }
@@ -14099,8 +14123,10 @@ Instance* materialize_one(const Node& template_decl,
     // #556: an explicit specialization of one member replaces that
     // member's substituted body before anything downstream sees it.
     inst->explicit_member_specializations.clear();
+    if (!g_member_specs.empty() && synth && synth->children.size() >= 2 && inst->synth_args_tree)
+        synth->children[1] = deep_copy(*inst->synth_args_tree);       // `injected` names it
     apply_member_specializations(st, template_decl, outer_class_inst != nullptr,
-                                 inst->name, bare_canonical, inst->tree,
+                                 inst->name, bare_canonical, injected, inst->tree,
                                  inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);

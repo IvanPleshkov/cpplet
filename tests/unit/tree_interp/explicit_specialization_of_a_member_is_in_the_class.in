@@ -1,0 +1,170 @@
+// [basic.lookup.unqual]/8, [class.member.lookup]: in `template <> int C<int>::f() {...}` a name is
+// looked up in the block, then in the class `C<int>` with its bases, and only then around the
+// class. The body read `::n` for the member `n`, and a variable of its block was declared beside
+// the class: it was unresolved.
+namespace members {
+int n = 100; int g() { return 100; } int g2(int a) { return a; } struct In { int v = 100; }; enum { K = 100 };
+template <class T> struct C {
+    int n = 2;
+    enum { K = 5 };
+    struct In { int v = 4; };
+    int g() { return 3; }
+    int g2() { return 8; }
+    int member() { return 1; }
+    int function() { return 1; }
+    int overload() { return 1; }
+    int type() { return 1; }
+    int enumerator() { return 1; }
+};
+template <> int C<long>::member() { return n; }
+template <> int C<long>::function() { return g(); }
+template <> int C<long>::overload() { return g2(); }
+template <> int C<long>::type() { return In().v; }
+template <> int C<long>::enumerator() { return K; }
+int run() {
+    C<long> c;
+    if (c.member() != 2) return 50;
+    if (c.function() != 3) return 51;
+    if (c.overload() != 8) return 52;
+    if (c.type() != 4) return 53;
+    if (c.enumerator() != 5) return 54;
+    if (C<int>().member() != 1) return 55;
+    return 0;
+}
+}
+
+namespace locals {
+int w = 7;
+int look() { return w; }
+template <class T> struct C {
+    int n = 3;
+    C() {}
+    ~C() {}
+    int block() { return 1; }
+    int loops(int k);
+    int closure() const;
+    C& operator=(const C& o);
+    static int fact(int k);
+    static int destroyed;
+};
+template <class T> int C<T>::destroyed = 0;
+template <> C<int>::C() { int q = n; n = q + 1; }
+template <> C<int>::~C() { int q = n; destroyed += q; }
+template <> int C<int>::block() { int w = 4; { int w = 5; n += w; } return w * 10 + n; }
+template <> int C<int>::loops(int k) { int s = 0; for (int w = 0; w < 3; ++w) { int t = w * k; s += t; } return s; }
+template <> int C<int>::closure() const { int w = 6; auto f = [&](int z) { return w + z + n; }; w = 8; return f(1); }
+template <> C<int>& C<int>::operator=(const C& o) { int t = o.n; n = t + 1; return *this; }
+template <> int C<int>::fact(int k) { if (k < 2) return 1; int r = fact(k - 1); return k * r; }
+int run() {
+    {
+        C<int> c;
+        if (c.n != 4) return 56;
+        if (c.block() != 49) return 57;
+        if (c.loops(5) != 15) return 58;
+        if (c.closure() != 18) return 59;
+        C<int> d;
+        d = c;
+        if (d.n != 10) return 60;
+        if (C<int>::fact(4) != 24) return 61;
+    }
+    if (C<int>::destroyed != 19) return 62;
+    if (w != 7 || look() != 7) return 63;
+    return 0;
+}
+}
+
+// What the template does not have: a member of a base, of a partial specialization.
+namespace elsewhere {
+int b = 100; int bf() { return 100; } using V = char; int own() { return 100; }
+template <class T> struct Base { int b = 6; int bf() { return 7; } using V = T; };
+template <class T> struct D : Base<T> { int f() { return 1; } };
+template <class T> struct D<T*> { int f() { return 2; } int own() { return 9; } };
+template <> int D<int>::f() { V v = 5; return b * 100 + bf() * 10 + (sizeof(v) == sizeof(int)) + v; }
+template <> int D<int*>::f() { int a = own(); return a; }
+int run() {
+    if (D<int>().f() != 676) return 64;
+    if (D<int*>().f() != 9) return 65;
+    if (D<char>().f() != 1) return 66;
+    if (D<char*>().f() != 2) return 67;
+    return 0;
+}
+}
+
+namespace statics {
+int n = 50; int f() { return 40; }
+template <class T> struct C { static int v, w; static const int n = 3; static int f() { return 5; } };
+template <class T> int C<T>::v = 1;
+template <class T> int C<T>::w = 1;
+template <> int C<long>::v = n;
+template <> int C<long>::w = f() + n;
+int run() {
+    if (C<long>::v != 3) return 68;
+    if (C<long>::w != 8) return 69;
+    if (C<int>::v != 1) return 70;
+    return 0;
+}
+}
+
+// [temp.expl.spec]/15: the member template of one instance.
+namespace templates {
+int n = 90;
+template <class T> struct C {
+    int n = 3;
+    template <class U> int m(U) { return 1; }
+    template <class U> static int s(U, int k = 6);
+    template <class U, int N> int t() const { return N; }
+    struct In { template <class U> int i(U u) { return u; } };
+};
+template <class T> template <class U> int C<T>::s(U, int k) { return k; }
+template <> template <class V> int C<long>::m(V v) { V w = v; auto l = [&](auto q) { return w + q + n; }; return l(1); }
+template <> template <class U> int C<long>::s(U u, int k) { return k * 10 + u; }
+template <> template <class U, int N> int C<long>::t() const { int r = N; return r + sizeof(U) + n; }
+template <> template <class U> int C<long>::In::i(U u) { int r = u; return r * 2; }
+int run() {
+    C<long> c;
+    C<int> o;
+    if (c.m(5) != 9) return 71;
+    if (o.m(5) != 1) return 72;
+    if (C<long>::s(1) != 61) return 73;
+    if (C<int>::s(1) != 6) return 74;
+    if (c.t<char, 4>() != 8) return 75;
+    if (o.t<char, 4>() != 4) return 76;
+    if (C<long>::In().i(4) != 8) return 77;
+    if (C<int>::In().i(4) != 4) return 78;
+    return 0;
+}
+}
+
+// A constant of a dependent base or of a partial specialization, where a constant is required.
+namespace constants {
+constexpr int d = 80; const int c = 70; enum { K = 60 };
+template <int N> struct V { enum { v = N }; };
+template <class T> struct Base { enum { K = 6 }; static const int c = 7; static constexpr int d = 8; };
+template <class T> struct G : Base<T> { int bound(); int argument(); int branch(); };
+template <class T> struct G<T*> { static constexpr int d = 9; int bound(); int argument(); };
+template <> int G<int>::bound() { int a[c]; return sizeof(a) / sizeof(int); }
+template <> int G<int>::argument() { return V<d>::v; }
+template <> int G<int>::branch() { if constexpr (K == 6) return 1; else return 2; }
+template <> int G<int*>::bound() { int a[d]; return sizeof(a) / sizeof(int); }
+template <> int G<int*>::argument() { return V<d>::v; }
+int run() {
+    G<int> g;
+    if (g.bound() != 7) return 79;
+    if (g.argument() != 8) return 80;
+    if (g.branch() != 1) return 81;
+    G<int*> p;
+    if (p.bound() != 9) return 82;
+    if (p.argument() != 9) return 83;
+    return 0;
+}
+}
+
+int main() {
+    if (int r = members::run()) return r;
+    if (int r = locals::run()) return r;
+    if (int r = elsewhere::run()) return r;
+    if (int r = statics::run()) return r;
+    if (int r = templates::run()) return r;
+    if (int r = constants::run()) return r;
+    return 42;
+}

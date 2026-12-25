@@ -2211,6 +2211,62 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
     return scope_for_path(st, std::move(path), parent, qn);
 }
 
+// The class scope that the introduced scope `s` of a class or a class template is or holds.
+Scope* class_scope_in(Scope* s) {
+    if (!s || s->kind == ScopeKind::Class) return s;
+    if (s->kind != ScopeKind::TemplateParams) return nullptr;
+    Scope* cls = nullptr;
+    for (Scope* c : s->children) {
+        if (!c || c->kind != ScopeKind::Class) continue;
+        if (cls) return nullptr;
+        cls = c;
+    }
+    return cls;
+}
+// `owner` is what qualifies the member in `template <> int C<int>::f() {...}`: the scope of the
+// template `C`. A name in the body is looked up in the class first ([class.member.lookup],
+// [basic.lookup.unqual]/8); the instantiator binds a copy of the body to the members of the
+// instance (`apply_member_specializations`). Null for a qualifier without template arguments, and
+// for a member of the template itself, `template <class T> int C<T>::f() {...}`.
+Scope* template_owner_scope(SymbolTable& st, const std::vector<const Node*>& owner, Scope* parent) {
+    if (g_open_template_heads.empty() || !g_open_template_heads.front()->by_name.empty()) return nullptr;
+    std::vector<std::string_view> path;
+    Scope* cls = nullptr;
+    for (const Node* c : owner) {
+        const bool id = c && c->kind == NodeKind::TemplateId;
+        if (id) c = c->children.empty() ? nullptr : c->children[0].get();
+        if (c && c->kind == NodeKind::QualifiedName && !cls) {           // `n::C<int>`
+            for (const auto& part : c->children) {
+                if (!part || part->kind != NodeKind::NameRef) return nullptr;
+                path.push_back(part->text);
+            }
+        } else if (!c || c->kind != NodeKind::NameRef) {
+            return nullptr;
+        } else if (cls) {                                                // a class of the template
+            const auto* found = cls->find_direct(c->text);
+            Scope* inner = nullptr;
+            for (const Declaration* d : found ? *found : std::vector<Declaration*>{})
+                if (d && d->kind == DeclKind::Type && d->introduced_scope) inner = d->introduced_scope;
+            cls = class_scope_in(inner);
+            if (!cls) return nullptr;
+        } else {
+            path.push_back(c->text);
+        }
+        if (id && !cls) {
+            cls = class_scope_in(scope_for_path(st, path, parent, *owner.front()));
+            if (!cls) return nullptr;
+        }
+    }
+    return cls;
+}
+// The same for the name of the member, `C<int>::f`.
+Scope* template_owner_scope(SymbolTable& st, const Node& name, Scope* parent) {
+    std::vector<const Node*> owner;
+    if (name.kind != NodeKind::QualifiedName) return nullptr;
+    for (std::size_t i = 0; i + 1 < name.children.size(); ++i) owner.push_back(name.children[i].get());
+    return owner.empty() ? nullptr : template_owner_scope(st, owner, parent);
+}
+
 // FuncDef children = (ReturnType, Name, ParamList, [Block]).
 // If `Name` is a `QualifiedName` this is an out-of-line definition —
 // it doesn't add a fresh declaration to `parent`; it should bind to
@@ -2254,6 +2310,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
         // lowered every body expression to a `Placeholder "no
         // enclosing scope"` when that came back null.
         Scope* owner = out_of_line_owner_scope(st, name_node, parent);
+        if (!owner) owner = template_owner_scope(st, name_node, parent);
         if (owner) {
             register_func_scope(st, fd, owner);
             return;
@@ -2445,6 +2502,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
     Declaration* decl = nullptr;
     if (cd.children[0]->kind == NodeKind::QualifiedName) {
         Scope* owner = out_of_line_owner_scope(st, *cd.children[0], parent);
+        if (!owner) owner = template_owner_scope(st, *cd.children[0], parent);
         if (!owner) return;   // qualifier we can't resolve — as before
         parent = owner;
     } else {
@@ -6357,6 +6415,12 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     }
                 }
                 owner = scope_for_path(st, std::move(path), current, q);
+                if (!owner) {
+                    std::vector<const Node*> names;
+                    if (q.kind == NodeKind::TemplateId) names.push_back(&q);
+                    else for (const auto& c : q.children) names.push_back(c.get());
+                    owner = names.empty() ? nullptr : template_owner_scope(st, names, current);
+                }
             }
             Scope* func_scope =
                 st.make_scope(ScopeKind::Function, owner ? owner : current, &node);

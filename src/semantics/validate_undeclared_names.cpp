@@ -692,11 +692,21 @@ struct Checker {
         }
     }
 
+    // `template <> int C<int>::f() {...}`: the names in the body are those of the instance `C<int>`,
+    // whose bases are known.
+    static bool specializes_a_function(const Node& tmpl) {
+        const Node* n = &tmpl;
+        if (n->children.size() != 2 || !n->children[0] || !n->children[0]->children.empty()) return false;
+        while (n && (n->kind == NodeKind::TemplateDecl || n->kind == NodeKind::DeclModifierList))
+            n = n->children.empty() ? nullptr : n->children.back().get();
+        return n && (n->kind == NodeKind::FuncDef || n->kind == NodeKind::CtorDef);
+    }
+
     void decl(Node& n, Scope* s, bool in_class) {
         Scope* inner = scope_in(n, s);
         switch (n.kind) {
             case NodeKind::TemplateDecl:
-                if (definition_context_only)
+                if (definition_context_only && !specializes_a_function(n))
                     for (auto& c : n.children)
                         if (c && is_decl_kind(c->kind)) decl(*c, inner, in_class);
                 return;
