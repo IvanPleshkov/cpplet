@@ -1532,6 +1532,10 @@ const Declaration* resolve_class_decl_for_type(
         }
         if (dbg) std::fprintf(stderr, "[rcd] key2 miss '%s'\n", key2.c_str());
     }
+    // A default argument that reads an earlier parameter (`class A = Al<T>`), its value put in.
+    if (primary && primary->owning_scope && primary->owning_scope->kind == ScopeKind::Namespace) {
+        if (const Declaration* d = class_template_instance_decl(*t, primary)) return d;
+    }
     if (registry) {
         const Declaration* d = find_instance_structural(*t, *registry, st, scope);
         if (dbg) std::fprintf(stderr, "[rcd] structural %s\n", d ? "hit" : "miss");

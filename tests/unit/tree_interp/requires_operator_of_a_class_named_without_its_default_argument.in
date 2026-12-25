@@ -1,0 +1,46 @@
+// `n::V<T>`, whose second argument is a default that reads the first one, names the class
+// `n::V<T, n::Al<T>>` ([temp.names]/5): a requirement over it asks that class ([expr.prim.req]).
+struct Eq { bool operator==(const Eq&) const { return true; } };
+struct Synth {
+    template <class T, class U>
+    constexpr auto operator()(const T& a, const U& b) const requires requires { { a < b }; } { return a < b; }
+};
+inline constexpr Synth synth{};
+template <class T> using Result = decltype(synth(*(T*)0, *(T*)0));
+
+namespace n {
+template <class T> struct Al {};
+template <class T, class A = Al<T>> struct V { T t; };
+template <class T, class A> constexpr Result<T> operator<(const V<T, A>& a, const V<T, A>& b) { return a.t < b.t; }
+template <class T, class A = T> struct Same { T t; };
+template <class T, class A> constexpr Result<T> operator<(const Same<T, A>& a, const Same<T, A>& b) { return a.t < b.t; }
+template <class T> concept Inside = requires(const V<T>& a) { a < a; };
+}
+using n::V;
+template <class T> using W = n::V<T>;
+
+template <class T> concept Qualified = requires(const n::V<T>& a) { a < a; };
+template <class T> concept Used = requires(const V<T>& a) { a < a; };
+template <class T> concept Alias = requires(const W<T>& a) { a < a; };
+template <class T> concept Value = requires(n::V<T> a) { a < a; };
+template <class T> concept Parameter = requires(const n::Same<T>& a) { a < a; };
+template <class T> auto less(const n::V<T>& a, int) -> decltype(a < a, 1) { return 1; }
+template <class T> int less(const n::V<T>&, long) { return 2; }
+
+int main() {
+    if (Qualified<Eq>) return 50;
+    if (!Qualified<int>) return 51;
+    if (Used<Eq>) return 52;
+    if (!Used<int>) return 53;
+    if (Alias<Eq>) return 54;
+    if (!Alias<int>) return 55;
+    if (n::Inside<Eq>) return 56;
+    if (!n::Inside<int>) return 57;
+    if (Value<Eq>) return 58;
+    if (!Value<int>) return 59;
+    if (Parameter<Eq>) return 60;
+    if (!Parameter<int>) return 61;
+    if (less(n::V<Eq>{}, 0) != 2) return 62;
+    if (less(n::V<int>{}, 0) != 1) return 63;
+    return 42;
+}
