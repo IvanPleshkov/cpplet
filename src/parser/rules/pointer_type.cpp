@@ -156,15 +156,86 @@ RefPtrProof ref_to_pointer_proof(const Node& p, std::size_t i) {
     return RefPtrProof::None;
 }
 
-// Slot `i` starts the init-statement of a `for` header: the first slot of a
-// paren group with a `;` of its own. `T **p = &q` there is the declaration a
-// block would hold ([stmt.for]/1, [stmt.ambig]/1).
-bool opens_for_header(const Node& p, std::size_t i) {
+// Slot `i` opens a header or an argument list, and `=` or `:` stands behind the
+// name at offset `name`: `if (T** p = f())`, `for (T** p = &q; p;)`,
+// `for (T**& p : c)`. A product is not assigned to, and a `:` without a `?`
+// belongs to a range ([stmt.pre], [stmt.ranged]).
+bool declares_in_header(const Node& p, std::size_t i, int name) {
     if (p.kind != NodeKind::ParenGroup || peek_prev_alive(p, i)) return false;
-    for (std::size_t k = i; k < p.children.size(); ++k) {
-        if (is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return true;
+    const Node* after = peek(p, i, name + 1);
+    return is_punct(after, PunctuatorId::Assign) || is_punct(after, PunctuatorId::Colon);
+}
+
+// Does an element of the group declare a parameter: `int h(T**& p, int k);` in a
+// block, where only a look at the elements tells it from `int x(a * *&b, 1);`?
+// (`for (int i = 0; i < a * *&b;)` declares, but no parameter.)
+bool declares_a_parameter(const Node& p) {
+    for (const auto& c : p.children)
+        if (is_punct(c.get(), PunctuatorId::Semicolon)) return false;
+    for (std::size_t k = 0; k < p.children.size(); ++k) {
+        const Node* t = p.children[k].get();
+        if (!t || !is_type_kind(t->kind) || is_expr_kind(t->kind)) continue;
+        const Node* before = peek_prev_alive(p, k);
+        const Node* after = peek(p, k, 1);
+        if ((!before || is_punct(before, PunctuatorId::Comma))
+            && (!after || after->kind == NodeKind::NameRef || is_punct(after, PunctuatorId::Comma)))
+            return true;
     }
     return false;
+}
+
+// `a * *(T*)b`, `a * *&b`, `a * **static_cast<T**>(b)`, `a * *++b` — is what
+// stands behind the stars at `i + 1`, `i + 2`, … the operand of the last one?
+// The first multiplies then, and `a` is no type.
+bool operand_follows_stars(const Node& p, std::size_t i) {
+    int at = 2;
+    while (is_punct(peek(p, i, at), PunctuatorId::Star)) ++at;
+    const Node* n = peek(p, i, at);
+    if (!n) return false;
+    const Node* after = peek(p, i, at + 1);
+    const bool group_follows = after && (after->kind == NodeKind::ParenGroup
+                                         || after->kind == NodeKind::ParenExpr);
+    // No declaration stands in these, only a type-id: `(T**)`, `[sizeof(T**)]`.
+    const bool expression = (angle::in_expression_paren(p) && !declares_a_parameter(p))
+        || p.kind == NodeKind::BracketGroup || block_proves_no_declaration(p);
+    if (n->kind == NodeKind::TokenKw)
+        return n->keyword_id == KeywordId::StaticCast || n->keyword_id == KeywordId::DynamicCast
+            || n->keyword_id == KeywordId::ConstCast
+            || n->keyword_id == KeywordId::ReinterpretCast || n->keyword_id == KeywordId::New;
+    if (n->kind == NodeKind::TokenPunct) {
+        switch (n->punct_id) {
+            case PunctuatorId::Plus:
+            case PunctuatorId::Minus:
+            case PunctuatorId::PlusPlus:
+            case PunctuatorId::MinusMinus:
+            case PunctuatorId::Tilde:
+            case PunctuatorId::LogicalNot:
+                return true;
+            case PunctuatorId::Amp:
+                return expression && after && (group_follows || is_expr_kind(after->kind))
+                    && !declares_in_header(p, i, at + 1);
+            default:
+                return false;
+        }
+    }
+    if (n->kind == NodeKind::ParenGroup) {
+        const bool type = is_builtin_cast_head(n);
+        if (group_follows) return type;   // `*(T*)(b)`, but `T** (*f)(int)`
+        if (after && is_expr_kind(after->kind)) return true;   // `*(T*)b`
+        if (type && expression) {   // `*(T*)&b`, `*(T*)*&b`
+            int behind = at + 1;
+            while (is_punct(peek(p, i, behind), PunctuatorId::Star)
+                   || is_punct(peek(p, i, behind), PunctuatorId::Amp)) ++behind;
+            const Node* operand = peek(p, i, behind);
+            return behind > at + 1 && operand
+                && (is_expr_kind(operand->kind) || operand->kind == NodeKind::ParenGroup);
+        }
+        // `*(b + 1)`, but `T**(int)`, and `F<T**(T)>` in an argument.
+        return expression && !type && !n->children.empty()
+            && n->children[0]->kind != NodeKind::ParamList
+            && !angle::find_enclosing_angle(p, i, angle::kBackPointerTypeInTemplate).found;
+    }
+    return expression && is_expr_kind(n->kind) && !declares_in_header(p, i, at);
 }
 
 // `[Type, *, Name, term]` → consume `[Type, *]` into a `PointerType`,
@@ -226,17 +297,7 @@ public:
                     && !is_kw(peek(p, i, -3), KeywordId::Using)
                     && !angle::find_enclosing_angle(p, i,
                         angle::kBackPointerTypeInTemplate).found) return {};
-                // Unmarked expression parens cannot contain a named
-                // pointer declaration. Abstract cast types `(T**)` have
-                // no operand after their stars and keep folding.
-                if (angle::in_expression_paren(p)) {
-                    int end = 2;
-                    while (is_punct(peek(p, i, end), PunctuatorId::Star)) ++end;
-                    const Node* operand = peek(p, i, end);
-                    if (operand && is_expr_kind(operand->kind)
-                        && !(is_punct(peek(p, i, end + 1), PunctuatorId::Assign)
-                             && opens_for_header(p, i))) return {};
-                }
+                if (operand_follows_stars(p, i)) return {};
             }
             if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
                 && (declared_as_variable_earlier(p, i, *t)

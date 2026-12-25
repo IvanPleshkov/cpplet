@@ -1,0 +1,77 @@
+// `(a * *(int*)p)`, `f(a * *&b)`, `if (k < a * *static_cast<T*>(p))`: behind the
+// second star stands the operand it dereferences, so the first one multiplies
+// ([expr.unary.op]/1, [expr.mul]) and `a` is no type.
+using I = int;
+struct Q { int k = 2; int* p = &k; int* get() { return p; } };
+struct Z { int v, w; };
+
+int f(int a, int b = 0) { return a * 3 + b; }
+
+// `T**&` with a name behind it still declares.
+int sum(I** a, I** const b, I**& c) { return **a + **b + **c; }
+int first(I**& p, int k) { return **p + k; }
+
+int operands(int c, int* p, Q& q) {
+    int** pp = &p;
+    if (f(c * *(int*)p) != 24) return 50;
+    if (f(c * *(I*)p, 1) != 25 || f(1, c * *(I*)p) != 11) return 51;
+    if (f(c * *&c) != 12 || f(c * *&c, 1) != 13) return 52;
+    if (f(c * *(p)) != 24 || f(c * *(p + 1)) != 36) return 53;
+    if (f(c * **&p) != 24 || f(c * **(int**)&p) != 24) return 54;
+    if (f(c * *static_cast<int*>(p)) != 24 || f(c * *reinterpret_cast<int*>(p), 2) != 26) return 55;
+    if (f(c * *(int*)(p)) != 24 || f(c * *(int*)(char*)p) != 24 || f(c * *(const I* const)p) != 24) return 56;
+    if (f(c * *(int*)&c) != 12 || f(c * *(int*)*&p) != 24) return 57;
+    if (f(c * *(c ? p : p + 1)) != 24 || f(c * *(&c)) != 12 || f(c * *(*pp)) != 24) return 58;
+    if (f(c * *q.get()) != 12 || f(q.k * *(int*)q.p) != 12) return 59;
+    if ((c * *(int*)p) + 1 != 9 || (1 + c * *&c * *&c) != 9) return 60;
+    int n = 0;
+    if (f(c * *++p) != 36) return 61;
+    --p;
+    if (7 < c * *(int*)p) ++n;
+    while (n < c * *&c) ++n;
+    for (int i = 0; i < c * *&c; ++i) ++n;
+    switch (c * *(int*)p) { case 8: ++n; }
+    if (n != 9) return 62;
+    int a[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    if (a[c * *(int*)p] != 9 || a[c * *&c] != 5) return 63;
+    if (Z{c * *(int*)p}.v != 8 || Z{c * *&c, 1}.v != 4 || Z{1, c * *&c}.w != 4) return 64;
+    if ((c ? c * *(int*)p : 0) != 8 || sizeof(c * *(int*)p) != sizeof(int)) return 65;
+    n = 3, n += c * *(int*)p;
+    if (n != 11) return 66;
+    int x(c * *&c), y(c * *(int*)p);
+    if (x + y != 12) return 67;
+    return 0;
+}
+
+int declarations(int* p) {
+    int** pp = &p;
+    int** all[2] = {pp, pp};
+    int n = 0;
+    if (I** q = pp) n += **q;
+    if (I**& q = pp) n += **q;
+    while (I** q = pp) { n += **q; break; }
+    for (I** q = pp; q; q = nullptr) n += **q;
+    for (I**& q = pp; q;) { n += **q; break; }
+    for (I** q : all) n += **q;
+    for (I**& q : all) n += **q;
+    for (I** const& q : all) n += **q;
+    if (n != 44) return 70;
+    try { throw pp; } catch (I**& q) { n = **q; }
+    if (n != 4) return 71;
+    int first(I**& p, int k);
+    int (*g)(I**& p, int k) = first;
+    auto h = [](I**& q) { return **q; };
+    if (first(pp, 1) != 5 || g(pp, 2) != 6 || h(pp) != 4) return 72;
+    if (sum(pp, pp, pp) != 12) return 73;
+    if (**(I**)pp != 4 || (**(I** const)&p) != 4) return 74;
+    if (sizeof(I**) != sizeof(int*) || sizeof(I**(*)(int)) != sizeof(int*)) return 75;
+    return 0;
+}
+
+int main() {
+    int arr[3] = {4, 6, 8};
+    Q q;
+    if (int e = operands(2, arr, q)) return e;
+    if (int e = declarations(arr)) return e;
+    return 42;
+}
