@@ -46,6 +46,9 @@ Task<S> yields() { S a(1); const S b(2); co_yield a; co_yield b; co_yield S(4); 
 Task<S> values() { S a(1); int n = co_yield 10; S* p = co_yield &a; p->k += n; co_return a; }
 Task<S> braces(S p) { if (p.k == 1) co_return {5}; co_return p; }
 template <class T> Task<T> of_template(T t) { co_yield t; co_return t; }
+Task<S> deduced() { auto s = co_await Give<S>{S(3)}; co_return s; }        // the type of `s` comes late
+Task<S> deduced_reference(S& r) { auto& s = *(co_yield &r); co_return s; }
+Task<S> comma(S& r) { co_return r.k = 6, S(r.k); }
 
 int main() {
     if (yields().finish() != 15 || log != 45332) return 50;
@@ -57,5 +60,12 @@ int main() {
     if (braces(S(7)).finish() != 7 || log != 232) return 53;
     log = 0;
     if (of_template(S(6)).finish() != 12 || log != 2432) return 54;
+    log = 0;
+    if (deduced().finish() != 3 || log != 132) return 55;
+    log = 0;
+    S s(4);
+    if (deduced_reference(s).finish() != 8 || log != 41) return 56;
+    log = 0;
+    if (comma(s).finish() != 6 || log != 32) return 57;
     return 42;
 }

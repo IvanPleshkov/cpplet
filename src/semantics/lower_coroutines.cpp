@@ -495,7 +495,7 @@ bool spelled_type_is_certain(const Node& t) {
         n = n->children.empty() ? nullptr : n->children[0].get();
     if (!n) return false;
     if (n->kind == NodeKind::BuiltinType)
-        return n->text != "auto" && n->text != "decltype";
+        return !ast_helpers::is_auto_builtin(*n) && n->text != "decltype";
     const Node* leaf = n;
     if (leaf->kind == NodeKind::QualifiedName && !leaf->children.empty())
         leaf = leaf->children.back().get();
@@ -1014,6 +1014,14 @@ NodePtr goto_ending_lifetimes(const Node& j, std::string_view label) {
 bool co_return_operand_is_void(SymbolTable& st, const Node& e);
 bool is_promise_member_call(const Node& e);
 
+// `e` as the only argument of a call: a comma expression is one, not two.
+NodePtr as_one_argument(NodePtr e) {
+    if (e->kind != NodeKind::CommaExpr) return e;
+    auto paren = make_node(NodeKind::ParenExpr, *e);
+    paren->children.push_back(std::move(e));
+    return paren;
+}
+
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
 //   { __frame->promise.return_void(); goto __coro_final; }
 // or with the operand-bearing variant.
@@ -1035,14 +1043,9 @@ NodePtr rewrite_co_return(SymbolTable& st, Node& cr, Declaration* frame_decl,
         block->children.push_back(make_method_call_stmt(
             promise_ref(frame_decl, cr), "return_void", {}, cr));
     } else {
-        // `co_return E;`; a comma expression is the one argument, not two.
+        // `co_return E;`
         std::vector<NodePtr> args;
-        if (cr.children[0]->kind == NodeKind::CommaExpr) {
-            auto paren = make_node(NodeKind::ParenExpr, cr);
-            paren->children.push_back(std::move(cr.children[0]));
-            cr.children[0] = std::move(paren);
-        }
-        args.push_back(std::move(cr.children[0]));
+        args.push_back(as_one_argument(std::move(cr.children[0])));
         block->children.push_back(make_expr_stmt(make_call(
             make_member_access(promise_ref(frame_decl, cr),
                                 "return_value", cr),
@@ -8224,6 +8227,12 @@ bool call_template_promise_member(SymbolTable& st, Node& co, const Scope* at) {
         any_template = any_template || f->is_template;
     if (!any_template) return false;
     if (co.kind == NodeKind::CoReturnStmt) {
+        // `auto y = co_await x; co_return y;`: the type of `y` comes first.
+        const Node* e = co.children[0].get();
+        while (e->kind == NodeKind::ParenExpr && e->children.size() == 1) e = e->children[0].get();
+        const Node* var = e->kind == NodeKind::NameRef && e->resolved_decl ? e->resolved_decl->ast_node : nullptr;
+        if (var && var->kind == NodeKind::VarDecl && !var->children.empty()
+            && type_contains_auto_anchor(*var->children[0])) return false;
         const Scope* fn = at;
         while (fn->kind != ScopeKind::Function) fn = fn->parent;
         move_implicitly_movable_co_return_operands(st, co, fn);
@@ -8236,7 +8245,7 @@ bool call_template_promise_member(SymbolTable& st, Node& co, const Scope* at) {
     obj->children.push_back(make_lvalue_ref_type(*type, co));
     obj->children.push_back(make_name_ref(st.intern("__cpplet_promise"), co));
     std::vector<NodePtr> args;
-    args.push_back(std::move(co.children[0]));
+    args.push_back(as_one_argument(std::move(co.children[0])));
     co.children[0] = make_call(make_member_access(std::move(obj), member, co),
                                std::move(args), co);
     // [expr.yield]/1: `co_yield E` is `co_await p.yield_value(E)`.
