@@ -1,0 +1,56 @@
+// [dcl.init.general]/16.9: a static data member of an instance has the value of its
+// initializer, in the type of the initializer, converted to the type of the member.
+constexpr unsigned one() { return 1; }
+constexpr int same(int x) { return x; }
+constexpr unsigned char byte(int x) { return x; }
+constexpr long long big() { return 4294967297; }
+struct C { int v; constexpr C(int x) : v(x * 2) {} constexpr operator int() const { return v; } };
+enum class E : unsigned { a = 1, b = 4000000000 };
+template <class T, int Z> struct S {
+    static constexpr T a = 1u - 2;
+    static constexpr T b = one() - 2;
+    static constexpr T c = 3000000000 + Z;
+    static constexpr T d = byte(300);
+    static constexpr T e = (unsigned char)same(300) + 1;
+    static constexpr T f = big() + Z;
+    static constexpr T g = (int)C(4);
+    static constexpr T h = -one();
+    static constexpr T i = ~(one());
+    static constexpr T j = (long long)E::b;
+    static constexpr T k = (unsigned)E::a - 2;
+    static constexpr T l = Z == 0 ? -1 : 1u;
+    static constexpr T m = same(-1) + 0u;
+    static constexpr T n = same(-1) + Z;
+    static constexpr T o = a + 1;
+    static constexpr T p = unsigned(sizeof(T)) - 9;
+};
+template <class T> bool is(const T& object, T value) { return object == value; }   // the object is read
+
+int main() {
+    using D = S<double, 0>;
+    const double max = 4294967295.0;
+    if (!is(D::a, max)) return 50;
+    if (!is(D::b, max)) return 51;
+    if (!is(D::c, 3000000000.0)) return 52;
+    if (!is(D::d, 44.0)) return 53;
+    if (!is(D::e, 45.0)) return 54;
+    if (!is(D::f, 4294967297.0)) return 55;
+    if (!is(D::g, 8.0)) return 56;
+    if (!is(D::h, max)) return 57;
+    if (!is(D::i, max - 1)) return 58;
+    if (!is(D::j, 4000000000.0)) return 59;
+    if (!is(D::k, max)) return 60;
+    if (!is(D::l, max)) return 61;
+    if (!is(D::m, max)) return 62;
+    if (!is(D::n, -1.0)) return 63;
+    if (!is(D::o, max + 1)) return 64;
+    if (!is(D::p, max)) return 65;
+    using L = S<long long, 0>;
+    if (!is(L::a, 4294967295ll) || !is(L::h, 4294967295ll) || !is(L::m, 4294967295ll)) return 66;
+    if (!is(L::g, 8ll) || !is(L::n, -1ll) || !is(L::f, 4294967297ll)) return 67;
+    using I = S<int, 0>;
+    if (!is(I::a, -1) || !is(I::c, -1294967296) || !is(I::f, 1) || !is(I::g, 8)) return 68;
+    using B = S<bool, 0>;
+    if (!is(B::a, true) || !is(B::f, true)) return 69;
+    return 42;
+}

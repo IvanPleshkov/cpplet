@@ -4243,15 +4243,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
             case PunctuatorId::Tilde: v = ~v; break;
             default: return nullptr;
         }
-        const Node* operand = &init;
-        while (operand && (operand->kind == NodeKind::UnaryOp || operand->kind == NodeKind::ParenExpr))
-            operand = operand->children.empty() ? nullptr : operand->children[0].get();
         inner->int_value = v;
-        // `eval_int_constexpr` gives a value without its type.
-        if (!operand || (operand->kind != NodeKind::IntegerLit && operand->kind != NodeKind::CharLit
-                         && operand->kind != NodeKind::CastExpr && operand->kind != NodeKind::NamedCast
-                         && !(operand->kind == NodeKind::CallExpr && !operand->children.empty()
-                              && operand->children[0] && callee_names_type(*operand->children[0])))) return inner;
         // The operand is promoted ([expr.unary.op]/8): `-(unsigned char)1` is an `int`.
         TypePtr type = inner->type;
         if (type && type->kind == TypeKind::Int && module_->target.info.int_rep(type->int_.kind).size
@@ -4297,26 +4289,18 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
     if (cast_type && cast_arg) {
         IrNodePtr inner = fold_constexpr_init(*cast_arg, loc_src,
                                                 depth + 1);
-        if (!inner) return nullptr;
-        return constant_as(std::move(inner), lower_type(*cast_type), loc_src);
+        TypePtr to = lower_type(*cast_type);
+        // A cast to a class calls a constructor.
+        if (!inner || !to || to->kind == TypeKind::Struct || to->kind == TypeKind::Array
+            || to->kind == TypeKind::Reference) return nullptr;
+        return constant_as(std::move(inner), to, loc_src);
     }
-    // Recursive integral-constexpr fallback: trait-style class
-    // member initializers (`ratio<N,D>::num =
-    // (N<0?-N:N)*sign*sign / __ratio_gcd(N,D)`) mix BinaryOp,
-    // TernaryExpr, and CallExpr into other constexpr functions.
-    // None of these shapes are claimed by the literal-only
-    // branches above. Try the recursive AST evaluator —
-    // succeeds when the expression reduces to a pure integral
-    // constant; returns null otherwise. CB-48 deeper half.
-    {
-        std::unordered_map<std::string_view, std::int64_t> vars;
-        std::unordered_set<const Node*> active_calls;
-        if (auto v = eval_int_constexpr(init, vars, active_calls)) {
-            auto out = make_node(IrKind::IntConst, loc_src);
-            out->int_value = *v;
-            out->type = module_->types.int_t(::target::IntKind::Int);
-            return out;
-        }
+    // Anything else (`(N < 0 ? -N : N) * sign / gcd(N, D)`, `1u - 2`) is the
+    // AST folder's, whose literal has the type of the expression. What it
+    // cannot fold is lowered as the initializer of an object.
+    if (NodePtr value = semantics::try_fold_constant(init, st_, current_scope_, /*enumerators=*/true);
+        value && (value->kind == NodeKind::IntegerLit || value->kind == NodeKind::BoolLit)) {
+        return fold_constexpr_init(*value, loc_src, depth);
     }
     return nullptr;
 }
