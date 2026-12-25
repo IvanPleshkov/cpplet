@@ -1,0 +1,41 @@
+// A constant that a class has from a base which is a class template specialization has a
+// value in a requires-clause and in a noexcept-specifier, before that base has an instance.
+template <class T, T V> struct ic {
+    static constexpr T value = V;
+    constexpr operator T() const { return V; }
+};
+template <class T> struct is_int : ic<bool, false> {};
+template <> struct is_int<int> : ic<bool, true> {};
+template <class T> struct is_word : ic<bool, sizeof(T) == 4> {};
+template <class T> struct also_word : is_word<T> {};
+struct yes : ic<bool, true> {};
+template <class T> struct own : ic<bool, true> { static constexpr bool value = sizeof(T) == 1; };
+
+template <class T> int f(T) { return 1; }
+template <class T> requires is_int<T>::value int f(T) { return 2; }
+template <class T> int g(T) { return 1; }
+template <class T> requires(yes::value && also_word<T>::value) int g(T) { return 2; }
+template <class T> concept Int = is_int<T>::value;
+template <class T> concept Own = own<T>::value;
+template <class T> concept Not = !is_int<T>::value && sizeof(T) == 1;
+
+void a() noexcept(yes::value) {}
+void b() noexcept(is_int<char>::value) {}
+template <class T> void c(T) noexcept(is_int<T>::value) {}
+template <class T> void d(T) noexcept(also_word<T>::value) {}
+template <class T> struct S {
+    void e() noexcept(is_int<T>::value) {}
+};
+
+int main() {
+    if (f(1) != 2 || f('a') != 1) return 50;
+    if (g(1) != 2 || g('a') != 1) return 51;
+    if (!Int<int> || Int<char> || Own<int> || !Own<char> || Not<int> || !Not<char>) return 52;
+    if (!noexcept(a()) || noexcept(b())) return 53;
+    if (!noexcept(c(1)) || noexcept(c('a')) || !noexcept(d(1)) || noexcept(d('a'))) return 54;
+    S<int> i;
+    S<char> k;
+    if (!noexcept(i.e()) || noexcept(k.e())) return 55;
+    if (!requires { requires is_int<int>::value; }) return 56;
+    return 42;
+}

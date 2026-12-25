@@ -4064,6 +4064,29 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             && !scope_inside_template(found.candidates[0]->owning_scope))
             d = found.candidates[0];
     }
+    if (!d && !hit && ms->ast_node && ms->ast_node->kind == NodeKind::ClassDecl) {
+        // `struct is_i<int> : ic<bool, true> {};`: a base that is an instance has it, made
+        // or not. Of several bases each would have to be known not to (`BaseSpecList`).
+        const Node* base = nullptr;
+        for (const auto& c : ms->ast_node->children) {
+            if (!c || c->kind != NodeKind::BaseSpec || c->children.empty()) continue;
+            const KeywordId access = c->keyword_id != KeywordId::Invalid ? c->keyword_id
+                : ms->ast_node->keyword_id == KeywordId::Class ? KeywordId::Private : KeywordId::Public;
+            if (access == KeywordId::Public) base = c->children[0].get();
+        }
+        static thread_local int depth = 0;
+        if (!base || depth > 64) return nullptr;
+        SubstitutionResult sb = substitute(*base, mapping, packs, st.target_info());
+        if (!sb.ok || !sb.tree) return nullptr;
+        Node inherited;
+        inherited.kind = NodeKind::QualifiedName;
+        inherited.children.push_back(std::move(sb.tree));
+        inherited.children.push_back(deep_copy(*qn.children.back()));
+        ++depth;
+        NodePtr value = static_member_constant(inherited, st, ms);
+        --depth;
+        return value;
+    }
     if (!d || d->kind != DeclKind::Variable || !d->is_static_member) return nullptr;
     const Node* var = d->ast_node;
     if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3
