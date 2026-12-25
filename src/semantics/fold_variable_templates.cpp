@@ -1183,10 +1183,24 @@ struct TargetMaps {
 // templates are value-aliases.
 //
 // The one walk that visits EVERY node of the sources, so it also marks
-// them when the maps are kept: whatever the collectors store, take a key's
-// spelling from or read to classify a declaration is among them.
-void collect_type_aliases(const Node& n, CollectedMaps& out) {
-    if (out.kept) n.live_ticket_.name_in_cache();
+// what the maps keep, take a key's spelling from or read to classify a
+// declaration: the aliases and the templates of classes, variables and
+// aliases (`kept_part`), without the functions in them. Anything else may
+// change without a word to the maps: `vector<int>` in a parameter or a
+// statement has its default arguments written into it at every request.
+void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = false) {
+    if (n.kind == NodeKind::UsingAliasDecl
+        || (n.kind == NodeKind::TemplateDecl
+            && (var_decl_from_template(n) || alias_decl_from_template(n) || class_decl_from_template(n)))) kept_part = true;
+    if (out.kept && kept_part) n.live_ticket_.name_in_cache();
+    switch (n.kind) {
+        case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::CtorDecl: case NodeKind::CtorDef:
+        case NodeKind::LambdaExpr: case NodeKind::Block:
+            kept_part = false;
+            break;
+        default:
+            break;
+    }
     if (n.kind == NodeKind::UsingAliasDecl && n.children.size() >= 2) {
         const Node& name = *n.children[0];
         const Node* target = n.children[1].get();
@@ -1208,7 +1222,7 @@ void collect_type_aliases(const Node& n, CollectedMaps& out) {
         }
     }
     for (const auto& c : n.children) {
-        if (c) collect_type_aliases(*c, out);
+        if (c) collect_type_aliases(*c, out, kept_part);
     }
 }
 
