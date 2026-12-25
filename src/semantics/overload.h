@@ -610,8 +610,10 @@ ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTabl
 
 // Is there known to be no implicit conversion sequence from the braced `list` to
 // the parameter declared `param` ([over.ics.list])? `{nullptr}` to a `const float&`.
+// `ill_formed`: a conversion that is ill-formed where it is chosen (it narrows, its function is deleted)
+// is none either.
 bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTable& st,
-                                 const Scope* scope, const Scope* param_scope);
+                                 const Scope* scope, const Scope* param_scope, bool ill_formed = false);
 
 // Is it known that one constructor of the class of the parameter declared `param`, or of the
 // class it refers to, makes an object of the braced `list` ([over.ics.list]/7)?
@@ -991,9 +993,11 @@ const char* array_initialization_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope);
 
 // `deleted_constructor`: set where a deleted constructor converts, which every initialization
-// reports by the name of its class.
+// reports by the name of its class. `result`: what the chosen conversion function returns, null for a
+// constexpr one, whose value is not read.
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
-    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor = nullptr);
+    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor = nullptr,
+    NodePtr* result = nullptr);
 
 // Shared receiver cv proof, including member chains and reference/mutable
 // exceptions. False includes an unknown receiver.

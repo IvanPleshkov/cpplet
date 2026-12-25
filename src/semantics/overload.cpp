@@ -11794,13 +11794,22 @@ const Node* list_type_core(const Node* t, SymbolTable& st,
 bool list_element_narrows(const Node& arg, const Node& source,
                          const Node& target, SymbolTable& st,
                          const Scope* scope, const Scope* target_scope,
-                         const InstanceRegistry* registry) {
+                         const InstanceRegistry* registry, bool never_constant = false) {
     if (tree_has_dependent_name_ref(source)
         || tree_has_dependent_name_ref(target)) return false;
     const Node* from = list_type_core(&source, st, scope, registry);
     const Node* to = list_type_core(&target, st, target_scope, registry);
+    // An enumeration without a scope to a floating-point type (/7.3); any value of it fits an `int` here,
+    // where the constants are read.
+    Node number;
+    if (from && to && to->kind == NodeKind::BuiltinType && semantics::is_floating_type_keyword(to->keyword_id)
+        && enum_decl_of_type_node(from, true, st, scope)) {
+        number.kind = NodeKind::BuiltinType;
+        number.keyword_id = KeywordId::Int;
+        from = &number;
+    }
     return from && to
-        && list_conversion_provably_narrows(arg, *from, *to, st, scope);
+        && list_conversion_provably_narrows(arg, *from, *to, st, scope, never_constant);
 }
 
 const Node* initializer_list_element(const Node& type, SymbolTable& st,
@@ -11908,7 +11917,7 @@ std::optional<std::vector<AggregateElement>> scalar_elements(const Node& body, S
             if (!nested) return std::nullopt;
             std::size_t room = 0;
             for (const AggregateElement& e : *nested) room += e.room;
-            out.push_back({nullptr, room});
+            out.push_back({nested->size() == 1 ? nested->front().type : nullptr, room});
         } else if (m->kind == NodeKind::VarDecl && m->children.size() >= 2 && m->children[0] && m->children[1]
                    && names_scalar_type(m->children[0].get(), st, scope, /*enums=*/true)) {
             out.push_back({m->children[0].get(), 1});
@@ -12071,8 +12080,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
             && object_has_no_conversion_function(*from, true, st))
             return ListConversion{};
         ListConversion result;
+        // What a reference to a function binds does not depend on the value category.
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
-            arg_category(arg, source.get(), st, scope));
+            parameter_core && parameter_core->kind == NodeKind::FunctionType
+                ? refbind::Category::LValue : arg_category(arg, source.get(), st, scope));
         // Only a zero integer literal (possibly parenthesized) is a null
         // pointer constant in C++11 and later; an int variable is not.
         if (parameter_core && (parameter_core->kind == NodeKind::PointerType
@@ -12088,6 +12099,17 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (result.rank != kRankIncompat
             && list_element_narrows(arg, *a, *p, st, scope, ps, registry))
             result.error = "narrowing conversion in a braced argument";
+        const Declaration* const from = class_of(*a, scope);
+        if (from && result.rank != kRankIncompat && !class_of(*p, ps) && !verdict_is_closure_class(from)) {
+            // A conversion function that is deleted or private is chosen all the same, and then the
+            // list is ill-formed ([over.best.ics.general]/2). What it returns may narrow.
+            NodePtr gives;
+            if (const char* const error = implicit_conversion_access_error(arg, *p, st, scope, ps, nullptr, &gives))
+                result.error = error;
+            else if (gives && !probe_ref_shape(*p).is_ref   // clang++ binds a reference to the number made
+                     && list_element_narrows(arg, *gives, *p, st, scope, ps, registry, /*never_constant=*/true))
+                result.error = "narrowing conversion in a braced argument";
+        }
         return result;
     };
     if (const Node* elem = initializer_list_element(*t, st, target_scope, registry)) {
@@ -12189,21 +12211,36 @@ ListConversion list_conversion(const Node& list, const Node& target,
     });
     if (semantics::is_aggregate_class(cls)) {
         // (An anonymous union is an element `own_data_members` does not list.)
+        const char* ill_formed = nullptr;
         const auto refuses = [&](const Node& clause, const Node& type) {
             const ListConversion c = element(clause, type, cls->introduced_scope);
+            if (c.known && c.error) ill_formed = c.error;
             return c.known && c.rank == kRankIncompat;
         };
-        if (cls->bases.empty() && list_exceeds_elements(list, *body, st, cls->introduced_scope, refuses)) {
+        const bool exceeds = cls->bases.empty()
+            && list_exceeds_elements(list, *body, st, cls->introduced_scope, refuses);
+        if (exceeds || ill_formed) {
             // One clause may be an object of the class ([dcl.init.list]/3.2).
             const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
             const NodePtr source = only && only->kind != NodeKind::InitList
                 ? infer_operand_type(*only, st, scope, registry) : nullptr;
+            const Declaration* const whole = source ? class_of(*source, scope) : nullptr;
             if (!only || only->kind == NodeKind::InitList
-                || (source && names_scalar_type(source.get(), st, scope, /*enums=*/true))) return ListConversion{};
+                || (source && names_scalar_type(source.get(), st, scope, /*enums=*/true))
+                || (whole && whole != cls && !verdict_is_closure_class(whole) && !is_derived_from(whole, cls))) {
+                ListConversion refused;
+                if (!exceeds) refused.rank = kRankUserConversion;
+                refused.error = exceeds ? nullptr : ill_formed;
+                return refused;
+            }
         }
-        if ((designated && !cls->bases.empty()) || body->keyword_id == KeywordId::Union
-            || std::any_of(body->children.begin(), body->children.end(),
-                           [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
+        const auto has_anonymous = [](const Node& of) {
+            return std::any_of(of.children.begin(), of.children.end(),
+                               [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); });
+        };
+        if ((designated && !cls->bases.empty())
+            || (body->keyword_id == KeywordId::Union && (designated || list.children.empty()))
+            || has_anonymous(*body))
             return unknown;
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
@@ -12239,6 +12276,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
                     const Node* member = f->ast_node;
                     if (!member || member->children.empty() || !member->children[0]) return unknown;
                     elements.push_back({member->children[0].get(), f->owning_scope, member->children.size() >= 3});
+                    // Only the first member of a union is initialized.
+                    if (of.ast_node->keyword_id == KeywordId::Union) break;
                 }
                 ListConversion result;
                 result.rank = kRankUserConversion;
@@ -12263,11 +12302,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
                             ? class_decl_for_type(*core, st, part.scope, registry) : nullptr;
                         if (mc && semantics::is_aggregate_class(mc)) {
                             const Node* inner = semantics::class_body_of(mc);
-                            if (!inner || inner->keyword_id == KeywordId::Union
-                                || std::any_of(inner->children.begin(), inner->children.end(),
-                                               [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
-                                return unknown;
+                            if (!inner || has_anonymous(*inner)) return unknown;
+                            const std::size_t before = pos;
                             next = self(self, *mc, pos);
+                            // It has no element that the clause could initialize.
+                            if (next.known && pos == before) return ListConversion{};
                         } else if (arg) {
                             ++pos;
                         }
@@ -18942,11 +18981,11 @@ ListArgument list_argument_taken(const Node& list, const Node& param, SymbolTabl
 
 // See overload.h.
 bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTable& st,
-                                 const Scope* scope, const Scope* param_scope) {
+                                 const Scope* scope, const Scope* param_scope, bool ill_formed) {
     if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)
         || tree_has_dependent_name_ref(param)) return false;
     const ListConversion c = list_conversion(list, param, st, scope, param_scope, st.instance_registry());
-    return c.known && c.rank == kRankIncompat && !c.error;
+    return c.known && (ill_formed ? c.error || c.rank == kRankIncompat : !c.error && c.rank == kRankIncompat);
 }
 
 // See overload.h.
@@ -26224,8 +26263,17 @@ bool probe_construct(const Node& target_type,
                                         /*copy_init=*/true, nullptr, undecided))
                     return false;
             }
-            // The constructor or the conversion function that makes the element may throw.
+            // A conversion function may be deleted, private, explicit or for another object.
             bool unread = false;
+            const Node* const given = unwrap_type_for_probe(arg_types[a]);
+            const Declaration* const by_class = given ? probe_resolve_class_decl(*given, st, scope) : nullptr;
+            if (by_class && by_class->introduced_scope && by_class->ast_node
+                && by_class->ast_node->kind == NodeKind::ClassDecl && !verdict_is_closure_class(by_class)
+                && names_scalar_type(&ft, st, fields[i]->owning_scope, /*enums=*/true)
+                && !probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
+                && !unread) return false;
+            // The constructor or the conversion function that makes the element may throw.
+            unread = false;
             if (require_nothrow
                 && probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
                 && !unread
@@ -32798,6 +32846,7 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
     return concrete_base_relation(cls, base, st) == BaseRelation::Convertible;
 }
 
+// `tie`: no one of several conversion functions is the best.
 // `refused`: the conversion function or constructor that is the best one and cannot be used, deleted
 // or not public. The answer is false then.
 static bool select_user_conversion(const Node& from_type,
@@ -32816,7 +32865,8 @@ static bool select_user_conversion(const Node& from_type,
                             NodePtr* selected_result,
                             std::string* specialization_identity,
                             bool* undecided,
-                            const Declaration** refused) {
+                            const Declaration** refused,
+                            bool* tie = nullptr) {
     if (selected_result) selected_result->reset();
     if (specialization_identity) specialization_identity->clear();
     if (second_standard_rank) *second_standard_rank = kRankIncompat;
@@ -33109,6 +33159,10 @@ static bool select_user_conversion(const Node& from_type,
             if (specialization_identity) *specialization_identity = std::move(chosen->specialization);
             return true;
         }
+        if (tie)
+            *tie = choices.size() > 1 && std::all_of(choices.begin(), choices.end(), [&](const Choice& c) {
+                return c.object == choices.front().object && !c.decl->is_template
+                    && c.second.state == StandardSequence::State::Viable; });
         if (!choices.empty()) return false;
     }
     if (to_lvalue_ref) return false;
@@ -34649,7 +34703,7 @@ static bool converting_constructors_tie(const Declaration& cls, const Node& arg,
 }
 
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
-    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor) {
+    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor, NodePtr* result) {
     if (argument.kind == NodeKind::InitList) return nullptr;
     NodePtr source = infer_operand_type(argument, st, scope, st.instance_registry());
     if (!source) return nullptr;
@@ -34674,10 +34728,13 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
         if (binding.verdict == refbind::Verdict::Direct) return nullptr;
     }
     const Declaration* refused = nullptr;
+    bool tie = false;
     (void)select_user_conversion(*source, from, *to_type, to, st, scope,
         cat == refbind::Category::LValue, (top_cv_quals(*source) & kCvConst) != 0,
-        ps.is_ref && !ps.is_const && !ps.is_rvalue_ref, false, &selected, false, nullptr, nullptr, nullptr, nullptr,
-        &refused);
+        ps.is_ref && !ps.is_const && !ps.is_rvalue_ref, false, &selected, false, nullptr, result, nullptr, nullptr,
+        &refused, &tie);
+    if (tie) return "implicit conversion is ambiguous";
+    if (result && (!selected || selected->is_constexpr)) result->reset();
     if (!selected && decl_is_deleted(refused)) {
         const NodeKind kind = refused->ast_node ? refused->ast_node->kind : NodeKind::FuncDecl;
         if (deleted_constructor) *deleted_constructor = kind == NodeKind::CtorDecl || kind == NodeKind::CtorDef;

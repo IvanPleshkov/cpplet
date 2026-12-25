@@ -774,7 +774,9 @@ private:
         made.kind = NodeKind::CallExpr;
         made.children.push_back(deep_copy(target));
         made.children.push_back(std::move(args));
-        return construction_provably_ill_formed(st_, made, scope_);
+        return construction_provably_ill_formed(st_, made, scope_)
+            || (made.children[1]->kind == NodeKind::InitList
+                && call_braced_initialization_error(st_, made, const_cast<Scope*>(scope_)));
     }
 
     // An object of the type `t` has no destructor that can be called from here ([class.dtor]/14).
@@ -1520,7 +1522,7 @@ private:
         const semantics::AssignmentOperatorFacts facts = semantics::assignment_operator_facts(t.named, st_);
         if (!facts.known || facts.pending) return false;
         if (!facts.implicit_move_usable && (!facts.implicit_copy_declared || facts.implicit_copy_deleted)) return true;
-        return list_provably_unconvertible(list, *t.core, st_, scope_, scope_);
+        return list_provably_unconvertible(list, *t.core, st_, scope_, scope_, /*ill_formed=*/declared.empty());
     }
 
     // `x += {}`: only an operator function takes a list; g++ and clang++ differ about a number.

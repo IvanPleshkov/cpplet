@@ -1,0 +1,65 @@
+// [dcl.init.aggr]/4, [dcl.init.list]/3, /7: an element of an aggregate is copy-initialized from its
+// clause. A conversion function that is deleted, private, explicit or for another object, or one
+// whose result narrows makes the list ill-formed; so does a clause that is no function where the
+// element refers to a function.
+struct Short { operator short() const; };
+struct Deleted { operator short() const = delete; };
+struct Hidden { private: operator short() const; };
+struct Mutable { operator short(); };
+struct Explicit { explicit operator short() const; };
+struct Both { operator short() const = delete; operator int() const; };
+struct Two { operator short() const; operator long() const; };
+struct Constant { constexpr operator int() const { return 3; } };
+struct Text { operator const char*() const; };
+struct Nothing {};
+enum Color { red };
+
+struct Int { int a; };
+struct Preset { int a = 1; };
+struct Pair { short a; int b; };
+struct Nested { Int in; int c; };
+struct Array { int a[2]; };
+struct Flag { bool b; };
+struct Function { int (&f)(); };
+struct Pointer { const char* p; };
+struct Double { double d; };
+struct Base : Int { int c; };
+union Either { int a; char b; };
+struct Anonymous { union { int a; float f; }; };
+template <class T> struct Box { T t; };
+
+template <class T> T made() noexcept;
+template <class U, class T> concept From = requires { U{made<T>()}; };
+template <class U, class T> concept FromNamed = requires(T t) { U{t}; };
+template <class U, class T> concept Assigned = requires(T t, U u) { u = {t}; };
+template <class U, class T> concept Passed = requires(T t, void (*f)(U)) { f({t}); };
+template <class U, class T> concept New = requires(T t) { new U{t}; };
+template <class U, class T> concept Second = requires(T t) { U{1, t}; };
+template <class U, class T> concept Parens = requires(T t) { U(t); };
+
+template <class U, class T> constexpr int lists = From<U, T> + FromNamed<U, T> + Assigned<U, T> + Passed<U, T>;
+template <class U, class T> constexpr bool all = lists<U, T> == 4;
+template <class U, class T> constexpr bool none = lists<U, T> == 0;
+
+int main() {
+    if (!all<Int, Short> || !all<Preset, Short> || !all<Pair, Short> || !all<Nested, Short> || !all<Array, Short>) return 50;
+    if (!all<Base, Short> || !all<Either, Short> || !all<Anonymous, Short> || !all<Box<int>, Short>) return 51;
+    if (!none<Int, Deleted> || !none<Preset, Deleted> || !none<Pair, Deleted> || !none<Nested, Deleted>) return 52;
+    if (!none<Array, Deleted> || !none<Base, Deleted> || !none<Either, Deleted> || !none<Anonymous, Deleted>) return 53;
+    if (!none<Box<int>, Deleted> || !none<Box<long>, Hidden> || !none<Preset, Hidden> || !none<Either, Hidden>) return 54;
+    if (!none<Int, Explicit> || !none<Preset, Explicit> || !none<Array, Explicit>) return 55;
+    if (!FromNamed<Int, Mutable> || FromNamed<Int, const Mutable> || !New<Int, Mutable> || New<Int, const Mutable> || New<Int, Deleted> || New<Nested, Hidden>) return 56;
+    if (!all<Int, Both> || !none<Pair, Both>) return 57;
+    if (!none<Flag, Short> || !none<Double, Short> || !none<Box<unsigned>, Short> || !none<Flag, Both>) return 58;
+    if (!none<Double, Two> || !none<Flag, Two>) return 59;
+    if (!all<Pointer, Text> || !none<Int, Text> || !none<Flag, Text> || !none<Int, Nothing>) return 60;
+    if (!none<Function, Short> || !none<Function, Nothing> || !none<Function, int>) return 61;
+    if (!none<Double, Color> || !all<Int, Color>) return 62;
+    if (!Second<Pair, Short> || Second<Pair, Deleted> || !Second<Nested, Short> || Second<Nested, Hidden> || Second<Array, Explicit>) return 63;
+    if (!Parens<Int, Short> || Parens<Int, Deleted> || Parens<Preset, Hidden> || !Parens<Double, Short> || !Parens<Flag, Short>) return 64;
+    Constant three;
+    Int i{three};
+    Double d{Constant()};
+    Nested n{three, 4};
+    return i.a == 3 && d.d == 3 && n.in.a == 3 && n.c == 4 ? 42 : 65;
+}

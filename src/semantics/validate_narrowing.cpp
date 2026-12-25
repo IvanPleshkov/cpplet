@@ -213,6 +213,11 @@ const Node* declared_type_of(const Declaration& d) {
     return n->children[0].get();
 }
 
+bool names_enumeration(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Declaration* const d = class_decl_for_type(type, st, scope, st.instance_registry());
+    return d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl;
+}
+
 // `e` is a plain unqualified name that ordinary lookup pins to exactly
 // one variable whose declared type is a bare fundamental type. A
 // `const` / `constexpr` source carries a `QualifiedType` wrapper and so
@@ -260,7 +265,10 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
             var->owning_scope ? var->owning_scope : from,
             alias_context->instance_registry());
     }
-    if (!classify_builtin(t, out, st.target_info())) return false;
+    if (!classify_builtin(t, out, st.target_info())
+        && !(alias_context && t && t->kind != NodeKind::QualifiedType && t->kind != NodeKind::ReferenceType
+             && names_enumeration(*t, *alias_context, var->owning_scope ? var->owning_scope : from)))
+        return false;
     type_node = t;
     return true;
 }
@@ -408,7 +416,7 @@ bool list_conversion_provably_narrows(const Node& expression,
                                        const Node& source_type,
                                        const Node& target_type,
                                        SymbolTable& st,
-                                       const Scope* scope) {
+                                       const Scope* scope, bool never_constant) {
     auto core_type = [](const Node* t) {
         while (t && (t->kind == NodeKind::QualifiedType
                      || t->kind == NodeKind::ReferenceType)) {
@@ -432,6 +440,7 @@ bool list_conversion_provably_narrows(const Node& expression,
         return false;
     }
     if (src.is_float && dst.is_float && dst.bits >= src.bits) return false;
+    if (never_constant) return true;
 
     // The constant folder preserves integral types and reads constexpr
     // initializers. A plain name not pinned yet can be looked up on a
