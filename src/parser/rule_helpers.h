@@ -5,6 +5,7 @@
 #include "parser/rule.h"
 #include "parser/rules/intrinsic_names.h"
 
+#include <algorithm>
 #include <cstddef>
 
 // Inline helpers shared by every rewrite rule. Kept header-only so each

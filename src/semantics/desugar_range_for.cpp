@@ -13,6 +13,7 @@
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>

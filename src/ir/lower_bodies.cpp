@@ -3,6 +3,8 @@
 #include "ir/callable_select.h"
 #include "ir/object_init.h"
 
+#include <algorithm>
+
 // Body-lowering driver and the per-body setup utilities.
 //
 //   lower_bodies               — the post-collection sweep that

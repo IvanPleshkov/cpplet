@@ -7,6 +7,8 @@
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
 
+#include <algorithm>
+
 // Operator + member-access lowering and the shared receiver / class
 // helpers that route AST shapes into IR `Call` / `FieldAccess` nodes.
 //

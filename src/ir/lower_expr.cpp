@@ -8,6 +8,8 @@
 #include "ir/callable_select.h"
 #include "semantics/canonical_name.h"
 
+#include <algorithm>
+
 // Expression lowering.
 //
 //   lower_expr             — the main dispatcher; switches on

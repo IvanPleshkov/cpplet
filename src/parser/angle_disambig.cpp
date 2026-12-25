@@ -2,6 +2,8 @@
 
 #include "parser/rule_helpers.h"
 
+#include <algorithm>
+
 namespace angle {
 
 namespace {

@@ -3,6 +3,7 @@
 #include "parser/parser.h"  // kMaxParseDepth
 #include "parser/rule_helpers.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
