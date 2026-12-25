@@ -7017,7 +7017,14 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // STATEMENT (it stays `src`, since every location and `pass_arg`'s
     // value-category read are written against it) and hands the
     // returned expression here instead.
-    const Node& deduce_src = arg_ast ? *arg_ast : src;
+    // `{1}` for a class is the argument 1 of its constructors ([over.match.list]/1).
+    const Node* operand = arg_ast ? arg_ast : &src;
+    while (operand->kind == NodeKind::InitList && operand->children.size() == 1 && operand->children[0]
+           && operand->children[0]->kind != NodeKind::DesignatedInit && arg && arg->type
+           && arg->type->kind != TypeKind::Struct && arg->type->kind != TypeKind::Reference
+           && arg->type->kind != TypeKind::Array)
+        operand = operand->children[0].get();
+    const Node& deduce_src = *operand;
     if (!arg || !arg->type || !class_t) return false;
     if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
     TypePtr probe_t = arg->type;

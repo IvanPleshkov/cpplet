@@ -1,0 +1,30 @@
+// The list `{1}` for a parameter of class C is the argument 1 of C's
+// constructors ([over.match.list]/1, [over.ics.list]/7): no `int&` binds to it,
+// and a constructor template deduces from the 1.
+struct Deleted { int t; template <class T> Deleted(T&&) : t(1) {} Deleted(int&) = delete; };
+struct Long { int t; Long(long) : t(1) {} Long(int&) : t(2) {} };
+struct Refs { int t; Refs(const int&) : t(1) {} Refs(int&) : t(2) {} Refs(int&&) : t(3) {} };
+template <class C> struct Holder { int t; Holder(C&& c) : t(c.t) {} };
+
+int gi = 1;
+template <class C> Holder<C> literal() { return {{1}}; }
+template <class C> Holder<C> object() { return {{gi}}; }
+template <class C> int taken(Holder<C> h) { return h.t; }
+Holder<Deleted> plain() { return {{1}}; }
+auto lambda = []() -> Holder<Deleted> { return {{1}}; };
+
+int main() {
+    if (plain().t != 1) return 50;
+    if (lambda().t != 1) return 51;
+    if (literal<Deleted>().t != 1) return 52;
+    if (literal<Long>().t != 1) return 53;
+    if (object<Long>().t != 2) return 54;
+    if (literal<Refs>().t != 3) return 55;
+    if (object<Refs>().t != 2) return 56;
+    if (taken<Long>({{1}}) != 1) return 57;
+    if (taken<Refs>({{1}}) != 3) return 58;
+    if (taken<Refs>({{gi}}) != 2) return 59;
+    Holder<Deleted> v{{1}};
+    if (v.t != 1) return 60;
+    return 42;
+}
