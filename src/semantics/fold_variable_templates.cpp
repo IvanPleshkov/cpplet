@@ -2049,10 +2049,10 @@ const Declaration* alias_template_of(const Node& tid) {
         ? d : nullptr;
 }
 
-bool mentions_alias_template(const Node& n) {
-    if (alias_template_of(n)) return true;
+bool mentions_alias_template(const Node& n, const SymbolTable& st) {
+    if ((alias_template_of(n) || member_alias_template_of_class_template(n, st))) return true;
     for (const auto& c : n.children)
-        if (c && mentions_alias_template(*c)) return true;
+        if (c && mentions_alias_template(*c, st)) return true;
     return false;
 }
 
@@ -2257,20 +2257,22 @@ bool names_member_template_head(const Node& n, bool path_only) {
 // (`kt<long, int>` with `template<class A, class B> using kt =
 // K<narrow<A, B>::value>;`) by what it stands for: the alias shows no
 // value, so nothing would evaluate it. True when something was replaced.
-bool expose_values_behind_aliases(NodePtr& slot, const target::TargetInfo& ti, int depth = 0) {
+bool expose_values_behind_aliases(NodePtr& slot, SymbolTable& st, int depth = 0) {
     if (slot->kind == NodeKind::DecltypeExpr) return false;
-    if (const Declaration* alias = alias_template_of(*slot);
-        alias && depth < 8 && !any_dependent_name_ref(*slot)) {
-        NodePtr target = expand_alias_template_pattern(*slot, *alias);
-        if (target && (expose_values_behind_aliases(target, ti, depth + 1)
-                       || nested_nttp_arg_wants_evaluation(*target, ti))) {
+    const bool of_class_template = member_alias_template_of_class_template(*slot, st) != nullptr;
+    const Declaration* const alias = of_class_template ? nullptr : alias_template_of(*slot);
+    if ((alias || of_class_template) && depth < 8 && !any_dependent_name_ref(*slot)) {
+        NodePtr target = alias ? expand_alias_template_pattern(*slot, *alias)
+                               : expand_member_alias_template(*slot, st);
+        if (target && (expose_values_behind_aliases(target, st, depth + 1)
+                       || nested_nttp_arg_wants_evaluation(*target, st.target_info()))) {
             slot = std::move(target);
             return true;
         }
     }
     bool changed = false;
     for (NodePtr& c : slot->children)
-        if (c && expose_values_behind_aliases(c, ti, depth)) changed = true;
+        if (c && expose_values_behind_aliases(c, st, depth)) changed = true;
     return changed;
 }
 
@@ -2459,9 +2461,9 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             pad_storage.push_back(std::move(copy));
         }
         for (const Node*& r : requested) {
-            if (!r || !mentions_alias_template(*r)) continue;
+            if (!r || !mentions_alias_template(*r, *maps.st)) continue;
             NodePtr copy = deep_copy(*r);
-            if (!expose_values_behind_aliases(copy, *maps.ti)) continue;
+            if (!expose_values_behind_aliases(copy, *maps.st)) continue;
             r = copy.get();
             pad_storage.push_back(std::move(copy));
             values_exposed = true;

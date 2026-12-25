@@ -1,0 +1,69 @@
+// [temp.alias]/2, [temp.param]: the type-id and the default arguments of an alias template that
+// is a member of a class are read in that class: with the arguments of every template around it,
+// with the classes nested on the way, and found in a base class ([class.member.lookup]).
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class... T> struct List {};
+template <class T> struct Kind { static constexpr int v = 1; };
+template <class T> struct Kind<T*> { static constexpr int v = 2; };
+template <class A, class B> struct Kind<List<A, B>> { static constexpr int v = 3; };
+
+template <class T> struct V {
+    using o = T*;
+    static constexpr int n = sizeof(T);
+    struct N {
+        struct C { T t; };
+        template <class U> using s = List<U, T>;
+        template <class U> using c = List<U, C>;
+        template <class U> using a = U[n];
+        struct M { template <class U> using s = List<U, o>; };
+    };
+    template <class U, class W = T> using d = List<U, W>;
+    template <class U, class W = o> using e = List<U, W>;
+    template <class U, class W = T*> struct R {
+        template <class X> using s = List<T, U, W, X>;
+    };
+};
+using VI = V<int>;
+using NI = V<int>::N;
+
+template <class T> struct Base { template <class U> using s = List<U, T>; };
+template <class T> struct Mid : Base<T*> {};
+template <class T> struct Derived : Mid<const T> {};
+template <int N> struct Count : Count<N - 1> {};
+template <> struct Count<0> { template <class U> using s = List<U, int>; };
+template <class T> struct Part {};
+template <class T> struct Part<T*> { struct N { template <class U> using s = List<U, T>; }; };
+
+template <class X> int in_a_function() {
+    if (!Same<typename V<X>::N::template s<char>, List<char, X>>::v) return 1;
+    if (!Same<typename V<X>::N::template c<char>, List<char, typename V<X>::N::C>>::v) return 2;
+    if (!Same<typename V<X>::N::M::template s<char>, List<char, X*>>::v) return 3;
+    if (!Same<typename V<X>::template d<char>, List<char, X>>::v) return 4;
+    if (!Same<typename V<X>::template R<char>::template s<long>, List<X, char, X*, long>>::v) return 5;
+    if (!Same<typename Derived<X>::template s<char>, List<char, const X*>>::v) return 6;
+    if (!Same<typename Part<X*>::N::template s<char>, List<char, X>>::v) return 7;
+    using H = V<X>;
+    if (!Same<typename H::template e<char>, List<char, X*>>::v) return 8;
+    if (Kind<typename H::N::template s<char>>::v != 3) return 9;
+    return 0;
+}
+
+int main() {
+    if (!Same<V<int>::N::s<char>, List<char, int>>::v) return 50;
+    if (!Same<VI::N::s<char>, List<char, int>>::v) return 51;
+    if (!Same<NI::s<char>, List<char, int>>::v) return 52;
+    if (!Same<V<int>::N::c<char>, List<char, V<int>::N::C>>::v) return 53;
+    if (!Same<V<int>::N::a<char>, char[sizeof(int)]>::v) return 54;
+    if (!Same<V<int>::N::M::s<char>, List<char, int*>>::v) return 55;
+    if (!Same<VI::d<char>, List<char, int>>::v) return 56;
+    if (!Same<V<int>::e<char>, List<char, int*>>::v) return 57;
+    if (!Same<V<int>::R<char>::s<long>, List<int, char, int*, long>>::v) return 58;
+    if (!Same<Derived<int>::s<char>, List<char, const int*>>::v) return 59;
+    if (!Same<Count<3>::s<char>, List<char, int>>::v) return 60;
+    if (!Same<Part<int*>::N::s<char>, List<char, int>>::v) return 61;
+    if (Kind<V<int>::N::s<char>>::v != 3) return 62;
+    if (Same<V<int>::N::s<char>, V<long>::N::s<char>>::v) return 63;
+    if (const int bad = in_a_function<int>()) return 70 + bad;
+    return 42;
+}

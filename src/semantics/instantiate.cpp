@@ -1197,6 +1197,11 @@ bool template_id_names_alias_template(const Node& tid) {
 }
 
 namespace {
+void type_member_expressions(NodePtr& slot, const Node& qname, const Declaration& cls,
+                             const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& pack_mapping, SymbolTable& st);
+bool nested_class_member_specialized(SymbolTable& st, const Declaration* owner, std::string_view name,
+                                     bool in_plain_class);
 // The alias template `name` declared in the class body `cls`, or null.
 const Declaration* alias_template_in(const Node* cls, std::string_view name, const SymbolTable& st) {
     const Scope* members = cls ? st.scope_for(cls) : nullptr;
@@ -1214,54 +1219,187 @@ const Scope* class_scope_around(const Scope* s) {
     return s && s->kind == ScopeKind::Class ? s : nullptr;
 }
 
-// The type `n`, written in the class template whose members are `members`, as it is
-// written outside: a member's name becomes `owner::name`, the class's own `owner`.
-void qualify_member_names(NodePtr& n, const Scope& members, const Node& owner,
+// A class around a member alias template, and the path that names it outside.
+struct ClassAround {
+    const Scope* members;
+    const Node* path;
+};
+
+// The type `n`, written in the classes `around` (the innermost first), as it is written
+// outside: a member's name becomes `path::name`, the class's own `path`.
+void qualify_member_names(NodePtr& n, const std::vector<ClassAround>& around,
                           const SubstitutionMap& params, const SubstitutionPackMap& packs) {
     if (!n) return;
     if (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::MemberAccess) {
-        if (!n->children.empty())
-            qualify_member_names(n->children[0], members, owner, params, packs);
+        if (!n->children.empty()) qualify_member_names(n->children[0], around, params, packs);
         return;
     }
     if (n->kind != NodeKind::NameRef) {
         // `at<U>` names the template, not this class.
         const bool id = n->kind == NodeKind::TemplateId && !n->children.empty() && n->children[0]
             && n->children[0]->kind == NodeKind::NameRef
-            && !members.find_direct(n->children[0]->text);
+            && std::none_of(around.begin(), around.end(), [&](const ClassAround& c) {
+                   return c.members->find_direct(n->children[0]->text);
+               });
         for (std::size_t i = id ? 1 : 0; i < n->children.size(); ++i)
-            qualify_member_names(n->children[i], members, owner, params, packs);
+            qualify_member_names(n->children[i], around, params, packs);
         return;
     }
     if (params.count(n->text) || packs.count(n->text)) return;
-    if (members.owning_decl && n->text == members.owning_decl->name) {
-        n = deep_copy(owner);
+    for (const ClassAround& c : around) {
+        if (c.members->owning_decl && n->text == c.members->owning_decl->name) {
+            n = deep_copy(*c.path);
+            return;
+        }
+        const auto* found = c.members->find_direct(n->text);
+        if (!found || found->empty()) continue;
+        auto path = std::make_unique<Node>();
+        path->kind = NodeKind::QualifiedName;
+        path->start_loc = n->start_loc;
+        path->end_loc = n->end_loc;
+        if (c.path->kind == NodeKind::QualifiedName) {
+            for (const auto& part : c.path->children) path->children.push_back(deep_copy(*part));
+        } else {
+            path->children.push_back(deep_copy(*c.path));
+        }
+        // A constant has its value by its declaration.
+        const Declaration* const value = found->size() == 1 && found->front()
+                && (found->front()->kind == DeclKind::Enumerator || found->front()->kind == DeclKind::Variable)
+            ? found->front() : nullptr;
+        path->resolved_decl = n->resolved_decl = const_cast<Declaration*>(value);
+        n->is_dependent = false;
+        path->children.push_back(std::move(n));
+        n = std::move(path);
         return;
     }
-    const auto* found = members.find_direct(n->text);
-    if (!found || found->empty()) return;
-    auto path = std::make_unique<Node>();
-    path->kind = NodeKind::QualifiedName;
-    path->start_loc = n->start_loc;
-    path->end_loc = n->end_loc;
-    path->children.push_back(deep_copy(owner));
-    n->resolved_decl = nullptr;
-    n->is_dependent = false;
-    path->children.push_back(std::move(n));
-    n = std::move(path);
 }
 }  // namespace
 
 namespace {
 // The class template-id before `::name` of a head, through plain aliases
-// (`using T = H<int>;`, `T::ptr<long>`); null for anything else.
-const Node* owner_template_id(const Node& head) {
-    const Node* owner = head.children.size() >= 2 ? head.children[head.children.size() - 2].get()
-                                                  : nullptr;
-    for (int hop = 0; hop < 16 && owner && owner->kind == NodeKind::NameRef; ++hop)
-        owner = canonical::peel_alias_target(*owner);
-    return owner && owner->kind == NodeKind::TemplateId && owner->children.size() >= 2
-        && owner->children[0] && owner->children[1] ? owner : nullptr;
+// (`using T = H<int>;`, `T::ptr<long>`), and the classes nested in it that stand between
+// (`V<int>::N::ptr<long>`); no template-id for anything else.
+struct AliasOwner {
+    const Node* id = nullptr;
+    std::vector<const Node*> nested;   // the outermost first: a name, or `R<char>`
+    std::vector<NodePtr> made;
+};
+
+AliasOwner alias_owner(const Node& head) {
+    std::vector<const Node*> path;
+    const std::function<void(const Node&)> flatten = [&](const Node& n) {
+        for (const auto& c : n.children) {
+            if (c && c->kind == NodeKind::QualifiedName) flatten(*c);
+            else path.push_back(c.get());
+        }
+    };
+    flatten(head);
+    AliasOwner owner;
+    if (!path.empty()) path.pop_back();
+    while (!path.empty()) {
+        const Node* c = path.back();
+        path.pop_back();
+        if (!c) return {};
+        const Node* id = c;
+        for (int hop = 0; hop < 16 && id && id->kind == NodeKind::NameRef; ++hop)
+            id = canonical::peel_alias_target(*id);
+        if (id && id->kind == NodeKind::TemplateId) {
+            if (id->children.size() < 2 || !id->children[0] || !id->children[1]) return {};
+            // `V<int>::R<char>::ptr<long>` with a member class template `R`.
+            const Node& name = *id->children[0];
+            const bool of_class = name.kind == NodeKind::QualifiedName ? !name.children.empty() : !path.empty();
+            const Declaration* const primary = class_template_primary(name);
+            if (of_class && (!primary || (primary->owning_scope && class_scope_around(primary->owning_scope)))) {
+                const Node* const leaf = name.kind == NodeKind::QualifiedName ? name.children.back().get() : &name;
+                if (!leaf || leaf->kind != NodeKind::NameRef) return {};
+                auto member = std::make_unique<Node>();
+                member->kind = NodeKind::TemplateId;
+                member->start_loc = id->start_loc;
+                member->end_loc = id->end_loc;
+                member->children.push_back(deep_copy(*leaf));
+                member->children.push_back(deep_copy(*id->children[1]));
+                if (id != c) path.clear();
+                if (name.kind == NodeKind::QualifiedName) {
+                    flatten(name);
+                    path.pop_back();
+                }
+                owner.nested.insert(owner.nested.begin(), member.get());
+                owner.made.push_back(std::move(member));
+                continue;
+            }
+            owner.id = id;
+            return owner;
+        }
+        // `using NI = V<int>::N;`, `NI::ptr<long>`
+        if (id && id->kind == NodeKind::QualifiedName) {
+            path.clear();
+            flatten(*id);
+            continue;
+        }
+        if (id || c->kind != NodeKind::NameRef) return {};
+        owner.nested.insert(owner.nested.begin(), c);
+    }
+    return {};
+}
+
+std::string_view name_of_nested(const Node& nested) {
+    return nested.kind == NodeKind::TemplateId ? nested.children[0]->text : nested.text;
+}
+
+// The member class `nested`, a name or `R<char>`, of the class `cls`, or null.
+const Declaration* member_class_named(const Node* cls, const Node& nested, const SymbolTable& st) {
+    const Scope* const members = cls ? st.scope_for(cls) : nullptr;
+    const auto* const found = members ? members->find_direct(name_of_nested(nested)) : nullptr;
+    if (!found || found->size() != 1 || !found->front()) return nullptr;
+    const Declaration& d = *found->front();
+    if (d.is_template != (nested.kind == NodeKind::TemplateId) || !d.ast_node
+        || d.ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    // The choice among its specializations is not made here.
+    if (d.is_template && (!d.template_decl_node || !st.specializations_of(&d).empty()
+                          || !d.member_specializations.empty())) return nullptr;
+    return &d;
+}
+
+// The class that `nested` names inside the class `cls`, or null.
+const Node* class_nested_in(const Node* cls, const std::vector<const Node*>& nested, const SymbolTable& st) {
+    for (const Node* name : nested) {
+        const Declaration* const member = member_class_named(cls, *name, st);
+        cls = member ? member->ast_node : nullptr;
+    }
+    return cls;
+}
+
+// The types of the bases of the class `cls`.
+std::vector<const Node*> types_of_bases(const Node& cls) {
+    std::vector<const Node*> types;
+    const auto add = [&](const NodePtr& spec) {
+        if (spec && spec->kind == NodeKind::BaseSpec && !spec->children.empty() && spec->children[0])
+            types.push_back(spec->children[0].get());
+    };
+    for (const auto& c : cls.children) {
+        add(c);
+        if (c && c->kind == NodeKind::BaseSpecList)
+            for (const auto& spec : c->children) add(spec);
+    }
+    return types;
+}
+
+// `C<int>::s<char>` as the member of `base`, a base of `C<int>`.
+NodePtr member_id_in_base(const Node& tid, NodePtr base) {
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = tid.start_loc;
+    path->end_loc = tid.end_loc;
+    path->children.push_back(std::move(base));
+    path->children.push_back(deep_copy(*tid.children[0]->children.back()));
+    path->children.back()->resolved_decl = nullptr;
+    auto id = std::make_unique<Node>();
+    id->kind = NodeKind::TemplateId;
+    id->start_loc = tid.start_loc;
+    id->end_loc = tid.end_loc;
+    id->children.push_back(std::move(path));
+    id->children.push_back(deep_copy(*tid.children[1]));
+    return id;
 }
 }  // namespace
 
@@ -1271,30 +1409,51 @@ static const Node* class_of_specialization(const Declaration& d) {
     return n && n->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*n) : n;
 }
 
-const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st) {
+namespace {
+// `asked`: the class templates on the way to this base.
+const Declaration* member_alias_template_from(const Node& tid, const SymbolTable& st,
+                                              std::vector<const Declaration*>& asked) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return nullptr;
     const Node& head = *tid.children[0];
     if (head.kind != NodeKind::QualifiedName) return nullptr;
-    const Node* const owner = owner_template_id(head);
+    const AliasOwner owner = alias_owner(head);
     const Node* const member = head.children.empty() ? nullptr : head.children.back().get();
-    if (!owner || !member || member->kind != NodeKind::NameRef) return nullptr;
-    const Declaration* primary = class_template_primary(*owner->children[0]);
-    if (!primary || !primary->template_decl_node) return nullptr;
-    const Declaration* alias = alias_template_in(primary->ast_node, member->text, st);
+    if (!owner.id || !member || member->kind != NodeKind::NameRef) return nullptr;
+    const Declaration* primary = class_template_primary(*owner.id->children[0]);
+    if (!primary || !primary->template_decl_node
+        || std::find(asked.begin(), asked.end(), primary) != asked.end()) return nullptr;
+    const Node* const cls = class_nested_in(primary->ast_node, owner.nested, st);
+    const Declaration* alias = alias_template_in(cls, member->text, st);
     // Or only a specialization has the name, `template <class O> struct Q<O*> {
     // template <class X> using A = O; };`: which one the arguments take is asked later.
-    const Scope* const members = st.scope_for(primary->ast_node);
+    const Scope* const members = cls ? st.scope_for(cls) : nullptr;
     const bool in_primary = members && members->find_direct(member->text);
+    if (!alias && !in_primary && cls) {
+        asked.push_back(primary);
+        for (const Node* base : types_of_bases(*cls)) {
+            const Declaration* const inherited =
+                member_alias_template_from(*member_id_in_base(tid, deep_copy(*base)), st, asked);
+            if (inherited && alias) return nullptr;
+            if (inherited) alias = inherited;
+        }
+    }
     const Declaration* const pin = head.resolved_decl ? head.resolved_decl : member->resolved_decl;
     if (pin && pin == alias) return alias;
     for (const Declaration* spec : st.specializations_of(primary)) {
         const Declaration* const own =
-            spec ? alias_template_in(class_of_specialization(*spec), member->text, st) : nullptr;
+            spec ? alias_template_in(class_nested_in(class_of_specialization(*spec), owner.nested, st),
+                                     member->text, st) : nullptr;
         if (own && pin == own) return own;
         if (!alias && !in_primary) alias = own;
     }
     return pin ? nullptr : alias;
+}
+}  // namespace
+
+const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st) {
+    std::vector<const Declaration*> asked;
+    return member_alias_template_from(tid, st, asked);
 }
 
 namespace {
@@ -1329,48 +1488,184 @@ void reduce_owners_of_heads(Node& n, SymbolTable& st) {
 }
 }  // namespace
 
+namespace {
+// Each `decltype` in `slot`, the type-id of an alias template in `cls`, that reads a member
+// of the class becomes one of `names`, for the type at the same place in `types`.
+void name_types_of_members(NodePtr& slot, const Node& path, const Declaration& cls,
+                           const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                           SymbolTable& st, std::deque<std::string>& names, std::vector<NodePtr>& types) {
+    if (!slot) return;
+    if (slot->kind != NodeKind::DecltypeExpr) {
+        for (auto& c : slot->children) name_types_of_members(c, path, cls, mapping, packs, st, names, types);
+        return;
+    }
+    NodePtr type = deep_copy(*slot);
+    type_member_expressions(type, path, cls, mapping, packs, st);
+    if (!type || type->kind == NodeKind::DecltypeExpr) return;
+    names.push_back("decltype " + std::to_string(names.size()));
+    auto name = std::make_unique<Node>();
+    name->kind = NodeKind::NameRef;
+    name->text = names.back();
+    name->is_dependent = true;
+    name->start_loc = slot->start_loc;
+    name->end_loc = slot->end_loc;
+    slot = std::move(name);
+    types.push_back(std::move(type));
+}
+}  // namespace
+
+namespace {
+// Reads what is written in a class as it is written outside: with the paths of the classes
+// around it, the innermost first, and the arguments of their templates.
+struct OutsideOfClass {
+    std::vector<NodePtr> paths;
+    std::vector<ClassAround> classes;
+    SubstitutionMap& mapping;
+    SubstitutionPackMap& packs;
+    SymbolTable& st;
+
+    NodePtr read(const Node& written) const { return read(written, mapping); }
+    NodePtr read(const Node& written, const SubstitutionMap& arguments) const {
+        NodePtr type = deep_copy(written);
+        qualify_member_names(type, classes, arguments, packs);
+        SubstitutionResult sub = substitute(*type, arguments, packs, st.target_info());
+        return sub.ok ? std::move(sub.tree) : nullptr;
+    }
+
+    // Gives `id` the default arguments of its template `td`, a member of the innermost class:
+    // `template <class U, class W = T>`. False when one cannot be read.
+    bool fill_defaults(const Node& td, Node& id) const {
+        const auto& params = td.children[0]->children;
+        ChildList& args = id.children[1]->children;
+        SubstitutionMap seen = mapping;
+        for (std::size_t i = 0; i < params.size() && params[i] && !params[i]->is_pack; ++i) {
+            if (i == args.size()) {
+                const Node* const value = ast_helpers::template_param_default(*params[i]);
+                if (!value) break;
+                NodePtr arg = read(*value, seen);
+                if (!arg) return false;
+                args.push_back(std::move(arg));
+            }
+            seen[ast_helpers::template_param_name(*params[i])] = args[i].get();
+        }
+        return true;
+    }
+
+    // From `owner`, `V<int>`, through the member classes `nested` to `cls`.
+    bool enter(const Node& owner, const Node& cls, const std::vector<const Node*>& nested) {
+        std::vector<const Scope*> scopes;   // the innermost first
+        for (const Scope* s = st.scope_for(&cls); s && scopes.size() <= nested.size();
+             s = class_scope_around(s->parent)) scopes.push_back(s);
+        if (scopes.size() != nested.size() + 1) return false;
+        paths.push_back(deep_copy(owner));
+        classes.push_back({scopes.back(), paths.back().get()});
+        for (std::size_t i = 0; i < nested.size(); ++i) {
+            const Node& outer = *classes.front().path;
+            auto path = std::make_unique<Node>();
+            path->kind = NodeKind::QualifiedName;
+            path->start_loc = outer.start_loc;
+            path->end_loc = outer.end_loc;
+            if (outer.kind == NodeKind::QualifiedName)
+                for (const auto& part : outer.children) path->children.push_back(deep_copy(*part));
+            else
+                path->children.push_back(deep_copy(outer));
+            NodePtr name = deep_copy(*nested[i]);
+            if (name->kind == NodeKind::TemplateId) {
+                const Declaration* const around = classes.front().members->owning_decl;
+                const Declaration* const member = around ? member_class_named(around->ast_node, *name, st) : nullptr;
+                if (!member || !fill_defaults(*member->template_decl_node, *name)) return false;
+                paths.push_back(deep_copy(*name));   // the arguments bound here
+                SubstitutionMap bound;
+                SubstitutionPackMap bound_packs;
+                if (!build_mapping(*member->template_decl_node, *paths.back(), bound, bound_packs, st)) return false;
+                for (const auto& [param, value] : bound) mapping[param] = value;
+                for (const auto& [param, values] : bound_packs) packs[param] = values;
+                path->children.push_back(std::move(name->children[0]));
+                name->children[0] = std::move(path);
+                path = std::move(name);
+            } else {
+                path->children.push_back(std::move(name));
+            }
+            paths.push_back(std::move(path));
+            classes.insert(classes.begin(), {scopes[scopes.size() - 2 - i], paths.back().get()});
+        }
+        return true;
+    }
+};
+}  // namespace
+
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
     const Declaration* alias = member_alias_template_of_class_template(tid, st);
     if (!alias) return nullptr;
     const NodePtr copy = deep_copy(tid);
     DefaultFillScratch scratch{copy.get()};
     const Node& path = *copy->children[0];
-    const NodePtr owner_copy = deep_copy(*owner_template_id(path));
+    const AliasOwner around = alias_owner(path);
+    const NodePtr owner_copy = deep_copy(*around.id);
     DefaultFillScratch owner_scratch{owner_copy.get()};
     const Node& owner = *owner_copy;
     const Declaration& primary = *class_template_primary(*owner.children[0]);
+    for (std::size_t i = 0; i < around.nested.size(); ++i)
+        if (nested_class_member_specialized(st, i == 0 ? &primary : nullptr, name_of_nested(*around.nested[i]),
+                                            /*in_plain_class=*/false)) return nullptr;
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     if (!build_mapping(*primary.template_decl_node, owner, mapping, packs, st)) return nullptr;
     SpecMatch pick;
+    const Declaration* chosen = &primary;
     if (!st.specializations_of(&primary).empty()) {
         if (has_dependent(*owner.children[1]) && !args_are_concrete(*owner.children[1])) return nullptr;
         std::vector<const Node*> requested;
         for (const auto& a : owner.children[1]->children) requested.push_back(a.get());
         pick = select_specialization(st, primary, requested);
         if (pick.undecided || pick.ambiguous || pick.constraint_undecided) return nullptr;
-        const Declaration& chosen = pick.spec ? *pick.spec : primary;
-        alias = alias_template_in(class_of_specialization(chosen), path.children.back()->text, st);
-        if (!alias) return nullptr;
         if (pick.spec) {
+            chosen = pick.spec;
             mapping = pick.spec_mapping;
             packs = pick.spec_pack_mapping;
         }
     }
+    const Node* const cls = class_nested_in(class_of_specialization(*chosen), around.nested, st);
+    if (!cls) return nullptr;
+    OutsideOfClass outside{{}, {}, mapping, packs, st};
+    if (!outside.enter(owner, *cls, around.nested)) return nullptr;
+    alias = alias_template_in(cls, path.children.back()->text, st);
+    if (!alias) {
+        // Of a base, `struct C : B<T> {};`.
+        thread_local int depth = 0;
+        struct Deeper {
+            Deeper() { ++depth; }
+            ~Deeper() { --depth; }
+        } const deeper;
+        for (const Node* type : types_of_bases(*cls)) {
+            NodePtr base = depth < 64 ? outside.read(*type) : nullptr;
+            if (!base) return nullptr;
+            const NodePtr id = member_id_in_base(*copy, std::move(base));
+            if (member_alias_template_of_class_template(*id, st)) return expand_member_alias_template(*id, st);
+        }
+        return nullptr;
+    }
     // The alias's own parameters hide the class's.
     SubstitutionMap own;
     SubstitutionPackMap own_packs;
-    if (!build_mapping(*alias->template_decl_node, *copy, own, own_packs, st)) return nullptr;
+    if (!outside.fill_defaults(*alias->template_decl_node, *copy)
+        || !build_mapping(*alias->template_decl_node, *copy, own, own_packs, st)) return nullptr;
     for (const auto& [name, value] : own) mapping[name] = value;
     for (const auto& [name, values] : own_packs) packs[name] = values;
-    // Before the substitution: a name of an argument is no member.
     NodePtr body = deep_copy(*alias->ast_node->children[1]);
-    if (const Scope* members = class_scope_around(alias->owning_scope))
-        qualify_member_names(body, *members, owner, own, own_packs);
+    // The type of `decltype(m)` is found in the class, and is not looked at again.
+    std::vector<NodePtr> member_types;
+    std::deque<std::string> names;
+    if (const Declaration* const own_class = st.scope_for(cls)->owning_decl)
+        name_types_of_members(body, path, *own_class, mapping, packs, st, names, member_types);
+    for (std::size_t i = 0; i < names.size(); ++i) mapping[names[i]] = own[names[i]] = member_types[i].get();
+    // Before the substitution: a name of an argument is no member.
+    qualify_member_names(body, outside.classes, own, own_packs);
     SubstitutionResult sub = substitute(*body, mapping, packs, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
     bind_zero_arg_calls_at_definition(*sub.tree, alias->owning_scope, st);
     reduce_owners_of_heads(*sub.tree, st);
+    if (args_are_concrete(tid) && !semantics::evaluate_array_bounds_in(*sub.tree, st)) return nullptr;
     sub.tree->start_loc = tid.start_loc;
     sub.tree->end_loc = tid.end_loc;
     return std::move(sub.tree);
@@ -5951,7 +6246,11 @@ void scan_for_requests(const Node& n,
                             : valued_qualifier ? *valued_qualifier : *body_node;
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_map;
-                        if (build_mapping(tdecl, n, mapping, pack_map, st)) {
+                        // `H::s<char>` with `template <class U, class W = T> using s`: the
+                        // `T` of the class that `H` is, no argument to keep in the tree.
+                        const NodePtr probe = n.children[0]->kind == NodeKind::QualifiedName ? deep_copy(n) : nullptr;
+                        DefaultFillScratch scratch{probe.get()};
+                        if (build_mapping(tdecl, probe ? *probe : n, mapping, pack_map, st)) {
                             SubstitutionResult sub =
                                 substitute(body, mapping, pack_map, st.target_info());
                             if (sub.ok && sub.tree && expanded_storage) {
