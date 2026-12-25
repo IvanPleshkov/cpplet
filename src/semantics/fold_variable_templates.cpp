@@ -8725,7 +8725,7 @@ void fold_variable_templates_in(Node& subtree,
     rewrite(subtree, maps);
 }
 
-void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st) {
+bool fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st) {
     std::vector<Node*> parents;
     int aliases = 0;
     const std::function<bool(const Node&)> names_a_type_of_an_expression = [&](const Node& n) {
@@ -8746,10 +8746,10 @@ void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, Symbol
         for (const auto& c : parent.children) {
             if (!c || c->kind == NodeKind::TemplateDecl) continue;
             if (c->kind == NodeKind::TemplateId && c->children.size() == 2 && c->children[0] && c->children[1]) {
-                const Node* head = c->children[0].get();
-                if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
-                    head = head->children.back().get();
-                const Declaration* const d = head->resolved_decl;
+                const Node* const head = c->children[0].get();
+                const Declaration* d = head->resolved_decl;   // `std::is_same_v`: of the whole name
+                if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+                    d = head->children.back()->resolved_decl;
                 waits |= d && d->is_template && d->kind == DeclKind::Variable
                     && names_a_type_of_an_expression(*c->children[1]);
             }
@@ -8761,6 +8761,9 @@ void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, Symbol
     for (const auto& inst : registry.entries())
         if (inst && !inst->pruned && inst->tree) walk(*inst->tree);
     for (Node* parent : parents) fold_variable_templates_in(*parent, {&root}, &st);
+    const bool made_objects = !st.pending_var_template_objects().empty();
+    drain_var_template_objects(root, st);
+    return made_objects;
 }
 
 

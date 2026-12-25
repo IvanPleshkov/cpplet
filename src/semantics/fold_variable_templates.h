@@ -77,7 +77,8 @@ bool constant_of_dependent_value(const Node& name);
 
 // The ids left in the tree and in the instances whose argument is the type of an expression:
 // `same<decltype(f(a)), int>` has a value only when overload resolution has chosen `f`.
-void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st);
+// true = some name an object, now in `root` with an initializer that no pass has seen.
+bool fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st);
 
 // The template `C<int>::vt<2>` names once `C<int>` is a class, and `A::vt<2>`
 // where `A` has taken the place of a template parameter: that class's own `vt`

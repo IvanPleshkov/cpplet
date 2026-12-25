@@ -1,0 +1,39 @@
+// `n::same<decltype(s), D>` as an operand beside a class: `operator==` or `operator&&` may take
+// it by reference, so that it stays an id until the overloads are resolved. The type of `s`,
+// of one of two literal operators, is known later still: the last fold decides.
+namespace n {
+template <class A, class B> constexpr bool same = __is_same(A, B);
+template <class A> struct Of {
+    template <class B> static constexpr bool same = __is_same(A, B);
+};
+}  // namespace n
+
+struct D { int v; };
+constexpr bool operator==(const D& a, const D& b) { return a.v == b.v; }
+constexpr D operator""_d(unsigned long long v) { return D{(int)v}; }
+constexpr D operator""_d(long double v) { return D{(int)v + 1}; }
+
+struct E { int v; };
+int operator+(const E& e, const bool& b) { return e.v + b; }
+int operator+(const E&, bool&&) { return -1; }
+constexpr E operator""_e(unsigned long long v) { return E{(int)v}; }
+constexpr E operator""_e(long double v) { return E{(int)v + 1}; }
+
+template <class T> int in_a_template(T t) {
+    auto s = 3_d;
+    return s == t && n::same<decltype(s), T> && !n::same<decltype(s), int> ? 1 : 0;
+}
+
+int main() {
+    auto s = 1_d;
+    if (!(s == s && n::same<decltype(s), D>)) return 50;
+    if (s == s && n::same<decltype(s), int>) return 51;
+    if (!(n::same<decltype(s), D> && s == s)) return 52;
+    if (!(s == s && n::Of<D>::same<decltype(s)>)) return 53;
+    if (s == s && n::Of<int>::same<decltype(s)>) return 54;
+    auto e = 4_e;
+    if (e + n::same<decltype(e), E> != 5) return 55;
+    if (e + n::same<decltype(e), D> != 4) return 56;
+    if (in_a_template(D{3}) != 1) return 57;
+    return 42;
+}
