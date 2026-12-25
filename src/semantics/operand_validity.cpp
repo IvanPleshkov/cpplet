@@ -1322,15 +1322,17 @@ private:
     // What an operand of the type `t` can be to a built-in operation: itself, or what the
     // conversion functions of a class give that can be called for it ([over.match.oper]/3.3,
     // [over.match.conv]/1.1), the `explicit` ones for a `direct` initialisation. False where one of
-    // them is not known. `to_a_class`: there is one to a class, which `out` does not have.
+    // them is not known. `to_a_class`: there is one to a class, which `out` does not have. `uneven`: they
+    // differ in how they take the object, so that this decides first which one is better.
     bool offers(const TypeView& t, bool condition, std::vector<TypeView>& out, bool direct = false,
-                bool* to_a_class = nullptr) {
+                bool* to_a_class = nullptr, bool* uneven = nullptr) {
         if (t.kind == Kind::Unknown) return false;
         if (t.kind != Kind::Class) {
             out.push_back(t);
             return true;
         }
         std::vector<const Declaration*> todo{t.named}, seen;
+        const Declaration* first = nullptr;
         while (!todo.empty()) {
             const Declaration* const c = todo.back();
             todo.pop_back();
@@ -1352,6 +1354,11 @@ private:
                     const PunctuatorId ref = d->ast_node->punct_id;
                     if ((ref == PunctuatorId::Amp && !d->is_const_method && t.ref == TypeView::RValue)
                         || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
+                    if (!first) first = d;
+                    if (uneven && (d->is_const_method != first->is_const_method || ref != first->ast_node->punct_id
+                                   || d->ast_node->is_volatile_method != first->ast_node->is_volatile_method
+                                   || d->ast_node->keyword_id != first->ast_node->keyword_id
+                                   || ast_helpers::has_explicit_object_parameter(*d->ast_node))) *uneven = true;
                     TypeView given = d->is_template ? conversion_template_gives(*d)
                         : view(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) {
@@ -1826,6 +1833,42 @@ private:
         return true;
     }
 
+    // [expr.cond]/4: is the conditional of `from` and `other`, one of them of a class, ill-formed because each is
+    // converted to the type of the other, or because `from` is so in two ways? Or is `from` made an object of the
+    // class of `other`, and `other` no operand to copy? `given`, `uneven`: what `offers` tells about `from`.
+    bool operand_conversions_refused(const Operand& from, const std::vector<TypeView>& given, bool uneven,
+                                     const Operand& other, bool to_a_class) {
+        const TypeView& t = other.view;
+        if (t.kind == Kind::Array || t.kind == Kind::Function || from.view.kind == Kind::Array
+            || from.view.kind == Kind::Function) return false;
+        const auto made = [&](const TypeView& to, const Operand& x) { return initialises(*to.core, view(*to.core), x, /*copy=*/true); };
+        const std::optional<bool> converted = made(t, from);
+        if (converted == true && made(from.view, other) == true) return true;
+        // `operator int&()` gives the object itself, no copy is made.
+        if (from.view.kind == Kind::Class
+            && std::any_of(given.begin(), given.end(), [](const TypeView& g) { return g.ref != TypeView::None; })) return false;
+        if (to_a_class && t.kind == Kind::Class) return false;
+        if (converted == true) return t.kind == Kind::Class && made(t, other) == false;
+        if (converted != false || from.view.kind != Kind::Class || uneven
+            || (t.kind == Kind::Class && made(from.view, other) != false)) return false;
+        // Two functions give two types that a built-in operator takes as well as each other ([over.built]/26, /27).
+        const auto fits = [&](const TypeView& g) {
+            return t.kind == Kind::Null ? g.kind == Kind::Pointer
+                : t.kind == Kind::Class ? g.kind == Kind::Arithmetic : number(t) && number(g);
+        };
+        // Of functions to `int` and to types that are promoted to it g++ takes the first one beside a class or an
+        // enumeration; clang++ sees a tie for the operators that take another type.
+        bool one_is_int = false, all_promote = t.kind == Kind::Class || t.kind == Kind::Enum;
+        for (const TypeView& g : given) {
+            const std::optional<target::IntKind> kind = g.kind == Kind::Arithmetic && !g.floating
+                ? semantics::int_kind_of(*g.core) : std::nullopt;
+            one_is_int |= kind == target::IntKind::Int;
+            all_promote &= kind && semantics::promoted_int_kind(*kind, st_.target_info()) == target::IntKind::Int;
+        }
+        return !(one_is_int && all_promote) && std::all_of(given.begin(), given.end(), fits)
+            && std::any_of(given.begin(), given.end(), [&](const TypeView& g) { return similar(g, given[0]) == false; });
+    }
+
     // [expr.cond]
     bool conditional_refused(const Node& e) {
         if (condition_refused(*e.children[0], value_type(*e.children[0]))) return true;
@@ -1851,7 +1894,13 @@ private:
         const bool class_operand = l.kind == Kind::Class || r.kind == Kind::Class;
         if (class_operand && converts(a, r) == true && converts(b, l) == true) return true;
         std::vector<TypeView> left, right;
-        if (!offers(l, false, left) || !offers(r, false, right)) return false;
+        bool to_a_class = false, uneven[2] = {false, false};
+        if (!offers(l, false, left, false, &to_a_class, &uneven[0])
+            || !offers(r, false, right, false, &to_a_class, &uneven[1])) return false;
+        if ((l.kind == Kind::Class || r.kind == Kind::Class)
+            && (operand_conversions_refused(a, left, uneven[0], b, to_a_class)
+                || operand_conversions_refused(b, right, uneven[1], a, to_a_class)))
+            return true;
         // A conversion function template is asked for the type of the other operand, or for one that
         // a conversion function of the other makes ([over.built]/27).
         const auto made = [](const TypeView& x, const TypeView& y) {

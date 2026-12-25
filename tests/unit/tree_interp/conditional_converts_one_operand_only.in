@@ -1,0 +1,40 @@
+// [expr.cond]/4: where an operand has a class type, `c ? a : b` is ill-formed when each operand can be converted to
+// the type of the other, or one of them in two ways; and the operand of the class is copied, too.
+template <class T> T&& dv();
+template <class T, class U> concept Cond = requires { true ? dv<T>() : dv<U>(); };
+template <class T, class U> concept Named = requires(T a, U b) { true ? a : b; };
+template <class T, class U> constexpr bool yes = Cond<T, U> && Cond<U, T> && Named<T, U>;
+template <class T, class U> constexpr bool no = !Cond<T, U> && !Cond<U, T> && !Named<T, U>;
+
+struct From { From(long long); };
+struct To { operator char() const; };
+struct Both { operator char() const; Both(long long); };
+struct ExplicitBoth { operator char() const; explicit ExplicitBoth(int); };
+struct Two { operator int() const; operator long() const; };
+struct Near { operator int() const; operator int(); };              // one of them is better
+struct Uneven { operator int(); operator double() const; };         // so for an object that is not const
+struct Lvalues { operator int() &; operator double() const &; };
+struct Kept { Kept(const Kept&) = delete; Kept(int); };
+struct NoRvalue { NoRvalue(NoRvalue&); NoRvalue(int); };
+struct Pointers { operator int*() const; operator const char*() const; };
+enum Loose { l0 };
+struct TwoNumbers { operator short() const; operator float() const; };
+struct Left {}; struct Right { Right(Left); };
+struct Mutual; struct Other { Other(Mutual); }; struct Mutual { Mutual(Other); };
+template <class T> struct Wrap { T v; Wrap(T); operator T() const; };
+template <class T> struct Give { operator T() const; };
+
+int main() {
+    if (!yes<From, int> || !yes<To, int> || !yes<To, double> || !yes<ExplicitBoth, int>) return 50;
+    if (!no<Both, int> || !no<Both, char> || !no<Both, double>) return 51;          // both ways
+    if (!no<Wrap<int>, int> || !no<Wrap<int>, double> || !yes<Give<int>, int>) return 52;
+    if (!no<Two, char> || !no<Two, double> || !yes<Near, int> || !yes<Near, double>) return 53;   // two ways
+    if (!no<Two, To> || !yes<Near, To>) return 54;
+    if (!yes<Uneven, char> || !yes<const Uneven, char> || !yes<Uneven, To> || !Cond<Lvalues&, char>) return 60;
+    if (!no<Kept, int> || !yes<From, unsigned>) return 55;                           // no copy of the class operand
+    if (Cond<NoRvalue, int> || !Cond<NoRvalue&, int>) return 56;
+    if (!no<Pointers, decltype(nullptr)> || !Cond<Pointers, int*>) return 57;
+    if (!no<TwoNumbers, Loose> || !yes<Give<short>, Loose>) return 58;
+    if (!yes<Left, Right> || !no<Mutual, Other>) return 59;
+    return 42;
+}
