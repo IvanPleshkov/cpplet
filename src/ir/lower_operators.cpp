@@ -2324,11 +2324,17 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             if (lt->kind == TypeKind::Reference && lt->pointee) {
                 lt = lt->pointee;
             }
+            // `p += n` of a pointer takes a `std::ptrdiff_t` ([over.built]/21).
+            const bool moves_pointer = lt->kind == TypeKind::Pointer
+                && (compound_op == BinOp::Add || compound_op == BinOp::Sub);
             if (rt->kind == TypeKind::Struct && rt->class_def
-                && is_arithmetic_kind(lt)) {
-                if (TypePtr via = pick_builtin_operand_conversion(
-                        rt->class_def, lt, /*allow_explicit=*/false,
-                        nullptr, ast_receiver_is_const(*n.children[1]))) {
+                && (is_arithmetic_kind(lt) || moves_pointer)) {
+                const TypePtr wanted = moves_pointer
+                    ? module_->types.int_t(module_->target.info.ptrdiff_type) : lt;
+                TypePtr via = pick_builtin_operand_conversion(
+                    rt->class_def, wanted, /*allow_explicit=*/false, nullptr,
+                    ast_receiver_is_const(*n.children[1]));
+                if (via && (is_arithmetic_kind(lt) || is_arithmetic_kind(via))) {
                     rhs = to_rvalue(apply_user_conversion(
                         peel_lvalue_to_rvalue(std::move(rhs)), via,
                         *n.children[1], ConvInit::Copy,

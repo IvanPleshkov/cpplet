@@ -1,0 +1,51 @@
+// [over.built]/21: `p += x` and `p -= x` of a pointer take a `std::ptrdiff_t`, to which
+// an object of a class is converted by its conversion function, as in `p + x`.
+int calls = 0;
+struct I { int k; operator int() const { ++calls; return k; } };
+struct L { long long k; operator long long() { ++calls; return k; } };
+struct C { operator char() const { return 1; } };
+struct R { int k; operator const int&() const { return k; } };
+struct D : I { D(int k) : I{k} {} };
+struct E { explicit operator int() const { return 7; } operator short() const { return 2; } };
+enum N { three = 3 };
+template <class T> struct G { T k; operator T() const { return k; } };
+
+template <class T, class X> bool moves(X x) {
+    T a[9]{};
+    T* p = a;
+    p += x;
+    if (p != a + 3) return false;
+    p -= x;
+    return p == a;
+}
+
+int main() {
+    int a[9]{};
+    int* p = a;
+    p += I{4};                      // the bytes of the object were added
+    if (p != a + 4 || calls != 1) return 50;
+    const I i{3};
+    p -= i;
+    if (p != a + 1 || calls != 2) return 51;
+    L l{5};
+    if ((p += l) != a + 6 || calls != 3) return 52;
+    p -= C();
+    p -= R{2};
+    if (p != a + 3) return 53;
+    p += D(2);
+    if (p != a + 5 || calls != 4) return 54;
+    p -= E();
+    if (p != a + 3) return 55;
+    p -= three;
+    if (p != a) return 56;
+    if (!moves<int>(I{3}) || !moves<char>(I{3}) || !moves<double>(G<short>{3}) || !moves<G<I>>(G<long>{3})) return 57;
+    struct { int* at; } h{a};
+    struct { I step; I& get() { return step; } } s{{2}};
+    h.at += s.step;
+    h.at += s.get();
+    if (h.at != a + 4) return 58;
+    const char* t = "abcdef";
+    t += I{2};
+    if (*t != 'c') return 59;
+    return 42;
+}
