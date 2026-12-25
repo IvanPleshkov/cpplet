@@ -2496,7 +2496,8 @@ std::vector<const Declaration*> class_constructor_candidates(
     bool* complete = nullptr);
 void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
                                         const Declaration& cls, SymbolTable& st,
-                                        std::size_t arg_count);
+                                        std::size_t arg_count, const Declaration* object = nullptr);
+bool is_template_parameter_of(const Declaration& d, std::string_view name);
 
 // The base class that `ctor` is a constructor of, where a using-declaration makes it one of `cls`; else null.
 const Declaration* constructor_inherited_from(const Declaration& ctor, const Declaration& cls) {
@@ -2531,7 +2532,9 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
         && src_cls->ast_node
         && src_cls->ast_node->kind == NodeKind::ClassDecl;
     {
-        for (const Declaration* d : class_constructor_candidates(*target_cls, &st)) {
+        std::vector<const Declaration*> constructors = class_constructor_candidates(*target_cls, &st);
+        drop_inherited_ctors_hidden_by_own(constructors, *target_cls, st, 1, src_cls);
+        for (const Declaration* d : constructors) {
             if (d->is_explicit && !d->is_template) continue;
             if (!d->ast_node) continue;
             const Node& cd = *d->ast_node;
@@ -12953,11 +12956,13 @@ ListConversion list_conversion(const Node& list, const Node& target,
     }
     // A designated list converts to an aggregate alone ([over.ics.list]/2).
     if (designated) return ListConversion{};
+    const NodePtr sole = list.children.size() == 1 && list.children[0] && list.children[0]->kind != NodeKind::InitList
+        ? infer_operand_type(*list.children[0], st, scope, registry) : nullptr;
     bool complete = true;
     std::vector<const Declaration*> ctors =
         class_constructor_candidates(*cls, &st, 0, &complete);
     if (!complete) return unknown;
-    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, list.children.size());
+    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, list.children.size(), sole ? class_of(*sole, scope) : nullptr);
     const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
         return d->owning_scope != cls->introduced_scope;
     });
@@ -13148,10 +13153,11 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     std::vector<const Declaration*> ctors =
         class_constructor_candidates(*cls, &st, 0, &complete);
     if (!complete) { result.known = false; return result; }
-    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, 1);
+    const NodePtr source_type = arg.kind == NodeKind::InitList ? nullptr : infer_operand_type(arg, st, scope, registry);
+    drop_inherited_ctors_hidden_by_own(ctors, *cls, st, 1, source_type
+        ? class_decl_for_type(*refbind::peel_ref_and_cv(source_type.get()), st, scope, registry) : nullptr);
     // What is no object of a class becomes none for a constructor to copy ([over.best.ics.general]/4).
-    if (const NodePtr source = arg.kind == NodeKind::InitList ? nullptr : infer_operand_type(arg, st, scope, registry);
-        source && names_scalar_type(source.get(), st, scope, /*enums=*/true))
+    if (source_type && names_scalar_type(source_type.get(), st, scope, /*enums=*/true))
         ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
             const Node* p = c->is_template ? nullptr : param_type_at(*c, 0);
             p = p ? list_type_core(p, st, c->owning_scope, registry) : nullptr;
@@ -27307,10 +27313,11 @@ static bool class_is_or_base_of(const Declaration* p, const Declaration* c, Symb
 // PROVED the same type are dropped; anything else stays a candidate.
 // r3: a class-typed parameter is proved the same by the class it
 // resolves to (`param_types_same_class`), and [over.match.funcs]/9 is
-// applied too.
+// applied too: to a constructor template where `object`, the class of
+// the one argument, is given.
 void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
                                         const Declaration& cls, SymbolTable& st,
-                                        std::size_t arg_count) {
+                                        std::size_t arg_count, const Declaration* object) {
     const target::TargetInfo& ti = st.target_info();
     const Scope* body = cls.introduced_scope;
     if (body && body->kind == ScopeKind::TemplateParams)
@@ -27368,11 +27375,21 @@ void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
         return !p->template_decl_node && !c->template_decl_node
             && class_is_or_base_of(c, p, st) && class_is_or_base_of(p, &cls, st);
     };
+    // `T&&`, `T&` or `const T&` of a constructor template is a reference to the argument's class.
+    const auto excluded_template = [&](const Declaration& d) {
+        const Node* const first = object && arg_count == 1 && d.template_decl_node
+            ? ast_helpers::peel_cv(ctor_param_type_at(d, 0)) : nullptr;
+        const Node* const referent = first && first->kind == NodeKind::ReferenceType && first->children.size() == 1
+            ? ast_helpers::peel_cv(first->children[0].get()) : nullptr;
+        return referent && referent->kind == NodeKind::NameRef && is_template_parameter_of(d, referent->text)
+            && class_is_or_base_of(constructor_inherited_from(d, cls), object, st) && class_is_or_base_of(object, &cls, st);
+    };
     std::vector<const Declaration*> own;
     for (const Declaration* d : ctors)
         if (d && d->owning_scope == body && !d->is_template && plain_params(*d)) own.push_back(d);
     ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
-        if (!d || d->owning_scope == body || d->is_template || !plain_params(*d)) return false;
+        if (d && d->is_template) return excluded_template(*d);
+        if (!d || d->owning_scope == body || !plain_params(*d)) return false;
         if (excluded_one_argument(*d)) return true;
         for (const Declaration* o : own)
             if (same_list(*o, *d)) return true;
@@ -27583,7 +27600,8 @@ bool probe_construct(const Node& target_type,
     // their constructors retain the injected class name (tuple). Read
     // the constructor set by declaration kind, as ordinary overloads do.
     auto ctor_set = class_constructor_candidates(*cls_decl, &st);
-    drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size());
+    drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size(), arg_types.size() == 1 && arg_types[0]
+        ? class_decl_for_type(*unwrap_type_for_probe(arg_types[0]), st, scope, st.instance_registry()) : nullptr);
     // The implicit default constructor is better than one that is inherited ([over.match.best.general]/2.7).
     if (arg_types.empty() && all_constructors_inherited(ctor_set, *cls_decl)) ctor_set.clear();
     const auto* ctors = &ctor_set;
@@ -31544,7 +31562,8 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     if (!source) return std::nullopt;
     if (prvalue && class_decl_for_type(strip_cv_ref(*source), st, scope, registry) == cls) return true;
     auto constructors = class_constructor_candidates(*cls, &st);
-    drop_inherited_ctors_hidden_by_own(constructors, *cls, st, 1);
+    drop_inherited_ctors_hidden_by_own(constructors, *cls, st, 1,
+                                       class_decl_for_type(strip_cv_ref(*source), st, scope, registry));
     const std::vector<bool> prvalues{prvalue};
     const ConstructorChoice made = choose_constructor(type, *cls, constructors, {source.get()}, st, scope,
                                                       /*copy_init=*/true, &waits, &prvalues);
@@ -35561,7 +35580,8 @@ bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std:
         in_place = prvalues[i] && class_decl_for_type(strip_cv_ref(*types[i]), st, scope, st.instance_registry());
     if (!in_place) return false;
     auto constructors = class_constructor_candidates(cls, &st);
-    drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size());
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size(), types.size() == 1
+        ? class_decl_for_type(strip_cv_ref(*types[0]), st, scope, st.instance_registry()) : nullptr);
     const ConstructorChoice made = choose_constructor(type, cls, constructors, types, st, scope,
                                                       /*copy_init=*/false, nullptr, &prvalues);
     if (made.result == ConstructorChoice::Result::Found && made.constructor
@@ -35686,7 +35706,10 @@ static PickResult best_constructor(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true) {
     auto constructors = class_constructor_candidates(cls, &st);
-    drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size());
+    const NodePtr sole = args.size() == 1 && args[0] && args[0]->kind != NodeKind::InitList
+        ? infer_operand_type(*args[0], st, scope, registry) : nullptr;
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size(), sole
+        ? class_decl_for_type(strip_cv_ref(*sole), st, scope, registry) : nullptr);
     if (!allow_explicit && drop_explicit_constructors(constructors, cls, args, st, scope, registry)) return {};
     PickProbe probe;
     PickResult pick = pick_best(constructors, args, st, scope,

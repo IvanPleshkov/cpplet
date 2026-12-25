@@ -1,0 +1,48 @@
+// A constructor that is inherited from `C` and takes a reference to `P` is no candidate where the one argument is a `P`
+// that is a `C` and a base of the class that is made ([over.match.funcs.general]/9): no `D` is made from a `B`.
+template <class T> T&& dv() noexcept;
+struct B { int n; B(int k) : n(k) {} B(const B& o) : n(o.n) {} };
+struct D : B { using B::B; };
+struct Own : B { using B::B; Own(char*) : B(1) {} };
+struct Move { Move(int); Move(Move&&); };
+struct DMove : Move { using Move::Move; };
+struct Any { int n; template <class T> Any(T&&) : n(1) {} Any(const Any&) : n(2) {} };
+struct DAny : Any { using Any::Any; };
+struct Middle : B { using B::B; };
+struct Last : Middle { using Middle::Middle; };
+struct FromB { FromB(const B&) {} };
+struct FromAny { FromAny(const Any&) {} };
+
+template <class P> struct One { P p; };
+template <class P> void take(P);
+int which(D) { return 1; }
+int which(FromB) { return 2; }
+int any(DAny) { return 1; }
+int any(FromAny) { return 2; }
+
+template <class P, class U> concept Converts = requires { take<P>(dv<U>()); };
+template <class P, class U> concept Element = requires { One<P>{dv<U>()}; };
+template <class P, class U> concept Made = requires { P(dv<U>()); };
+template <class P, class U> concept Listed = requires { P{dv<U>()}; };
+template <class P, class U> inline constexpr bool none = !Converts<P, U> && !Element<P, U> && !Made<P, U> && !Listed<P, U>
+    && !__is_convertible(U, P) && !__is_constructible(P, U);
+template <class P, class U> inline constexpr bool all = Converts<P, U> && Element<P, U> && Made<P, U> && Listed<P, U>
+    && __is_convertible(U, P) && __is_constructible(P, U);
+
+int main() {
+    if (!none<D, B&> || !none<D, B> || !none<D, const B&>) return 50;
+    if (!all<D, int> || !all<D, D&> || !all<D, D>) return 51;
+    if (!none<Own, B&> || !all<Own, char*> || !all<Own, int>) return 52;
+    if (!none<DMove, Move> || !none<DMove, Move&> || !all<DMove, DMove>) return 53;
+    if (!none<DAny, Any&> || !none<DAny, const Any&> || !none<DAny, Any>) return 54;
+    if (!all<DAny, int> || !all<DAny, B&> || !all<DAny, DAny&>) return 55;
+    if (!none<Last, B&> || !none<Last, Middle&> || !all<Last, int> || !all<Last, Last&>) return 56;
+    B b(5);
+    D d(6);
+    Any a(1);
+    if (which(b) != 2 || which(d) != 1 || which(7) != 1) return 57;
+    if (any(a) != 2 || any(b) != 1) return 58;
+    One<D> one{8};
+    if (one.p.n != 8 || One<D>{d}.p.n != 6) return 59;
+    return 42;
+}
