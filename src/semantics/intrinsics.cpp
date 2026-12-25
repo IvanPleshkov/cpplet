@@ -1645,7 +1645,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     struct Subobject { const Declaration* cls; CopyabilityState state; bool base; unsigned cv; };
     const auto friend_of = [&](const Declaration* sub) {
-        return sub->ast_node && may_be_a_friend(*sub->ast_node, class_scope_of(*cls));
+        return sub && sub->ast_node && may_be_a_friend(*sub->ast_node, class_scope_of(*cls));
     };
     std::vector<Subobject> subobjects;
     // A base written as a template-id is recorded in `bases` as the
