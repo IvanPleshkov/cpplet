@@ -9530,61 +9530,6 @@ static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn
         && class_decl_for_type(*made, st, scope, st.instance_registry()) == owner->owning_decl;
 }
 
-// `named` is `packs` with an entry for each function parameter pack `A... a` of `cand` that its trailing requires-clause
-// or the return type `ret_type` names: `*static_cast<int*>(nullptr)`, an object of the type, for the element `int`
-// ([temp.variadic]/5). False where they name none.
-static bool name_own_parameter_packs(const Declaration& cand, const Node& param_list, const Node* ret_type,
-                                     const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-                                     SubstitutionPackMap& named, std::vector<NodePtr>& storage, SymbolTable& st) {
-    const Node* const trailing = cand.associated_constraints().trailing;
-    const Node* const returned = ret_type && ret_type->kind == NodeKind::DecltypeExpr ? ret_type : nullptr;
-    if (!trailing && !returned) return false;
-    bool any = false;
-    for (const NodePtr& p : param_list.children) {
-        if (!p || p->kind != NodeKind::ParamDecl || p->children.size() < 2 || !p->children[0] || !p->children[1]
-            || p->children[1]->kind != NodeKind::NameRef || p->children[1]->text.empty()) continue;
-        const Node& type = *p->children[0];
-        if (!p->is_pack && type.kind != NodeKind::PackExpansion) continue;
-        const std::string_view name = p->children[1]->text;
-        const std::function<bool(const Node&)> names_it = [&](const Node& n) {
-            return (n.kind == NodeKind::NameRef && n.text == name)
-                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_it(*c); });
-        };
-        if (!(trailing && names_it(*trailing)) && !(returned && names_it(*returned))) continue;
-        const auto make = [&](NodeKind kind, NodePtr child) {
-            auto n = std::make_unique<Node>();
-            n->kind = kind;
-            n->start_loc = p->start_loc;
-            n->end_loc = p->end_loc;
-            if (child) n->children.push_back(std::move(child));
-            return n;
-        };
-        const NodePtr list = make(NodeKind::TemplateArgList, type.kind == NodeKind::PackExpansion
-            ? deep_copy(type) : make(NodeKind::PackExpansion, deep_copy(type)));
-        SubstitutionResult types = substitute(*list, mapping, packs, st.target_info());
-        if (!types.ok || !types.tree) continue;
-        std::vector<const Node*> elements;
-        bool known = true;
-        for (NodePtr& t : types.tree->children) {
-            known = known && t && t->kind != NodeKind::PackExpansion;
-            if (!known) break;
-            while (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0]) t = std::move(t->children[0]);
-            NodePtr cast = make(NodeKind::NamedCast, make(NodeKind::PointerType, std::move(t)));
-            cast->keyword_id = KeywordId::StaticCast;
-            cast->children.push_back(make(NodeKind::NullPtrLit, nullptr));
-            NodePtr object = make(NodeKind::UnaryOp, std::move(cast));
-            object->punct_id = PunctuatorId::Star;
-            elements.push_back(object.get());
-            storage.push_back(std::move(object));
-        }
-        if (!known) continue;
-        if (!any) named = packs;
-        named[name] = std::move(elements);
-        any = true;
-    }
-    return any;
-}
-
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
@@ -9830,7 +9775,9 @@ int rank_template_candidate(const Declaration& cand,
     // The packs with the function's own `a...`, which the trailing requires-clause and the return type may name.
     SubstitutionPackMap with_own_packs;
     const SubstitutionPackMap& named_packs =
-        name_own_parameter_packs(cand, param_list, ret_type, out_mapping, out_pack_mapping, with_own_packs, out_storage, st)
+        name_own_parameter_packs(wrapped, {cand.associated_constraints().trailing,
+                                           ret_type && ret_type->kind == NodeKind::DecltypeExpr ? ret_type : nullptr},
+                                 out_mapping, out_pack_mapping, with_own_packs, out_storage, st)
             ? with_own_packs : out_pack_mapping;
     // C++20 concepts: if the candidate has a constraint expression,
     // evaluate it against the deduced mapping. The evaluator
@@ -29272,8 +29219,13 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
     const Node* callee = call.children[0].get();
     while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
            && callee->children[0]) callee = callee->children[0].get();
-    if (callee->kind != NodeKind::MemberAccess)
-        return pick_unevaluated_call(st, *callee, scope, *call.children[1]);
+    if (callee->kind != NodeKind::MemberAccess) {
+        CallCandidates cc;
+        const PickResult pick = select_unevaluated_call(st, *callee, scope, *call.children[1], cc);
+        if (nothrow && (pick.template_decl || pick.concrete))
+            *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick);
+        return unevaluated_pick_of(pick, st, scope, cc.args_v);
+    }
     if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]) return {};
     const Node* const member = callee->children[1]->kind == NodeKind::TemplateId && !callee->children[1]->children.empty()
         ? callee->children[1]->children[0].get() : callee->children[1].get();
@@ -30345,6 +30297,9 @@ static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& s
     const Node* const body = fn->kind == NodeKind::FuncDef && !fn->children.empty() ? fn->children.back().get() : nullptr;
     if (body && std::tie(body->start_loc.line, body->start_loc.column)
                 <= std::tie(fn->start_loc.line, fn->start_loc.column)) return std::nullopt;
+    // The condition of a template is that of the specialization ([except.spec]/13), which only the pick names.
+    const Node* const spec = !picked && (d.is_template || d.template_decl_node) ? semantics::exception_spec_of(*fn) : nullptr;
+    if (spec && spec->keyword_id == KeywordId::Invalid && !spec->children.empty()) return std::nullopt;
     bool undecided = false;
     const bool nothrow = function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
                                              picked ? &picked->template_pack_mapping : nullptr);
@@ -35700,6 +35655,29 @@ static bool names_a_throwing_conversion_template(const Node& callee, SymbolTable
     return throws;
 }
 
+// Is the `operator()` that `object(args)` selects, `object` being of the class `type`, one that may throw?
+static bool call_operator_proven_throwing(const Node& object, const Node& type, const Node& args, SymbolTable& st,
+                                          const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (args.kind != NodeKind::ArgList || tree_has_dependent_name_ref(type)
+        || !class_instance_for_type(strip_cv_ref(type), st, scope, registry)) return false;
+    std::vector<const Node*> given;
+    for (const NodePtr& a : args.children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return false;
+        given.push_back(a.get());
+    }
+    NodePtr of = deep_copy(type);
+    if (type.kind != NodeKind::ReferenceType && arg_category(object, &type, st, scope) == refbind::Category::LValue) {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = PunctuatorId::Amp;
+        ref->children.push_back(std::move(of));
+        of = std::move(ref);
+    }
+    const CallOperatorPick pick = pick_call_operator_of_type(*of, {}, st, scope, "operator()", &given);
+    return pick.kind == CallOperatorPick::Winner && !pick.nothrow && !pick.nothrow_undecided;
+}
+
 bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
                                 const Scope* definition_scope) {
     const UnevaluatedOperandScope unevaluated(scope);
@@ -35737,6 +35715,8 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
             const bool member = callee.kind == NodeKind::BinaryOp && callee.children.size() == 2 && callee.children[1]
                 && (callee.punct_id == PunctuatorId::DotStar || callee.punct_id == PunctuatorId::ArrowStar);
             const NodePtr type = infer_operand_type(member ? *callee.children[1] : callee, st, scope, registry);
+            if (type && !member && callee.kind != NodeKind::TemplateId
+                && call_operator_proven_throwing(callee, *type, *e.children[1], st, scope)) return true;
             const Node* called = !type || tree_has_dependent_name_ref(*type) ? nullptr
                 : peel_type_alias_chain(&strip_cv_ref(*type), st, scope, registry);
             if (called && member)
@@ -35835,6 +35815,60 @@ static std::optional<bool> proven_noexcept_condition(const Node& condition, Symb
     return waits ? std::nullopt : std::optional<bool>(nothrow);
 }
 
+// Contract in overload.h.
+bool name_own_parameter_packs(const Node& function, const std::vector<const Node*>& where, const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& packs, SubstitutionPackMap& named, std::vector<NodePtr>& storage,
+                              SymbolTable& st) {
+    const auto list_of = std::find_if(function.children.begin(), function.children.end(),
+                                      [](const NodePtr& c) { return c && c->kind == NodeKind::ParamList; });
+    if (list_of == function.children.end()) return false;
+    const Node& param_list = **list_of;
+    bool any = false;
+    for (const NodePtr& p : param_list.children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->children.size() < 2 || !p->children[0] || !p->children[1]
+            || p->children[1]->kind != NodeKind::NameRef || p->children[1]->text.empty()) continue;
+        const Node& type = *p->children[0];
+        if (!p->is_pack && type.kind != NodeKind::PackExpansion) continue;
+        const std::string_view name = p->children[1]->text;
+        const std::function<bool(const Node&)> names_it = [&](const Node& n) {
+            return (n.kind == NodeKind::NameRef && n.text == name)
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_it(*c); });
+        };
+        if (std::none_of(where.begin(), where.end(), [&](const Node* n) { return n && names_it(*n); })) continue;
+        const auto make = [&](NodeKind kind, NodePtr child) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->start_loc = p->start_loc;
+            n->end_loc = p->end_loc;
+            if (child) n->children.push_back(std::move(child));
+            return n;
+        };
+        const NodePtr list = make(NodeKind::TemplateArgList, type.kind == NodeKind::PackExpansion
+            ? deep_copy(type) : make(NodeKind::PackExpansion, deep_copy(type)));
+        SubstitutionResult types = substitute(*list, mapping, packs, st.target_info());
+        if (!types.ok || !types.tree) continue;
+        std::vector<const Node*> elements;
+        bool known = true;
+        for (NodePtr& t : types.tree->children) {
+            known = known && t && t->kind != NodeKind::PackExpansion;
+            if (!known) break;
+            while (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0]) t = std::move(t->children[0]);
+            NodePtr cast = make(NodeKind::NamedCast, make(NodeKind::PointerType, std::move(t)));
+            cast->keyword_id = KeywordId::StaticCast;
+            cast->children.push_back(make(NodeKind::NullPtrLit, nullptr));
+            NodePtr object = make(NodeKind::UnaryOp, std::move(cast));
+            object->punct_id = PunctuatorId::Star;
+            elements.push_back(object.get());
+            storage.push_back(std::move(object));
+        }
+        if (!known) continue;
+        if (!any) named = packs;
+        named[name] = std::move(elements);
+        any = true;
+    }
+    return any;
+}
+
 bool function_is_nothrow(const Node& function, SymbolTable& st,
     const Scope* enclosing_scope, bool* undecided,
     const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
@@ -35858,12 +35892,14 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     if ((mapping && !mapping->empty()) || (packs && !packs->empty())) {
         static const SubstitutionPackMap no_packs;
         const Scope* const outer = scope;
-        scope = parameter_scope_of_atom(*spec->children[0], mapping ? *mapping : SubstitutionMap{},
-                                        packs ? *packs : no_packs, st, scope,
+        const SubstitutionMap bound = mapping ? *mapping : SubstitutionMap{};
+        SubstitutionPackMap with_own_packs;
+        std::vector<NodePtr> storage;
+        if (name_own_parameter_packs(function, {spec->children[0].get()}, bound, packs ? *packs : no_packs,
+                                     with_own_packs, storage, st)) packs = &with_own_packs;
+        scope = parameter_scope_of_atom(*spec->children[0], bound, packs ? *packs : no_packs, st, scope,
                                         st.scope_for(&function));
-        SubstitutionResult sub = substitute(*spec->children[0],
-            mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
-            st.target_info());
+        SubstitutionResult sub = substitute(*spec->children[0], bound, packs ? *packs : no_packs, st.target_info());
         if (sub.ok && sub.tree) {
             substituted = std::move(sub.tree);
             if (scope != outer) pin_parameters(*substituted, *scope);

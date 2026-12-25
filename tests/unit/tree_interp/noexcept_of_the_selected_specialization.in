@@ -1,0 +1,86 @@
+// `noexcept(call)` asks the function that the call selects: the `operator()` of an
+// object, of a temporary too, and the specialization `f<X>(1)` whose other template
+// arguments are deduced.
+int g(int) noexcept;
+int g(char);
+
+struct Ob {
+    template <class T> auto operator()(T a) const noexcept(noexcept(g(a))) { return 1; }
+    template <class T> int f(T a) const noexcept(noexcept(g(a))) { return 1; }
+};
+struct Value {
+    template <class T> int operator()(T) const noexcept(noexcept(g(T()))) { return 1; }
+};
+template <class X> struct Width {
+    template <class Y> int operator()(X, Y) const noexcept(sizeof(X) == sizeof(Y)) { return 1; }
+};
+
+struct Const {
+    int operator()(int) const noexcept { return 1; }
+    int operator()(int) { return 2; }
+};
+struct Ref {
+    int operator()(int) & noexcept { return 1; }
+    int operator()(int) && { return 2; }
+};
+struct Base {
+    int operator()(int) const noexcept { return 1; }
+    int operator()(char) const { return 2; }
+};
+struct Derived : Base {};
+template <class X> struct Of : Base {};
+struct Beside {
+    template <class T> int operator()(T) const noexcept { return 1; }
+    int operator()(int) const { return 2; }
+};
+template <class F> int call(F&& h) noexcept(noexcept(static_cast<F&&>(h)(1))) { return static_cast<F&&>(h)(1); }
+
+struct X {};
+template <class A, class T> int one(T a) noexcept(noexcept(g(a))) { return 1; }
+template <class A, class T = int> int with_default(T a = 1) noexcept(noexcept(g(a))) { return 1; }
+template <class A, class... T> int more(T... a) noexcept(noexcept(g(a...))) { return 1; }
+namespace N {
+template <class A, class... T> int more(T... a) noexcept(noexcept(g(a...))) { return 1; }
+}
+struct S {
+    template <class A, class... T> static int stat(T... a) noexcept(noexcept(g(a...))) { return 1; }
+    template <class A, class... T> int more(T... a) noexcept(noexcept(g(a...))) { return 1; }
+};
+struct Copied {
+    Copied(int) {}
+    Copied(const Copied&) noexcept {}
+};
+template <class A, class... T> bool makes(T&&... a) noexcept(noexcept(A(static_cast<T&&>(a)...))) { return true; }
+
+int main() {
+    Ob o;
+    if (!noexcept(o(1)) || noexcept(o('c'))) return 50;
+    if (!noexcept(Ob()(1)) || noexcept(Ob()('c'))) return 51;
+    if (!noexcept(Ob().f(1)) || noexcept(Ob().f('c'))) return 52;
+    if (!noexcept(Value()(1)) || noexcept(Value()('c'))) return 53;
+    if (!noexcept(Width<int>()(1, 1)) || noexcept(Width<char>()('c', 1))) return 54;
+    Const m;
+    const Const c{};
+    if (noexcept(m(1)) || !noexcept(c(1)) || noexcept(Const()(1))) return 55;
+    Ref r;
+    if (!noexcept(r(1)) || noexcept(Ref()(1))) return 56;
+    if (!noexcept(call(r)) || noexcept(call(Ref()))) return 57;
+    Derived d;
+    if (!noexcept(d(1)) || !noexcept(Derived()(1)) || noexcept(d('c')) || noexcept(Derived()('c'))) return 58;
+    if (!noexcept(Of<int>()(1)) || noexcept(Of<int>()('c'))) return 59;
+    if (noexcept(Beside()(1)) || !noexcept(Beside()('c'))) return 60;
+    if (noexcept([](auto x) noexcept(sizeof(x) == 4) {}('c'))) return 61;
+
+    if (!noexcept(one<X>(1)) || noexcept(one<X>('c'))) return 62;
+    if (!noexcept(with_default<X>()) || noexcept(with_default<X>('c'))) return 63;
+    if (!noexcept(more<X>(1)) || noexcept(more<X, char>('c')) || !noexcept(more<X, int>(1))) return 64;
+    if (!noexcept(N::more<X>(1)) || noexcept(N::more<X, char>('c'))) return 65;
+    S s;
+    if (!noexcept(S::stat<X>(1)) || noexcept(S::stat<X, char>('c'))) return 66;
+    if (!noexcept(s.more<X>(1)) || !noexcept(s.more<X, int>(1)) || noexcept(s.more<X>('c'))) return 67;
+    Copied made(1);
+    if (!noexcept(makes<Copied>(made)) || noexcept(makes<Copied>(1))) return 68;
+    if (one<X>(1) + more<X>(1) + s.more<X>('c') + S::stat<X>(1) != 4 || !makes<Copied>(made)) return 69;
+    if (call(r) != 1 || call(Ref()) != 2 || m(1) != 2 || c(1) != 1 || Derived()('c') != 2) return 70;
+    return 42;
+}

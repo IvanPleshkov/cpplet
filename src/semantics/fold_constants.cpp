@@ -4564,6 +4564,9 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
             }
         }
     }
+    SubstitutionPackMap with_own_packs;
+    if (name_own_parameter_packs(*d.fn, {spec->children[0].get()}, mapping, packs, with_own_packs, owned, st))
+        packs = std::move(with_own_packs);
     if (parameters)
         *parameters = parameter_scope_of_atom(*spec->children[0], mapping, packs, st, d.scope,
                                               st.scope_for(d.fn));
@@ -5294,6 +5297,12 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 std::optional<bool> v;
                 bool later = false;
                 if (st) v = decide_for_call(d, call, scope, *st, index, settle, &later);
+                // `f<X>(1)`: the arguments that are written and those that are deduced.
+                if (!v && st && d.template_params && callee_template_args(callee)) {
+                    std::optional<bool> of_the_pick;
+                    if (pick_unevaluated_callee(*st, call, const_cast<Scope*>(scope), &of_the_pick).decl && of_the_pick)
+                        return *of_the_pick ? Throws::No : Throws::Yes;
+                }
                 if (!v && st && d.in_class) {
                     bool no_instance = false;
                     if (const auto own = member_of_instance_nothrow(call, callee, *indexed, *st, scope, no_instance))

@@ -1,0 +1,74 @@
+// The exception specification of a template with a parameter pack is that of the
+// specialization that the call selects: `a...` in it are its parameters.
+int g(int, int) noexcept;
+int g(char);
+int one(int) noexcept;
+int one(char);
+
+template <class... T> void f(T... a) noexcept(noexcept(g(a...))) {}
+template <class... T> void declared(T... a) noexcept(noexcept(g(a...)));
+template <class... T> void converted(T... a) noexcept(noexcept(g(T(a)...))) {}
+template <class... T> void counted(T... a) noexcept(sizeof...(a) == 2 && noexcept(g(a...))) {}
+template <class... T> void folded(T... a) noexcept((noexcept(one(a)) && ...)) {}
+template <class... T> void sizes(T... a) noexcept((sizeof(a) + ... + 0) == 8) {}
+template <class... T> void behind(int x, T... a) noexcept(noexcept(one(x)) && (noexcept(one(a)) && ...)) {}
+template <class... T> auto returned(T... a) noexcept(noexcept(g(a...))) -> decltype(g(a...)) { return 1; }
+void abbreviated(auto... a) noexcept(noexcept(g(a...))) {}
+
+int l(int&) noexcept;
+int l(const int&);
+int l(int&&) noexcept;
+template <class... T> void named(T&&... a) noexcept(noexcept(l(a...))) {}
+template <class... T> void forwarded(T&&... a) noexcept(noexcept(l(static_cast<T&&>(a)...))) {}
+
+struct S {
+    void h(int, int) noexcept {}
+    void h(char) {}
+};
+template <class X, class... T> void member(X& x, T... a) noexcept(noexcept(x.h(a...))) {}
+
+struct Fo {
+    void operator()(int, int) noexcept {}
+    void operator()(int) {}
+};
+template <class F, class... T> void call(F h, T... a) noexcept(noexcept(h(a...))) { h(a...); }
+
+template <class... T> struct W {
+    void f(T... a) noexcept(noexcept(g(a...))) {}
+};
+struct P {
+    template <class... T> P(T... a) noexcept(noexcept(g(a...))) {}
+};
+struct Ob {
+    template <class... T> auto operator()(T... a) const noexcept(noexcept(g(a...))) { return 1; }
+};
+
+int main() {
+    static_assert(noexcept(f(1, 1)) && !noexcept(f('c')));
+    static_assert(noexcept(declared(1, 1)) && !noexcept(declared('c')));
+    static_assert(noexcept(converted(1, 1)) && !noexcept(converted('c')));
+    static_assert(noexcept(counted(1, 1)) && !noexcept(counted('c')));
+    if (!noexcept(folded(1, 1)) || noexcept(folded('c', 1)) || !noexcept(folded())) return 50;
+    if (!noexcept(sizes(1, 1)) || noexcept(sizes('c', 1))) return 51;
+    if (!noexcept(behind(1, 1)) || noexcept(behind(1, 'c')) || !noexcept(behind(1))) return 52;
+    if (!noexcept(returned(1, 1)) || noexcept(returned('c'))) return 53;
+    if (!noexcept(abbreviated(1, 1)) || noexcept(abbreviated('c'))) return 54;
+    int i = 0;
+    const int c = 0;
+    if (!noexcept(named(i)) || noexcept(named(c)) || !noexcept(named(1))) return 55;
+    if (!noexcept(forwarded(i)) || noexcept(forwarded(c)) || !noexcept(forwarded(1))) return 56;
+    S s;
+    if (!noexcept(member(s, 1, 1)) || noexcept(member(s, 'c'))) return 57;
+    if (!noexcept(call(Fo{}, 1, 1)) || noexcept(call(Fo{}, 1))) return 58;
+    W<int, int> two;
+    W<char> letter;
+    if (!noexcept(two.f(1, 1)) || noexcept(letter.f('c'))) return 59;
+    if (!noexcept(P(1, 1)) || noexcept(P('c'))) return 60;
+    if (!noexcept(Ob()(1, 1)) || noexcept(Ob()('c'))) return 61;
+    auto closure = [](auto... a) noexcept(noexcept(g(a...))) {};
+    if (!noexcept(closure(1, 1)) || noexcept(closure('c'))) return 62;
+    call(Fo{}, 1, 1);
+    behind(1, 2);
+    named(i);
+    return 42;
+}

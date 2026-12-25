@@ -775,6 +775,13 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
                                          const Scope* access_from = nullptr, bool throwing = false);
 
+// `named` is `packs` with an entry for each function parameter pack `A... a` of `function` that one of `where` names
+// (a requires-clause, a return type, an exception specification): `*static_cast<int*>(nullptr)`, an object of the type,
+// for the element `int` ([temp.variadic]/5). False where they name none. `storage` owns the objects.
+bool name_own_parameter_packs(const Node& function, const std::vector<const Node*>& where, const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& packs, SubstitutionPackMap& named,
+                              std::vector<std::unique_ptr<Node>>& storage, SymbolTable& st);
+
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it
 // ([dcl.init]/17.6.2, [over.match.ctor]/1): only CONVERTING
