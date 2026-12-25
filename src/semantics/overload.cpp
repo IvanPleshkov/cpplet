@@ -7510,6 +7510,7 @@ bool same_parameter(const StandardSequence& a, const StandardSequence& b, Symbol
 // `rank` finds no conversion or distrusts the binding, and none where the sequence
 // is proven not to exist.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
+                                       const Node* param = nullptr, const Scope* param_scope = nullptr,
                                        int depth = 0);
 bool verdict_is_closure_class(const Declaration* cls);
 bool function_pointer_reaches_not(const Node& param, SymbolTable& st, const Scope* scope);
@@ -7536,13 +7537,14 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
         const Node* const to = peeled(&param, at);
         if (!to || (to->kind != NodeKind::PointerType && to->kind != NodeKind::MemberPointerType
                     && (to->kind != NodeKind::BuiltinType || to->keyword_id == KeywordId::Auto)
-                    && !names_nullptr_type(*to, st, at))) return rank;
+                    && !names_nullptr_type(*to, st, at) && !enum_decl_of_type_node(to, false, st, at))) return rank;
         const Declaration* const from = class_decl_for_type(*t, st, scope, st.instance_registry());
         return from && (!from->ast_node || from->ast_node->kind != NodeKind::EnumDecl)
                        && (verdict_is_closure_class(from)
                                ? function_pointer_reaches_not(*to, st, at)
                                : object_has_no_conversion_function(
-                                     *from, (top_cv_quals(arg_type) & kCvConst) != 0, st)) ? kRankIncompat : rank;
+                                     *from, (top_cv_quals(arg_type) & kCvConst) != 0, st, to, at))
+            ? kRankIncompat : rank;
     }
     const StandardSequence s =
         standard_sequence(arg, arg_type, category, param, st, scope, param_scope);
@@ -12179,7 +12181,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
                                        || parameter_core->kind == NodeKind::PointerType
                                        || parameter_core->kind == NodeKind::MemberPointerType)
             && (top_cv_quals(*source) & kCvConst) != 0
-            && object_has_no_conversion_function(*from, true, st))
+            && object_has_no_conversion_function(*from, true, st, parameter_core, ps))
             return ListConversion{};
         ListConversion result;
         // What a reference to a function binds does not depend on the value category.
@@ -14302,9 +14304,10 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
 }
 
 // An object of `cls` has none it can be called for: one that is not `const` is not
-// there for a `const` object ([over.match.funcs]/4). False where one is not read.
+// there for a `const` object ([over.match.funcs]/4); of these none, with a `param` that is
+// no class, whose result converts to it. False where one is not read.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
-                                       int depth) {
+                                       const Node* param, const Scope* param_scope, int depth) {
     const auto bases = concrete_member_bases(&cls, st, st.instance_registry());
     const Node* const body = verdict_class_body(cls);
     if (depth > 32 || !body || !cls.introduced_scope || !verdict_bases_known(cls, &bases)
@@ -14316,9 +14319,14 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
     };
     for (const auto& kv : cls.introduced_scope->by_name)
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ")
-            for (const Declaration* d : kv.second)
-                if (d && d->kind == DeclKind::Function && (d->is_const_method || callable(d->ast_node))
-                    && !conversion_refused(*d, st)) return false;
+            for (const Declaration* d : kv.second) {
+                if (!d || d->kind != DeclKind::Function || !(d->is_const_method || callable(d->ast_node))
+                    || conversion_refused(*d, st)) continue;
+                const Node* const result = param && !d->is_template && d->ast_node && !d->ast_node->children.empty()
+                    ? d->ast_node->children[0].get() : nullptr;
+                if (!result || sequence_from_result(*result, *param, st, d->owning_scope, param_scope).state
+                                   != StandardSequence::State::NotViable) return false;
+            }
     for (const auto& m : body->children) {
         if (!m || m->kind != NodeKind::TemplateDecl) continue;
         const Node* const fn = template_wrapped_decl(*m);
@@ -14334,7 +14342,7 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
         if (!other && callable(fn)) return false;
     }
     return std::all_of(bases.begin(), bases.end(), [&](const Declaration* b) {
-        return object_has_no_conversion_function(*b, is_const, st, depth + 1);
+        return object_has_no_conversion_function(*b, is_const, st, param, param_scope, depth + 1);
     });
 }
 

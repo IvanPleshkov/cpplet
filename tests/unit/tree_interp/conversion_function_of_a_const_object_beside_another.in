@@ -1,0 +1,68 @@
+// [over.match.funcs]/4: a conversion function that is not const is not there for a const
+// object. Another one, const but to a type that does not convert to the parameter's, does
+// not make the parameter take the object.
+#include <initializer_list>
+enum E { e0, e1 };
+struct Two {
+    operator int*() const { return nullptr; }
+    operator int() { return 1; }
+};
+struct ToEnum {
+    operator decltype(nullptr)() const { return nullptr; }
+    operator E() { return e1; }
+};
+struct Derived : Two {};
+struct Both {
+    operator int*() const { return nullptr; }
+    operator int() const { return 7; }
+};
+
+int f(int) { return 1; }
+int f(...) { return 2; }
+int g(float) { return 1; }
+int g(const Two&) { return 2; }
+int h(E) { return 1; }
+int h(...) { return 2; }
+
+struct List {
+    int by;
+    List(std::initializer_list<long> l) : by(100 + (int)l.size()) {}
+    template <class... T>
+    List(T&&...) : by(1) {}
+};
+struct One {
+    int by;
+    One(long) : by(1) {}
+    One(const Two&, int = 0) : by(2) {}
+};
+void only_int(int) {}
+void only_enum(E) {}
+template <class T> concept TakesInt = requires (T t) { only_int(t); };
+template <class T> concept TakesEnum = requires (T t) { only_enum(t); };
+
+const Two global{};
+List made{global};
+
+int main() {
+    const Two c{};
+    Two m;
+    if (f(c) != 2) return 50;
+    if (f(m) != 1) return 51;
+    if (g(c) != 2) return 52;
+    const ToEnum e{};
+    ToEnum n;
+    if (h(e) != 2 || h(n) != 1) return 53;
+    const Derived d{};
+    Derived k;
+    if (f(d) != 2 || f(k) != 1) return 54;
+    const Both b{};
+    if (f(b) != 1) return 55;
+
+    if (made.by != 1 || List{c}.by != 1) return 56;
+    if (List{m}.by != 101 || List{m, m}.by != 102 || List{c, c}.by != 1) return 57;
+    if (One(c).by != 2) return 58;
+
+    if (TakesInt<const Two&> || !TakesInt<Two&> || !TakesInt<const Both&>) return 59;
+    if (TakesEnum<const ToEnum&> || !TakesEnum<ToEnum&>) return 60;
+    return 42;
+}
