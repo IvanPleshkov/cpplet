@@ -4786,7 +4786,31 @@ bool pin_members_of_instances(Node& n, SymbolTable& st) {
                 cls = canonical::peel_alias_target(*cls);
             if (cls && cls->kind == NodeKind::TemplateId) n.children[0] = deep_copy(*cls);
         }
-        if (std::any_of(n.children.begin(), n.children.end(), is_id)) {
+        // `decltype(f)::m`, likewise.
+        if (n.children[0] && n.children[0]->kind == NodeKind::DecltypeExpr)
+            if (NodePtr cls = infer_decltype_type(*n.children[0], st, nullptr, st.instance_registry()))
+                if (const Node* const bare = ast_helpers::peel_cv(cls.get());
+                    bare->kind == NodeKind::NameRef || bare->kind == NodeKind::TemplateId)
+                    n.children[0] = deep_copy(*bare);
+        // `L::m` that was `T::m`: the one member of that name of the class `L`.
+        const Node* const plain = n.children.size() == 2 && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+            ? n.children[0].get() : nullptr;
+        if (const Declaration* const cls = plain && plain->resolved_decl && !plain->is_dependent
+                ? plain->resolved_decl : nullptr;
+            cls && cls->kind == DeclKind::Type && !cls->is_template && cls->ast_node
+            && cls->ast_node->kind == NodeKind::ClassDecl) {
+            const std::string_view name = n.children[1]->text;
+            const Scope* const members = class_member_scope(cls);
+            std::vector<Declaration*> found;
+            bool ambiguous = false;
+            if (const auto* const own = members ? members->find_direct(name) : nullptr) found.assign(own->begin(), own->end());
+            else if (members) collect_class_base_members(cls, name, found, ambiguous);
+            if (found.size() == 1 && !ambiguous) {
+                n.children[1]->resolved_decl = n.resolved_decl = found[0];
+                any = true;
+            }
+        }
+        if (!any && std::any_of(n.children.begin(), n.children.end(), is_id)) {
             mark_dependent_names(st, n);
             any = n.resolved_decl != nullptr;
             const InstanceRegistry* const made = st.instance_registry();
@@ -7364,6 +7388,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         // the IR parameter type equals the FuncAddr
                         // argument's.
                         stamp_member_fn_quals_from_decl(*inner_ty, *member);
+                        // `auto f(int) const;`: the type has what is deduced.
+                        if (inner_ty->kind == NodeKind::FunctionType && !inner_ty->children.empty()
+                            && inner_ty->children[0] && type_contains_auto_anchor(*inner_ty->children[0])) {
+                            NodePtr result = member->ast_node
+                                ? infer_auto_return_type(*member->ast_node, st, member->owning_scope, registry) : nullptr;
+                            if (!result || type_contains_auto_anchor(*result)) return nullptr;
+                            inner_ty->children[0] = std::move(result);
+                        }
                         auto cls = named_class(*member->owning_scope->owning_decl, expr);
                         auto mp = std::make_unique<Node>();
                         mp->kind = NodeKind::MemberPointerType;

@@ -1,0 +1,49 @@
+// `traits<F>::result` where `traits<F>` derives from `traits<decltype(&F::operator())>`:
+// `F::operator()` was not found after the substitution of a class for `F`, and as an
+// argument of another template the type was taken for a different one, silently.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class F> struct traits : traits<decltype(&F::operator())> {};
+template <class C, class R, class... A> struct traits<R (C::*)(A...) const> { using result = R; };
+template <class C, class R, class... A> struct traits<R (C::*)(A...)> { using result = R; };
+
+template <class T> struct of_name : traits<decltype(&T::f)> {};
+template <class T> struct alias_only { using result = typename traits<decltype(&T::f)>::result; };
+
+struct base { long g(int) const; };
+struct L : base {
+    char f(int);
+    long operator()(int, char) const;
+};
+struct D { auto operator()(int) const { return 1L; } auto f() { return 'a'; } };
+template <class T> struct V { auto operator()(int) { return T(); } };
+template <class T> struct inherited : traits<decltype(&T::g)> {};
+
+template <class F, class R = typename traits<F>::result> R call(F f) { return f(1); }
+template <class F> bool returns_long(F) { return same<typename traits<F>::result, long>::v; }
+
+int main() {
+    if (!same<traits<L>::result, long>::v) return 50;
+    if (!same<of_name<L>::result, char>::v) return 51;
+    if (!same<alias_only<L>::result, char>::v) return 52;
+    if (!same<inherited<L>::result, long>::v) return 53;
+    if (!same<traits<D>::result, long>::v) return 54;
+    if (!same<of_name<D>::result, char>::v) return 55;
+    if (!same<traits<V<short>>::result, short>::v) return 56;
+
+    auto written = [](int) -> long { return 1; };
+    auto deduced = [](int) { return 1L; };
+    int k = 41;
+    auto capture = [&k](int) { return &k; };
+    auto nothing = [](int) {};
+    if (!same<traits<decltype(written)>::result, long>::v) return 57;
+    if (!same<traits<decltype(deduced)>::result, long>::v) return 58;
+    if (!same<traits<decltype(capture)>::result, int*>::v) return 59;
+    if (!same<traits<decltype(nothing)>::result, void>::v) return 60;
+    if (!same<decltype(&decltype(deduced)::operator()), long (decltype(deduced)::*)(int) const>::v) return 61;
+    using R = traits<decltype(capture)>::result;
+    R p = &k;
+    if (!returns_long(deduced) || returns_long(capture)) return 62;
+    return *p + call([](int x) { return x; });
+}
