@@ -516,6 +516,18 @@ NodePtr walk(const Node& subtree,
     if (subtree.kind == NodeKind::RequiresExpr) {
         if (NodePtr expanded = walk_requires_with_packs(subtree, mapping, pack_mapping, injected, ti, ok)) return expanded;
     }
+    // [temp.variadic]/5: the fold in `f((v + ...) * v...)` takes the whole of
+    // `v`, not the element that the expansion around it is at.
+    if (subtree.kind == NodeKind::FoldExpr) {
+        std::vector<std::string_view> own;
+        for (const auto& c : subtree.children)
+            if (c) collect_pack_names_in_pattern(*c, pack_mapping, own);
+        SubstitutionMap outside = mapping;
+        for (std::string_view name : own) outside.erase(name);
+        if (outside.size() != mapping.size())
+            return walk(subtree, outside, pack_mapping, injected, ti, in_template_id_head, parent_is_type_shape, ok,
+                        argument_params);
+    }
     // C5 / P1306 — `template for (auto x : pack...)` over a bound
     // pack unrolls in place to a Block of iteration sub-Blocks.
     if (subtree.kind == NodeKind::TemplateForStmt) {
@@ -1044,11 +1056,12 @@ NodePtr walk(const Node& subtree,
 
     // `sizeof...(pack)` evaluates to the pack's size as a concrete
     // IntegerLit when the pack is bound. Leave unbound forms intact
-    // for re-pass.
+    // for re-pass. The name is the one that was written: `f(sizeof...(v) + v...)`
+    // has replaced the child by one element of `v`.
     if (out->kind == NodeKind::SizeofPack
-        && !out->children.empty()
-        && out->children[0]->kind == NodeKind::NameRef) {
-        auto it = pack_mapping.find(out->children[0]->text);
+        && !subtree.children.empty()
+        && subtree.children[0]->kind == NodeKind::NameRef) {
+        auto it = pack_mapping.find(subtree.children[0]->text);
         if (it != pack_mapping.end()) {
             auto lit = std::make_unique<Node>();
             lit->kind = NodeKind::IntegerLit;
@@ -1074,10 +1087,10 @@ NodePtr walk(const Node& subtree,
     // non-constant indices stay as a PackIndex for a later pass.
     if (out->kind == NodeKind::PackIndex
         && out->children.size() == 2
-        && out->children[0]
-        && out->children[0]->kind == NodeKind::NameRef
+        && subtree.children[0]
+        && subtree.children[0]->kind == NodeKind::NameRef
         && out->children[1]) {
-        auto it = pack_mapping.find(out->children[0]->text);
+        auto it = pack_mapping.find(subtree.children[0]->text);
         if (it != pack_mapping.end()) {
             std::int64_t n = -1;
             bool n_ok = false;

@@ -1,0 +1,54 @@
+// [temp.variadic]/5: a pack is expanded by the innermost expansion around it.
+// `sizeof...(v)`, `(v + ...)` and `v...[0]` take the whole of `v` where they
+// stand in the pattern of another expansion of `v`.
+template <int I> constexpr int dg() { return I; }
+int all(auto... a) {
+    int r = 1;
+    ((r = r * 3 + a), ...);
+    return r;
+}
+
+template <class... V> int counts(V... v) {
+    if (all(sizeof...(v) + v...) != all((2 + v)...)) return 50;
+    if (all(sizeof...(V) + V(v)...) != all((2 + v)...)) return 51;
+    if (all(dg<sizeof...(v)>() + v...) != all((2 + v)...)) return 52;
+    if (all((sizeof...(v) > 1 ? 1 : 2) * v...) != all(v...)) return 53;
+    if (all(int(sizeof(char[sizeof...(v)])) + v...) != all((2 + v)...)) return 54;
+    if (all([&] { return sizeof...(v) + v; }()...) != all((2 + v)...)) return 55;
+    if ((0 + ... + (sizeof...(v) * v)) != 18) return 56;
+    int r = 0;
+    ((r += sizeof...(v) * v), ...);
+    if (r != 18) return 57;
+    return 42;
+}
+
+template <class... V> int folds(V... v) {
+    if (all((v + ...) * v...) != all((9 * v)...)) return 60;
+    if (all((... - v) * v...) != all((-1 * v)...)) return 61;
+    if (all((1 + ... + v) * v...) != all((10 * v)...)) return 62;
+    if (all(((V(v) * 2) + ...) + int(sizeof(V))...) != all((v * 0 + 22)...)) return 63;
+    if (((v * (v + ... + sizeof...(v))) + ...) != 99) return 64;
+    if (all(all((v + ...) * v...) + v...) != all((all(36, 45) + v)...)) return 65;
+    if (all([&](auto... w) { return (w + ...) + (v + ...); }(v...) + v...) != all((18 + v)...)) return 66;
+    return 42;
+}
+
+template <class... V> int elements(V... v) {
+    if (all(v...[0] * v...) != all((4 * v)...)) return 70;
+    if (all(v...[sizeof...(v) - 1] + v...) != all((5 + v)...)) return 71;
+    return 42;
+}
+
+template <int... N> int values() {
+    if (all(sizeof...(N) + N...) != all((2 + N)...)) return 80;
+    if (all(dg<sizeof...(N) * N>()...) != all((2 * N)...)) return 81;
+    if (all(dg<(N + ...)>() * N...) != all((9 * N)...)) return 82;
+    return 42;
+}
+
+int main() {
+    if (int r = counts(4, 5); r != 42) return r;
+    if (int r = folds(4, 5); r != 42) return r;
+    if (int r = elements(4, 5); r != 42) return r;
+    return values<4, 5>();
+}
