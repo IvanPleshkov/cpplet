@@ -11578,6 +11578,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // reference) is a pointer, and so is the closure member that
         // copies or refers to it — as `bind_capture_types` types the
         // primary closure's field.
+        const NodePtr by_decltype = src_is_entity_type ? declared_by_decltype(*src_type, src_decl_real, st, true) : nullptr;
+        if (by_decltype) src_type = by_decltype.get();
         NodePtr param_ptr_t;
         if (src_is_entity_type && src_decl_real && src_decl_real->ast_node
             && src_decl_real->ast_node->kind == NodeKind::ParamDecl) {

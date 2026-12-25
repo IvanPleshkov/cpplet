@@ -87,6 +87,12 @@ int resolve_capture_auto_types(SymbolTable& st, Node& root);
 // `entity` is that variable, or the member of an enclosing closure for it.
 void note_captured_as(Node& field, const Node& declared, const Declaration* entity);
 
+// The type of the variable `entity` declared `decltype(e) y`, asked where that is written: a
+// member that keeps `decltype(e)` reads it in the closure, where `int& r` is a member, too, and
+// a copy of `y` was a reference. Null for another type and when not known yet; `calls`: `e` may
+// hold a call, which is to be resolved by now.
+std::unique_ptr<Node> declared_by_decltype(const Node& type, const Declaration* entity, SymbolTable& st, bool calls);
+
 // #870 — the closure `operator()` body rewrite of `resolve_for_lambda`
 // (static members → `Cls::m` when `qualify_statics`; with a this-capture
 // `m` / `this` / `this->m` → through the `__this` field), exported so the

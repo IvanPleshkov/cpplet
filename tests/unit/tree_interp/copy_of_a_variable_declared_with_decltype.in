@@ -1,0 +1,73 @@
+// [expr.prim.lambda.capture]/10: a copy of a variable of type `int&` is an
+// `int`, however the type is written; and `decltype(n)` names the `n` around
+// the lambda, not the `int& n` that a closure around holds.
+template <class A, class B> constexpr bool Is = false;
+template <class A> constexpr bool Is<A, A> = true;
+struct N { int k; };
+int global = 3;
+int& refers(int) { return global; }
+
+template <class T> struct C {
+    T m = 5;
+    int nested() {
+        int a = 3;
+        decltype(a) b = 4;
+        return [&]() { return [=](const char*) { return b; }("") * 10 + a; }();
+    }
+    int typed() {
+        int a = 3;
+        decltype(a) b = 4;
+        return [&]() { return [=] { decltype(a) x = b; return Is<decltype(x), int> && Is<decltype(b), int> ? x : 0; }() + a; }();
+    }
+    int reference() {
+        int a = 3;
+        decltype((a)) b = a;
+        auto copy = [=] { return b; };
+        [&] { b = 7; }();
+        return copy() * 10 + a;
+    }
+    int called() {
+        int a = 3;
+        decltype(refers(1)) b = a;
+        auto copy = [b] { return b; };
+        a = 8;
+        return copy() * 10 + b;
+    }
+    int z = [this] { return m + 1; }();
+};
+
+int plain() {
+    int v[2] = {3, 4};
+    N n{5};
+    N* p = &n;
+    decltype(v[0]) a = v[1];
+    decltype((p->k)) b = n.k;
+    decltype(*p) c = n;
+    decltype(p->k) d = 6;
+    auto copy = [=] { return a * 1000 + b * 100 + c.k * 10 + d; };
+    v[1] = n.k = 9;
+    return copy() == 4556 && a == 9 && b == 9 && c.k == 9;
+}
+template <class T> int parameter(T t) {
+    decltype(t) a = t;
+    decltype((t)) b = t;
+    auto copy = [=] { return a * 10 + b; };
+    t = 9;
+    return copy() * 10 + b;
+}
+int kinds() {
+    int a = 3;
+    decltype((a)) b = a;
+    return [&] { return Is<decltype(b), int&> ? 1 : 0; }() + [=] { return Is<decltype(b), int&> ? 2 : 0; }();
+}
+
+int main() {
+    if (C<int>().nested() != 43 || C<char>().z != 6) return 50;
+    if (C<int>().typed() != 7) return 51;
+    if (C<int>().reference() != 37) return 52;
+    if (C<int>().called() != 38) return 53;
+    if (!plain()) return 54;
+    if (parameter(3) != 339) return 55;
+    if (kinds() != 3) return 56;
+    return 42;
+}

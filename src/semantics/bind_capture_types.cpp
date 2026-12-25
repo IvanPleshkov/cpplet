@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/desugar_range_for.h"
@@ -1180,6 +1181,29 @@ void collect_param_names(const Node& le,
 }
 
 }  // namespace
+
+// See bind_capture_types.h.
+NodePtr declared_by_decltype(const Node& type, const Declaration* entity, SymbolTable& st, bool calls) {
+    if (type.kind != NodeKind::DecltypeExpr || type.children.size() != 1 || !type.children[0]
+        || ast_helpers::is_decltype_auto(type) || !entity || !entity->owning_scope) return nullptr;
+    const std::function<bool(const Node&)> only_names = [&](const Node& n) {
+        switch (n.kind) {
+            case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::ParenExpr:
+            case NodeKind::SubscriptExpr: case NodeKind::MemberAccess: case NodeKind::UnaryOp:
+            case NodeKind::IntegerLit:
+                return std::all_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return !c || only_names(*c); });
+            default:
+                return false;
+        }
+    };
+    if (!calls && !only_names(*type.children[0])) return nullptr;
+    NodePtr named = infer_decltype_type(type, st, entity->owning_scope);
+    const std::function<bool(const Node&)> open = [&](const Node& n) {
+        return n.kind == NodeKind::DecltypeExpr || is_auto_builtin(n)
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && open(*c); });
+    };
+    return !named || open(*named) || tree_has_dependent_name_ref(*named) ? nullptr : std::move(named);
+}
 
 // See bind_capture_types.h.
 void note_captured_as(Node& field, const Node& declared, const Declaration* entity) {
@@ -2428,6 +2452,8 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         // destroyed) and `[&r]` a `ReferenceType(ReferenceType(T))`
         // field. Peel the outer reference once so both shapes are
         // built from the referent type. #395.
+        const NodePtr by_decltype = declared_by_decltype(*outer_t, outer_d, st, false);
+        if (by_decltype) outer_t = by_decltype.get();
         note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
             && !outer_t->children.empty() && outer_t->children[0]) {
@@ -3153,6 +3179,8 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so
         // a captured reference contributes its REFERENT type.
+        const NodePtr by_decltype = declared_by_decltype(*outer_t, outer_d, st, false);
+        if (by_decltype) outer_t = by_decltype.get();
         note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
             && !outer_t->children.empty() && outer_t->children[0]) {
