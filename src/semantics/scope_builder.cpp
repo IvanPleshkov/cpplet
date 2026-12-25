@@ -21,7 +21,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <functional>
 #include <iostream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace {
@@ -4862,6 +4865,53 @@ bool template_parameter_lists_match(const Node& old, const Node& fresh,
     return true;
 }
 
+// `template <class A> struct S<A>` of `template <class X, class Y = A> struct S`:
+// the default completes the argument list of the specialization, and its `A` is
+// another one. The parameter gets a name that no source can spell.
+void rename_parameters_named_in_defaults(const Node& td, const Node& primary, Scope& params) {
+    std::unordered_set<std::string_view> in_defaults;
+    std::function<void(const Node&)> names = [&](const Node& n) {
+        if (n.kind == NodeKind::NameRef) in_defaults.insert(n.text);
+        for (const auto& c : n.children)
+            if (c) names(*c);
+    };
+    const auto parameters = [](const Node& t) -> const ChildList& { return t.children[0]->children; };
+    for (const auto& p : parameters(primary))
+        if (const Node* value = p ? ast_helpers::template_param_default(*p) : nullptr) names(*value);
+    for (const auto& p : parameters(primary))
+        if (const Node* own = p ? ast_helpers::template_param_name_node(*p) : nullptr)
+            in_defaults.erase(own->text);
+    static std::deque<std::string> storage;   // `Node::text` is a string_view
+    std::unordered_map<std::string_view, std::string_view> renamed;
+    for (const auto& p : parameters(td)) {
+        const Node* own = p ? ast_helpers::template_param_name_node(*p) : nullptr;
+        if (!own || !in_defaults.count(own->text)) continue;
+        storage.push_back("\x01" + std::string(own->text));
+        renamed[own->text] = storage.back();
+    }
+    if (renamed.empty()) return;
+    std::function<void(Node&, bool)> rename = [&](Node& n, bool of_member) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            Node* c = n.children[i].get();
+            if (!c) continue;
+            // The name of a member is looked up in its class: `m.A`, `M::template A<int>`.
+            const bool member = i == 0 ? n.kind == NodeKind::DesignatedInit || (of_member && n.kind == NodeKind::TemplateId)
+                                       : n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess;
+            const auto it = c->kind == NodeKind::NameRef && !member ? renamed.find(c->text) : renamed.end();
+            if (it != renamed.end()) c->text = it->second;
+            else rename(*c, member);
+        }
+    };
+    rename(const_cast<Node&>(td), false);
+    for (const auto& [from, to] : renamed) {
+        auto at = params.by_name.find(from);
+        if (at == params.by_name.end()) continue;
+        for (Declaration* d : at->second) d->name = to;
+        params.by_name[to] = std::move(at->second);
+        params.by_name.erase(from);
+    }
+}
+
 void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     if (td.children.size() < 2) return;
 
@@ -5314,6 +5364,8 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            if (primary && inner_decl.kind != NodeKind::FuncDef && inner_decl.kind != NodeKind::FuncDecl)
+                rename_parameters_named_in_defaults(td, *primary->template_decl_node, *tparam_scope);
             // #3165 — a qualified class head placed in its owner but
             // naming no primary found there is in no
             // `specializations_of` list: keep the #2150 r3 record, so a

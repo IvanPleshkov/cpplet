@@ -1,0 +1,48 @@
+// `A` of the default argument `class Y = A` is the struct, also where it completes
+// `template <class A> struct S<A>`, whose own `A` is a parameter ([temp.spec.partial.match]/2).
+struct A { int n = 3; };
+struct M {
+    int A;
+    template <class T> int B() { return sizeof(T); }
+    template <class T> struct Of { static constexpr int A = sizeof(T); };
+};
+
+template <class X, class Y = A> struct S { static constexpr int v = 1; };
+template <class A> struct S<A> {
+    A a;
+    using t = A;
+    static constexpr int v = 2 + sizeof(A);
+    S(A x) : a(x) {}
+    template <class B, class C = A> static int g(B) { return sizeof(B) * 10 + sizeof(C); }
+    int f() {
+        auto next = [](A x) { return x + 1; };
+        M m{.A = 5};
+        M* p = &m;
+        return next(a) * 100 + m.A * 10 + p->A + p->template B<A>() + M::Of<A>::A;
+    }
+};
+template <class A, class B> struct S<A(B)> { static constexpr int v = 20 + sizeof(A) * 2 + sizeof(B); };
+template <class A> S(A) -> S<A>;
+
+template <class O> struct Q {
+    using A = O;
+    template <class X, class Y = A> struct S { int f(); };
+    template <class A> struct S<A> { int f() { return 2 + sizeof(A); } };
+};
+template <class O> template <class X, class Y> int Q<O>::S<X, Y>::f() { return 1; }
+
+constexpr int N = 3;
+template <int X, int Y = N> constexpr int V = 1;
+template <int N> constexpr int V<N> = 2 + N;
+
+int main() {
+    if (S<short>::v != 4 || S<short, short>::v != 1 || S<short, A>::v != 4) return 50;
+    S<short> s(4);
+    if (s.f() != 559 || s.g('a') != 12 || sizeof(S<short>::t) != 2) return 51;
+    if (S<short(char)>::v != 25 || S<short(char), char>::v != 1) return 52;
+    S d('a');
+    if (d.v != 3) return 53;
+    if (Q<int>::S<char>().f() != 3 || Q<int>::S<char, char>().f() != 1) return 54;
+    if (V<7> != 9 || V<7, 7> != 1 || V<7, 3> != 9) return 55;
+    return 42;
+}
