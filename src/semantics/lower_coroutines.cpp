@@ -2879,7 +2879,7 @@ bool is_constant_expression_place(const Node& n, std::size_t i) {
         case NodeKind::ArrayType:
             return i == 1;
         case NodeKind::CaseLabel:
-            return i == 0;
+            return true;
         case NodeKind::IfStmt:
             return i == 0 && n.keyword_id == KeywordId::Constexpr;
         default:
@@ -2985,8 +2985,7 @@ void collect_constants_kept_local(Scope* search_root, Node& n, bool in_block, bo
         keep_constants_named_in(n, false);
         constant = true;
     }
-    if (n.kind == NodeKind::CaseLabel && !n.children.empty() && n.children[0])
-        keep_constants_named_in(*n.children[0], false);
+    if (n.kind == NodeKind::CaseLabel) keep_constants_named_in(n, false);
     if (n.kind == NodeKind::RequiresExpr) keep_constants_named_in(n, false);
     if (constant && is_capturing_lambda(n)) keep_constants_named_in(n, true);
     for (std::size_t i = 0; i < n.children.size(); ++i)

@@ -1,0 +1,13 @@
+// A value of two labels ([stmt.switch]/2), one of them the GNU range `case A ... B:`.
+int f(int q) {
+    switch (q) {
+    case 1 ... 5: return 1;
+    case 5 ... 7: return 2;
+    case 8: return 3;
+    case 3: return 4;
+    case 0 ... 9: return 5;
+    case 7 ... 6: return 6;
+    }
+    return 0;
+}
+int main() { return f(1); }

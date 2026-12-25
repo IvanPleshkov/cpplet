@@ -190,7 +190,7 @@ enum class NodeKind {
                      // mirrors `RangeForStmt`'s.
     DoStmt,        // do body while (cond) ; — 2 children
     SwitchStmt,    // switch (cond) body — 2 children
-    CaseLabel,     // case <Expr> : — single Expr child
+    CaseLabel,     // case <Expr> : — one Expr child, or the two ends of `case 4 ... 6:`
     DefaultLabel,  // default :
     BreakStmt,
     ContinueStmt,

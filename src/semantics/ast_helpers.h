@@ -222,8 +222,8 @@ inline bool requires_constant(const Node& n, std::size_t i) {
     switch (n.kind) {
         case NodeKind::TemplateArgList: return true;
         case NodeKind::ArrayType: return i == 1;
-        case NodeKind::StaticAssertDecl:
-        case NodeKind::CaseLabel: return i == 0;
+        case NodeKind::StaticAssertDecl: return i == 0;
+        case NodeKind::CaseLabel: return true;
         case NodeKind::IfStmt: return i == 0 && n.keyword_id == KeywordId::Constexpr;
         case NodeKind::DeclModifierList:
             if (i + 1 != n.children.size() || !n.children[i] || n.children[i]->kind != NodeKind::VarDecl)

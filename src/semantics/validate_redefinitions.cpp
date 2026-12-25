@@ -16,8 +16,11 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -426,15 +429,21 @@ struct Checker {
     // Collect the labels belonging to *this* switch. A nested switch owns
     // its own labels, so its subtree is not descended into.
     void collect_labels(Node& n, Scope* outer,
-                        std::unordered_map<std::int64_t, bool>& seen,
+                        std::map<std::int64_t, std::int64_t>& seen,
                         const Node** default_label) {
         Scope* inner = scope_in(n, outer);
         if (n.kind == NodeKind::CaseLabel) {
-            ConstVal v = const_value(child_at(n, 0), inner);
-            if (v.known && !seen.emplace(v.value, true).second) {
+            const ConstVal v = const_value(child_at(n, 0), inner);
+            const ConstVal to = n.children.size() > 1 ? const_value(child_at(n, 1), inner) : v;
+            if (!v.known || !to.known || to.value < v.value) return;
+            // `seen` maps the first value of a label to its last one; no two overlap.
+            const auto after = seen.upper_bound(to.value);
+            if (after != seen.begin() && std::prev(after)->second >= v.value) {
                 diag.error(loc_of(n), "duplicate case value '"
-                                          + std::to_string(v.value) + "'");
+                                          + std::to_string(std::max(v.value, std::prev(after)->first)) + "'");
+                return;
             }
+            seen.emplace(v.value, to.value);
             return;
         }
         if (n.kind == NodeKind::DefaultLabel) {
@@ -456,7 +465,7 @@ struct Checker {
     void check_switch(Node& n, Scope* outer) {
         Node* body = n.children.size() >= 2 ? n.children[1].get() : nullptr;
         if (!body) return;
-        std::unordered_map<std::int64_t, bool> seen;
+        std::map<std::int64_t, std::int64_t> seen;   // the ranges of the labels
         const Node* default_label = nullptr;
         Scope* inner = scope_in(n, outer);
         collect_labels(*body, inner, seen, &default_label);

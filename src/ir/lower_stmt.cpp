@@ -1946,32 +1946,38 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     for (const auto& entry : dispatch) {
         const Node* c = entry.first;
         if (c->children.empty() || !c->children[0]) continue;
-        const Node& case_expr = *c->children[0];
-        auto lhs = make_node(IrKind::VarRef, case_expr);
-        lhs->var_ref = subj_var;
-        lhs->type = subj_t;
-        auto cmp = make_node(IrKind::BinaryOp, case_expr);
-        cmp->bin_op = BinOp::Eq;
-        cmp->type = module_->types.bool_t();
-        // #1050 B8 — the switch subject reaches here already
-        // converted to an integral by `contextual_to_integral`.
-        cmp->children.push_back(decay(std::move(lhs), "case subject",
-                                      case_expr));
-        // A `case` constant of a different-category type than the
-        // subject (`case true:` on an int, an enum's underlying int on
-        // a bool) needs the same payload conversion an assignment
-        // would apply, else the interpreter compares an int payload
-        // against a bool one and never matches.
-        // An object of a class is converted to it too ([stmt.switch]/2).
-        IrNodePtr constant = apply_user_conversion(lower_expr(case_expr), subj_t, case_expr,
-                                                   ConvInit::Copy, &case_expr);
-        cmp->children.push_back(promote_integral_if_needed(
-            subj_t, decay(std::move(constant), "case constant", case_expr), case_expr));
-        mark_constant_evaluated(*cmp->children.back());
-        auto ifn = make_node(IrKind::If, *c);
-        ifn->children.push_back(std::move(cmp));
-        ifn->children.push_back(make_goto(entry.second, *c));
-        out->children.push_back(std::move(ifn));
+        // `case A ... B:` (GNU) is two comparisons, `A <= x` and `x <= B`.
+        const bool range = c->children.size() > 1 && c->children[1];
+        IrNodePtr jump = make_goto(entry.second, *c);
+        for (std::size_t end = range ? 2 : 1; end-- > 0;) {
+            const Node& case_expr = *c->children[end];
+            auto lhs = make_node(IrKind::VarRef, case_expr);
+            lhs->var_ref = subj_var;
+            lhs->type = subj_t;
+            auto cmp = make_node(IrKind::BinaryOp, case_expr);
+            cmp->bin_op = !range ? BinOp::Eq : end == 0 ? BinOp::Ge : BinOp::Le;
+            cmp->type = module_->types.bool_t();
+            // #1050 B8 — the switch subject reaches here already
+            // converted to an integral by `contextual_to_integral`.
+            cmp->children.push_back(decay(std::move(lhs), "case subject",
+                                          case_expr));
+            // A `case` constant of a different-category type than the
+            // subject (`case true:` on an int, an enum's underlying int on
+            // a bool) needs the same payload conversion an assignment
+            // would apply, else the interpreter compares an int payload
+            // against a bool one and never matches.
+            // An object of a class is converted to it too ([stmt.switch]/2).
+            IrNodePtr constant = apply_user_conversion(lower_expr(case_expr), subj_t, case_expr,
+                                                       ConvInit::Copy, &case_expr);
+            cmp->children.push_back(promote_integral_if_needed(
+                subj_t, decay(std::move(constant), "case constant", case_expr), case_expr));
+            mark_constant_evaluated(*cmp->children.back());
+            auto ifn = make_node(IrKind::If, *c);
+            ifn->children.push_back(std::move(cmp));
+            ifn->children.push_back(std::move(jump));
+            jump = std::move(ifn);
+        }
+        out->children.push_back(std::move(jump));
     }
     // No case matched: `default:` if there is one, else past the body.
     out->children.push_back(
