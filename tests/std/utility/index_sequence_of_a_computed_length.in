@@ -1,0 +1,39 @@
+// The length of a `make_index_sequence` as programs write it: inherited, summed, of a local
+// alias, a member of the class around. The sequence stayed unexpanded or was empty.
+#include <cstddef>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+template <class S> struct length;
+template <std::size_t... I> struct length<std::index_sequence<I...>> { static constexpr std::size_t value = sizeof...(I); };
+template <class T> inline constexpr std::size_t length_v = length<T>::value;
+
+struct plain { static constexpr int value = 3; };
+struct derived : plain {};
+template <class T> struct count : std::integral_constant<std::size_t, sizeof(T)> {};
+template <class... T> struct total {
+    static constexpr std::size_t size = (std::tuple_size<T>::value + ... + 0);
+    using places = std::make_index_sequence<size>;
+    template <std::size_t... I> static constexpr std::size_t add(std::index_sequence<I...>) { return (I + ... + 0); }
+    static constexpr std::size_t sum() { return add(std::make_index_sequence<size>()); }
+};
+template <class T> std::size_t local(const T&) {
+    using self = count<T>;
+    return length_v<std::make_index_sequence<self::value>>;
+}
+template <class F, class S> struct call;
+template <class F, std::size_t... I> struct call<F, std::index_sequence<I...>> { static constexpr std::size_t n = sizeof...(I); };
+template <class F, class T> using call_of = call<F, std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<T>>>>;
+
+int main() {
+    if (length_v<std::make_index_sequence<derived::value>> != 3) return 50;
+    if (length_v<std::make_index_sequence<count<char[4]>::value + 1>> != 5) return 51;
+    using A = std::tuple<int, char>;
+    using B = std::tuple<long>;
+    if (length_v<total<A, B>::places> != 3 || length_v<total<A, A>::places> != 4 || length_v<total<>::places> != 0) return 52;
+    if (total<A, B>::sum() != 3 || total<A, A>::sum() != 6) return 53;
+    if (local('a') != 1 || local(short(1)) != 2) return 54;
+    if (call_of<int, const A&>::n != 2 || call_of<int, B>::n != 1) return 55;
+    return 42;
+}
