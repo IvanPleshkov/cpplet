@@ -31342,6 +31342,7 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
     out.cls = cls;
     out.found = members.found;
     out.raw.assign(members.found->begin(), members.found->end());
+    drop_members_hidden_by_derived(out.raw, st);
     // A function is no candidate for an object that its object parameter does not take
     // ([over.match.funcs.general]/4): `volatile`, and an rvalue for a `&` one.
     out.receiver_known = member_object_arg(mem, scope, out.receiver, &st);
