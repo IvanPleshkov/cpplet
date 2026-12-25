@@ -1,0 +1,84 @@
+// The functions of an unnamed namespace overload with those of the namespace around it
+// for an unqualified name ([namespace.unnamed]/1, [namespace.udir]/2): the first scope
+// with the name hid the other set. A qualified name with a member of its own in the
+// namespace ([namespace.qual]/2) and argument-dependent lookup ([basic.lookup.argdep]/4)
+// do not look through the using-directive.
+namespace s {
+int f(int a) { return a; }
+namespace { int f(int a, int b) { return a + b; } }
+int two() { return f(40, 2); }
+int one() { return f(42); }
+}
+
+namespace later {
+namespace { int f(int a, int b) { return a + b; } }
+int f(int a) { return a; }
+int two() { return f(40, 2); }
+int one() { return f(42); }
+}
+
+namespace source {
+struct D {};
+bool f(const D* d, bool (*p)(int));
+namespace {
+bool f(const D* d, bool (*p)(int), int& st, bool* w = nullptr) { *w = true; return p(st); }
+bool q(int x) { return x == 1; }
+}
+bool g(const D& d, bool& w) { int st = 1; return f(&d, q, st, &w); }
+}
+
+int better(long) { return 50; }
+namespace { int better(int) { return 42; } }
+
+int outside(int) { return 42; }
+namespace { int outside(long) { return 50; } }
+
+int early(int) { return 42; }
+int use_early() { return early('a'); }
+namespace { int early(char) { return 50; } }
+
+int with_template(int) { return 50; }
+namespace { template <class T> int with_template(T) { return 42; } }
+
+namespace adl {
+struct X {};
+int f(X, int) { return 42; }
+namespace { int f(X, char) { return 50; } }
+}
+
+namespace nested {
+int f(int) { return 50; }
+namespace { inline namespace w { int f(char) { return 42; } } }
+int g() { return f('a'); }
+}
+
+struct A { int g() { return better(1); } };
+
+int pointed(int) { return 50; }
+namespace { int pointed(char) { return 42; } }
+
+struct K { int v; };
+int operator+(K, int) { return 50; }
+namespace { int operator+(K, char) { return 42; } }
+
+int main() {
+    if (s::two() != 42) return 50;
+    if (s::one() != 42) return 51;
+    if (later::two() != 42) return 52;
+    if (later::one() != 42) return 53;
+    if (s::f(42) != 42) return 54;
+    bool written = false;
+    if (!source::g(source::D{}, written) || !written) return 55;
+    if (better(1) != 42) return 56;
+    if (outside(1) != 42) return 57;
+    if (use_early() != 42) return 58;
+    if (with_template('a') != 42) return 59;
+    if (f(adl::X{}, 'a') != 42) return 60;
+    if (nested::g() != 42) return 61;
+    if (A{}.g() != 42) return 62;
+    if (::better(1) != 50) return 63;
+    int (*p)(char) = pointed;
+    if (p('a') != 42) return 64;
+    if (K{1} + 'a' != 42) return 65;
+    return 42;
+}

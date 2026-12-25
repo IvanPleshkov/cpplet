@@ -16450,6 +16450,22 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             LookupResult def_res =
                 lookup_visible_at(st, def_req, callee.tu_order);
             if (!def_res.is_ambiguous && holds(def_res, pin)) {
+                // The arguments may have bound the name in an earlier round; their lookup
+                // ignores using-directives ([basic.lookup.argdep]/4), so it does not see
+                // the unnamed namespace beside the pin.
+                const auto beside_in_unnamed = [&](const Declaration* d) {
+                    for (const Scope* s = d->owning_scope; s && s != pin->owning_scope; s = s->parent)
+                        if (s->is_unnamed_namespace) return true;
+                    return false;
+                };
+                auto& found = def_res.candidates;
+                if (std::any_of(found.begin(), found.end(), beside_in_unnamed)) {
+                    std::vector<const Node*> written;
+                    for (const auto& c : args.children) written.push_back(c.get());
+                    const auto around = associated_entities(written, st, scope, nullptr).namespaces;
+                    if (std::find(around.begin(), around.end(), pin->owning_scope) != around.end())
+                        found.erase(std::remove_if(found.begin(), found.end(), beside_in_unnamed), found.end());
+                }
                 res = std::move(def_res);
             }
         }

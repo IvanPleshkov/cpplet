@@ -1658,10 +1658,12 @@ void collect_from_bases(const Declaration* cls,
 // union in the caller's frame: alias_target_scope can reenter lookup while
 // the caller is iterating it (#387). Unnamed namespaces are using-directive
 // nominees, not part of this direct set; Scope stores them in the same
-// child list for its older first-hit lookup.
+// child list for its older first-hit lookup. For an unqualified name they
+// belong to it: such a nominee is found as if it was declared in `ns`
+// ([namespace.udir]/2), and hides nothing there.
 void append_named_inline_members(const Scope* ns, std::string_view name,
                                  std::vector<Declaration*>& out,
-                                 std::uint32_t tu) {
+                                 std::uint32_t tu, bool unnamed_too = false) {
     auto own = ns->by_name.find(name);
     if (own != ns->by_name.end()) {
         for (Declaration* d : own->second) {
@@ -1671,8 +1673,8 @@ void append_named_inline_members(const Scope* ns, std::string_view name,
         }
     }
     for (const Scope* child : ns->inline_namespace_children) {
-        if (child && !child->is_unnamed_namespace)
-            append_named_inline_members(child, name, out, tu);
+        if (child && (unnamed_too || !child->is_unnamed_namespace))
+            append_named_inline_members(child, name, out, tu, unnamed_too);
     }
 }
 
@@ -2070,12 +2072,12 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;
-        // The members of an inline namespace are found beside the enclosing
-        // namespace's own ([namespace.def]/8).
+        // The members of an inline or an unnamed namespace are found beside the
+        // enclosing namespace's own ([namespace.def]/8, [namespace.unnamed]/1).
         if (direct && !s->inline_namespace_children.empty()
             && scope_pred::is_namespace_like(s)) {
             scratch.inline_members.clear();
-            append_named_inline_members(s, name, scratch.inline_members, tu);
+            append_named_inline_members(s, name, scratch.inline_members, tu, /*unnamed_too=*/true);
             // Only functions overload; a member declared after the use is
             // not there yet.
             auto& all = scratch.inline_members;
