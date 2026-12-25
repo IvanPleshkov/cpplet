@@ -2817,6 +2817,40 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     return fnt;
 }
 
+// The call `a.operator@(b)` that `a @ b`, `@a` or `a@` stands for ([over.match.oper]/3).
+static NodePtr member_operator_call(const Node& e, std::string_view name) {
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = e.start_loc;
+        n->end_loc = e.end_loc;
+        n->tu_index = e.tu_index;
+        n->tu_order = e.tu_order;
+        return n;
+    };
+    if (e.children.empty() || !e.children[0]) return nullptr;
+    NodePtr member = node(NodeKind::NameRef);
+    member->text = name;
+    NodePtr access = node(NodeKind::MemberAccess);
+    access->punct_id = PunctuatorId::Dot;
+    access->children.push_back(deep_copy(*e.children[0]));
+    access->children.push_back(std::move(member));
+    NodePtr args = node(NodeKind::ArgList);
+    for (std::size_t i = 1; i < e.children.size(); ++i) {
+        if (!e.children[i]) return nullptr;
+        args->children.push_back(deep_copy(*e.children[i]));
+    }
+    if (e.kind == NodeKind::PostfixUnaryOp) {
+        NodePtr zero = node(NodeKind::IntegerLit);
+        zero->text = "0";
+        args->children.push_back(std::move(zero));
+    }
+    NodePtr call = node(NodeKind::CallExpr);
+    call->children.push_back(std::move(access));
+    call->children.push_back(std::move(args));
+    return call;
+}
+
 // A non-generic captureless closure has one concrete function-pointer
 // conversion. Unary + and * need that type before auto deduction.
 NodePtr closure_pointer_type(const Node& type, const Node& src,
@@ -7601,6 +7635,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     if (expr.kind != NodeKind::CallExpr
                         && !expr.children.empty()
                         && expr.children[0]) {
+                        // A deduced type is that of the instance's function, which
+                        // the call by name finds: `*it` with `auto& operator*()`.
+                        if (ret && type_contains_auto_anchor(*ret) && callee_decl->owning_scope
+                            && callee_decl->owning_scope->kind == ScopeKind::Class) {
+                            const NodePtr call = member_operator_call(expr, callee_decl->name);
+                            NodePtr named = call ? infer_type(*call, st, scope, registry) : nullptr;
+                            if (named && !type_contains_auto_anchor(*named)) return named;
+                        }
                         if (NodePtr subst = substitute_member_ret(
                                 *callee_decl, *expr.children[0],
                                 *ret, st, scope, registry)) {

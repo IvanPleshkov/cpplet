@@ -4396,6 +4396,7 @@ private:
                                                const Class& owner);
     IrNodePtr lower_member_ptr_access(const Node& n);
 
+    Class* class_of_object_type(const Node* t);
     Function* resolve_unary_op_target(const Node& n);
 
     IrNodePtr lower_unary_op(const Node& n);

@@ -1,0 +1,78 @@
+// The result of an operator of a class template as an operand: a reference behind an alias
+// (`reference operator*() const`, as std::reverse_iterator has), and a deduced return type,
+// whose type is that of the instance's function ([over.match.oper]/3, [dcl.spec.auto]).
+struct P { int* p; int& operator*() const { return *p; } int* operator->() const { return p; } };
+struct K {
+    int k;
+    int operator-() const { return k; }
+    int operator+(int n) const { return k + n; }
+    int operator[](int n) const { return k + n; }
+    int operator()(int n) const { return k + n; }
+};
+int which(const K& v) { return v.k; }
+int which(int) { return -1; }
+
+template <class I> struct Traits;
+template <class T> struct Traits<T*> { using reference = T&; };
+
+template <class I> struct Named {
+    using reference = typename Traits<I>::reference;
+    I c;
+    reference operator*() const { return *c; }
+    reference operator[](int n) const { return c[n]; }
+};
+template <class I> struct Deduced {
+    I c;
+    auto& operator*() const { return *c; }
+    decltype(auto) operator[](int n) const { return c[n]; }
+};
+template <class V> struct Value {
+    V v;
+    auto operator*() const { return K{v}; }
+    auto operator+(int n) const { return K{v + n}; }
+    auto operator[](int n) const { return K{v + n}; }
+    auto operator++() { return K{++v}; }
+    auto operator++(int) { return K{v++}; }
+    decltype(auto) operator!() const { return K{v}; }
+};
+template <class It> int twice(It it) { return **it; }
+
+int main() {
+    int x = 42, y = 7;
+    P a[2] = {{&x}, {&y}};
+
+    Named<P*> n{a};
+    if (**n != 42) return 50;
+    if (*n[1] != 7) return 51;
+    if (*(*n) != 42) return 52;
+    if (twice(n) != 42) return 53;
+    **n = 43;
+    if (x != 43) return 54;
+    static_assert(__is_same(decltype(**n), int&));
+
+    Deduced<P*> d{a};
+    if (**d != 43) return 55;
+    if (*d[1] != 7) return 56;
+    if (twice(d) != 43) return 57;
+    **d = 42;
+    if (x != 42) return 58;
+    static_assert(__is_same(decltype(*d), P&));
+    static_assert(__is_same(decltype(d[0]), P&));
+    static_assert(__is_same(decltype(**d), int&));
+    const auto by_lambda = [&] { return **d; };
+    if (by_lambda() != 42) return 59;
+
+    Value<int> v{10};
+    if (-*v != 10) return 60;
+    if (*v + 1 != 11) return 61;
+    if ((*v)[2] != 12) return 62;
+    if ((*v)(3) != 13) return 63;
+    if (-(v + 4) != 14) return 64;
+    if (-v[5] != 15) return 65;
+    if (-!v != 10) return 66;
+    if (which(*v) != 10) return 67;
+    if (-++v != 11) return 68;
+    if (-v++ != 11) return 69;
+    if (v.v != 12) return 70;
+    return 42;
+}

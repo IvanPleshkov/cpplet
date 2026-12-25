@@ -498,6 +498,22 @@ int Lowerer::semantic_assign_pick(const std::vector<Function*>& cands,
     return 3;
 }
 
+// `t` without references and cv-qualifiers around it, as written: an alias stays.
+static const Node* peel_ref_and_cv(const Node* t) {
+    while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType))
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    return t;
+}
+
+// The class of an object of the type `t`, or of what a reference to it names. The
+// reference may be behind an alias: `*it` is a `reference` of the iterator.
+Class* Lowerer::class_of_object_type(const Node* t) {
+    t = peel_ref_and_cv(t);
+    TypePtr type = t ? lower_type(*t) : TypePtr{};
+    if (type && type->kind == TypeKind::Reference) type = type->pointee;
+    return type && type->kind == TypeKind::Struct ? type->class_def : nullptr;
+}
+
 // Compute the overload-resolved class operator target (member
 // `operator=`, `operator==`, etc) for a BinaryOp node. Returns
 // nullptr when the operator doesn't resolve to a user-defined
@@ -528,16 +544,8 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
         if (n.resolved_decl->owning_scope
             && n.resolved_decl->owning_scope->kind == ScopeKind::Class) {
             NodePtr recv_t = infer_type(*n.children[1], st_, current_scope_);
-            const Node* probe = recv_t.get();
-            while (probe && (probe->kind == NodeKind::ReferenceType
-                             || probe->kind == NodeKind::QualifiedType)) {
-                probe = probe->children.empty() ? nullptr
-                                                : probe->children[0].get();
-            }
-            TypePtr recv_irt = probe ? lower_type(*probe) : TypePtr{};
-            if (recv_irt && recv_irt->kind == TypeKind::Struct
-                && recv_irt->class_def) {
-                return method_cloned_from(recv_irt->class_def,
+            if (Class* recv_cls = class_of_object_type(recv_t.get())) {
+                return method_cloned_from(recv_cls,
                                           n.resolved_decl->name,
                                           *n.resolved_decl->ast_node);
             }
@@ -598,29 +606,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
             // would also emit the LHS's diagnostics twice.
             bool template_chain_shape = false;
             if (recv_t) {
-                const Node* probe = recv_t.get();
-                while (probe
-                       && (probe->kind == NodeKind::ReferenceType
-                            || probe->kind == NodeKind::QualifiedType)) {
-                    if (probe->children.empty()
-                        || !probe->children[0]) {
-                        probe = nullptr;
-                        break;
-                    }
-                    probe = probe->children[0].get();
-                }
-                if (probe) {
-                    TypePtr recv_irt = lower_type(*probe);
-                    recv_cls = (recv_irt
-                        && recv_irt->kind == TypeKind::Struct)
-                            ? recv_irt->class_def : nullptr;
-                    if (!recv_cls
-                        && recv_t->kind == NodeKind::ReferenceType
+                recv_cls = class_of_object_type(recv_t.get());
+                if (!recv_cls && recv_t->kind == NodeKind::ReferenceType) {
+                    const Node* probe = peel_ref_and_cv(recv_t.get());
+                    template_chain_shape = probe
                         && (probe->kind == NodeKind::NameRef
                              || probe->kind == NodeKind::QualifiedName
-                             || probe->kind == NodeKind::TemplateId)) {
-                        template_chain_shape = true;
-                    }
+                             || probe->kind == NodeKind::TemplateId);
                 }
             }
             if (!recv_cls && template_chain_shape) {
@@ -1206,25 +1198,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
             }
             NodePtr recv_t = infer_type(*n.children[0], st_,
                                          current_scope_);
-            Class* lhs_cls = nullptr;
-            if (recv_t) {
-                const Node* probe = recv_t.get();
-                while (probe
-                       && (probe->kind == NodeKind::ReferenceType
-                            || probe->kind == NodeKind::QualifiedType)) {
-                    if (probe->children.empty() || !probe->children[0]) {
-                        probe = nullptr;
-                        break;
-                    }
-                    probe = probe->children[0].get();
-                }
-                if (probe) {
-                    TypePtr recv_irt = lower_type(*probe);
-                    if (recv_irt && recv_irt->kind == TypeKind::Struct) {
-                        lhs_cls = recv_irt->class_def;
-                    }
-                }
-            }
+            Class* lhs_cls = class_of_object_type(recv_t.get());
             if (lhs_cls) {
                 std::string_view fn_name = n.resolved_decl->name;
                 for (Function* fn : module_->functions_named(nullptr, fn_name)) {
@@ -1262,25 +1236,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
             // instance class. CB-40.
             NodePtr recv_t = infer_type(*n.children[0], st_,
                                           current_scope_);
-            Class* recv_cls = nullptr;
-            if (recv_t) {
-                const Node* probe = recv_t.get();
-                while (probe
-                       && (probe->kind == NodeKind::ReferenceType
-                            || probe->kind == NodeKind::QualifiedType)) {
-                    if (probe->children.empty() || !probe->children[0]) {
-                        probe = nullptr;
-                        break;
-                    }
-                    probe = probe->children[0].get();
-                }
-                if (probe) {
-                    TypePtr recv_irt = lower_type(*probe);
-                    recv_cls = (recv_irt
-                        && recv_irt->kind == TypeKind::Struct)
-                            ? recv_irt->class_def : nullptr;
-                }
-            }
+            Class* recv_cls = class_of_object_type(recv_t.get());
             // CB-76 follow-on: `infer_type` may return a
             // ReferenceType wrapping a bare NameRef for the
             // primary template (e.g.
@@ -2482,31 +2438,12 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
         if (!op_name.empty()) {
             NodePtr recv_t = infer_type(*n.children[0], st_,
                                           current_scope_);
-            if (recv_t) {
-                const Node* probe = recv_t.get();
-                while (probe
-                       && (probe->kind == NodeKind::ReferenceType
-                            || probe->kind == NodeKind::QualifiedType)) {
-                    if (probe->children.empty()
-                        || !probe->children[0]) {
-                        probe = nullptr;
-                        break;
-                    }
-                    probe = probe->children[0].get();
-                }
-                if (probe) {
-                    TypePtr recv_irt = lower_type(*probe);
-                    Class* recv_cls = (recv_irt
-                        && recv_irt->kind == TypeKind::Struct)
-                            ? recv_irt->class_def : nullptr;
-                    if (recv_cls) {
-                        bool ambig = false;
-                        target = find_method(recv_cls, op_name, ambig,
-                                              operand_receiver_is_const(n),
-                                              /*call_arg_count=*/0,
-                                              ast_receiver_is_rvalue(*n.children[0]));
-                    }
-                }
+            if (Class* recv_cls = class_of_object_type(recv_t.get())) {
+                bool ambig = false;
+                target = find_method(recv_cls, op_name, ambig,
+                                      operand_receiver_is_const(n),
+                                      /*call_arg_count=*/0,
+                                      ast_receiver_is_rvalue(*n.children[0]));
             }
         }
     }
@@ -2525,28 +2462,13 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
             (n.punct_id == PunctuatorId::PlusPlus) ? "operator++" : "operator--";
         NodePtr recv_t = infer_type(*n.children[0], st_,
                                       current_scope_);
-        const Node* probe = recv_t.get();
-        while (probe
-               && (probe->kind == NodeKind::ReferenceType
-                    || probe->kind == NodeKind::QualifiedType)) {
-            if (probe->children.empty() || !probe->children[0]) {
-                probe = nullptr; break;
-            }
-            probe = probe->children[0].get();
-        }
-        if (probe) {
-            TypePtr recv_irt = lower_type(*probe);
-            Class* recv_cls = (recv_irt
-                && recv_irt->kind == TypeKind::Struct)
-                    ? recv_irt->class_def : nullptr;
-            if (recv_cls) {
-                bool ambig = false;
-                Function* post = find_method(recv_cls, op_name, ambig,
-                                              operand_receiver_is_const(n),
-                                              /*call_arg_count=*/1,
-                                              ast_receiver_is_rvalue(*n.children[0]));
-                if (post) target = post;
-            }
+        if (Class* recv_cls = class_of_object_type(recv_t.get())) {
+            bool ambig = false;
+            Function* post = find_method(recv_cls, op_name, ambig,
+                                          operand_receiver_is_const(n),
+                                          /*call_arg_count=*/1,
+                                          ast_receiver_is_rvalue(*n.children[0]));
+            if (post) target = post;
         }
     }
     if (!target && n.resolved_decl && n.resolved_decl->ast_node) {
@@ -2564,40 +2486,22 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
             // on the operand's instance class via `find_method`.
             NodePtr recv_t = infer_type(*n.children[0], st_,
                                           current_scope_);
-            if (recv_t) {
-                const Node* probe = recv_t.get();
-                while (probe
-                       && (probe->kind == NodeKind::ReferenceType
-                            || probe->kind == NodeKind::QualifiedType)) {
-                    if (probe->children.empty() || !probe->children[0]) {
-                        probe = nullptr;
-                        break;
-                    }
-                    probe = probe->children[0].get();
-                }
-                if (probe) {
-                    TypePtr recv_irt = lower_type(*probe);
-                    Class* recv_cls = (recv_irt
-                        && recv_irt->kind == TypeKind::Struct)
-                            ? recv_irt->class_def : nullptr;
-                    if (recv_cls) {
-                        std::string_view m_name =
-                            n.resolved_decl->name;
-                        bool ambig = false;
-                        // Unary member operator: arity is 0
-                        // (PostfixUnaryOp's dummy `int` param is
-                        // synthetic — the IR call passes just
-                        // `this`).
-                        // #2260: retain the selected primary overload
-                        // when mapping it into the receiver instance.
-                        target = resolve_member_call_target_pinned(n, recv_cls);
-                        if (!target) {
-                            target = find_method(recv_cls, m_name, ambig,
-                                                  operand_receiver_is_const(n),
-                                                  /*call_arg_count=*/0,
-                                                  ast_receiver_is_rvalue(*n.children[0]));
-                        }
-                    }
+            if (Class* recv_cls = class_of_object_type(recv_t.get())) {
+                std::string_view m_name =
+                    n.resolved_decl->name;
+                bool ambig = false;
+                // Unary member operator: arity is 0
+                // (PostfixUnaryOp's dummy `int` param is
+                // synthetic — the IR call passes just
+                // `this`).
+                // #2260: retain the selected primary overload
+                // when mapping it into the receiver instance.
+                target = resolve_member_call_target_pinned(n, recv_cls);
+                if (!target) {
+                    target = find_method(recv_cls, m_name, ambig,
+                                          operand_receiver_is_const(n),
+                                          /*call_arg_count=*/0,
+                                          ast_receiver_is_rvalue(*n.children[0]));
                 }
             }
         }
