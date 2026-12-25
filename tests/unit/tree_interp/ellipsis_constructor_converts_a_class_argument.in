@@ -1,0 +1,50 @@
+// A constructor `P(...)` converts an argument of any class ([over.ics.ellipsis]).
+struct { } a;
+struct { int q = 4; } b;
+struct N { int q = 5; } c;
+struct M { int n; M(...) : n(1) {} };
+struct P { int n; P(int) : n(2) {} P(...) : n(1) {} };
+struct Q { int n; Q(P) : n(3) {} Q(...) : n(1) {} };
+struct K { int n; K(const N&) : n(4) {} K(...) : n(1) {} };
+struct D : N { };
+int m(const M& x) { return x.n; }
+int mv(M x) { return x.n; }
+int p(P x) { return x.n; }
+int pr(P&& x) { return x.n; }
+int k(K x) { return x.n; }
+int q(Q x) { return x.n; }
+P ret() { return c; }
+P retb() { return b; }
+struct H { P x; H() : x(c) {} };
+int main() {
+    if (m(c) != 1) return 50;
+    if (p(c) != 1) return 51;
+    if (p(3) != 2) return 52;
+    if (m(a) != 1) return 53;
+    if (m(b) != 1) return 54;
+    if (mv(a) != 1) return 55;
+    if (p(b) != 1) return 56;
+    if (pr(b) != 1) return 57;
+    if (pr(N{}) != 1) return 58;
+    if (k(c) != 4) return 59;
+    if (k(D{}) != 4) return 60;
+    if (k(b) != 1) return 61;
+    if (ret().n != 1) return 62;
+    if (retb().n != 1) return 63;
+    if (H().x.n != 1) return 64;
+    P x = c;
+    if (x.n != 1) return 65;
+    P y(b);
+    if (y.n != 1) return 66;
+    y = 7;
+    if (y.n != 2) return 67;
+    y = c;
+    if (y.n != 1) return 68;
+    y = 7;
+    y = b;
+    if (y.n != 1) return 69;
+    P z[2] = {c, 3};
+    if (z[0].n != 1 || z[1].n != 2) return 70;
+    if (q(c) != 1) return 71;       // no second user-defined conversion
+    return 42;
+}

@@ -7727,7 +7727,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // loosely enough to hand back e.g. a single-`int` ctor for a struct
     // operand, and running that would be a fresh miscompile rather than
     // the raw pass-through it replaces.
-    if (probe_t->kind == TypeKind::Struct) {
+    if (probe_t->kind == TypeKind::Struct && !ellipsis_arg) {
         TypePtr cp = ctor_param_t;
         if (cp && cp->kind == TypeKind::Reference) cp = cp->pointee;
         // refbind S5 (#2275) — or a BASE of it: `W(const B&)` /
