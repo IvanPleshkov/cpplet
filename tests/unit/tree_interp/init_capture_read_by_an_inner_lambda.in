@@ -1,0 +1,29 @@
+// The inner lambda of a generic one captures an init-capture that holds the
+// result of a call, together with a parameter of the generic lambda.
+// 42 = passed.
+int one(int) { return 3; }
+template <class T> T id(T t) { return t; }
+int pick(int&) { return 1; }
+int pick(const int&) { return 2; }
+template <class F, class... A> int with(F&& f, A... a) { return f(a...); }
+struct P { int x; int y; };
+P make(int a) { return {a, a + 1}; }
+template <class T> int in_template(T t) {
+    int r = [v = one(4)](auto a) { return [=]() { return v + a; }(); }(t);
+    r = r * 10 + with([&, v = pick(r)](auto a) mutable -> int { return [a, v]() -> int { return v + (int)a; }(); }, t);
+    r = r * 10 + with([v = id(t)](auto a) { return [&]() { return v * a; }(); }, t);
+    return r;
+}
+int main() {
+    if ([v = one(4)](auto a) { return [a, v]() { return v + a; }(); }(1) != 4) return 50;
+    if ([v = one(4)](auto a) { return [v, a]() { return v + a; }(); }(1) != 4) return 51;
+    if ([v = one(4)](auto a) { return [&]() { return v + a; }(); }(1) != 4) return 52;
+    if ([v = one(4)](auto a) mutable { [&]() { v += a; }(); return v; }(1) != 4) return 53;
+    if ([p = make(2)](auto a) { return [=]() { return p.x * p.y + a; }(); }(1) != 7) return 54;
+    if ([v = one(4)](auto a) { return [=]() { return (int)sizeof(v) + pick(v) + a; }(); }(1) != 7) return 55;
+    if ([v = one(4)](auto a) { return [=]() mutable { return pick(v) + a; }(); }(1) != 2) return 56;
+    if ([v = one(4)](auto a) { return [=](auto b) { return [=] { return v + a + b; }(); }(2); }(1) != 6) return 57;
+    if (in_template(1) != 421) return 58;
+    if (in_template(2L) != 534) return 59;
+    return 42;
+}
