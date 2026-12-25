@@ -1,0 +1,107 @@
+// [expr.prim.lambda.closure], [basic.lookup.unqual]/8: a name in a lambda is looked up where the
+// lambda is written: in the class `S<int>`, then in its bases, and only then around the class.
+// The closure without a capture was made once for all instances, outside of the class. It names a
+// member as `S::k`, and a specialization has no such name: it read `::k`. Neither has a member of
+// the class around the lambda's class, in an ordinary template too.
+int s = 70; int f() { return 70; } using V = char; enum { E = 70 }; constexpr int k = 70;
+template <class T> T t(T) { return 70; } struct In { int v = 70; }; enum class C { x = 70 }; int m = 70;
+struct Base {
+    int m = 5;
+    static int s;
+    static int f() { return 5; }
+    using V = int;
+    enum { E = 5 };
+    static constexpr int k = 5;
+    template <class T> static T t(T) { return 5; }
+    struct In { int v = 5; };
+    enum class C { x = 5 };
+};
+int Base::s = 5;
+template <class T> struct Of : Base { static constexpr T own = 5; };
+constexpr int own = 70;
+
+template <int I> struct N { static constexpr int n = I; };
+
+template <class T> struct S;
+template <> struct S<int> : Base {
+    int variable() { return [] { return s; }(); }
+    int function() { return [](auto q) { return q + f(); }(0); }
+    int type() { return [&] { return int(sizeof(V)); }(); }
+    int enumerator() { return [=](int q) { return q + E; }(0); }
+    int constant() { return [] { int a[k]; return int(sizeof(a) / sizeof(int)); }(); }
+    int function_template() { return [] { return t(1); }(); }
+    int nested_class() { return [] { return In().v; }(); }
+    int scoped_enumerator() { return [] { return int(C::x); }(); }
+    int nested_lambda() { return [] { return [] { return k; }(); }(); }
+    int in_generic(int z) { return [&](auto q) { return [&] { return q + k; }(); }(z); }
+    int object_member() { return [&] { return m + k; }(); }
+    int argument() { return [] { return N<k>::n + N<E + 1>::n; }(); }
+    int condition() { return [] { static_assert(k == 5); if (E == 5) return 1; return 2; }(); }
+};
+template <class T> struct S<T*> : Of<int> {
+    int variable() { return [] { return s; }(); }
+    int constant() { return [](auto q) { return q + own; }(0); }
+    int type() { return [] { return int(sizeof(V)); }(); }
+    int nested_lambda() { return [] { return [] { return f(); }(); }(); }
+};
+// The primary template: a lambda in a lambda.
+template <class T> struct P : Base {
+    int in_generic(int z) { return [&](auto q) { return [&] { return q + k + E; }(); }(z); }
+    int without_capture() { return [] { return [] { return k + f(); }(); }(); }
+};
+// A class in a class: the names of the class around it, and of its base.
+template <class T> struct O : Base {
+    static constexpr int own = 6;
+    static constexpr int size = sizeof(T);
+    static int g() { return size; }
+    struct Inner {
+        int bound() { return [] { int a[k], b[own]; return int(sizeof(a) + sizeof(b)) / int(sizeof(int)); }(); }
+        int argument() { return [] { return N<k>::n * 10 + N<own>::n; }(); }
+        int value() { return [] { return k * 10 + own; }(); }
+        int call() { return [] { return f() + g(); }(); }
+        int of_argument() { return [] { return N<size>::n; }(); }
+    };
+};
+// A class local to a function of a template has no name outside.
+template <class T> struct L {
+    int run() { struct Local : Base { int run() { return [] { return k * 10 + f(); }(); } }; return Local().run(); }
+};
+// One closure for all instances is enough here: `Q::k` is a name for the constant.
+template <class T> struct Q : Base { int n; Q() : n([] { int a = k; return a; }()) {} };
+template <> struct S<char> { struct Inner : Base { int run() { return [] { return k; }(); } }; };
+
+int main() {
+    S<int> a;
+    if (a.variable() != 5) return 50;
+    if (a.function() != 5) return 51;
+    if (a.type() != 4) return 52;
+    if (a.enumerator() != 5) return 53;
+    if (a.constant() != 5) return 54;
+    if (a.function_template() != 5) return 55;
+    if (a.nested_class() != 5) return 56;
+    if (a.scoped_enumerator() != 5) return 57;
+    if (a.nested_lambda() != 5) return 58;
+    if (a.in_generic(1) != 6) return 59;
+    if (a.object_member() != 10) return 60;
+    S<char*> b;
+    if (b.variable() != 5) return 61;
+    if (b.constant() != 5) return 62;
+    if (b.type() != 4) return 63;
+    if (b.nested_lambda() != 5) return 64;
+    P<int> p;
+    if (p.in_generic(1) != 11) return 65;
+    if (p.without_capture() != 10) return 66;
+    if (S<char>::Inner().run() != 5) return 67;
+    if (a.argument() != 11) return 68;
+    if (a.condition() != 1) return 69;
+    O<char>::Inner i;
+    O<int>::Inner j;
+    if (i.bound() != 11) return 70;
+    if (i.argument() != 56) return 71;
+    if (i.value() != 56) return 72;
+    if (i.call() != 6 || j.call() != 9) return 73;
+    if (i.of_argument() != 1 || j.of_argument() != 4) return 74;
+    if (L<int>().run() != 55) return 75;
+    if (Q<int>().n != 5) return 76;
+    return 42;
+}

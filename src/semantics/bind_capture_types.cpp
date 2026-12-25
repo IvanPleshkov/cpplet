@@ -16,7 +16,9 @@
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -956,8 +958,8 @@ struct MemberAmbiguity {
 bool build_class_path(const Scope* cls,
                         std::vector<std::string_view>& out) {
     std::vector<std::string_view> rev;
-    for (const Scope* s = cls; s && s->kind == ScopeKind::Class;
-         s = s->parent) {
+    const Scope* s = cls;
+    for (; s && s->kind == ScopeKind::Class; s = s->parent) {
         if (!s->ast_node || s->ast_node->kind != NodeKind::ClassDecl
             || s->ast_node->children.empty()
             || !s->ast_node->children[0]) {
@@ -968,6 +970,10 @@ bool build_class_path(const Scope* cls,
         rev.push_back(nm.text);
     }
     if (rev.empty()) return false;
+    // A class local to a function of a template is another one in each instance.
+    if (s && (s->kind == ScopeKind::Block || s->kind == ScopeKind::Function))
+        for (; s; s = s->parent)
+            if (scope_pred::is_template_params(s)) return false;
     out.assign(rev.rbegin(), rev.rend());
     return true;
 }
@@ -2559,6 +2565,58 @@ void collect_site_scope_names(const Scope* site_scope,
 }
 }  // namespace
 
+namespace {
+// Is `name`, read in `from`, a member of a class around that is in a template or is a
+// specialization? The closure that all instances share is outside of these classes, where no
+// path leads to the member.
+bool is_member_in_template(const Scope* from, std::string_view name, SymbolTable& st) {
+    const auto declares = [&](const Scope& cls) {
+        if (cls.find_direct(name)) return true;
+        if (!cls.owning_decl) return false;
+        std::vector<Declaration*> inherited;
+        bool ambiguous = false;
+        inherited_members(cls.owning_decl, name, inherited, ambiguous);
+        return !inherited.empty() || uninstantiated_base_member(st, cls.owning_decl, name) != nullptr;
+    };
+    const auto written = [](const Scope& cls) {        // `D` in `struct D`, `D<int>` in `struct D<int>`
+        const Node* const decl = cls.ast_node;
+        return decl && decl->kind == NodeKind::ClassDecl && !decl->children.empty() ? decl->children[0].get() : nullptr;
+    };
+    const Scope* s = from;
+    for (; s; s = s->parent) {
+        if (s->kind != ScopeKind::Class) {
+            if (s->find_direct(name)) return false;
+            continue;
+        }
+        const Node* own = written(*s);
+        if (own && own->kind == NodeKind::TemplateId && !own->children.empty()) own = own->children[0].get();
+        std::vector<std::string_view> path;
+        if (own && own->text == name) return !build_class_path(s, path);     // `D::k` begins with it
+        if (declares(*s)) break;
+    }
+    for (; s; s = s->parent) {
+        const Node* const cls = s->kind == ScopeKind::Class ? written(*s) : nullptr;
+        if (scope_pred::is_template_params(s) || (cls && cls->kind == NodeKind::TemplateId)) return true;
+    }
+    return false;
+}
+bool names_member_in_template(const Node& n, const Scope* from, SymbolTable& st,
+                              const std::function<bool(const Node&)>& hidden) {
+    if (n.kind == NodeKind::NameRef)         // A type of the signature is pinned already.
+        return !n.is_global_qualified && !n.resolved_decl && !hidden(n) && is_member_in_template(from, n.text, st);
+    if (n.kind == NodeKind::QualifiedName && is_global_qualified_name(n)) return false;
+    // `o.x`, `N::x` and the name that a declaration gives are not looked up here.
+    const std::size_t own = n.kind == NodeKind::MemberAccess || n.kind == NodeKind::QualifiedName
+        || n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl ? 1 : n.children.size();
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* const c = n.children[i].get();
+        if (c && !(c->kind == NodeKind::NameRef && (n.kind == NodeKind::QualifiedName ? i >= own : i == own))
+            && names_member_in_template(*c, from, st, hidden)) return true;
+    }
+    return false;
+}
+}  // namespace
+
 void rewrite_closure_member_refs(const Scope* outer_class_scope,
                                  const Node* params,
                                  const Node& classbody, NodePtr& body,
@@ -2608,6 +2666,13 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         rw.shadowed_refs = &shadowed_refs;
         rw.st = &st;
         rw.rewrite(body);
+    }
+
+    if (qualify_statics) {
+        const auto hidden = [&](const Node& ref) { return shadowed.count(ref.text) || shadowed_refs.count(&ref); };
+        const Node* const op = find_operator_def(const_cast<Node&>(classbody));
+        if (op && names_member_in_template(*op, outer_class_scope, st, hidden))
+            st.closures_of_instances.insert(std::string(site.text));
     }
 }
 

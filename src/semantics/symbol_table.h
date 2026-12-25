@@ -157,6 +157,9 @@ public:
     // (`struct A : pick<true>::type`): `name_bases_of_instances` does, once the
     // instance exists.
     std::vector<Declaration*> classes_with_unnamed_base;
+    // The lambdas whose body names a member that the one closure of all instances cannot:
+    // each instance makes its own (`bind_capture_types`, `synthesize_pack_capture_closures`).
+    std::unordered_set<std::string> closures_of_instances;
 
     const TuSet* note_tu_declares(Scope* s, std::string_view name,
                                   const Node* node);

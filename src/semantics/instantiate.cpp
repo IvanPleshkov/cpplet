@@ -10156,6 +10156,9 @@ bool params_name_function_local_class(const Node& le) {
 //       (`collect_enclosing_template_names`) — the primary left it
 //       unresolved (an NSDMI initializer of a class template with a
 //       user-declared constructor), the instance will not.
+// (4) The names of a member that no path from outside of the class
+// leads to are found by `bind_capture_types`, before a constant is
+// replaced by its value: `SymbolTable::closures_of_instances`.
 // A lambda that names only its own parameters/locals, namespace-scope
 // entities and builtins keeps the ONE shared closure (no per-instance
 // copies — the independent case stays one class, by design).
@@ -12073,7 +12076,10 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                     && n.children[0]->children.empty()
                     && !n.text.empty()
                     && synthesis_can_rebuild(n)) {
-                    if (const Node* primary =
+                    if (st.closures_of_instances.count(std::string(n.text))) {
+                        own_closure = true;
+                        sig_only = true;
+                    } else if (const Node* primary =
                             find_primary_lambda(*pattern, n.text)) {
                         if (!pattern_nodes_built) {
                             collect_subtree_nodes(*pattern,
