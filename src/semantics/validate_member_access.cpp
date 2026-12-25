@@ -959,6 +959,8 @@ bool may_be_a_friend(const Node& cls, const Scope* from) {
                 // `friend X;` is no declaration to the parser: the tokens stand in the class body.
                 const Node* const who = child_at(*body, i + 1);
                 const Node* const end = child_at(*body, i + 2);
+                // `friend T;` is ignored where T is `int` or a pointer ([class.friend]/3).
+                if (who && (who->kind == NodeKind::BuiltinType || who->kind == NodeKind::PointerType)) continue;
                 if (!who || (who->kind != NodeKind::TemplateId && !who->resolved_decl)
                     || !end || end->kind != NodeKind::TokenPunct || end->punct_id != PunctuatorId::Semicolon
                     || may_name_one(who)) return true;

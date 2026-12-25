@@ -1,0 +1,30 @@
+// [class.friend]/3: `friend T;` is ignored where T is no class. It named nobody, and was read
+// as a friend that may be anyone: the private move constructor of a member was called.
+template <class T> class W {
+    int by = 0;
+    W(W&&) : by(2) {}
+    friend T;
+public:
+    W() {}
+    W(const W&) : by(1) {}
+    int constructed_by() const { return by; }
+};
+struct K;
+struct OfInt { W<int> w; };
+struct OfPointer { W<K*> w; };
+struct OfK { W<K> w; };
+struct K { W<K> w; };                        // the friend
+
+template <class X> int moved() {
+    X a;
+    X b(static_cast<X&&>(a));
+    return b.w.constructed_by();
+}
+
+int main() {
+    if (moved<OfInt>() != 1) return 50;
+    if (moved<OfK>() != 1) return 51;
+    if (moved<K>() != 2) return 52;
+    if (moved<OfPointer>() != 1) return 53;
+    return 42;
+}
