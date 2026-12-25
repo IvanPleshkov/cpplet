@@ -49,6 +49,7 @@
 #include "semantics/validate_designated_inits.h"
 #include "semantics/validate_fallthrough.h"
 #include "semantics/validate_member_access.h"
+#include "semantics/validate_member_types.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_out_of_line_defs.h"
 #include "semantics/validate_pointer_init.h"
@@ -2072,6 +2073,7 @@ int Compiler::run_pipeline(Stage stop) {
         if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
     }
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
+    STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
     if (diagnostics_.has_errors()) {

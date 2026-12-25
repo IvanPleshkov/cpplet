@@ -1,0 +1,53 @@
+// [class.qual], [temp.res.general]/4: `C::m` in the place of a type, where the class `C` has no
+// member `m`, or one that is no type. g++ and clang++ reject every line that has a comment.
+struct S {
+    int a;
+    static int var;
+    static int f();
+    enum E { e1 };
+    struct In {};
+    template <class U> struct R {};
+};
+template <class T> struct Str { static int f(); };
+template <class T> struct Derived : Str<T> { T t; };
+using str = Str<char>;
+typedef int I;
+struct Other { using nope = int; using zip = int; using zap = int; using zup = int; template <class U> struct Q {}; };
+
+using A1 = S::nope;                          // no such member
+using A2 = const S::nope*;                   // …
+typedef S::In::nope A3;                      // … of a nested class
+using A4 = Str<char>::nope;                  // … of an instance
+using A5 = str::nope;                        // … through an alias
+using A6 = Derived<char>::nope;              // … nor in the base
+using A7 = I::nope;                          // no class at all
+using A8 = S::var;                           // a variable
+using A9 = Str<int>::f;                      // a function
+using B1 = S::e1;                            // an enumerator
+using B2 = int (*)(S::In, S::nope);          // a parameter
+using B3 = S::Q<int>*;                       // no such template
+using B4 = S::R<int>::nope;                  // nothing in its class
+
+S::nope g1();                                // the type of a function
+int g2(int, const S::nope&);                 // of a parameter
+
+template <class T> struct Box { T* p; };
+template <class T> struct Uses {
+    using x = typename T::nope;              // in Uses<S>: an object of it is made
+    typename T::zip* p;                      // …
+    T::zap f(typename T::zup);               // …
+    void unused() { typename T::never n; }   // no error: the function is not used
+    template <class U> void m(typename U::never);
+};
+template <class T> struct Holds { using x = typename T::nope; };   // in Holds<int>
+
+int main() {
+    using R = S::nope;                       // in a function
+    S::nope* p = nullptr;                    // of a variable
+    Box<S::nope*> b;                         // an argument
+    auto q = new S::nope;                    // of an object
+    Uses<S> u;
+    Holds<int> h;
+    Holds<long>* only_named = nullptr;       // no error: nothing needs the class
+    return 0;
+}
