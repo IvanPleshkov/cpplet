@@ -1,0 +1,33 @@
+// A call of an object without a viable `operator()` goes through a conversion function to a
+// pointer or a reference to function ([over.call.object]/2): `noexcept` asks the conversion
+// function and the type of the function.
+int answer(int i) noexcept { return i; }
+using Quiet = int (*)(int) noexcept;
+using May = int (*)(int);
+using Reference = int (&)(int) noexcept;
+
+struct Both { operator Quiet() const noexcept { return answer; } };
+struct Conversion { operator Quiet() const { return answer; } };
+struct Function { operator May() const noexcept { return answer; } };
+struct Refers { operator Reference() const noexcept { return answer; } };
+struct RefersLoud { operator Reference() const { return answer; } };
+struct Beside {
+    operator Quiet() const { return answer; }
+    int operator()(char*) const noexcept { return 5; }
+};
+struct Derived : Conversion {};
+template <class T> struct Of { operator Quiet() const noexcept(sizeof(T) == 4) { return answer; } };
+template <class T> concept Calls = requires (T t) { { t(1) } noexcept; };
+
+int main() {
+    Both b;
+    Conversion c;
+    if (!noexcept(b(1)) || !noexcept(Both()(1)) || noexcept(c(1)) || noexcept(Conversion()(1))) return 50;
+    if (noexcept(Function()(1))) return 51;
+    if (!noexcept(Refers()(1)) || noexcept(RefersLoud()(1))) return 52;
+    if (!noexcept(Beside()(static_cast<char*>(nullptr))) || noexcept(Beside()(1))) return 53;
+    if (noexcept(Derived()(1)) || !noexcept(Of<int>()(1)) || noexcept(Of<char>()(1))) return 54;
+    if (!Calls<Both> || Calls<Conversion> || Calls<Function>) return 55;
+    if (b(3) + c(4) + Function()(5) + Refers()(6) + Beside()(7) != 25) return 56;
+    return 42;
+}

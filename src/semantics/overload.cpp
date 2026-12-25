@@ -35760,7 +35760,24 @@ static bool call_operator_proven_throwing(const Node& object, const Node& type, 
         of = std::move(ref);
     }
     const CallOperatorPick pick = pick_call_operator_of_type(*of, {}, st, scope, "operator()", &given);
-    return pick.kind == CallOperatorPick::Winner && !pick.nothrow && !pick.nothrow_undecided;
+    if (pick.kind == CallOperatorPick::Winner) return !pick.nothrow && !pick.nothrow_undecided;
+    // `object.f()(args)`: the conversion function, the function it leads to, and the arguments.
+    const Declaration* const f = conversion_for_object_call(object, args, st, scope, registry);
+    if (!f || !f->ast_node || f->ast_node->children.empty()) return false;
+    if (declared_throwing(*f, st, nullptr)) return true;
+    const Node* const to = f->ast_node->children[0].get();
+    const Node* const function = to ? w73_over_over::target_function_type(
+        peel_type_alias_chain(&strip_cv_ref(*to), st, f->owning_scope, registry), st, f->owning_scope, registry) : nullptr;
+    if (!function) return false;
+    if (!function->is_noexcept && !semantics::exception_spec_of(*function)) return true;
+    if (function->children.size() < 2 || !function->children[1]) return false;
+    const auto& params = function->children[1]->children;
+    for (std::size_t i = 0; i < given.size() && i < params.size(); ++i) {
+        const Node* const p = params[i] && params[i]->kind == NodeKind::ParamDecl && !params[i]->children.empty()
+            ? params[i]->children[0].get() : params[i].get();
+        if (p && initialization_nothrow(*p, f->owning_scope, {given[i]}, st, scope, true) == false) return true;
+    }
+    return false;
 }
 
 bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
