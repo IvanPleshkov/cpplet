@@ -2421,8 +2421,11 @@ static const Declaration* captured_from(SymbolTable& st, const Declaration& d, s
 // later. Where a constant is required, naming the copy in the closure is right
 // for none of these.
 bool const_with_initializer(const Declaration& d) {
-    const Node* v = d.ast_node;
-    if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[0] || !v->children[2]) return false;
+    return d.ast_node && const_with_initializer(*d.ast_node);
+}
+bool const_with_initializer(const Node& var) {
+    const Node* const v = &var;
+    if (v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[0] || !v->children[2]) return false;
     bool is_const = false;
     for (const Node* t = v->children[0].get(); t && t->kind == NodeKind::QualifiedType;
          t = t->children.empty() ? nullptr : t->children[0].get()) {

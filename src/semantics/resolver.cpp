@@ -1952,6 +1952,30 @@ const Declaration* local_around_closure_in_template(SymbolTable& st, LookupReque
     return unevaluated || across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
 }
 
+// `const int n = k * 2;` in a lambda, over a constant `k` around it: `n` is a constant too
+// ([expr.const]), and its initializer reads `k` itself, as that of a `constexpr` variable
+// does. The copy of `k` in the closure has no value that a fold could read.
+void name_constants_in_initializer(SymbolTable& st, Node& var, const Scope* here) {
+    if (!const_with_initializer(var)) return;
+    const Node* const type = ast_helpers::peel_cv(
+        peel_type_alias_chain(ast_helpers::peel_cv(var.children[0].get()), st, here, st.instance_registry()));
+    if (!type || type->kind != NodeKind::BuiltinType) return;
+    std::vector<std::pair<Node*, const Declaration*>> names;
+    const std::function<bool(Node&)> reads_values = [&](Node& n) {
+        if (n.kind == NodeKind::CallExpr || n.kind == NodeKind::LambdaExpr
+            || (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp)) return false;
+        if (n.kind == NodeKind::NameRef && n.resolved_decl)
+            if (const Declaration* const k = constant_behind_capture(st, *n.resolved_decl, n.tu_order))
+                names.emplace_back(&n, k);
+        return std::all_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return !c || reads_values(*c); });
+    };
+    if (!reads_values(*var.children[2]) || names.empty()) return;
+    for (auto& [name, k] : names) std::swap(name->resolved_decl, k);
+    if (semantics::nttp_value(*var.children[2], st.target_info())) return;
+    for (auto& [name, k] : names) std::swap(name->resolved_decl, k);
+}
+
 // `cls::name`, a path `cls` written out.
 NodePtr member_of_class(NodePtr cls, const Node& name) {
     auto out = std::make_unique<Node>();
@@ -2772,6 +2796,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             }
         }
     }
+    if (node.kind == NodeKind::VarDecl) name_constants_in_initializer(st, node, here);
     if (node.kind == NodeKind::CallExpr) pin_overload_in_template_argument(st, node, here);
     // #2729 — [temp.dep.type]/10: `decltype(e)` with a type-dependent
     // `e` is a dependent type. No NameRef under it carries the flag

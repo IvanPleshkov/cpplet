@@ -1,0 +1,58 @@
+// `const int n = k;` in a lambda, over a constant `k` around it: `n` is a constant, whose
+// value a template argument and an array bound read ([expr.const], [basic.def.odr]/5). A
+// `k` that is no constant is the copy or the reference that the closure holds.
+template <int N> struct Iq {
+    static constexpr int m = N;
+    static int f() { return N; }
+    int k = N;
+};
+struct S { int v; };
+int g(int k) { return k; }
+int calls = 0;
+int next() { return ++calls; }
+
+template <class T> int size_twice(T) {
+    const int k = sizeof(T);
+    auto l = [&](auto) { const int n = k; return Iq<n * 2>::f(); };
+    return l(1);
+}
+template <class... T> int count(T...) {
+    const int n = sizeof...(T);
+    return [&](auto) { const int k = n; int a[k + 1]; return int(sizeof(a) / sizeof(int)); }(1);
+}
+
+int main() {
+    const int v = 21;
+    const auto temporary = [&](auto) { const int n = v; return S{Iq<n * 2>::m}.v; };
+    if (temporary(1) != 42) return 50;
+    const auto object = [&](const auto&) { const int n = v; S s(Iq<n * 2>::m); return s.v; };
+    if (object(1) != 42) return 51;
+    const auto argument = [&](int) { const int n = v; return g(Iq<n * 2>::m); };
+    if (argument(1) != 42) return 52;
+    const auto alone = [&](auto) { const int n = v; return g(Iq<n>::m) * 2; };
+    if (alone(1) != 42) return 53;
+    const auto by_copy = [=](auto) { const int n = v; return Iq<n * 2>::f(); };
+    if (by_copy(1) != 42) return 54;
+    const auto by_name = [v](auto) { const int n = v; Iq<n * 2> q; return q.k; };
+    if (by_name(1) != 42) return 55;
+    const auto nested = [&](auto) { const int n = v; return [&](auto) { const int p = n; return Iq<p * 2>::f(); }(1); };
+    if (nested(1) != 42) return 56;
+    if (size_twice('a') != 2) return 57;
+    if (size_twice(1) != 8) return 58;
+    if (count(1, 2) != 3) return 59;
+    if (count() != 1) return 60;
+
+    const int once = next();
+    const auto run_time = [&](auto) { const int n = once; return n * 2; };
+    calls = 7;
+    if (run_time(1) != 2) return 61;
+    int changes = 3;
+    const auto half = [&](auto) { const int n = v * changes; return n; };
+    changes = 2;
+    if (half(1) != 42) return 62;
+    const auto address = [&](auto) { const int* const p = &v; return p; };
+    if (address(1) != &v) return 63;
+    const auto hidden = [v = 4](auto) { const int n = v * 2; return n; };
+    if (hidden(1) != 8) return 64;
+    return 42;
+}

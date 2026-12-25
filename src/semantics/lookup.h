@@ -366,6 +366,7 @@ private:
 // Is `d` a `const` variable with an initializer, whatever its type is written
 // as? Where a constant is required it is one, or the program is ill-formed.
 bool const_with_initializer(const Declaration& d);
+bool const_with_initializer(const Node& var);
 
 // The variable captured by the member `member` of a closure (or by a Capture)
 // when naming it where a constant is required is no odr-use ([basic.def.odr]/5,
