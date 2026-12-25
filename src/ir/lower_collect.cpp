@@ -3216,11 +3216,14 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
     // same route `resolve_class_decl`'s CB-211 base-spec branch
     // takes. Without it the qualified member access lowered to a
     // "qualified member is not a data field" Placeholder.
+    // So does an alias (`d.Base::f()` with `using Base = B;`) and a path that no
+    // pass has resolved (`d.ns::B::f()`).
     if (class_n.kind == NodeKind::TemplateId
         || (class_n.kind == NodeKind::QualifiedName
             && !class_n.children.empty()
             && class_n.children.back()
-            && class_n.children.back()->kind == NodeKind::TemplateId)) {
+            && (!class_decl || class_n.children.back()->kind == NodeKind::TemplateId))
+        || (class_decl && class_decl->ast_node && class_decl->ast_node->kind != NodeKind::ClassDecl)) {
         TypePtr t = lower_type(class_n);
         if (t && t->kind == TypeKind::Struct) return t->class_def;
     }
@@ -3234,7 +3237,23 @@ Class* Lowerer::member_qualifier_class(Class* recv_cls,
         && recv_cls->leaf == qualifier.text) {
         return recv_cls;
     }
-    return class_for_qualifier(qualifier);
+    if (Class* c = class_for_qualifier(qualifier)) return c;
+    // The injected-class-name of a base that is an instance: `d.Q::v` over
+    // `struct D : Q<int>` ([class.pre]/2).
+    if (!recv_cls || qualifier.kind != NodeKind::NameRef || qualifier.is_global_qualified)
+        return nullptr;
+    Class* found = nullptr;
+    std::vector<Class*> bases = recv_cls->bases;
+    for (std::size_t i = 0; i < bases.size(); ++i) {
+        Class* const b = bases[i];
+        if (!b) continue;
+        if (b->leaf.substr(0, b->leaf.find('<')) == qualifier.text) {
+            if (found && found != b) return nullptr;
+            found = b;
+        }
+        bases.insert(bases.end(), b->bases.begin(), b->bases.end());
+    }
+    return found;
 }
 
 Class* Lowerer::out_of_line_owner_class(const Node& def,

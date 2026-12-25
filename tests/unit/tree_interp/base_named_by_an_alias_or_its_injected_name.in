@@ -1,0 +1,41 @@
+// `d.Base::f()` with an alias `Base` of the base class, and `d.Q::f()` with
+// the injected-class-name of a base that is `Q<int>` ([basic.lookup.qual],
+// [class.pre]/2).
+struct B {
+    int x = 40;
+    int g(int n) { return x + n; }
+    template<class T> T f(T n) { return x + n; }
+    virtual int v() { return 1; }
+};
+struct L : B {};
+typedef L Lg;
+namespace ns { using Ln = L; }
+struct D : L {
+    using Base = L;
+    int v() override { return Base::v() + 1; }
+    int a() { return this->Base::g(1); }
+    int b() { return Base::x + this->Base::x; }
+    int c() { return this->Base::f<int>(1) + this->Base::f(2); }
+    int e() { return this->Base::v(); }
+};
+template<class T> struct Q { T k = 9; T get(T n) { return k + n; } };
+struct I : Q<int> {
+    int a() { return this->Q::get(2) + this->Q::k; }
+    int b() { return Q::get(2) + Q::k; }
+};
+template<class T> struct J : Q<T> {
+    int a() { return this->Q<T>::get(2) + J::k + J::Q::k; }
+};
+int main() {
+    D d;
+    D* p = &d;
+    if (d.a() != 41 || d.b() != 80 || d.c() != 83) return 50;
+    if (d.Lg::g(1) != 41 || p->Lg::x != 40 || d.ns::Ln::g(2) != 42) return 51;
+    if (d.v() != 2 || d.e() != 1 || p->Lg::v() != 1 || p->D::Base::v() != 1) return 52;
+    p->Lg::x = 41;
+    if (d.x != 41) return 53;
+    I i;
+    if (i.a() != 20 || i.b() != 20 || i.Q::k != 9 || i.Q::get(1) != 10) return 54;
+    if (J<int>().a() != 29) return 55;
+    return 42;
+}
