@@ -1,0 +1,38 @@
+// `h(x)`, `h + x`, `h[x]`: the best operator function takes the operand by copy-initialization of
+// its parameter ([over.match.oper]/2, [expr.call]/6); a deleted or private conversion, a conversion
+// in two ways and a deleted copy make the expression ill-formed.
+template <class T> T&& dv() noexcept;
+class Private { operator int() const; };
+struct Deleted { operator int() const = delete; };
+struct TwoWays { operator int() const; operator long() const; };
+struct Good { operator int() const { return 5; } };
+struct NoCopy { NoCopy() {} NoCopy(const NoCopy&) = delete; };
+struct NotFromInt { NotFromInt(double) {} NotFromInt(int) = delete; };
+struct FromPointer { template <class T> FromPointer(T*) {} };
+struct Plain {};
+template <class P> struct H {
+    int operator()(P) const { return 1; }
+    int operator+(P) const { return 2; }
+    int operator[](P) const { return 3; }
+};
+struct Two { int operator()(int) const { return 1; } int operator()(const Plain&) const { return 2; } int operator+(int) const; int operator+(NoCopy) const; };
+struct Friend { friend int operator-(Friend, NoCopy) { return 1; } friend int operator-(Friend, int) { return 2; } };
+template <class T, class U> concept Call = requires (T h) { h(dv<U>()); };
+template <class T, class U> concept Plus = requires (T h) { h + dv<U>(); };
+template <class T, class U> concept Index = requires (T h) { h[dv<U>()]; };
+template <class T, class U> concept Minus = requires (T h) { h - dv<U>(); };
+template <class P, class U> concept All = Call<H<P>, U> && Plus<H<P>, U> && Index<H<P>, U>;
+template <class P, class U> concept Some = Call<H<P>, U> || Plus<H<P>, U> || Index<H<P>, U>;
+template <class T> int use(const T& t) requires All<int, const T&> { return H<int>()(t) + (H<int>() + t) + H<int>()[t]; }
+template <class T> int use(const T&) { return -1; }
+
+int main() {
+    if (Some<int, Private> || Some<int, Deleted> || Some<double, TwoWays> || Some<bool, TwoWays>) return 50;
+    if (!All<int, Good> || !All<double, Good> || !All<int, TwoWays> || !All<long, TwoWays>) return 51;
+    if (Some<NoCopy, NoCopy&> || !All<const NoCopy&, NoCopy&> || Some<NotFromInt, int> || !All<NotFromInt, double>) return 52;
+    if (Some<FromPointer, int> || Some<FromPointer, Plain> || Some<FromPointer, Good> || !All<FromPointer, int*>) return 53;
+    if (!Call<Two, Good> || Call<Two, Private> || !Call<Two, Plain> || Plus<Two, NoCopy&> || !Plus<Two, char>) return 54;
+    if (Minus<Friend, NoCopy&> || !Minus<Friend, Good> || Minus<Friend, Deleted>) return 55;
+    if (use(Good()) != 6 || use(Deleted()) != -1 || use(Plain()) != -1 || use('c') != 6) return 56;
+    return 42;
+}

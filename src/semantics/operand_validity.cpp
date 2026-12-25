@@ -1046,12 +1046,17 @@ private:
                 if (list_provably_unconvertible(*args[i], *types[i], st_, scope_, scope_)) return true;
                 continue;
             }
-            const Operand from = operand(*args[i]);
-            const bool closure = from.view.kind == Kind::Class && from.view.named->ast_node
-                && is_closure_class_decl(*from.view.named->ast_node);
-            if (!closure && initialises(*types[i], view(*types[i]), from, /*copy=*/true) == false) return true;
+            if (parameter_refuses(*types[i], scope_, *args[i])) return true;
         }
         return false;
+    }
+
+    // Does copy-initialization make no parameter of the type `type`, written in the scope `at`, from `arg`?
+    bool parameter_refuses(const Node& type, const Scope* at, const Node& arg) {
+        const Operand from = operand(arg);
+        const bool closure = from.view.kind == Kind::Class && from.view.named->ast_node
+            && is_closure_class_decl(*from.view.named->ast_node);
+        return !closure && initialises(type, view(type, at), from, /*copy=*/true) == false;
     }
 
     // `x(a)` for an object `x` ([expr.call]/1, [over.call.object]).
@@ -1100,6 +1105,10 @@ private:
             && closure_converts(*object.view.named);
         const CallOperatorPick pick = pick_call_operator_of_type(converts ? *object.view.core : *object.type, types, st_, scope_);
         if (pick.kind == CallOperatorPick::Undecided && object.view.core->kind == NodeKind::TemplateId) waits_ = true;
+        // The best function may be one whose parameter cannot be made: by a deleted function, or in two ways.
+        if (pick.kind == CallOperatorPick::Winner)
+            for (std::size_t i = 0; i < given.size() && i < pick.params.size(); ++i)
+                if (pick.params[i] && parameter_refuses(*pick.params[i], scope_, *e.children[1]->children[i])) return true;
         return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && !in_class()))
             && operators_read(*object.view.named)
             && std::all_of(pick.conversions.begin(), pick.conversions.end(), [&](const auto& c) {
@@ -1804,6 +1813,19 @@ private:
         OperatorCandidates c = operator_candidates(st_, args, scope_, name, registry_, definition_point_);
         if (!c.complete) return false;
         if (rewritten && name == "operator==") keep_rewrite_targets(c, *args[0], st_, scope_, registry_);
+        // Each one has a parameter that its operand cannot initialize.
+        const auto takes_no_operand = [&](const Declaration* d, std::size_t object) {
+            if (!d || d->is_template || !d->ast_node || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+            const std::vector<const Node*> types = parameter_types(*d);
+            for (std::size_t i = 0; i < types.size() && i + object < args.size(); ++i)
+                if (types[i] && args[i + object]->kind != NodeKind::InitList
+                    && parameter_refuses(*types[i], d->owning_scope, *args[i + object])) return true;
+            return false;
+        };
+        if (c.any()
+            && std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) { return takes_no_operand(d, 1); })
+            && std::all_of(c.non_members.begin(), c.non_members.end(),
+                           [&](const Declaration* d) { return takes_no_operand(d, 0); })) return true;
         // A constructor template of a parameter's class could convert an operand;
         // the ranking does not deduce it from the operand's cv and value category.
         const auto converts_by_template = [&](const Declaration* d) {
