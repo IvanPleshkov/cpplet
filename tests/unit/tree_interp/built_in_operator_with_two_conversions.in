@@ -1,0 +1,40 @@
+// [over.match.oper]/3.3, [over.built]: an operand of a class with several conversion functions is converted for each
+// built-in candidate, and one of the candidates has to be the best.
+template <class T> concept Plus = requires(const T& a) { +a; };
+template <class T> concept Minus = requires(const T& a) { -a; };
+template <class T> concept Complement = requires(const T& a) { ~a; };
+template <class T> concept Star = requires(const T& a) { *a; };
+template <class T, class U> concept Add = requires(const T& a, U b) { a + b; };
+template <class T, class U> concept Sub = requires(const T& a, U b) { a - b; };
+template <class T, class U> concept Mul = requires(const T& a, U b) { a * b; };
+template <class T, class U> concept Index = requires(const T& a, U b) { a[b]; };
+template <class T, class U> concept Equal = requires(const T& a, U b) { a == b; };
+template <class T, class U> concept Less = requires(const T& a, U b) { b < a; };
+template <class T, class U> concept Assign = requires(const T& a, U& b) { b += a; };
+template <class T> concept Zero = requires(const T& a) { a == 0; };
+
+template <class A, class B> struct M { operator A() const; operator B() const; };
+template <class A, class B> struct Uneven { operator A(); operator B() const; };
+template <class A> struct One { operator A() const; };
+struct Derived : M<int, long> {}; struct Hides : One<int> { operator int() const; };
+struct Own { operator int() const; operator long() const; friend int operator+(const Own&, int); int operator-() const; };
+struct B {}; struct D : B {}; enum E { e0 }; using Null = decltype(nullptr);
+template <class T> concept Mutable = requires(T a) { +a; a + 1; };
+
+int main() {
+    if (Plus<M<int, long>> || Minus<M<int, long>> || Complement<M<int, long>> || Plus<M<short, char>> || !Plus<One<int>>) return 50;
+    if (Plus<M<int*, int>> || !Minus<M<int*, int>> || !Star<M<int*, int>> || Star<M<int*, const int*>> || !Star<M<void*, int*>>) return 51;
+    if (Add<M<int, long>, int> || Add<M<int, double>, long> || Mul<M<float, double>, int> || Mul<M<int, unsigned>, int>) return 52;
+    if (Add<M<int*, const char*>, One<int>> || !Index<M<int*, int>, int> || Index<M<int*, const int*>, int>) return 53;
+    if (Sub<M<int*, int>, M<int*, int>> || !Sub<M<void*, int*>, M<void*, int*>>) return 54;
+    if (Equal<M<int, long>, int> || !Equal<M<int*, int>, int> || Equal<M<int*, void*>, Null> || !Equal<M<int*, int>, Null>) return 55;
+    if (!Equal<M<int*, const int*>, int*> || !Equal<M<int*, const int*>, const int*>) return 56;
+    if (!Less<M<B*, D*>, void*> || Less<M<int*, char*>, void*> || !Zero<M<int*, int>> || Zero<M<int*, char*>>) return 57;
+    if (Equal<M<E, long>, int> || !Equal<M<E, long>, E> || Equal<M<int*, E>, M<int*, E>>) return 58;
+    if (Assign<M<int, long>, int> || !Assign<M<int, long>, int*> || Assign<M<int, double>, double>) return 59;
+    if (Plus<Derived> || !Plus<Hides> || !Add<Hides, int>) return 60;
+    if (!Add<Own, int> || !Minus<Own> || Plus<Own> || Mul<Own, int>) return 61;
+    if (!Mutable<Uneven<int, double>> || !Mutable<Uneven<int, long>>) return 62;
+    if (Add<M<int, long>, One<int>> || !Equal<M<int*, const int*>, One<int*>>) return 63;
+    return 42;
+}

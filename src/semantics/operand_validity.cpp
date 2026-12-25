@@ -18,6 +18,7 @@
 #include "semantics/validate_member_access.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1452,16 +1453,23 @@ private:
     }
 
     bool built_in_unary_refuses(const TypeView& t, Use use) {
-        std::vector<TypeView> given;
-        if (!offers(t, use == Use::Condition || use == Use::Not, given)) return false;
-        if (t.kind == Kind::Class && (use == Use::Plus || use == Use::Minus || use == Use::Complement)
-            && no_best_number(given, use == Use::Complement)) return true;
-        return std::none_of(given.begin(), given.end(), [&](const TypeView& v) {
+        BuiltInOperand x;
+        x.of_class = t.kind == Kind::Class;
+        if (!offers(t, use == Use::Condition || use == Use::Not, x.given, false, nullptr, &x.uneven)) return false;
+        if (x.of_class && (use == Use::Plus || use == Use::Minus || use == Use::Complement)
+            && no_best_number(x.given, use == Use::Complement)) return true;
+        const auto fits = [&](const TypeView& v) {
             // `++` needs the lvalue that a reference is, and the parameter of `operator!(bool)` takes
             // no `std::nullptr_t` ([conv.bool]/1: in a direct initialisation only).
             return !(t.kind == Kind::Class && ((use == Use::Step && v.ref == TypeView::None)
                                                || (use == Use::Not && v.kind == Kind::Null))) && takes(v, use);
-        });
+        };
+        if (std::none_of(x.given.begin(), x.given.end(), fits)) return true;
+        if (use == Use::Step || use == Use::Condition || use == Use::Not || !x.several() || !weighable(x)) return false;
+        std::vector<BuiltInCandidate> candidates;
+        for (const TypeView& v : x.given)
+            if (fits(v)) add_candidate(candidates, {*promoted(v), {}});
+        return built_in_tie({x}, candidates);
     }
 
     // A condition is the initialisation of a `bool` ([conv.general]/4): of the functions that
@@ -1558,6 +1566,181 @@ private:
         return no_composite(l, r);
     }
 
+    // The parameter of a built-in candidate ([over.built]): a promoted number, a pointer, or an enumeration in a
+    // comparison.
+    struct BuiltInParameter {
+        std::optional<target::IntKind> integer;
+        std::optional<target::FloatKind> floating;
+        std::optional<TypeView> pointer, enumeration;
+    };
+    using BuiltInCandidate = std::array<BuiltInParameter, 2>;
+    static bool points(const TypeView& t) {
+        return t.kind == Kind::Pointer || t.kind == Kind::Array || t.kind == Kind::Function;
+    }
+    std::optional<BuiltInParameter> promoted(const TypeView& t) {
+        BuiltInParameter p;
+        if (points(t)) {
+            p.pointer = t;
+            return p;
+        }
+        const Node* number = t.kind == Kind::Arithmetic ? t.core : nullptr;
+        NodePtr storage;
+        if (t.kind == Kind::Enum && !scoped(t)) {
+            number = semantics::enum_promotion_type(*t.named->ast_node, storage, st_.target_info());
+            number = number ? peel_type_alias_chain(number, st_, t.named->owning_scope, registry_) : nullptr;
+        }
+        if (!number) return std::nullopt;
+        if (t.floating) p.floating = semantics::float_kind_of(*number, st_.target_info());
+        else p.integer = semantics::int_kind_of(*number);
+        if (p.integer) p.integer = semantics::promoted_int_kind(*p.integer, st_.target_info());
+        if (!p.integer && !p.floating) return std::nullopt;
+        return p;
+    }
+    bool same_parameter(const BuiltInParameter& a, const BuiltInParameter& b) {
+        if (a.enumeration || b.enumeration)
+            return a.enumeration && b.enumeration && same_named(*a.enumeration, *b.enumeration);
+        if (!a.pointer || !b.pointer)
+            return !a.pointer && !b.pointer && a.integer == b.integer && a.floating == b.floating;
+        const TypeView x = target_of(*a.pointer), y = target_of(*b.pointer);
+        return x.kind == y.kind && x.is_const == y.is_const && x.is_volatile == y.is_volatile
+            && (x.kind == Kind::Class || x.kind == Kind::Enum ? same_named(x, y)
+                                                              : same_canonical_type(*x.core, *y.core, st_.target_info()));
+    }
+    // How `t` becomes a parameter ([over.ics.rank]/3, /4): the smaller the better.
+    enum Rank { Identity, Promotion, Qualification, Conversion, QualifiedConversion, Impossible };
+    Rank conversion_rank(const TypeView& t, bool zero, const BuiltInParameter& to) {
+        if (to.enumeration) return t.kind == Kind::Enum && same_named(t, *to.enumeration) ? Identity : Impossible;
+        const std::optional<BuiltInParameter> from = promoted(t);
+        if (from && same_parameter(*from, to))
+            return to.integer && (t.kind == Kind::Enum || semantics::int_kind_of(*t.core) != to.integer) ? Promotion : Identity;
+        if (!to.pointer) return from && !from->pointer ? Conversion : Impossible;
+        if (zero || t.kind == Kind::Null) return Conversion;
+        if (!from || !from->pointer) return Impossible;
+        const TypeView x = target_of(t), y = target_of(*to.pointer);
+        if ((x.is_const && !y.is_const) || (x.is_volatile && !y.is_volatile)) return Impossible;
+        if (similar(x, y) == true) return Qualification;
+        return (y.kind == Kind::Void && x.kind != Kind::Function)
+                || (x.kind == Kind::Class && y.kind == Kind::Class && is_base(y, x))
+            ? (x.is_const == y.is_const && x.is_volatile == y.is_volatile ? Conversion : QualifiedConversion) : Impossible;
+    }
+    // The one parameter type of a candidate for two pointers, where it is the type of one of them ([expr.type]/3).
+    std::optional<BuiltInParameter> pointer_for_both(const TypeView& l, const TypeView& r) {
+        const std::optional<BuiltInParameter> p = promoted(l), q = promoted(r);
+        return conversion_rank(r, false, *p) != Impossible ? p : conversion_rank(l, false, *q) != Impossible ? q : std::nullopt;
+    }
+
+    // An operand of a built-in operator: what it is, or what the conversion functions of its class give.
+    struct BuiltInOperand {
+        std::vector<TypeView> given;
+        bool of_class = false, uneven = false, zero = false;
+
+        bool several() const { return of_class && given.size() > 1; }
+    };
+    // Is a set of conversion functions one that `built_in_tie` can weigh?
+    bool weighable(const BuiltInOperand& o) {
+        if (!o.several()) return true;
+        for (std::size_t i = 0; i < o.given.size(); ++i) {
+            const TypeView& t = o.given[i];
+            const std::optional<BuiltInParameter> p = promoted(t);
+            if (o.uneven || (!p && t.kind != Kind::Enum)) return false;
+            // The function of a base class that one of the class hides has its type.
+            for (std::size_t j = 0; j < i; ++j)
+                if (similar(t, o.given[j]) != false && (!p || same_parameter(*p, *promoted(o.given[j])))) return false;
+        }
+        return true;
+    }
+    // Is none of the built-in candidates the best, or is the conversion that it needs ambiguous
+    // ([over.match.oper]/3.3, [over.best.ics]/10)? They are those for the promoted types of the operands, as g++
+    // has them; the other ones of [over.built] can only add a tie.
+    bool built_in_tie(const std::vector<BuiltInOperand>& operands, const std::vector<BuiltInCandidate>& candidates) {
+        struct Sequence { std::size_t function = 0; Rank rank = Impossible; bool ambiguous = false; };
+        const auto sequence = [&](std::size_t i, const BuiltInCandidate& c) {
+            Sequence best;
+            for (std::size_t f = 0; f < operands[i].given.size(); ++f) {
+                const TypeView& t = operands[i].given[f];
+                const Rank rank = conversion_rank(t, operands[i].zero, c[i]);
+                if (rank > best.rank || rank == Impossible) continue;
+                // `Base*` is nearer to `void*` than `Derived*` ([over.ics.rank]/4.2).
+                const bool ordered = rank == best.rank && points(t) && points(operands[i].given[best.function])
+                    && target_of(t).kind == Kind::Class && target_of(operands[i].given[best.function]).kind == Kind::Class
+                    && related(target_of(t), target_of(operands[i].given[best.function]));
+                best = {f, rank, rank == best.rank && !ordered};
+            }
+            return best;
+        };
+        // Of two conversions by one function the second standard conversion decides ([over.ics.rank]/3.3).
+        const auto order = [&](std::size_t i, const Sequence& a, const Sequence& b) {
+            return operands[i].of_class && (a.ambiguous || b.ambiguous || a.function != b.function) ? 0 : b.rank - a.rank;
+        };
+        for (const BuiltInCandidate& c : candidates) {
+            const bool best = std::all_of(candidates.begin(), candidates.end(), [&](const BuiltInCandidate& other) {
+                bool better = &c == &other;
+                for (std::size_t i = 0; i < operands.size(); ++i) {
+                    const int by = order(i, sequence(i, c), sequence(i, other));
+                    if (by < 0) return false;
+                    better |= by > 0;
+                }
+                return better;
+            });
+            if (!best) continue;
+            for (std::size_t i = 0; i < operands.size(); ++i)
+                if (operands[i].of_class && sequence(i, c).ambiguous) return true;
+            return false;
+        }
+        return !candidates.empty();
+    }
+    void add_candidate(std::vector<BuiltInCandidate>& to, BuiltInCandidate c) {
+        for (const BuiltInCandidate& known : to)
+            if (same_parameter(known[0], c[0]) && same_parameter(known[1], c[1])) return;
+        to.push_back(std::move(c));
+    }
+    bool built_in_binary_tie(PunctuatorId op, bool subscript, const BuiltInOperand& l, const BuiltInOperand& r) {
+        using P = PunctuatorId;
+        if ((!l.several() && !r.several()) || !weighable(l) || !weighable(r)
+            || (compound_assignment(op) && l.of_class)) return false;
+        const bool moves = subscript || op == P::Plus || op == P::Minus || op == P::PlusAssign || op == P::MinusAssign;
+        const bool compares = op == P::Equal || op == P::NotEqual || op == P::Less || op == P::Greater
+            || op == P::LessEqual || op == P::GreaterEqual || op == P::Spaceship;
+        BuiltInParameter distance;
+        distance.integer = st_.target_info().ptrdiff_type;
+        std::vector<BuiltInCandidate> candidates;
+        for (const TypeView& x : l.given)
+            for (const TypeView& y : r.given) {
+                const std::optional<BuiltInParameter> p = promoted(x), q = promoted(y);
+                if (subscript) {
+                    if (steps(x) && integral(y)) add_candidate(candidates, {*p, distance});
+                    if (integral(x) && steps(y)) add_candidate(candidates, {distance, *q});
+                    continue;
+                }
+                if (built_in_refuses(op, x, y, l.zero, r.zero)) continue;
+                const bool enumeration = compares && x.kind == Kind::Enum && y.kind == Kind::Enum && same_named(x, y);
+                if (enumeration) {
+                    BuiltInParameter e;
+                    e.enumeration = x;
+                    add_candidate(candidates, {e, e});
+                }
+                if (p && q && !p->pointer && !q->pointer) {
+                    add_candidate(candidates, {*p, *q});
+                } else if (enumeration) {
+                    continue;
+                } else if (moves && p && q && p->pointer.has_value() != q->pointer.has_value()) {
+                    if (!steps(x) && !steps(y)) return false;
+                    add_candidate(candidates, p->pointer ? BuiltInCandidate{*p, distance} : BuiltInCandidate{distance, *q});
+                } else if (p && q && p->pointer && q->pointer) {
+                    const std::optional<BuiltInParameter> both = pointer_for_both(x, y);
+                    if (!both) return false;
+                    add_candidate(candidates, {*both, *both});
+                } else if (p && p->pointer && (y.kind == Kind::Null || r.zero)) {
+                    add_candidate(candidates, {*p, *p});
+                } else if (q && q->pointer && (x.kind == Kind::Null || l.zero)) {
+                    add_candidate(candidates, {*q, *q});
+                } else {
+                    return false;
+                }
+            }
+        return built_in_tie({l, r}, candidates);
+    }
+
     static bool user_type(const TypeView& t) { return t.kind == Kind::Class || t.kind == Kind::Enum; }
 
     // Is no operator function `name` callable as `args[0] @ args[1]`, operands of the types
@@ -1645,17 +1828,22 @@ private:
 
     bool subscript_refused(const Node& e) {
         const TypeView t[2] = {value_type(*e.children[0]), value_type(*e.children[1])};
-        std::vector<TypeView> base, index;
-        const bool base_read = offers(t[0], false, base), index_read = offers(t[1], false, index);
+        BuiltInOperand operands[2];
+        std::vector<TypeView> &base = operands[0].given, &index = operands[1].given;
+        const bool base_read = offers(t[0], false, base, false, nullptr, &operands[0].uneven),
+                   index_read = offers(t[1], false, index, false, nullptr, &operands[1].uneven);
+        for (int i = 0; i < 2; ++i) operands[i].of_class = t[i].kind == Kind::Class;
         if (!(base_read && base.empty()) && !(index_read && index.empty())) {
             if (!base_read || !index_read) return false;
             if (two_templates(base, index)
                 || (steps(t[0]) && t[1].kind == Kind::Class && no_best_number(index, false, true))
                 || (steps(t[1]) && t[0].kind == Kind::Class && no_best_number(base, false, true))) base.clear();
             const auto counts = [](const TypeView& i) { return integral(i) || i.kind == Kind::Any; };
+            bool fits = false;
             for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
                 for (const TypeView& i : index)
-                    if ((steps(b) && counts(i)) || (counts(b) && steps(i))) return false;
+                    fits |= (steps(b) && counts(i)) || (counts(b) && steps(i));
+            if (fits && !built_in_binary_tie(PunctuatorId::Invalid, /*subscript=*/true, operands[0], operands[1])) return false;
         }
         return t[0].kind != Kind::Class
             || no_operator_function({e.children[0].get(), e.children[1].get()}, t[0], &t[1], "operator[]");
@@ -1755,8 +1943,10 @@ private:
         } else if (e.punct_id == PunctuatorId::Spaceship && three_way_narrows(e)) {
             return true;
         }
-        std::vector<TypeView> left, right;
-        const bool left_read = offers(l, false, left), right_read = offers(r, false, right);
+        BuiltInOperand operands[2];
+        std::vector<TypeView> &left = operands[0].given, &right = operands[1].given;
+        const bool left_read = offers(l, false, left, false, nullptr, &operands[0].uneven),
+                   right_read = offers(r, false, right, false, nullptr, &operands[1].uneven);
         // A built-in assignment takes no temporary for its left side ([over.match.oper]/4).
         if (l.kind == Kind::Class && compound_assignment(e.punct_id))
             left.erase(std::remove_if(left.begin(), left.end(),
@@ -1767,16 +1957,19 @@ private:
         if (two_templates(left, right)
             || no_best_number_beside(e.punct_id, l, left, r, true)
             || no_best_number_beside(e.punct_id, r, right, l, false)) return true;
-        const bool zero[2] = {l.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[0]),
-                              r.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[1])};
-        for (const TypeView& x : left) {
-            for (const TypeView& y : right)
-                if (!built_in_refuses(e.punct_id, x, y, zero[0], zero[1])
+        for (int i = 0; i < 2; ++i) {
+            operands[i].of_class = (i == 0 ? l : r).kind == Kind::Class;
+            operands[i].zero = !operands[i].of_class && ast_helpers::is_zero_literal(*e.children[i]);
+        }
+        const bool fits = std::any_of(left.begin(), left.end(), [&](const TypeView& x) {
+            return std::any_of(right.begin(), right.end(), [&](const TypeView& y) {
+                return !built_in_refuses(e.punct_id, x, y, operands[0].zero, operands[1].zero)
                     // No built-in candidate takes a `bool&` and a pointer ([over.built]).
                     && !(x.boolean && compound_assignment(e.punct_id) && steps(y)
-                         && (l.kind == Kind::Class || r.kind == Kind::Class))) return false;
-        }
-        return true;
+                         && (l.kind == Kind::Class || r.kind == Kind::Class));
+            });
+        });
+        return !fits || built_in_binary_tie(e.punct_id, /*subscript=*/false, operands[0], operands[1]);
     }
 
     // `x = {v}` ([expr.assign]/8): `x = T{v}` for a scalar, `x.operator=({v})` for a class.
