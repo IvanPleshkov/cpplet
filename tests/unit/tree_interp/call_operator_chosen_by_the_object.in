@@ -1,0 +1,39 @@
+// [over.match.funcs.general]/4-5, [over.ics.rank]/3.2.3, /3.2.6: of two call operators that take the
+// arguments alike the one that adds fewer cv-qualifiers to the object is better, `f(T...)` and
+// `f(const T&...)` too. A member without a ref-qualifier is not compared by the binding of an rvalue.
+struct Volatile { template <class... T> char operator()(T...) volatile; template <class... T> int operator()(const T&...); };
+struct Reversed { template <class... T> char operator()(const T&...) volatile; template <class... T> int operator()(T...); };
+struct Single { template <class T> char operator()(T) const; template <class T> int operator()(const T&); };
+struct Crossed { template <class T> char operator()(T) const; template <class T> int operator()(const T&) volatile; };
+struct Alike { template <class T> char operator()(T) const; template <class T> int operator()(const T&) const; };
+struct Mixed { char operator()(int) const &; int operator()(long) const; };
+struct Tied { char operator()(long) const &; int operator()(const long&) const; };
+struct Rvalue { char operator()(long) const &; int operator()(long) const &&; };
+struct Moved { template <class T> char operator()(T) &&; template <class T> int operator()(const T&); };
+
+template <class T> T&& made() noexcept;
+template <class F> concept Named = requires(F f, long v) { f(v); };
+template <class F> concept Global = requires(F f) { f(1L); };
+template <class F> concept Xvalue = requires(F f, long v) { static_cast<F&&>(f)(v); };
+template <class F> auto size(int) -> decltype(made<F>()(made<long&>()));
+template <class F> long double size(...);
+template <class F> constexpr int chosen = sizeof(size<F>(0)) == sizeof(long double) ? 0 : sizeof(size<F>(0));
+template <class F> constexpr bool taken = Named<F> && Global<F> && Xvalue<F>;
+template <class F> constexpr bool refused = !Named<F> && !Global<F> && !Xvalue<F>;
+
+Volatile object;
+long value;
+
+int main() {
+    if (!requires { object(value); } || !requires { object(); } || !requires { object(1, value); }) return 50;
+    if (!taken<Volatile> || chosen<Volatile> != 4 || !taken<volatile Volatile> || chosen<volatile Volatile> != 1) return 51;
+    if (!taken<Reversed> || chosen<Reversed> != 4 || chosen<Reversed&> != 4 || Named<const Reversed>) return 52;
+    if (!taken<Single> || chosen<Single> != 4 || !taken<const Single> || chosen<const Single> != 1) return 53;
+    if (!refused<Crossed> || chosen<Crossed> != 0 || !taken<const Crossed> || chosen<const Crossed> != 1) return 54;
+    if (!refused<Alike> || chosen<Alike> != 0) return 55;
+    if (!taken<Mixed> || chosen<Mixed> != 4 || chosen<Mixed&> != 4) return 56;
+    if (!refused<Tied> || chosen<Tied> != 0 || chosen<Tied&> != 0) return 57;
+    if (chosen<Rvalue> != 4 || chosen<Rvalue&> != 1) return 58;
+    if (!Named<Moved> || Xvalue<Moved> || chosen<Moved> != 0 || chosen<Moved&> != 4) return 59;
+    return 42;
+}

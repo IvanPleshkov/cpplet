@@ -11349,8 +11349,16 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
     // at another; only undominated candidates reach template tie-breaks.
     auto compare_ics = [&](std::size_t a, std::size_t b, std::size_t pos) {
         int x = survivors[a].ranks[pos], y = survivors[b].ranks[pos];
-        const int old_order = x == y ? 0 : (x < y ? -1 : 1);
         if (x == kNoObjectIcs || y == kNoObjectIcs) return 0;
+        // That an rvalue object binds `const &` is worse beside `const &&` alone: a member without a
+        // ref-qualifier is not compared by it ([over.ics.rank]/3.2.3).
+        if (pos < object_offset
+            && (member_ref_qual(survivors[a].decl) == MemberRefQual::None
+                || member_ref_qual(survivors[b].decl) == MemberRefQual::None)) {
+            x -= x % kRankCvAdjust;
+            y -= y % kRankCvAdjust;
+        }
+        const int old_order = x == y ? 0 : (x < y ? -1 : 1);
         if (pos >= object_offset && !sequences[a].empty() && !sequences[b].empty()) {
             const StandardSequence& sa = sequences[a][pos - object_offset];
             const StandardSequence& sb = sequences[b][pos - object_offset];
@@ -29120,6 +29128,7 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
 bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
                const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                const Scope* scope, const std::function<bool(const Declaration*)>& refused);
+bool takes_the_object_as(const Declaration& a, const Declaration& b);
 struct DeducedTypeView;
 refbind::Category known_argument_category(const Node& arg, const Node& type,
                                           const DeducedTypeView& view, SymbolTable& st,
@@ -29746,11 +29755,27 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             && head->children[0] && head->children[0]->kind == NodeKind::TemplateTypeParam
             && head->children[0]->is_pack && param_count(d) == 1 && param_list_has_pack(d);
     };
+    // Is the object of the call bound alike by two members?
+    const auto takes_the_object_alike = [&](const Declaration& a, const Declaration& b) {
+        if (!object_call || takes_the_object_as(a, b)) return true;
+        const bool a_volatile = a.ast_node->is_volatile_method, b_volatile = b.ast_node->is_volatile_method;
+        if (a.is_static_member || b.is_static_member) return a.is_static_member && b.is_static_member;
+        // (The object has a name: it is an lvalue.)
+        if (member_ref_qual(&a) == MemberRefQual::Rvalue || member_ref_qual(&b) == MemberRefQual::Rvalue) return false;
+        if (a.is_const_method == b.is_const_method && a_volatile == b_volatile) return true;
+        // `const` and `volatile`: neither holds of an object that both take.
+        return a.is_const_method != a_volatile && b.is_const_method != b_volatile
+            && std::all_of(cc.res.candidates.begin(), cc.res.candidates.end(), [&](const Declaration* object) {
+                   ObjectArg known;
+                   return object && object->kind == DeclKind::Variable && variable_object_arg(*object, scope, known, st)
+                       && !known.is_const && !known.is_volatile; });
+    };
     const auto has_rival = [&](const Declaration* d) {
         return d && cc.functions.size() > 1 && (plain_but_for_constraints(*d) || takes_one_pack(*d)) && !decl_has_c_ellipsis(*d)
             && std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* x) {
                    // An instance made for another call is no candidate beside its template.
-                   if (!x || x == d || x->ast_node == d->ast_node || x->is_specialization) return false;
+                   if (!x || x == d || x->ast_node == d->ast_node || x->is_specialization
+                       || !takes_the_object_alike(*d, *x)) return false;
                    if (d->is_template && x->is_template && (plain_but_for_constraints(*x) || takes_one_pack(*x))
                        && !decl_has_c_ellipsis(*x) && deduces_alike(*d, *x) && takes_the_arguments(*x))
                        return true;
