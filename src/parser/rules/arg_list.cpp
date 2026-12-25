@@ -71,7 +71,8 @@ public:
     bool accepts_second_punct_id(PunctuatorId pid) const override {
         return pid == PunctuatorId::Comma;
     }
-    std::size_t lookforward() const override { return 1; }
+    // No `lookforward()`: the rule reads the list up to its end, so the
+    // last item to fold (`f(a, (b)) - 1`) is what makes it match.
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i != 0) return {};
         if (p.children.size() < 3) return {};
