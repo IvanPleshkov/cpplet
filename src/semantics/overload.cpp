@@ -29786,6 +29786,27 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                        || converts_alike(*d, *x);
                });
     };
+    // `f(T...)`, `f(...)` beside a pair as `f(T)` and `f(const T&)`: `f(T)` takes the argument as it is,
+    // and is more specialized ([temp.deduct.partial]/8, [over.ics.rank]/2.2).
+    const auto behind_a_tie_by_value = [&](const Declaration& d) {
+        // `f(T, U...)` too, whatever reference to its `T`.
+        const Node* first = d.is_template && param_count(d) == 2 && param_list_has_pack(d) ? param_type_at(d, 0) : nullptr;
+        while (first && (first->kind == NodeKind::ReferenceType || first->kind == NodeKind::QualifiedType)
+               && !first->children.empty()) first = first->children[0].get();
+        if (!takes_one_pack(d) && !(decl_has_c_ellipsis(d) && param_count(d) == 0)
+            && !(first && first->kind == NodeKind::NameRef && is_template_parameter_of(d, first->text))) return false;
+        const auto takes_one = [&](const Declaration* b) {
+            return b && b != &d && b->is_template && !b->is_specialization && plain_but_for_constraints(*b)
+                && !param_list_has_pack(*b) && !decl_has_c_ellipsis(*b) && takes_the_object_alike(d, *b)
+                && takes_the_arguments(*b);
+        };
+        return std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* a) {
+            const Node* const p = a && param_count(*a) == 1 ? param_type_at(*a, 0) : nullptr;
+            return p && p->kind == NodeKind::NameRef && takes_one(a)
+                && std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* b) {
+                       return a != b && takes_one(b) && a->ast_node != b->ast_node && deduces_alike(*a, *b); });
+        });
+    };
     // No function returns an array or a function: `T dv();` with an array for `T` is a
     // deduction failure ([temp.deduct.general]/11).
     const Node* const returned = winner && winner->is_template && cc.functions.size() == 1 && !object_call
@@ -29921,7 +29942,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (barred(d)) continue;                // viable or not: the answer
-        if (has_rival(d)) continue;             // not viable or ambiguous
+        if (has_rival(d) || behind_a_tie_by_value(*d)) continue;   // not viable or ambiguous
         if (instance_beside_its_template(d, cc.functions)) continue;
         if (candidate_substitution_fails(st, d, args_v, scope,
                                         explicit_template_args_of(callee))) continue;

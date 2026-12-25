@@ -1,0 +1,51 @@
+// [over.match.best.general]/2, [temp.deduct.partial]/8, /11: `f(const T&)` and `f(T)` are ambiguous for
+// one argument, a constraint of one does not order two parameter lists that differ, and neither
+// `f(T...)`, `f(T, U...)` nor `f(...)` is better than `f(T)`.
+struct Moves { int a; Moves(const int n) : a(n) {} Moves(Moves&& m) : a(m.a) {} };
+struct Plain { int a; };
+
+template <class T> char pack(const T&) requires requires(T t) { t.a; };
+template <class T> int pack(T);
+template <class... T> long pack(T...);
+template <class T> char trailing(const T&);
+template <class T> int trailing(T);
+template <class T, class... U> long trailing(T, U...);
+template <class T> char dots(T&&) requires requires(T t) { t.a; };
+template <class T> int dots(T);
+long dots(...);
+template <class T> char pointers(T*);
+template <class T> int pointers(T);
+template <class T> int pointers(const T&);
+template <class... T> long pointers(T...);
+template <class T> char by_pack(const T&);
+template <class... T> int by_pack(T...);
+template <class T> char forwards(T&);
+template <class... T> int forwards(T&&...);
+template <class T> long forwards(T);
+
+#define ASK(F)                                                                                     \
+    template <class T> concept F##_c = requires(T t) { F(static_cast<T&&>(t)); };                  \
+    template <class T> auto F##_s(int, T&& t) -> decltype(F(static_cast<T&&>(t)));                 \
+    template <class T> long double F##_s(long, T&&);                                               \
+    template <class T> constexpr int F##_n = F##_c<T> == (sizeof(F##_s<T>(0, static_cast<T&&>(*static_cast<T*>(nullptr)))) != sizeof(long double)) \
+        ? (F##_c<T> ? sizeof(F##_s<T>(0, static_cast<T&&>(*static_cast<T*>(nullptr)))) : 0) : -1;
+ASK(pack) ASK(trailing) ASK(dots) ASK(pointers) ASK(by_pack)
+
+template <class T> concept Forwards = requires(T& t) { forwards(t); };
+template <class T> concept ForwardsMoved = requires(T& t) { forwards(static_cast<T&&>(t)); };
+
+template <class T> auto det(int, T&& t) -> decltype(pack(static_cast<T&&>(t))) { return pack(static_cast<T&&>(t)); }
+template <class T> int det(long, T&&) { return -1; }
+
+int main() {
+    if (pack_n<Moves> != 0 || pack_n<Plain> != 0 || pack_n<int> != 4) return 50;
+    if (trailing_n<Moves> != 0 || trailing_n<Plain> != 0 || trailing_n<int> != 0) return 51;
+    if (dots_n<Plain> != 0 || dots_n<int> != 4) return 52;
+    if (pointers_n<Plain> != 0 || pointers_n<int*> != 1) return 53;
+    if (by_pack_n<Plain> != 1 || by_pack_n<int> != 1) return 54;
+    if (Forwards<Plain> || !ForwardsMoved<Plain> || Forwards<int> || !ForwardsMoved<int>) return 55;
+    Moves m(3);
+    Plain p{1};
+    if (det(0, m) != -1 || det(0, p) != -1 || det(0, static_cast<Plain&&>(p)) != -1) return 56;
+    return 42;
+}
