@@ -34594,6 +34594,21 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
                                          const Scope* scope, bool* waits) {
     const InstanceRegistry* const registry = st.instance_registry();
     const Node* const named = ast_helpers::peel_cv(peel_type_alias_chain(&type, st, scope, registry));
+    if (named && named->kind == NodeKind::ArrayType) {
+        // `A{x, y}`, and `A(x)`, which initializes the first element from `x` ([expr.static.cast]/4).
+        const ChildList& given = list.children;
+        if (std::any_of(given.begin(), given.end(), [](const NodePtr& a) {
+                return !a || a->kind == NodeKind::PackExpansion; })) return std::nullopt;
+        const Node* element = named;
+        while (element && element->kind == NodeKind::ArrayType)
+            element = element->children.empty() ? nullptr
+                : ast_helpers::peel_cv(peel_type_alias_chain(element->children[0].get(), st, scope, registry));
+        if (element && semantics::destructor_callable(*element, st, scope, /*nothrow=*/true) == false) return false;
+        const ListInitialization initialization{st, scope, waits};
+        std::size_t pos = 0;
+        return list.kind == NodeKind::InitList ? initialization.object(*named, scope, list, /*copy=*/false)
+            : given.empty() ? std::nullopt : initialization.array(*named, scope, given, pos);
+    }
     const Declaration* const cls = named ? class_instance_for_type(*named, st, scope, registry) : nullptr;
     if (!cls || cls->is_template || cls->template_decl_node || !cls->ast_node
         || cls->ast_node->kind != NodeKind::ClassDecl) {
@@ -34710,7 +34725,8 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (names_a_throwing_conversion_template(callee, st, scope)) return true;
         const bool names = callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
             || callee.kind == NodeKind::TemplateId;
-        if (names && construction_nothrow(callee, *e.children[1], st, scope, nullptr) == false) return true;
+        if ((names || callee.kind == NodeKind::ArrayType)
+            && construction_nothrow(callee, *e.children[1], st, scope, nullptr) == false) return true;
         if (names && call_provably_has_no_viable_candidate(st, e, const_cast<Scope*>(scope), definition_scope,
                                                            nullptr, /*throwing=*/true)) return true;
         if (e.children[1]->kind == NodeKind::ArgList && arguments_proven_throwing(e, st, scope)) return true;

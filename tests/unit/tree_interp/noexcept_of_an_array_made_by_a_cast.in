@@ -1,0 +1,36 @@
+// `noexcept(A(x))` and `noexcept(A{x, y})` for an array type `A`: the elements are initialized
+// from the clauses, and the array is destroyed ([except.spec]/6). A
+// conversion function that may throw was not seen: the answer was true.
+struct W { W() noexcept; operator int() const; };
+struct Q { Q() noexcept; operator int() const noexcept; };
+W&& w() noexcept;
+Q&& q() noexcept;
+struct Quiet { Quiet() noexcept; Quiet(int) noexcept; };
+struct Gone { Gone() noexcept; ~Gone() noexcept(false); };
+using I2 = int[2];
+using I22 = int[2][2];
+using Q2 = Quiet[2];
+using G2 = Gone[2];
+
+template <class T> bool one() { return noexcept(T{w()}); }
+template <class T> bool number() { return noexcept(T{1}); }
+
+template <class T> T&& dv() noexcept;
+template <class T, class U> constexpr bool made = false;
+template <class T, class U> requires requires(U b) { T(b); }
+constexpr bool made<T, U> = noexcept(T(dv<U>()));
+
+int main() {
+    if (noexcept(I2{w()})) return 50;
+    if (!noexcept(I2{q()})) return 51;
+    if (noexcept(I2{1, w()})) return 52;
+    if (!noexcept(I2{1, q()})) return 53;
+    if (noexcept(I22{{1, w()}})) return 54;
+    if (!noexcept(Q2{1})) return 57;
+    if (noexcept(G2{})) return 58;
+    if (one<int[2]>()) return 59;
+    if (!number<int[2]>()) return 60;
+    if (made<int[2], W>) return 61;
+    if (!made<int, Q> || made<int, W>) return 62;
+    return 42;
+}
