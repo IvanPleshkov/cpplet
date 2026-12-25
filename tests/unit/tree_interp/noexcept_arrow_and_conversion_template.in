@@ -1,0 +1,43 @@
+// [except.spec]/6: `x->a` calls `x.operator->()`, as often as there is a class to ask ([over.ref]/1),
+// and `x.operator int()` the conversion function that a template or a base gives.
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct M0 { int a; M0* operator->(); int f() noexcept; };
+struct M1 { int a; M1* operator->() noexcept; int f() noexcept; };
+struct M2 : M0 {};
+struct M3 { M0 operator->() noexcept; };
+struct M4 { M1 operator->() noexcept; };
+template <class T, class U = T&&> U du() noexcept;
+template <class T> constexpr bool Arrow = noexcept(dv<T>()->a);
+template <class T> constexpr bool ArrowCall = noexcept(dv<T>()->f());
+template <class T> constexpr bool ArrowDu = noexcept(du<T>()->a);
+template <class T> concept ArrowReq = requires(T t) { { t->a } noexcept; };
+template <class T> concept ArrowCallReq = requires(T t) { { t->f() } noexcept; };
+template <class T> constexpr bool in_body() { return noexcept(du<T>()->a); }
+struct K0 { template <class T> operator T(); };
+struct K1 { template <class T> operator T() noexcept; };
+struct K2 : K0 {};
+struct K4 : K0 { operator int*() const noexcept; };
+struct K5 { operator int(); };
+struct K6 : K5 {};
+struct K7 { operator int() noexcept; };
+struct K8 : K7 {};
+template <class T> concept Named = requires { { dv<T>().operator int() } noexcept; };
+
+int main() {
+    row(50, "010011", Arrow<M0>, Arrow<M1>, Arrow<M2>, Arrow<M3>, Arrow<M4>, Arrow<M0*>);
+    row(51, "010011", ArrowCall<M0>, ArrowCall<M1>, ArrowCall<M2>, ArrowCall<M3>, ArrowCall<M4>, ArrowCall<M0*>);
+    row(52, "010011", ArrowDu<M0>, ArrowDu<M1>, ArrowDu<M2>, ArrowDu<M3>, ArrowDu<M4>, ArrowDu<M0*>);
+    row(53, "010011", ArrowReq<M0>, ArrowReq<M1>, ArrowReq<M2>, ArrowReq<M3>, ArrowReq<M4>, ArrowReq<M0*>);
+    row(54, "010011", ArrowCallReq<M0>, ArrowCallReq<M1>, ArrowCallReq<M2>, ArrowCallReq<M3>, ArrowCallReq<M4>, ArrowCallReq<M0*>);
+    row(55, "010011", in_body<M0>(), in_body<M1>(), in_body<M2>(), in_body<M3>(), in_body<M4>(), in_body<M0*>());
+    row(56, "01011", noexcept(dv<M0>()->a), noexcept(dv<M1>()->a), noexcept(dv<M3>()->a), noexcept(dv<M4>()->a), noexcept(du<M1>()->a));
+    row(57, "01000011", Named<K0>, Named<K1>, Named<K2>, Named<K4>, Named<K5>, Named<K6>, Named<K7>, Named<K8>);
+    return failed ? failed : 42;
+}

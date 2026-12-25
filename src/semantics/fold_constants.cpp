@@ -5209,6 +5209,10 @@ bool calls_by_type(const Node& n) {
     case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
     case NodeKind::DecltypeExpr:
         return false;
+    case NodeKind::MemberAccess:
+        if (n.punct_id == PunctuatorId::Arrow && !n.children.empty() && n.children[0]
+            && n.children[0]->kind != NodeKind::ThisExpr) return true;
+        break;
     case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::SubscriptExpr:
     case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr:
     case NodeKind::ArgList: case NodeKind::InitList:

@@ -33409,6 +33409,39 @@ NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope
     return t ? deep_copy(*t) : nullptr;
 }
 
+// `x.operator int()` where the class of `x` does not declare it: a base does, or a conversion function
+// template gives it. Do all of them promise nothing?
+static bool names_a_throwing_conversion_template(const Node& callee, SymbolTable& st, const Scope* scope) {
+    if (callee.kind != NodeKind::MemberAccess || callee.children.size() != 2 || !callee.children[0]
+        || !callee.children[1] || callee.children[1]->kind != NodeKind::NameRef
+        || callee.children[1]->text.rfind("operator ", 0) != 0 || callee.punct_id == PunctuatorId::Arrow) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    UnevaluatedOperandScope unevaluated(scope);
+    const NodePtr type = infer_operand_type(*callee.children[0], st, scope, registry);
+    const Declaration* const cls = type && !tree_has_dependent_name_ref(*type)
+        ? class_instance_for_type(strip_cv_ref(*type), st, scope, registry) : nullptr;
+    if (!cls) return false;
+    bool throws = false;
+    std::vector<const Declaration*> classes{cls};
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        const Scope* const body = classes[i] ? class_scope_of(*classes[i]) : nullptr;
+        if (!body || classes.size() > 64) return false;
+        if (const auto* const own = body->find_direct(callee.children[1]->text))   // of a base
+            return i > 0 && std::all_of(own->begin(), own->end(), [&](const Declaration* d) {
+                return d && d->kind == DeclKind::Function && declared_throwing(*d, st, nullptr); });
+        for (const auto& [name, declared] : body->by_name) {
+            if (name.rfind("operator ", 0) != 0) continue;
+            for (const Declaration* const d : declared) {
+                if (!d || !d->is_template) continue;
+                if (!declared_throwing(*d, st, nullptr)) return false;
+                throws = true;
+            }
+        }
+        for (const Declaration* const b : concrete_member_bases(classes[i], st, registry)) classes.push_back(b);
+    }
+    return throws;
+}
+
 bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
                                 const Scope* definition_scope) {
     switch (e.kind) {
@@ -33427,6 +33460,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
             return (type && semantics::destructor_callable(*type, st, scope, true) == false)
                 || expression_proven_throwing(*callee.children[0], st, scope, definition_scope);
         }
+        if (names_a_throwing_conversion_template(callee, st, scope)) return true;
         const bool names = callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
             || callee.kind == NodeKind::TemplateId;
         if (names && construction_nothrow(callee, *e.children[1], st, scope, nullptr) == false) return true;
@@ -33436,6 +33470,21 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
     }
     if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::BinaryOp) && arguments_proven_throwing(e, st, scope))
         return true;
+    // `x->m` calls `x.operator->()` ([over.ref]/1).
+    if (e.kind == NodeKind::MemberAccess && e.punct_id == PunctuatorId::Arrow && !e.children.empty() && e.children[0]) {
+        const InstanceRegistry* const registry = st.instance_registry();
+        UnevaluatedOperandScope unevaluated(scope);
+        NodePtr object = deep_copy(*e.children[0]);
+        for (int hop = 0; hop < 16; ++hop) {
+            const NodePtr type = infer_operand_type(*object, st, scope, registry);
+            if (!type || tree_has_dependent_name_ref(*type)
+                || !class_instance_for_type(strip_cv_ref(*type), st, scope, registry)) break;
+            const CallOperatorPick pick = pick_call_operator_of_type(*type, {}, st, scope, "operator->");
+            if (pick.kind != CallOperatorPick::Winner) break;
+            if (!pick.nothrow && !pick.nothrow_undecided) return true;
+            object = class_arrow_call(e, std::move(object));
+        }
+    }
     // `int(x)`, `(int)x`, `static_cast<int>(x)`.
     const Node* const converted = e.children.size() != 2 || !e.children[0] || !e.children[1] ? nullptr
         : e.kind == NodeKind::CastExpr
