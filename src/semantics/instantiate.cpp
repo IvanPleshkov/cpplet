@@ -14043,6 +14043,7 @@ Instance* materialize_one(const Node& template_decl,
         fold_per_instance_member_args(*inst->tree, st, registry.root_ast());
     }
     semantics::fold_template_arg_constants(*inst->tree, st);
+    semantics::decide_explicit_conditions(*inst->tree, st);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
     // The original closure class lives at root with no fields (we
@@ -15311,7 +15312,9 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
                         || expression->kind == NodeKind::ParenGroup)
                        && expression->children.size() == 1 && expression->children[0])
                     expression = expression->children[0].get();
-                const auto value = evaluate_constraint(*expression, {}, {}, st, scope);
+                auto value = evaluate_constraint(*expression, {}, {}, st, scope);
+                if (value.undecided)
+                    if (const auto v = condition_with_all_templates(*expression, st, scope)) value = {*v, nullptr};
                 if (value.undecided && undecided) *undecided = true;
                 if (!value.undecided && !value.satisfied) return false;
             }

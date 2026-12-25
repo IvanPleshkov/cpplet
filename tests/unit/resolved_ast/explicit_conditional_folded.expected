@@ -6,11 +6,7 @@
       (DeclModifierList
         (TokenKw explicit)
         (ParenExpr
-          (BinaryOp ==
-            (BinaryOp +
-              (IntegerLit 1)
-              (IntegerLit 1))
-            (IntegerLit 2)))
+          (BoolLit true))
         (FuncDecl const
           (BuiltinType int)
           (OperatorName operator
@@ -23,11 +19,7 @@
       (DeclModifierList
         (TokenKw explicit)
         (ParenExpr
-          (BinaryOp ==
-            (BinaryOp *
-              (IntegerLit 2)
-              (IntegerLit 2))
-            (IntegerLit 5)))
+          (BoolLit false))
         (FuncDecl const
           (BuiltinType int)
           (OperatorName operator

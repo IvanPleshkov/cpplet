@@ -1,0 +1,99 @@
+// `explicit(c)`: the constructor or the conversion function is explicit where `c`, a
+// constant expression converted to `bool`, is true ([dcl.fct.spec]/3). Every condition
+// but a literal, `!literal` and `sizeof` was read as true.
+// 42 = right; 50 and up number the wrong check.
+template <class T, T V> struct ic {
+    static constexpr T value = V;
+    constexpr operator T() const noexcept { return value; }
+};
+template <class T> struct is_i : ic<bool, false> {};
+template <> struct is_i<int> : ic<bool, true> {};
+template <class A, class B> constexpr bool same_v = false;
+template <class A> constexpr bool same_v<A, A> = true;
+template <class T> constexpr bool four() { return sizeof(T) == 4; }
+constexpr bool no() { return false; }
+constexpr bool off = false;
+struct Traits { static constexpr bool strict = false; };
+
+// Is `T` converted to `S` implicitly?
+template <class S> struct To {
+    static constexpr int by(S) { return 1; }
+    static constexpr int by(...) { return 0; }
+};
+template <class S, class T> constexpr int conv = To<S>::by(T());
+
+template <class T> struct Object { explicit(!is_i<T>()) constexpr Object(int) {} };
+template <class T> struct Value { explicit(!is_i<T>::value) constexpr Value(int) {} };
+template <class T> struct Member { explicit(is_i<T>{}.value) constexpr Member(int) {} };
+template <class T> struct Variable { explicit(!same_v<T, int>) constexpr Variable(int) {} };
+template <class T> struct Call { explicit(!four<T>()) constexpr Call(int) {} };
+template <class T> struct Choice { explicit(is_i<T>{} ? false : true) constexpr Choice(int) {} };
+template <class T> struct Cast { explicit(static_cast<bool>(is_i<T>())) constexpr Cast(int) {} };
+template <class T> struct Out {
+    explicit(!is_i<T>()) constexpr operator int() const { return 1; }
+};
+template <class T> struct Both {   // the one that is not explicit is taken
+    int k;
+    explicit(is_i<T>()) constexpr Both(int) : k(1) {}
+    explicit(!is_i<T>()) constexpr Both(long) : k(2) {}
+};
+
+struct PlainCall { explicit(no()) constexpr PlainCall(int) {} };
+struct PlainVariable { explicit(off) constexpr PlainVariable(int) {} };
+struct PlainMember { explicit(Traits::strict) constexpr PlainMember(int) {} };
+struct PlainTrait { explicit(!is_i<int>()) constexpr PlainTrait(int) {} };
+struct PlainOut { explicit(off) constexpr operator int() const { return 1; } };
+struct PlainTrue { explicit(!no()) constexpr PlainTrue(int) {} };
+struct Outer {
+    static constexpr bool strict = false;
+    struct Inner { explicit(strict) constexpr Inner(int) {} };
+    explicit(strict) constexpr Outer(int) {}
+};
+
+template <class U> struct Template {
+    template <class T> explicit(!is_i<T>()) constexpr Template(T) {}
+};
+template <class U> struct OfBoth {
+    template <class T> explicit(!same_v<T, U>) constexpr OfBoth(T) {}
+};
+
+template <class T> int in_function() {
+    struct Local { explicit(!is_i<T>()) constexpr Local(int) {} };
+    return conv<Local, int>;
+}
+
+template <class S> S copied(int v) { S s = v; return s; }
+template <class S> S returned(int v) { return v; }
+
+int main() {
+    if (conv<Object<int>, int> != 1 || conv<Object<char>, int> != 0) return 50;
+    if (conv<Value<int>, int> != 1 || conv<Value<char>, int> != 0) return 51;
+    if (conv<Member<int>, int> != 0 || conv<Member<char>, int> != 1) return 52;
+    if (conv<Variable<int>, int> != 1 || conv<Variable<char>, int> != 0) return 53;
+    if (conv<Call<int>, int> != 1 || conv<Call<char>, int> != 0) return 54;
+    if (conv<Choice<int>, int> != 1 || conv<Choice<char>, int> != 0) return 55;
+    if (conv<Cast<int>, int> != 0 || conv<Cast<char>, int> != 1) return 56;
+    if (conv<int, Out<int>> != 1 || conv<int, Out<char>> != 0) return 57;
+    if (conv<PlainCall, int> != 1) return 58;
+    if (conv<PlainVariable, int> != 1) return 59;
+    if (conv<PlainMember, int> != 1) return 60;
+    if (conv<PlainTrait, int> != 1) return 61;
+    if (conv<int, PlainOut> != 1) return 62;
+    if (conv<PlainTrue, int> != 0) return 63;
+    if (conv<Outer, int> != 1) return 64;
+    if (conv<Outer::Inner, int> != 1) return 65;
+    if (conv<Template<int>, int> != 1 || conv<Template<int>, char> != 0) return 66;
+    if (conv<OfBoth<char>, char> != 1 || conv<OfBoth<char>, int> != 0) return 67;
+    Both<int> a = 1;
+    Both<char> b = 1L;
+    if (a.k != 2 || b.k != 1) return 68;
+    if (Both<int>(1).k != 1 || Both<char>(1L).k != 2) return 69;
+    copied<Object<int>>(1);
+    returned<Variable<int>>(1);
+    PlainMember m = 1;
+    (void)m;
+    int n = Out<int>();
+    if (n != 1) return 70;
+    if (in_function<int>() != 1 || in_function<char>() != 0) return 71;
+    return 42;
+}

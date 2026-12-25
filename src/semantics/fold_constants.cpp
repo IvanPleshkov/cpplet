@@ -5763,6 +5763,55 @@ void stamp_declarations(SymbolTable& st, const Scope& scope,
 
 }  // namespace
 
+// The expression `c` of `explicit(c)` in `mods`; `declared`: what the list is before.
+static NodePtr* explicit_condition(Node& mods, const Node*& declared) {
+    NodePtr* found = nullptr;
+    for (Node* list = &mods; list && list->kind == NodeKind::DeclModifierList && !list->children.empty();
+         declared = list = list->children.back().get()) {
+        for (std::size_t k = 0; k + 2 < list->children.size(); ++k) {
+            const Node* const word = list->children[k].get();
+            Node* const group = list->children[k + 1].get();
+            if (word && word->kind == NodeKind::TokenKw && word->keyword_id == KeywordId::Explicit && group
+                && (group->kind == NodeKind::ParenExpr || group->kind == NodeKind::ParenGroup)
+                && group->children.size() == 1 && group->children[0]) found = &group->children[0];
+        }
+    }
+    return found;
+}
+
+static void decide_explicit_conditions(Node& n, SymbolTable& st, Scope* cls) {
+    if (n.kind == NodeKind::ClassDecl) {
+        cls = st.scope_for(&n);
+        if (cls && cls->kind != ScopeKind::Class) cls = nullptr;
+    }
+    if (n.kind == NodeKind::DeclModifierList && cls) {
+        const Node* declared = nullptr;
+        NodePtr* const condition = explicit_condition(n, declared);
+        if (condition && (*condition)->kind != NodeKind::BoolLit) {
+            if (const auto v = evaluate_instance_exception_condition(**condition, st, cls, /*settle=*/true,
+                                                                     /*waits=*/true)) {
+                auto value = std::make_unique<Node>();
+                value->kind = NodeKind::BoolLit;
+                value->keyword_id = *v ? KeywordId::True : KeywordId::False;
+                value->start_loc = (*condition)->start_loc;
+                value->end_loc = (*condition)->end_loc;
+                value->tu_index = (*condition)->tu_index;
+                *condition = std::move(value);
+                for (const auto& [name, decls] : cls->by_name) {
+                    (void)name;
+                    for (Declaration* const d : decls)
+                        if (d && d->ast_node == declared) d->is_explicit = *v;
+                }
+            }
+        }
+    }
+    for (const auto& c : n.children)
+        if (c) decide_explicit_conditions(*c, st, cls);
+}
+
+// Contract in fold_constants.h.
+void decide_explicit_conditions(Node& tree, SymbolTable& st) { decide_explicit_conditions(tree, st, nullptr); }
+
 const Node* exception_spec_of(const Node& fn) {
     return exception_spec_child(const_cast<Node&>(fn));
 }
@@ -6105,6 +6154,7 @@ void stamp_exception_specs(Node& root, SymbolTable& st) {
     run_noexcept_folds(root, st.target_info(), &st, true);
     std::unordered_set<const Scope*> seen;
     stamp_declarations(st, st.root(), seen);
+    decide_explicit_conditions(root, st);
 }
 
 namespace {
