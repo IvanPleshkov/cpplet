@@ -1,0 +1,52 @@
+// [dcl.init.aggr]/5: what a braced list of a mem-initializer leaves out has the value of its default
+// member initializer, at any depth, and of nobody else's: not that of the member the list replaces.
+int made = 0;
+int make(int v) { ++made; return v; }
+
+struct B { int k[2] = {make(8), 7}; };
+struct D { B a; B g; };
+struct Row : D { D f[2] = { {}, D{} }; };
+struct UsesRow { Row w; UsesRow() : w{{}, {{{}, {}}, {B{{1, 2}}, {}}}} {} };
+
+struct One { int k = make(8); };
+struct Holds { One b; };
+struct Derived : Holds {};
+struct Pair : Holds { Derived f = {Holds{One{5}}}; };
+struct Braced { Pair v[3]; Braced() : v{{Holds{}, {}}} {} };
+struct Elided { Pair v[3]; Elided() : v{Holds{}, {}} {} };
+
+struct Base { int first; int rest[2] = {1, 2}; };
+struct Next : Base { int g[2] = {}; };
+struct Big { Base f0; int m; Next f2[2] = {Next{{26, {3, 4}}, {1, 1}}, {{6}, {1}}}; };
+struct UsesBig { Big v; UsesBig() : v{{1, {5, 6}}, 5, {{{7}, {}}, {}}} {} };
+
+int main() {
+    {
+        made = 0;
+        UsesRow r;
+        if (r.w.a.k[0] != 8 || r.w.g.k[1] != 7) return 50;
+        if (r.w.f[0].a.k[0] != 8 || r.w.f[0].g.k[1] != 7) return 51;
+        if (r.w.f[1].a.k[0] != 1 || r.w.f[1].a.k[1] != 2) return 52;
+        if (r.w.f[1].g.k[0] != 8 || r.w.f[1].g.k[1] != 7) return 53;
+        if (made != 5) return 54;
+    }
+    {
+        made = 0;
+        Braced b;
+        if (b.v[0].b.k != 8 || b.v[0].f.b.k != 8) return 55;
+        if (b.v[1].b.k != 8 || b.v[1].f.b.k != 5 || b.v[2].f.b.k != 5) return 56;
+        if (made != 4) return 57;
+    }
+    {
+        Elided e;
+        if (e.v[0].b.k != 8 || e.v[0].f.b.k != 8) return 58;
+        if (e.v[1].b.k != 8 || e.v[1].f.b.k != 5) return 59;
+    }
+    {
+        UsesBig u;
+        if (u.v.f0.first != 1 || u.v.f0.rest[0] != 5 || u.v.m != 5) return 60;
+        if (u.v.f2[0].first != 7 || u.v.f2[0].rest[0] != 1 || u.v.f2[0].rest[1] != 2 || u.v.f2[0].g[0] != 0) return 61;
+        if (u.v.f2[1].first != 0 || u.v.f2[1].rest[0] != 1 || u.v.f2[1].rest[1] != 2 || u.v.f2[1].g[1] != 0) return 62;
+    }
+    return 42;
+}

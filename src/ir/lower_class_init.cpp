@@ -10280,6 +10280,7 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
             ni->class_ref = cls;
             ni->field_index = static_cast<std::uint32_t>(fi);
             ni->var_ref = self_ptr;
+            ni->bool_value = storage == NsdmiMode::None;
             if (aggr_nsdmi_emitted_) aggr_nsdmi_emitted_->push_back(ni.get());
             block.children.push_back(std::move(ni));
             continue;
@@ -11115,7 +11116,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (fi < cls->field_origin.size() && cls->field_origin[fi] != cls) {
             const auto slot = std::find(positional_slots.begin(), positional_slots.end(), fi);
             if (slot == positional_slots.end() || static_cast<std::size_t>(slot - positional_slots.begin()) < pos
-                || !(empty_list_builds_elements(cls) || base_elements_unbuilt_))
+                || !(empty_list_builds_elements(cls) || base_elements_unbuilt_
+                     || (storage == NsdmiMode::None && storage_applies_any_initializer(cls->fields[fi].type))))
                 continue;
         }
         if (cls->is_union_shadow_slot(fi)) continue;
