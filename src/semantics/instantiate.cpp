@@ -11998,6 +11998,8 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
     // still in a dependent context and gets its per-instance closure
     // when THAT template is instantiated, with its own pattern.
     int inner_template_depth = 0;
+    // Inside `template <> int C<int>::f() {...}`, which the pattern does not have.
+    bool in_member_specialization = false;
     // Walk a copy-list of pointers — `synthesize_for_lambda` adds
     // ClassDecls to `root.children`, and mutating during iteration
     // is unsafe. We scan first into `pending`, then process.
@@ -12076,7 +12078,8 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                     && n.children[0]->children.empty()
                     && !n.text.empty()
                     && synthesis_can_rebuild(n)) {
-                    if (st.closures_of_instances.count(std::string(n.text))) {
+                    if (in_member_specialization         // a body of this instance alone
+                        || st.closures_of_instances.count(std::string(n.text))) {
                         own_closure = true;
                         sig_only = true;
                     } else if (const Node* primary =
@@ -12107,9 +12110,12 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
         const bool inner_td =
             n.kind == NodeKind::TemplateDecl && &n != &root;
         if (inner_td) ++inner_template_depth;
+        const bool was_in_member_specialization = in_member_specialization;
+        in_member_specialization |= n.is_concrete_member_specialization;
         for (auto& c : n.children) {
             if (c) visit(*c);
         }
+        in_member_specialization = was_in_member_specialization;
         if (inner_td) --inner_template_depth;
         // POST-order — a nested lambda before the one enclosing it (the
         // order `lower_lambdas` tags them in, for the same reason),

@@ -1,0 +1,52 @@
+// [temp.expl.spec], [class.member.lookup]: `template <> int D<int>::f() {...}` is a member of
+// `D<int>`, whose bases are known. A lambda in it reads their members: it captures `this`
+// ([expr.prim.lambda.capture]/7) where the template `D` alone does not tell.
+int n = 70, total = 0; constexpr int k = 70; int add(int v) { return total += 70 * v; }
+template <class T> struct Base {
+    int n = 2;
+    static constexpr int k = 6;
+    int add(int v) { return total += v * n; }
+};
+template <class T> struct D : Base<T> {
+    int by_default(int a);
+    int by_copy(int a);
+    int explicitly(int a);
+    int in_generic(int a);
+    int nested(int a);
+    int called(int a);
+    int constant();
+    int bound() const;
+    int around(int a);
+    static int of_no_object(int a);
+};
+template <class T> struct D<T*> { int n = 3; int f(int a); };
+template <> int D<int>::by_default(int a) { auto g = [&](int x) { return x * n + a; }; n = 5; return g(4); }
+template <> int D<int>::by_copy(int a) { auto g = [=](int x) { return x * n + a; }; n = 5; return g(4); }
+template <> int D<int>::explicitly(int a) { auto g = [this, c = n](int x) { return x * n + c; }; n = 5; return g(a); }
+template <> int D<int>::in_generic(int a) { return [&](auto y) { return y * n + 1; }(a); }
+template <> int D<int>::nested(int a) { return [this](int x) { return [&](int y) { return y * n + x; }(x); }(a); }
+template <> int D<int>::called(int a) { [&] { add(a); }(); return total; }
+template <> int D<int>::constant() { return [] { return k; }(); }
+template <> int D<int>::bound() const { return [] { int a[k]; return int(sizeof(a) / sizeof(int)); }(); }
+template <> int D<int>::around(int a) { int n = a; return [&] { return n; }() + [] { return ::n; }(); }
+template <> int D<int>::of_no_object(int a) { return [&] { return a + k; }(); }
+template <> int D<int*>::f(int a) { return [&] { return a * n; }(); }
+
+int main() {
+    D<int> d;
+    if (d.by_default(1) != 21) return 50;
+    d.n = 2;
+    if (d.by_copy(1) != 21) return 51;
+    d.n = 2;
+    if (d.explicitly(4) != 22) return 52;
+    if (d.in_generic(3) != 16) return 53;
+    if (d.nested(2) != 12) return 54;
+    if (d.called(3) != 15) return 55;
+    if (d.constant() != 6) return 56;
+    if (d.bound() != 6) return 57;
+    if (d.around(1) != 71) return 58;
+    if (D<int>::of_no_object(1) != 7) return 59;
+    if (D<int*>().f(2) != 6) return 60;
+    if (n != 70) return 61;
+    return 42;
+}

@@ -2705,11 +2705,6 @@ bool uninstantiated_base_may_hide(SymbolTable& st, const Scope* from,
 }
 
 namespace {
-bool names_a_dependent(const Node& n) {
-    return (n.kind == NodeKind::NameRef && n.is_dependent)
-        || std::any_of(n.children.begin(), n.children.end(),
-                       [](const NodePtr& c) { return c && names_a_dependent(*c); });
-}
 // Does the function declare a member of a specialization, `C<int>::f`?
 bool is_member_of_template_id(const Node* fn) {
     if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::CtorDef
@@ -2723,10 +2718,10 @@ bool is_member_of_template_id(const Node* fn) {
 }
 }  // namespace
 
-bool member_of_instance_may_hide(const Scope* from, const Declaration& found) {
-    if (found.kind == DeclKind::Namespace) return false;
+bool member_of_instance_may_hide(const Scope* from, const Declaration* found) {
+    if (found && found->kind == DeclKind::Namespace) return false;
     bool in_block = false, inside = false;
-    for (const Scope* s = from; s && s != found.owning_scope;
+    for (const Scope* s = from; s && !(found && s == found->owning_scope);
          s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         in_block = in_block || s->kind == ScopeKind::Block;
         inside = inside || (in_block && s->kind == ScopeKind::Function && is_member_of_template_id(s->ast_node));
@@ -2735,7 +2730,8 @@ bool member_of_instance_may_hide(const Scope* from, const Declaration& found) {
         if (cls->has_specialization) return true;
         if (cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl)
             for (const auto& c : cls->ast_node->children)
-                if (c && c->kind != NodeKind::ClassBody && names_a_dependent(*c)) return true;
+                if (c && c->kind != NodeKind::ClassBody && member_lookup::names_template_param(*c, cls->introduced_scope))
+                    return true;
     }
     return false;
 }
@@ -3192,7 +3188,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     scratch.global_qualified = req.global_qualified;
     scratch.qualifiers_only = req.path.size() > 1;
     scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
-    for (const Scope* s = req.from_scope; s; s = s->parent) {
+    for (const Scope* s = req.from_scope; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         if (s->ast_node && s->ast_node->is_concrete_member_specialization) {
             scratch.definition_st = nullptr;
             break;

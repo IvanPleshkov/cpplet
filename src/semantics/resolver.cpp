@@ -2398,7 +2398,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 }
                 if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
                     && (using_declaration_hides(here, *d, node.text)
-                        || (!node.is_global_qualified && member_of_instance_may_hide(here, *d)))) {
+                        || (!node.is_global_qualified && member_of_instance_may_hide(here, d)))) {
                     // A member of the dependent scope the declaration names, or one that the
                     // instance `C<int>` of `template <> int C<int>::f() {...}` may have.
                     node.is_dependent = true;

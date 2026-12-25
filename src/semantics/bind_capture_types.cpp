@@ -457,10 +457,16 @@ void collect_member_decls(const Scope* cls, std::string_view name,
 }
 
 const Declaration* class_member_decl(const Scope* cls,
-                                       std::string_view name) {
+                                       std::string_view name,
+                                       SymbolTable* st = nullptr) {
     std::vector<const Declaration*> cands;
     collect_member_decls(cls, name, cands);
-    return cands.empty() ? nullptr : cands.front();
+    if (!cands.empty()) return cands.front();
+    if (!st || !cls || !cls->owning_decl || cls->find_direct(name)) return nullptr;
+    // A member of the object in a base that has no instance yet.
+    const Declaration* const d = uninstantiated_base_member(*st, cls->owning_decl, name);
+    return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Function) && !d->is_static_member
+        && !(d->ast_node && semantics::is_ctor_node(*d->ast_node)) ? d : nullptr;
 }
 
 // #3222 — a member no scope holds yet: `using T::S;` in the template `cls`.
@@ -481,7 +487,23 @@ bool in_static_member_function(const Scope* from, const Scope* cls) {
     for (const auto& [name, decls] : cls->by_name)
         for (const Declaration* d : decls)
             if (d->ast_node == fn) return d->is_static_member;
-    return false;
+    // `template <> int C<int>::f() {...}`: the class holds the declaration in `C`.
+    const Node* const name = fn->kind == NodeKind::FuncDef && fn->children.size() > 1 ? fn->children[1].get() : nullptr;
+    const auto* const own = name && name->kind == NodeKind::QualifiedName && !name->children.empty()
+            && name->children.back() ? cls->find_direct(name->children.back()->text) : nullptr;
+    return own && std::any_of(own->begin(), own->end(), [](const Declaration* d) { return d->is_static_member; });
+}
+
+// `[&] { return n; }` in `template <> int C<int>::f() {...}`: may the instance have a member `n`
+// where the template `C` has none?
+bool instance_may_bring_member(Scope* from, std::string_view name, SymbolTable& st) {
+    LookupRequest req;
+    req.path = {name};
+    req.from_scope = from;
+    const LookupResult res = lookup(st, req);
+    const Declaration* const d = res.candidates.empty() ? nullptr : res.candidates.front();
+    return (!d || (d->owning_scope && scope_pred::is_namespace_like(d->owning_scope)))
+        && member_of_instance_may_hide(from, d);
 }
 
 // Does `cls` declare `name` as an ENUMERATOR — `struct S { enum { N =
@@ -723,7 +745,7 @@ struct BodyRewriter {
             && class_member_is_all_static(outer_class_scope, name)) {
             return false;
         }
-        return class_member_decl(outer_class_scope, name)
+        return class_member_decl(outer_class_scope, name, st)
             || using_brings_member(outer_class_scope, name);
     }
 
@@ -1832,9 +1854,9 @@ void expand_default_captures(Node& le, Node& classbody,
         // A STATIC member does not — it needs no object — and routing
         // it through `__this` would deref a null field in a static
         // member function.
-        const Declaration* mem = class_member_decl(user_class, nm);
+        const Declaration* mem = class_member_decl(user_class, nm, &st);
         if (mem ? !mem->is_static_member
-                : using_brings_member(user_class, nm)
+                : (using_brings_member(user_class, nm) || instance_may_bring_member(enclosing, nm, st))
                     && !in_static_member_function(enclosing, user_class)) needs_this = true;
     }
     if (!needs_this && !has_this_cap && user_class
