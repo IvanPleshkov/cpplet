@@ -1,0 +1,59 @@
+// A function lvalue that is no name decays to a pointer, a prvalue ([conv.func]), so of the
+// constructors `H(const F&)` and `H(F&&)` with `F` a pointer to function it takes the second
+// ([over.ics.rank]/3.2.3): `new H<R (*)(A)>(static_cast<F&&>(f))` in a template that forwards.
+template <class F> struct Holder {
+    F f;
+    int by;
+    Holder(const F& x) : f(x), by(1) {}
+    Holder(F&& x) : f(static_cast<F&&>(x)), by(2) {}
+};
+struct Plain {
+    int by;
+    Plain(int (*const&)(int)) : by(1) {}
+    Plain(int (*&&)(int)) : by(2) {}
+};
+template <class T> struct decayed { using type = T; };
+template <class R, class A> struct decayed<R (&)(A)> { using type = R (*)(A); };
+template <class T> struct decayed<T&> { using type = T; };
+
+int twice(int x) { return 2 * x; }
+int (&chosen())(int) { return twice; }
+
+template <class F> int kept(F&& f) {
+    auto* p = new Holder<typename decayed<F>::type>(static_cast<F&&>(f));
+    const int r = p->by * 100 + p->f(21);
+    delete p;
+    return r;
+}
+
+int main() {
+    using Pointer = int (*)(int);
+    using Function = int(int);
+    Holder<Pointer> a(static_cast<Function&>(twice));
+    if (a.by != 2 || a.f(4) != 8) return 50;
+    Holder<Pointer> b(static_cast<Function&&>(twice));
+    if (b.by != 2) return 51;
+    Function& r = twice;
+    Holder<Pointer> c(r);
+    if (c.by != 2) return 52;
+    Pointer q = twice;
+    Holder<Pointer> d(*q);
+    if (d.by != 2) return 53;
+    Holder<Pointer> e(chosen());
+    if (e.by != 2) return 54;
+    Holder<Pointer> f = Holder<Pointer>(static_cast<Function&>(twice));
+    if (f.by != 2) return 55;
+    Holder<Pointer> g{r};
+    if (g.by != 2) return 56;
+
+    // A pointer variable is an lvalue, the address of a function is not.
+    Holder<Pointer> h(q);
+    Holder<Pointer> i(&twice);
+    Holder<Pointer> j(twice);
+    if (h.by != 1 || i.by != 2 || j.by != 2) return 57;
+
+    if (Plain(static_cast<Function&>(twice)).by != 2 || Plain(r).by != 2 || Plain(q).by != 1) return 58;
+    if (kept(twice) != 242) return 59;
+    if (kept(q) != 142 || kept(&twice) != 242) return 60;
+    return 42;
+}

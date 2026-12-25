@@ -1722,6 +1722,9 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             array_pointer_conversion = pt->kind == TypeKind::Pointer;
         }
     }
+    // [conv.func]: a function lvalue that is no name (`static_cast<F&>(f)`,
+    // `*pf`) meets a pointer to its type as the pointer that it decays to.
+    if (at && at->kind == TypeKind::Function && pt && pt->kind == TypeKind::Pointer && pt->pointee == at) at = pt;
     // #1314 — a `nullptr_t` parameter is decided by the SPELLING, ahead
     // of every IR-type comparison, because the carrier it lowers to
     // (`Pointer(Void)`) is also a real `void*`'s type. See
