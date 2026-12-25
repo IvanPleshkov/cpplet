@@ -325,6 +325,12 @@ private:
     bool& waits_;
     std::vector<NodePtr> kept_;   // the types that views point into
 
+    static bool spelled_alike(const Node& a, const Node& b) {
+        return a.kind == b.kind && a.text == b.text && a.keyword_id == b.keyword_id && a.punct_id == b.punct_id
+            && a.int_value == b.int_value
+            && std::equal(a.children.begin(), a.children.end(), b.children.begin(), b.children.end(),
+                          [](const NodePtr& x, const NodePtr& y) { return x && y ? spelled_alike(*x, *y) : !x && !y; });
+    }
     TypeView view(const Node& type) { return view(type, scope_); }
     TypeView view(const Node& type, const Scope* scope) {
         TypeView v;
@@ -374,6 +380,16 @@ private:
                 if (next && next != n) {
                     n = next;
                     continue;
+                }
+                // `ref_t<T>` with `template <class T> using ref_t = typename X<T>::type;`.
+                if (n->kind != NodeKind::NameRef && !tree_has_dependent_name_ref(*n)) {
+                    NodePtr named = deep_copy(*n);
+                    reduce_inferred_alias_ids(named, st_);
+                    if (named && !spelled_alike(*named, *n)) {
+                        kept_.push_back(std::move(named));
+                        n = kept_.back().get();
+                        continue;
+                    }
                 }
                 const Declaration* const d = class_instance_for_type(*n, st_, scope, registry_);
                 if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {

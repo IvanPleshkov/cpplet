@@ -1,0 +1,64 @@
+// The cv of an alias that names a reference is ignored, and `&` or `&&` on it collapses
+// ([dcl.ref]/1, /6): with `using R = int&`, `const R&`, `const R&&` and `const R` are `int&`.
+template <class T> T&& dv();
+using R = int&;
+using RR = int&&;
+using RC = const int&;
+struct N {};
+struct D : N {};
+using NR = N&;
+template <class T> struct named { using type = T; };
+template <class T> using lref = typename named<T&>::type;
+
+template <class S, class T> constexpr bool to = __is_convertible(S, T);
+template <class S, class T> constexpr bool to_named = __is_convertible(S, const typename named<T>::type&);
+template <class S, class T> constexpr bool to_lref = __is_convertible(S, const lref<T>&);
+template <class S> concept CastR = requires { static_cast<const R&>(dv<S>()); };
+template <class S> concept CastRR = requires { static_cast<const RR&&>(dv<S>()); };
+template <class S> concept CastA = requires { static_cast<R&&>(dv<S>()); };
+struct K { K(const NR&) {} };
+
+template <class T> int take(const lref<T>&) { return 1; }
+template <class T> int take(...) { return 2; }
+int over(const NR&) { return 1; }
+int over(const N&) { return 2; }
+
+int main() {
+    if (!to<int&, const R&>) return 50;
+    if (to<int, const R&>) return 51;
+    if (!to<int, const RR&&>) return 52;
+    if (!to<int, const RC&>) return 53;
+    if (!to<const R&, long>) return 54;
+    if (!to_named<int&, int&>) return 55;
+    if (to_named<const int&, int&>) return 56;
+    if (!to_named<const int&, const int&>) return 57;
+    if (!to_lref<int&, int>) return 58;
+    if (to_lref<int, int>) return 59;
+    if (!__is_convertible(D&, const NR&)) return 60;
+    if (__is_convertible(D, const NR&)) return 61;
+    if (__is_convertible(const N&, NR&)) return 62;
+    if (!__is_constructible(const R&, int&)) return 63;
+    if (__is_constructible(const R&, long)) return 64;
+    if (__is_constructible(const R, long&)) return 65;
+    if (!__is_constructible(K, N&)) return 66;
+    if (__is_constructible(K, const N&)) return 67;
+    if (!__is_assignable(const R&, int)) return 68;
+    if (!__is_assignable(const NR&, N)) return 69;
+    if (__is_assignable(const RC&, int)) return 70;
+    if (!CastR<int&>) return 71;
+    if (CastR<int>) return 72;
+    if (CastR<long&>) return 73;
+    if (!CastRR<int>) return 74;
+    if (CastA<int>) return 75;
+    int i = 0;
+    const int c = 0;
+    if (take<int>(i) != 1) return 76;
+    if (take<int>(c) != 2) return 77;
+    if (take<int>(3) != 2) return 78;
+    N n;
+    const N cn;
+    if (over(n) != 1) return 79;
+    if (over(cn) != 2) return 80;
+    if (over(N()) != 2) return 81;
+    return 42;
+}

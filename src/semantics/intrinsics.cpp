@@ -4692,6 +4692,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             NodePtr referent = std::move(t->children[0]);
             t = std::move(referent);
         }
+        // `const R&` over an alias `R` of a reference: the cv is ignored ([dcl.ref]/1).
+        if (NodePtr collapsed = collapsed_reference_argument(*t, st)) return collapsed;
         return t;
     };
 

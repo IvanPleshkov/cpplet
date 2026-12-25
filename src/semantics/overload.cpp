@@ -4520,6 +4520,13 @@ NodePtr collapsed_reference(const Node& t, SymbolTable& st, const Scope* scope) 
     const bool cv = t.kind == NodeKind::QualifiedType;
     if ((!cv && t.kind != NodeKind::ReferenceType) || t.children.empty() || !t.children[0]) return nullptr;
     const Node* cur = ast_helpers::peel_cv(t.children[0].get());
+    // `const ref_t<T>&` with `template <class T> using ref_t = typename X<T>::type;`.
+    if (cur && cur->kind == NodeKind::TemplateId && !cur->children.empty() && cur->children[0]) {
+        const Node& head = *cur->children[0];
+        const Declaration* const alias = head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back()
+            ? head.children.back()->resolved_decl : head.resolved_decl;
+        return alias && alias->kind == DeclKind::TypeAlias ? collapsed_reference_argument(t, st, scope) : nullptr;
+    }
     const auto names_alias = [](const Node& n) {
         const Declaration* d = n.resolved_decl;
         if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children.back())
@@ -7292,7 +7299,8 @@ StandardSequence standard_sequence_of(const TypeShape& source, refbind::Category
     }
     if (p->children.empty() || !p->children[0]
         || (p->punct_id != PunctuatorId::Amp && p->punct_id != PunctuatorId::LogicalAnd)) return s;
-    if (const NodePtr collapsed = collapsed_reference(*p, st, param_scope)) return s;
+    if (const NodePtr collapsed = collapsed_reference(*p, st, param_scope))
+        return standard_sequence_of(source, category, *collapsed, st, scope, param_scope);
     const std::optional<TypeShape> to = type_shape(*p->children[0], st, param_scope);
     if (!to || (category == refbind::Category::Unknown && !from->function())) return s;
     const bool rvalue_ref = p->punct_id == PunctuatorId::LogicalAnd;
@@ -15439,6 +15447,9 @@ bool object_converts_to_nothing(const std::vector<const Declaration*>& found,
 
 // The types of the first `arity` parameters of the function template `d` with the written template
 // arguments put in, null where one is still dependent. Empty where they are not all read.
+}  // namespace
+static void reduce_probe_type(NodePtr& type, SymbolTable& st, const Scope* scope);
+namespace {
 std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const Node* tpl_args, std::size_t arity,
                                                   SymbolTable& st) {
     std::vector<NodePtr> out;
@@ -15473,6 +15484,7 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
         if (pt) sub = substitute(*pt, mapping, {}, st.target_info());
         out.push_back(pt && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree) ? std::move(sub.tree)
                                                                                           : nullptr);
+        reduce_probe_type(out.back(), st, d.owning_scope);
     }
     return out;
 }
@@ -24542,7 +24554,8 @@ bool function_argument_binds(const Node& arg, const Node& param_type, SymbolTabl
     const Node* const p = ast_helpers::peel_cv(peeled(&param_type));
     if (!p || p->kind != NodeKind::ReferenceType || p->children.empty() || !p->children[0])
         return true;
-    if (const NodePtr collapsed = collapsed_reference(*p, st, param_scope)) return true;
+    if (const NodePtr collapsed = collapsed_reference(*p, st, param_scope))
+        return function_argument_binds(arg, *collapsed, st, param_scope);
     unsigned cv = 0;
     const Node* t = p->children[0].get();
     for (int hop = 0; t && hop < 64; ++hop) {
@@ -30793,6 +30806,8 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     for (int i = 0; i < n; ++i) {
         const Node* pt = param_type_at(*d, i);
         if (!pt || !args[i] || !arg_types[i]) return false;
+        const NodePtr collapsed = collapsed_reference(*pt, st, d->owning_scope);   // `NR&` with `using NR = N&`
+        if (collapsed) pt = collapsed.get();
         if (param_provably_unreachable(*pt, *arg_types[i], *args[i], st, scope)
             || reference_refuses_argument(st, *d, *pt, *args[i], *arg_types[i], scope)
             || (!tree_has_dependent_name_ref(*pt)
@@ -35661,6 +35676,15 @@ static std::optional<bool> probe_construct_reference(
     return std::nullopt;
 }
 
+// The type that a probe is asked for, without alias templates and, with `using R = int&`,
+// `int&` for `const R&` and `const R` ([dcl.ref]/1, /6).
+static void reduce_probe_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
+    if (!type) return;
+    reduce_inferred_alias_ids(type, st);
+    if (!type) return;
+    if (NodePtr collapsed = collapsed_reference_argument(*type, st, scope)) type = std::move(collapsed);
+}
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,
@@ -35670,12 +35694,12 @@ bool can_construct_type(const Node& target_type,
                         bool copy_init, bool* undecided) {
     if (undecided) *undecided = false;
     NodePtr target = deep_copy(target_type);
-    reduce_inferred_alias_ids(target, st);
+    reduce_probe_type(target, st, scope);
     std::vector<NodePtr> owned;
     std::vector<const Node*> arguments;
     for (const Node* argument : arg_types) {
         NodePtr type = argument ? deep_copy(*argument) : nullptr;
-        if (type) reduce_inferred_alias_ids(type, st);
+        reduce_probe_type(type, st, scope);
         arguments.push_back(type.get());
         owned.push_back(std::move(type));
     }
@@ -35720,9 +35744,9 @@ bool can_assign_type(const Node& target_type,
     // probe below resolves a class by its pin, which on such an id is
     // the ALIAS — `is_assignable_v<head_t<Ts...>&, T>` read `false`.
     NodePtr target = deep_copy(target_type);
-    reduce_inferred_alias_ids(target, st);
+    reduce_probe_type(target, st, scope);
     NodePtr source = deep_copy(source_type);
-    reduce_inferred_alias_ids(source, st);
+    reduce_probe_type(source, st, scope);
     if (!target || !source) return false;
     if (undecided) {
         auto unmaterialized = [&](const Node* type) {
