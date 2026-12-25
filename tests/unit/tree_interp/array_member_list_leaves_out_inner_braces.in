@@ -1,0 +1,94 @@
+// `S() : m{1, 2, 3, 4} {}` for an `int m[2][2]`: the list of an array member leaves
+// out the braces of its elements as a declaration does ([class.base.init]/7,
+// [dcl.init.aggr]/16), and the elements are built and destroyed in order. A string
+// literal fills an array of characters ([dcl.init.string]/1), `m()` is all zeros
+// and `m(1, 2)` an element each ([dcl.init.general]/16.5).
+struct Grid { int m[2][2]; Grid() : m{1, 2, 3, 4} {} };
+struct Mixed { int m[2][3]; Mixed() : m{{1, 2}, 3, 4} {} };
+struct Pair { int a = 9, b = 8; };
+struct Pairs { Pair m[3]; Pairs() : m{1, 2, 3} {} };
+struct Deep { Pair m[2][2]; Deep() : m{1, 2, 3, 4, 5} {} };
+struct Range { Pair p; int c = 4; };
+struct Ranges { Range v[2]; Ranges() : v{{{1, 2}, 5}, 3, 4, 6} {} };
+struct Object { Range v[2]; Object() : v{1, 2, 5, Pair{3, 4}} {} };
+template<class T> struct Of { T v[2]; Of(int k) : v{k, 2, 5, Pair{3, k}} {} };
+template<class... T> struct Pack { int m[2][2]; Pack(T... t) : m{t...} {} };
+struct Text { char s[2][3]; Text() : s{"ab", {'c', 'd'}} {} };
+struct One { int m[3]; int n[2]; char s[4]; One() : m{1, 2}, n{}, s{"xy"} {} };
+struct Parens {
+    int m[3]; int n[2][2]; char s[4]; char t[3]; Pair p[3]; const char* q[1];
+    Parens() : m(1, 2), n(), s("xy"), t{("z")}, p(Pair{1, 2}, Pair{3}), q{"pq"} {}
+};
+
+struct Conv { int k; Conv(int a) : k(a) {} };
+struct Convs { Conv m[2][2]; Convs() : m{1, 2, 3, 4} {} };
+
+int limit = 100;
+int trace[40];
+int steps = 0;
+struct T {
+    int k;
+    T(int a) : k(a) { if (a == limit) throw a; trace[steps++] = k; }
+    T(const T& o) : k(o.k + 10) { trace[steps++] = 100 + k; }
+    ~T() { trace[steps++] = -k; }
+};
+template<class... I> bool traced(I... want) {
+    int list[] = {want...};
+    bool same = steps == sizeof...(want);
+    for (int i = 0; same && i < steps; ++i) same = trace[i] == list[i];
+    steps = 0;
+    return same;
+}
+struct Two { T a; T b; };
+struct Holder {
+    T first;
+    Two m[2];
+    T last;
+    Holder(int n) : first(1), m{n, n + 1, {n + 2, n + 3}}, last(9) {}
+};
+struct Three { T m[3]; Three(const T& t) : m{t, 2, T(3)} {} };
+
+int main() {
+    Grid g;
+    if (g.m[0][0] != 1 || g.m[0][1] != 2 || g.m[1][0] != 3 || g.m[1][1] != 4) return 50;
+    Mixed x;
+    if (x.m[0][1] != 2 || x.m[0][2] != 0 || x.m[1][0] != 3 || x.m[1][1] != 4 || x.m[1][2] != 0) return 51;
+    Pairs p;
+    if (p.m[0].b != 2 || p.m[1].a != 3 || p.m[1].b != 8 || p.m[2].a != 9 || p.m[2].b != 8) return 52;
+    Deep d;
+    if (d.m[0][1].b != 4 || d.m[1][0].a != 5 || d.m[1][0].b != 8 || d.m[1][1].a != 9) return 53;
+    Ranges r;
+    if (r.v[0].p.b != 2 || r.v[0].c != 5 || r.v[1].p.a != 3 || r.v[1].p.b != 4 || r.v[1].c != 6) return 54;
+    Object o;
+    if (o.v[0].c != 5 || o.v[1].p.a != 3 || o.v[1].p.b != 4 || o.v[1].c != 4) return 55;
+    Of<Range> t(7);
+    if (t.v[0].p.a != 7 || t.v[1].p.b != 7 || t.v[1].c != 4) return 56;
+    Pack<int, int, int> k(1, 2, 3);
+    if (k.m[0][1] != 2 || k.m[1][0] != 3 || k.m[1][1] != 0) return 57;
+    Text s;
+    if (s.s[0][1] != 'b' || s.s[1][1] != 'd' || s.s[1][2] != 0) return 58;
+    One e;
+    if (e.m[1] != 2 || e.m[2] != 0 || e.n[1] != 0 || e.s[1] != 'y' || e.s[3] != 0) return 59;
+    Convs c;
+    if (c.m[1][0].k != 3 || c.m[1][1].k != 4) return 60;
+
+    Parens a;
+    if (a.m[1] != 2 || a.m[2] != 0 || a.n[1][1] != 0 || a.s[1] != 'y' || a.s[3] != 0) return 61;
+    if (a.t[0] != 'z' || a.p[0].b != 2 || a.p[1].a != 3 || a.p[1].b != 8 || a.p[2].a != 9) return 62;
+    if (a.q[0][1] != 'q') return 63;
+
+    { Holder h(3); trace[steps++] = 0; }
+    if (!traced(1, 3, 4, 5, 6, 9, 0, -9, -6, -5, -4, -3, -1)) return 64;
+    for (int stop = 3; stop < 7; ++stop) {
+        limit = stop;
+        try { Holder h(3); return 65; } catch (int e) { if (e != stop) return 66; }
+        if (stop == 3 && !traced(1, -1)) return 67;
+        if (stop == 4 && !traced(1, 3, -3, -1)) return 68;
+        if (stop == 5 && !traced(1, 3, 4, -4, -3, -1)) return 69;
+        if (stop == 6 && !traced(1, 3, 4, 5, -5, -4, -3, -1)) return 70;
+    }
+    limit = 100;
+    { T z(5); Three q(z); trace[steps++] = 0; }
+    if (!traced(5, 115, 2, 3, 0, -3, -2, -15, -5)) return 71;
+    return 42;
+}

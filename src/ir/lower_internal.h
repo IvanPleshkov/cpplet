@@ -578,6 +578,8 @@ inline const Node* string_lit_for_array_init(const Node& val_ast,
         && v->children[0]) {
         v = v->children[0].get();
     }
+    while (v->kind == NodeKind::ParenExpr && v->children.size() == 1 && v->children[0])
+        v = v->children[0].get();
     return v->kind == NodeKind::StringLit ? v : nullptr;
 }
 

@@ -2030,13 +2030,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             tried.drop();
         }
-        bool value_inits_elements = false;   // `: a()` of an array of class objects
         if (args_n.children.empty()) {
             TypePtr leaf = field_type;
             while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
             Class* leaf_cls = (leaf && leaf->kind == TypeKind::Struct)
                                   ? leaf->class_def : nullptr;
-            value_inits_elements = leaf_cls && leaf != field_type;
             bool user_dctor = false;
             if (leaf_cls) {
                 if (Function* dc = default_ctor_or_template(leaf_cls, *c))
@@ -2090,10 +2088,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // COVERED prefix — which is what makes a deleted one
         // (`E() = delete`) work here at all.
         // `: a()` value-initialises every element ([dcl.init.general]/9), as
-        // the elements a list leaves out are; the zero step is above.
+        // the elements a list leaves out are; the zero step for a class element
+        // is above. `: a(1, 2)` gives an element each ([dcl.init.general]/16.5),
+        // and a string literal, with or without braces, all of them.
+        const Node* const literal = !field_type || args_n.children.size() != 1 ? nullptr
+            : string_lit_for_array_init(*args_n.children[0], field_type);
         if (field_type && field_type->kind == TypeKind::Array
-            && (args_n.kind == NodeKind::InitList
-                || value_inits_elements)) {
+            && (args_n.kind == NodeKind::InitList || literal || args_n.children.size() != 1)) {
             auto build_field_lvalue = [&]() -> IrNodePtr {
                 auto this_ref = make_node(IrKind::VarRef, *c);
                 this_ref->var_ref = this_param;
@@ -2109,11 +2110,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 fa->children.push_back(std::move(deref));
                 return fa;
             };
-            TypePtr elem_type = field_type->array.elem;
             const std::size_t arr_len = field_type->array.size;
-            const std::size_t covered =
-                args_n.children.size() < arr_len ? args_n.children.size()
-                                                 : arr_len;
             // #2300 T7c — a SCALAR element the list does not reach is
             // zero ([dcl.init.aggr]/5): the member is zeroed first (an
             // array `Construct` of no elements). The cell model's zero
@@ -2140,32 +2137,44 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 // So is one in an element that is an aggregate, as in the list of one
                 // object (`emit_value_init_store` below).
                 else if (leaf && leaf->class_def && leaf->class_def->is_aggregate()
-                         && args_n.kind == NodeKind::InitList && covered != 0)
+                         && args_n.kind == NodeKind::InitList && !args_n.children.empty())
                     emit_zero_fill(*block, build_field_lvalue(), *c);
             }
             const std::size_t elems_first = block->children.size();
-            for (std::size_t k = 0; k < covered; ++k) {
-                const Node* elem_ast = args_n.children[k].get();
-                if (!elem_ast) continue;
-                auto subscript = make_node(IrKind::Subscript, *c);
-                subscript->type = elem_type;
-                subscript->children.push_back(build_field_lvalue());
-                auto idx_const = make_node(IrKind::IntConst, *c);
-                idx_const->int_value = static_cast<std::int64_t>(k);
-                idx_const->type = module_->types.int_t(::target::IntKind::Int);
-                subscript->children.push_back(std::move(idx_const));
-                // #3173 — the member array's storage skips its elements'
-                // initialisers when the class's constructors own its
-                // array members, or the member's own initializer is
-                // replaced wholesale (`None`).
-                const bool saved_skips = array_storage_skips_nsdmi_;
-                array_storage_skips_nsdmi_ =
-                    cls->array_field_owned_by_ctor(field_idx)
-                    || (member_own_nsdmi && cls->nsdmi_ctor_owned);
-                emit_array_assigns(*block, *elem_ast, std::move(subscript),
-                                   elem_type, *c);
-                array_storage_skips_nsdmi_ = saved_skips;
+            // #3173 — the member array's storage skips its elements'
+            // initialisers when the class's constructors own its
+            // array members, or the member's own initializer is
+            // replaced wholesale (`None`).
+            const bool saved_skips = array_storage_skips_nsdmi_;
+            array_storage_skips_nsdmi_ =
+                cls->array_field_owned_by_ctor(field_idx)
+                || (member_own_nsdmi && cls->nsdmi_ctor_owned);
+            // `: m{1, 2, 3, 4}` for an `int m[2][2]` leaves out the braces of
+            // its elements ([dcl.init.aggr]/16).
+            std::size_t covered = 0;
+            if (literal) {
+                emit_string_lit_array_init(*block, *literal, *build_field_lvalue(),
+                                           field_type, *c);
+                covered = arr_len;
+            } else if (args_n.kind == NodeKind::ArgList) {
+                for (; covered < arr_len && covered < args_n.children.size(); ++covered) {
+                    auto elem = make_node(IrKind::Subscript, *c);
+                    elem->type = field_type->array.elem;
+                    elem->children.push_back(build_field_lvalue());
+                    auto at = make_node(IrKind::IntConst, *c);
+                    at->int_value = static_cast<std::int64_t>(covered);
+                    at->type = module_->types.int_t(::target::IntKind::Int);
+                    elem->children.push_back(std::move(at));
+                    emit_array_assigns(*block, *args_n.children[covered], std::move(elem),
+                                       field_type->array.elem, *c);
+                }
+            } else if (!args_n.children.empty()) {
+                normalize_brace_elision(args_n, field_type);
+                std::size_t pos = 0;
+                covered = emit_array_elements(*block, args_n, pos, *build_field_lvalue(),
+                                              field_type, *c);
             }
+            array_storage_skips_nsdmi_ = saved_skips;
             if (covered < arr_len) {
                 auto lv = build_field_lvalue();
                 if (!emit_array_default_ctors(*block, *lv, field_type,
