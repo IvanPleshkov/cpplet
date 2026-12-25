@@ -1402,10 +1402,49 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
     if (frame) scopes.pop_back();
 }
 
+// `n::operator+`, `L::operator()` or `operator+<int>` as an expression names the function as `n::f`
+// does. The parser leaves the operator-function-id there as the declarator of a definition has it,
+// and a call has the other form already (func_call.cpp).
+bool holds_expressions(const Node& parent, std::size_t at) {
+    switch (parent.kind) {
+        case NodeKind::UnaryOp: case NodeKind::BinaryOp: case NodeKind::ParenExpr:
+        case NodeKind::TernaryExpr: case NodeKind::ArgList: case NodeKind::InitList:
+        case NodeKind::ReturnStmt: case NodeKind::ExprStmt: case NodeKind::DecltypeExpr:
+        case NodeKind::NamedCast: case NodeKind::CastExpr: case NodeKind::CommaExpr:
+        case NodeKind::TemplateArgList: return true;
+        case NodeKind::VarDecl: case NodeKind::ParamDecl: return at >= 2;
+        default: return false;
+    }
+}
+void name_operators_in_expressions(Node& n) {
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (!n.children[i]) continue;
+        name_operators_in_expressions(*n.children[i]);
+        if (!holds_expressions(n, i)) continue;
+        Node* id = n.children[i].get();
+        NodePtr* at = &n.children[i];
+        if (id->kind == NodeKind::TemplateId && !id->children.empty() && id->children[0]) {
+            at = &id->children[0];
+            id = at->get();
+        }
+        if (id->kind == NodeKind::QualifiedName && id->children.back()) at = &id->children.back();
+        if ((*at)->kind != NodeKind::OperatorName) continue;
+        NodePtr& leaf = *at;
+        const std::string_view text = rules::spell_operator_function_id(*leaf);
+        const bool conversion = conv_target_of_operator_name(*leaf) != nullptr;
+        if (text.empty() && !conversion) continue;
+        NodePtr name = rules::fresh(NodeKind::NameRef, *leaf, *leaf);
+        name->text = text;
+        if (conversion) name->children.push_back(std::move(leaf));
+        leaf = std::move(name);
+    }
+}
+
 }  // namespace
 
 void parser_rescue(Node& root) {
     walk(root);
+    name_operators_in_expressions(root);
     mark_explicit_class_instantiations(root);
     mark_deduced_function_instantiations(root);
     TypeNames concepts;

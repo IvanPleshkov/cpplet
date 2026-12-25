@@ -1,0 +1,60 @@
+// An operator-function-id is a name like any other: `&L::operator()` and
+// `auto p = &n::operator+;` ended in "qualified-name: unresolved".
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class F> struct traits : traits<decltype(&F::operator())> {};
+template <class C, class R, class... A> struct traits<R (C::*)(A...) const> {
+    using result = R;
+    static constexpr int arity = sizeof...(A);
+};
+template <class C, class R, class... A> struct traits<R (C::*)(A...)> {
+    using result = R;
+    static constexpr int arity = 10 + sizeof...(A);
+};
+
+struct L {
+    int n;
+    int operator()(int x) const { return n + x; }
+    int operator+(int x) { return n + 2 * x; }
+    int operator[](int x) const { return n - x; }
+    operator int() const { return n; }
+};
+struct M { template <class T> int operator()(T) const { return sizeof(T); } };
+
+namespace n {
+struct N { int v; };
+int operator+(N a, N b) { return a.v + b.v; }
+int operator-(N a) { return -a.v; }
+}
+int operator*(n::N a, int b) { return a.v * b; }
+
+int main() {
+    L l{40};
+    int (L::*call)(int) const = &L::operator();
+    if ((l.*call)(2) != 42) return 50;
+    auto add = &L::operator+;
+    if ((l.*add)(1) != 42) return 51;
+    auto at = &L::operator[];
+    if ((l.*at)(1) != 39) return 52;
+    auto conv = &L::operator int;
+    if ((l.*conv)() != 40) return 53;
+
+    auto generic = &M::operator()<short>;
+    if ((M{}.*generic)(1) != 2) return 54;
+
+    int (*plus)(n::N, n::N) = &n::operator+;
+    if (plus({1}, {2}) != 3) return 55;
+    auto minus = &n::operator-;
+    if (minus({4}) != -4) return 56;
+    auto times = &operator*;
+    if (times({3}, 5) != 15) return 57;
+
+    auto f = [](int, char) { return 1L; };
+    auto g = [](int) mutable { return 'a'; };
+    if (traits<decltype(f)>::arity != 2) return 58;
+    if (!same<traits<decltype(f)>::result, long>::v) return 59;
+    if (traits<decltype(g)>::arity != 11) return 60;
+    if (!same<traits<decltype(g)>::result, char>::v) return 61;
+    return 42;
+}

@@ -79,8 +79,15 @@ public:
             const Node* tail = peek(p, i, 1);
             if (!tail || (tail->kind != NodeKind::ParenGroup
                           && tail->kind != NodeKind::ParenExpr
-                          && !is_punct(tail, PunctuatorId::LeftParen)))
-                return {};
+                          && !is_punct(tail, PunctuatorId::LeftParen))) {
+                // `f(operator+)`, `if (operator+)`: without a parameter list behind it nothing is
+                // declared, and the operator-function-id is a name like any other.
+                NodePtr group = std::move(p.children[i]);
+                NodePtr name = fresh(NodeKind::NameRef, *group->children[0], *group->children[0]);
+                name->text = sp;
+                group->children[0] = std::move(name);
+                return {1, std::move(group), {}, {}};
+            }
             if (!explicit_call_pin(p, i)) {
                 // #2747 — `V (operator+)(V a, V b) {…}` at namespace or
                 // class scope, where only a declaration can stand: the

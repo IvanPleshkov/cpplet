@@ -134,6 +134,28 @@ bool conversion_call_pin(const Node& p, std::size_t i, const Node* call) {
     return expression_frame_call_pin(p, i, call);
 }
 
+// Is the operator-function-id at `i`, `tail` behind it, an operand of an expression? Without a
+// parameter list it is no declarator: `auto p = &operator+;`, `apply(operator+, 1)`, `f = ::operator new;`.
+// What a class or a namespace qualifies is named after the parse (parser_rescue.cpp), and so is what
+// is alone in parentheses: `V (operator+)(V, V);` declares it, `f(operator+)` does not.
+bool names_an_operand(const Node& p, std::size_t i, const Node* tail) {
+    const Node* const before_it = peek(p, i, -1);
+    if ((!before_it || is_punct(before_it, PunctuatorId::LeftParen))
+        && (tail ? is_punct(tail, PunctuatorId::RightParen)
+                 : p.kind == NodeKind::ParenGroup || p.kind == NodeKind::ParenExpr)) return false;
+    if (is_punct(before_it, PunctuatorId::ScopeResolution)) {
+        const Node* before = peek(p, i, -2);
+        if (before && before->kind != NodeKind::TokenPunct && !is_kw(before, KeywordId::Return)
+            && !is_kw(before, KeywordId::Using)) return false;
+        if (is_punct(before, PunctuatorId::Greater)) return false;
+    }
+    return !tail || is_punct(tail, PunctuatorId::Semicolon) || is_punct(tail, PunctuatorId::Comma)
+        || is_punct(tail, PunctuatorId::RightParen) || is_punct(tail, PunctuatorId::Colon)
+        || is_punct(tail, PunctuatorId::Greater) || is_punct(tail, PunctuatorId::Question)
+        || is_punct(tail, PunctuatorId::Equal) || is_punct(tail, PunctuatorId::NotEqual)
+        || is_punct(tail, PunctuatorId::LogicalAnd) || is_punct(tail, PunctuatorId::LogicalOr);
+}
+
 // #655 — `explicit_call_pin` (rule_helpers.h) is the LEFT PIN for an
 // explicit call of a free operator function; `paren-expr` shares it for
 // the parenthesised callee `(operator+)(a, b)` (#2659).
@@ -181,11 +203,12 @@ public:
             // pinned name opens them, and template-id then folds the
             // NameRef head like any `f<int>(…)`.
             const Node* tail = peek(p, i, 2);
-            if (tail && (tail->kind == NodeKind::ParenGroup
+            const bool named = names_an_operand(p, i, tail);
+            if (named || (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen)
-                          || is_punct(tail, PunctuatorId::Less))) {
-                if (explicit_call_pin(p, i)
+                          || is_punct(tail, PunctuatorId::Less)))) {
+                if (named || explicit_call_pin(p, i)
                     || expression_frame_call_pin(p, i, tail)) {
                     std::string_view sp = spell_operator_punct(arg->punct_id);
                     if (!sp.empty()) {
@@ -255,10 +278,11 @@ public:
             // array form keeps its `[]` in the name, which is the key
             // `scope_builder` files it under.
             const Node* tail = peek(p, i, alive);
-            if (tail && (tail->kind == NodeKind::ParenGroup
+            if (names_an_operand(p, i, tail)
+                || (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen))
-                && explicit_call_pin(p, i)) {
+                && explicit_call_pin(p, i))) {
                 auto nr = fresh(NodeKind::NameRef, *kw, *peek(p, i, alive - 1));
                 nr->text = rep->keyword_id == KeywordId::New
                                ? (alive == 3 ? "operator new[]" : "operator new")

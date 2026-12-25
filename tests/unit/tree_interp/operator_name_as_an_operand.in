@@ -1,0 +1,56 @@
+// An operator-function-id without a parameter list is a name in an expression, whatever stands
+// before it: `&::operator new`, `f(operator+)`, `(operator+)`; in `V (operator+)(V, V);` it is declared.
+#include <cstddef>
+#include <new>
+
+using New = void* (*)(std::size_t);
+using Delete = void (*)(void*);
+
+struct W { int v; };
+W operator+(W a, W b) { return W{a.v + b.v}; }
+W (operator-)(W a) { return W{-a.v}; }
+using Plus = W (*)(W, W);
+template <class F> int apply(F f) { return f(W{1}, W{2}).v; }
+
+template <class T> struct Z { T v; };
+template <class T> T operator+(Z<T> a, Z<T> b) { return a.v + b.v; }
+
+namespace n {
+using ::operator+, ::operator-;
+int sum() { return apply<Plus>(&n::operator+); }
+}
+
+struct Keep {
+    Plus p = ::operator+;
+    Plus q;
+    Keep() : q(::operator+) {}
+    explicit Keep(Plus r) : q(r) {}
+};
+
+int main() {
+    New make = &::operator new;
+    Delete drop = ::operator delete;
+    void* p = make(8);
+    drop(p);
+    if (make != static_cast<New>(&::operator new) || !(static_cast<Delete>(::operator delete) == drop)) return 50;
+    make = &operator new[];
+    drop = &::operator delete[];
+    drop(make(3));
+
+    if (apply<Plus>(::operator+) != 3 || apply<Plus>(operator+) != 3) return 51;
+    if (apply<Plus>((operator+)) != 3) return 52;
+    Plus a[] = {::operator+, &operator+, (operator+), &(operator+)};
+    for (Plus f : a)
+        if (f(W{20}, W{22}).v != 42) return 53;
+    if ((operator+)(W{1}, W{2}).v != 3) return 54;
+    if (n::sum() != 3 || n::operator-(W{5}).v != -5) return 55;
+    if (Keep{}.q(W{1}, W{1}).v != 2 || Keep(operator+).q(W{1}, W{1}).v != 2) return 56;
+    auto of_int = &::operator+<int>;
+    if (of_int(Z<int>{40}, Z<int>{2}) != 42) return 57;
+    int (*by_target)(Z<int>, Z<int>) = operator+;
+    if (by_target(Z<int>{4}, Z<int>{2}) != 6) return 58;
+    bool yes = true;
+    Plus c = yes ? ::operator+ : nullptr;
+    if (c(W{1}, W{2}).v != 3) return 59;
+    return 42;
+}
