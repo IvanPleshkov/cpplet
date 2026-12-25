@@ -240,6 +240,10 @@ struct AssignmentOperatorFacts {
     // define as deleted ([dcl.fct.def.default]/5).
     bool defaulted_copy_deleted = false;
     bool defaulted_move_deleted = false;
+    // The implicit one, or the one defaulted on its first declaration,
+    // calls none that is not trivial for a subobject (/9).
+    bool copy_trivial = true;
+    bool move_trivial = true;
 };
 AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, SymbolTable& st);
 
@@ -269,6 +273,9 @@ struct ConstructorFacts {
     // subobjects define as deleted ([dcl.fct.def.default]/5).
     bool defaulted_copy_deleted = false;
     bool defaulted_move_deleted = false;
+    // As those of `AssignmentOperatorFacts` ([class.copy.ctor]/11).
+    bool copy_trivial = true;
+    bool move_trivial = true;
 };
 ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st);
 

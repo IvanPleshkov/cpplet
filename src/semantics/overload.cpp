@@ -26358,6 +26358,11 @@ bool probe_construct(const Node& target_type,
                 // In particular a throwing copy does not make a noexcept move
                 // potentially throwing (#2413).
                 if (copy_tied) return false;
+                if (require_trivial) {
+                    const Node* const p0 = best_copy ? ctor_param_type_at(*best_copy, 0) : nullptr;
+                    const bool move = best_copy ? p0 && probe_ref_shape(*p0).is_rvalue_ref : implicit_move_wins;
+                    if (!(move ? ctor_facts().move_trivial : ctor_facts().copy_trivial)) return false;
+                }
                 if (best_copy) {
                     if (require_trivial && !ctor_looks_trivial(*best_copy)) return false;
                     if (require_nothrow) {
@@ -27115,6 +27120,12 @@ bool probe_assign(const Node& target_type,
         }
         return op.is_deleted ? 1 : 0;
     };
+    // [class.copy.assign]/9, of an `operator=` that is declared.
+    auto trivial_operator = [&](const Declaration& op) {
+        const Node* const param = assign_param(&op);
+        if (!param || !op.ast_node || !op.ast_node->is_defaulted || op.is_template) return false;
+        return probe_ref_shape(*param).is_rvalue_ref ? assign_facts().move_trivial : assign_facts().copy_trivial;
+    };
     // Add the implicit copy / move assignment candidates, given the
     // score of binding each one's parameter (-1: does not bind).
     auto add_implicit = [&](ProbeCandidates& cands, int copy_score,
@@ -27126,8 +27137,8 @@ bool probe_assign(const Node& target_type,
         // throwing exactly when a subobject's is ([except.spec]/7).
         auto add_one = [&](int score, bool deleted, bool move) {
             bool u = false;
-            const bool ok = !require_nothrow || deleted
-                || implicit_copy_nothrow(cls_decl, true, move, st, &u);
+            const bool ok = deleted || ((!require_nothrow || implicit_copy_nothrow(cls_decl, true, move, st, &u))
+                                        && (!require_trivial || (move ? f.move_trivial : f.copy_trivial)));
             cands.add(score, deleted, ok, u);
         };
         if (!f.known) {
@@ -27278,7 +27289,7 @@ bool probe_assign(const Node& target_type,
                         const int tb = probe_bind_score(ps, probe_ref_shape(source_type));
                         if (tb < 0) continue;
                         bool op_undecided = false;
-                        bool ok = !(require_trivial && a.kind == NodeKind::FuncDef);
+                        bool ok = !require_trivial;
                         if (ok && require_nothrow && !op->is_deleted
                             && !function_is_nothrow(a, st, op->owning_scope, &op_undecided,
                                                     &mapping, &packs)) {
@@ -27318,7 +27329,7 @@ bool probe_assign(const Node& target_type,
                     // assignment that `S&&` also binds does not decide
                     // `is_nothrow_move_assignable` for a class whose
                     // move assignment is noexcept.
-                    bool ok = !(require_trivial && a.kind == NodeKind::FuncDef);
+                    bool ok = !require_trivial || trivial_operator(*op);
                     bool op_undecided = false;
                     // #2955 — one defaulted without a noexcept-specifier
                     // has the implicit exception specification.
@@ -27372,7 +27383,7 @@ bool probe_assign(const Node& target_type,
     auto selected_ok = [&](const Node& a, const Declaration& op,
                            const SubstitutionMap* mapping,
                            const SubstitutionPackMap* packs, bool& op_undecided) {
-        if (require_trivial && a.kind == NodeKind::FuncDef) return false;
+        if (require_trivial && !trivial_operator(op)) return false;
         if (require_nothrow && !op.is_deleted
             && !function_is_nothrow(a, st, op.owning_scope, &op_undecided,
                                     mapping, packs)) {

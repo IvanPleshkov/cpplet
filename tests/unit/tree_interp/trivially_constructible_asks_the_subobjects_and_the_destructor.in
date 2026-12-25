@@ -1,0 +1,47 @@
+// [meta.unary.prop]/9: `__is_trivially_constructible` and `__is_trivially_assignable` hold
+// when the operation calls none that is not trivial. An implicit or defaulted copy or move is
+// trivial if those of the bases and members are ([class.copy.ctor]/11, [class.copy.assign]/9),
+// and an object that is constructed is destroyed as well (LWG 2116).
+struct Assign { int n = 0; Assign& operator=(const Assign&) { n = 1; return *this; } };
+struct Copy { Copy() {} Copy(const Copy&) {} };
+struct Move { Move() {} Move(const Move&) = default; Move(Move&&) {} Move& operator=(const Move&) = default; Move& operator=(Move&&) { return *this; } };
+struct Dtor { ~Dtor() {} };
+struct Virtual { virtual void f() {} };
+struct Plain { int a; double b; };
+struct Init { int a = 1; };
+template <class M> struct Member { M m; };
+template <class M> struct Array { M m[2]; };
+template <class M> struct Base : M {};
+template <class M> struct Defaulted { M m; Defaulted() = default; Defaulted(const Defaulted&) = default; Defaulted(Defaulted&&) = default;
+                                      Defaulted& operator=(const Defaulted&) = default; Defaulted& operator=(Defaulted&&) = default; };
+struct Outside { int a; Outside& operator=(const Outside&); };
+Outside& Outside::operator=(const Outside&) = default;
+
+// 1: copy, 2: move, 4: copy assignment, 8: move assignment
+template <class T> constexpr int trivial() {
+    return __is_trivially_constructible(T, const T&) + 2 * __is_trivially_constructible(T, T&&)
+        + 4 * __is_trivially_assignable(T&, const T&) + 8 * __is_trivially_assignable(T&, T&&);
+}
+template <template <class> class H> constexpr int check() {
+    if (trivial<H<Plain>>() != 15) return 1;
+    if (trivial<H<Assign>>() != 3) return 2;
+    if (trivial<H<Copy>>() != 12) return 3;
+    if (trivial<H<Move>>() != 5) return 4;
+    if (trivial<H<Dtor>>() != 12) return 5;
+    if (trivial<H<Virtual>>() != 0) return 6;
+    if (trivial<H<Init>>() != 15 || __is_trivially_constructible(H<Init>)) return 7;
+    return 0;
+}
+
+int main() {
+    if (check<Member>()) return 50 + check<Member>();
+    if (check<Array>()) return 60 + check<Array>();
+    if (check<Base>()) return 70 + check<Base>();
+    if (check<Defaulted>()) return 80 + check<Defaulted>();
+    if (trivial<Assign>() != 3 || trivial<Dtor>() != 12 || trivial<Virtual>() != 0) return 90;
+    if (trivial<Outside>() != 3) return 91;
+    if (__is_trivially_constructible(Dtor) || !__is_trivially_constructible(Plain)) return 92;
+    if (!__is_trivially_constructible(Plain[2])) return 93;
+    if (!__is_trivially_constructible(const Dtor&, const Dtor&)) return 94;
+    return 42;
+}

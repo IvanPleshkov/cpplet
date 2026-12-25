@@ -1802,8 +1802,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     return result;
 }
 
-// Has the class `type` a trivial default constructor? Unknown for a class not seen yet.
-std::optional<bool> default_ctor_trivial(const Node& type, SymbolTable& st, const Scope* scope) {
+// The class `type`, or of the elements of the array `type`; null for another type or one not seen yet.
+const Declaration* class_of_elements(const Node& type, SymbolTable& st, const Scope* scope) {
     const Node* t = &type;
     for (int hops = 0; t && hops < 32; ++hops) {
         t = peel_type_alias_chain(t, st, scope, st.instance_registry());
@@ -1811,13 +1811,28 @@ std::optional<bool> default_ctor_trivial(const Node& type, SymbolTable& st, cons
             && !t->children.empty()) t = t->children[0].get();
         else break;
     }
-    const Declaration* cls = t ? class_decl_for_type(*t, st, scope, st.instance_registry()) : nullptr;
-    if (!cls || cls->is_dependent || cls->is_template || !cls->ast_node
-        || cls->ast_node->kind != NodeKind::ClassDecl) return std::nullopt;
+    if (!t || t->kind == NodeKind::ReferenceType) return nullptr;
+    const Declaration* cls = class_decl_for_type(*t, st, scope, st.instance_registry());
+    return cls && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl ? cls : nullptr;
+}
+
+// Has the class `type` a trivial default constructor? Unknown for a class not seen yet.
+std::optional<bool> default_ctor_trivial(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Declaration* cls = class_of_elements(type, st, scope);
+    if (!cls || cls->is_dependent || cls->is_template) return std::nullopt;
     const CopyabilityState state = copyability_state(cls, st, 0);
     if (state.pending && !t_final_fold) return std::nullopt;
     if (!state.default_ctor_trivial) return false;
     return state.known ? std::optional<bool>(true) : std::nullopt;
+}
+
+// The same of its destructor.
+std::optional<bool> dtor_trivial(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Declaration* cls = class_of_elements(type, st, scope);
+    if (!cls || cls->is_dependent || cls->is_template) return std::nullopt;
+    const CopyabilityState state = copyability_state(cls, st, 0);
+    if (!state.known || (state.pending && !t_final_fold)) return std::nullopt;
+    return state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front().trivial;
 }
 
 std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, const Scope* scope) {
@@ -5864,16 +5879,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         bool undecided = false;
         const bool value = can_construct_type(*target, ctor_args, st,
             enclosing_scope, trivial, nothrow, false, &undecided);
-        if (!undecided && value && trivial && ctor_args.empty()) {
-            const std::optional<bool> constructor =
-                default_ctor_trivial(*target, st, enclosing_scope);
-            if (!constructor && !t_final_fold) {
-                const Declaration* cls = class_decl_for_type(*target, st, enclosing_scope,
-                                                             st.instance_registry());
-                if (cls && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl)
-                    return nullptr;
-            }
-            if (constructor == false) return make_bool_lit(false, call);
+        if (!undecided && value && trivial) {
+            // The object is destroyed as well ([meta.unary.prop]/9, LWG 2116).
+            const std::optional<bool> destructor = dtor_trivial(*target, st, enclosing_scope);
+            const std::optional<bool> constructor = ctor_args.empty()
+                ? default_ctor_trivial(*target, st, enclosing_scope) : std::optional<bool>(true);
+            if (constructor == false || destructor == false) return make_bool_lit(false, call);
+            if ((!constructor || !destructor) && !t_final_fold && class_of_elements(*target, st, enclosing_scope))
+                return nullptr;
         }
         if (!undecided && value && ctor_args.empty()) {
             bool waits = false;
@@ -7896,10 +7909,14 @@ AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, Symbol
     result.implicit_copy_deleted = !copy.declared && !copy.eligible;
     const auto& move = moves.front();
     result.implicit_move_usable = !move.declared && move.eligible;
-    for (const auto& op : copies)
+    for (const auto& op : copies) {
         if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_copy_deleted = true;
-    for (const auto& op : moves)
+        if (op.viable && op.defaulted && !op.trivial) result.copy_trivial = false;
+    }
+    for (const auto& op : moves) {
         if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_move_deleted = true;
+        if (op.viable && op.defaulted && !op.trivial) result.move_trivial = false;
+    }
     return result;
 }
 
@@ -7920,10 +7937,14 @@ ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st) {
     result.implicit_copy_deleted = !copy.declared && !copy.eligible;
     const auto& move = moves.front();
     result.implicit_move_usable = !move.declared && move.eligible;
-    for (const auto& op : copies)
+    for (const auto& op : copies) {
         if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_copy_deleted = true;
-    for (const auto& op : moves)
+        if (op.viable && op.defaulted && !op.trivial) result.copy_trivial = false;
+    }
+    for (const auto& op : moves) {
         if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_move_deleted = true;
+        if (op.viable && op.defaulted && !op.trivial) result.move_trivial = false;
+    }
     return result;
 }
 
