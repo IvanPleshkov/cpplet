@@ -1,0 +1,33 @@
+// [temp.spec.partial.match]: which specialization an alias reads is known once the class that
+// their constraints ask about is made. Before that no two types are told apart by a guess.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> T&& dv();
+template <class T> constexpr bool lref = false;
+template <class T> constexpr bool lref<T&> = true;
+template <class T> struct unref { using type = T; };
+template <class T> struct unref<T&> { using type = T; };
+template <class T> constexpr typename unref<T>::type&& mv(T&& t) { return static_cast<typename unref<T>::type&&>(t); }
+
+template <class T> concept ToLvalue = requires(T&& t) { requires lref<decltype(*static_cast<T&&>(t))>; };
+template <class T> concept ToOther = requires(T&& t) {
+    *static_cast<T&&>(t);
+    requires !lref<decltype(*static_cast<T&&>(t))>;
+};
+template <class T> struct Moved {};
+template <class T> requires ToLvalue<T> struct Moved<T> { using type = decltype(mv(*dv<T>())); };
+template <class T> requires ToOther<T> struct Moved<T> { using type = decltype(*dv<T>()); };
+template <class T> using moved_t = typename Moved<T&>::type;
+
+template <class T> struct ByRef { T& operator*() const; };
+template <class T> struct ByValue { T operator*() const; };
+template <class T> struct Holds { using iterator = ByRef<T>; };
+
+int main() {
+    if (!Same<moved_t<ByRef<int>>, int&&>::v) return 50;
+    if (!Same<moved_t<ByValue<long>>, long>::v) return 51;
+    if (!Same<moved_t<Holds<char>::iterator>, char&&>::v) return 52;
+    if (Same<moved_t<ByRef<short>>, short&>::v) return 53;
+    if (!Same<moved_t<int*>, int&&>::v) return 54;
+    return 42;
+}

@@ -3715,7 +3715,9 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
         if (sm.undecided && value_waits) return nullptr;
-        if (sm.undecided) ++g_undecided_alias_picks;
+        if (sm.undecided || (sm.ambiguous && sm.constraint_undecided)) ++g_undecided_alias_picks;
+        // Several match while the constraints of one wait for a class: none is chosen yet.
+        if (sm.ambiguous && sm.constraint_undecided) return nullptr;
         // A type argument that is a `decltype` with no answer yet (a call of a
         // function whose return type is still to be deduced) matches no
         // specialisation, and proves nothing about the primary: the member

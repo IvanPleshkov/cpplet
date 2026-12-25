@@ -2532,8 +2532,10 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return Answer::Computed;
     };
     const ArgumentValuesScope reads_values(values);
+    const long classes_waited_for = class_requests_waited_for();
     spec_match =
         select_specialization(*maps.st, *primary, requested, enclosing);
+    const bool waits_for_a_class = class_requests_waited_for() != classes_waited_for;
     if (spec_match.needs_enclosing) {
         spec_match = SpecMatch{};
         if (decided) *decided = false;
@@ -2560,11 +2562,12 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     }
     auto as_written = [&]() -> FoldSpecPick {
         // `If<(sizeof(B<int>) > 4), T, int>::type` waits for the class `B<int>`: the
-        // fold after the instantiator knows the size.
+        // fold after the instantiator knows the size. So does an alias whose specialization
+        // is chosen by what `B<int>` can do.
         const InstanceRegistry* reg = maps.st->instance_registry();
         if (reg && !reg->root_ast()
-            && std::any_of(requested.begin(), requested.end(),
-                           [&](const Node* r) { return r && holds_size_not_known_yet(*r, maps); })) {
+            && (waits_for_a_class || std::any_of(requested.begin(), requested.end(),
+                           [&](const Node* r) { return r && holds_size_not_known_yet(*r, maps); }))) {
             spec_match = SpecMatch{};
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
