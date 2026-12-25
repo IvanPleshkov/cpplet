@@ -1,0 +1,61 @@
+// [expr.yield]/1, [stmt.return.coroutine]/2: `co_yield e` and `co_return e` call
+// `p.yield_value(e)` and `p.return_value(e)`, which may be member templates; the operand
+// of `co_return` that names a local is an rvalue ([class.copy.elision]/3).
+#include <coroutine>
+#include <utility>
+
+int log = 0;
+struct S {
+    int k;
+    S(int k) : k(k) {}
+    S(const S& o) : k(o.k) { log = log * 10 + 1; }
+    S(S&& o) : k(std::exchange(o.k, 0)) { log = log * 10 + 2; }
+};
+template <class T> constexpr int kind = 3;             // an rvalue
+template <class T> constexpr int kind<T&> = 4;
+template <class T> constexpr int kind<const T&> = 5;
+
+template <class U> struct Give {
+    U v;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    U await_resume() { return v; }
+};
+template <class R> struct Task {
+    struct promise_type {
+        int sum = 0;
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        template <class U = R> void return_value(U&& u) { log = log * 10 + kind<U>; R r(std::forward<U>(u)); sum += r.k; }
+        template <class U> std::suspend_always yield_value(U&& u) { log = log * 10 + kind<U>; sum += u.k; return {}; }
+        template <class U> Give<U*> yield_value(U* p) { sum += p->k; return {p}; }
+        Give<int> yield_value(int n) { sum += n; return {n * 2}; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int finish() {
+        while (!h.done()) h.resume();
+        int r = h.promise().sum;
+        h.destroy();
+        return r;
+    }
+};
+
+Task<S> yields() { S a(1); const S b(2); co_yield a; co_yield b; co_yield S(4); co_return S(8); }
+Task<S> values() { S a(1); int n = co_yield 10; S* p = co_yield &a; p->k += n; co_return a; }
+Task<S> braces(S p) { if (p.k == 1) co_return {5}; co_return p; }
+template <class T> Task<T> of_template(T t) { co_yield t; co_return t; }
+
+int main() {
+    if (yields().finish() != 15 || log != 45332) return 50;
+    log = 0;
+    if (values().finish() != 10 + 1 + 21 || log != 32) return 51;
+    log = 0;
+    if (braces(S(1)).finish() != 5 || log != 232) return 52;
+    log = 0;
+    if (braces(S(7)).finish() != 7 || log != 232) return 53;
+    log = 0;
+    if (of_template(S(6)).finish() != 12 || log != 2432) return 54;
+    return 42;
+}

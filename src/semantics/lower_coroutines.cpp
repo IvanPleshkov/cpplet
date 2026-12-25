@@ -1012,6 +1012,7 @@ NodePtr goto_ending_lifetimes(const Node& j, std::string_view label) {
 
 // Defined with the promise's state below.
 bool co_return_operand_is_void(SymbolTable& st, const Node& e);
+bool is_promise_member_call(const Node& e);
 
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
 //   { __frame->promise.return_void(); goto __coro_final; }
@@ -1023,6 +1024,10 @@ NodePtr rewrite_co_return(SymbolTable& st, Node& cr, Declaration* frame_decl,
         // `co_return;`
         block->children.push_back(make_method_call_stmt(
             promise_ref(frame_decl, cr), "return_void", {}, cr));
+    } else if (is_promise_member_call(*cr.children[0])) {
+        // `p.return_value(E)`, built and resolved; only its object was not known.
+        cr.children[0]->children[0]->children[0] = promise_ref(frame_decl, cr);
+        block->children.push_back(make_expr_stmt(std::move(cr.children[0]), cr));
     } else if (co_return_operand_is_void(st, *cr.children[0])) {
         // [stmt.return.coroutine]/2.2: `co_return E;` with `E` of type
         // `void` evaluates `E`, then calls `return_void()`.
@@ -1229,8 +1234,8 @@ std::vector<const Declaration*> class_functions(SymbolTable& st, const Declarati
     return out;
 }
 
-// Is `e` the call `call_template_await_transform` makes?
-bool is_await_transform_call(const Node& e) {
+// Is `e` a call that `call_template_promise_member` makes?
+bool is_promise_member_call(const Node& e) {
     if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]
         || e.children[0]->kind != NodeKind::MemberAccess || e.children[0]->children.empty())
         return false;
@@ -1706,7 +1711,8 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     }
     if (co.kind != NodeKind::CoAwaitExpr) return rep;
 
-    // [expr.await]/3 — the awaiter of an explicit `co_await E`.
+    // [expr.await]/3 — the awaiter of an explicit `co_await E`, or of a
+    // `co_yield V` that is `co_await p.yield_value(V)` already.
     NodePtr operand = std::move(co.children[0]);
     // The type of the frame field the awaiter is spilled into, when
     // known: the awaiter's own type for a prvalue, a reference to it for
@@ -1715,7 +1721,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
     // /3.2 — `a` is `p.await_transform(E)` when the search for
     // `await_transform` in the promise class finds a declaration, and E
     // otherwise. (Not for `co_yield`, the initial and the final suspend.)
-    if (is_await_transform_call(*operand)) {
+    if (is_promise_member_call(*operand)) {
         // Built and resolved already; only its object was not known.
         awaiter_type = infer_operand_type(*operand, st);
         operand->children[0]->children[0] = promise_ref(frame_decl, co);
@@ -3515,7 +3521,7 @@ NodePtr awaited_type(SymbolTable& st, const Node& co, const Scope* at,
     NodePtr t;
     const std::vector<const Declaration*> transforms =
         class_functions(st, coro_promise_cls, "await_transform");
-    if (is_await_transform_call(*co.children[0])) {
+    if (is_promise_member_call(*co.children[0])) {
         t = infer_operand_type(*co.children[0], st);
     } else if (transforms.size() == 1 && !transforms[0]->is_template) {
         const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*transforms[0]));
@@ -5170,7 +5176,8 @@ const Node* promise_method_return_type(SymbolTable& st, const Declaration* promi
     bool any = false;
     for (const Declaration* d : hits) {
         if (!d || d->kind != DeclKind::Function) continue;
-        const Node* r = declared_return(d);
+        // A template's is that of the specialisation a call selects.
+        const Node* r = d->is_template ? nullptr : declared_return(d);
         if (!r) return nullptr;
         if (!any) {
             rt = r;
@@ -8138,15 +8145,24 @@ static const Declaration* enclosing_promise_class(SymbolTable& st, const Node& c
     return promise && !promise->is_template && !promise->is_dependent ? promise : nullptr;
 }
 
-bool call_template_await_transform(SymbolTable& st, Node& co, const Scope* at) {
-    if (co.children.empty() || !co.children[0] || is_await_transform_call(*co.children[0]))
+bool call_template_promise_member(SymbolTable& st, Node& co, const Scope* at) {
+    if (co.children.empty() || !co.children[0] || is_promise_member_call(*co.children[0])
+        || co.children[0]->kind == NodeKind::ThrowExpr)
         return false;
     const Declaration* promise = enclosing_promise_class(st, co, at);
     if (!promise) return false;
+    const std::string_view member = co.kind == NodeKind::CoAwaitExpr   ? "await_transform"
+                                    : co.kind == NodeKind::CoYieldExpr ? "yield_value"
+                                                                       : "return_value";
     bool any_template = false;
-    for (const Declaration* f : class_functions(st, promise, "await_transform"))
+    for (const Declaration* f : class_functions(st, promise, member))
         any_template = any_template || f->is_template;
     if (!any_template) return false;
+    if (co.kind == NodeKind::CoReturnStmt) {
+        const Scope* fn = at;
+        while (fn->kind != ScopeKind::Function) fn = fn->parent;
+        move_implicitly_movable_co_return_operands(st, co, fn);
+    }
     auto type = make_name_ref(promise->name, co);
     type->resolved_decl = const_cast<Declaration*>(promise);
     auto obj = make_node(NodeKind::NamedCast, co);
@@ -8156,8 +8172,10 @@ bool call_template_await_transform(SymbolTable& st, Node& co, const Scope* at) {
     obj->children.push_back(make_name_ref(st.intern("__cpplet_promise"), co));
     std::vector<NodePtr> args;
     args.push_back(std::move(co.children[0]));
-    co.children[0] = make_call(make_member_access(std::move(obj), "await_transform", co),
+    co.children[0] = make_call(make_member_access(std::move(obj), member, co),
                                std::move(args), co);
+    // [expr.yield]/1: `co_yield E` is `co_await p.yield_value(E)`.
+    if (co.kind == NodeKind::CoYieldExpr) co.kind = NodeKind::CoAwaitExpr;
     return true;
 }
 
