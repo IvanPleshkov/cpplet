@@ -1,0 +1,24 @@
+// [temp.alias]/2: `V<int>::s<char>` with `template <class U> using s = R<U>;` is the class that
+// the class template `R` beside the alias makes in that instance, `V<int>::R<char>`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T> struct V {
+    template <class U> struct R { U u; T t; };
+    template <class U> using s = R<U>;
+    template <class U> using p = R<U*>;
+};
+template <class X> bool in_a_function() {
+    return Same<typename V<X>::template s<char>, typename V<X>::template R<char>>::v;
+}
+
+int main() {
+    if (!Same<V<int>::s<char>, V<int>::R<char>>::v) return 50;
+    if (!Same<V<int>::p<char>, V<int>::R<char*>>::v) return 51;
+    if (!in_a_function<int>()) return 52;
+    if (Same<V<int>::s<char>, V<int>::R<int>>::v) return 53;
+    if (Same<V<int>::s<char>, V<long>::R<char>>::v) return 54;
+    V<int>::s<char> r{'a', 41};
+    V<int>::R<char>* p = &r;
+    if (p->t != 41) return 55;
+    return 42;
+}

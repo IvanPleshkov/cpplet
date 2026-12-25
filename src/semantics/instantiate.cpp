@@ -8354,7 +8354,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // #2171 (N1) — a class template-id the reduction produced is keyed
     // by the VALUES its non-type arguments evaluate to (the pick's).
     if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
-    if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) return nullptr;
+    if (!allow_partial && !tree_is_fully_reduced(*sub.tree, expanded ? &st : nullptr)) return nullptr;
     if (!key.empty() && g_undecided_alias_picks == undecided_before && !g_alias_tid_depth_cut
         && st.reduced_alias_ids_instances == registry->entries().size()
         && !names_member_of_decltype(*sub.tree))   // its operand may get a type yet
