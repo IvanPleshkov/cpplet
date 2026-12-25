@@ -1,0 +1,18 @@
+// [expr.static.cast]/2-4: a reference to an array or to a class that is only declared is made of a class
+// only by a conversion function of it.
+template <class T, class U> concept Static = requires(T& a) { static_cast<U>(a); };
+struct Plain {}; struct ToInt { operator int() const; }; struct Only;
+using Pair = int(&)[2]; struct ToArray { operator Pair() const; }; struct ToOnly { operator Only&() const; };
+struct Any { template <class T> operator T&() const; };
+struct Below : ToArray {};
+template <class T> struct Box {}; template <class T> struct Gives { operator T&() const; };
+
+int main() {
+    using A = int(&)[2]; using C = const int(&)[2]; using R = int(&&)[2];
+    if (Static<Plain, A> || Static<Plain, C> || Static<Plain, R> || Static<ToInt, A> || Static<Box<int>, A>) return 50;
+    if (!Static<ToArray, A> || !Static<Below, A> || !Static<Any, A>) return 51;
+    if (Static<Plain, Only&> || Static<int, Only&> || Static<ToInt, const Only&> || Static<int*, Only&&>) return 52;
+    if (!Static<ToOnly, Only&> || !Static<Gives<Only>, Only&> || !Static<Any, Only&> || !Static<Only, Only&>) return 53;
+    if (!Static<int[2], A> || Static<int[3], A>) return 54;
+    return 42;
+}

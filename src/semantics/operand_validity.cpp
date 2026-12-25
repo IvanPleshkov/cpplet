@@ -723,6 +723,15 @@ private:
     bool static_cast_refused(const Node& target, const Operand& from) {
         const TypeView to = view(target);
         const TypeView& f = from.view;
+        // A reference to an array or to a class that is only declared: a conversion function has to give it.
+        if (to.ref != TypeView::None && (to.kind == Kind::Array ? f.kind == Kind::Class : to.incomplete)) {
+            std::vector<TypeView> given;
+            bool to_a_class = false;
+            if (!from.function_set && offers(f, false, given, /*direct=*/true, &to_a_class)
+                && (to.kind == Kind::Array || !to_a_class)
+                && std::none_of(given.begin(), given.end(), [&](const TypeView& g) {
+                       return made_to_ask(g) || (g.kind == Kind::Array && g.kind == to.kind); })) return true;
+        }
         if (to.kind == Kind::Unknown || (to.kind == Kind::Void && to.ref == TypeView::None)) return makes_what_is_only_declared(to);
         if (to.ref == TypeView::None && to.kind == Kind::Function) return true;
         if (to.ref == TypeView::None && to.kind == Kind::Array) return array_refuses(to, from);
