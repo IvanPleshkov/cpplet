@@ -1,0 +1,78 @@
+// [temp.mem.class], [temp.class.spec.mfunc] (#1567): a class declared in a class template
+// and defined outside it.
+template <class T> class List {
+    struct Node;
+    Node* first = nullptr;
+public:
+    void add(T t);
+    int sum() const;
+    ~List();
+};
+template <class T> struct List<T>::Node { T value; Node* next; };
+template <class T> void List<T>::add(T t) { first = new Node{t, first}; }
+template <class T> int List<T>::sum() const {
+    int s = 0;
+    for (Node* p = first; p; p = p->next) s += p->value;
+    return s;
+}
+template <class T> List<T>::~List() {
+    while (first) { Node* n = first->next; delete first; first = n; }
+}
+
+// Of the primary template and of a partial specialization, another parameter name.
+template <class T> struct V { struct N; };
+template <class T> struct V<T*> { struct N; };
+template <class U> struct V<U>::N { U m = 1; int f() { return sizeof(U); } };
+template <class U> struct V<U*>::N { U m = 2; int f() { return 7; } };
+
+// Of an explicit specialization: no template head.
+template <> struct V<char> { struct N; };
+struct V<char>::N { int m = 3; int f() { return 8; } };
+
+// [temp.expl.spec]: the class of one instance.
+template <> struct V<long>::N { int m = 12; int f() { return 13; } };
+
+// A member class template and a partial specialization of it.
+template <class O> struct Q {
+    template <class X> struct S;
+    template <class X> struct S<X*>;
+};
+template <class O> template <class X> struct Q<O>::S { O a = 4; X b = 5; };
+template <class O> template <class X> struct Q<O>::S<X*> { static constexpr int v = sizeof(X) + sizeof(O); };
+
+// Nested twice, with a base; a union; a pack; in a namespace.
+struct B { int b = 6; };
+template <class T> struct W { struct I { struct J; }; union U; };
+template <class T> struct W<T>::I::J : B { T m = 9; };
+template <class T> union W<T>::U { T m; char c; };
+template <class... T> struct K { struct N; };
+template <class... T> struct K<T...>::N { static constexpr int n = sizeof...(T); };
+namespace ns { template <class T> struct A { struct N; }; }
+template <class T> struct ns::A<T>::N { T m = 10; };
+
+int main() {
+    List<int> l;
+    l.add(40);
+    l.add(2);
+    if (l.sum() != 42) return 50;
+    V<short>::N a;
+    if (a.m != 1 || a.f() != 2) return 51;
+    V<int*>::N b;
+    if (b.m != 2 || b.f() != 7) return 52;
+    V<char>::N c;
+    if (c.m != 3 || c.f() != 8) return 53;
+    Q<int>::S<char> d;
+    if (d.a != 4 || d.b != 5 || sizeof(d) != 8) return 54;
+    if (Q<short>::S<char*>::v != 3) return 55;
+    W<int>::I::J e;
+    if (e.b != 6 || e.m != 9) return 56;
+    W<int>::U u;
+    u.m = 11;
+    if (u.m != 11 || sizeof(u) != 4) return 57;
+    if (K<int, char, long>::N::n != 3) return 58;
+    ns::A<long>::N g;
+    if (g.m != 10) return 59;
+    V<long>::N h;
+    if (h.m != 12 || h.f() != 13) return 60;
+    return 42;
+}

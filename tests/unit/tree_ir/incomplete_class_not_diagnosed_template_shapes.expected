@@ -7,15 +7,21 @@
   (Class W<int>
     (Methods ~W<int>))
   (Class W<int>::In
-    (Methods ~In))
+    (Field x (Int int))
+    (Methods In ~In))
   (Function main
     (Returns (Int int))
     (Local i (Struct W<int>::In))
     (Local t (Struct ch::time_point<ch::clk, int>))
     (Body
       (Block
-        (VarDecl i
-          (IntConst 42))
+        (Block
+          (VarDecl i)
+          (ExprStmt
+            (Call In
+              (UnaryOp AddrOf
+                (VarRef i))
+              (IntConst 42))))
         (Block
           (VarDecl t)
           (ExprStmt
@@ -24,7 +30,9 @@
                 (VarRef t)))))
         (Return
           (BinaryOp Add
-            (Placeholder "member is not a data field" @21:12)
+            (LValueToRValue
+              (FieldAccess W<int>::In.x
+                (VarRef i)))
             (LValueToRValue
               (FieldAccess ch::time_point<ch::clk, int>.d
                 (VarRef t)))))
@@ -49,6 +57,20 @@
               (UnaryOp Deref
                 (VarRef this)))
             (IntConst 0))))))
+  (Function W<int>::In::In
+    (Returns (Void))
+    (Param this (Pointer (Struct W<int>::In)))
+    (Param a (Int int))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess W<int>::In.x
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef a)))))))
   (Function ch::clk::~clk
     (Returns (Void))
     (Param this (Pointer (Struct ch::clk)))

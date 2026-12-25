@@ -4,6 +4,7 @@
 
 #include "parser/ast.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -1583,6 +1584,129 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     return true;
 }
 
+// Is a name of `to`, which `from` does not have, written in `n`? The renaming of the
+// template parameters would make it one of them.
+bool renaming_captures(const Node& n, const std::vector<std::string_view>& from,
+                       const std::vector<std::string_view>& to) {
+    if (n.kind == NodeKind::NameRef
+        && std::find(to.begin(), to.end(), n.text) != to.end()
+        && std::find(from.begin(), from.end(), n.text) == from.end()) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && renaming_captures(*c, from, to); });
+}
+
+// Has the member class template `leaf` a specialization of its own in one instance,
+// `template <> template <class U> struct O<int>::I { ... };`? No instance chooses it, so
+// the template keeps its declaration alone, and a use of it is refused.
+bool specialized_in_an_instance(const std::vector<ChildList*>& scope, std::string_view leaf) {
+    const auto is_one = [&](const NodePtr& d) {
+        if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2 || !d->children[0]
+            || !d->children[0]->children.empty()) return false;
+        const Node* n = d->children[1].get();
+        if (!n || n->kind != NodeKind::TemplateDecl || n->children.size() < 2 || !n->children[0]
+            || n->children[0]->children.empty()) return false;
+        n = n->children[1].get();
+        if (!n || n->kind != NodeKind::ClassDecl || n->children.empty()) return false;
+        n = n->children[0].get();
+        if (n && n->kind == NodeKind::TemplateId && !n->children.empty()) n = n->children[0].get();
+        return n && n->kind == NodeKind::QualifiedName && !n->children.empty()
+            && n->children.back() && n->children.back()->text == leaf;
+    };
+    return std::any_of(scope.begin(), scope.end(), [&](const ChildList* list) {
+        return std::any_of(list->begin(), list->end(), is_one);
+    });
+}
+
+// #1567: a class nested in a class template and defined outside it,
+//     template <class T> struct List { struct Node; Node* first; };
+//     template <class T> struct List<T>::Node { T value; Node* next; };
+// takes the place of its declaration in the class. `slot` holds the definition, for a
+// member class template (`template <class T> template <class U> struct O<T>::I { ... };`)
+// or a partial specialization of one with the head of the member. True when it was moved.
+bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
+                            const HeadParams* head) {
+    const bool is_template = slot->kind == NodeKind::TemplateDecl;
+    HeadParams inner;
+    if (is_template && (slot->children.size() < 2 || !slot->children[0] || !slot->children[1]
+                        || !head_params(*slot->children[0], inner) || inner.names.empty())) return false;
+    Node& def = is_template ? *slot->children[1] : *slot;
+    if (def.kind != NodeKind::ClassDecl || def.children.empty() || !def.children[0]
+        || !class_body_of(def)) return false;
+    const bool partial = is_template && def.children[0]->kind == NodeKind::TemplateId
+        && def.children[0]->children.size() == 2;
+    NodePtr& name = partial ? def.children[0]->children[0] : def.children[0];
+    if (!name || name->kind != NodeKind::QualifiedName || name->children.size() < 2
+        || !name->children.back() || name->children.back()->kind != NodeKind::NameRef) return false;
+    std::vector<QualComp> comps;
+    for (std::size_t k = 0; k + 1 < name->children.size(); ++k)
+        if (!name->children[k] || !flatten_qualifier(*name->children[k], comps)) return false;
+    Owner owner;
+    if (!find_owner_body(scope, comps, head, /*need_template=*/true, owner)) return false;
+    const std::string_view leaf = name->children.back()->text;
+    if (is_template && specialized_in_an_instance(scope, leaf)) return false;
+
+    // What the class declares under that name.
+    Slot declared;                      // the declaration that is completed
+    std::vector<std::string_view> from = owner.from, to = owner.to;
+    std::size_t after_primary = 0;      // where a partial specialization may stand
+    ChildList& members = owner.body->children;
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        Node* m = members[i].get();
+        if (!m || (m->kind == NodeKind::TemplateDecl) != is_template) continue;
+        if (is_template) {
+            if (m->children.size() < 2 || !m->children[0] || !m->children[1]) continue;
+            m = m->children[1].get();
+        }
+        if (m->kind != NodeKind::ClassDecl || m->children.empty() || !m->children[0]) continue;
+        const Node& id = *m->children[0];
+        const bool specialization = id.kind == NodeKind::TemplateId && id.children.size() == 2
+            && id.children[0] && id.children[1];
+        const Node& declared_name = specialization ? *id.children[0] : id;
+        if (declared_name.kind != NodeKind::NameRef || declared_name.text != leaf) continue;
+        after_primary = i + 1;
+        if (specialization != partial) continue;
+        std::vector<std::string_view> mine = owner.from, its = owner.to;
+        if (is_template) {
+            HeadParams here;
+            if (!head_params(*members[i]->children[0], here) || !same_head_shape(here, inner)) {
+                if (partial) continue;
+                return false;
+            }
+            mine.insert(mine.end(), inner.names.begin(), inner.names.end());
+            its.insert(its.end(), here.names.begin(), here.names.end());
+        }
+        if (partial) {
+            std::string written, stands;
+            spell_type(*def.children[0]->children[1], mine, its, written);
+            spell_type(*id.children[1], {}, {}, stands);
+            if (written != stands) continue;
+        }
+        if (class_body_of(*m)) return false;   // defined already
+        if (declared.list) continue;
+        declared.list = is_template ? &members[i]->children : &members;
+        declared.idx = is_template ? 1 : i;
+        from = std::move(mine);
+        to = std::move(its);
+    }
+    if (!declared.list && !(partial && after_primary)) return false;
+    // The head in the class stays, with the default arguments.
+    Node& moved = is_template && !declared.list ? *slot : def;
+    if (from != to && renaming_captures(moved, from, to)) return false;
+
+    NodePtr bare = std::move(name->children.back());
+    name = std::move(bare);
+    if (from != to) rename_template_params(moved, from, to);
+    if (!declared.list) {
+        members.insert(members.begin() + static_cast<std::ptrdiff_t>(after_primary), std::move(slot));
+        return true;
+    }
+    NodePtr cls = is_template ? std::move(slot->children[1]) : std::move(slot);
+    ChildList& list = *declared.list;
+    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(declared.idx));
+    list.insert(pos, std::move(cls));
+    return true;
+}
+
 // One declaration list (Root or a NamespaceBody).
 void process_decl_list(ChildList& decls,
                        const std::vector<ChildList*>& scope,
@@ -1595,7 +1719,8 @@ void process_decl_list(ChildList& decls,
             // A definition with NO template head, qualified through a
             // TemplateId — the member of an explicit class
             // specialization (#555), at any nesting depth (#1934).
-            if (try_merge_member_def(scope, d, nullptr)) merged.push_back(i);
+            if (try_merge_member_def(scope, d, nullptr) || try_merge_member_class(scope, d, nullptr))
+                merged.push_back(i);
             continue;
         }
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
@@ -1630,7 +1755,9 @@ void process_decl_list(ChildList& decls,
         // nested in either (`W<T>::In::g`, #1874).
         HeadParams hp;
         if (!head_params(*d->children[0], hp)) continue;
-        if (try_merge_member_def(scope, d->children[1], &hp, &spec_leaves)) {
+        if (try_merge_member_def(scope, d->children[1], &hp, &spec_leaves)
+            || try_merge_member_class(scope, d->children[1], &hp)
+            || try_merge_member_class(scope, d, nullptr)) {   // `struct O<int>::I` of `template <> struct O<int>`
             merged.push_back(i);
         }
     }

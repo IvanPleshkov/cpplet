@@ -3,9 +3,9 @@
 // and defined out of line (its Declaration is a member of a template, not a
 // template, and its instance Class is bare-named `In`); (2) a class-scope
 // alias through a defaulted template argument resolving to the PRIMARY
-// (std/chrono's `clock::time_point`). Both are valid C++ (clang 42); cpplet
-// lowers (1) with a pre-existing Placeholder, which this golden shows —
-// what it must never show is an `incomplete type` error line. (2) lowers
+// (std/chrono's `clock::time_point`). Both are valid C++ (clang 42); (1)
+// lowers clean since #1567 puts the definition into the class: what this
+// golden must never show is an `incomplete type` error line. (2) lowers
 // clean since c6f1p: the `typename C::duration` default parses and
 // `clk::duration` reduces, so `t` is `ch::time_point<ch::clk, int>`.
 template<class T> struct W { struct In; };
