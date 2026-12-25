@@ -35439,7 +35439,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
               && e.children[1]->children.size() == 1 ? e.children[1]->children[0].get() : nullptr;
     if (converted && initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false) == false) return true;
     if (operands_proven_throwing(e, st, scope)) return true;
-    if (semantics::new_expression_may_throw(e, st, scope)
+    if (semantics::new_or_delete_may_throw(e, st, scope)
         || assignment_provably_deleted(e, st, scope, nullptr, /*throwing=*/true)
         || expression_provably_selects_deleted(e, st, scope, nullptr, /*throwing=*/true)) return true;
     return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {

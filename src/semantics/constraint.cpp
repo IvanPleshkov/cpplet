@@ -4045,6 +4045,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         || expression_proven_throwing(*sub_e.tree, st, eval_scope, definition_scope))) {
                     return {false, body.children[k].get()};
                 }
+                if (sub_e.ok && sub_e.tree && semantics::new_or_delete_waits(*sub_e.tree, st, eval_scope))
+                    req_undecided = true;
                 ++k;
             }
             if (k < i + n && body.children[k]

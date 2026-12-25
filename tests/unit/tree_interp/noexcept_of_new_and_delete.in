@@ -1,0 +1,40 @@
+// `new W<int>` calls an allocation function that may throw, also where nothing has made the class yet, and
+// `delete p` calls the destructor of the object ([except.spec]/6, [expr.delete]/6).
+using Size = decltype(sizeof(0));
+template <class T> struct Plain { T t; };
+template <class T> struct Own { T t; static void* operator new(Size) noexcept; };
+template <class T> struct OwnBase : Own<T> {};
+struct Quiet { ~Quiet(); };
+struct Loud { ~Loud() noexcept(false); };
+struct Holds { Loud l; };
+struct Heir : Loud {};
+template <class T> struct Sized { ~Sized() noexcept(sizeof(T) == 1); };
+template <class T> T value() noexcept;
+template <class T> T thrown();
+
+template <class T> void destroy(T* p) noexcept(noexcept(delete p)) { delete p; }
+template <class T> concept quiet_delete = requires(T* p) { { delete p } noexcept; };
+template <class T> constexpr bool quiet_new = noexcept(new T);
+template <class T> void of_plain(Plain<T>* p) noexcept(noexcept(delete p)) {}
+template <class T> void of_sized(Sized<T>* p) noexcept(noexcept(delete p)) {}
+template <bool B> int written() { return B; }
+
+int main() {
+    if (noexcept(new Plain<int>) || noexcept(new Plain<long>()) || noexcept(new Plain<char>[2])) return 50;
+    if (!noexcept(new Own<int>) || !noexcept(new OwnBase<int>)) return 51;
+    if (quiet_new<Plain<short>> || !quiet_new<Own<short>>) return 52;
+    int* i = nullptr;
+    Quiet* q = nullptr;
+    Loud* l = nullptr;
+    if (!noexcept(delete i) || !noexcept(delete[] i) || !noexcept(delete q)) return 53;
+    if (noexcept(delete l) || noexcept(delete[] l)) return 54;
+    if (noexcept(delete value<Holds*>()) || noexcept(delete value<Heir*>())) return 55;
+    if (!noexcept(delete value<int*>()) || noexcept(delete thrown<int*>())) return 56;
+    if (noexcept(delete value<Sized<int>*>()) || !noexcept(delete value<Sized<char>*>())) return 57;
+    if (!noexcept(destroy(i)) || !noexcept(destroy(q)) || noexcept(destroy(l))) return 58;
+    if (noexcept(destroy(value<Sized<long>*>())) || !noexcept(destroy(value<Sized<bool>*>()))) return 59;
+    if (!quiet_delete<int> || quiet_delete<Loud> || quiet_delete<Sized<short>> || !quiet_delete<Sized<char>>) return 60;
+    if (written<noexcept(of_plain<double>(0))>() != 1 || written<noexcept(of_sized<double>(0))>() != 0) return 61;
+    if (noexcept(of_sized<float>(0)) || !noexcept(of_plain<float>(0))) return 62;
+    return 42;
+}

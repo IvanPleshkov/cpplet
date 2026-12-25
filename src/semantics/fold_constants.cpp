@@ -5403,6 +5403,8 @@ Throws new_may_throw(const Node& n, SymbolTable* st, const Scope* scope) {
     std::vector<const Declaration*> classes{class_decl_for_type(*type, *st, scope, st->instance_registry())};
     for (std::size_t i = 0; i < classes.size() && i < 64; ++i) {
         const Declaration* const c = classes[i];
+        // `new W<int>`: nothing has made the class yet, which may declare an operator of its own.
+        if (!c && i == 0 && g_a_later_fold_answers && request_class_and_bases(*type, *st, scope)) return Throws::Later;
         if (!c || c->is_template || c->template_decl_node || !c->introduced_scope
             || !c->ast_node || c->ast_node->kind != NodeKind::ClassDecl
             || c->introduced_scope->find_direct("operator new")
@@ -5411,6 +5413,33 @@ Throws new_may_throw(const Node& n, SymbolTable* st, const Scope* scope) {
         classes.insert(classes.end(), bases.begin(), bases.end());
     }
     return Throws::Yes;
+}
+
+// `delete p` calls the destructor of the object ([expr.delete]/6).
+Throws delete_may_throw(const Node& n, SymbolTable* st, const Scope* scope, bool settle) {
+    if (n.children.empty() || !n.children[0]) return Throws::No;
+    if (!st) return Throws::Undecided;
+    const NodePtr type = infer_unevaluated_type(*n.children[0], *st, scope);
+    const auto named = [&](const Node* t) {
+        for (int hop = 0; t && hop < 16; ++hop) {
+            t = peel_type_alias_chain(t, *st, scope, st->instance_registry());
+            if (!t || (t->kind != NodeKind::ReferenceType && t->kind != NodeKind::QualifiedType
+                       && t->kind != NodeKind::ArrayType) || t->children.empty()) break;
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    const Node* const pointer = named(type.get());
+    const Node* const object = pointer && pointer->kind == NodeKind::PointerType && !pointer->children.empty()
+        ? named(pointer->children[0].get()) : nullptr;
+    if (!object) return Throws::No;
+    // `delete` of a `W<int>*`: nothing has made the class yet.
+    bool waits = g_a_later_fold_answers && object->kind == NodeKind::TemplateId
+        && !class_instance_for_type(*object, *st, scope, st->instance_registry()) && request_class_and_bases(*object, *st, scope);
+    const std::optional<bool> nothrow = waits ? std::nullopt : destructor_callable(*object, *st, scope, true, &waits);
+    if (nothrow == false) return Throws::Yes;
+    if (waits && g_a_later_fold_answers) return settle ? Throws::Later : Throws::Undecided;
+    return Throws::No;
 }
 
 // Does evaluating `n` have a potentially-throwing step we can prove?
@@ -5442,6 +5471,7 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
                     temporary_destructor_may_throw(n, index, st, scope, settle));
     }
     if (n.kind == NodeKind::NewExpr) out = new_may_throw(n, st, scope);
+    if (n.kind == NodeKind::DeleteExpr) out = delete_may_throw(n, st, scope, settle);
     if (out == Throws::Yes) return out;
     for (const auto& c : n.children) {
         if (!c) continue;
@@ -6113,8 +6143,17 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     return evaluate_exception_condition(*holder->children[0], st, scope);
 }
 
-bool new_expression_may_throw(const Node& expr, SymbolTable& st, const Scope* scope) {
-    return expr.kind == NodeKind::NewExpr && new_may_throw(expr, &st, scope) == Throws::Yes;
+bool new_or_delete_may_throw(const Node& expr, SymbolTable& st, const Scope* scope) {
+    return (expr.kind == NodeKind::NewExpr && new_may_throw(expr, &st, scope) == Throws::Yes)
+        || (expr.kind == NodeKind::DeleteExpr && delete_may_throw(expr, &st, scope, true) == Throws::Yes);
+}
+
+bool new_or_delete_waits(const Node& expr, SymbolTable& st, const Scope* scope) {
+    const ALaterFoldAnswers later(true);
+    return (expr.kind == NodeKind::NewExpr && new_may_throw(expr, &st, scope) == Throws::Later)
+        || (expr.kind == NodeKind::DeleteExpr && delete_may_throw(expr, &st, scope, true) == Throws::Later)
+        || std::any_of(expr.children.begin(), expr.children.end(), [&](const NodePtr& c) {
+               return c && c->kind != NodeKind::LambdaExpr && new_or_delete_waits(*c, st, scope); });
 }
 
 bool value_initialization_known_throwing(const Node& operand, SymbolTable& st) {
