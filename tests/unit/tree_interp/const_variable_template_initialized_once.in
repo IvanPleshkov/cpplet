@@ -1,0 +1,60 @@
+// A `const` variable template whose initializer is no constant expression is a
+// variable: initialized once, and every use names it ([temp.pre]/1).
+int n = 0;
+int next() { return ++n; }
+constexpr int twice(int x) { return 2 * x; }
+
+template<class T> inline const int type_id = next();
+template<class T> int id_of() { return type_id<T>; }
+template<class T> const auto deduced = next();
+template<class T> static const long local = next();
+namespace { template<class T> const double unnamed = next() * 0.5; }
+
+template<class T> const int specialized = next();
+template<class T> const int specialized<T*> = 100 * next();
+template<> const int specialized<char> = next() + 1000;
+
+int current = 3;
+struct Config { int limit; int sizes[3]; } config{5, {1, 2, 3}};
+template<class T> const int snapshot = current + (int)sizeof(T);
+template<class T> const int limit = config.limit;
+template<class T> const int size1 = config.sizes[1];
+
+struct Maker { static int make() { return next(); } };
+struct Seven { static constexpr int make() { return 7; } };
+struct Call { int operator()() const { return next(); } };
+template<class T> const int made = T::make();
+template<class T> int made_twice() { return made<T> - made<T>; }
+template<class F> const int called = F{}();
+template<class T> const int from_lambda = [] { return next(); }();
+template<class T> int* const pointer = new int(next());
+
+// Constants stay constants.
+template<class T> const int constant = twice(sizeof(T));
+template<int N> struct Value { static constexpr int v = N; };
+
+int main() {
+    if (id_of<int>() != id_of<int>() || type_id<int> != id_of<int>()) return 50;
+    if (type_id<char> == type_id<int> || id_of<char>() != type_id<char>) return 51;
+    if (&type_id<int> != &type_id<int>) return 52;
+    if (deduced<int> != deduced<int> || local<int> != local<int>) return 53;
+    if (unnamed<int> != unnamed<int>) return 54;
+    if (specialized<int> != specialized<int> || specialized<int> >= 100) return 55;
+    if (specialized<int*> != specialized<int*> || specialized<int*> % 100 != 0) return 56;
+    if (specialized<char> != specialized<char> || specialized<char> < 1000) return 57;
+    int before = snapshot<char> * 100 + limit<char> * 10 + size1<char>;
+    current = 30;
+    config = {50, {10, 20, 30}};
+    if (before != 452 || snapshot<char> * 100 + limit<char> * 10 + size1<char> != 452) return 58;
+    if (made_twice<Maker>() != 0 || made<Maker> == 7) return 59;
+    if (Value<made<Seven>>::v != 7) return 60;
+    if (called<Call> != called<Call>) return 61;
+    if (from_lambda<int> != from_lambda<int>) return 62;
+    *pointer<int> = 5;
+    if (*pointer<int> != 5) return 63;
+    int a[constant<int>];
+    static_assert(constant<char> == 2);
+    if (sizeof(a) != 8 * sizeof(int)) return 64;
+    // type_id 2, deduced, local, unnamed, specialized 3, made, called, from_lambda, pointer
+    return n == 12 ? 42 : 65;
+}

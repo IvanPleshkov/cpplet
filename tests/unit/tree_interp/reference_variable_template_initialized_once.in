@@ -1,0 +1,33 @@
+// A reference variable template: its initializer runs once, and a temporary it
+// binds lives as long as the program ([class.temporary]/6).
+int made = 0, alive = 0, picks = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++made; ++alive; }
+    S(const S& o) : v(o.v) { ++made; ++alive; }
+    ~S() { --alive; }
+};
+S first{1}, second{2};
+S& pick() { return ++picks % 2 ? first : second; }
+
+template<class T> const S& temporary = S(3);
+template<class T> S&& movable = S(4);
+template<class T> S& picked = pick();
+template<class T> S& named = second;
+template<class T> int&& number = 5;
+template<class T> const T& constant = T(6);
+
+int main() {
+    if (temporary<int>.v + temporary<int>.v != 6) return 50;
+    if (&temporary<int> != &temporary<int>) return 51;
+    movable<int>.v = 9;
+    if (movable<int>.v != 9) return 52;
+    picked<int>.v = 7;
+    if (picked<int>.v != 7 || &picked<int> != &picked<int> || picks != 1) return 53;
+    named<int>.v = 8;
+    if (second.v != 8) return 54;
+    number<int> = 11;
+    if (number<int> != 11) return 55;
+    if (constant<int> != 6 || &constant<int> != &constant<int>) return 56;
+    return made == 4 && alive == 4 ? 42 : 57;
+}

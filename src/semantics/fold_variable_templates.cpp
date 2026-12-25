@@ -155,6 +155,298 @@ bool type_is_const_through_aliases(const Node* t) {
     return false;
 }
 
+bool is_array_through_aliases(const Node* t);
+bool is_class_through_aliases(const Node* t);
+bool has_modifier(const Node* n, KeywordId k);
+
+// Is the initialiser of a constant proven to run at run time — no constant
+// expression ([expr.const]/5)? `template<class T> const int id = next();` is one
+// variable, initialised once: a use names it and is not one more `next()`.
+// One-sided: false when it is not known. `scope`: where the template stands.
+class RunTimeInitializer {
+public:
+    // `assume`: what a call of a function of a template parameter counts for.
+    RunTimeInitializer(const SymbolTable* st, Scope* scope, bool assume = false)
+        : st_(st), scope_(scope), assume_(assume) {}
+
+    // `value`: the value of `e` is taken, not only its address.
+    bool runs(const Node* e, bool value = true) {
+        e = e ? ast_helpers::peel_parens(e) : nullptr;
+        if (!e || depth_ > 32) return false;
+        ++depth_;
+        const bool yes = runs_inner(*e, value);
+        --depth_;
+        return yes;
+    }
+
+private:
+    static const Declaration* declaration_of(const Node& name) {
+        const Node* n = &name;
+        if (n->kind == NodeKind::TemplateId && !n->children.empty() && n->children[0])
+            n = n->children[0].get();
+        if (!n->resolved_decl && n->kind == NodeKind::QualifiedName && !n->children.empty()
+            && n->children.back()) {
+            n = n->children.back().get();
+            if (n->kind == NodeKind::TemplateId && !n->children.empty() && n->children[0])
+                n = n->children[0].get();
+        }
+        return n->resolved_decl;
+    }
+
+    // The type of `n`, `s.v`, `a[i]` where the object, of static storage, is one
+    // that the program may change; null otherwise.
+    static const Node* changeable_type(const Node& part) {
+        const Node& e = *ast_helpers::peel_parens(&part);
+        const Node* type = nullptr;
+        if (e.kind == NodeKind::SubscriptExpr && !e.children.empty() && e.children[0]) {
+            type = changeable_type(*e.children[0]);
+            if (!type || type->kind != NodeKind::ArrayType || type->children.empty()) return nullptr;
+            type = type->children[0].get();
+        } else if (e.kind == NodeKind::MemberAccess) {
+            if (e.punct_id != PunctuatorId::Dot || e.children.size() < 2 || !e.children[0]
+                || !e.children[1]) return nullptr;
+            type = changeable_type(*e.children[0]);
+            const Scope* const members = type && type->resolved_decl
+                ? class_scope_of(*type->resolved_decl) : nullptr;
+            const auto* const found = members ? members->find_direct(e.children[1]->text) : nullptr;
+            const Declaration* const d = found && found->size() == 1 ? found->front() : nullptr;
+            if (!d || d->kind != DeclKind::Variable || d->is_static_member || !d->ast_node
+                || d->ast_node->children.empty()) return nullptr;
+            type = d->ast_node->children[0].get();
+        } else {
+            const Declaration* const d = declaration_of(e);
+            if (!d || d->kind != DeclKind::Variable || d->is_constexpr || !d->owning_scope
+                || (d->owning_scope->kind != ScopeKind::Namespace
+                    && d->owning_scope->kind != ScopeKind::Global && !d->is_static_member))
+                return nullptr;
+            const Node* const vd = d->is_template && d->template_decl_node
+                ? var_decl_from_template(*d->template_decl_node) : d->ast_node;
+            if (!vd || vd->kind != NodeKind::VarDecl || vd->children.empty()
+                || (d->is_template && has_modifier(d->template_decl_node, KeywordId::Constexpr)))
+                return nullptr;
+            type = vd->children[0].get();
+        }
+        return type && !type->is_dependent && !type_is_const_through_aliases(type)
+            ? ast_helpers::peel_cv(type) : nullptr;
+    }
+
+    static bool is_changeable_object(const Node& e) {
+        const Node* const type = changeable_type(e);
+        return type && !is_array_through_aliases(type) && !is_class_through_aliases(type)
+            && (type->kind == NodeKind::BuiltinType || type->kind == NodeKind::PointerType
+                || type->kind == NodeKind::MemberPointerType
+                || (type->kind != NodeKind::ReferenceType && type->resolved_decl));
+    }
+
+    // The class of the function object `f`: `F{}`, `f`.
+    static const Declaration* class_of_object(const Node& f) {
+        const Node* named = nullptr;
+        if (f.kind == NodeKind::CallExpr && !f.children.empty()) {
+            named = f.children[0].get();
+        } else if (const Declaration* const d = declaration_of(f);
+                   d && d->kind == DeclKind::Variable && !d->is_template && d->ast_node
+                   && d->ast_node->kind == NodeKind::VarDecl && !d->ast_node->children.empty()) {
+            named = ast_helpers::peel_cv(d->ast_node->children[0].get());
+        }
+        const Declaration* const cls = named ? declaration_of(*named) : nullptr;
+        return cls && cls->kind == DeclKind::Type ? cls : nullptr;
+    }
+
+    // No constructor of the class, or not its destructor, is `constexpr`.
+    static bool is_built_at_run_time(const Declaration& cls) {
+        const Node* def = cls.ast_node;
+        if (def && def->kind == NodeKind::TemplateDecl) def = class_decl_from_template(*def);
+        if (!def || def->kind != NodeKind::ClassDecl) return false;
+        bool plain = false;
+        for (const auto& body : def->children) {
+            if (!body || body->kind != NodeKind::ClassBody) continue;
+            for (const auto& c : body->children) {
+                const Node* m = c.get();
+                if (m && m->kind == NodeKind::TemplateDecl) m = template_wrapped_decl(*m);
+                const bool constant = has_modifier(c.get(), KeywordId::Constexpr)
+                    || has_modifier(c.get(), KeywordId::Consteval);
+                while (m && m->kind == NodeKind::DeclModifierList && !m->children.empty())
+                    m = m->children.back().get();
+                if (!m) continue;
+                const bool ends = m->kind == NodeKind::DtorDecl || m->kind == NodeKind::DtorDef;
+                const bool starts = m->kind == NodeKind::CtorDecl || m->kind == NodeKind::CtorDef;
+                if (m->kind == NodeKind::UsingDecl || (starts && constant)) return false;
+                if (m->is_defaulted || m->is_deleted) continue;
+                if (ends && !constant) return true;
+                plain |= starts;
+            }
+        }
+        return plain;
+    }
+
+    // `f`, called: a function without `constexpr`, or one whose body, up to its
+    // first branch, does such a thing.
+    bool runs_function(const Declaration& f) {
+        if (f.kind == DeclKind::Type) return is_built_at_run_time(f);
+        if (f.kind != DeclKind::Function) return false;
+        const Node* def = f.ast_node;
+        if (def && def->is_defaulted) return false;
+        const bool constant = f.is_constexpr || f.is_consteval
+            || (f.is_template && (has_modifier(f.template_decl_node, KeywordId::Constexpr)
+                                  || has_modifier(f.template_decl_node, KeywordId::Consteval)));
+        if (!constant) return !f.has_specialization;
+        if (def && def->kind == NodeKind::TemplateDecl) def = template_wrapped_decl(*def);
+        while (def && def->kind == NodeKind::DeclModifierList && !def->children.empty())
+            def = def->children.back().get();
+        if (!def || def->kind != NodeKind::FuncDef || f.has_specialization) return false;
+        for (const auto& c : def->children)
+            if (c && c->kind == NodeKind::Block) return runs_block(*c);
+        return false;
+    }
+
+    bool runs_block(const Node& block) {
+        const bool outer = in_body_;
+        in_body_ = true;
+        bool yes = false;
+        for (const auto& s : block.children) {
+            if (!s || yes) break;
+            const Node* e = s.get();
+            if (e->kind == NodeKind::VarDecl) {
+                if (e->children.size() >= 3 && e->children[0]
+                    && e->children[0]->kind != NodeKind::ReferenceType)
+                    yes = runs(e->children[2].get());
+            } else if (e->kind == NodeKind::ExprStmt || e->kind == NodeKind::ReturnStmt) {
+                yes = !e->children.empty() && runs(e->children[0].get());
+                if (e->kind == NodeKind::ReturnStmt) break;
+            } else if (e->kind != NodeKind::EmptyStmt) {
+                break;
+            }
+        }
+        in_body_ = outer;
+        return yes;
+    }
+
+    // Each of the functions a name may mean.
+    template <class Declarations>
+    bool all_run(const Declarations& found) {
+        for (const Declaration* c : found)
+            if (!c || c->kind != DeclKind::Function || !runs_function(*c)) return false;
+        return !found.empty();
+    }
+
+    bool runs_call(const Node& call) {
+        const Node* f = call.children.empty() || !call.children[0]
+            ? nullptr : ast_helpers::peel_parens(call.children[0].get());
+        if (!f) return false;
+        if (f->kind == NodeKind::LambdaExpr) {
+            for (const auto& c : f->children)
+                if (c && c->kind == NodeKind::Block) return runs_block(*c);
+            return false;
+        }
+        const bool of_object = f->kind == NodeKind::MemberAccess && f->children.size() >= 2;
+        if (of_object && runs(f->children[0].get(), f->punct_id != PunctuatorId::Dot)) return true;
+        const Node& name = of_object && f->children[1] ? *f->children[1] : *f;
+        const std::vector<Declaration*>* found = nullptr;
+        if (const Declaration* const cls = of_object ? nullptr : class_of_object(*f)) {
+            const Scope* const members = class_scope_of(*cls);
+            found = members ? members->find_direct("operator()") : nullptr;
+            return found && all_run(*found);
+        }
+        const Declaration* d = call.resolved_decl ? call.resolved_decl : declaration_of(name);
+        if (d) return runs_function(*d);
+        if (of_object || !st_) return false;
+        const Node* id = f->kind == NodeKind::TemplateId && !f->children.empty()
+            ? f->children[0].get() : f;
+        if (id && id->kind == NodeKind::QualifiedName && id->children.size() == 2
+            && id->children[0] && id->children[1]) {
+            const Declaration* cls = declaration_of(*id->children[0]);
+            if (!cls || cls->is_dependent) return assume_;
+            const Scope* members = cls->kind == DeclKind::Type ? class_scope_of(*cls) : nullptr;
+            const Node* leaf = id->children[1]->kind == NodeKind::TemplateId
+                ? id->children[1]->children[0].get() : id->children[1].get();
+            found = members && leaf ? members->find_direct(leaf->text) : nullptr;
+        } else if (id && id->kind == NodeKind::NameRef && scope_) {
+            LookupRequest req;
+            req.path = {id->text};
+            req.from_scope = scope_;
+            return all_run(lookup(*st_, req).candidates);
+        }
+        return found && all_run(*found);
+    }
+
+    bool runs_inner(const Node& e, bool value) {
+        switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+            return value && is_changeable_object(e);
+        case NodeKind::MemberAccess:
+        case NodeKind::SubscriptExpr:
+            if (value && is_changeable_object(e)) return true;
+            if (e.children.size() < 2) return false;
+            return runs(e.children[0].get(), e.punct_id == PunctuatorId::Arrow)
+                || (e.kind == NodeKind::SubscriptExpr && runs(e.children[1].get()));
+        // Not evaluated, or evaluated somewhere else.
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofPack:
+        case NodeKind::DecltypeExpr:
+        case NodeKind::NoexceptExpr:
+        case NodeKind::TypeidExpr:
+        case NodeKind::RequiresExpr:
+        case NodeKind::LambdaExpr:
+            return false;
+        case NodeKind::CallExpr:
+            if (runs_call(e)) return true;
+            // What a reference parameter names is not read.
+            for (std::size_t i = 1; i < e.children.size(); ++i) {
+                if (!e.children[i]) continue;
+                for (const auto& a : e.children[i]->children)
+                    if (runs(a.get(), e.children[0] && e.children[0]->kind == NodeKind::BuiltinType))
+                        return true;
+            }
+            return false;
+        case NodeKind::TernaryExpr:
+            return e.children.size() == 3
+                && (runs(e.children[0].get())
+                    || (runs(e.children[1].get(), value) && runs(e.children[2].get(), value)));
+        case NodeKind::CommaExpr:
+            return e.children.size() == 2
+                && (runs(e.children[0].get(), false) || runs(e.children[1].get(), value));
+        case NodeKind::PostfixUnaryOp:
+            return !e.children.empty() && e.children[0]
+                && (is_changeable_object(*e.children[0]) || runs(e.children[0].get(), false));
+        case NodeKind::UnaryOp:
+            if (e.children.empty() || !e.children[0]) return false;
+            if (e.punct_id == PunctuatorId::Amp) return runs(e.children[0].get(), false);
+            return runs(e.children[0].get());
+        case NodeKind::BinaryOp: {
+            if (e.children.size() != 2) return false;
+            const bool lazy = e.punct_id == PunctuatorId::LogicalAnd
+                || e.punct_id == PunctuatorId::LogicalOr;
+            return runs(e.children[0].get()) || (!lazy && runs(e.children[1].get()));
+        }
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast: {
+            if (e.children.size() != 2 || !e.children[0]) return false;
+            const bool reads = value && e.children[0]->kind != NodeKind::ReferenceType;
+            return runs(e.children[1].get(), reads);
+        }
+        case NodeKind::NewExpr:
+            // A function may free what it allocates.
+            return !in_body_;
+        case NodeKind::InitList:
+        case NodeKind::DesignatedInit:
+            for (const auto& c : e.children)
+                if (runs(c.get(), value)) return true;
+            return false;
+        default:
+            return false;
+        }
+    }
+
+    const SymbolTable* st_;
+    Scope* scope_;
+    bool assume_;
+    bool in_body_ = false;
+    int depth_ = 0;
+};
+
 const Node* constant_static_data_member_decl(const Node& body,
                                              std::size_t idx) {
     if (idx >= body.children.size() || !body.children[idx]) return nullptr;
@@ -172,6 +464,8 @@ const Node* constant_static_data_member_decl(const Node& body,
             if (kw->keyword_id == KeywordId::Inline) is_inline = true;
         }
     }
+    if (vd->children.size() >= 3
+        && RunTimeInitializer(nullptr, nullptr).runs(vd->children[2].get())) return nullptr;
     if (!vd->children.empty()
         && type_is_const_through_aliases(vd->children[0].get())) {
         return vd;
@@ -3714,6 +4008,20 @@ NodePtr keep_member_value_type(NodePtr value,
     return lit;
 }
 
+// Is `name`, in the class template `class_tdecl`, a function that has several
+// declarations, so that no single one is pinned to it?
+bool means_function(const Node& name, const SymbolTable* st, const Node* class_tdecl) {
+    const Declaration* const cls = st ? st->primary_for_template_decl(class_tdecl) : nullptr;
+    if (!cls || name.kind != NodeKind::NameRef) return false;
+    const Scope* const members = class_scope_of(*cls);
+    LookupRequest req;
+    req.path = {name.text};
+    req.from_scope = members ? const_cast<Scope*>(members) : cls->owning_scope;
+    const LookupResult found = lookup(*st, req);
+    return std::any_of(found.candidates.begin(), found.candidates.end(),
+                       [](const Declaration* d) { return d && d->kind == DeclKind::Function; });
+}
+
 NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps);
 
 // The answer to "is this static data member explicitly specialised for the
@@ -5104,6 +5412,12 @@ NodePtr try_inline_class_member(
         !init && !declared_without_init
         && !class_body_declares(*cd, leaf.text);
     if (!init && !read_from_base) return nullptr;
+    const auto runs = [&](const Node* e) {
+        const Declaration* const cls = maps.st ? maps.st->primary_for_template_decl(primary_tdecl)
+                                               : nullptr;
+        return cls && RunTimeInitializer(maps.st, cls->owning_scope).runs(e);
+    };
+    if (init && runs(init)) return nullptr;
     // Substitute the template params with the request's args. Reuse
     // build_mapping which already fills defaults and supports the
     // partial-spec mapping when one was chosen.
@@ -5219,7 +5533,7 @@ NodePtr try_inline_class_member(
     }
     if (member_type_out) *member_type_out = member_type;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
-    if (!sub.ok || !sub.tree) return nullptr;
+    if (!sub.ok || !sub.tree || runs(sub.tree.get())) return nullptr;
     // #2359: nullptr_t -> member pointer needs contextual initialization.
     // A lifted call would instead expose nullptr_t to its consumers. Prove
     // the source type through the shared ordinary+ADL picker and inference;
@@ -5316,8 +5630,8 @@ NodePtr try_inline_class_member(
             ? !maps.collected->class_templates_all.count(template_id_name(callee))
                   && !maps.collected->alias_templates_all.count(
                       template_id_name(callee))
-            : callee.resolved_decl
-                  && callee.resolved_decl->kind == DeclKind::Function;
+            : callee.resolved_decl ? callee.resolved_decl->kind == DeclKind::Function
+            : means_function(callee, maps.st, primary_tdecl);
         if (is_lit && !callee_is_function) {
             NodePtr lit_owned =
                 std::move(sub.tree->children[1]->children[0]);
@@ -6048,9 +6362,8 @@ const Node* var_decl_from_spec_node(const Node& n) {
 // variable template, at the declared type `type` (substituted), name
 // an OBJECT whose identity a use can observe? Only a `constexpr` or a
 // `const` variable is a value every read may replace by its
-// initialiser; a variable template of reference type keeps the fold
-// too (a reference names its referent, whose object the initialiser
-// already is).
+// initialiser, and only one that is not computed at run time; a
+// reference to something that has a name is that name.
 // The modifier list a variable template's declaration sits in:
 // `TemplateDecl(params, [RequiresClause,] DeclModifierList(kw…, VarDecl))`
 // (`template_wrapped_decl` already looks through it, to the VarDecl),
@@ -6114,9 +6427,35 @@ bool is_class_through_aliases(const Node* t) {
     return false;
 }
 
-bool var_template_names_object(const Node* wrapper, const Node* type) {
+// The initialiser of a reference that a use can stand for: no temporary.
+bool names_its_referent(const Node& init) {
+    const Node& e = *ast_helpers::peel_parens(&init);
+    switch (e.kind) {
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName:
+    case NodeKind::TemplateId:
+    case NodeKind::SubscriptExpr:
+    case NodeKind::StringLit:
+        return true;
+    case NodeKind::MemberAccess:
+        return !e.children.empty() && e.children[0]
+            && (e.punct_id == PunctuatorId::Arrow || names_its_referent(*e.children[0]));
+    case NodeKind::UnaryOp:
+        return e.punct_id == PunctuatorId::Star;
+    default:
+        return false;
+    }
+}
+
+bool var_template_names_object(const Node* wrapper, const Node* type, const Node* init,
+                               const SymbolTable* st, const Declaration* primary,
+                               bool assume = false) {
     if (is_array_through_aliases(type)) return true;
     if (!type || has_constexpr_modifier(wrapper)) return false;
+    const bool reference = type->kind == NodeKind::ReferenceType;
+    if (init && RunTimeInitializer(st, primary ? primary->owning_scope : nullptr, assume)
+                    .runs(init, !reference)) return true;
+    if (reference && init) return !names_its_referent(*init);
     const Node* t = type;
     while (t && t->kind == NodeKind::QualifiedType
            && t->keyword_id != KeywordId::Const && !t->children.empty()) {
@@ -6133,11 +6472,16 @@ bool var_template_names_object(const Node* wrapper, const Node* type) {
 // each instance body names its own specialisation's object
 // (`materialize_var_template_objects_in`) instead of a copy of the
 // primary's initialiser.
-bool primary_names_object(const Node& primary_tdecl) {
+bool primary_names_object(const Node& primary_tdecl, const SymbolTable* st, bool assume = false) {
     const Node* vd = var_decl_from_template(primary_tdecl);
     if (!vd || vd->children.empty() || !vd->children[0]) return false;
     const Node* type = vd->children[0].get();
     if (is_array_through_aliases(type)) return true;
+    const Declaration* const primary = st ? st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    const Node* const init = var_decl_init(*vd);
+    if (init && !has_constexpr_modifier(&primary_tdecl)
+        && RunTimeInitializer(st, primary ? primary->owning_scope : nullptr, assume)
+               .runs(init, type->kind != NodeKind::ReferenceType)) return true;
     // A dependent declared type (`T v;`) is decided per use, after
     // substitution; here only `const` WRITTEN on it settles it.
     if (type->kind == NodeKind::QualifiedType
@@ -6145,7 +6489,7 @@ bool primary_names_object(const Node& primary_tdecl) {
         return false;
     }
     if (type->is_dependent) return !has_constexpr_modifier(&primary_tdecl);
-    return var_template_names_object(&primary_tdecl, type);
+    return var_template_names_object(&primary_tdecl, type, init, st, primary, assume);
 }
 
 // The TemplateParamList of the template a TemplateId head (or a
@@ -6682,11 +7026,14 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     // #2791 — likewise for a variable template that names an object:
     // `vt<T>` in a template body is the object of the specialisation
     // each instance substitutes, never the primary's initialiser.
-    const bool object_primary = primary && (address || primary_names_object(*primary_tdecl));
+    const bool object_primary =
+        primary && (address || primary_names_object(*primary_tdecl, maps.st));
     const bool dependent_args =
         any_dependent_name_ref(*tid.children[1])
         || has_unresolved_decltype_argument(*tid.children[1], maps.st);
-    if (dependent_args && (has_specs || object_primary)) {
+    if (dependent_args
+        && (has_specs || object_primary
+            || (primary && primary_names_object(*primary_tdecl, maps.st, true)))) {
         return nullptr;
     }
     // #3337 — a member variable template specialised for this instance of
@@ -6823,8 +7170,16 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
             substitute(*body_vd->children[0], mapping, pack_map, *maps.ti);
         const Node* wrapper = used_spec && spec_match.spec
             ? spec_match.spec->ast_node : primary_tdecl;
+        // `T::make()` is a function of the class that `T` is here.
+        const auto names_object = [&](const Node* type) {
+            if (var_template_names_object(wrapper, type, init, maps.st, primary)) return true;
+            if (!init || has_constexpr_modifier(wrapper) || !any_dependent_name_ref(*init)) return false;
+            const SubstitutionResult own = substitute(*init, mapping, pack_map, *maps.ti);
+            return own.ok && own.tree
+                && var_template_names_object(wrapper, type, own.tree.get(), maps.st, primary);
+        };
         if (ty_sub.ok && ty_sub.tree
-            && (var_template_names_object(wrapper, ty_sub.tree.get())
+            && (names_object(ty_sub.tree.get())
                 || (address && ty_sub.tree->kind != NodeKind::ReferenceType))) {
             // A static member of a class template: its instance has the object.
             if (primary && is_member_of_class_pattern(*primary)) return nullptr;
@@ -7936,8 +8291,12 @@ void declare_defined_specializations(const Node& container, const TargetMaps& ma
         if (primary->owning_scope->kind == ScopeKind::Class
             && ((specialised && !var_decl_init(*vd)) || is_member_of_class_pattern(*primary)))
             continue;
+        const Node* const primary_vd = var_decl_from_template(*primary_tdecl);
+        const Node* const primary_init = primary_vd ? var_decl_init(*primary_vd) : nullptr;
         if (!var_template_names_object(specialised ? c.get() : primary_tdecl,
-                                       vd->children[0].get())) continue;
+                                       vd->children[0].get(),
+                                       specialised ? var_decl_init(*vd) : primary_init,
+                                       maps.st, primary)) continue;
         (void)try_inline_var_template(*vd->children[1], maps, ns);
     }
 }
@@ -8408,9 +8767,9 @@ const Node* pinned_var_template_of(const Node& tid) {
 }
 
 // #2791 — the head of `tid` pins an object-naming variable template.
-const Node* object_var_template_of(const Node& tid) {
+const Node* object_var_template_of(const Node& tid, const SymbolTable* st) {
     const Node* td = pinned_var_template_of(tid);
-    return td && primary_names_object(*td) ? td : nullptr;
+    return td && primary_names_object(*td, st) ? td : nullptr;
 }
 
 // #2808 — a use the pattern could not fold because the template has
@@ -8439,7 +8798,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             continue;
         }
         const bool address = use_needs_object(n, *c, maps.st);
-        if (c->kind == NodeKind::TemplateId && !address && !object_var_template_of(*c)
+        if (c->kind == NodeKind::TemplateId && !address && !object_var_template_of(*c, maps.st)
             && (names_var_template_left_by_pattern(*c)
                 || maps.collected->spread_member_specializations.count(
                        std::string(template_id_name(*c))) != 0)) {
@@ -8449,7 +8808,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             }
         }
         if (const Node* primary = address ? pinned_var_template_of(*c)
-                                          : object_var_template_of(*c)) {
+                                          : object_var_template_of(*c, maps.st)) {
             if (NodePtr ref = try_inline_var_template(*c, maps, std::string(), address)) {
                 c = std::move(ref);
                 continue;

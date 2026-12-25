@@ -1,0 +1,36 @@
+// A `static const` member of a class template whose initializer is no constant
+// expression: `C<int>::id` is the member, not one more `next()`.
+int n = 0;
+int next() { return ++n; }
+int pick(int) { return next(); }
+int pick(long) { return next(); }
+
+template<class T> struct Outside { static const int id; static const int five = 5; };
+template<class T> const int Outside<T>::id = next();
+template<class T> struct Inline {
+    inline static const int id = next();
+    static inline const int picked = pick(1);
+    int get() const { return id; }
+};
+template<class T> struct Value { static const int value; };
+template<class T> const int Value<T>::value = next();
+template<> const int Value<char>::value = next() + 100;
+struct Plain {
+    template<class T> static const int m;
+    template<class T> inline static const int k = next();
+};
+template<class T> const int Plain::m = next();
+template<int N> struct Constant { static constexpr int v = N; };
+
+int main() {
+    if (Outside<int>::id != Outside<int>::id) return 50;
+    if (Outside<int>::id == Outside<char>::id) return 51;
+    Inline<int> t;
+    if (t.get() != Inline<int>::id || t.get() != t.get()) return 52;
+    if (Inline<int>::picked != Inline<int>::picked) return 53;
+    if (Value<int>::value != Value<int>::value) return 54;
+    if (Value<char>::value != Value<char>::value || Value<char>::value < 100) return 55;
+    if (Plain::m<int> != Plain::m<int> || Plain::k<int> != Plain::k<int>) return 56;
+    if (Constant<Outside<int>::five>::v != 5) return 57;
+    return n == 8 ? 42 : 58;
+}
