@@ -5745,6 +5745,12 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
 
 namespace {
 
+void spell_level_cv(const std::vector<unsigned>* cv, std::size_t level, std::string& out) {
+    if (!cv || level >= cv->size()) return;
+    if ((*cv)[level] & 1u) out += " const";
+    if ((*cv)[level] & 2u) out += " volatile";
+}
+
 // Identity spelling for a runtime type (#626). This key must agree
 // between the STATIC leg (spelled from a lowered TypePtr here) and
 // the RUNTIME leg (the dynamic class's `Class::name` read by the
@@ -5778,8 +5784,10 @@ void spell_runtime_type(TypePtr t, std::string& out,
         case TypeKind::Float:
             // #2291 — a pointer to member is its own type: `int C::*`
             // and `void (C::*)()` are not `long` and `void (*)(C*)`.
+            // The cv of the member is part of it, the first level's.
             if (t->member_of) {
-                spell_runtime_type(t->member_type, out);
+                spell_runtime_type(t->member_type, out, pointee_cv, level + 1);
+                spell_level_cv(pointee_cv, level, out);
                 out += ' ';
                 out.append(t->member_of->name.data(), t->member_of->name.size());
                 out += "::*";
@@ -5796,10 +5804,7 @@ void spell_runtime_type(TypePtr t, std::string& out,
                 return;
             }
             spell_runtime_type(t->pointee, out, pointee_cv, level + 1);
-            if (pointee_cv && level < pointee_cv->size()) {
-                if ((*pointee_cv)[level] & 1u) out += " const";
-                if ((*pointee_cv)[level] & 2u) out += " volatile";
-            }
+            spell_level_cv(pointee_cv, level, out);
             out += '*';
             return;
         case TypeKind::Reference:
@@ -5829,6 +5834,11 @@ void spell_runtime_type(TypePtr t, std::string& out,
                 spell_runtime_type(t->param_types[i], out);
             }
             out += ')';
+            // [dcl.fct]/8: these are part of a function type.
+            if (t->fn_quals & kFnQualConst) out += " const";
+            if (t->fn_quals & kFnQualLRef) out += " &";
+            if (t->fn_quals & kFnQualRRef) out += " &&";
+            if (t->fn_quals & kFnQualNoexcept) out += " noexcept";
             return;
         }
     }
@@ -5867,7 +5877,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         std::vector<unsigned> pointee_cv;
         bool has_cv = false;
-        if (t && t->kind == TypeKind::Pointer && !t->member_of) {
+        if (t && (t->kind == TypeKind::Pointer || t->member_of)) {
             has_cv = operand_expr
                 && typeid_operand_pointer_cv(*operand_expr, pointee_cv, 0);
             if (!has_cv && spelled_type) {
@@ -5893,6 +5903,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         || op.kind == NodeKind::ArrayType
         || op.kind == NodeKind::QualifiedType
         || op.kind == NodeKind::FunctionType
+        || op.kind == NodeKind::MemberPointerType
         || op.kind == NodeKind::DecltypeExpr   // wave-d10 r2
         || ((op.kind == NodeKind::NameRef
               || op.kind == NodeKind::QualifiedName
@@ -6117,6 +6128,15 @@ bool Lowerer::operand_pointer_cv(const Node& t, std::vector<unsigned>& out) {
                 elem = std::move(q);
             }
             ptr.children.push_back(std::move(elem));
+            return declared_pointer_cv(&ptr, out);
+        }
+        // `T C::*`: the member's cv is the first level's, as of a `T*`.
+        const Node* const named = peel_type_alias_chain(cur, st_, current_scope_, &reg_);
+        if (named && named->kind == NodeKind::MemberPointerType) {
+            if (named->children.empty() || !named->children[0]) return false;
+            Node ptr;
+            ptr.kind = NodeKind::PointerType;
+            ptr.children.push_back(deep_copy(*named->children[0]));
             return declared_pointer_cv(&ptr, out);
         }
         // A top-level cv on anything else qualifies the pointer itself,

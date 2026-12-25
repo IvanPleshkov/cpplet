@@ -1,0 +1,48 @@
+// [expr.typeid]/4-5: `typeid(int B::*)` is that type (every pointer to member written as
+// a type-id had one and the same type_info), the same for an expression of the type
+// (#2406), and the cv of the member and the qualifiers of a member function are part of
+// it.
+#include <typeinfo>
+struct B {
+    int b = 2;
+    const int k = 1;
+    double d[2];
+    int* p = nullptr;
+    int f(int) { return 1; }
+    int g(int) const { return 1; }
+    int h(int) && { return 1; }
+};
+struct C : B { int c; };
+template <class T> const std::type_info& of() { return typeid(T); }
+template <class T> const std::type_info& arg(T) { return typeid(T); }
+
+int main() {
+    int B::* pb = &B::b;
+    const int B::* pcb = &B::b;
+    const int B::* const pcc = &B::b;
+    int (B::*pf)(int) = &B::f;
+    bool t = true;
+    if (typeid(pb) != typeid(int B::*)) return 50;
+    if (typeid(&B::b) != typeid(int B::*)) return 51;
+    if (typeid(t ? pb : &C::c) != typeid(int C::*)) return 52;
+    if (typeid(int B::*) == typeid(int C::*)) return 53;
+    if (typeid(int B::*) == typeid(double B::*)) return 54;
+    if (typeid(pcb) != typeid(const int B::*)) return 55;
+    if (typeid(pcc) != typeid(pcb)) return 56;
+    if (typeid(pb) == typeid(pcb)) return 57;
+    if (typeid(&B::k) != typeid(const int B::*)) return 58;
+    if (typeid(&B::d) != typeid(double (B::*)[2])) return 59;
+    if (typeid(pf) != typeid(int (B::*)(int))) return 60;
+    if (typeid(&B::f) != typeid(pf)) return 61;
+    if (typeid(&B::g) != typeid(int (B::*)(int) const)) return 62;
+    if (typeid(&B::g) == typeid(pf)) return 63;
+    if (typeid(&B::h) != typeid(int (B::*)(int) &&)) return 64;
+    if (typeid(&B::h) == typeid(pf)) return 65;
+    if (typeid(&B::p) != typeid(int* B::*)) return 66;
+    if (typeid(int* B::*) == typeid(int B::*)) return 67;
+    if (typeid(const int* B::*) == typeid(int* B::*)) return 68;
+    if (of<int B::*>() != typeid(pb) || of<const int B::*>() != typeid(pcb)) return 69;
+    if (arg(pb) != typeid(pb) || arg(&B::g) != typeid(&B::g)) return 70;
+    if (typeid(int (*)(int)) == typeid(int (*)(int) noexcept)) return 71;
+    return 42;
+}
