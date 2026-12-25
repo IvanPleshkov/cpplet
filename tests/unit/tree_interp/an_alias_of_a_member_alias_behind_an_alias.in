@@ -1,0 +1,49 @@
+// [dcl.typedef]/1, [temp.type]/1: `using I = A::it;` with `using A = Str<char>;`
+// is the type the member alias of `Str<char>` names.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+
+template <class T> struct Box { T b; };
+template <class T> struct Str { using it = T*; using box = Box<T>; using cref = const T&; };
+
+template <class T> struct Tr { using value = short; };
+template <class T> struct Tr<T*> { using value = T; };
+template <class T> struct Tr<Box<T>> { using value = T**; };
+template <class T> struct Tr<const T&> { using value = T***; };
+
+using A = Str<char>;
+using B = Str<int>;
+struct Q { using s = Str<char>; };
+namespace n { using s = Str<char>; }
+using G = A::it;
+
+template <class U> int through_argument() { return Same<typename Tr<U>::value, char>::v; }
+template <class U> int deduced(U) { return Same<typename Tr<U>::value, char>::v; }
+
+int main() {
+    if (!Same<Tr<G>::value, char>::v) return 50;
+    using I = A::it;
+    if (!Same<Tr<I>::value, char>::v) return 51;
+    using J = I;
+    if (!Same<Tr<J>::value, char>::v) return 52;
+    using K = B::it;
+    if (!Same<Tr<K>::value, int>::v) return 53;
+    using X = A::box;
+    if (!Same<Tr<X>::value, char**>::v) return 54;
+    using R = A::cref;
+    if (!Same<Tr<R>::value, char***>::v) return 55;
+    using M = Q::s::it;
+    if (!Same<Tr<M>::value, char>::v) return 56;
+    using N = n::s::it;
+    if (!Same<Tr<N>::value, char>::v) return 57;
+    using L = Str<char>;
+    using O = L::it;
+    if (!Same<Tr<O>::value, char>::v) return 58;
+    if (!through_argument<I>()) return 59;
+    A::it p = nullptr;
+    if (!deduced(p)) return 60;
+    Tr<I>::value c = 'a';
+    if (sizeof(c) != 1) return 61;
+    if (sizeof(Tr<K>::value) != sizeof(int)) return 62;
+    return 42;
+}

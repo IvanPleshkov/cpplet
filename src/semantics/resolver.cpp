@@ -1896,15 +1896,19 @@ thread_local int g_template_argument_depth = 0;
 // Depth of `ast_helpers::requires_constant` around it; reset like the above.
 thread_local int g_constant_expression_depth = 0;
 
+// Is `d` a member of a template that `here` is not in?
+bool in_another_template(const Declaration& d, const Scope* here) {
+    if (!scope_pred::is_class(d.owning_scope) || !scope_inside_template(d.owning_scope)) return false;
+    while (here && here != d.owning_scope)
+        here = here->lambda_enclosing ? here->lambda_enclosing : here->parent;
+    return !here;
+}
+
 // Is `d`, which a name in `here` was found to be, the static data member of a template
 // that `here` is not in? `using B = Box<int>; B::n` names that of `Box<int>` when the
 // instance is made.
 bool waits_for_instance(const Declaration& d, const Scope* here) {
-    if (d.kind != DeclKind::Variable || !scope_pred::is_class(d.owning_scope)
-        || !scope_inside_template(d.owning_scope)) return false;
-    while (here && here != d.owning_scope)
-        here = here->lambda_enclosing ? here->lambda_enclosing : here->parent;
-    return !here;
+    return d.kind == DeclKind::Variable && in_another_template(d, here);
 }
 
 // A template argument's value is asked for before overload resolution runs
@@ -2720,6 +2724,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             }
             // Of the template still: as it was.
             if (picked && node.resolved_decl && scope_inside_template(picked->owning_scope)) picked = nullptr;
+            // `using A = Str<char>;` then `A::iterator`: the alias in the template, `T*`, is
+            // not the type.
+            if (picked && !any_template_id && picked->ast_node && !picked->is_template
+                && ast_helpers::alias_target_of(*picked->ast_node) && in_another_template(*picked, here))
+                picked = nullptr;
             if (picked) {
                 node.resolved_decl = picked;
                 // Pin the leaf-NameRef as well when the head is a
