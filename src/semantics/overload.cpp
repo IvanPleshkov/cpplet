@@ -8805,7 +8805,8 @@ bool signature_type_prunes(const Node& t,
                 name.tree->resolved_decl = nullptr;   // what the whole name denotes
                 NodePtr of = name.tree->children.size() == 1 ? std::move(name.tree->children[0]) : std::move(name.tree);
                 if (!leaf || !of) return false;
-                if (signature_type_prunes(*of, SubstitutionMap{}, SubstitutionPackMap{}, st, scope)) return true;
+                if (signature_type_prunes(*of, SubstitutionMap{}, SubstitutionPackMap{}, st, scope, nullptr,
+                                          MemberWanted::Type)) return true;
                 if (of->kind == NodeKind::TemplateId) {
                     of = unfold_alias_template_once(*of, st, scope);
                     if (!of) return false;
@@ -8816,7 +8817,7 @@ bool signature_type_prunes(const Node& t,
                 member.kind = NodeKind::QualifiedName;
                 member.children.push_back(deep_copy(*cls));
                 member.children.push_back(std::move(leaf));
-                return signature_type_prunes(member, SubstitutionMap{}, SubstitutionPackMap{}, st, scope);
+                return signature_type_prunes(member, SubstitutionMap{}, SubstitutionPackMap{}, st, scope, nullptr, wanted);
             }
             if (qualified_member_provably_missing(t, mapping, pack_mapping,
                                                   st, scope, param_list, wanted)) return true;
@@ -32573,7 +32574,9 @@ bool parenthesized_list_refused(const Node& list, const Node& type, const Declar
     };
     if (!semantics::is_aggregate_class(&cls)) {
         const ListConversion made = list_conversion(list, type, st, scope, scope, registry);
-        return made.known && (made.error || made.rank == kRankIncompat || !list_makes_copied_object(list, cls, st, scope));
+        if (!made.known) return false;
+        const ListTaker::By by = constructor_taking_list(list, cls, st, scope).by;
+        return made.error || made.rank == kRankIncompat || by == ListTaker::By::None || by == ListTaker::By::Ambiguous;
     }
     if (!refused(list, false, true)) return false;
     Node elements;
