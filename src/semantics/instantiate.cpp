@@ -823,6 +823,22 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                     SubstitutionMap& out, SubstitutionPackMap& out_packs,
                     SymbolTable& st);
 
+// Gives the class template-ids in `n`, a default argument put in, the default arguments they leave
+// out: `U = Pr<T>` of `S<int>` is `Pr<int, int>` where `Pr` has a default for its second parameter
+// ([temp.arg]/4), and the key of `S<int>` says so from the start.
+void complete_default_arguments(const Node& n, SymbolTable& st) {
+    for (const auto& c : n.children) if (c) complete_default_arguments(*c, st);
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2 || !n.children[0] || !n.children[1]
+        || n.children[1]->kind != NodeKind::TemplateArgList || has_dependent(n)) return;
+    const Node* head = n.children[0].get();
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty()) head = head->children.back().get();
+    const Declaration* const d = head ? head->resolved_decl : nullptr;
+    if (!d || !d->is_template || d->kind != DeclKind::Type || !d->template_decl_node) return;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    build_mapping(*d->template_decl_node, n, mapping, packs, st);
+}
+
 struct DefaultFillScratch {
     const Node* root;
     ~DefaultFillScratch() { if (root) erase(*root); }
@@ -4661,6 +4677,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                 NodePtr named = try_reduce_alias_template_id(*filled, st);
                 if (named && g_undecided_alias_picks == undecided) filled = std::move(named);
             }
+            complete_default_arguments(*filled, st);
             // Mark the appended subtree's TemplateIds as
             // "already-default-filled" so a subsequent
             // `instantiate_all` root scan that re-discovers them
@@ -7122,12 +7139,16 @@ void fold_per_instance_member_args(Node& n, SymbolTable& st,
 // `bool = Out<int>::M<char, char>::v`) may still wait in the queue.
 bool arg_has_no_identity(const Node& v, const target::TargetInfo& ti);
 
-// The values inside the type `n`, `In<sizeof(Bx<long>)>`, folded likewise.
+// The values inside the type `n`, `In<sizeof(Bx<long>)>` or `int[sizeof(C)]`, folded likewise.
 bool fold_values_in_type(Node& n, SymbolTable& st, const Node* tu_root) {
     bool changed = false;
     const Node* const params = template_param_list_of_head(n);
     for (auto& c : n.children) {
         if (!c) continue;
+        if (n.kind == NodeKind::ArrayType && &c != &n.children[0]) {
+            if (c->kind != NodeKind::IntegerLit) changed = fold_nttp_slot_to_value(c, st, tu_root) || changed;
+            continue;
+        }
         if (!params || c->kind != NodeKind::TemplateArgList) {
             changed = fold_values_in_type(*c, st, tu_root) || changed;
             continue;

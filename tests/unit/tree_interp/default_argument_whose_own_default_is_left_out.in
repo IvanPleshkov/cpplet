@@ -1,0 +1,72 @@
+// `S<int>` with `class U = Pr<T>` is `S<int, Pr<int, int>>` where `Pr` has a default for its second
+// parameter ([temp.arg]/4): one class, whatever way it is named, and one instance of it. It was
+// filed as `S<int, Pr<int>>`, which an object, a base or a member of that type did not find.
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class T> struct Al {};
+template <class T, class U = T> struct Pr { int p = 3; };
+template <class T, class A = Al<T>> struct Seq { int z = 4; A a; };
+template <class T, int N = 3> struct Num {};
+struct C { int a; };
+template <class T> struct Two { T a, b; };
+
+template <class T, class U = Pr<T>> struct S {
+    static inline int n = 0;
+    using u = U;
+    int q = U().p;
+    int f() const { return q + 1; }
+};
+template <class T, class U = Seq<T>> struct Holds { U u; int q = 5; };
+template <class T, class U = Num<T>> struct ByNum { int q = 6; };
+template <class T, class U = Pr<Pr<T>>, class V = Pr<U>> struct Deep { int q = 7; };
+template <class T, class U = S<T>> struct Outer { U u; };
+template <class T, class U = int[sizeof(T)]> struct Arr { static constexpr int v = sizeof(U) / sizeof(int); int q = v; };
+template <class T, class U = int(*)[2][sizeof(T)]> struct Ptr { int q = sizeof(*U()) / sizeof(int); };
+template <class T, class U = Pr<T>> struct Spec { int q = 1; };
+template <> struct Spec<int, Pr<int, int>> { int q = 2; };
+namespace n { template <class T, class U = T> struct Pr {}; template <class T, class U = Pr<T>> struct S { int q = 8; }; }
+struct Cls { template <class T, class U = T> struct Pr {}; template <class T, class U = Pr<T>> struct S { int q = 9; }; };
+
+template <class T> struct Base : S<T> {};
+template <class T> struct ArrBase : Arr<T> { int g() const { return this->v; } };
+template <class T> struct PtrMember { Ptr<Two<T>> p; };
+template <class T> int deduced(S<T> s) { return s.q; }
+template <class T, class U> int both(S<T, U> s) { return s.q; }
+template <class T> int local() { S<T> s; return s.f(); }
+template <template <class...> class X, class T> struct Ap { using t = X<T>; };
+int taken(S<int> s) { return s.q; }
+struct Member { S<int> s; };
+
+int main() {
+    S<long> x;
+    if (x.q != 3 || x.f() != 4) return 50;
+    Holds<int> h;
+    if (h.q != 5 || h.u.z != 4) return 51;
+    ByNum<int> b;
+    Deep<int> d;
+    if (b.q != 6 || d.q != 7) return 52;
+    Outer<int> o;
+    if (o.u.q != 3) return 53;
+    if (Base<int>().q != 3 || Member().s.q != 3 || taken({}) != 3) return 54;
+    S<int> s;
+    S<int, Pr<int, int>> t = s;
+    if (deduced(s) != 3 || both(t) != 3 || local<int>() != 4) return 55;
+    S<int>::n = 41;
+    ++S<int, Pr<int, int>>::n;
+    if (S<int, Pr<int>>::n != 42) return 56;                    // one class, one static
+    if (!Same<S<int>, S<int, Pr<int, int>>> || !Same<S<int>::u, Pr<int, int>>) return 57;
+    if (Spec<int>().q != 2 || Spec<long>().q != 1) return 58;
+    n::S<int> ns;
+    Cls::S<int> cs;
+    if (ns.q != 8 || cs.q != 9) return 59;
+    Ap<S, char>::t ap;
+    if (ap.q != 3) return 60;
+    if (ArrBase<C>().g() != 4 || ArrBase<C>().q != 4 || ArrBase<Two<char>>().q != 2) return 61;
+    if (PtrMember<int>().p.q != 16) return 62;
+    S<int>* p = new S<int>;
+    const int r = p->q;
+    delete p;
+    S<int> many[2];
+    if (r != 3 || many[1].q != 3) return 63;
+    return 42;
+}
