@@ -8089,13 +8089,14 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
         bool copy_init_single = false;
         if (list.children.size() == 1 && list.children[0]) {
             FullExprFrame dropped(*this, FrameKind::Speculative);
-            IrNodePtr probe = lower_expr(*list.children[0]);
-            if (probe && probe->type
-                && probe->type->kind == TypeKind::Struct
-                && probe->type->class_def
-                       == param_t->class_def) {
-                copy_init_single = true;
-            }
+            const IrNodePtr probe = lower_expr(*list.children[0]);
+            TypePtr t = probe ? probe->type : nullptr;
+            // A reference binds the object itself, one of a derived class too (/3.9).
+            const bool bind = param_full->kind == TypeKind::Reference;
+            if (bind && t && t->kind == TypeKind::Reference) t = t->pointee;
+            copy_init_single = t && t->kind == TypeKind::Struct
+                && (t->class_def == param_t->class_def
+                    || (bind && t->class_def && callable_select::class_is_base_of(param_t->class_def, t->class_def)));
         }
         // [over.match.list]/1 — a ctor taking a single
         // `initializer_list<E>` outranks per-element

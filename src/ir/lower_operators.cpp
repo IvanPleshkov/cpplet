@@ -1840,6 +1840,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // value category, for the funnel's assignment leg at the tail.
         Class* assign_cls = nullptr;
         AssignRhsCategory assign_rhs = AssignRhsCategory::Lvalue;
+        const Node* rhs_ast = n.children[1].get();   // of `u = {w}` the object `w`
         // The leg's `Deleted` verdict with the report DEFERRED (#493: an
         // eagerly materialised member body nothing may call) — the store
         // below is kept, and never runs unreported.
@@ -1865,8 +1866,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 && n.children[1]) {
                 // #1050 r2 — the category AND the const: a const rvalue
                 // selects the copy operator (`AssignRhsCategory`).
-                const AssignRhsCategory rhs_cat =
-                    assign_rhs_category(*n.children[1]);
+                rhs_ast = &object_in_list(*rhs_ast, lt->class_def);
+                const AssignRhsCategory rhs_cat = assign_rhs_category(*rhs_ast);
                 Function* op = nullptr;
                 const AssignVerdict v =
                     class_assign_op(lt->class_def, rhs_cat, &op);
@@ -1927,8 +1928,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // `f({7, 8})` and the named `Agg{7, 8}` have always taken. So
         // the gate is now simply "the LHS is a class", one selection
         // for every LHS shape (#1052).
-        if (n.children[1] && n.children[1]->kind == NodeKind::InitList
-            && !n.children[1]->children.empty()) {
+        if (rhs_ast && rhs_ast->kind == NodeKind::InitList && !rhs_ast->children.empty()) {
             TypePtr lhs_t = out->children[0] ? out->children[0]->type
                                              : nullptr;
             while (lhs_t && lhs_t->kind == TypeKind::Reference
@@ -1946,7 +1946,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             TargetTypeScope tts(*this, out->children[0]
                                            ? out->children[0]->type
                                            : nullptr);
-            rhs = lower_expr(*n.children[1]);
+            rhs = lower_expr(*rhs_ast);
         }
         // #1050 — the ASSIGNMENT slot, and the funnel's assignment leg
         // (ownership.md migration step 9). `own_into` can only
@@ -2078,7 +2078,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 call->children.push_back(std::move(addr));
                 call->children.push_back(pass_arg(
                     std::move(rhs), assign_call_op->params[1]->type,
-                    *n.children[1], InitCategory::AsWritten, assign_call_op, 1));
+                    *rhs_ast, InitCategory::AsWritten, assign_call_op, 1));
                 ++assign_leg_calls_;
                 return call;
             }
@@ -2114,7 +2114,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
         }
         if (!n.is_init_assign && assign_cls)
-            rhs = own_assigned_value(std::move(rhs), *n.children[1]);
+            rhs = own_assigned_value(std::move(rhs), *rhs_ast);
         // #823 — an operand of another type for a class without an `operator=` that
         // the user declared: `x = C(k)`, the copy of a temporary that a converting
         // constructor makes. The constructor is chosen for the operand before it is

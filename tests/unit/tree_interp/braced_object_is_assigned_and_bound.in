@@ -1,0 +1,84 @@
+// `u = {w}` for an object `w` of the class of `u` assigns `w` itself ([dcl.init.list]/3.9,
+// [over.ics.list]/2): an lvalue is copied. The implicit move assignment took it.
+// A reference parameter for `{r}` binds the object that `r` names, not a copy.
+struct T {
+    int value = 0, from = 0;                 // from: 1 copied, 2 moved, by the last operation
+    T() {}
+    explicit T(int v) : value(v) {}
+    T(const T& o) : value(o.value), from(1) {}
+    T(T&& o) : value(o.value), from(2) { o.value = 0; }
+    T& operator=(const T& o) { value = o.value; from = 1; return *this; }
+    T& operator=(T&& o) { value = o.value; from = 2; o.value = 0; return *this; }
+};
+struct W { T t; int n = 1; };                // implicit copy and move assignment
+struct D : W { int z = 0; };
+template <class X> X&& moved(X& x) { return static_cast<X&&>(x); }
+template <class X> void assign(X& a, X& b) { a = {b}; }
+template <class X> void assign_named(X& a, X&& b) { a = {b}; }
+struct Owner {
+    W w;
+    void set(const W& o) { w = {o}; }
+    void take(W&& o) { w = {o}; }            // `o` is an lvalue
+};
+
+const void* seen;
+int at(const T& t) { return &t == seen ? 1 : 2; }
+int at(T&& t) { return &t == seen ? 3 : 4; }
+int base_at(const W& w) { return &w == seen ? 1 : 2; }
+
+int main() {
+    W w;
+    w.t.value = 9;
+    W u;
+    u = {w};
+    if (u.t.value != 9 || u.t.from != 1 || w.t.value != 9) return 50;
+    const W c = w;
+    u = {c};
+    if (u.t.value != 9 || u.t.from != 1 || c.t.value != 9) return 51;
+    u = {moved(w)};
+    if (u.t.value != 9 || u.t.from != 2 || w.t.value != 0) return 52;
+    w.t.value = 8;
+    W a[2];
+    W* p = &w;
+    a[1] = {*p};
+    if (a[1].t.value != 8 || a[1].t.from != 1 || w.t.value != 8) return 53;
+    W x, y;
+    x = {y = {w}};
+    if (x.t.value != 8 || y.t.value != 8 || w.t.value != 8 || x.t.from != 1) return 54;
+    // A list that makes a new object is moved from.
+    T t(3);
+    u = {t, 1};
+    if (u.t.value != 3 || u.t.from != 2 || t.value != 3) return 55;
+    // An object of a derived class.
+    D d;
+    d.t.value = 6;
+    u = {d};
+    if (u.t.value != 6 || u.t.from != 1 || d.t.value != 6) return 56;
+    u = {moved(d)};
+    if (u.t.value != 6 || u.t.from != 2 || d.t.value != 0) return 57;
+    // In a member function and in a template.
+    Owner o;
+    o.set(w);
+    if (o.w.t.value != 8 || o.w.t.from != 1 || w.t.value != 8) return 58;
+    o.take(moved(w));
+    if (o.w.t.value != 8 || o.w.t.from != 1 || w.t.value != 8) return 59;
+    W v;
+    assign(v, w);
+    if (v.t.value != 8 || v.t.from != 1 || w.t.value != 8) return 60;
+    assign_named(v, moved(w));
+    if (v.t.value != 8 || v.t.from != 1 || w.t.value != 8) return 61;
+    // An `operator=` that is declared.
+    T s;
+    T& r = t;
+    T&& rr = moved(t);
+    s = {rr};
+    if (s.value != 3 || s.from != 1 || t.value != 3) return 62;
+    s = {moved(t)};
+    if (s.value != 3 || s.from != 2 || t.value != 0) return 63;
+    // A reference parameter.
+    seen = &t;
+    if (at({t}) != 1 || at({r}) != 1 || at({rr}) != 1 || at({moved(t)}) != 3 || at({T(1)}) != 4) return 64;
+    seen = static_cast<W*>(&d);
+    if (base_at({d}) != 1 || base_at({w}) != 2) return 65;
+    return 42;
+}

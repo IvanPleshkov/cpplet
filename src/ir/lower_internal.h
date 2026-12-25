@@ -4335,6 +4335,10 @@ private:
 
     Function* resolve_binary_op_target(const Node& n);
 
+    // `x` for the operand `{x}` of an assignment to a `cls`, where `x` is an object of `cls` or
+    // of a class derived from it: the parameter of `operator=` is initialized from `x` itself
+    // ([dcl.init.list]/3.9, [over.ics.list]/2), and an lvalue `x` is not moved from. `e` otherwise.
+    const Node& object_in_list(const Node& e, const Class* cls);
     // refbind S6 — the `const T&` / `T&&` tie of an unpinned
     // `operator@=` answered by the ONE predicate instead of the
     // binding pass's own category rule. `cands` are the receiver's

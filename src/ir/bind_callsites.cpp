@@ -453,6 +453,19 @@ int recovered_value_category(const Node& e, const IrNode* ir) {
 
 }  // namespace
 
+// Contract in lower_internal.h.
+const Node& Lowerer::object_in_list(const Node& e, const Class* cls) {
+    if (!cls || e.kind != NodeKind::InitList || e.children.size() != 1 || !e.children[0]
+        || e.children[0]->kind == NodeKind::InitList || e.children[0]->kind == NodeKind::DesignatedInit) return e;
+    const NodePtr written = infer_type(*e.children[0], st_, current_scope_);
+    const Node* type = written.get();
+    while (type && (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::QualifiedType)
+           && !type->children.empty()) type = type->children[0].get();
+    const TypePtr t = type ? lower_type(*type) : TypePtr{};
+    return t && t->kind == TypeKind::Struct && t->class_def
+        && (t->class_def == cls || callable_select::class_is_base_of(cls, t->class_def)) ? *e.children[0] : e;
+}
+
 // refbind S6 — contract in lower_internal.h.
 int Lowerer::semantic_assign_pick(const std::vector<Function*>& cands,
                                   const Node& rhs, TypePtr rhs_t,
@@ -461,8 +474,9 @@ int Lowerer::semantic_assign_pick(const std::vector<Function*>& cands,
     *out = nullptr;
     if (!rhs_t || cands.empty()) return 0;
     const std::vector<TypePtr> types{rhs_t};
+    const Node& operand = rhs_t->kind == TypeKind::Struct ? object_in_list(rhs, rhs_t->class_def) : rhs;
     const SemanticBindingVeto veto =
-        binding_veto({&rhs}, {nullptr}, InitCategory::AsWritten, &types);
+        binding_veto({&operand}, {nullptr}, InitCategory::AsWritten, &types);
     std::vector<Function*> live;
     for (Function* m : cands) {
         if (!m || m->params.size() < 2) return 0;
@@ -728,8 +742,9 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // first-param type identical to the RHS needs no
                 // user-defined conversion and outranks the
                 // canonical-copy overload per [over.match.best].
-                NodePtr rhs_t_ast = infer_type(*n.children[1], st_,
-                                                 current_scope_);
+                // `a = {b}` for an object `b` of the class assigns `b`.
+                const Node& rhs_ast = object_in_list(*n.children[1], recv_cls);
+                NodePtr rhs_t_ast = infer_type(rhs_ast, st_, current_scope_);
                 TypePtr rhs_t = rhs_t_ast ? lower_type(*rhs_t_ast)
                                           : TypePtr{};
                 if (rhs_t && rhs_t->kind == TypeKind::Reference)
@@ -748,13 +763,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // down. Narrowed to a conditional operand: every other
                 // shape keeps the resolution it has today.
                 if (!rhs_t && op_name == "operator=" && n.children[1]) {
-                    const Node* cx = n.children[1].get();
+                    const Node* cx = &rhs_ast;
                     while (cx && cx->kind == NodeKind::ParenExpr
                            && !cx->children.empty()) {
                         cx = cx->children[0].get();
                     }
                     if (cx && cx->kind == NodeKind::TernaryExpr) {
-                        IrNodePtr probe = lower_expr(*n.children[1]);
+                        IrNodePtr probe = lower_expr(rhs_ast);
                         TypePtr pt = probe ? probe->type : TypePtr{};
                         while (pt && pt->kind == TypeKind::Reference)
                             pt = pt->pointee;
@@ -772,7 +787,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // (`recovered_value_category`) before any tie-break
                 // consumes it.
                 int rhs_vc =
-                    rhs_value_category(*n.children[1], rhs_t_ast.get());
+                    rhs_value_category(rhs_ast, rhs_t_ast.get());
                 // The exact-parameter-match pass, as a callable: it
                 // runs on the inferred type here and — #1089 round 2 —
                 // on the type the #788 branch below RECOVERS by
@@ -804,7 +819,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // the deleted copy is reported.
                         Function* sem = nullptr;
                         const int sv = semantic_assign_pick(
-                            exact, *n.children[1], want_t, &sem);
+                            exact, rhs_ast, want_t, &sem);
                         if (sv == 1) return sem;
                         if (sv == 2) return nullptr;
                         // The predicate is silent (an operand or a
@@ -833,7 +848,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // picks decided by the predicate, every one the
                         // category rule below agreed with.
                         Function* sem = nullptr;
-                        if (semantic_assign_pick(exact, *n.children[1],
+                        if (semantic_assign_pick(exact, rhs_ast,
                                                  want_t, &sem) == 1) {
                             return sem;
                         }
@@ -863,7 +878,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // T&` ([dcl.init.ref]/5), so it seeks the copy
                         // form exactly as an lvalue does.
                         const int want =
-                            rhs_category_with_cv(rhs_vc == 2, *n.children[1])
+                            rhs_category_with_cv(rhs_vc == 2, rhs_ast)
                                     == AssignRhsCategory::Rvalue
                                 ? 2 : 1;
                         Function* pick = nullptr;
@@ -895,7 +910,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     TypePtr same_t = rhs_t;
                     const bool recovered = !same_t;
                     if (!same_t) {
-                        IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                        IrNodePtr probe_rhs = lower_expr(rhs_ast);
                         // #1380 — the same lowering that recovers the
                         // TYPE also names the value CATEGORY of a call
                         // operand `infer_type` could not type. Read it
@@ -906,7 +921,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // assignment of a move-only class wins.
                         if (rhs_vc == 0) {
                             rhs_vc = recovered_value_category(
-                                *n.children[1], probe_rhs.get());
+                                rhs_ast, probe_rhs.get());
                         }
                         same_t = probe_rhs ? probe_rhs->type : TypePtr{};
                         while (same_t && same_t->kind == TypeKind::Reference)
@@ -1035,13 +1050,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // on the ambiguous-and-untyped case so typed call sites
                 // keep their existing (cheaper) resolution.
                 if (!target && ambig && !rhs_t) {
-                    IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                    IrNodePtr probe_rhs = lower_expr(rhs_ast);
                     // #1380 — same recovery as the #788 branch above,
                     // for the benefit of the ref-kind tie-break that
                     // follows this exact-match retry.
                     if (rhs_vc == 0) {
                         rhs_vc = recovered_value_category(
-                            *n.children[1], probe_rhs.get());
+                            rhs_ast, probe_rhs.get());
                     }
                     TypePtr prt = probe_rhs ? probe_rhs->type : TypePtr{};
                     while (prt && prt->kind == TypeKind::Reference)
@@ -1106,7 +1121,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     // #1050 r2 — a const rvalue seeks `const T&` (see
                     // `exact_pick`).
                     const int want =
-                        rhs_category_with_cv(rhs_vc == 2, *n.children[1])
+                        rhs_category_with_cv(rhs_vc == 2, rhs_ast)
                                 == AssignRhsCategory::Rvalue
                             ? 2 : 1;
                     // refbind S6 — whether a candidate's reference
@@ -1121,7 +1136,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     // asked. It never chose a refused candidate there.
                     const std::vector<TypePtr> tie_types{rhs_t};
                     const SemanticBindingVeto tie_veto = binding_veto(
-                        {n.children[1].get()}, {nullptr},
+                        {&rhs_ast}, {nullptr},
                         InitCategory::AsWritten, &tie_types);
                     for (int pass = 0; pass < 2 && !target; ++pass) {
                         const int seek = pass == 0 ? want : 1;
@@ -1598,10 +1613,9 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
     // KEPT for an operand the predicate is silent on (one the semantic
     // side cannot type, an `Unknown` verdict): the historical category
     // rule. #1050 r2 — a const rvalue selects the copy operator.
+    const Node& rhs_ast = object_in_list(*n.children[1], recv_cls);
     const int want =
-        rhs_category_with_cv(
-            rhs_value_category(*n.children[1], rhs_t.get()) == 2,
-            *n.children[1]) == AssignRhsCategory::Rvalue
+        rhs_category_with_cv(rhs_value_category(rhs_ast, rhs_t.get()) == 2, rhs_ast) == AssignRhsCategory::Rvalue
             ? 2 : 1;
     Function* pick = nullptr;
     Function* fallback = nullptr;
