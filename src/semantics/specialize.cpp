@@ -4571,6 +4571,10 @@ SpecMatch select_specialization(SymbolTable& st,
     for (std::size_t i = 0; i < matches.size(); ++i) {
         constraint_cache[i] = spec_associated_constraints(*matches[i].spec);
     }
+    const auto parameters = [&](std::size_t i) {
+        const Node* const td = matches[i].spec->template_decl_node;
+        return td && !td->children.empty() ? td->children[0].get() : nullptr;
+    };
     auto more_specialized = [&](std::size_t i, std::size_t j) {
         if (patterns_more_specialized(spec_args_cache[i], spec_tp_cache[i],
                                       spec_args_cache[j], spec_tp_cache[j],
@@ -4598,7 +4602,7 @@ SpecMatch select_specialization(SymbolTable& st,
             matches[i].match.spec_pack_mapping,
             constraint_cache[j], matches[j].match.spec_mapping,
             matches[j].match.spec_pack_mapping, st,
-            matches[i].spec->owning_scope);
+            matches[i].spec->owning_scope, parameters(i), parameters(j));
     };
 
     // Only PARTIAL specialisations are ordered ([temp.spec.partial.match]

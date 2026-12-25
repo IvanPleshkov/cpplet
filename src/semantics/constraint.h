@@ -295,11 +295,14 @@ bool evaluate_concept_id_to_bool(const Node& tid,
 // expressions, comparison ops — is treated as an atomic constraint
 // and compared structurally after substitution.
 //
-// An atom inlined from a concept body additionally carries that
-// body node's address as provenance, so two concepts with textually
-// identical bodies stay distinct atoms (see `Atom` in constraint.cpp).
-// Atoms written directly in a requires-clause carry no provenance and
-// compare purely structurally.
+// Two atoms are the same only when they are one expression of the program
+// ([temp.constr.atomic]/2): two concepts with textually identical bodies, and
+// an expression written in two requires-clauses, stay distinct atoms (see
+// `Atom` in constraint.cpp).
+//
+// `params_a`, `params_b`: the template parameter lists of two templates whose
+// signatures are equivalent. Their parameters correspond by position, and the
+// normal forms are compared over them and not over the arguments of this use.
 //
 // Each side is a declaration's whole associated constraints: the head
 // and trailing roots are normalised as the conjunction `head &&
@@ -315,7 +318,9 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionMap& mapping_b,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
-                          const Scope* scope);
+                          const Scope* scope,
+                          const Node* params_a = nullptr,
+                          const Node* params_b = nullptr);
 
 // #3005 — [class.dtor]/4: of a class's satisfied PROSPECTIVE destructors
 // the selected one is more constrained than every other viable one

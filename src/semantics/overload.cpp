@@ -11879,6 +11879,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 const Node* const td_b = survivors[b].decl->template_decl_node;
                 return !td_a || !td_b || constraints_may_order(*td_a, *td_b);
             };
+            const auto parameters = [&](std::size_t i) {
+                const Node* const td = survivors[i].decl->template_decl_node;
+                return td && !td->children.empty() ? td->children[0].get() : nullptr;
+            };
             std::size_t cwinner = SIZE_MAX;
             for (std::size_t a : templates) {
                 bool dominates_all_others = true;
@@ -11889,7 +11893,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                             survivors[a].mapping, survivors[a].pack_mapping,
                             survivors[b].decl->associated_constraints(),
                             survivors[b].mapping, survivors[b].pack_mapping,
-                            st, scope)) {
+                            st, scope, parameters(a), parameters(b))) {
                         dominates_all_others = false;
                         break;
                     }

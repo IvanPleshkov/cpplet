@@ -4769,7 +4769,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             && !conversion_template_more_specialized(*b.member, *a.member, st_.target_info())
             && is_more_constrained(a.decl->associated_constraints(), {}, {},
                                    b.decl->associated_constraints(), {}, {}, st_,
-                                   a.decl->owning_scope);
+                                   a.decl->owning_scope, a.member->children[0].get(),
+                                   b.member->children[0].get());
     };
     std::stable_sort(candidates.begin(), candidates.end(), better);
     for (Candidate& c : candidates) {

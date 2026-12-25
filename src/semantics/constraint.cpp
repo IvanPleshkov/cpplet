@@ -163,10 +163,9 @@ bool nodes_equivalent(const Node& a, const Node& b) {
 }
 
 // One atomic constraint. `tree` is the substituted expression;
-// `source` is its provenance — the address of the atom's expression
-// node inside the *concept definition* it was inlined from, or null
-// when the atom was written directly in the constraint being
-// normalised.
+// `source` is its provenance, the address of the atom's expression
+// node; null where the atom is not one expression of the program (a
+// concept-id whose concept is not known, a fold expression).
 //
 // Provenance is what makes concept-id inlining safe (#367). Naïve
 // inlining would collapse two distinct concepts with textually equal
@@ -178,10 +177,9 @@ bool nodes_equivalent(const Node& a, const Node& b) {
 // `SignedIntegral<T>`'s body — compare equal, which is exactly the
 // subsumption the standard asks for.
 //
-// Atoms written inline in a requires-clause keep provenance null and
-// therefore still compare purely structurally, preserving cpplet's
-// long-standing leniency for two declarations that spell the same
-// atom by hand.
+// An atom written in two requires-clauses is two expressions
+// ([temp.constr.atomic]/2): `requires (sizeof(T) > 2)` and `requires
+// (sizeof(T) > 2) && D<T>` are not ordered.
 struct Atom {
     const Node* source = nullptr;
     NodePtr tree;
@@ -704,8 +702,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
 enum class NF { DNF, CNF };
 
 // `in_concept` is true while normalising the body of an inlined
-// concept; each atom produced below that point takes its own node as
-// provenance (see `Atom`).
+// concept.
 NormalForm normalize(const Node& expr,
                       const SubstitutionMap& mapping,
                       const SubstitutionPackMap& packs,
@@ -738,7 +735,7 @@ NormalForm combine(NormalForm lhs, NormalForm rhs, bool distribute) {
 
 NormalForm atomic_form(const Node& expr, NodePtr tree, bool in_concept) {
     Atom a;
-    a.source = in_concept ? &expr : nullptr;
+    a.source = in_concept || (expr.kind != NodeKind::TemplateId && expr.kind != NodeKind::FoldExpr) ? &expr : nullptr;
     a.tree = std::move(tree);
     NormalForm out;
     Clause c;
@@ -855,7 +852,7 @@ NormalForm normalize_associated(const AssociatedConstraints& c,
                                 const SubstitutionPackMap& packs,
                                 SymbolTable& st, const Scope* scope,
                                 NF mode) {
-    const bool top = false;  // atoms written here have no concept provenance
+    const bool top = false;
     if (!c.head && !c.trailing)
         return mode == NF::DNF ? true_dnf() : true_cnf();
     if (!c.trailing)
@@ -884,6 +881,34 @@ void append_mapping_key(const SubstitutionMap& mapping, const SubstitutionPackMa
 }
 }  // namespace
 
+namespace {
+// Binds the parameters `params` to names that say their positions, a pack to as many of them as it has
+// elements in `packs`: `T` of one template and `U` of the other are one name in the normal forms
+// ([temp.func.order]/6.4), and `T` and `U` of `pr<T, U>` stay two names for `pr<int, int>`.
+void name_by_position(const Node& params, SubstitutionMap& mapping, SubstitutionPackMap& packs,
+                      std::vector<NodePtr>& names, SymbolTable& st) {
+    const auto named = [&](std::string text) {
+        auto n = std::make_unique<Node>();
+        n->kind = NodeKind::NameRef;
+        n->text = st.intern(text);
+        n->is_dependent = true;
+        names.push_back(std::move(n));
+        return static_cast<const Node*>(names.back().get());
+    };
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        const Node* const name = params.children[i] ? ast_helpers::template_param_name_node(*params.children[i]) : nullptr;
+        if (!name) continue;
+        const std::string position = "template-parameter-" + std::to_string(i);
+        if (const auto pack = packs.find(name->text); pack != packs.end()) {
+            for (std::size_t k = 0; k < pack->second.size(); ++k)
+                pack->second[k] = named(position + "-" + std::to_string(k));
+        } else {
+            mapping[name->text] = named(position);
+        }
+    }
+}
+}  // namespace
+
 bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionMap& mapping_a,
                           const SubstitutionPackMap& packs_a,
@@ -891,9 +916,19 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionMap& mapping_b,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
-                          const Scope* scope) {
+                          const Scope* scope,
+                          const Node* params_a,
+                          const Node* params_b) {
     if (!constraint_b) return static_cast<bool>(constraint_a);
     if (!constraint_a) return false;
+    if (params_a && params_b) {
+        std::vector<NodePtr> names;
+        SubstitutionMap of_a = mapping_a, of_b = mapping_b;
+        SubstitutionPackMap packs_of_a = packs_a, packs_of_b = packs_b;
+        name_by_position(*params_a, of_a, packs_of_a, names, st);
+        name_by_position(*params_b, of_b, packs_of_b, names, st);
+        return is_more_constrained(constraint_a, of_a, packs_of_a, constraint_b, of_b, packs_of_b, st, scope);
+    }
     // One use of an iterator type orders the same specialisations of its traits many times over.
     const InstanceRegistry* const registry = st.instance_registry();
     const auto known_so_far = [&] { return registry->entries().size() + st.all_decls().size(); };

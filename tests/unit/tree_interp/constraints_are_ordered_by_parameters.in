@@ -1,0 +1,62 @@
+// Which of two templates is more constrained is decided over their parameters ([temp.constr.order]),
+// not over the arguments of one use: `C<T> && C<U>` is more than `C<T>` for `pr<int, int>` too.
+template <class T, class U> struct pr {};
+template <int N, int M> struct ar {};
+template <class T> concept C = sizeof(T) >= 1;
+template <class T> concept D = C<T> && sizeof(T) >= 2;
+template <class T, class U> concept Two = C<T> && C<U>;
+template <class T, class U> concept Rev = Two<U, T> && D<T>;
+template <int N, int M> concept Le = N <= M;
+
+template <class P> struct S { static constexpr int v = 0; };
+template <class T, class U> requires C<T> struct S<pr<T, U>> { static constexpr int v = 1; };
+template <class T, class U> requires C<T> && C<U> struct S<pr<T, U>> { static constexpr int v = 2; };
+
+template <class P> struct N { static constexpr int v = 0; };
+template <int A, int B> requires Le<A, 9> struct N<ar<A, B>> { static constexpr int v = 1; };
+template <int X, int Y> requires Le<X, 9> && Le<Y, 9> struct N<ar<X, Y>> { static constexpr int v = 2; };
+
+template <class T, class U> int f(pr<T, U>) requires C<T> { return 1; }
+template <class T, class U> int f(pr<T, U>) requires C<T> && C<U> { return 2; }
+template <class T, class U> int g(T, U) requires C<T> { return 1; }
+template <class X, class Y> int g(X, Y) requires D<X> && C<Y> { return 2; }
+template <class T, class U> int h(T, U) requires Two<T, U> { return 1; }
+template <class T, class U> int h(T, U) requires Rev<U, T> { return 2; }
+template <class T, class U> int k(T, U) requires C<T> || C<U> { return 1; }
+template <class T, class U> int k(T, U) requires C<T> { return 2; }
+
+// Neither of the two: a use of them is ambiguous.
+template <class T, class U> int a1(T, U) requires C<T>;
+template <class T, class U> int a1(T, U) requires C<U> && D<U>;
+template <class T> int a2(T) requires (sizeof(T) > 2);
+template <class T> int a2(T) requires (sizeof(T) > 2) && D<T>;
+template <class T, class U> int a3(T, U) requires C<T*>;
+template <class T, class U> int a3(T, U) requires C<U*> && D<T>;
+template <class T, class U> constexpr bool one1 = requires(T t, U u) { a1(t, u); };
+template <class T> constexpr bool one2 = requires(T t) { a2(t); };
+template <class T, class U> constexpr bool one3 = requires(T t, U u) { a3(t, u); };
+
+template <class T> struct M {
+  template <class U> int m(U) requires C<T> { return 1; }
+  template <class U> int m(U) requires C<U> && C<T> { return 2; }
+};
+struct To {
+  template <class T> requires C<T> operator T*() { return nullptr; }
+  template <class U> requires D<U> operator U*() { static U u{}; return &u; }
+};
+int main() {
+  if (S<pr<int, int>>::v != 2) return 50;
+  if (S<pr<char, int>>::v != 2 || S<pr<int, char>>::v != 2) return 51;
+  if (N<ar<1, 1>>::v != 2 || N<ar<1, 2>>::v != 2 || N<ar<1, 10>>::v != 1 || N<ar<10, 1>>::v != 0) return 52;
+  if (f(pr<int, int>{}) != 2 || f(pr<char, int>{}) != 2) return 53;
+  if (g(1, 1) != 2 || g(1, 2L) != 2 || g((char)1, (char)1) != 1) return 54;
+  if (h(1, 1) != 2 || h((char)1, 1) != 2 || h(1, (char)1) != 1) return 55;
+  if (k(1, 1) != 2 || k((char)1, 1) != 2) return 56;
+  if (one1<int, int> || one1<char, int> || !one1<int, char>) return 58;
+  if (one2<int> || one2<long> || one2<char>) return 59;
+  if (one3<int, int> || !one3<char, int>) return 60;
+  if (M<int>().m(1) != 2 || M<char>().m(1) != 2 || M<int>().m('a') != 2) return 61;
+  int* i = To();
+  if (!i) return 62;
+  return 42;
+}
