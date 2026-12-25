@@ -4777,6 +4777,37 @@ const Scope* scope_of_static_member_call(const Node& call) {
         if (call.children[i] && !names_only_pinned_types(*call.children[i])) return nullptr;
     return tmpl->owning_scope;
 }
+
+// Is `name` `n::f`, `n` a namespace for who writes it in `at`?
+bool named_in_namespace(const Node& name, SymbolTable& st, const Scope* at) {
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2) return false;
+    LookupRequest qualifier;
+    for (std::size_t i = 0; i + 1 < name.children.size(); ++i) {
+        const Node* const c = name.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return false;
+        qualifier.path.push_back(c->text);
+    }
+    qualifier.from_scope = const_cast<Scope*>(at);
+    qualifier.kind = LookupKind::Ordinary;
+    const LookupResult found = lookup(st, qualifier);
+    return found.found_any() && std::all_of(found.candidates.begin(), found.candidates.end(), [](const Declaration* d) {
+               return d && d->kind == DeclKind::Namespace;
+           });
+}
+bool names_the_same_everywhere(const Node& n, SymbolTable& st, const Scope* at) {
+    if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ThisExpr) return false;
+    if (named_in_namespace(n, st, at)) return true;
+    if (n.kind == NodeKind::NameRef) return n.resolved_decl && n.resolved_decl->kind != DeclKind::Variable;
+    return std::all_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return !c || names_the_same_everywhere(*c, st, at); });
+}
+// `n::get<0>(std::declval<X>())`, `n` a namespace, is the same call wherever it is copied to:
+// written in `at`, does `call` name the function so, and no variable?
+bool calls_function_of_namespace(const Node& call, SymbolTable& st, const Scope* at) {
+    const Node* callee = at && !call.children.empty() ? call.children[0].get() : nullptr;
+    if (callee && callee->kind == NodeKind::TemplateId && !callee->children.empty()) callee = callee->children[0].get();
+    return callee && named_in_namespace(*callee, st, at) && names_the_same_everywhere(call, st, at);
+}
 }  // namespace
 
 namespace {
@@ -5026,8 +5057,12 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
     // #2703 — `decltype(lim<float>::max())` of a request that waited for the
     // class: its copy has no scope and no pin, and the call names no local.
     // The class template's scope reads it.
-    if (!ty && !scope && inner->kind == NodeKind::CallExpr)
-        if (const Scope* at = scope_of_static_member_call(*inner)) {
+    if (!ty && !scope && inner->kind == NodeKind::CallExpr) {
+        const Scope* at = scope_of_static_member_call(*inner);
+        const bool of_member = at != nullptr;
+        if (!at && calls_function_of_namespace(*inner, st, decltype_expr.decltype_definition_scope))
+            at = decltype_expr.decltype_definition_scope;
+        if (at) {
             UnevaluatedOperandScope there(at);
             ty = infer_type(*inner, st, at, registry);
             // A type the class declares, `static auto en() { return g; }`, waits for
@@ -5041,8 +5076,11 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
                 return std::any_of(n.children.begin(), n.children.end(),
                                    [&](const NodePtr& c) { return c && of_class(*c); });
             };
-            if (ty && of_class(*ty)) ty = nullptr;
+            if (ty && of_member && of_class(*ty)) ty = nullptr;
         }
+    }
+    // `f<int>` in an instance, before the function it names is found.
+    if (ty && is_the_operand_itself(*ty, *inner)) return nullptr;
     if (!ty) return nullptr;
     // `decltype(n)` of a variable, a capture's member included, whose type is
     // still `auto`.

@@ -1,0 +1,24 @@
+// The result type of `run` is that of `f` for `n::id<0>(t)`, asked through a pack and a base:
+// the call was not typed there, `run` returned a copy, and `&run(...)` was the copy's address.
+namespace n {
+template <class T, class U> struct pair { T a; U b; };
+template <int I, class T, class U> T& id(pair<T, U>& x) { return x.a; }
+template <int I, class T, class U> const T& id(const pair<T, U>& x) { return x.a; }
+template <int I, class T, class U> T&& id(pair<T, U>&& x) { return static_cast<T&&>(x.a); }
+template <class T, class U> T& id(pair<T, U>& x) { return x.a; }
+}
+int& f(int& x) { return x; }
+template <class T> T&& dv();
+template <class F, class T> struct res { using type = decltype(dv<F>()(dv<T>())); };
+template <class X, class... T> struct inv : res<X, T...> {};
+template <class F, class T> struct ap {
+    static typename inv<F, decltype(n::id<0>(dv<T>()))>::type run(F&& f, T&& t) { return static_cast<F&&>(f)(n::id<0>(t)); }
+};
+template <class F, class T> int& go(F&& f, T&& t) { return ap<F, T>::run(static_cast<F&&>(f), static_cast<T&&>(t)); }
+
+int main() {
+    n::pair<int, int> p{41, 1};
+    if (&go(f, p) != &p.a) return 50;
+    ++go(f, p);
+    return p.a;
+}

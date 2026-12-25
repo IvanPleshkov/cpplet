@@ -28847,10 +28847,10 @@ bool every_name_resolved(const Node& n) {
     return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || every_name_resolved(*c); });
 }
 
-// The template arguments `mapping` with the types that a `decltype` in them denotes: of the call
-// `dv<decltype(1 + 1)>()`. The copies are kept in `storage`.
-SubstitutionMap denoted_arguments(const SubstitutionMap& mapping, SymbolTable& st, const Scope* scope,
-                                  std::vector<NodePtr>& storage) {
+// The template arguments `types` and `packs` with the types that a `decltype` in them denotes: of
+// the call `dv<decltype(1 + 1)>()`. The copies are kept in `storage`.
+void denote_arguments(SubstitutionMap& types, SubstitutionPackMap& packs, SymbolTable& st, const Scope* scope,
+                      std::vector<NodePtr>& storage) {
     const auto reduce = [&](auto&& self, NodePtr& n) -> void {
         if (!n) return;
         if (n->kind == NodeKind::DecltypeExpr) {
@@ -28860,14 +28860,15 @@ SubstitutionMap denoted_arguments(const SubstitutionMap& mapping, SymbolTable& s
         }
         for (NodePtr& c : n->children) self(self, c);
     };
-    SubstitutionMap out = mapping;
-    for (auto& bound : out) {
-        if (!bound.second || !return_needs_deduction(*bound.second)) continue;
-        storage.push_back(deep_copy(*bound.second));
+    const auto denote = [&](const Node*& argument) {
+        if (!argument || !return_needs_deduction(*argument)) return;
+        storage.push_back(deep_copy(*argument));
         reduce(reduce, storage.back());
-        bound.second = storage.back().get();
-    }
-    return out;
+        argument = storage.back().get();
+    };
+    for (auto& bound : types) denote(bound.second);
+    for (auto& bound : packs)
+        for (const Node*& argument : bound.second) denote(argument);
 }
 
 // #2031 — the return type of an unevaluated pick's winner: a concrete
@@ -28876,7 +28877,7 @@ SubstitutionMap denoted_arguments(const SubstitutionMap& mapping, SymbolTable& s
 // deduced bindings substituted (`template<class T> T* h(T*)` for
 // `h("x")` → `const char*`) — the substitution instantiation performs,
 // on the return type alone. Nothing when a deduction is still needed
-// afterwards (an `auto` / `decltype` return, a pack binding).
+// afterwards (an `auto` / `decltype` return).
 UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
                                     const Scope* scope,
                                     const std::vector<const Node*>& args,
@@ -29051,12 +29052,12 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
         }
         return up;
     }
-    if (!pick.template_pack_mapping.empty()
-        || pick.template_mapping.empty()) {
-        return up;
-    }
+    if (pick.template_pack_mapping.empty() && pick.template_mapping.empty()) return up;
+    SubstitutionMap types = pick.template_mapping;
+    SubstitutionPackMap packs = pick.template_pack_mapping;
     std::vector<NodePtr> denoted;
-    SubstitutionResult sr = substitute(*ret, denoted_arguments(pick.template_mapping, st, scope, denoted), ti);
+    denote_arguments(types, packs, st, scope, denoted);
+    SubstitutionResult sr = substitute(*ret, types, packs, ti);
     if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
     up.owned_return = std::move(sr.tree);
     up.return_type = up.owned_return.get();
