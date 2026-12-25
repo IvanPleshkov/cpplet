@@ -3465,6 +3465,17 @@ void add_binding_names(const Node& slot, ShadowSet& shadow) {
         if (b && b->kind == NodeKind::NameRef) shadow.push_back(b->text);
 }
 
+// `(O<long>::In)::x`, a qualified name whose qualifier is one, as `O<long>::In::x`.
+void flatten_qualified_names(Node& n) {
+    for (auto& c : n.children)
+        if (c) flatten_qualified_names(*c);
+    if (n.kind != NodeKind::QualifiedName || n.children.empty() || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName) return;
+    auto parts = std::move(n.children[0]->children);
+    for (std::size_t i = 1; i < n.children.size(); ++i) parts.push_back(std::move(n.children[i]));
+    n.children = std::move(parts);
+}
+
 // Rewrites the CHILDREN of `n` (the caller wraps a lone tree in a
 // holder node so the root slot can be replaced too). `limit` is the
 // declaration ordinal below which a class member is visible: the
@@ -3601,6 +3612,8 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                     leaf->end_loc = slot->end_loc;
                     qn->children.push_back(std::move(leaf));
                     slot = std::move(qn);
+                    // `N::s` is the path `Al<int>::N::s`.
+                    if (n.kind == NodeKind::QualifiedName) flatten_qualified_names(n);
                     continue;
                 }
             }
@@ -5222,17 +5235,6 @@ bool any_unbound_name_ref(const Node& n) {
     for (const auto& c : n.children)
         if (c && any_unbound_name_ref(*c)) return true;
     return false;
-}
-
-// `(O<long>::In)::x`, a qualified name whose qualifier is one, as `O<long>::In::x`.
-void flatten_qualified_names(Node& n) {
-    for (auto& c : n.children)
-        if (c) flatten_qualified_names(*c);
-    if (n.kind != NodeKind::QualifiedName || n.children.empty() || !n.children[0]
-        || n.children[0]->kind != NodeKind::QualifiedName) return;
-    auto parts = std::move(n.children[0]->children);
-    for (std::size_t i = 1; i < n.children.size(); ++i) parts.push_back(std::move(n.children[i]));
-    n.children = std::move(parts);
 }
 
 NodePtr try_inline_class_member(

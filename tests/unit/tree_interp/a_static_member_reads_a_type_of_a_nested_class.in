@@ -1,0 +1,37 @@
+// The initializer of a static data member is read in its class: `N::s` in
+// `static constexpr int v = Same<typename N::s, T>::v;` is a type of `Al<int>::N`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T> struct Is { static constexpr int v = 1; };
+template <> struct Is<int> { static constexpr int v = 2; };
+
+template <class T> struct Al {
+    struct N {
+        using s = T;
+        struct I { using p = s*; };
+        static constexpr int size = sizeof(T);
+    };
+    using later = typename N::s;
+    static constexpr int v = Same<typename N::s, T>::v;
+    static constexpr int deep = Same<typename N::I::p, T*>::v;
+    static constexpr int by_alias = Same<later, T>::v;
+    static constexpr int size = N::size + sizeof(typename N::s);
+    enum { is = Is<typename N::s>::v };
+    template <class U> struct K { static constexpr bool v = Same<typename N::s, U>::v; };
+    template <class U> static constexpr bool k = Same<U, typename N::s>::v;
+};
+template <class T> struct Al<T*> {
+    struct N { using s = T; };
+    static constexpr int v = Same<typename N::s, T>::v + 1;
+};
+
+int main() {
+    static_assert(Al<int>::v == 1 && Al<char*>::v == 2);
+    if (Al<int>::v != 1 || Al<int*>::v != 2) return 50;
+    if (Al<int>::deep != 1 || Al<char>::by_alias != 1) return 51;
+    if (Al<int>::size != 8 || Al<char>::size != 2) return 52;
+    if (Al<int>::is != 2 || Al<char>::is != 1) return 53;
+    if (!Al<int>::K<int>::v || Al<int>::K<char>::v) return 54;
+    if (!Al<int>::k<int> || Al<int>::k<char>) return 55;
+    return 42;
+}
