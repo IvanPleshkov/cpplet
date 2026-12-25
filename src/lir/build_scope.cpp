@@ -247,6 +247,9 @@ void FunctionBuilder::go(std::string_view label) {
         order = ir::block_order(*scopes_[keep - 1].block);
         if (order.labels.count(label) != 0) break;
     }
+    for (std::size_t d = 0; d < keep; ++d)
+        for (const Cleanup& c : scopes_[d].items)
+            if (c.state != Cleanup::State::Yes) unbuilt_at_[label].insert(c.built);
     std::vector<std::size_t> later;
     if (keep > 0) {
         const std::uint32_t from = order.labels.at(label);

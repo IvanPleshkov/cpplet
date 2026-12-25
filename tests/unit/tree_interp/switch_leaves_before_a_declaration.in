@@ -1,0 +1,98 @@
+// A `break` in front of a declaration of the same `switch` ends no object:
+// nothing declared behind it was made ([stmt.jump]/2, [class.dtor]). The
+// object is counted: a destructor without a constructor makes `alive` wrong.
+int alive = 0, made = 0;
+struct S {
+    int k;
+    S* self;
+    S(int k) : k(k), self(this) { ++alive; ++made; }
+    S(const S& o) : k(o.k), self(this) { ++alive; ++made; }
+    ~S() { alive -= self == this ? 1 : 100; self = nullptr; }
+};
+struct E {};
+struct Two { S a, b; };
+
+int last_label(int x) {
+    switch (x) {
+        case 1: break;
+        case 2: { S q(2); break; }
+        default: S r(x); return r.k;
+    }
+    return 0;
+}
+int in_a_loop() {
+    int n = 0;
+    for (int i = 0; i < 6; ++i) {
+        switch (i) {
+            case 0: continue;
+            case 1: n += 1; break;
+            case 4: n += 10; break;
+            default: S r(i), q(r); if (i == 3) break; S z(7); n += z.k * 100;
+        }
+        n += alive * 100000;
+    }
+    return n;
+}
+int nested(int x) {
+    switch (x) {
+        case 1:
+            switch (x + 1) { case 2: break; default: S r(1); }
+            break;
+        default:
+            S q(2);
+            switch (x) { case 5: break; default: S z(3); }
+    }
+    return alive;
+}
+int arrays(int x) {
+    switch (x) { case 1: break; default: S v[2] = {1, 2}; Two t{3, 4}; auto [a, b] = t; return v[1].k + b.k; }
+    return 0;
+}
+int reference(int x) {
+    switch (x) { case 1: break; default: const S& r = S(4); return r.k; }
+    return 0;
+}
+int closure(int x) {
+    switch (x) { case 1: break; default: auto l = [s = S(5)] { return s.k; }; return l(); }
+    return 0;
+}
+int handler(int x) {
+    switch (x) { case 1: try { S a(1); throw E{}; } catch (E&) { break; } default: S q(6); return q.k; }
+    return 0;
+}
+int without_braces(int x) {
+    switch (x) { case 1: if (x) break; default: S a(1); if (x == 2) goto out; S b(2); }
+    return alive;
+out:
+    return alive + 10;
+}
+struct X {
+    int n;
+    X(int x) : n(x) { switch (x) { case 1: break; default: S r(5); n = r.k; } }
+    ~X() { switch (n) { case 1: break; default: S r(6); } }
+};
+template <class T> int instance(T x) {
+    switch (x) { case 1: break; default: S r(5); if constexpr (sizeof(T) == 4) { if (x == 3) break; } S z(8); return z.k; }
+    return 0;
+}
+
+int main() {
+    if (last_label(1) != 0 || alive != 0) return 50;
+    if (last_label(2) != 0 || alive != 0) return 51;
+    if (last_label(7) != 7 || alive != 0) return 52;
+    if (in_a_loop() != 1411 || alive != 0) return 53;
+    if (nested(1) != 0 || nested(5) != 0 || nested(6) != 0 || alive != 0) return 54;
+    if (arrays(1) != 0 || alive != 0) return 55;
+    if (arrays(2) != 6 || alive != 0) return 56;
+    if (reference(1) != 0 || reference(2) != 4 || alive != 0) return 57;
+    if (closure(1) != 0 || closure(2) != 5 || alive != 0) return 58;
+    if (handler(1) != 0 || handler(2) != 6 || alive != 0) return 59;
+    if (without_braces(1) != 0 || without_braces(2) != 10 || without_braces(3) != 0 || alive != 0) return 60;
+    { X a(1), b(2); if (a.n != 1 || b.n != 5) return 61; }
+    if (alive != 0) return 62;
+    if (instance(1) != 0 || instance(3) != 0 || instance(4) != 8 || instance(1LL) != 0 || instance(3LL) != 8) return 63;
+    if (alive != 0) return 64;
+    auto l = [](int x) { switch (x) { case 1: break; default: S r(9); return r.k; } return 0; };
+    if (l(1) != 0 || l(2) != 9 || alive != 0) return 65;
+    return made == 34 ? 42 : 66;
+}

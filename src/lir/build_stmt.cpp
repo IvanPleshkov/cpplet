@@ -188,6 +188,11 @@ void FunctionBuilder::stmt_body(const IrNode& n) {
             const BlockId b = it->second;
             jump(b);
             at(b);
+            if (const auto jumps = unbuilt_at_.find(n.label_name); jumps != unbuilt_at_.end())
+                for (Scope& s : scopes_)
+                    for (Cleanup& c : s.items)
+                        if (c.state == Cleanup::State::Yes && jumps->second.count(c.built) != 0)
+                            c.state = Cleanup::State::Maybe;
             if (child(0)) stmt(*child(0));
             break;
         }

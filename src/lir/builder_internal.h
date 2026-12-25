@@ -588,6 +588,9 @@ private:
     struct Loop { BlockId brk; BlockId cont; std::size_t scopes; };
     std::vector<Loop> loops_;
     std::unordered_map<std::string_view, BlockId> labels_;
+    // For a label ahead: the `Cleanup::built` of the objects that a `goto` to it
+    // finds not built, as the `break` in `case 1: break; default: S s;` finds `s`.
+    std::unordered_map<std::string_view, std::unordered_set<Reg>> unbuilt_at_;
     std::unordered_map<const ir::Variable*, Reg> var_regs_;
     std::unordered_map<const ir::Variable*, std::uint32_t> var_slots_;
     std::unordered_set<const ir::Variable*> addressed_;
