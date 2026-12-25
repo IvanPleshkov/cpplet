@@ -10842,7 +10842,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                     op_body, /*qualify_statics=*/false,
                                     /*has_this_cap=*/true, this_star,
                                     this_field_decl,
-                                    class_scope->lambda_enclosing, le);
+                                    class_scope->lambda_enclosing, le, st);
     }
 
     // operator(): (auto-return-type, OperatorName "()", ParamList, Body).

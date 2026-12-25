@@ -552,6 +552,73 @@ bool class_member_is_all_static(const Scope* cls, std::string_view name) {
     return true;
 }
 
+// The qualified name `B::m` or `B::m<int>` of an expression, or null.
+const Node* qualified_name_of(const Node& n) {
+    const Node* q = n.kind == NodeKind::TemplateId && !n.children.empty() ? n.children[0].get() : &n;
+    if (!q || q->kind != NodeKind::QualifiedName || q->children.size() < 2 || !q->children.back()
+        || is_global_qualified_name(*q)) return nullptr;
+    return q;
+}
+
+// What the qualified name `q` names in a member function of `cls`: a non-static
+// member of `cls` or of a base, which is one of `*this`
+// ([class.mfct.non.static]/3). `Unknown`: the base is a parameter of the
+// template `cls`. `first_named`: what a one-name qualifier (`B`) denotes.
+enum class ObjectMember { No, Yes, Unknown };
+ObjectMember names_object_member(const Scope* cls, const Node& q, SymbolTable& st,
+                                 const Declaration** first_named = nullptr) {
+    const Declaration* const derived = cls ? cls->owning_decl : nullptr;
+    if (!derived) return ObjectMember::No;
+    const Node& member = *q.children.back();
+    if (member.kind != NodeKind::NameRef || member.text.empty()) return ObjectMember::No;
+    // `B`, `ns::B`, `B<int>`.
+    if (!q.children[0]) return ObjectMember::No;
+    NodePtr qualifier = deep_copy(q.children.size() > 2 ? q : *q.children[0]);
+    if (q.children.size() > 2) qualifier->children.pop_back();
+    LookupRequest req;
+    if (qualifier->kind == NodeKind::QualifiedName) {
+        for (const auto& c : qualifier->children) {
+            if (!c || (c->kind != NodeKind::NameRef && c.get() != qualifier->children.back().get()))
+                return ObjectMember::No;
+            req.path.push_back(c->kind == NodeKind::TemplateId && !c->children.empty()
+                                   ? c->children[0]->text : c->text);
+        }
+    } else {
+        req.path = {qualifier->kind == NodeKind::TemplateId && !qualifier->children.empty()
+                        ? qualifier->children[0]->text : qualifier->text};
+    }
+    req.from_scope = const_cast<Scope*>(cls);
+    req.kind = LookupKind::TypeOnly;
+    req.tu = q.tu_index;
+    const Declaration* named = nullptr;
+    for (const Declaration* d : lookup(st, req).candidates) {
+        if (d && scope_pred::is_template_params(d->owning_scope) && !d->introduced_scope)
+            return has_base_written(derived, d->name) ? ObjectMember::Unknown : ObjectMember::No;
+        if (d && d->kind == DeclKind::Type) { named = d; break; }
+    }
+    if (!named) return ObjectMember::No;
+    if (first_named && qualifier->kind == NodeKind::NameRef) *first_named = named;
+    // An alias names its class. A template can have no instance yet.
+    for (int hop = 0; named && !named->introduced_scope && hop < 16; ++hop) {
+        const Declaration* const alias = named;
+        qualifier->resolved_decl = alias;
+        named = class_decl_for_type(*qualifier, st, cls, st.instance_registry());
+        const Node* target = named || !alias->ast_node ? nullptr : ast_helpers::alias_target_of(*alias->ast_node);
+        if (target && target->kind == NodeKind::TemplateId && !target->children.empty()) target = target->children[0].get();
+        if (!target || target->kind != NodeKind::NameRef) continue;
+        req.path = {target->text};
+        req.from_scope = alias->owning_scope;
+        for (const Declaration* d : lookup(st, req).candidates)
+            if (d && d->kind == DeclKind::Type && d != alias) { named = d; break; }
+    }
+    const Scope* in = named == derived ? cls : own_or_base_scope(derived, named);
+    std::vector<const Declaration*> found;
+    collect_member_decls(in, member.text, found);
+    for (const Declaration* d : found)
+        if (!d->is_static_member) return ObjectMember::Yes;
+    return ObjectMember::No;
+}
+
 // #1703 — the INITIALIZERS of a nested lambda's init-captures
 // (`[self = *this]`, `[v = m]`): unlike the nested body, they are
 // evaluated in the frame the nested lambda is written in
@@ -609,6 +676,35 @@ struct BodyRewriter {
     // ITSELF hides (`collect_body_shadowed_refs`): position- and
     // block-aware, so it is a set of NameRef NODES, not of names.
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
+    SymbolTable* st = nullptr;
+
+    // `B::m`, `B::m<int>` for a member of the outer object. `B` is looked up from
+    // the class; the closure is elsewhere.
+    bool pin_qualified_outer_member(Node& n) const {
+        const Node* const q = qualified_name_of(n);
+        if (!q || !st) return false;
+        Node* first = q->children[0].get();
+        Node* head = first && first->kind == NodeKind::TemplateId && !first->children.empty()
+            ? first->children[0].get() : first;
+        if (!head || (shadowed_refs && shadowed_refs->count(head))
+            || (shadowed && shadowed->count(head->text))) return false;
+        const Declaration* named = nullptr;
+        if (names_object_member(outer_class_scope, *q, *st, &named) != ObjectMember::Yes) return false;
+        if (named && !first->resolved_decl) first->resolved_decl = named;
+        return true;
+    }
+
+    // `outer.name` or `outer->name`.
+    NodePtr member_of_outer(NodePtr name) {
+        auto ma = std::make_unique<Node>();
+        ma->kind = NodeKind::MemberAccess;
+        ma->punct_id = star_this ? PunctuatorId::Dot : PunctuatorId::Arrow;
+        ma->start_loc = name->start_loc;
+        ma->end_loc = name->end_loc;
+        ma->children.push_back(make_outer_obj(*name));
+        ma->children.push_back(std::move(name));
+        return ma;
+    }
 
     bool is_outer_member(const Node& ref) const {
         if (shadowed_refs && shadowed_refs->count(&ref)) return false;
@@ -736,20 +832,25 @@ struct BodyRewriter {
             for (std::size_t i = 1; i < node->children.size(); ++i) {
                 rewrite(node->children[i]);
             }
-            const Node& head = *node->children[0];
-            auto ma = std::make_unique<Node>();
-            ma->kind = NodeKind::MemberAccess;
-            ma->punct_id = star_this ? PunctuatorId::Dot
-                                      : PunctuatorId::Arrow;
-            ma->start_loc = node->start_loc;
-            ma->end_loc = node->end_loc;
-            ma->children.push_back(make_outer_obj(head));
-            ma->children.push_back(std::move(node));
-            node = std::move(ma);
+            node = member_of_outer(std::move(node));
             return;
         }
-        // QualifiedName: skip rewrites — explicit `OtherCls::member`
-        // doesn't go through this-capture.
+        // An operand that is a type-id as far as the parser knows.
+        if ((node->kind == NodeKind::SizeofType || node->kind == NodeKind::DecltypeExpr)
+            && node->children.size() == 1 && node->children[0]
+            && qualified_name_of(*node->children[0])) return;
+        // `&B::m` is a pointer to member ([expr.unary.op]/4).
+        if (node->kind == NodeKind::UnaryOp && node->punct_id == PunctuatorId::Amp
+            && node->children.size() == 1 && node->children[0]
+            && qualified_name_of(*node->children[0])) return;
+        // `B::m()` for a member of the enclosing class or of a base is
+        // `this->B::m()`. No other qualified name goes through the capture.
+        if (pin_qualified_outer_member(*node)) {
+            for (std::size_t i = 1; node->kind == NodeKind::TemplateId && i < node->children.size(); ++i)
+                rewrite(node->children[i]);
+            node = member_of_outer(std::move(node));
+            return;
+        }
         if (node->kind == NodeKind::QualifiedName) return;
         // DesignatedInit: `children[0]` is the DESIGNATOR — a member
         // name of the type being initialised, not a reference to
@@ -845,6 +946,7 @@ struct StaticMemberQualifier {
     // Same per-reference set `BodyRewriter` uses (#870 r3).
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
     // In a static member function: what `using T::h;` brings needs no object.
+    SymbolTable* st = nullptr;
     bool in_static_member = false;
 
     bool is_hidden(const Node& ref) const {
@@ -930,7 +1032,9 @@ struct StaticMemberQualifier {
                 && node->children[0]->kind == NodeKind::NameRef
                 && !is_hidden(*node->children[0])
                 && class_member_is_type(outer_class_scope,
-                                        node->children[0]->text)) {
+                                        node->children[0]->text)
+                // `B::m` of the object: `BodyRewriter` writes `this->B::m`.
+                && !(st && names_object_member(outer_class_scope, *node, *st) == ObjectMember::Yes)) {
                 node = reroot_at_class(std::move(node));
             }
             return;
@@ -1392,6 +1496,32 @@ bool body_uses_this(const Node& n) {
     return false;
 }
 
+// Does the body, or that of a lambda in it, read a member of the object by a
+// qualified name: `B::m`, `B::f()`? An unevaluated operand does not.
+bool body_names_object_member(const Node& n, const Scope* cls, SymbolTable& st) {
+    switch (n.kind) {
+    case NodeKind::ClassDecl:
+    case NodeKind::SizeofExpr:
+    case NodeKind::SizeofType:
+    case NodeKind::DecltypeExpr:
+    case NodeKind::NoexceptExpr:
+        return false;
+    case NodeKind::MemberAccess:
+        return !n.children.empty() && n.children[0] && body_names_object_member(*n.children[0], cls, st);
+    case NodeKind::UnaryOp:
+        if (n.punct_id == PunctuatorId::Amp && n.children.size() == 1 && n.children[0]
+            && qualified_name_of(*n.children[0])) return false;
+        break;
+    default:
+        break;
+    }
+    if (const Node* q = qualified_name_of(n))
+        return names_object_member(cls, *q, st) != ObjectMember::No;
+    for (const auto& c : n.children)
+        if (c && body_names_object_member(*c, cls, st)) return true;
+    return false;
+}
+
 // Find a Variable Declaration for `name` that lives in a Function
 // or Block scope walked up from `start`, stopping when we exit the
 // enclosing function. Returns null when the name resolves to a
@@ -1645,7 +1775,9 @@ void expand_default_captures(Node& le, Node& classbody,
                     && !in_static_member_function(enclosing, user_class)) needs_this = true;
     }
     if (!needs_this && !has_this_cap && user_class
-        && body_uses_this(*body)) {
+        && (body_uses_this(*body)
+            || (!in_static_member_function(enclosing, user_class)
+                && body_names_object_member(*body, user_class, st)))) {
         needs_this = true;
     }
 
@@ -2298,7 +2430,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                                             op_def->children.back(),
                                             /*qualify_statics=*/true,
                                             has_this_cap, star_this_cap,
-                                            nullptr, enclosing, le);
+                                            nullptr, enclosing, le, st);
             }
         }
     }
@@ -2367,7 +2499,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
                                  bool star_this,
                                  const Declaration* this_field_decl,
                                  const Scope* site_scope,
-                                 const Node& site) {
+                                 const Node& site, SymbolTable& st) {
     if (!outer_class_scope || !body) return;
     // The call operator's own parameters and body locals, plus the
     // closure's capture fields, plus every name the enclosing function
@@ -2391,6 +2523,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
             StaticMemberQualifier sq{outer_class_scope, &class_path,
                                      &shadowed, &shadowed_refs};
             sq.in_static_member = in_static_member_function(site_scope, outer_class_scope);
+            sq.st = &st;
             sq.rewrite(body);
         }
     }
@@ -2400,6 +2533,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         rw.leave_object_free = !qualify_statics;
         rw.this_field_decl = this_field_decl;
         rw.shadowed_refs = &shadowed_refs;
+        rw.st = &st;
         rw.rewrite(body);
     }
 }

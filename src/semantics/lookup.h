@@ -189,6 +189,14 @@ void collect_class_base_members(const Declaration* cls,
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
                                               std::string_view name);
 
+// The scope with the members of the class or class template `named` when `cls` is
+// it or is derived from it; null when it is neither.
+Scope* own_or_base_scope(const Declaration* cls, const Declaration* named);
+
+// Is `name`, a template parameter, a base of `cls` as written: `struct S : T`,
+// `struct S : Ts...`?
+bool has_base_written(const Declaration* cls, std::string_view name);
+
 // #3222 — does `using T::name;` in a class around `from`, inside the scope of
 // `found`, bring a value that hides `found`? In no scope while `T` is dependent.
 bool using_declaration_hides(const Scope* from, const Declaration& found,

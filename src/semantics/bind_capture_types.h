@@ -102,4 +102,5 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
                                  bool star_this,
                                  const Declaration* this_field_decl,
                                  const Scope* site_scope,
-                                 const Node& site);
+                                 const Node& site,
+                                 SymbolTable& st);

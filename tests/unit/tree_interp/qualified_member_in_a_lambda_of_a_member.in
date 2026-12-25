@@ -1,0 +1,91 @@
+// In a lambda of a member function `B::x` and `B::f()` are members of `*this`
+// ([class.mfct.non.static]/3, [expr.prim.id.qual]), and `[&]` and `[=]` capture
+// `this` for them ([expr.prim.lambda.capture]/7). (#1847)
+struct B {
+    int x = 40;
+    int g(int n) { return x + n; }
+    int h() const { return x; }
+    template<class T> T f(T n) { return x + n; }
+    static int s() { return 5; }
+    virtual int v() { return 1; }
+};
+struct L : B {};
+struct R : B { R() { x = 7; } };
+namespace ns { struct M { int k = 3; int get() const { return k; } }; }
+
+struct D : L, ns::M {
+    using Base = L;
+    int m = 50;
+    int v() override { return 2; }
+    int explicit_this() { return [this] { return L::g(1); }(); }
+    int by_reference() { return [&] { return L::x + ns::M::get() + ns::M::k; }(); }
+    int by_copy() const { return [=] { return L::h() + M::get(); }(); }
+    int alias() { return [&] { return Base::g(1) + Base::x; }(); }
+    int tmpl() { return [this] { return L::f<int>(1) + L::f(2); }(); }
+    int nested() { return [&] { return [&] { return L::g(3); }(); }(); }
+    int star() { return [*this]() mutable { L::x = 9; return L::g(1); }(); }
+    int own() { return [this] { return D::m + D::v() + B::v(); }(); }
+    int generic() { return [&](auto k) { return L::g(k) + L::x; }(1); }
+    int store() { [&] { L::x = 60; }(); return x; }
+    int& ref() { return [this]() -> int& { return L::x; }(); }
+    // None of these is a member of `*this`.
+    int other() { return [this] { L o; o.x = 5; return o.L::g(1) + o.B::x; }(); }
+    int pointers() { return [this] { auto p = &L::g; auto q = &L::x; return (this->*p)(1) + this->*q; }(); }
+    static int none() { return [] { return L::s() + int(sizeof(L::x)); }(); }
+    int unevaluated() { auto f = [&] { decltype(L::x) k = 3; return k + int(sizeof(L::x)); }; return sizeof(f) == 1 ? f() : 0; }
+    int hidden() { return [&] { struct L { static int g(int) { return 6; } }; return L::g(1); }(); }
+    // An initializer of a member.
+    int i = [this] { return L::g(2); }();
+};
+
+struct E : R, L {
+    int own() { return [this] { return L::g(1) * 100 + R::g(1); }(); }
+};
+
+template<class T> struct Q { T v = 9; T get(T k) { return v + k; } };
+template<class T> struct Dep : Q<T> {
+    using Base = Q<T>;
+    int a() { return [this] { return Q<T>::get(1) + Base::v; }(); }
+    int b() { return [&] { return Base::get(1) + Q<T>::v; }(); }
+};
+struct Inst : Q<int> {
+    int a() { return [this] { return Q<int>::get(1) + Q::get(2); }(); }
+    int b() { return [&] { return Q::v + Q<int>::v; }(); }
+};
+template<class... Ts> struct Pack : Ts... {
+    int a() { int r = 0; [&] { ((r = r * 100 + Ts::g(1)), ...); }(); return r; }
+    int b() { return [this] { return (Ts::x + ...); }(); }
+};
+template<class T> struct Param : T {
+    int a() { return [&] { return T::g(1); }(); }
+    int b() { return [] { return T::s(); }(); }
+    static int c() { return [&] { return T::s(); }(); }
+};
+
+int main() {
+    D d;
+    if (d.explicit_this() != 41) return 50;
+    if (d.by_reference() != 46) return 51;
+    if (d.by_copy() != 43) return 52;
+    if (d.alias() != 81) return 53;
+    if (d.tmpl() != 83) return 54;
+    if (d.nested() != 43) return 55;
+    if (d.star() != 10 || d.x != 40) return 56;
+    if (d.own() != 53) return 57;
+    if (d.generic() != 81) return 58;
+    if (d.other() != 11) return 59;
+    if (d.pointers() != 81) return 60;
+    if (D::none() != 9) return 61;
+    if (d.unevaluated() != 7) return 62;
+    if (d.hidden() != 6) return 63;
+    if (d.i != 42) return 64;
+    if (d.store() != 60) return 65;
+    d.ref() = 8;
+    if (d.x != 8) return 66;
+    if (E().own() != 4108) return 67;
+    if (Dep<int>().a() != 19 || Dep<int>().b() != 19) return 68;
+    if (Inst().a() != 21 || Inst().b() != 18) return 69;
+    if (Pack<L, R>().a() != 4108 || Pack<L, R>().b() != 47) return 70;
+    if (Param<L>().a() != 41 || Param<L>().b() != 5 || Param<L>::c() != 5) return 71;
+    return 42;
+}

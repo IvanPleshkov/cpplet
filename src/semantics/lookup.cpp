@@ -1327,6 +1327,18 @@ bool direct_bases(const Declaration* cls, std::vector<BaseEdge>& out) {
     return aligned;
 }
 
+Scope* own_or_base_scope(const Declaration* cls, const Declaration* named, int depth) {
+    if (!cls || !named || depth > 64) return nullptr;
+    if (cls == named) return cls->introduced_scope;
+    std::vector<BaseEdge> edges;
+    direct_bases(cls, edges);
+    for (const BaseEdge& e : edges) {
+        if (e.base && (e.base == named || e.cls == named)) return e.scope;
+        if (Scope* s = own_or_base_scope(e.cls, named, depth + 1)) return s;
+    }
+    return nullptr;
+}
+
 // Does `n`, written in the class scope `at`, name a template parameter?
 bool names_template_param(const Node& n, const Scope* at) {
     if (n.kind == NodeKind::NameRef) {
@@ -2587,6 +2599,28 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
                                               std::string_view name) {
     bool unknown = false;
     return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown);
+}
+
+Scope* own_or_base_scope(const Declaration* cls, const Declaration* named) {
+    return member_lookup::own_or_base_scope(cls, named, 0);
+}
+
+bool has_base_written(const Declaration* cls, std::string_view name) {
+    auto names_it = [&](const Node* spec) {
+        if (spec && spec->kind == NodeKind::PackExpansion && !spec->children.empty())
+            spec = spec->children[0].get();
+        const Node* base = spec && spec->kind == NodeKind::BaseSpec && !spec->children.empty()
+            ? spec->children[0].get() : nullptr;
+        return base && base->kind == NodeKind::NameRef && base->text == name;
+    };
+    if (!cls || !cls->ast_node) return false;
+    for (const auto& c : cls->ast_node->children) {
+        if (names_it(c.get())) return true;
+        if (!c || c->kind != NodeKind::BaseSpecList) continue;
+        for (const auto& spec : c->children)
+            if (names_it(spec.get())) return true;
+    }
+    return false;
 }
 
 bool using_declaration_hides(const Scope* from, const Declaration& found,
