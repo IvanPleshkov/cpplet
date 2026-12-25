@@ -1,0 +1,3 @@
+<unknown>:8:5: error: no matching constructor for initialization of 'R' with argument types ((Pointer (Int char))): no constructor of 'R' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate
+<unknown>:9:5: error: no matching constructor for initialization of 'R' with argument types ((Pointer (Int char))): no constructor of 'R' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate
+<unknown>:10:5: error: no matching constructor for initialization of 'Two' with argument types ((Int int), (Pointer (Int int))): no constructor of 'Two' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

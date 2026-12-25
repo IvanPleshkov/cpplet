@@ -1,0 +1,12 @@
+// The pointer that an array or a string literal decays to is a new value, which
+// a reference to a non-const pointer does not bind ([dcl.init.ref]/5).
+struct R { int k; R(const char*&) : k(1) {} };
+struct Two { int k; Two(int, int*&) : k(1) {} };
+int main() {
+    const char s[2] = "a";
+    int a[3] = {};
+    R literal("a");
+    R array(s);
+    Two two(0, a);
+    return literal.k + array.k + two.k;
+}

@@ -7047,6 +7047,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     if (!arg || !arg->type || !class_t) return false;
     if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
     TypePtr probe_t = arg->type;
+    TypePtr array_t = nullptr;   // of an array operand, which `probe_t` decays
     switch (probe_t->kind) {
         case TypeKind::Int:
         case TypeKind::Bool:
@@ -7058,6 +7059,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             // matches `S(const char*)`, and `to_rvalue` emits the
             // decay for the actual ctor argument below.
             if (!probe_t->array.elem) return false;
+            array_t = probe_t;
             probe_t = module_->types.pointer_to(probe_t->array.elem);
             break;
         case TypeKind::Struct:
@@ -7100,6 +7102,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                         // (#1612's Reference-to-array arm) — the
                         // follow-up the note below asked for.
                         if (!referent->array.elem) return false;
+                        array_t = probe_t->ref_is_rvalue ? probe_t : referent;
                         probe_t = module_->types.pointer_to(
                             referent->array.elem);
                         break;
@@ -7254,6 +7257,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // a plain data member.
         pick_probe_t = ctor_pick_arg_type(deduce_src, probe_t,
                                           member_proof_of(arg.get(), deduce_src));
+    } else if (!probe && (array_t || deduce_src.kind == NodeKind::StringLit)) {
+        // The picker ranks a reference to the array against the pointer it decays to.
+        pick_probe_t = array_t ? array_t : ctor_pick_arg_type(deduce_src, probe_t, value_category::MemberProof::Unknown);
     }
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
     // argument. Not under the probe: the probe's answer stays the
@@ -7677,7 +7683,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // `T = const char (&)[6]` for `V x = "hello";`.
         const bool literal_array_ref =
             string_literal_binds_as_array(module_->target.info, arg.get(),
-                                          ctor_param_t);
+                                          ctor_param_t)
+            || (array_t && pp == (array_t->kind == TypeKind::Reference ? array_t->pointee : array_t));
         if (pp != probe_t && !function_conversion && !to_void_ptr
             && !derived_to_base && !literal_array_ref
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {

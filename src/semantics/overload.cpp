@@ -2161,6 +2161,17 @@ RefBinding classify_reference_binding(const Node& arg_type,
     x = peel_cv(x, cv2);
     const Node* y = peel_cv(&referent, cv1);
     if (!x || !y) return RefBinding::Unknown;
+    // `using A = char[3];`: an array named by an alias is that array.
+    const auto named_array = [&](const Node*& t, unsigned& q, const Scope* at) {
+        const Node* const named = peel_type_alias_chain(t, st, at, st.instance_registry());
+        unsigned own = 0;
+        const Node* const bare = named ? peel_cv(named, own) : nullptr;
+        if (bare && bare->kind == NodeKind::ArrayType) { t = bare; q |= own; }
+    };
+    if (x->kind == NodeKind::ArrayType && y->kind != NodeKind::ArrayType)
+        named_array(y, cv1, param_scope ? param_scope : scope);
+    else if (y->kind == NodeKind::ArrayType && x->kind != NodeKind::ArrayType)
+        named_array(x, cv2, scope);
     // [conv.qual]/3 over `T2*` → `T1*`: level 0 is the pointer the
     // binding adds, level 1 the referent itself. At every level j ≥ 1
     // cv1_j ⊇ cv2_j, and where they differ (j ≥ 2) every cv1_k,
@@ -4348,11 +4359,12 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
         }
         if (known_rvalue) {
             // An array has no cv but that of its elements: `using A = int[2]`.
-            const Node* const array = peel_type_alias_chain(&pointee, st, param_scope ? param_scope : scope,
+            const Node* const named = peel_type_alias_chain(&pointee, st, param_scope ? param_scope : scope,
                                                             st.instance_registry());
             if (!referent_cv_is_written(pointee)
-                && !(array && array->kind == NodeKind::ArrayType && top_cv_quals(*array->children[0]) == 0
-                     && referent_cv_is_written(*array))) {
+                && !(named && named->kind == NodeKind::PointerType)
+                && !(named && named->kind == NodeKind::ArrayType && top_cv_quals(*named->children[0]) == 0
+                     && referent_cv_is_written(*named))) {
                 return unknown(Reason::AliasedReferent, rank + penalty);
             }
             return refused(Reason::RvalueToNonConstLref);
@@ -18822,11 +18834,12 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         e = e->children[0].get();
     }
     // A braced list initialises the parameter by [over.ics.list], not
-    // by [dcl.init.ref]/5 on an expression; a string literal's array
-    // type is the ranker's business.
-    if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
-        return nullptr;
-    }
+    // by [dcl.init.ref]/5 on an expression.
+    if (e->kind == NodeKind::InitList) return nullptr;
+    // `infer_operand_type` decays a string literal.
+    if (e->kind == NodeKind::StringLit)
+        return e->ud_suffix.empty() && operand.kind != IrOperandShape::Kind::Class
+            ? string_literal_array_type(*e) : nullptr;
     if (tree_has_dependent_name_ref(arg)) return nullptr;
     NodePtr at = infer_operand_type(arg, st, scope, registry);
     if (!at || tree_has_dependent_name_ref(*at)) return nullptr;
@@ -18891,6 +18904,11 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         // #2593 — a `nullptr` operand lowers to a pointer (`Pointer(Void)`,
         // #1314) and the ranker types it `BuiltinType(Nullptr)`.
         agrees = x->kind == NodeKind::PointerType || kw == KeywordId::Nullptr;
+        break;
+    case IrOperandShape::Kind::Array:
+        x = peel_type_alias_chain(x, st, scope, registry);
+        while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) x = x->children[0].get();
+        agrees = x && x->kind == NodeKind::ArrayType;
         break;
     case IrOperandShape::Kind::MemberPointer:
         agrees = x->kind == NodeKind::MemberPointerType;

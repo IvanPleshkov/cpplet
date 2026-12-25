@@ -1,0 +1,72 @@
+// A reference to an array binds an array of its bound only, and its binding is an
+// identity conversion ([over.ics.ref]/1); a pointer parameter takes any array, and
+// the `const` it adds counts ([over.ics.rank]/3.2.1). The pointer an array decays
+// to is a new value: `const char*&` does not bind it ([dcl.init.ref]/5).
+struct Bound { int k; Bound(int (&)[4]) : k(1) {} Bound(const int*) : k(2) {} };
+struct Const { int k; Const(const int (&)[4]) : k(1) {} Const(const int*) : k(2) {} };
+struct Defaulted { int k; Defaulted(int (&)[4]) : k(1) {} Defaulted(const int*, int = 0) : k(2) {} };
+struct Later { int k; Later(const int*) : k(2) {} Later(int (&)[4]) : k(1) {} };
+struct Two { int k; Two(int, int (&)[4]) : k(1) {} Two(int, const int*) : k(2) {} };
+using Four = int[4];
+struct Named { int k; Named(const Four&) : k(1) {} Named(const int*) : k(2) {} };
+struct Text { int k; Text(const char* const&) : k(1) {} Text(const char*&) : k(2) {} };
+struct Plain { int k; Plain(const char*) : k(1) {} Plain(const char*&) : k(2) {} };
+struct Moved { int k; Moved(const char*&&) : k(1) {} Moved(const char*&) : k(2) {} };
+struct Holder { int a[4]; char s[2]; };
+
+int a3[3], a4[4];
+int (&ref4())[4] { return a4; }
+char s2[2];
+const char* text = "t";
+int bound(Bound b) { return b.k; }
+int constant(Const c) { return c.k; }
+int of_text(Text t) { return t.k; }
+int of_plain(Text t, int) { return t.k; }
+struct Member { Bound b; Text t; Member() : b(a4), t("a") {} };
+struct Agg { Bound b; Text t; };
+Text global = "a";
+Bound global_bound = a4;
+Text made() { return "a"; }
+
+int main() {
+    Bound b3(a3), b4(a4), copy3 = a3, copy4 = a4, brace{a4}, list = {a4};
+    if (b3.k != 2 || copy3.k != 2) return 50;
+    if (b4.k != 1 || copy4.k != 1 || brace.k != 1 || list.k != 1) return 51;
+    if (bound(a4) != 1 || bound(a3) != 2 || bound({a4}) != 1) return 52;
+    if (global_bound.k != 1) return 53;
+    Const n4(a4), n3(a3), kcopy = a4;
+    if (n4.k != 1 || n3.k != 2 || kcopy.k != 1) return 54;
+    if (constant(a4) != 1 || constant(a3) != 2) return 55;
+    Defaulted d3(a3), d4(a4);
+    if (d3.k != 2 || d4.k != 1) return 56;
+    Later l3(a3), l4(a4);
+    if (l3.k != 2 || l4.k != 1) return 57;
+    Two t3(0, a3), t4(0, a4);
+    if (t3.k != 2 || t4.k != 1) return 58;
+    Named m4(a4), m3(a3);
+    if (m4.k != 1 || m3.k != 2) return 59;
+    Holder h{};
+    Bound member(h.a), called(ref4());
+    if (member.k != 1 || called.k != 1) return 60;
+    Bound* p = new Bound(a4);
+    if (p->k != 1) return 61;
+    delete p;
+
+    Text literal = "a", direct("a"), braced{"a"}, array(s2), decayed = s2, lvalue(text);
+    if (literal.k != 1 || direct.k != 1 || braced.k != 1) return 62;
+    if (array.k != 1 || decayed.k != 1) return 63;
+    if (lvalue.k != 2) return 64;
+    if (of_text("a") != 1 || of_text({"a"}) != 1 || of_text(text) != 2 || of_plain("a", 1) != 1) return 65;
+    if (global.k != 1 || made().k != 1) return 66;
+    Member mem;
+    if (mem.b.k != 1 || mem.t.k != 1) return 67;
+    Agg agg{a4, "a"};
+    if (agg.b.k != 1 || agg.t.k != 1) return 68;
+    Plain plain("a");
+    Moved moved("a"), named(text);
+    if (plain.k != 1 || moved.k != 1 || named.k != 2) return 69;
+    literal = "b";
+    lvalue = text;
+    if (literal.k != 1 || lvalue.k != 2) return 70;
+    return 42;
+}

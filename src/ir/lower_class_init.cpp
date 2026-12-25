@@ -6478,11 +6478,24 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
     if (!ptp) return BindingAnswer::Unknown;
     const Node& pt = *ptp;
     if (pt.kind != NodeKind::ReferenceType) return BindingAnswer::Unknown;
-    const ArgFacts* f = facts_for(i);
-    if (!f) return BindingAnswer::Unknown;
     const Scope* param_scope = nullptr;
     if (fn.owning_class && fn.owning_class->ast_back) {
         param_scope = st->scope_for(fn.owning_class->ast_back);
+    }
+    const ArgFacts* f = facts_for(i);
+    if (!f) {
+        // A function is no pointer, nor is an array; the pointer it decays to is a new
+        // value, which no `void (*&)()` binds ([conv.func], [dcl.init.ref]/5).
+        if (pt.punct_id != PunctuatorId::Amp || pt.children.empty()
+            || value_category::is_const_qualified_type(&pt)) return BindingAnswer::Unknown;
+        const Node* const to = peel_type_alias_chain(pt.children[0].get(), *st, param_scope, reg);
+        if (!to || to->kind != NodeKind::PointerType) return BindingAnswer::Unknown;
+        const NodePtr from = infer_operand_type(*args[i], *st, scope, reg);
+        const Node* of = from.get();
+        if (of && of->kind == NodeKind::ReferenceType && !of->children.empty()) of = of->children[0].get();
+        if (of) of = ast_helpers::peel_cv(of);
+        return of && (of->kind == NodeKind::ArrayType || of->kind == NodeKind::FunctionType)
+            ? BindingAnswer::Refuses : BindingAnswer::Unknown;
     }
     switch (reference_param_binding(pt, *f->type, f->cat, *st, scope,
                                     param_scope)) {
@@ -6508,6 +6521,10 @@ const SemanticBindingVeto::ArgFacts* SemanticBindingVeto::facts_for(
             f.cat = i < proven_xvalue.size() && proven_xvalue[i]
                 ? refbind::Category::XValue
                 : argument_value_category(*args[i], f.type.get(), *st, scope);
+            // The type of an expression is no reference ([expr.type]/1).
+            if (shapes[i].kind == IrOperandShape::Kind::Array && f.type->kind == NodeKind::ReferenceType
+                && !f.type->children.empty() && f.type->children[0])
+                f.type = deep_copy(*f.type->children[0]);
         }
     }
     return f.type ? &f : nullptr;
@@ -6592,6 +6609,7 @@ int SemanticBindingVeto::standard_tier(const Function& fn, std::size_t i,
     if (r < 20) return 0;
     if (r < 30) return 1;
     const bool pointer = shapes[i].kind == IrOperandShape::Kind::Pointer
+        || shapes[i].kind == IrOperandShape::Kind::Array
         || (i < rank_by_inference.size() && rank_by_inference[i]);
     return pointer && pt->kind == TypeKind::Bool ? 3 : 2;
 }
@@ -6632,8 +6650,7 @@ int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
     NodePtr arr_type;
     const Node* at = nullptr;
     refbind::Category cat = refbind::Category::LValue;
-    if (e && e->kind == NodeKind::StringLit) {
-        if (to_array) return kUnknown;
+    if (e && e->kind == NodeKind::StringLit && !to_array) {
         arr_type = infer_operand_type(*e, *st, scope, reg);
         at = arr_type.get();
     } else if (const ArgFacts* f = facts_for(i)) {
@@ -6649,7 +6666,8 @@ int SemanticBindingVeto::rank_at(const Function& fn, std::size_t i,
         }
         if (arr_type && !tree_has_dependent_name_ref(*arr_type)) at = arr_type.get();
     } else if (e && i < shapes.size()
-               && shapes[i].kind == IrOperandShape::Kind::Pointer
+               && (shapes[i].kind == IrOperandShape::Kind::Pointer
+                   || shapes[i].kind == IrOperandShape::Kind::Array)
                && e->kind == NodeKind::NameRef) {
         // #2593 r3/r5 — an ARRAY is ranked only by the type its
         // declaration WRITES, never by an inferred one: the operand type
@@ -6747,11 +6765,9 @@ SemanticBindingVeto Lowerer::binding_veto(
             case TypeKind::Bool: shape.kind = IrOperandShape::Kind::Bool; break;
             case TypeKind::Float: shape.kind = IrOperandShape::Kind::Floating; break;
             case TypeKind::Pointer: shape.kind = IrOperandShape::Kind::Pointer; break;
-            // #2593 — an array operand meets a non-reference parameter
-            // decayed ([conv.array]). `argument_binding_type` finds its
-            // ArrayType at odds with this shape (so no reference verdict
-            // rests on it, as before); `standard_rank` ranks it.
-            case TypeKind::Array: shape.kind = IrOperandShape::Kind::Pointer; break;
+            // A reference binds it; a parameter that is no reference takes the
+            // pointer it decays to ([conv.array]).
+            case TypeKind::Array: shape.kind = IrOperandShape::Kind::Array; break;
             default: break;
             }
         }

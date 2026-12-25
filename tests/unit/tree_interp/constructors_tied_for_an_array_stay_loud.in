@@ -1,0 +1,13 @@
+// A reference to the array and the pointer it decays to are equally good
+// ([over.ics.rank]/3.2.1 leaves the array-to-pointer conversion out): the
+// initialization is ambiguous. The constructor from the pointer ran.
+struct C {
+    int k;
+    C(int (&)[3]) : k(1) {}
+    C(int*) : k(2) {}
+};
+int main() {
+    int a[3] = {};
+    C c = a;
+    return c.k;
+}

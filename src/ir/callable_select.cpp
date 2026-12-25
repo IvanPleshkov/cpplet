@@ -2616,7 +2616,11 @@ static int ics_rank_position(const Function& a, const Function& b,
         if (la >= 0 && lb >= 0) {
             if (la != lb) return la < lb ? 1 : -1;
             if (const int near = nearer_base_pointer()) return near;
-            if ((sa == 0) != (sb == 0)) return sa == 0 ? 1 : -1;
+            // The cv that a reference to an array adds is no conversion.
+            const bool one = (pa->kind == TypeKind::Array) != (pb->kind == TypeKind::Array);
+            const bool ia = sa == 0 || (one && la == 0 && pa->kind == TypeKind::Array);
+            const bool ib = sb == 0 || (one && lb == 0 && pb->kind == TypeKind::Array);
+            if (ia != ib) return ia ? 1 : -1;
         }
     }
     if (ra != rb) return 0;

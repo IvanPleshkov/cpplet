@@ -523,13 +523,13 @@ bool class_provably_converts_to_no_object_pointer(const Declaration& cls, Symbol
 // `IrOperandShape` is the shape of the LOWERED operand the caller will
 // pass: its class's ClassDecl, or its scalar kind.
 struct IrOperandShape {
-    enum class Kind { Unknown, Class, Integer, Bool, Floating, Pointer, MemberPointer };
+    enum class Kind { Unknown, Class, Integer, Bool, Floating, Pointer, MemberPointer, Array };
     Kind kind = Kind::Unknown;
     const Node* class_ast = nullptr;   // Kind::Class: the class's ClassDecl
 };
 // `argument_binding_type`: the argument expression's type as the
 // overload ranker reads it (`infer_operand_type`), or null when no
-// binding verdict may rest on it — a braced list, a string literal, a
+// binding verdict may rest on it — a braced list, a
 // closure capture (#2281), anything dependent, or a type that does not
 // agree with `operand` (the caller's AST is then not the operand it
 // lowered: a cast whose subject was lowered, a statement node).
