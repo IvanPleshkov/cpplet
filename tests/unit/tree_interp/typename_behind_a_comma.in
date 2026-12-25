@@ -1,0 +1,40 @@
+// `typename T::t(1)` is an operand of the comma operator in a statement, a
+// requirement and a header. 42 = passed.
+struct S {
+    using t = int;
+    template <class U> using w = U;
+};
+struct Convertible {
+    using t = Convertible;
+};
+template <class T> concept Makes = requires { 1, typename T::t(1); };
+template <class T> int statements() {
+    int k = 0;
+    k = 1, typename T::t(1);
+    return k, typename T::t(41);
+}
+template <class T> int declarators() {
+    typename T::t a = 1, b = 2, c(3);
+    return a + b + c + (1, typename T::t(1));
+}
+template <class T> int lists() {
+    auto l = []<class U, typename U::t N, class V>(V v) { return N + v; };
+    int r[] = {1, typename T::t(2)};
+    return l.template operator()<T, 3, int>(4) + r[1];
+}
+template <class T> int headers() {
+    int k = 2;
+    bool b = k < 3, c = k > 1;
+    k = b ? 5 : 6, typename T::t(1);
+    for (int i = 0; i < 2; ++i, typename T::t(i)) k += typename T::t(1), typename T::template w<int>(2);
+    return k + c;
+}
+int main() {
+    if (statements<S>() != 41) return 50;
+    if (declarators<S>() != 7) return 51;
+    if (lists<S>() != 9) return 52;
+    if (headers<S>() != 8) return 53;
+    if (!Makes<S>) return 54;
+    if (Makes<Convertible>) return 55;
+    return 42;
+}

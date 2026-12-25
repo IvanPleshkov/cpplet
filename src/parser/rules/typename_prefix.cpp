@@ -745,6 +745,11 @@ public:
             if (left && left->kind == NodeKind::TokenPunct
                 && !is_punct(left, PunctuatorId::Less) && !is_punct(left, PunctuatorId::Comma)
                 && infix_precedence(left) > 0) return true;
+            // `return k, typename T::t(1);`: no declarator starts with the
+            // keyword; a parameter in a loose template head does.
+            if (p.kind == NodeKind::Block && is_punct(left, PunctuatorId::Comma)
+                && !angle::find_enclosing_angle(p, index_alive_offset(p, i, -1), angle::kBackFuncCallDeclarator).found)
+                return true;
             const bool starts_statement = p.kind == NodeKind::Block
                 && (!left || is_punct(left, PunctuatorId::Semicolon) || is_stmt_kind(left->kind));
             return starts_statement
