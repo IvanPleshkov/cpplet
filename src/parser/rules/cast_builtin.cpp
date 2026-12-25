@@ -84,6 +84,20 @@ bool opens_pending_template_id(const Node& p, std::size_t lt) {
                     || next->kind == NodeKind::ParenGroup);
 }
 
+// `f((int)(a, b))`: is `group`, behind the cast at `g`, `(a, b)` in the
+// parentheses of a call or a condition? comma-expr leaves it alone there
+// because of its left neighbour, which might be a callee.
+bool is_comma_operand_of_cast(const Node& p, std::size_t g, const Node* group) {
+    if (!group || group->kind != NodeKind::ParenGroup || group->children.size() != 1
+        || p.kind != NodeKind::ParenGroup || !angle::in_expression_paren(p)
+        || !paren_group_may_start_cast(p, g)) return false;
+    const Node* args = group->children[0].get();
+    if (!args || args->kind != NodeKind::ArgList || args->children.size() < 2) return false;
+    for (const auto& a : args->children)
+        if (!a || !is_expr_kind(a->kind)) return false;
+    return true;
+}
+
 // `[ParenGroup{single BuiltinType-only type spec}, Expr]`
 //   → `CastExpr(Type, Expr)`.
 // Unambiguous: a built-in-only type spec like `int`, `void*`,
@@ -115,7 +129,8 @@ public:
         // mis-claimed as a `(auto) operand` cast.
         if (lhs->children[0]->kind == NodeKind::BuiltinType
             && lhs->children[0]->keyword_id == KeywordId::Auto) return {};
-        if (!rhs || !is_expr_kind(rhs->kind)) return {};
+        const bool comma = is_comma_operand_of_cast(p, i, rhs);
+        if (!comma && (!rhs || !is_expr_kind(rhs->kind))) return {};
         // `sizeof (T) <op> ...` / `alignof (T) <op> ...` — the
         // ParenGroup belongs to the sizeof/alignof operand, not a
         // C-style cast. `alignas(T) ClassName` owns its parens too.
@@ -170,7 +185,15 @@ public:
 
         auto rep = fresh(NodeKind::CastExpr, *lhs, *rhs);
         rep->children.push_back(std::move(p.children[i]->children[0]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        if (comma) {
+            auto operand = fresh(NodeKind::ParenExpr, *rhs, *rhs);
+            operand->children.push_back(fresh(NodeKind::CommaExpr, *rhs, *rhs));
+            for (auto& a : p.children[index_alive_offset(p, i, 1)]->children[0]->children)
+                operand->children[0]->children.push_back(std::move(a));
+            rep->children.push_back(std::move(operand));
+        } else {
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        }
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };

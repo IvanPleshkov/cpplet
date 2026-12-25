@@ -1,0 +1,32 @@
+// `(int)(a, b)` as an argument or a part of a condition ([expr.cast]/1,
+// [expr.comma]/1). In parentheses `(a, b)` behind another `(…)` may be the
+// arguments of a call, and it stayed that when a cast stands in front: the
+// program stopped with "unsupported statement kind". g++ and clang++: 42.
+int one(int x) { return x; }
+int two(int x, int y) { return x * 10 + y; }
+char first(const char* s) { return s[0]; }
+struct S { int v; S(int a) : v(a) {} };
+int value(const S& s) { return s.v; }
+int twice(int k) { return 2 * k; }
+template <class T> int size(T) { return sizeof(T); }
+template <class T> int casts(char a, T b) { return size((T)(b, a)) * 10 + size((char)(a, b)); }
+
+int main() {
+    int a = 1, b = 2;
+    if (one((int)(a, b)) != 2) return 50;
+    if (two((int)(a, b), (char)(b, a)) != 21) return 51;
+    if (one((int)(a = 4, b) + 3) != 5 || a != 4) return 52;
+    if (one(3 + (int)(b, a)) != 7 || one(-(int)(a, b)) != -2) return 53;
+    if ((int)(a, b) != 2) return 54;
+    while ((bool)(++b, b < 5)) ++a;
+    if (a != 6 || b != 5) return 55;
+    const void* text = "x";
+    if (first((const char*)(a, text)) != 'x') return 56;
+    if (value((S)(a, b)) != 5) return 57;
+    if (two((int)(a, b, 7), (int)((a, b))) != 75) return 58;
+    int (*p)(int) = (int (*)(int))(a, twice);
+    if (p(4) != 8 || ((int (*)(int))(a, twice))(5) != 10) return 59;
+    if (casts('a', 2L) != int(sizeof(long)) * 10 + 1) return 60;
+    if (one((unsigned char)(a, 257)) != 1) return 61;
+    return 42;
+}
