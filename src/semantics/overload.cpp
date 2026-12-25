@@ -20045,6 +20045,8 @@ std::optional<bool> fun_conversion_narrows(const Node& from, const Node& to,
 
 }  // namespace
 
+static bool request_parameter_class(const Node& t, const Scope* scope, SymbolTable& st);
+
 VariantFunSelection variant_fun_select(const Node& source,
                                        const std::vector<const Node*>& alternatives,
                                        SymbolTable& st, const Scope* scope) {
@@ -20081,6 +20083,13 @@ VariantFunSelection variant_fun_select(const Node& source,
     }
     const Node& narrowing_source = decayed ? *decayed : *src;
     const bool src_const = (top_cv_quals(*src) & kCvConst) != 0;
+    // The conversion functions and constructors of a class that has no instance yet are not known.
+    if (!semantics::in_final_fold()) {
+        bool waits = request_parameter_class(*src, scope, st);
+        for (const Node* alt : alternatives)
+            waits |= alt && !types_equal(*src, *alt) && request_parameter_class(*alt, scope, st);
+        if (waits) return out;
+    }
 
     // One viable FUN(T_i): its implicit conversion sequence, read the way
     // `pick_best` reads a by-value parameter's.

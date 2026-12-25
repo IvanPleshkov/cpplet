@@ -1,0 +1,41 @@
+// [variant.ctor]/14: `__variant_fun_index(T, T_i...)` asks for the conversion functions and the
+// constructors of a class that has no instance yet: it waits for the instance.
+template <unsigned long I> struct Tag {};
+template <unsigned long I> inline constexpr Tag<I> tag{};
+template <class T> struct Ref { T* p; constexpr operator T&() const { return *p; } };
+template <class T> constexpr Ref<T> ref(T& t) { return {&t}; }
+template <class T> struct From { int k; constexpr From(const T& t) : k(static_cast<int>(t) + 1) {} };
+struct Out {
+    int which = -1, value = 0;
+    constexpr Out(Tag<0>, int k) : which(0), value(k) {}
+    constexpr Out(Tag<1>, double k) : which(1), value(static_cast<int>(k)) {}
+    template <class T> constexpr Out(Tag<2>, const T&) : which(2) {}
+};
+struct Holds {
+    Out out;
+    template <class T> constexpr Holds(T&& t)
+        : out(tag<__variant_fun_index(T, int, double)>, static_cast<T&&>(t)) {}
+};
+template <unsigned long N> struct Row { char c[N + 1]; };
+struct Any {
+    int k;
+    template <class T> Any(T&&) : k(static_cast<int>(sizeof(Row<__variant_fun_index(T, int*, From<short>)>))) {}
+};
+template <class T> struct Neither { int k; };
+template <class T> constexpr Neither<T> neither(T k) { return {k}; }
+int main() {
+    int x = 3;
+    double d = 4.5;
+    Holds a(ref(x));
+    if (a.out.which != 0 || a.out.value != 3) return 50;
+    const double& e = d;
+    Holds b(ref(e));
+    if (b.out.which != 1 || b.out.value != 4) return 51;
+    Any c(short(4));
+    if (c.k != 2) return 52;
+    Any none(neither(1));
+    if (none.k != 3) return 53;
+    Holds two(neither(1));
+    if (two.out.which != 2) return 54;
+    return 42;
+}
