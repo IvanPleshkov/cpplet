@@ -1,0 +1,91 @@
+// A class nested in a class template names the members of the enclosing class,
+// and that class itself ([basic.lookup.unqual], [temp.local]/1).
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class A, class B> struct Pair {};
+template <template <class> class> struct Takes { static constexpr int v = 3; };
+
+struct st { int n; };
+
+template <class T> struct Al {
+    using st = T;
+    using pointer = T*;
+    template <class U> using P = Pair<T, U>;
+    template <class U> struct R { using r = Pair<T, U>; };
+    struct N {
+        using s = st;
+        using q = const st*;
+        using f = st (*)(st&, pointer);
+        using p = P<char>;
+        using r = typename R<char>::r;
+        using own = Al;
+        using path = typename Al::pointer;
+        using both = Pair<T, Al>;
+        using t = Takes<Al>;
+        struct K { using s = st; using own = Al*; };
+    };
+    template <class U> struct M { using s = Pair<U, st>; using own = Al; using other = Al<U>; };
+};
+template <class T> struct Al<T*> {
+    using st = short;
+    struct N { using s = st; using t = T; using own = Al; };
+};
+// The class and the alias of one name.
+template <class T> struct Two { using st = char; struct N { using s = T; using t = st; using b = Pair<T, st>; }; };
+// What is further in hides what is further out.
+struct Base { using st = short; };
+template <class T> struct Hides {
+    using st = T;
+    struct N { using st = char; using s = st; };
+    struct B : Base { using s = st; };
+    struct H { using Hides = char; using s = Hides*; };
+};
+template <class... Ts> struct Pack { using all = void(Ts...); struct N { using s = all*; using own = Pack; }; };
+namespace a {
+struct V {};
+template <class T> struct Al { using st = T; struct N { using s = st; using b = Pair<T, Al>; }; };
+}
+template <class T> struct Vec {
+    using value_type = T;
+    using reference = value_type&;
+    struct iterator {
+        using value_type = typename Vec::value_type;
+        using reference = Vec::reference;
+        T* p;
+        reference operator*() const { return *p; }
+        iterator& operator++() { ++p; return *this; }
+        bool operator!=(const iterator& o) const { return p != o.p; }
+    };
+    T d[3];
+    iterator begin() { return {d}; }
+    iterator end() { return {d + 3}; }
+};
+template <class I> int sum(I b, I e) {
+    typename I::value_type r{};
+    for (; b != e; ++b) { typename I::reference x = *b; r = r * 10 + x; }
+    return r;
+}
+template <class U> struct Uses { using s = typename Al<U>::N::s; };
+template <class U> constexpr bool in_template() { return Same<typename Al<U>::N::s, U>::v; }
+
+int main() {
+    using N = Al<int>::N;
+    if (!Same<N::s, int>::v || Same<N::s, st>::v || !Same<Al<char>::N::s, char>::v) return 50;
+    if (!Same<Al<int>::N::q, const int*>::v || !Same<N::f, int (*)(int&, int*)>::v) return 51;
+    if (!Same<N::p, Pair<int, char>>::v || !Same<N::r, Pair<int, char>>::v) return 52;
+    if (!Same<N::own, Al<int>>::v || !Same<N::path, int*>::v || !Same<N::both, Pair<int, Al<int>>>::v) return 53;
+    if (N::t::v != 3) return 54;
+    if (!Same<N::K::s, int>::v || !Same<N::K::own, Al<int>*>::v) return 55;
+    using M = Al<int>::M<char>;
+    if (!Same<M::s, Pair<char, int>>::v || !Same<M::own, Al<int>>::v || !Same<M::other, Al<char>>::v) return 56;
+    if (!Same<Al<int*>::N::s, short>::v || !Same<Al<int*>::N::t, int>::v || !Same<Al<int*>::N::own, Al<int*>>::v) return 57;
+    if (!Same<Two<st>::N::s, st>::v || !Same<Two<st>::N::t, char>::v || !Same<Two<st>::N::b, Pair<st, char>>::v) return 58;
+    if (!Same<Hides<int>::N::s, char>::v || !Same<Hides<int>::B::s, short>::v || !Same<Hides<int>::H::s, char*>::v) return 59;
+    if (!Same<Pack<char, int>::N::s, void (*)(char, int)>::v || !Same<Pack<>::N::own, Pack<>>::v) return 60;
+    if (!Same<a::Al<a::V>::N::s, a::V>::v || !Same<a::Al<int>::N::b, Pair<int, a::Al<int>>>::v) return 61;
+    if (!Same<Vec<int>::iterator::value_type, int>::v || !Same<Vec<int>::iterator::reference, int&>::v) return 62;
+    Vec<int> v{{1, 2, 3}};
+    if (sum(v.begin(), v.end()) != 123) return 63;
+    if (!Same<Uses<int>::s, int>::v || !in_template<int>() || !in_template<long>()) return 64;
+    return 42;
+}

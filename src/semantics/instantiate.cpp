@@ -1448,6 +1448,11 @@ void reduce_member_alias_args_walk(Node& n, SymbolTable& st,
     if (sa) reduce_template_args_of(n, st);
 }
 
+// The template a specialization or an instance is made from, or the class itself.
+const Declaration& template_or_self(const Declaration& d) {
+    return d.specialization_of ? *d.specialization_of : d;
+}
+
 // c6f1p — a Declaration naming a class whose member aliases are
 // CONCRETE as written: a non-template class that is not nested in a
 // template (a class template's member class, a local class of a
@@ -1545,13 +1550,13 @@ bool rehome_class_member_names(
     // re-homed name is qualified by.
     const std::size_t head_n = qname.children.size() - 1;
     const bool plain = names_plain_class(cls);
-    auto qualify = [&](NodePtr leaf, const Declaration* pin) -> NodePtr {
+    auto qualify = [&](NodePtr leaf, const Declaration* pin, std::size_t used) -> NodePtr {
         auto qn = std::make_unique<Node>();
         qn->kind = NodeKind::QualifiedName;
         qn->start_loc = leaf->start_loc;
         qn->end_loc = leaf->end_loc;
         qn->is_global_qualified = qname.is_global_qualified;
-        for (std::size_t i = 0; i < head_n; ++i) {
+        for (std::size_t i = 0; i < used; ++i) {
             if (!qname.children[i]) return nullptr;
             qn->children.push_back(deep_copy(*qname.children[i]));
         }
@@ -1577,10 +1582,35 @@ bool rehome_class_member_names(
         qn->children.push_back(std::move(leaf));
         return qn;
     };
+    // `cls` and the classes around it that `qname` names: `N` and `Al` for
+    // `Al<int>::N::s`; `N` alone for `NI::s` with `using NI = Al<int>::N;`.
+    std::vector<const Declaration*> classes{&cls};
+    while (!plain && classes.size() < head_n) {
+        const Declaration& inner = *classes.back();
+        const Node* named = qname.children[head_n - classes.size()].get();
+        if (named && named->kind == NodeKind::TemplateId && !named->children.empty())
+            named = named->children[0].get();
+        const Scope* const around = class_scope_around(inner.owning_scope);
+        if (!around || !around->owning_decl || !named || named->kind != NodeKind::NameRef
+            || named->text != template_or_self(inner).name) break;
+        classes.push_back(around->owning_decl);
+    }
+    // How far out of `cls` the class of the member `nr` is: 1 for `st` of `Al` in
+    // `Al<int>::N`; 0 when no class around `cls` is known to declare it.
+    auto levels_out = [&](const Node& nr) -> std::size_t {
+        for (std::size_t up = 1; up < classes.size(); ++up) {
+            std::vector<const Declaration*> found;
+            const ClassMember is = class_declares_member(*classes[up], nr.text, &found);
+            if (is == ClassMember::No) continue;
+            const bool same = !nr.resolved_decl
+                || std::find(found.begin(), found.end(), nr.resolved_decl) != found.end();
+            return is == ClassMember::Yes && same ? up : 0;
+        }
+        return 0;
+    };
     // Is this NameRef a class-scope name the walk must re-home?
-    // 1 = yes, 0 = leave it, -1 = it cannot be carried (refuse).
-    // Is this NameRef a class-scope name the walk must re-home?
-    // 1 = yes, 0 = leave it, -1 = it cannot be carried (refuse).
+    // 0 = leave it, -1 = it cannot be carried (refuse), n = yes: a member of
+    // `cls` (1) or of the class n - 1 levels out.
     // The tree is the target AFTER `substitute`: besides the class's
     // own names it holds the head's ARGUMENTS, spliced in whole — a
     // use-site `value_type` inside `vector<value_type>` is NOT
@@ -1611,6 +1641,7 @@ bool rehome_class_member_names(
                 break;
             case ClassMember::No: break;
         }
+        if (const std::size_t out = levels_out(nr)) return static_cast<int>(out) + 1;
         if (!pin) return 0;
         // Pinned to a member of a class that is neither `cls` nor one
         // of its bases. An ENCLOSING class's member (`Head::` would not
@@ -1623,25 +1654,32 @@ bool rehome_class_member_names(
     };
     // The injected-class-name of a template's class (`using Self = MC*;`) is the
     // class the head names, `MC<long>`; the name of the template where a
-    // template is wanted (`Other<MC>`, [temp.local]/1).
-    const Declaration* const of = cls.specialization_of ? cls.specialization_of : &cls;
-    auto is_injected_name = [&](const Node& nr, const Node& p, std::size_t i,
-                                const Node* owner) {
-        if (plain || nr.kind != NodeKind::NameRef || nr.text != of->name
-            || !own_names.count(nr.text) || (p.kind == NodeKind::TemplateId && i == 0))
-            return false;
+    // template is wanted (`Other<MC>`, [temp.local]/1). In a nested class also
+    // the name of a class around it (`typename V::value_type` in `V<T>::It`).
+    // 0 = no such name, n = that of the class n - 1 levels out.
+    auto injected_level = [&](const Node& nr, const Node& p, std::size_t i,
+                              const Node* owner) -> std::size_t {
+        if (plain || nr.kind != NodeKind::NameRef || !own_names.count(nr.text)
+            || (p.kind == NodeKind::TemplateId && i == 0)) return 0;
+        const auto at = std::find_if(classes.begin(), classes.end(), [&](const Declaration* c) {
+            return template_or_self(*c).name == nr.text; });
+        // A member of a class further in hides it.
+        if (at == classes.end() || std::any_of(classes.begin(), at, [&](const Declaration* c) {
+                return class_declares_member(*c, nr.text) != ClassMember::No; })) return 0;
+        const std::size_t level = static_cast<std::size_t>(at - classes.begin()) + 1;
+        const Declaration* const of = &template_or_self(**at);
         if (const Declaration* pin = nr.resolved_decl;
-            pin && pin != of && pin != &cls && pin->specialization_of != of) return false;
-        if (p.kind != NodeKind::TemplateArgList || !owner) return true;
+            pin && pin != of && pin != *at && pin->specialization_of != of) return 0;
+        if (p.kind != NodeKind::TemplateArgList || !owner) return level;
         const Node* head = owner->children[0].get();
         const Declaration* t = head ? head->resolved_decl : nullptr;
         if (!t && head && head->kind == NodeKind::QualifiedName && !head->children.empty()
             && head->children.back()) t = head->children.back()->resolved_decl;
         const Node* params = t && t->template_decl_node && !t->template_decl_node->children.empty()
             ? t->template_decl_node->children[0].get() : nullptr;
-        if (!params || params->children.empty()) return false;
+        if (!params || params->children.empty()) return 0;
         const Node* param = params->children[std::min(i, params->children.size() - 1)].get();
-        return param && param->kind == NodeKind::TemplateTypeParam;
+        return param && param->kind == NodeKind::TemplateTypeParam ? level : 0;
     };
     bool ok = true;
     std::function<void(Node&, const Node*)> walk_in = [&](Node& p, const Node* owner) {
@@ -1672,13 +1710,16 @@ bool rehome_class_member_names(
                 walk(*c);
                 continue;
             }
-            const bool injected = is_injected_name(*c, p, i, owner);
-            const int v = injected ? 1 : verdict(*c);
+            const std::size_t level = injected_level(*c, p, i, owner);
+            const bool injected = level != 0;
+            const int v = injected ? static_cast<int>(level) : verdict(*c);
             if (v < 0) {
                 ok = false;
                 return;
             }
             if (v == 0) continue;
+            // The components of the head that name the class.
+            const std::size_t used = head_n + 1 - static_cast<std::size_t>(v);
             // The name keeps no pin: qualified lookup from the head
             // re-derives it (inside a template the pin, if any, names
             // the PRIMARY's member).
@@ -1689,7 +1730,7 @@ bool rehome_class_member_names(
                 // The FIRST component of a qualified name (`In::x`):
                 // the head is spliced in front of it, one path.
                 std::vector<NodePtr> front;
-                for (std::size_t h = 0; h < head_n; ++h) {
+                for (std::size_t h = 0; h < used; ++h) {
                     if (!qname.children[h]) {
                         ok = false;
                         return;
@@ -1704,7 +1745,7 @@ bool rehome_class_member_names(
                 // Every later component is a member name, not a lookup.
                 return;
             }
-            NodePtr q = qualify(std::move(p.children[i]), was_pinned);
+            NodePtr q = qualify(std::move(p.children[i]), was_pinned, used);
             if (q && injected) {
                 q->children.pop_back();
                 q->resolved_decl = nullptr;
