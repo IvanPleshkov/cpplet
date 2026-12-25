@@ -3883,15 +3883,22 @@ NodePtr plain_int_literal(std::int64_t v, const Node& loc) {
 
 // #2862 — the value of `cast` (`(T)init`) as a plain literal, when the
 // conversion to `T` changes the initializer's value (`(unsigned
-// char)300` is 44, `(bool)2` is 1); null when it keeps it, or when
-// either side does not fold.
+// char)300` is 44, `(bool)2` and `(bool)0.5` are 1); null when it keeps
+// it, or when the cast does not fold. A value beyond `int` is a literal of
+// type `T` (`(unsigned)-1` is 4294967295u).
 NodePtr converted_value_literal(const Node& cast,
                                 const target::TargetInfo& ti) {
     if (cast.children.size() < 2 || !cast.children[1]) return nullptr;
     const auto from = nttp_value(*cast.children[1], ti);
     const auto to = nttp_value(cast, ti);
-    if (!from || !to || *from == *to) return nullptr;
-    return plain_int_literal(*to, cast);
+    if (!to || (from && *from == *to)) return nullptr;
+    if (NodePtr plain = plain_int_literal(*to, cast)) return plain;
+    NodePtr lit = try_fold_constant(cast, ti);
+    if (lit) {
+        lit->start_loc = cast.start_loc;
+        lit->end_loc = cast.end_loc;
+    }
+    return lit;
 }
 
 // An integer type whose integral promotion is `int` ([conv.prom]/1):
@@ -3931,12 +3938,16 @@ bool promotes_to_int(const Node& type, const target::TargetInfo& ti) {
 //     literal of that type when the folder can write one; otherwise
 //     (a `short` member: no literal suffix) the converted value cast
 //     to that type, `AV<(short)3>` (#2862);
-//   - an operand inside an argument, or an argument whose parameter is
-//     not known, keeps the plain value as before — except that a
-//     member whose type promotes to `int` reads as its converted value
-//     when the conversion changes it (#2862), and inside an alias
-//     declaration's target, which this pass did not fold before at
-//     all, a read whose value cannot be proven is left unfolded.
+//   - an operand inside an argument is a value of the member's type:
+//     a literal of that type (`S<double>::m > 0` for `double m = 1u - 2`,
+//     `S<int>::m + 0` for `int m = 3000000000`), or the cast when no
+//     literal can be written. A member whose type promotes to `int`
+//     reads as its converted value when the conversion changes it
+//     (#2862). Inside an alias declaration's target, which this pass
+//     did not fold before at all, a read whose value cannot be proven
+//     is left unfolded;
+//   - an argument whose parameter is not known is the plain value, or the
+//     converted one when the conversion changes it.
 // wave-d10 — a copy of `value` with the member reads INSIDE it folded
 // as an expression's are (the caller's tree is untouched): `L<int>::a *
 // 7` for `static constexpr unsigned char e = a * 7;` is `(unsigned
@@ -4115,28 +4126,40 @@ NodePtr keep_member_value_type(NodePtr value,
             return lit;
         return std::move(cast->children[1]);
     }
+    // The value as a literal of the member's type.
+    const auto literal_of_member_type = [&]() -> NodePtr {
+        NodePtr lit = is_floating_nttp_type(*target, *maps.ti)
+            ? fold_floating_constant(valued, *maps.ti) : try_fold_constant(valued, *maps.ti);
+        // `static constexpr int v = sizeof(T)` read as `A<C>::v` needs the layout.
+        if (!lit) lit = fold_template_arg(valued, *maps.st);
+        return lit;
+    };
+    const auto has_member_type = [&](const NodePtr& lit) {
+        const NodePtr type = lit ? infer_type(*lit, *maps.st, nullptr, maps.st->instance_registry()) : nullptr;
+        const Node* const bare_type = ast_helpers::peel_cv(type.get());
+        std::string got;
+        return bare_type && canonical::spell(*bare_type, got, *maps.ti) && got == want;
+    };
     if (!deduced_arg) {
-        // #2862 — an operand inside an argument (`box<L<int>::uc + 1>`,
-        // a bit-field width `L<int>::uc - 41`). A member of a type that
-        // promotes to `int` ([conv.prom]/1) is read as the `int` of its
-        // converted value, so that value is written out when the
-        // conversion changes it. Otherwise the plain value stays.
-        if (promotes_to_int(*target, *maps.ti)) {
+        // #2862 — `box<L<int>::uc + 1>`, a bit-field width
+        // `L<int>::uc - 41`: a type that promotes to `int`
+        // ([conv.prom]/1) is read as the `int` of the converted value,
+        // written out when the conversion changes it.
+        if (maps.template_arg_slot || promotes_to_int(*target, *maps.ti)) {
             if (NodePtr lit = converted_value_literal(valued, *maps.ti))
                 return lit;
+        } else if (NodePtr lit = literal_of_member_type(); has_member_type(lit)) {
+            lit->start_loc = cast->start_loc;
+            lit->end_loc = cast->end_loc;
+            return lit;
+        } else if (maps.alias_target_depth == 0) {
+            return cast;
         }
         value = std::move(cast->children[1]);
         return unproven();
     }
-    NodePtr lit = try_fold_constant(valued, *maps.ti);
-    // `static constexpr int v = sizeof(T)` read as `A<C>::v` needs the layout.
-    if (!lit) lit = fold_template_arg(valued, *maps.st);
-    NodePtr lt = lit ? infer_type(*lit, *maps.st, nullptr,
-                                  maps.st->instance_registry())
-                     : nullptr;
-    const Node* lbare = ast_helpers::peel_cv(lt.get());
-    std::string got;
-    if (!lbare || !canonical::spell(*lbare, got, *maps.ti) || got != want) {
+    NodePtr lit = literal_of_member_type();
+    if (!has_member_type(lit)) {
         // #2862 — no literal of the member's type (`short` has no
         // suffix): the argument is the converted value cast to that
         // type, `AV<(short)3>` as a source would write it, so a

@@ -1,0 +1,55 @@
+// [expr.prim.id.qual], [conv.integral]/3: in a template argument a static data member or a
+// variable template of type T has the value of its initializer converted to T, and the type T.
+template <class T> struct S {
+    static constexpr T m = 3000000000;
+    static constexpr T u = -1;
+    static constexpr T h = 2.5;
+    static constexpr T q = 0.5;
+    static constexpr T one = 1;
+    static constexpr T f = 16777217;
+};
+template <class T> constexpr T vm = 3000000000;
+template <class T> constexpr T vh = 0.5;
+template <class T> constexpr T vu = -1;
+template <long long X> struct V { static constexpr long long v = X; };
+template <int I> struct Iv { static constexpr int v = I; };
+template <unsigned U> struct Uv { static constexpr long long v = U; };
+template <bool B> struct Bv { static constexpr int v = B ? 1 : 2; };
+template <auto A> struct Av { static constexpr auto v = A; };
+template <class T> struct R {
+    static constexpr long long a = V<(long long)S<T>::m>::v;
+    using I = V<S<T>::m + 0>;
+    int bits[S<bool>::h + 1];
+};
+template <class T, int N> struct Arr { T a[N]; };
+int f(Arr<int, S<bool>::q + 2>) { return 1; }
+
+long long is(long long x) { return x; }   // names the object of the instance
+int main() {
+    if (is(V<(long long)S<int>::m>::v) != -1294967296) return 50;
+    if (is(V<S<int>::m + 0>::v) != -1294967296) return 51;
+    if (is(V<-S<int>::m>::v) != 1294967296) return 52;
+    if (is(V<(S<int>::m)>::v) != -1294967296) return 53;
+    if (is(V<S<int>::m>::v) != -1294967296) return 54;
+    if (is(V<S<unsigned>::u>::v) != 4294967295) return 55;
+    if (is(V<(long long)S<unsigned>::u>::v) != 4294967295) return 56;
+    if (is(V<S<unsigned>::u / 2>::v) != 2147483647) return 57;
+    if (is(V<S<unsigned>::one - 2>::v) != 4294967295) return 58;
+    if (is(Bv<(S<unsigned>::u > 0)>::v) != 1) return 59;
+    if (is(Uv<S<unsigned>::u>::v) != 4294967295) return 60;
+    if (is(Iv<S<bool>::h>::v) != 1 || is(Iv<S<bool>::q>::v) != 1) return 61;
+    if (is(Iv<S<bool>::h * 3>::v) != 3 || is(Iv<-S<bool>::q>::v) != -1) return 62;
+    if (is(Iv<S<bool>::q ? 7 : 8>::v) != 7) return 63;
+    if (is(V<(long long)vm<int>>::v) != -1294967296 || is(V<vm<int> + 0>::v) != -1294967296) return 64;
+    if (is(V<vh<bool> + 0>::v) != 1 || is(V<vu<unsigned>>::v) != 4294967295) return 65;
+    if (is(V<(long long)S<float>::f>::v) != 16777216) return 66;
+    if (is(V<(long long)S<double>::h>::v) != 2) return 67;
+    if (R<int>::a != -1294967296 || R<int>::I::v != -1294967296) return 68;
+    if (sizeof(R<int>) != 2 * sizeof(int)) return 69;
+    if (f(Arr<int, 3>{}) != 1) return 70;
+    enum { e1 = S<int>::m + 1, e2 = S<bool>::h + 1 };
+    if (e1 != -1294967295 || e2 != 2) return 71;
+    switch (1) { case S<bool>::h + 0: break; default: return 72; }
+    if (is(Av<S<unsigned>::one>::v - 2) != 4294967295) return 73;
+    return 42;
+}
