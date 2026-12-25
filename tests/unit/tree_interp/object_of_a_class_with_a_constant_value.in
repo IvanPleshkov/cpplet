@@ -1,0 +1,80 @@
+// `C<4>()` is an object of the class `C<4>` also where the class has a constant `value` and
+// converts to it: overload resolution, `auto`, `sizeof` and a throw see the class. Only where
+// the expression is converted to an arithmetic type is it the value of the conversion function
+// ([expr.type.conv]/2, [class.conv.fct]), which need not be `value`.
+#include <type_traits>
+
+template <int N> struct E { static constexpr int value = N; constexpr operator int() const noexcept { return value; } };
+template <int N> struct Next { static constexpr int value = N; constexpr operator int() const noexcept { return value + 1; } };
+template <int N> struct Is { static constexpr int value = N; constexpr operator bool() const noexcept { return value; } };
+template <int N> struct Made { static constexpr int value = N; constexpr Made() {} constexpr operator int() const { return value; } };
+template <int N> struct Large : std::integral_constant<int, N> { int pad[3] = {}; };
+template <int N> struct Op {
+    static constexpr int value = N;
+    constexpr operator int() const noexcept { return value; }
+    constexpr int operator!() const { return 55; }
+    template <class R> friend constexpr int operator+(Op, R) { return 77; }
+};
+template <int N> struct Any { static constexpr int value = N; constexpr operator int() const noexcept { return value; } };
+template <class T> requires (!std::is_arithmetic_v<T>) constexpr int operator*(T, int) { return 88; }
+template <class T> struct Four : std::bool_constant<sizeof(T) == 4> {};
+
+constexpr int tag(std::true_type) { return 1; }
+constexpr int tag(std::false_type) { return 2; }
+constexpr int tag(bool) { return 3; }
+template <class T, class U> constexpr int dispatch() { return tag(std::is_same<T, U>()); }
+template <class T> constexpr int dispatch_braces() { return tag(Four<T>{}); }
+template <int N> constexpr int which(E<N>) { return N; }
+constexpr int which(int) { return 100; }
+template <class T> constexpr int size_of(T) { return sizeof(T); }
+template <class T> constexpr bool is_int(const T&) { return std::is_same_v<T, int>; }
+template <class T> constexpr int from_auto() { auto a = E<sizeof(T)>(); return which(a); }
+template <class T> constexpr bool returned() { auto l = [] { return E<sizeof(T)>(); }; return is_int(l()); }
+template <class T> int thrown() {
+    try { throw E<sizeof(T)>(); } catch (int) { return 1; } catch (const E<sizeof(T)>&) { return 2; }
+}
+template <int N> struct A { static constexpr int v = N; };
+template <bool B> struct AB { static constexpr int v = B ? 5 : 6; };
+struct S { static constexpr int v = E<4>(); static constexpr bool b = E<4>(); static constexpr int w = Is<4>(); };
+struct F { void f() noexcept(static_cast<bool>(E<4>())); void g() noexcept(static_cast<bool>(std::false_type())); void h() noexcept(std::true_type()); };
+enum Enumeration { e = Made<4>(), e2 = Is<4>(), e3 = Next<4>() };
+
+int main() {
+    if (dispatch<int, int>() != 1) return 50;
+    if (dispatch<int, long>() != 2) return 51;
+    if (tag(std::true_type()) != 1) return 52;
+    if (dispatch_braces<int>() != 1 || dispatch_braces<char>() != 2) return 53;
+    if (which(E<4>()) != 4) return 54;
+    if (from_auto<int>() != 4) return 55;
+    if (returned<int>()) return 56;
+    if (thrown<int>() != 2) return 57;
+    if (size_of(Large<4>()) != sizeof(Large<4>) || sizeof(Large<4>{}) != 3 * sizeof(int)) return 58;
+    if (!std::is_same_v<decltype(E<4>()), E<4>>) return 59;
+    if (is_int(true ? E<4>() : E<4>())) return 60;
+    if (is_int((0, E<4>()))) return 61;
+    if (E<4>().value != 4 || E<4>{}.operator int() != 4) return 62;
+    if (const E<4>& r = E<4>(); which(r) != 4) return 63;
+    if (E<4>() + 41 != 45 || 41 + E<4>{} != 45 || -E<4>() != -4 || !E<4>()) return 64;
+    if (Next<4>() + 41 != 46) return 65;
+    if (Next<4>() != 5) return 66;
+    int n = Next<4>();
+    if (n != 5) return 67;
+    if (Is<4>() + 41 != 42) return 68;
+    int one = Is<4>();
+    if (one != 1) return 69;
+    if (Op<4>() + 1 != 77) return 70;
+    if (!Op<4>() != 55) return 71;
+    if (Op<4>() - 1 != 3 || (Op<4>{}) + 1 != 77 || (0, Op<4>{}) + 1 != 77 || A<Op<4>{}>::v != 4) return 72;
+    if (Any<4>() * 2 != 88) return 73;
+    if (A<E<4>() + 0>::v != 4 || A<E<4>{} + 1>::v != 5 || AB<!E<4>()>::v != 6 || AB<Op<4>() && true>::v != 5 || A<Made<4>{}>::v != 4 || A<Next<4>{}>::v != 5) return 74;
+    int bound[Made<4>() + 1];
+    if (sizeof(bound) != 5 * sizeof(int)) return 75;
+    if (e != 4 || e2 != 1 || e3 != 5) return 76;
+    switch (4) { case Made<4>(): break; default: return 77; }
+    if (S::v != 4 || S::b != 1 || S::w != 1) return 78;
+    if (!noexcept(F().f()) || noexcept(F().g()) || !noexcept(F().h())) return 79;
+    int list[] = {E<4>(), 1};
+    if (list[0] != 4) return 80;
+    if (int(E<4>()) != 4 || static_cast<bool>(E<4>()) != 1 || (int)Next<4>() != 5) return 81;
+    return 42;
+}

@@ -4532,9 +4532,7 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     NodePtr condition = substituted_condition(d, call, call_scope, st, nullptr, &in);
     if (!condition && settle && later && !d.class_params && !d.template_params) {
         const Node* const spec = exception_spec_of(*d.fn);
-        if (spec && !spec->children.empty() && spec->children[0]
-            && (holds_noexcept_expr(*spec->children[0]) || holds_type_trait(*spec->children[0])))
-            condition = deep_copy(*spec->children[0]);
+        if (spec && !spec->children.empty() && spec->children[0]) condition = deep_copy(*spec->children[0]);
     }
     if (!condition) return std::nullopt;
     // #2899 — a member of a specialisation the substitution produced
@@ -4766,6 +4764,18 @@ std::optional<bool> member_of_instance_nothrow(const Node& call, const Node& cal
         waits = callee.kind == NodeKind::MemberAccess ? request_class_of_object(*callee.children[0], st, scope)
               : callee.kind == NodeKind::QualifiedName && request_qualifying_classes(callee, st);
     return std::nullopt;
+}
+
+// `noexcept(static_cast<bool>(C<4>()))`: the condition constructs an object of a class
+// template that has no instance yet. Asks for it.
+bool constructed_classes_wait(const Node& n, SymbolTable& st) {
+    bool waits = false;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        const Node* const named = peel_type_alias_chain(n.children[0].get(), st, nullptr, st.instance_registry());
+        waits = named && request_class_and_bases(*named, st, &st.root());
+    }
+    for (const auto& c : n.children) waits = (c && constructed_classes_wait(*c, st)) || waits;
+    return waits;
 }
 
 // The verdict of one call through the index. `st` is null before scopes
@@ -5178,6 +5188,9 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                         return *own ? Throws::No : Throws::Yes;
                     later = later || no_instance;
                 }
+                if (!v && !later && st && g_a_later_fold_answers)
+                    if (const Node* const spec = exception_spec_of(*d.fn))
+                        later = constructed_classes_wait(*spec, *st);
                 if (!v) {
                     out = merge(out, later ? Throws::Later : Throws::Undecided);
                 } else if (!*v) {
