@@ -1,0 +1,24 @@
+// `(a) - x` is a difference and `(I) + x` a cast; which one is decided by
+// lookup, and the operators around keep their precedence. 42 = passed.
+using I = int;
+typedef signed char J;
+int f(int x) { return x + 1; }
+int is(int v) { return v; }
+int main() {
+    int a = 7, b = -3, c = 2;
+    if (is((a) - (I)+b > 3) != 1) return 50;
+    if (is((a) - (I)+b >= 11) != 0) return 51;
+    if (is((c) - (I)-b == c + b) != 1) return 52;
+    if (is(I(a) - (a) - (I)+(b) > 3 / 3 ? (a) - b : (I)-c) != 10) return 53;
+    if (is((I)*&(b) < 1 / 1 + (J)-(a) + (f(b)) ? (a) - b : (I)-c) != -2) return 54;
+    if (is(((J)!(b) - a) && a * (b) + (J)-b ? (a) - b : (I)-c) != 10) return 55;
+    if (is((a) == (I)+(a) * (I)b <= 8 | (b)) != -3) return 56;
+    if (is((J)-(a) - b * c >= (f(b) >= (c))) != 0) return 57;
+    if (is((J)+(b) + (b) <= (b) >= (I)*&(a) ? (a) - b : (I)-c) != -2) return 58;
+    if (is((J)-(a) * (b) < 1) != 0) return 59;
+    if (is((b) * (I)+(b) * a < 1) != 0) return 60;
+    if (is((J)a & (J)+(a) + I(c) >= (J)-a != b) != 1) return 61;
+    if (is((a) - (b) + (c) > 3) != 1) return 62;
+    if (is((a) + (I)-(b) * (c) - 1) != 12) return 63;
+    return 42;
+}

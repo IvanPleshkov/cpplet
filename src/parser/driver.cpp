@@ -779,10 +779,15 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 // half-folded neighbours apart in between (`b =
                 // (***f)` as a statement before the call, `y;` after
                 // the `:` of `t ? !!x : y`). Re-open the one alive slot
-                // in front of the firing for this rule.
-                if (!re_match && i > 0 && new_kind_idx < kind_count_
-                    && d.pos[1].kind_accept[new_kind_idx]) {
-                    const std::size_t before = rules::walk_back_alive(node, i, 1);
+                // in front of the firing for this rule; two of them when
+                // the product can stand in the third slot. `cast-unary-
+                // ambig` folds `(I) + b` in `(a) - (I) + b > 3` first, and
+                // the group `(a)` that it is the operand of comes next;
+                // left to the next pass, the `>` took `(I) + b` alone.
+                if (!re_match && i > 0 && new_kind_idx < kind_count_) {
+                    const std::size_t reach = d.pos[2].kind_accept[new_kind_idx] ? 2
+                        : d.pos[1].kind_accept[new_kind_idx] ? 1 : 0;
+                    const std::size_t before = rules::walk_back_alive(node, i, reach);
                     if (before < i) {
                         ctx.dirty_windows[ri].push_back({
                             static_cast<std::uint32_t>(before),
