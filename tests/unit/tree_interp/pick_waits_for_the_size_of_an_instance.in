@@ -1,0 +1,37 @@
+// `P<T, If<(sizeof(B<int>) > 4), T, int>::type>` is `P<T, T>` or not according to
+// the size of `B<int>`: the specialization is chosen when the class has a layout
+// ([temp.spec.partial.match]/1), and not from the primary of `If`.
+template <int B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <class T> struct Small {};
+template <class T> struct Large { T t[8]; };
+template <int N> struct In {};
+constexpr int k = 0;
+
+template <class T, class U> struct P { static constexpr int v = 1; };
+template <class T> struct P<T, T> { static constexpr int v = 4; };
+template <class T, class U> constexpr int var = 1;
+template <class T> constexpr int var<T, T> = 4;
+template <class T, class U = typename If<(sizeof(T) > 4), T, int>::type> struct D { enum { v = 1 }; };
+template <class T> struct D<T, T> { enum { v = 4 }; };
+template <class T> struct Id { using type = T; };
+
+template <class T> int in_template() { return P<T, typename If<(sizeof(Small<T>) > 4), T, int>::type>::v; }
+
+int main() {
+    if (P<Small<int>, If<(sizeof(Small<char>) > 4), Small<int>, int>::type>::v != 1) return 50;
+    if (P<Small<int>, If<(sizeof(Large<char>) > 4), Small<int>, int>::type>::v != 4) return 51;
+    if (P<In<k>, If<(sizeof(In<k>) > 4), In<k>, int>::type>::v != 1) return 52;
+    if (P<In<k>, If<(alignof(In<0>) < 4), In<0>, int>::type>::v != 4) return 53;
+    if (var<Small<long>, If<(sizeof(Small<long>) > 4), Small<long>, int>::type> != 1) return 54;
+    if (var<Large<long>, If<(sizeof(Large<long>) > 4), Large<long>, int>::type> != 4) return 55;
+    if (D<Small<short>>::v != 1) return 56;
+    if (D<Large<short>>::v != 4) return 57;
+    if (Id<D<Small<In<k>>>>::type::v != 1) return 58;
+    if (in_template<Small<bool>>() != 1) return 59;
+    static_assert(P<Small<float>, If<(sizeof(Small<float>) > 4), Small<float>, int>::type>::v == 1);
+    static_assert(D<Large<float>>::v == 4);
+    int a[P<Small<double>, If<(sizeof(Small<double>) > 4), Small<double>, int>::type>::v + 1];
+    if (sizeof(a) != 2 * sizeof(int)) return 60;
+    return 42;
+}

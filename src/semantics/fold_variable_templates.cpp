@@ -1434,6 +1434,14 @@ const Node* type_alias_template_for_use(const Node& tid,
 // `class_member_reads` false: (1) and (2) only, the calls walked whole —
 // the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
 bool any_dependent_name_ref(const Node& n);  // defined below
+// Is there the size or the alignment of a class in `a` that has no layout yet?
+bool holds_size_not_known_yet(const Node& a, const TargetMaps& maps) {
+    if (a.kind == NodeKind::SizeofType || a.kind == NodeKind::SizeofExpr)
+        return !any_dependent_name_ref(a) && !fold_template_arg(a, *maps.ti);
+    return std::any_of(a.children.begin(), a.children.end(),
+                       [&](const NodePtr& c) { return c && holds_size_not_known_yet(*c, maps); });
+}
+
 bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
                           bool class_member_reads = true) {
     if (a.kind == NodeKind::TemplateId
@@ -2186,6 +2194,16 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return FoldSpecPick::Spec;
     }
     auto as_written = [&]() -> FoldSpecPick {
+        // `If<(sizeof(B<int>) > 4), T, int>::type` waits for the class `B<int>`: the
+        // fold after the instantiator knows the size.
+        const InstanceRegistry* reg = maps.st->instance_registry();
+        if (reg && !reg->root_ast()
+            && std::any_of(requested.begin(), requested.end(),
+                           [&](const Node* r) { return r && holds_size_not_known_yet(*r, maps); })) {
+            spec_match = SpecMatch{};
+            if (decided) *decided = false;
+            return FoldSpecPick::Undecided;
+        }
         const bool saved = maps.ignore_type_guess;
         maps.ignore_type_guess = true;
         spec_match = SpecMatch{};
