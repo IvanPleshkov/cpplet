@@ -560,7 +560,10 @@ public:
                         || is_kw(prev, KeywordId::Return)
                         // `case bool(3):` — a constant-expression
                         // ([stmt.label]/1), never a declaration.
-                        || is_kw(prev, KeywordId::Case)) {
+                        || is_kw(prev, KeywordId::Case)
+                        // `requires bool(E);`, a nested requirement
+                        // ([expr.prim.req.nested]/1), is one as well.
+                        || is_kw(prev, KeywordId::Requires)) {
                         ok_context = true;
                     }
                 }

@@ -1,0 +1,20 @@
+// [expr.prim.req.nested]/1: `requires bool(E);` in a requires-expression is a condition. The
+// `bool` stood alone, a type before `(E);`, and every type satisfied it.
+template <class T> concept Eight = requires { requires bool(sizeof(T) == 8); };
+template <class T> concept EightAndTrue = requires { requires true; requires bool(sizeof(T) == 8); };
+template <class T> concept Braces = requires (T t) { requires bool{sizeof(t) == 8}; };
+template <class T> concept Either = requires { requires bool(sizeof(T) == 8) || bool(sizeof(T) == 1); };
+template <class T> concept Not = requires (T t) { t; requires !bool(sizeof(T) == 8); };
+template <class T> concept Number = requires { requires int(sizeof(T)) == 8; };
+template <class T> concept Expression = requires { bool(sizeof(T) == 8); };
+
+int main() {
+    if (!Eight<long long> || Eight<int>) return 50;
+    if (!EightAndTrue<long long> || EightAndTrue<int>) return 51;
+    if (!Braces<long long> || Braces<int>) return 52;
+    if (!Either<long long> || !Either<char> || Either<int>) return 53;
+    if (Not<long long> || !Not<int>) return 54;
+    if (!Number<long long> || Number<int>) return 55;
+    if (!Expression<long long> || !Expression<int>) return 56;
+    return 42;
+}
