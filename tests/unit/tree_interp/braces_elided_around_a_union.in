@@ -1,0 +1,54 @@
+// A union is one element of the aggregate that holds it, and a clause without
+// braces of its own initializes its first member ([dcl.init.aggr]/5, /15). The
+// value was stored for the whole union, which was refused.
+union T { int a; float b; };
+template <class X> union Of { X a; char b; };
+struct W { T t; int k = 2; };
+template <class X> struct WOf { Of<X> t; int k = 2; };
+struct Two { T t[2]; int k = 2; };
+struct Pt { int x, y; };
+union Deep { Pt p; int i; };
+struct WDeep { Deep d; int k = 3; };
+union Arr { int a[2]; long l; };
+struct WArr { int f; Arr a; int k = 4; };
+struct Anon { int x; union { int i; float f; }; int y; };
+struct WAnon { Anon a; int k = 5; };
+struct Base { T t; };
+struct Derived : Base { int k = 6; };
+struct Dtor { T t; int k; ~Dtor() {} };
+
+W global{5};
+int take(W w) { return w.t.a * 10 + w.k; }
+W made() { return {7, 8}; }
+
+int main() {
+    W one{5}, both{5, 6}, braced{{3}, 4};
+    if (one.t.a != 5 || one.k != 2 || both.t.a != 5 || both.k != 6 || braced.t.a != 3 || braced.k != 4) return 50;
+    if (global.t.a != 5 || global.k != 2) return 51;
+    WOf<int> of{5};
+    WOf<double> of_double{1.5, 9};
+    if (of.t.a != 5 || of.k != 2 || of_double.t.a != 1.5 || of_double.k != 9) return 52;
+    T array[2]{5, 6};
+    T unbounded[] = {1, 2, 3};
+    if (array[0].a != 5 || array[1].a != 6 || sizeof unbounded != 3 * sizeof(T) || unbounded[2].a != 3) return 53;
+    Two two{5, 6, 7};
+    if (two.t[0].a != 5 || two.t[1].a != 6 || two.k != 7) return 54;
+    WDeep deep{1, 2, 9}, deep_braced{{{4, 5}}, 6};
+    if (deep.d.p.x != 1 || deep.d.p.y != 2 || deep.k != 9 || deep_braced.d.p.y != 5 || deep_braced.k != 6) return 55;
+    WArr arr{1, 2, 3, 9};
+    if (arr.f != 1 || arr.a.a[0] != 2 || arr.a.a[1] != 3 || arr.k != 9) return 56;
+    WAnon anon{1, 2, 3, 9};
+    if (anon.a.x != 1 || anon.a.i != 2 || anon.a.y != 3 || anon.k != 9) return 57;
+    if (take({4, 5}) != 45 || made().t.a != 7 || made().k != 8) return 58;
+    W* p = new W{8, 9};
+    if (p->t.a != 8 || p->k != 9) return 59;
+    delete p;
+    Derived derived{3, 4};
+    if (derived.t.a != 3 || derived.k != 4) return 60;
+    Dtor dtor{3, 4};
+    if (dtor.t.a != 3 || dtor.k != 4) return 61;
+    T t{2};
+    W copied{t, 7};
+    if (copied.t.a != 2 || copied.k != 7) return 62;
+    return 42;
+}

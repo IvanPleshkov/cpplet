@@ -1253,21 +1253,25 @@ IrNodePtr Lowerer::list_whole_object_value(IrNodePtr elem, Class* cls,
 // #2383 — the ELEMENT types of an aggregate class `c` brace elision can
 // walk ([dcl.init.aggr]/2: its direct bases, then its members in declaration
 // order), or false when this normaliser does not model the class: not a
-// stamped aggregate, a virtual base, a union member group, no element at all.
+// stamped aggregate, a virtual base, an anonymous union of a class or an array, no element.
 bool Lowerer::elision_class_elements(Class* c, std::vector<TypePtr>& out) {
     out.clear();
     if (!c || !c->is_aggregate() || !c->virtual_subobjects.empty())
         return false;
+    const bool is_union = c->ast_back && c->ast_back->keyword_id == KeywordId::Union;
     const auto is_base = [&](std::size_t i) { return i < c->field_origin.size() && c->field_origin[i] != c; };
     for (std::size_t i = 0; i < c->fields.size(); ++i)
         if (is_base(i)) out.push_back(c->fields[i].type);
     if (std::find(out.begin(), out.end(), nullptr) != out.end()) return false;
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         if (is_base(i)) continue;
-        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
-            return false;
         if (c->is_element_gap(i)) continue;
         if (!c->fields[i].type) return false;
+        // A union is one element, which the first clause gives to its first member; the
+        // braces of an anonymous one are not those of that member.
+        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0 && !is_union
+            && (c->fields[i].type->kind == TypeKind::Array || c->fields[i].type->kind == TypeKind::Struct))
+            return false;
         out.push_back(c->fields[i].type);
     }
     return !out.empty();
