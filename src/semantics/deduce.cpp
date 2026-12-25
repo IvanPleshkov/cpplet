@@ -7165,8 +7165,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // `try_instantiate_ctor_template` fails — the ctor
             // template never materialises and the default-init path
             // leaves the receiver's pointer field null. CB-130.
-            if (expr.children.empty() || !expr.children[0]) return nullptr;
-            const Node* tgt = expr.children[0].get();
+            // The placement form, `new (p) T`, has the arguments of the
+            // parentheses in front of the type.
+            const std::size_t type_slot = expr.is_pack ? 1 : 0;
+            if (expr.children.size() <= type_slot || !expr.children[type_slot]) return nullptr;
+            const Node* tgt = expr.children[type_slot].get();
             // Array form `new T[N]` carries an `ArrayType(T, N)` slot;
             // the result type per [expr.new]/2 is `T*` (decayed).
             if (tgt->kind == NodeKind::ArrayType

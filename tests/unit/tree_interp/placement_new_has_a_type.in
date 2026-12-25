@@ -1,0 +1,50 @@
+// `new (p) T` has the type `T*` ([expr.new]/9), whatever the parentheses hold.
+// 42 = passed.
+#include <new>
+struct S { int a = 4; };
+template <class T> struct Box { T a = 4; };
+template <class T> struct W { T v; W(T t) : v(t) {} };
+struct Tag {};
+alignas(16) char buf[64];
+void* at = buf;
+void* operator new(decltype(sizeof(0)), void* p, Tag) noexcept { return p; }
+int size(...) { return 0; }
+template <class T> int size(T*) { return sizeof(T); }
+int pick(void*) { return 1; }
+int pick(S*) { return 2; }
+template <class T> auto make(void* p) { return new (p) T; }
+template <class T, class... A> auto make_with(void* p, A... a) { return ::new (p) T(a...); }
+int main() {
+    if (pick(new (at) S) != 2) return 50;
+    if (size(new (at) S) != 4) return 51;
+    if (size(new (at) char(1)) != 1) return 52;
+    auto* a = new (at) S;
+    if (a->a != 4) return 53;
+    auto b = new (static_cast<void*>(buf)) Box<int>();
+    if (b->a != 4) return 54;
+    auto* c = new (std::nothrow) S;
+    if (c->a != 4) return 55;
+    delete c;
+    auto* d = new (at, Tag{}) Box<char>{};
+    if (sizeof(d->a) != 1 || d->a != 4) return 56;
+    auto e = new (at) S*;
+    *e = nullptr;
+    if (sizeof(*e) != sizeof(void*) || *e) return 57;
+    if (sizeof(*new (at) S) != 4 || sizeof(decltype(*new (at) short)) != 2) return 58;
+    const auto* f = ::new (at) const S;
+    if (f->a != 4) return 59;
+    auto* g = new (at) int[3]{1, 2, 3};
+    if (g[2] != 3) return 60;
+    if (make<S>(at)->a + make<Box<int>>(at)->a != 8) return 61;
+    if (make_with<W<int>>(at, 9)->v != 9) return 62;
+    auto l = [](auto* q) { return sizeof(*q); };
+    if (l(new (at) short) != 2) return 63;
+    // The arguments of a class template are deduced in it too.
+    auto* h = new (at) W(7);
+    if (h->v != 7) return 64;
+    auto* i = new (at) W{'c'};
+    if (sizeof(i->v) != 1 || i->v != 'c') return 65;
+    auto* j = new (at) const W(2.5);
+    if (sizeof(j->v) != 8 || j->v != 2.5) return 66;
+    return 42;
+}

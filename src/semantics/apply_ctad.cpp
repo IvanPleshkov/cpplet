@@ -1746,18 +1746,20 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
 // context too ([dcl.type.class.deduct]/1), not just a variable
 // declaration. Both shapes park the callee in child 0 and the argument
 // holder (ArgList for parens, InitList for braces) in child 1, so the
-// same deduction that fills a VarDecl's type slot fills the callee.
+// same deduction that fills a VarDecl's type slot fills the callee; the
+// placement form `new (p) W(7)` has both one further.
 // A new-type-id may carry cv (`new const W(7)`) — a functional cast
 // may not — and the parser then folds a single parenthesised
 // initialiser as a `ParenExpr`, the VarDecl init shape.
 void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
-    if (call.children.size() < 2) return;
-    if (!call.children[0] || !call.children[1]) return;
     const bool is_new = call.kind == NodeKind::NewExpr;
-    NodePtr& slot = is_new ? cv_peeled_type_slot(call.children[0])
-                           : call.children[0];
+    const std::size_t at = is_new && call.is_pack ? 1 : 0;
+    if (call.children.size() < at + 2) return;
+    if (!call.children[at] || !call.children[at + 1]) return;
+    NodePtr& slot = is_new ? cv_peeled_type_slot(call.children[at])
+                           : call.children[at];
     const Node& callee = *slot;
-    const Node* args_holder = call.children[1].get();
+    const Node* args_holder = call.children[at + 1].get();
     bool is_brace = false;
     if (args_holder->kind == NodeKind::InitList) is_brace = true;
     else if (is_new && args_holder->kind != NodeKind::ArgList) {
