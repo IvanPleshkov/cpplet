@@ -17652,7 +17652,7 @@ RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
     // return type's (the pin `operator_call_result_category` reads).
     if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::UnaryOp)
         && e.resolved_decl && e.resolved_decl->kind == DeclKind::Function
-        && e.resolved_decl->name.rfind("operator", 0) == 0
+        && value_category::declares_operator(*e.resolved_decl)
         && !e.resolved_decl->is_template && !e.resolved_decl->is_dependent
         && e.resolved_decl->ast_node) {
         const Node* rt = value_category::decl_return_slot(*e.resolved_decl);

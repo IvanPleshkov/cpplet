@@ -657,6 +657,13 @@ inline bool type_provably_non_reference(const Node* t);
 // #1613 — defined below `is_lvalue_expr_shape`, which it recurses into.
 inline bool decltype_names_lvalue_ref(const Node* slot);
 
+// Does `d` declare an operator function? A specialization of a member template is named with
+// its class: `D::operator[]<int>`.
+inline bool declares_operator(const Declaration& d) {
+    const Declaration& named = d.is_specialization && d.specialization_of ? *d.specialization_of : d;
+    return named.name.rfind("operator", 0) == 0;
+}
+
 inline OpCallCategory operator_call_result_category(const Node& e) {
     switch (e.kind) {
         case NodeKind::UnaryOp:
@@ -674,7 +681,7 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
     }
     // Only an `operatorX` pin describes THIS expression's result; any
     // other pin on an operator node is something else's bookkeeping.
-    if (d->name.rfind("operator", 0) != 0) return OpCallCategory::Builtin;
+    if (!declares_operator(*d)) return OpCallCategory::Builtin;
     return return_type_category(decl_return_slot(*d));
 }
 

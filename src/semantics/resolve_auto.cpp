@@ -235,8 +235,7 @@ value_category::OpCallCategory operator_expr_category(
     const C pinned = value_category::operator_call_result_category(e);
     if (pinned != C::Builtin) return pinned;
     const Declaration* d = e.resolved_decl;
-    if (d && d->kind == DeclKind::Function
-        && d->name.rfind("operator", 0) == 0) {
+    if (d && d->kind == DeclKind::Function && value_category::declares_operator(*d)) {
         return C::PRValue;
     }
     if (e.children.empty() || !e.children[0]) return C::Builtin;
