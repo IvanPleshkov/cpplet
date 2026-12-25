@@ -1046,6 +1046,8 @@ struct TargetMaps {
     mutable int alias_target_depth = 0;
     // The ArgList `rewrite` visits next, when only the values in it are read.
     mutable const Node* read_for_value = nullptr;
+    // The ArgList of the call around it takes no reference.
+    mutable const Node* value_args = nullptr;
     // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
     // whose fold is running: a pick's argument evaluation continues the
     // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
@@ -6781,6 +6783,7 @@ const Declaration* declare_var_template_object(
     // ([basic.start.dynamic]/1): the first-read route of an `inline`
     // variable, which is also what makes every TU's `vt<int>` one.
     d->is_inline = !written_out || has_modifier(spec_tdecl, KeywordId::Inline);
+    d->is_constexpr = has_constexpr_modifier(wrapper);
     vd->children[1]->resolved_decl = d;
     // Its initialiser may use other variable templates; declared first,
     // so a cycle (`a<T> = b<T>`, `b<T> = a<T>`) finds this object.
@@ -6802,6 +6805,7 @@ const Declaration* declare_var_template_object(
         mods->children.push_back(std::move(kw));
     };
     if (d->is_inline) add_kw(KeywordId::Inline);
+    if (d->is_constexpr) add_kw(KeywordId::Constexpr);
     if (has_thread_local_modifier(wrapper)) add_kw(KeywordId::ThreadLocal);
     mods->children.push_back(std::move(vd));
     const Node& declaration = *mods;
@@ -6839,14 +6843,16 @@ bool is_addressed_template(const Node& tid, const SymbolTable& st) {
     return st.addressed_variable_template_names.count(template_id_name(tid)) != 0;
 }
 
-// Is it, or may it be: an argument of a call, the object of a member access and
-// what a function returns can end up behind a reference. Those keep the value
-// unless the program takes the address of a specialisation of that template
-// somewhere, when both must be one object (`ad(v<int>) == &v<int>`).
-bool use_needs_object(const Node& n, const Node& c, const SymbolTable* st) {
+// Is it, or may it be? `keeps_objects`: the answer of the function of that name for
+// this place. The object of a member access and what a function returns keep the
+// value unless the program takes the address of a specialisation of that template
+// somewhere, when both must be one object.
+bool use_needs_object(const Node& n, const Node& c, const TargetMaps& maps, bool keeps_objects) {
     if (takes_address_of(n, c)) return true;
-    return c.kind == NodeKind::TemplateId && st
-        && (n.kind == NodeKind::ArgList || n.kind == NodeKind::InitList
+    const SymbolTable* const st = maps.st;
+    if (c.kind != NodeKind::TemplateId || !st) return false;
+    if (keeps_objects && n.kind != NodeKind::SizeofType && maps.value_args != &n) return true;
+    return (n.kind == NodeKind::ArgList || n.kind == NodeKind::InitList
             || n.kind == NodeKind::ReturnStmt
             || (n.kind == NodeKind::MemberAccess && n.children[0].get() == &c))
         && is_addressed_template(c, *st);
@@ -7497,6 +7503,69 @@ bool takes_scalar_values(const Node& call) {
     return false;
 }
 
+bool takes_only_values(const Node& call) {
+    return casts_to_scalar(call) || takes_scalar_values(call);
+}
+
+// Is `type` a class, whose constructors may tell an lvalue from a value? `deduced`:
+// or a class template, whose arguments the initialiser gives.
+bool names_class(const Node* type, bool deduced) {
+    for (int hop = 0; type && hop < 8; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        const bool with_arguments = type->kind == NodeKind::TemplateId;
+        if (with_arguments && !type->children.empty() && type->children[0])
+            type = type->children[0].get();
+        const Declaration* d = type->resolved_decl;
+        if (!d && type->kind == NodeKind::QualifiedName && !type->children.empty() && type->children.back())
+            d = type->children.back()->resolved_decl;
+        if (d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl)
+            return deduced || with_arguments || !d->is_template;
+        type = value_category::alias_hop_through_pin(type);
+    }
+    return false;
+}
+
+// Is what child `i` of `n` names an object there, not its value only? A call
+// takes its arguments as they are until its function is known, and so does the
+// initialisation of a class object; a reference binds to one. `outer`: the answer
+// for `n`, which goes for the operands of `( )`, `?:` and `,` and for the
+// elements of a list.
+bool keeps_objects(const Node& n, std::size_t i, bool outer) {
+    switch (n.kind) {
+    case NodeKind::ArgList: return true;
+    // #2863: `sizeof(L<int>::n)` is parsed as a type-id that names, once
+    // resolved, the static member: an expression whose TYPE is the answer
+    // ([expr.sizeof]/1), which the initializer does not have.
+    case NodeKind::SizeofType: return true;
+    case NodeKind::TemplateArgList:
+    case NodeKind::StaticAssertDecl:
+    case NodeKind::RequiresClause:
+    case NodeKind::ArrayType: return false;
+    case NodeKind::UnaryOp: return outer || n.punct_id == PunctuatorId::Amp;
+    case NodeKind::BinaryOp: return outer && n.punct_id == PunctuatorId::Comma;
+    case NodeKind::NamedCast:
+    case NodeKind::CastExpr:
+    case NodeKind::FuncDef:
+    case NodeKind::FuncDecl:
+        return !n.children.empty() && preserves_object_type(n.children[0].get());
+    // The body of a function that returns a reference: not its conditions.
+    case NodeKind::IfStmt:
+    case NodeKind::WhileStmt:
+    case NodeKind::SwitchStmt: return outer && i > 0;
+    case NodeKind::ForStmt:
+    case NodeKind::DoStmt: return outer && i != 1;
+    case NodeKind::VarDecl:
+        return i != 2 ? outer
+            : preserves_object_type(n.children[0].get())
+                || (n.children[2] && names_class(n.children[0].get(),
+                                                 ast_helpers::peel_parens(n.children[2].get())->kind == NodeKind::TemplateId));
+    case NodeKind::CallExpr:
+        return outer || (i == 1 && n.children[1] && n.children[1]->kind == NodeKind::InitList
+                         && names_class(n.children[0].get(), false));
+    default: return outer;
+    }
+}
+
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
               const std::string& ns_prefix = std::string(),
               bool preserve_objects) {
@@ -7562,26 +7631,10 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     // until overload resolution determines each parameter's binding.
     // `P(Id<char>::v)` with an enumeration `P` is a cast and wants the value;
     // so does `f(Id<char>::v)` with `f(int)`.
-    if (n.kind == NodeKind::ArgList) preserve_objects = maps.read_for_value != &n;
+    const bool values_only = maps.read_for_value == &n;
     maps.read_for_value = nullptr;
-    if (n.kind == NodeKind::TemplateArgList
-        || n.kind == NodeKind::StaticAssertDecl
-        || n.kind == NodeKind::RequiresClause
-        || n.kind == NodeKind::ArrayType) preserve_objects = false;
-    if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp)
-        preserve_objects = true;
-    // #2863: `sizeof(L<int>::n)` is parsed as a type-id that names, once
-    // resolved, the static member — an expression whose TYPE is the
-    // answer ([expr.sizeof]/1). Folding it to its initializer left
-    // `SizeofType` holding a value it cannot type.
-    if (n.kind == NodeKind::SizeofType) preserve_objects = true;
-    if (n.kind == NodeKind::BinaryOp && n.punct_id != PunctuatorId::Comma)
-        preserve_objects = false;
-    if ((n.kind == NodeKind::NamedCast || n.kind == NodeKind::CastExpr)
-        && !n.children.empty())
-        preserve_objects = preserves_object_type(n.children[0].get());
     for (std::size_t i = 0; i < n.children.size(); ++i) {
-        bool child_preserve_objects = preserve_objects;
+        const bool child_preserve_objects = !values_only && keeps_objects(n, i, preserve_objects);
         // Each argument of a list is a template-argument slot, and so
         // is a non-type parameter's default: it is an argument of every
         // use that omits it.
@@ -7600,14 +7653,6 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             maps.template_arg_slot = true;
             maps.template_arg_converted = true;
         }
-        // The return type is visited first and can itself be an alias
-        // template. Read its rewritten shape before visiting the body.
-        if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl)
-            child_preserve_objects = !n.children.empty()
-                && preserves_object_type(n.children[0].get());
-        if (n.kind == NodeKind::VarDecl && i == 2)
-            child_preserve_objects = !n.children.empty()
-                && preserves_object_type(n.children[0].get());
         // The body of a `UsingAliasDecl` is the alias's *definition* —
         // `type_aliases` stores it by pointer so use-site folds can
         // peel through the alias name. Don't REPLACE the slot
@@ -7750,7 +7795,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         const bool named_for_type = maps.decltype_operand && n.children[i]
             && pinned_var_template_of(*n.children[i]);
         if (n.children[i] && !named_for_type
-            && !use_needs_object(n, *n.children[i], maps.st)) {
+            && !use_needs_object(n, *n.children[i], maps, child_preserve_objects)) {
             slot_key = slot_fold_key(
                 *n.children[i], maps, child_prefix, child_preserve_objects,
                 i == 0 && (n.kind == NodeKind::SizeofType
@@ -7825,7 +7870,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     ++maps.bound_cuts;
                 } else if (auto inlined =
                         try_inline_var_template(*child, maps, child_prefix,
-                                                use_needs_object(n, *child, maps.st))) {
+                                                use_needs_object(n, *child, maps, child_preserve_objects))) {
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -7918,6 +7963,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             maps.next_arg_params = template_param_list_of(n);
         }
         if (n.children[i]) {
+            if (n.kind == NodeKind::CallExpr && i == 1 && takes_only_values(n))
+                maps.value_args = n.children[i].get();
             if (n.kind == NodeKind::CallExpr && i == 1
                 && (casts_to_scalar(n) || (maps.template_arg_depth > 0 && takes_scalar_values(n))))
                 maps.read_for_value = n.children[i].get();
@@ -8787,9 +8834,12 @@ bool mentions_instance_var_template(const Node& n) {
     return false;
 }
 
-void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
-    for (auto& c : n.children) {
+void rewrite_object_var_templates(Node& n, const TargetMaps& maps, bool outer_keeps_objects = false) {
+    if (n.kind == NodeKind::CallExpr && takes_only_values(n)) maps.value_args = n.children[1].get();
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        NodePtr& c = n.children[i];
         if (!c) continue;
+        const bool objects = keeps_objects(n, i, outer_keeps_objects);
         // `decltype` observes the declared type, not an object (#2357);
         // a specialisation's own declarator is its pattern.
         if (c->kind == NodeKind::DecltypeExpr) continue;
@@ -8797,7 +8847,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
             && c.get() == n.children[1].get()) {
             continue;
         }
-        const bool address = use_needs_object(n, *c, maps.st);
+        const bool address = use_needs_object(n, *c, maps, objects);
         if (c->kind == NodeKind::TemplateId && !address && !object_var_template_of(*c, maps.st)
             && (names_var_template_left_by_pattern(*c)
                 || maps.collected->spread_member_specializations.count(
@@ -8838,7 +8888,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
                 }
             }
         }
-        rewrite_object_var_templates(*c, maps);
+        rewrite_object_var_templates(*c, maps, objects);
     }
 }
 

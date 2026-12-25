@@ -1,0 +1,78 @@
+// A specialization of a `constexpr` variable template names a `const` variable:
+// as an argument it is an lvalue ([expr.prim.id.unqual]/3), not its value.
+template<class A, class B> constexpr int same = 0;
+template<class A> constexpr int same<A, A> = 1;
+template<class T> constexpr T value = T(3);
+template<class T> T variable = T(4);
+struct Point { int x, y; constexpr Point(int a, int b) : x(a), y(b) {} };
+template<int N> constexpr Point point{N, N + 1};
+template<class T> struct Tag {};
+template<class T> constexpr Tag<T> tag{};
+struct S { template<class T> static constexpr int member = 7; };
+template<class T> struct C { template<class U> static constexpr int member = sizeof(U); };
+
+template<class T> int kind(T&&) {
+    return same<T, int> * 1 + same<T, int&> * 2 + same<T, const int&> * 3;
+}
+int which(const int&) { return 2; }
+int which(int&&) { return 3; }
+int which(const Point&) { return 4; }
+int which(Point&&) { return 5; }
+const int* address(const int& r) { return &r; }
+template<class T> int tagged(const Tag<T>&) { return 1; }
+template<class T> int tagged(Tag<T>&&) { return 2; }
+template<class T> int by_value(Tag<T>) { return sizeof(T); }
+struct Taker {
+    int how;
+    Taker(const int&) : how(2) {}
+    Taker(int&&) : how(3) {}
+    int take(const int&) { return 2; }
+    int take(int&&) { return 3; }
+};
+struct Derived : Taker { Derived() : Taker(value<int>) {} };
+struct Holder { Taker a{value<int>}; Taker b; Holder() : b(value<int>) {} };
+template<class T> struct Deduced {
+    int how;
+    Deduced(const T&) : how(2) {}
+    Deduced(T&&) : how(3) {}
+};
+template<class T> struct Traits { static constexpr int k = 3; };
+constexpr int plus(int a, const int& b) { return a + b; }
+template<int N> struct Constant { static constexpr int v = N; };
+
+template<class T> int in_template() {
+    auto l = [](auto&& a) { return same<decltype(a), const int&> * 2 + same<decltype((a)), int&>; };
+    return l(value<T>) * 1000 + kind(value<T>) * 100 + which(value<T>) * 10 + kind(S::member<T>);
+}
+
+int main() {
+    if (kind(value<int>) != 3 || kind(variable<int>) != 2) return 50;
+    if (kind(S::member<int>) != 3 || kind(C<int>::member<long>) != 3) return 51;
+    if (which(value<int>) != 2 || which(same<int, long>) != 2 || which(S::member<char>) != 2) return 52;
+    if (which(point<1>) != 4) return 53;
+    if (address(value<int>) != &value<int> || address(value<int>) != address(value<int>)) return 54;
+    if (tagged(tag<int>) != 1 || by_value(tag<char>) != 1) return 55;
+    Taker t(value<int>);
+    if (t.how != 2 || t.take(value<int>) != 2 || Taker(value<int>).how != 2) return 56;
+    if (in_template<int>() != 2323) return 57;
+    // Its value is a constant all the same.
+    static_assert(plus(1, value<int>) == 4);
+    int array[plus(value<int>, value<int>)];
+    if (sizeof(array) != 6 * sizeof(int) || Constant<plus(2, value<int>)>::v != 5) return 58;
+    if constexpr (plus(value<int>, 1) != 4) return 59;
+    if (int(value<int>) != 3 || kind(int(value<int>)) != 1 || kind(+value<int>) != 1) return 60;
+    if (plus(point<4>.x, point<4>.y) != 9) return 61;
+    // So is the initialiser of a class object, and a part of an argument.
+    Taker list{value<int>}, copied = value<int>;
+    if (list.how != 2 || copied.how != 2 || Taker{value<int>}.how != 2) return 62;
+    if (Derived().how != 2 || Holder().a.how != 2 || Holder().b.how != 2) return 63;
+    Taker* made = new Taker(value<int>);
+    Deduced deduced(value<int>);
+    if (made->how != 2 || deduced.how != 2) return 64;
+    delete made;
+    if (which((value<int>)) != 2 || which(t.how ? value<int> : value<char>) != 3) return 65;
+    if (which(t.how ? value<int> : same<int, long>) != 2 || which((t.how, value<int>)) != 2) return 66;
+    Taker member(Traits<int>::k), braced{Traits<int>::k};
+    if (member.how != 2 || braced.how != 2 || Taker{Traits<char>::k}.how != 2) return 67;
+    return 42;
+}
