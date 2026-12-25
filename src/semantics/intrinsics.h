@@ -148,8 +148,9 @@ bool in_final_fold();
 
 // Is the destructor of `type` accessible from everywhere and not deleted ([class.dtor]), and,
 // with `nothrow`, known not to throw? True for a scalar; null where the class is not known yet.
+// `waits` is set when a base or a member is not known yet, which then counts as one that is.
 std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,
-                                        bool nothrow);
+                                        bool nothrow, bool* waits = nullptr);
 
 // Shared public, unambiguous derived-to-base conversion proof.
 bool derived_to_base_convertible(const Declaration* derived,

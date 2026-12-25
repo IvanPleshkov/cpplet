@@ -1,0 +1,35 @@
+// #2838 — `noexcept(x.~D())` where a base or a member of `D` is an instance of a class template:
+// the destructor of `D` throws what that of the instance does ([except.spec]/8).
+template <class T> T dv() noexcept;
+template <class T> struct Bi { T t; };
+template <class> struct D0 { ~D0() noexcept(false); };
+template <class> struct F0 { ~F0(); };
+struct D1 : Bi<D0<int>> { D1(); };
+struct D2 { Bi<D0<int>> m; };
+struct D3 : Bi<F0<int>> {};
+struct D4 : D0<char> {};
+struct D5 { D0<long> d; };
+struct D6 : F0<long> {};
+struct D7 { D7(); ~D7() = default; Bi<D0<short>> b; };
+struct D8 { ~D8() noexcept; Bi<D0<short>> b; };
+template <class T> int of() { return noexcept(dv<T&>().~T()); }
+template <class T> constexpr int v = noexcept(dv<T&>().~T());
+template <bool B> struct W { static constexpr int v = B; };
+
+int main() {
+    if (noexcept(dv<D1>().~D1()) || noexcept(dv<D1&>().~D1())) return 50;
+    if (noexcept(dv<D2&>().~D2())) return 51;
+    if (!noexcept(dv<D3&>().~D3())) return 52;
+    if (noexcept(dv<D4&>().~D4())) return 53;
+    if (noexcept(dv<D5&>().~D5())) return 54;
+    if (!noexcept(dv<D6&>().~D6())) return 55;
+    if (noexcept(dv<D7&>().~D7())) return 56;
+    if (!noexcept(dv<D8&>().~D8())) return 57;
+    if (noexcept(dv<Bi<D0<int>>&>().~Bi())) return 58;
+    if (of<D1>() || of<D2>() || !of<D3>() || of<D5>() || !of<D6>()) return 59;
+    if (v<D1> || v<D4> || !v<D6> || v<D7> || !v<D8>) return 60;
+    static_assert(!noexcept(dv<D1&>().~D1()) && noexcept(dv<D3&>().~D3()));
+    if (W<noexcept(dv<D1&>().~D1())>::v || !W<noexcept(dv<D3&>().~D3())>::v) return 61;
+    if constexpr (noexcept(dv<D1&>().~D1())) return 62;
+    return 42;
+}

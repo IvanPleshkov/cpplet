@@ -286,6 +286,8 @@ const Declaration* resolve_type_name(const Node& name,
 // ADL), and a pin that has not come by then never will — that pass
 // answers as the fold did before this decline existed.
 thread_local bool t_final_fold = false;
+// Where `destructor_callable` notes that a class is not known yet.
+thread_local bool* t_destructor_waits = nullptr;
 
 struct FinalFoldScope {
     bool saved;
@@ -1805,7 +1807,13 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         }
         break;
     }
-    for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
+    const std::vector<const Declaration*> bases = concrete_member_bases(cls, st, st.instance_registry());
+    if (t_destructor_waits)
+        for (const auto& specifiers : cls->ast_node->children)
+            if (specifiers && specifiers->kind == NodeKind::BaseSpecList && specifiers->children.size() != bases.size())
+                *t_destructor_waits = true;
+    for (const Declaration* base : bases) {
+        if (t_destructor_waits && base && (base->is_template || base->template_decl_node)) *t_destructor_waits = true;
         if (!base || base == cls || !class_body_of(base)) continue;
         const auto answer = class_nothrow_destructible(base, st, depth + 1,
                                                        KeywordId::Protected, nothrow);
@@ -1835,11 +1843,15 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
     // and so does the trait's own argument once the pipeline's LAST
     // fold has come (an instance not materialised by then never is);
     // before it, the question waits for a later fold.
-    const auto unknown = [subobject]() -> std::optional<bool> {
+    const Node* t = &type;
+    const auto unknown = [&]() -> std::optional<bool> {
+        if (t_destructor_waits) {
+            *t_destructor_waits = true;
+            if (t && t->kind == NodeKind::TemplateId) (void)request_class_instance(*t, st);
+        }
         if (subobject || t_final_fold) return true;
         return std::nullopt;
     };
-    const Node* t = &type;
     for (int hops = 0; t && hops < 32; ++hops) {
         t = peel_type_alias_chain(t, st, scope, st.instance_registry());
         if (t) t = peel_type_alias_global(t);
@@ -2639,8 +2651,12 @@ bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sc
 }
 
 std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,
-                                        bool nothrow) {
-    return type_nothrow_destructible(type, st, scope, 0, false, nothrow);
+                                        bool nothrow, bool* waits) {
+    bool* const outer = t_destructor_waits;
+    t_destructor_waits = waits;
+    const std::optional<bool> answer = type_nothrow_destructible(type, st, scope, 0, false, nothrow);
+    t_destructor_waits = outer;
+    return answer;
 }
 
 bool base_provably_ambiguous(const Declaration* derived,

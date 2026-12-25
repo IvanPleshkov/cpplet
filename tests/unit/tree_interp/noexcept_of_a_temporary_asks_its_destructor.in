@@ -1,0 +1,54 @@
+// [except.spec]/6, /8: `noexcept(D())` creates and destroys an object. Its implicit destructor
+// throws what those of its bases and members do, whatever the constructor promises; the members
+// may be instances of class templates that nothing else has asked for.
+struct Dt { ~Dt() noexcept(false); };
+template <class T> struct Box { T t; };
+struct A { A() noexcept; Dt m; };
+struct B { B(int) noexcept; Dt m; };
+struct C : Box<Dt> { C() noexcept; };
+struct D { D() noexcept; Box<Dt> m; };
+struct E { E() noexcept; Box<int> m; };
+struct F { using U = Dt; F() noexcept; U m[2]; };
+struct G { G() noexcept; static Dt s; Dt* p; };
+struct H { H() noexcept; Dt& m; };
+struct I { I() noexcept; ~I(); Dt m; };
+struct J { J() noexcept; ~J() noexcept; Dt m; };
+template <class T> struct K { K() noexcept; ~K() noexcept(sizeof(T) == 1); };
+struct Quiet { Quiet() = default; };
+template <class T> struct Con { Con() noexcept(noexcept(Quiet())); using U = Dt; U m; };
+template <class T> struct Dir { Dir() noexcept; T m; };
+
+A a() noexcept;
+B b() noexcept;
+const D& ref() noexcept;
+Box<Dt> loud() noexcept;
+Box<int> quiet() noexcept;
+K<int> k() noexcept;
+K<char> kc() noexcept;
+void take(D) noexcept;
+void look(const E&) noexcept;
+
+template <class T> int of() {
+    return noexcept(D()) + 2 * noexcept(E()) + 4 * noexcept(Box<T>{}) + 8 * noexcept(K<T>());
+}
+constexpr bool at_a = noexcept(A()), at_d = noexcept(D()), at_e = noexcept(E());
+template <bool V> struct Is { static constexpr bool v = V; };
+struct Q { void h() noexcept(noexcept(D())); void i() noexcept(noexcept(E())); };
+
+int main() {
+    if (noexcept(A()) || noexcept(A{}) || noexcept(B(1)) || noexcept(B{1})) return 50;
+    if (noexcept(C()) || noexcept(D()) || !noexcept(E()) || noexcept(F())) return 51;
+    if (!noexcept(G()) || noexcept(I()) || !noexcept(J())) return 52;
+    if (noexcept(K<int>()) || !noexcept(K<char>())) return 53;
+    if (noexcept(Con<int>{}) || noexcept(Con<int>())) return 54;
+    if (noexcept(Dir<Dt>{}) || !noexcept(Dir<char>()) || noexcept(Dir<Dt>())) return 55;
+    if (noexcept(a()) || noexcept(b()) || noexcept(loud()) || !noexcept(quiet())) return 56;
+    if (noexcept(k()) || !noexcept(kc()) || !noexcept(ref())) return 57;
+    if (of<Dt>() != 2 + 8 || of<char>() != 2 + 4 + 8) return 58;
+    if (at_a || at_d || !at_e) return 59;
+    if (noexcept(take(D())) || !noexcept(look(E())) || noexcept(a().m)) return 60;
+    if (Is<noexcept(D())>::v || !Is<noexcept(E())>::v) return 61;
+    Q q;
+    if (noexcept(q.h()) || !noexcept(q.i())) return 62;
+    return 42;
+}

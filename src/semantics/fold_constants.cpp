@@ -3978,6 +3978,11 @@ public:
         return implicit_default_.count(std::string(name)) != 0;
     }
 
+    // Is this the name of a class whose bases and members say what its implicit destructor throws?
+    bool names_class_with_subobjects(std::string_view name) const {
+        return subobjects_.count(std::string(name)) != 0;
+    }
+
     // Every destructor of a class spelled `class_name`, or null.
     const std::vector<IndexedDecl>* destructors(std::string_view class_name) const {
         auto it = by_destructor_.find(std::string(class_name));
@@ -4052,6 +4057,17 @@ private:
                         && !fn->is_defaulted && arity_admits(*fn, 0);
                 });
                 if (!written) implicit_default_.insert(std::string(n.children[0]->text));
+                const auto member = [](const NodePtr& m) {
+                    const Node* d = m.get();
+                    while (d && d->kind == NodeKind::DeclModifierList)
+                        d = d->children.empty() ? nullptr : d->children.back().get();
+                    return d && d->kind == NodeKind::VarDecl && !d->children.empty() && d->children[0]
+                        && d->children[0]->kind != NodeKind::BuiltinType && d->children[0]->kind != NodeKind::PointerType;
+                };
+                if (std::any_of(body->children.begin(), body->children.end(), member)
+                    || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+                           return c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList); }))
+                    subobjects_.insert(std::string(n.children[0]->text));
             }
         }
         if (is_named_function_decl(n.kind)) {
@@ -4210,7 +4226,7 @@ private:
     std::unordered_map<const Node*, const Scope*> homes_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
     std::unordered_set<std::string> variable_names_;
-    std::unordered_set<std::string> implicit_default_;
+    std::unordered_set<std::string> implicit_default_, subobjects_;
     std::unordered_set<std::string> function_alias_names_;   // #3026
 };
 
@@ -4471,6 +4487,14 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     if (!value && settle && later && holds_type_trait(*condition)) *later = true;
     return value;
 }
+
+// Whether the noexcept operators are folded once more after the present fold.
+bool g_a_later_fold_answers = false;
+struct ALaterFoldAnswers {
+    const bool saved = g_a_later_fold_answers;
+    explicit ALaterFoldAnswers(bool answers) { g_a_later_fold_answers = answers; }
+    ~ALaterFoldAnswers() { g_a_later_fold_answers = saved; }
+};
 
 // What evaluating an operand may do, as far as the index can tell.
 // `Later`: the instance of a class template says, which a later fold will find.
@@ -4851,9 +4875,12 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     if (callee.kind == NodeKind::MemberAccess && callee.is_destructor_name) {
         if (!st) return Throws::Undecided;
         const NodePtr type = destroyed_type(callee, *st, scope);
-        const std::optional<bool> nothrow = type ? destructor_callable(*type, *st, scope, true) : std::nullopt;
-        if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
-        return settle ? Throws::No : Throws::Undecided;
+        // For the instance of a class template that is a base or a member, or the class itself.
+        bool waits = false;
+        const std::optional<bool> nothrow = type ? destructor_callable(*type, *st, scope, true, &waits) : std::nullopt;
+        if (nothrow == false) return Throws::Yes;
+        if ((waits || !nothrow) && type && g_a_later_fold_answers) return settle ? Throws::Later : Throws::Undecided;
+        return nothrow || settle ? Throws::No : Throws::Undecided;
     }
     if (name.empty()) return Throws::No;
     // `T(x)`: the constructor that the arguments select. That of `T()` may be implicit, or
@@ -5052,19 +5079,30 @@ Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& ind
     if (name.empty()) return Throws::No;
     // Two classes may have the name; the type of the call says which one is meant.
     const NodePtr type = st ? infer_unevaluated_type(call, *st, scope) : nullptr;
-    if (type && class_instance_for_type(*type, *st, scope, st->instance_registry())) {
-        const std::optional<bool> nothrow = destructor_callable(*type, *st, scope, /*nothrow=*/true);
-        if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
+    if (type && type->kind != NodeKind::ReferenceType && !tree_has_dependent_name_ref(*type)) {
+        bool waits = false;   // for the instance of a class template: this one, a base or a member
+        std::optional<bool> nothrow;
+        if (class_instance_for_type(*type, *st, scope, st->instance_registry())) {
+            nothrow = destructor_callable(*type, *st, scope, /*nothrow=*/true, &waits);
+        } else if (g_a_later_fold_answers) {
+            const Node* const named = peel_type_alias_chain(type.get(), *st, scope, st->instance_registry());
+            waits = named && named->kind == NodeKind::TemplateId && request_class_instance(*named, *st);
+        }
+        if (nothrow == false) return Throws::Yes;
+        if (waits && g_a_later_fold_answers) return settle ? Throws::Later : Throws::Undecided;
+        if (nothrow) return Throws::No;
     }
     // With what names the class, and where.
     struct Destroyed { std::string_view name; const Node* written; const Scope* scope; };
     std::vector<Destroyed> classes;
+    if (!st && index.names_class_with_subobjects(name)) return Throws::Undecided;
     if (index.destructors(name)) classes.push_back({name, call.children[0].get(), scope});
     if (const auto* decls = index.lookup(name)) {
         const std::optional<std::size_t> nargs = call_arg_count(call);
         for (const IndexedDecl& d : *decls) {
             if (nargs && !arity_admits(*d.fn, *nargs)) continue;
             const std::string_view r = returned_class_name(*d.fn);
+            if (!st && index.names_class_with_subobjects(r)) return Throws::Undecided;
             if (!r.empty() && index.destructors(r)) classes.push_back({r, d.fn->children[0].get(), d.scope});
         }
     }
@@ -5433,6 +5471,7 @@ bool decide_specs(const std::vector<std::pair<Node*, const Scope*>>& specs,
 // own condition). `settle` (pass 2) then folds what is left.
 void run_noexcept_folds(Node& root, const target::TargetInfo& ti,
                         SymbolTable* st, bool settle) {
+    const ALaterFoldAnswers later(settle);
     std::vector<std::pair<Node*, const Scope*>> specs;
     collect_undecided_specs(root, st, st ? &st->root() : nullptr, specs);
     // Bounded: a round that decides no condition and folds no operator
@@ -6617,6 +6656,7 @@ void evaluate_if_constexpr_with_instances(Node& root,
                                           SymbolTable& st, bool final_pass) {
     const bool saved = g_if_constexpr_final;
     g_if_constexpr_final = final_pass;
+    const ALaterFoldAnswers later(!final_pass);
     fold_noexcept_operator_in_instances(registry, st, registry.entries().size(), &root);
     DiscardedStatements discarded(st);
     evaluate_if_constexpr(root, st);
