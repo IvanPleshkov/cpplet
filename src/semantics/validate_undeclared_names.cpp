@@ -743,6 +743,93 @@ struct Checker {
     }
 };
 
+// The walk above enters no template. A name written in a template, a concept or a
+// requires-expression is looked up where it stands, whatever the arguments are
+// ([temp.res.general]/1), except the name in a call with arguments, which a later lookup by
+// the arguments may find. Reported when nothing in the translation unit declares it.
+struct TemplateNames {
+    const Checker& names;
+    const Node& root;
+    // Names in no table: the parameters of a requires-expression, of the type of a function and
+    // of a template template parameter, the variable of a `template for`.
+    std::unordered_set<std::string_view> unlisted;
+    bool unlisted_read = false;
+
+    void walk(const Node& n, bool in_template) {
+        switch (n.kind) {
+            case NodeKind::TemplateDecl: case NodeKind::ConceptDecl: case NodeKind::RequiresExpr:
+                in_template = true;
+                break;
+            case NodeKind::AttributeList: case NodeKind::GotoStmt: case NodeKind::AsmStmt:
+                return;
+            default: break;
+        }
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            const Node* const c = n.children[i].get();
+            if (!c) continue;
+            walk(*c, in_template);
+            if (!in_template) continue;
+            if (c->kind == NodeKind::NameRef) {
+                if (is_use(n, i)) report(*c, "use of undeclared identifier '");
+            } else if (c->kind == NodeKind::TemplateId && !c->children.empty() && c->children[0]
+                       && c->children[0]->kind == NodeKind::NameRef && !is_member(n, i) && !is_called(n, i)) {
+                report(*c->children[0], "no template named '");
+            }
+        }
+    }
+
+private:
+    // `m` in `x.m`, `C::m`.
+    static bool is_member(const Node& parent, std::size_t i) {
+        return i > 0 && (parent.kind == NodeKind::MemberAccess || parent.kind == NodeKind::QualifiedName);
+    }
+    static bool is_called(const Node& parent, std::size_t i) {
+        return i == 0 && parent.kind == NodeKind::CallExpr && parent.children.size() > 1 && parent.children[1]
+            && parent.children[1]->kind != NodeKind::InitList && !parent.children[1]->children.empty();
+    }
+    static bool is_use(const Node& parent, std::size_t i) {
+        switch (parent.kind) {
+            case NodeKind::BinaryOp:   // `f<T>(x)` of an unknown `f` is read as two comparisons
+                return i != 0 || parent.punct_id != PunctuatorId::Less;
+            case NodeKind::ParenExpr: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp:
+            case NodeKind::SubscriptExpr: case NodeKind::TernaryExpr: case NodeKind::CommaExpr: case NodeKind::ArgList:
+            case NodeKind::InitList: case NodeKind::SizeofExpr: case NodeKind::NoexceptExpr: case NodeKind::ThrowExpr:
+            case NodeKind::DeleteExpr: case NodeKind::CastExpr: case NodeKind::ExprStmt: case NodeKind::ReturnStmt:
+            case NodeKind::TemplateArgList: case NodeKind::PointerType: case NodeKind::ReferenceType:
+            case NodeKind::QualifiedType: case NodeKind::RequiresClause:
+                return true;
+            case NodeKind::VarDecl: case NodeKind::FieldDecl: case NodeKind::ParamDecl:
+            case NodeKind::MemberAccess: case NodeKind::QualifiedName:
+            case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::NamedCast: case NodeKind::NewExpr:
+                return i == 0;
+            case NodeKind::TemplateNonTypeParam: return i != 1;
+            case NodeKind::UsingAliasDecl: return i == 1;
+            case NodeKind::CallExpr: return !is_called(parent, i);
+            default: return false;
+        }
+    }
+    void read_unlisted(const Node& n) {
+        std::size_t name = n.children.size();
+        switch (n.kind) {
+            case NodeKind::TemplateTypeParam: name = 0; break;
+            case NodeKind::ParamDecl: case NodeKind::TemplateNonTypeParam: case NodeKind::TemplateForStmt: name = 1; break;
+            default: break;
+        }
+        if (name < n.children.size() && n.children[name]) unlisted.insert(n.children[name]->text);
+        for (const NodePtr& c : n.children)
+            if (c) read_unlisted(*c);
+    }
+    void report(const Node& name, const char* what) {
+        if (name.text.empty() || (name.text.size() >= 2 && name.text[0] == '_' && name.text[1] == '_')
+            || names.all_names.count(name.text) != 0) return;
+        if (!unlisted_read) read_unlisted(root);
+        unlisted_read = true;
+        if (!unlisted.insert(name.text).second) return;   // each once
+        if (names.diag.has_error_at(names.loc_of(name))) return;   // in a lambda: the walk above
+        names.diag.error(names.loc_of(name), what + std::string(name.text) + "'");
+    }
+};
+
 }  // namespace
 
 void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
@@ -753,6 +840,7 @@ void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
     }
     Scope* s = ck.scope_in(root, &st.root());
     ck.decl_children(root, s, /*in_class=*/false);
+    TemplateNames{ck, root, {}}.walk(root, /*in_template=*/false);
 }
 
 void validate_dependent_base_names(SymbolTable& st, Diagnostics& diag, Node& root) {

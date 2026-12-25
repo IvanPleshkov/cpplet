@@ -9,6 +9,8 @@
 #include "utility"
 #include "type_traits"
 
+namespace std { template<class T, size_t N> struct array; }   // of adjacent_view
+
 namespace std::ranges {
 
 // https://en.cppreference.com/w/cpp/ranges/borrowed_range

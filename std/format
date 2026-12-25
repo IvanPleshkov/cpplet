@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/format
 
+#include "iosfwd"
 #include "string"
 #include "string_view"
 #include "stdexcept"

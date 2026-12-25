@@ -21,6 +21,10 @@ using u32streampos = fpos<int>;
 template<class CharT> struct char_traits;
 template<class T> class allocator;
 
+// The members of the streams and <format> take them by reference.
+class locale;
+class ios_base;
+
 template<class CharT, class Traits = char_traits<CharT>> class basic_ios;
 template<class CharT, class Traits = char_traits<CharT>> class basic_streambuf;
 template<class CharT, class Traits = char_traits<CharT>> class basic_istream;
@@ -34,8 +38,8 @@ template<class CharT, class Traits = char_traits<CharT>> class basic_filebuf;
 template<class CharT, class Traits = char_traits<CharT>> class basic_ifstream;
 template<class CharT, class Traits = char_traits<CharT>> class basic_ofstream;
 template<class CharT, class Traits = char_traits<CharT>> class basic_fstream;
-template<class CharT, class Traits = char_traits<CharT>> class basic_syncbuf;
-template<class CharT, class Traits = char_traits<CharT>> class basic_osyncstream;
+template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>> class basic_syncbuf;
+template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>> class basic_osyncstream;
 template<class CharT, class Traits = char_traits<CharT>> class basic_spanbuf;
 template<class CharT, class Traits = char_traits<CharT>> class basic_ispanstream;
 template<class CharT, class Traits = char_traits<CharT>> class basic_ospanstream;

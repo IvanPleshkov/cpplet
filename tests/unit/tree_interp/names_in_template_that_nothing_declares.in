@@ -1,0 +1,31 @@
+// What a template may name though no declaration of it is in the translation unit, or in a place
+// where only the parser sees it: a call with arguments (found by them later), a member of a
+// dependent class, a label, a designator, the parameters of a function type, of a
+// requires-expression and of a template template parameter, the variable of a `template for`.
+template <class T> concept Calls = requires(T t) { unknown_call(t); };
+template <class T> concept CallsWith = requires(T t) { unknown_template<T>(t); };
+template <class T> struct Members : T {
+    int f() { return this->from_base + this->template base_template<int>() + T::other; }
+    int g(T t) { return t.member + t.template member_template<T>(1); }
+};
+template <class T> int label(T n) { again: if (n-- > 0) goto again; return n; }
+struct Two { int first, second; };
+template <class T> int designators(T a) { Two two = {.first = a, .second = 2}; return two.first + two.second; }
+template <class T> int takes(int (*fn)(T named, int other), T v) { return fn(v, 1); }
+template <template <class Inner, class Pointer = Inner*> class TT> struct Uses { static constexpr int v = TT<char>::v; };
+template <class A, class B = A*> struct Box { static constexpr int v = sizeof(B) / sizeof(A*); };
+template <class T> [[some_vendor::attribute]] constexpr bool only = requires(T only_here) { only_here + 1; };
+template <class... T> int each(T... args) { int sum = 0; template for (auto element : args...) sum += element; return sum; }
+
+struct ByArgument { friend int unknown_call(ByArgument); };
+
+int main() {
+    if (!Calls<ByArgument> || Calls<int> || CallsWith<int>) return 50;
+    if (label(3) != -1) return 51;
+    if (designators(4) != 6) return 52;
+    if (takes<int>([](int a, int b) { return a + b; }, 4) != 5) return 53;
+    if (Uses<Box>::v != 1) return 54;
+    if (!only<int> || only<Two>) return 55;
+    if (each(1, 2, 3) != 6) return 56;
+    return 42;
+}

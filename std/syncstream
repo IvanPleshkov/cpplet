@@ -10,7 +10,7 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/io/basic_syncbuf
-template<class CharT, class Traits, class Allocator = allocator<CharT>>
+template<class CharT, class Traits, class Allocator>
 class basic_syncbuf : public basic_streambuf<CharT, Traits> {
 public:
     using char_type = CharT;
@@ -38,7 +38,7 @@ template<class CharT, class Traits, class Allocator>
 void swap(basic_syncbuf<CharT, Traits, Allocator>&, basic_syncbuf<CharT, Traits, Allocator>&) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/io/basic_osyncstream
-template<class CharT, class Traits, class Allocator = allocator<CharT>>
+template<class CharT, class Traits, class Allocator>
 class basic_osyncstream : public basic_ostream<CharT, Traits> {
 public:
     using char_type = CharT;

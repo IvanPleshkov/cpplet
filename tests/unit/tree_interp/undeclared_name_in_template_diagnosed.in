@@ -1,0 +1,18 @@
+// [temp.res.general]/1: a name in a template, a concept or a requires-expression that does not
+// depend on a template parameter is looked up where it stands. Each of these was accepted: the
+// requirement `nope;` held, a clause with a mistyped concept was false, and the rest was never read.
+template <class T> concept Expression = requires(T t) { nope1; };
+template <class T> concept Type = requires { typename nope2<T>; };
+template <class T> concept Result = requires(T t) { { t } -> nope3<int>; };
+template <class T> requires nope4<T> int leading(T);
+template <class T> int trailing(T) requires nope5<T, int>;
+template <class T> int body(T t) { nope6<T> x; nope7 y; return nope8 + t; }
+template <class T> nope9<T> result(T);
+template <class T> nope10 plain_result(T);
+template <class T, class = nope11<T>, int N = nope12> int defaults(T);
+template <class T> using Alias = nope13<T>;
+template <class T> struct Class : nope14<T> { nope15<T> a; nope16* b; };
+template <class T> constexpr bool variable = nope17<T>;
+template <class T> int casts(T t) { new nope18(t); (nope19)t; return static_cast<nope20>(t) + nope21{t}; }
+template <class T> int call() { return nope22(); }
+int main() { return requires { nope23; }; }
