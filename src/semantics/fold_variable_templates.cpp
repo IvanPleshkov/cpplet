@@ -5900,8 +5900,9 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     }
     static thread_local std::vector<const Declaration*> active;
     const Declaration* decl = n.resolved_decl;
-    // `R` of `using R = decltype(t);` in an instance whose names are not bound yet.
-    if (st && n.kind == NodeKind::NameRef && !decl && !n.is_dependent) {
+    // `R` of `using R = decltype(t);` in an instance whose names are not bound yet. (`M` in a member
+    // alias `using p = P<M>;` may be a type that the class inherits from an instance.)
+    if (st && n.kind == NodeKind::NameRef && !decl && !n.is_dependent && !(scope && scope->kind == ScopeKind::Class)) {
         ++g_arguments_without_a_type;
         return true;
     }

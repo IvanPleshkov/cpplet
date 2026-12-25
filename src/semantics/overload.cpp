@@ -8905,6 +8905,9 @@ bool signature_type_prunes(const Node& t,
                     }
                 }
             }
+            // `typename int::template re<int>`.
+            if (!sub.tree->children.empty() && sub.tree->children[0] && qualified_member_provably_missing(
+                    *sub.tree->children[0], {}, {}, st, scope, nullptr, MemberWanted::Any)) return true;
             if (!sub.ok) return false;
             if (qualified_name_provably_inaccessible(*sub.tree, st, scope, g_substitution_scope)) return true;
             if (class_constraints_fail(*sub.tree, st, scope)) return true;   // of a class or an alias
