@@ -1,0 +1,74 @@
+// `f<int>(x)`: the parameters are those of `f<int>` ([temp.arg.explicit]/3), and the
+// call is refused where the best of them is deleted, or none takes the argument.
+template <class T> T&& dv() noexcept;
+namespace N {
+template <class T> void bl(T&) noexcept;
+template <class T> void bl(T&&) = delete;
+template <class T> void two(T&, int);
+template <class T> void two(T&&, int) = delete;
+template <class T, class U> void part(T&, U);
+template <class T, class U> void part(T&&, U) = delete;
+template <class T> void def(T&, int = 0);
+template <class T> void def(T&&, int = 0) = delete;
+template <class T> void ptr(T*) = delete;
+template <class T> void ptr(T);
+template <class T> void ok(T&&);
+template <class T> void ok(const T&) = delete;
+}
+template <class T> void near(T&) noexcept;
+template <class T> void near(T&&) = delete;
+struct M {
+    template <class T> void m(T&) const noexcept;
+    template <class T> void m(T&&) const = delete;
+    template <class T> static void s(T&);
+    template <class T> static void s(T&&) = delete;
+};
+struct X {};
+struct Y : X {};
+struct ToInt { operator int() const; };
+struct ToRef { operator int&() const; };
+
+template <class T, class U> concept Near = requires { near<T>(dv<U>()); };
+template <class T, class U> concept Qual = requires { N::bl<T>(dv<U>()); };
+template <class T, class U> concept Two = requires { N::two<T>(dv<U>(), 1); };
+template <class T, class U> concept Part = requires { N::part<T>(dv<U>(), 1); };
+template <class T, class U> concept Def = requires { N::def<T>(dv<U>()); };
+template <class T, class U> concept Mem = requires { M().m<T>(dv<U>()); };
+template <class T, class U> concept Stat = requires { M::s<T>(dv<U>()); };
+template <class T, class U> concept Ptr = requires { N::ptr<T>(dv<U>()); };
+template <class T, class U> concept Ok = requires { N::ok<T>(dv<U>()); };
+template <class T, class U> constexpr bool body() { return requires { near<T>(dv<U>()); }; }
+template <class T, class U, class = decltype(near<T>(dv<U>()), 5)> constexpr bool arg(int) { return true; }
+template <class T, class U> constexpr bool arg(...) { return false; }
+template <class T, class U> constexpr auto ret(int) -> decltype(near<T>(dv<U>()), true) { return true; }
+template <class T, class U> constexpr bool ret(...) { return false; }
+template <class T> struct Wrap { template <class U> requires requires { near<T>(dv<U>()); } Wrap(U&&); };
+template <class T> struct Def2 { template <class U, class = decltype(near<T>(dv<U>()))> Def2(U&&); };
+
+#define ROW(C) (C<int, int> ? 1 : 0) + (C<int, int&> ? 2 : 0) + (C<const int, int&> ? 4 : 0) \
+    + (C<const int, int> ? 8 : 0) + (C<int, double&> ? 16 : 0) + (C<int, const int&> ? 32 : 0) \
+    + (C<double, int&> ? 64 : 0) + (C<X, X> ? 128 : 0) + (C<X, Y&> ? 256 : 0) + (C<Y, X&> ? 512 : 0) \
+    + (C<const X, Y> ? 1024 : 0) + (C<int, ToInt> ? 2048 : 0) + (C<int, ToRef> ? 4096 : 0) \
+    + (C<int&, int&> ? 8192 : 0)
+// int&, const int& from int&; X& from Y&; int& from what converts to it; `int&` is `T&`.
+constexpr int binds = 2 + 4 + 256 + 4096 + 8192;
+
+int main() {
+    if (ROW(Near) != binds) return 50;
+    if (ROW(Qual) != binds) return 51;
+    if (ROW(Two) != binds) return 52;
+    if (ROW(Part) != binds) return 53;
+    if (ROW(Def) != binds) return 54;
+    if (ROW(Mem) != binds) return 55;
+    if (ROW(Stat) != binds) return 56;
+    if (!Ptr<int, int> || !Ptr<int*, int*&> || Ptr<int, int*&> || Ptr<int&&, int&>) return 57;
+    if (!Ok<int, int> || Ok<int, int&> || Ok<int, const int&> || !Ok<X, Y> || Ok<X, Y&>) return 58;
+    if (body<int, int>() || !body<int, int&>() || body<const int, int>()) return 59;
+    if (arg<int, int>(0) || !arg<int, int&>(0) || arg<const int, int>(0) || arg<int, double&>(0)) return 60;
+    if (ret<int, int>(0) || !ret<int, int&>(0) || ret<const int, int>(0) || ret<int, double&>(0)) return 61;
+    if (__is_constructible(Wrap<int>, int) || !__is_constructible(Wrap<int>, int&)
+        || __is_constructible(Wrap<const int>, int) || __is_constructible(Wrap<int>, const int&)) return 62;
+    if (__is_constructible(Def2<int>, int) || !__is_constructible(Def2<int>, int&)
+        || __is_constructible(Def2<const int>, int) || __is_constructible(Def2<int>, double&)) return 63;
+    return 42;
+}

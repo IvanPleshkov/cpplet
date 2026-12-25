@@ -15045,7 +15045,47 @@ bool object_converts_to_nothing(const std::vector<const Declaration*>& found,
     return false;
 }
 
-// #892 — is the sole candidate, a function TEMPLATE whose every parameter
+// The types of the first `arity` parameters of the function template `d` with the written template
+// arguments put in, null where one is still dependent. Empty where they are not all read.
+std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const Node* tpl_args, std::size_t arity,
+                                                  SymbolTable& st) {
+    std::vector<NodePtr> out;
+    if (!tpl_args || tpl_args->kind != NodeKind::TemplateArgList || is_ctor_decl(d) || !d.is_template
+        || !d.template_decl_node || !d.ast_node || d.template_decl_node->children.empty()
+        || param_count(d) < static_cast<int>(arity) || param_count_min(d) > static_cast<int>(arity)
+        || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) {
+        return out;
+    }
+    const Node* tps = d.template_decl_node->children[0].get();
+    if (!tps || tps->kind != NodeKind::TemplateParamList
+        || tps->children.size() < tpl_args->children.size()) {
+        return out;
+    }
+    SubstitutionMap mapping;
+    for (std::size_t i = 0; i < tpl_args->children.size(); ++i) {
+        const Node* tp = tps->children[i].get();
+        const Node* ta = tpl_args->children[i].get();
+        if (!tp || !ta || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack
+            || tp->children.empty() || !tp->children[0]
+            || tp->children[0]->kind != NodeKind::NameRef
+            || ta->kind == NodeKind::PackExpansion
+            || ta->kind == NodeKind::DecltypeExpr
+            || tree_has_dependent_name_ref(*ta)) {
+            return out;
+        }
+        mapping[tp->children[0]->text] = ta;
+    }
+    for (std::size_t i = 0; i < arity; ++i) {
+        const Node* pt = param_type_at(d, static_cast<int>(i));
+        SubstitutionResult sub;
+        if (pt) sub = substitute(*pt, mapping, {}, st.target_info());
+        out.push_back(pt && sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree) ? std::move(sub.tree)
+                                                                                          : nullptr);
+    }
+    return out;
+}
+
+// #892 — is the sole candidate, a function TEMPLATE whose parameters
 // the call names explicitly, PROVABLY unable to take `args`?
 // `t<int>(x)` for `template<class T> int t(T&& a)`. Nothing is left to
 // deduce ([temp.arg.explicit]/3), so the parameter types are the
@@ -15058,50 +15098,75 @@ bool explicit_template_provably_nonviable(
         const std::vector<const Node*>& args,
         const std::vector<NodePtr>& arg_types, SymbolTable& st,
         const Scope* scope, std::string& why_out) {
-    if (!tpl_args || tpl_args->kind != NodeKind::TemplateArgList
-        || arg_types.size() != args.size()) {
-        return false;
-    }
-    const Declaration* sole = sole_function_named(functions);
-    if (!sole || is_ctor_decl(*sole) || !sole->is_template || !sole->template_decl_node
-        || !sole->ast_node || sole->template_decl_node->children.empty()
-        || param_count(*sole) != static_cast<int>(args.size())
-        || decl_has_c_ellipsis(*sole) || verdict_has_pack_param(*sole)) {
-        return false;
-    }
-    const Node* tps = sole->template_decl_node->children[0].get();
-    if (!tps || tps->kind != NodeKind::TemplateParamList
-        || tps->children.size() != tpl_args->children.size()) {
-        return false;
-    }
-    SubstitutionMap mapping;
-    for (std::size_t i = 0; i < tps->children.size(); ++i) {
-        const Node* tp = tps->children[i].get();
-        const Node* ta = tpl_args->children[i].get();
-        if (!tp || !ta || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack
-            || tp->children.empty() || !tp->children[0]
-            || tp->children[0]->kind != NodeKind::NameRef
-            || ta->kind == NodeKind::PackExpansion
-            || ta->kind == NodeKind::DecltypeExpr
-            || tree_has_dependent_name_ref(*ta)) {
-            return false;
-        }
-        mapping[tp->children[0]->text] = ta;
-    }
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node* pt = param_type_at(*sole, static_cast<int>(i));
-        const Node* at = arg_types[i].get();
-        if (!pt || !at || !args[i]) continue;
-        SubstitutionResult sub = substitute(*pt, mapping, {}, st.target_info());
-        if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) continue;
+    const Declaration* const sole = sole_function_named(functions);
+    if (!sole || arg_types.size() != args.size()) return false;
+    const std::vector<NodePtr> params = explicit_template_parameters(*sole, tpl_args, args.size(), st);
+    for (std::size_t i = 0; i < params.size(); ++i) {
         std::string why;
-        if (arg_provably_cannot_bind(*sub.tree, *at, *args[i], *sole, st,
-                                     scope, why)) {
+        if (params[i] && arg_types[i] && args[i]
+            && arg_provably_cannot_bind(*params[i], *arg_types[i], *args[i], *sole, st, scope, why)) {
             why_out = "argument " + std::to_string(i + 1) + ": " + why;
             return true;
         }
     }
     return false;
+}
+
+// Is the function that `d<tpl_args>` names refused as one written with those parameter types is?
+bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
+                                     const std::vector<const Node*>& args,
+                                     const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
+    std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
+    if (params.empty() || arg_types.size() != args.size() || d.ast_node->children.size() < 3) return false;
+    for (std::size_t i = 0; i < params.size(); ++i) {   // One still deduced may take anything.
+        if (!params[i] && !arg_types[i]) return false;
+        if (!params[i]) params[i] = deep_copy(*arg_types[i]);
+    }
+    Node function;
+    function.kind = NodeKind::FuncDecl;
+    function.start_loc = d.ast_node->start_loc;
+    function.end_loc = d.ast_node->end_loc;
+    auto result = std::make_unique<Node>();
+    result->kind = NodeKind::BuiltinType;
+    result->keyword_id = KeywordId::Void;
+    auto list = std::make_unique<Node>();
+    list->kind = NodeKind::ParamList;
+    for (NodePtr& p : params) {
+        auto param = std::make_unique<Node>();
+        param->kind = NodeKind::ParamDecl;
+        param->children.push_back(std::move(p));
+        list->children.push_back(std::move(param));
+    }
+    function.children.push_back(std::move(result));
+    function.children.push_back(d.ast_node->children[1] ? deep_copy(*d.ast_node->children[1]) : nullptr);
+    function.children.push_back(std::move(list));
+    Declaration plain;
+    plain.kind = DeclKind::Function;
+    plain.name = d.name;
+    plain.ast_node = &function;
+    plain.owning_scope = d.owning_scope;
+    plain.is_static_member = d.is_static_member;
+    return candidate_refused_by_proof(st, &plain, args, arg_types, {&plain}, scope);
+}
+
+// Of `f(T&&)` and `f(const T&)` in `f<int>(1)`: is the first no worse, as it binds an rvalue where
+// the other binds an lvalue reference ([over.ics.rank]/3.2.3) or takes the same type?
+bool explicit_specialization_no_worse(const Declaration& a, const Declaration& b, const Node* tpl_args,
+                                      std::size_t arity, SymbolTable& st) {
+    const std::vector<NodePtr> pa = explicit_template_parameters(a, tpl_args, arity, st);
+    const std::vector<NodePtr> pb = explicit_template_parameters(b, tpl_args, arity, st);
+    if (arity == 0 || pa.size() != arity || pb.size() != arity) return false;
+    for (std::size_t i = 0; i < arity; ++i) {
+        const Node* const x = pa[i] ? pa[i].get() : param_type_at(a, static_cast<int>(i));
+        const Node* const y = pb[i] ? pb[i].get() : param_type_at(b, static_cast<int>(i));
+        if (!x || !y || !pa[i] != !pb[i]) return false;
+        if (same_canonical_type(*x, *y, st.target_info())) continue;
+        if (x->kind != NodeKind::ReferenceType || y->kind != NodeKind::ReferenceType
+            || x->punct_id != PunctuatorId::LogicalAnd || y->punct_id != PunctuatorId::Amp
+            || !same_canonical_type(*refbind::peel_ref_and_cv(x), *refbind::peel_ref_and_cv(y), st.target_info()))
+            return false;
+    }
+    return true;
 }
 
 // The verdict of the above at a call the ranker refused: without one the
@@ -28642,6 +28707,7 @@ struct MemberCallSet {
     std::vector<const Declaration*> raw;
     std::vector<const Node*> args;
     std::vector<NodePtr> arg_types;
+    const Node* written = nullptr;   // the template arguments of `x.f<int>(1)`
 };
 bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
                           MemberCallSet& out);
@@ -29009,10 +29075,6 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         && head->kind != NodeKind::NameRef) {
         return false;
     }
-    if (call.children[0]->kind == NodeKind::TemplateId
-        && head->kind != NodeKind::NameRef) {
-        return false;
-    }
     // A parameter of the requires-expression, or of one around it, is no
     // name of the definition scope: `requires(const F& f, T& t) { f(t); }`.
     bool names_requires_parameter = false;
@@ -29087,8 +29149,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         std::string_view leaf;
         if (head->kind == NodeKind::NameRef) {
             leaf = head->text;
-        } else if (!callee.children.empty() && callee.children.back()) {
-            const Node& l = *callee.children.back();
+        } else if (!head->children.empty() && head->children.back()) {
+            const Node& l = *head->children.back();
             if (l.kind == NodeKind::NameRef) {
                 leaf = l.text;
             } else if (l.kind == NodeKind::TemplateId && !l.children.empty()
@@ -29179,8 +29241,9 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // penalty although a position provably cannot be reached (`int*` for
     // `int (&)[3]`).
     const auto deduction_fails = [&](const Declaration* d) {
-        return !explicit_template_args_of(callee)
-            && deduction_provably_fails(st, *d, args_v, arg_types, scope);
+        const Node* const written = explicit_template_args_of(callee);
+        return written ? explicit_specialization_refused(*d, written, args_v, arg_types, st, scope)
+                       : deduction_provably_fails(st, *d, args_v, arg_types, scope);
     };
     // The other candidates of a pair neither of which can be the best:
     // functions of two scopes with one signature (a template's return type
@@ -29441,6 +29504,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
             })) continue;
         if (winner && barred(winner) && !probe.ambiguous && !probe.undecided
             && (takes_worse_where_identity(st, *winner, *d, args_v, arg_types, scope)
+                || explicit_specialization_no_worse(*winner, *d, explicit_template_args_of(callee), args_v.size(), st)
                 || (d->is_template
                     && takes_each_argument_as_it_is(st, *winner, args_v, arg_types, scope)))) continue;
         const bool open = decl_has_c_ellipsis(*d) || param_list_has_pack(*d);
@@ -30540,7 +30604,7 @@ bool initializer_proven_nothrow(const Node& e, SymbolTable& st, const Scope* sco
     if (callee.kind == NodeKind::MemberAccess) {
         if (callee.children.empty() || !callee.children[0] || !object(*callee.children[0])) return false;
         MemberCallSet set;
-        if (!read_member_call_set(e, st, scope, set)) return false;
+        if (!read_member_call_set(e, st, scope, set) || set.written) return false;
         candidates = set.raw;
     } else {
         CallCandidates set;
@@ -30578,11 +30642,13 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
     }
     const InstanceRegistry* registry = st.instance_registry();
     const Node& mem = *e.children[0];
-    if (mem.children.size() != 2 || !mem.children[0] || !mem.children[1]
-        || mem.children[1]->kind != NodeKind::NameRef) {
-        return false;
+    if (mem.children.size() != 2 || !mem.children[0] || !mem.children[1]) return false;
+    const Node* name = mem.children[1].get();
+    if (name->kind == NodeKind::TemplateId && name->children.size() == 2 && name->children[0] && name->children[1]) {
+        out.written = name->children[1].get();
+        name = name->children[0].get();
     }
-    if (tree_has_dependent_name_ref(e)) return false;
+    if (name->kind != NodeKind::NameRef || tree_has_dependent_name_ref(e)) return false;
     const bool arrow = mem.punct_id == PunctuatorId::Arrow;
     const NodePtr recv = arrow ? arrow_pointer_type(*mem.children[0], st, scope)
                                : infer_operand_type(*mem.children[0], st, scope, registry);
@@ -30602,7 +30668,7 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
         || !cls->introduced_scope) {
         return false;
     }
-    const auto* hit = cls->introduced_scope->find_direct(mem.children[1]->text);
+    const auto* hit = cls->introduced_scope->find_direct(name->text);
     if (!hit || hit->empty()) return false;
     for (const auto& c : e.children[1]->children) {
         if (!c || c->kind == NodeKind::PackExpansion
@@ -30644,9 +30710,22 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
     for (const Declaration* d : m.raw) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         // Its template, which is in the set too, answers for an instance.
-        if (instance_beside_its_template(d, m.raw)) continue;
-        if (deleted_or_inaccessible(d, access_from, m.cls, st)
-            || (throwing && declared_throwing(*d, st, nullptr))) { any_deleted = true; continue; }
+        if (instance_beside_its_template(d, m.raw) || (m.written && !d->is_template)) continue;
+        const auto barred = [&](const Declaration* f) {
+            return deleted_or_inaccessible(f, access_from, m.cls, st) || (throwing && declared_throwing(*f, st, nullptr));
+        };
+        if (barred(d)) { any_deleted = true; continue; }
+        if (m.written) {
+            const auto refused = [&](const Declaration* f) {
+                return explicit_specialization_refused(*f, m.written, m.args, m.arg_types, st, scope);
+            };
+            // Or a deleted one takes the arguments no worse, and not both take each other's.
+            if (!refused(d) && std::none_of(m.raw.begin(), m.raw.end(), [&](const Declaration* f) {
+                    return f && f != d && f->is_template && barred(f) && !refused(f)
+                        && explicit_specialization_no_worse(*f, *d, m.written, m.args.size(), st)
+                        && !explicit_specialization_no_worse(*d, *f, m.written, m.args.size(), st); })) return false;
+            continue;
+        }
         if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
                                         scope)
             && !candidate_substitution_fails(st, d, m.args, scope)
@@ -30713,6 +30792,7 @@ bool args_may_be_bit_fields(const std::vector<const Node*>& args,
 // that pass reports an evaluated call by.
 bool member_call_provably_ambiguous(const MemberCallSet& m,
                                     SymbolTable& st, const Scope* scope) {
+    if (m.written) return false;
     std::vector<const Node*> types;
     for (const NodePtr& t : m.arg_types) types.push_back(t.get());
     return (arithmetic_call_provably_ambiguous(m.raw, m.cls, types,
@@ -30789,6 +30869,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         if (!read_member_call_set(e, st, scope, m)) return false;
         if (member_call_candidates_refused(m, st, scope, any_deleted,
                                            /*ranker_proof=*/true, access_from, throwing)) return any_deleted;
+        if (m.written) return false;
         // Or the one function that may take the arguments copies one it may not.
         const Declaration* only = nullptr;
         for (const Declaration* d : m.raw) {
