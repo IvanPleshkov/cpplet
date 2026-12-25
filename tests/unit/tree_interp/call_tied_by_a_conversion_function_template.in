@@ -1,0 +1,30 @@
+// [over.ics.rank]/3.3: conversions by two specializations of one conversion function template are conversions by two
+// functions, which nothing orders.
+struct D1 { D1(); }; struct V { V(int); };
+struct All { template <class T> operator T() const; };
+struct Below : All { operator int() const; };
+struct Pointer { template <class T> operator T*() const; };
+struct Reference { template <class T> operator T&() const; };
+struct Own { template <class T> operator T() const; operator int() const; };
+
+namespace a { void f(D1); void f(int*); } namespace b { void f(int*); void f(const char*); } namespace c { void f(int); void f(long); }
+namespace d { void f(int*); void f(const int*); } namespace e { void f(D1); void f(int); } namespace g { void f(int*); void f(V); }
+namespace h { int f(int&); long f(const int&); }
+#define ASK(N) template <class T> concept N##_ = requires(const T& t) { N::f(t); };
+ASK(a) ASK(b) ASK(c) ASK(d) ASK(e) ASK(g) ASK(h)
+struct Members { void m(D1); void m(int*); void n(D1); };
+template <class T> concept M = requires(Members m, const T& t) { m.m(t); };
+template <class T> concept N = requires(Members m, const T& t) { m.n(t); };
+template <class T> constexpr auto finds(int) -> decltype(a::f(T()), true) { return true; }
+template <class T> constexpr bool finds(...) { return false; }
+
+int main() {
+    if (a_<All> || b_<All> || c_<All> || e_<All>) return 50;
+    if (a_<Below> || b_<Below> || c_<Below> || e_<Below>) return 51;
+    if (!a_<Pointer> || b_<Pointer> || d_<Pointer> || !g_<Pointer>) return 52;
+    if (h_<Reference>) return 53;
+    if (c_<Own> || a_<Own>) return 54;
+    if (M<All> || !N<All> || !M<Pointer>) return 55;
+    if (finds<All>(0) || !finds<Pointer>(0)) return 56;
+    return 42;
+}
