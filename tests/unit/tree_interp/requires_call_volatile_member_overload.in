@@ -1,0 +1,29 @@
+// The object argument tells a `volatile` member function from a plain one
+// ([over.match.funcs]/4, [over.ics.rank]/3.2.6): the call is not ambiguous.
+struct A {};
+struct M {
+    int f(A) volatile { return 1; }
+    int f(A&&) { return 2; }
+    int g(int) volatile { return 1; }
+    int g(int&&) { return 2; }
+    int h(int) volatile { return 1; }
+    int h(int&&) volatile { return 2; }
+    int k(int) const { return 1; }
+    int k(int&&) { return 2; }
+};
+template <class T> concept HasG = requires (T t) { t.g(1); };
+template <class T> concept HasH = requires (T t) { t.h(1); };
+template <class T> concept HasK = requires (T t) { t.k(1); };
+
+int main() {
+    M m;
+    if (!requires { M().f(A()); }) return 50;
+    if (!requires { m.f(A()); }) return 51;
+    if (M().f(A()) != 2) return 52;
+    if (!HasG<M>) return 53;
+    if (!HasG<volatile M>) return 54;
+    if (HasH<M>) return 55;
+    if (!HasK<M>) return 56;
+    if (m.g(1) != 2 || m.k(1) != 2) return 57;
+    return 42;
+}

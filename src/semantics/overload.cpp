@@ -30085,6 +30085,7 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
         // The object is converted alike.
         if (!viable.empty()
             && (viable[0]->is_static_member != d->is_static_member || viable[0]->is_const_method != d->is_const_method
+                || viable[0]->ast_node->is_volatile_method != d->ast_node->is_volatile_method
                 || member_ref_qual(viable[0]) != member_ref_qual(d))) return false;
         if (callee && d->owning_scope->kind != ScopeKind::Class && callee->tu_order != 0
             && d->ast_node->tu_order >= callee->tu_order) {
