@@ -3798,8 +3798,10 @@ bool Lowerer::class_has_nontrivial_copy_or_move(const Class* c, int depth) {
     for (const Field& f : c->fields) {
         TypePtr t = f.type;
         while (t && t->kind == TypeKind::Array) t = t->array.elem;
-        if (t && t->kind == TypeKind::Struct && t->class_def
-            && class_has_nontrivial_copy_or_move(t->class_def, depth + 1)) {
+        if (!t || t->kind != TypeKind::Struct || !t->class_def || t->class_def == c) continue;
+        if (class_has_nontrivial_copy_or_move(t->class_def, depth + 1)
+            // #2963: a template moves the member (a base is a field as well).
+            || is_moved_by_template(c, f)) {
             return true;
         }
     }

@@ -6237,6 +6237,13 @@ void Lowerer::synthesize_implicit_constructors() {
         return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
     };
 
+    // The constructor for a subobject: a move (`kind` 2) may call a template (#2963).
+    auto pick_for_body = [&](Class* c, TypePtr probe, int kind, bool const_src) -> Function* {
+        if (kind == 2)
+            if (const MovedByTemplate* t = moved_by_template(c, /*assign=*/false, const_src)) return t->function;
+        return const_src ? pick_effective_const_src(c, probe) : pick_effective(c, probe);
+    };
+
     // `&obj->slot`. The `this` param (Pointer) needs an explicit
     // Deref; a Reference-typed source param must NOT get one — the
     // interpreter's VarRef evaluator auto-derefs Reference-typed
@@ -6725,7 +6732,12 @@ void Lowerer::synthesize_implicit_constructors() {
                 Function* pick = nullptr;
                 bool sub_deleted = false;
                 bool sub_ambiguous = false;
-                if (kind == kCopyCtor || kind == kMoveCtor) {
+                const bool const_member = c->fields[i].is_const && !c->fields[i].is_mutable;
+                const MovedByTemplate* const moved = kind == kMoveCtor || kind == kMoveAssign
+                    ? moved_by_template(sub, kind == kMoveAssign, const_member) : nullptr;
+                if (moved) {
+                    sub_deleted = moved->chosen->unusable_from(st_.scope_for(c->ast_back));
+                } else if (kind == kCopyCtor || kind == kMoveCtor) {
                     TypePtr st = module_->types.struct_of(sub);
                     // Same probe convention `build_body`'s `probe_for`
                     // uses: a bare `Struct` asks for the COPY ctor, a
@@ -6738,7 +6750,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     // #2497 — a `const` member's source binds only a
                     // reference to const (`pick_effective_const_src`).
                     const callable_select::ConstSourceVeto const_src;
-                    pick = c->fields[i].is_const && !c->fields[i].is_mutable
+                    pick = const_member
                         ? callable_select::pick_constructor_by_types(
                               module_->target.info, sub, probe,
                               /*allow_udc=*/false, /*allow_explicit=*/true,
@@ -7012,9 +7024,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 const bool const_src = kind != 0 && fidx < c->fields.size()
                     && c->fields[fidx].is_const && !c->fields[fidx].is_mutable;
                 Function* ec = !gate ? nullptr
-                    : const_src ? pick_effective_const_src(elem->class_def,
-                                                           probe_for(elem->class_def))
-                    : pick_effective(elem->class_def, probe_for(elem->class_def));
+                    : pick_for_body(elem->class_def, probe_for(elem->class_def), kind, const_src);
                 if (!ec) {
                     // A kind-0 (default) decline is the one that would
                     // leave the elements unconstructed, so it raises
@@ -7121,7 +7131,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         stamp_inits_slot(*vb_block, islot);    // #3236
                         continue;
                     }
-                    Function* vc = pick_effective(vb, probe_for(vb));
+                    Function* vc = pick_for_body(vb, probe_for(vb), kind, false);
                     if (!vc) {
                         // #2300 T7d-2a — a virtual base with no
                         // constructor: its image, under the same guard.
@@ -7183,7 +7193,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     any_call = true;
                     continue;
                 }
-                Function* bc = pick_effective(b, probe_for(b));
+                Function* bc = pick_for_body(b, probe_for(b), kind, false);
                 if (!bc) {
                     // #2300 T7d-2a — a base with no constructor to call
                     // (a non-dynamic class: a dynamic one always has
@@ -7263,10 +7273,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 }
                 const bool const_src = kind != 0 && i < c->fields.size()
                     && c->fields[i].is_const && !c->fields[i].is_mutable;
-                Function* fc = const_src
-                    ? pick_effective_const_src(ft->class_def,
-                                               probe_for(ft->class_def))
-                    : pick_effective(ft->class_def, probe_for(ft->class_def));
+                Function* fc = pick_for_body(ft->class_def, probe_for(ft->class_def), kind, const_src);
                 if (!fc) {
                     copy_slot(i, ft);
                     continue;
@@ -7413,6 +7420,17 @@ void Lowerer::synthesize_implicit_constructors() {
             }
             return {};
         };
+        // #2963 — the second build of a move that calls a template.
+        const auto rebuilt_move = [&](bool assign) -> Function* {
+            for (const PendingMove& m : rebuild_moves_)
+                if (m.cls == c && m.assign == assign && m.function->params.size() == 2) return m.function;
+            return nullptr;
+        };
+        if (Function* const fn = rebuilt_move(false)) {
+            if (IrNodePtr body = build_body(fn, 2, fn->params[0].get(), fn->params[1].get(),
+                                            fn->most_derived_local, nullptr, nullptr, /*keep_trivial=*/true))
+                fn->body = std::move(body);
+        }
         // #2994 — the second build of a default constructor
         // `complete_pending_default_ctors` found odr-used: the subobjects'
         // constructor-template specialisations now exist, so the body
@@ -7598,9 +7616,11 @@ void Lowerer::synthesize_implicit_constructors() {
             } else if (!del_copy_ctor.empty()) {
                 mark_deleted(fn, del_copy_ctor);          // #1337
             } else {
+                const bool keep_trivial = std::any_of(c->fields.begin(), c->fields.end(),
+                    [&](const Field& f) { return is_moved_by_template(c, f); });
                 fn->body = build_body(fn, 1, fn->params[0].get(),
                                       fn->params[1].get(),
-                                      vbase_guard(fn));
+                                      vbase_guard(fn), nullptr, nullptr, keep_trivial);
                 if (!fn->body) discard_last_fn();
             }
         }
@@ -7612,7 +7632,7 @@ void Lowerer::synthesize_implicit_constructors() {
             if (!del_move_ctor.empty()) {
                 // [class.copy.ctor]/10 — ignored by overload resolution.
                 ignore_defaulted_deleted(fill_move, del_move_ctor);
-            } else if (fillable(fill_move)) {
+            } else if (fillable(fill_move) && !wait_for_moving_templates(c, fill_move, /*assign=*/false)) {
                 fill_move->body = build_body(
                     fill_move, 2, fill_move->params[0].get(),
                     fill_move->params[1].get(),
@@ -7634,11 +7654,14 @@ void Lowerer::synthesize_implicit_constructors() {
                 // every rvalue use of `D`, and so did main).
                 discard_last_fn();
             } else {
-                fn->body = build_body(fn, 2, fn->params[0].get(),
-                                      fn->params[1].get(), vbase_guard(fn),
-                                      nullptr, nullptr,
-                                      keep_trivial_move);  // #1384
-                if (!fn->body) discard_last_fn();
+                Variable* const most_derived = vbase_guard(fn);
+                if (!wait_for_moving_templates(c, fn, /*assign=*/false)) {
+                    fn->body = build_body(fn, 2, fn->params[0].get(),
+                                          fn->params[1].get(), most_derived,
+                                          nullptr, nullptr,
+                                          keep_trivial_move);  // #1384
+                    if (!fn->body) discard_last_fn();
+                }
             }
         }
 
@@ -7672,6 +7695,9 @@ void Lowerer::synthesize_implicit_constructors() {
         // selectable here too.
         auto find_own_assign = [&](Class* f, bool want_move)
                 -> Function* {
+            if (want_move)
+                if (const MovedByTemplate* t = moved_by_template(f, /*assign=*/true, /*is_const=*/false))
+                    return t->function;
             Function* m = best_assign_of(f, want_move);
             if (!m) return nullptr;
             // #2075 — `has_pending_definition`: an operator declared
@@ -8088,11 +8114,14 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (!fn->body) discard_last_fn();
             }
         }
+        if (Function* const fn = rebuilt_move(true))
+            fn->body = build_assign_body(fn, true, fn->params[0].get(), fn->params[1].get(), /*always=*/true);
         if (fill_move_assign) {
             if (!del_move_assign.empty()) {
                 // [class.copy.assign]/9 — ignored by overload resolution.
                 ignore_defaulted_deleted(fill_move_assign, del_move_assign);
-            } else if (fillable(fill_move_assign)) {
+            } else if (fillable(fill_move_assign)
+                       && !wait_for_moving_templates(c, fill_move_assign, /*assign=*/true)) {
                 fill_move_assign->body = build_assign_body(
                     fill_move_assign, true,
                     fill_move_assign->params[0].get(),
@@ -8118,7 +8147,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 // Function at all, an rvalue RHS assigns through the
                 // copy assignment operator.
                 discard_last_fn();
-            } else {
+            } else if (!wait_for_moving_templates(c, fn, /*assign=*/true)) {
                 fn->body = build_assign_body(fn, true,
                                              fn->params[0].get(),
                                              fn->params[1].get(),
@@ -8458,6 +8487,87 @@ std::vector<Class*> Lowerer::template_default_subobjects(Class* c) {
         if (ft && ft->kind == TypeKind::Struct) consider(ft->class_def);
     }
     return out;
+}
+
+// #2963 — contracts in lower_internal.h.
+Lowerer::MovedByTemplate* Lowerer::moved_by_template(Class* sub, bool assign, bool is_const) {
+    if (!sub || !sub->ast_back) return nullptr;
+    const auto [at, fresh] = moved_by_template_.try_emplace({sub, assign, is_const});
+    if (fresh) {
+        const Scope* const scope = st_.scope_for(sub->ast_back);
+        std::optional<MovingTemplate> chosen =
+            semantics::moving_template(scope ? scope->owning_decl : nullptr, assign, is_const, st_);
+        if (chosen && chosen->function->ast_node) at->second.chosen = std::move(chosen);
+    }
+    return at->second.chosen ? &at->second : nullptr;
+}
+
+bool Lowerer::is_moved_by_template(const Class* c, const Field& f) {
+    TypePtr t = f.type;
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    if (!c->ast_back || !t || t->kind != TypeKind::Struct || t->class_def == c) return false;
+    const MovedByTemplate* const m = moved_by_template(t->class_def, /*assign=*/false, f.is_const && !f.is_mutable);
+    return m && !m->chosen->unusable_from(st_.scope_for(c->ast_back));
+}
+
+std::vector<std::pair<Class*, Lowerer::MovedByTemplate*>> Lowerer::moved_by_templates(Class* c, bool assign) {
+    std::vector<std::pair<Class*, MovedByTemplate*>> out;
+    for (const Field& f : c->fields) {
+        TypePtr t = f.type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (!t || t->kind != TypeKind::Struct || t->class_def == c) continue;
+        if (MovedByTemplate* m = moved_by_template(t->class_def, assign, f.is_const && !f.is_mutable))
+            out.emplace_back(t->class_def, m);
+    }
+    return out;
+}
+
+bool Lowerer::wait_for_moving_templates(Class* c, Function* fn, bool assign) {
+    for (const auto& [sub, moved] : moved_by_templates(c, assign)) {
+        if (moved->function) continue;
+        fn->body = make_node(IrKind::Block, *c->ast_back);
+        pending_moves_.push_back({c, fn, assign});
+        return true;
+    }
+    return false;
+}
+
+bool Lowerer::complete_pending_moves() {
+    if (pending_moves_.empty()) return false;
+    ReachWalker walk(*module_);
+    seed_always_instantiated(walk);
+    walk.run();
+    std::vector<PendingMove> due, rest;
+    for (const PendingMove& m : pending_moves_) (walk.reached(m.function) ? due : rest).push_back(m);
+    pending_moves_ = std::move(rest);
+    if (due.empty()) return false;
+    for (const PendingMove& m : due) {
+        for (const auto& [sub, moved] : moved_by_templates(m.cls, m.assign)) {
+            if (moved->function) continue;
+            // The member of the class body that declares the template.
+            const Node* member = nullptr;
+            for (const auto& part : sub->ast_back->children) {
+                if (!part || part->kind != NodeKind::ClassBody) continue;
+                for (const auto& d : part->children)
+                    if (d && d->kind == NodeKind::TemplateDecl
+                        && subtree_holds(*d, moved->chosen->function->ast_node, 0)) member = d.get();
+            }
+            const Scope* const scope = st_.scope_for(sub->ast_back);
+            if (member)
+                moved->function = instantiate_member_template_late(
+                    *member, moved->chosen->mapping, moved->chosen->packs, sub,
+                    scope ? scope->owning_decl : nullptr, *m.cls->ast_back);
+        }
+    }
+    rebuild_moves_ = due;
+    synthesize_implicit_constructors();
+    rebuild_moves_.clear();
+    for (const PendingMove& m : due)
+        for (const auto& [sub, moved] : moved_by_templates(m.cls, m.assign))
+            if (!moved->function)
+                m.function->body = hard_placeholder(*m.cls->ast_back, "implicit move: the template of a member "
+                                                                      "that overload resolution selects has no instance");
+    return true;
 }
 
 bool Lowerer::complete_pending_default_ctors() {

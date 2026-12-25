@@ -38,9 +38,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1123,20 +1125,20 @@ public:
         // #2994 — the subobject constructor templates of an odr-used
         // implicit default constructor, instantiated only now that the
         // bodies naming it are lowered; theirs are lowered in turn.
-        while (complete_pending_default_ctors()) lower_bodies();
+        while (complete_pending_special_members()) lower_bodies();
         // #2819 — the variable-template objects those bodies named first.
         while (lowered_globals_ < module_->globals.size()) {
             lower_global_initializers();
             stamp_ordered_dynamic_init();
             lower_global_dtors();
             lower_bodies();
-            while (complete_pending_default_ctors()) lower_bodies();
+            while (complete_pending_special_members()) lower_bodies();
         }
         // [class.temporary]/6: the default member initializers whose
         // temporaries live until the constructor exits.
         while (lower_extending_initializers()) {
             lower_bodies();
-            while (complete_pending_default_ctors()) lower_bodies();
+            while (complete_pending_special_members()) lower_bodies();
         }
         finish_unlowered_static_locals();      // #3152 — after the LAST
                                                // body drain: a static a
@@ -1661,6 +1663,30 @@ private:
     // whose empty-pack specialisation does not exist until something
     // instantiates it.
     std::vector<Class*> template_default_subobjects(Class* c);
+    // #2963, #2905 — [class.copy.ctor]/14, [class.copy.assign]/12: the move of a class
+    // initialises (assigns) each base and member from an xvalue of its type with the function
+    // that overload resolution selects, which is a template where `template <class U> M(U&&)`
+    // stands beside `M(const M&)` (semantics `moving_template`). `function` is its instance, made
+    // when the move is odr-used, as the constructors above. `is_const`: of a const member.
+    struct MovedByTemplate {
+        std::optional<MovingTemplate> chosen;
+        Function* function = nullptr;
+    };
+    // Null: a function that is no template is selected, or that is not known.
+    MovedByTemplate* moved_by_template(Class* sub, bool assign, bool is_const);
+    // Those of the bases and members of `c`.
+    std::vector<std::pair<Class*, MovedByTemplate*>> moved_by_templates(Class* c, bool assign);
+    // Does the move constructor of `c`, unless it is deleted, call a template for `f`? Then it
+    // is not trivial, and the copy constructor keeps a trivial body to be found by.
+    bool is_moved_by_template(const Class* c, const Field& f);
+    // Gives the move `fn` of `c` an empty body until `complete_pending_moves` when one of
+    // them has no instance yet.
+    bool wait_for_moving_templates(Class* c, Function* fn, bool assign);
+    bool complete_pending_moves();
+    bool complete_pending_special_members() {
+        const bool defaults = complete_pending_default_ctors();
+        return complete_pending_moves() || defaults;
+    }
     // #2994 — [class.default.ctor]/4, [temp.inst]/11: an implicit default
     // constructor is DEFINED only when it is odr-used, so the
     // specialisations above are instantiated only for one the program
@@ -9017,6 +9043,15 @@ private:
     // rebuild.
     std::vector<std::pair<Class*, Function*>> pending_default_ctors_;
     std::unordered_map<const Class*, Function*> rebuild_default_ctors_;
+    // #2963 — the moves that call a template, the same way.
+    struct PendingMove {
+        Class* cls;
+        Function* function;
+        bool assign;
+    };
+    std::vector<PendingMove> pending_moves_;
+    std::vector<PendingMove> rebuild_moves_;
+    std::map<std::tuple<const Class*, bool, bool>, MovedByTemplate> moved_by_template_;
     // #1092 — high-water mark of `pending_bodies_` entries already
     // lowered, so `lower_bodies()` can be RESUMED after the global /
     // member initializer passes queue late ctor-template bodies.

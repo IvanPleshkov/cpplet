@@ -5582,10 +5582,7 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
     return V::BuiltinIfWellFormed;
 }
 
-// The class `cls` as a type: its name, for an instance of a class template with the
-// arguments ([temp.local]/1). #2257: a name spelling the registry key hides them from the
-// deduction of `C<T>`, from the associated types of ADL and from `types_equal`.
-static NodePtr named_class(const Declaration& cls, const Node& at) {
+NodePtr named_class(const Declaration& cls, const Node& at) {
     const auto node = [&](NodeKind kind) {
         auto n = std::make_unique<Node>();
         n->kind = kind;

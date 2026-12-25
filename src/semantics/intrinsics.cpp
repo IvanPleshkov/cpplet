@@ -1339,6 +1339,31 @@ bool befriends(const Node& body, const Declaration& user, SymbolTable& st, const
     });
 }
 
+// Does a function of the class that is no template (`assign`: an `operator=`) take an xvalue
+// of the class, of the cv `cv`, as well as the template `chosen` does (null: as any may)?
+static bool taken_by_non_template(const CopyabilityState& s, bool assign, unsigned cv, const MovingTemplate* chosen) {
+    const auto move = static_cast<std::size_t>(assign ? CopyOperation::MoveAssign : CopyOperation::MoveCtor);
+    const auto copy = static_cast<std::size_t>(assign ? CopyOperation::CopyAssign : CopyOperation::CopyCtor);
+    for (const CopyOperationState& op : s.operations[move]) {
+        // A defaulted move that is deleted is ignored ([class.copy.ctor]/10).
+        if (!op.viable || !(op.eligible || (op.declared && !op.defaulted)) || (cv & ~op.parameter_cv)) continue;
+        // The less cv-qualified of two references is better ([over.ics.rank]/3.2.6).
+        if (!(op.parameter_cv & ~(chosen ? chosen->parameter_cv : cv)) || (chosen && !chosen->by_rvalue_reference))
+            return true;
+    }
+    for (const CopyOperationState& op : s.operations[copy])
+        if (op.viable && (op.by_value || (chosen && !chosen->by_rvalue_reference && op.parameter_cv == 1u))) return true;
+    return false;
+}
+// The template, or null where a function that is no template is chosen.
+static std::optional<MovingTemplate> moving_template_of(const Declaration& cls, const CopyabilityState& s, bool assign,
+                                                        unsigned cv, SymbolTable& st) {
+    if (!s.has_member_templates || taken_by_non_template(s, assign, cv, nullptr)) return std::nullopt;
+    std::optional<MovingTemplate> chosen = template_taking_own_xvalue(cls, assign, cv != 0, st);
+    if (chosen && taken_by_non_template(s, assign, cv, &*chosen)) return std::nullopt;
+    return chosen;
+}
+
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
     CopyabilityState result;
     const Node* body = class_body_of(cls);
@@ -1556,7 +1581,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.operations[i].push_back(implicit);
     }
     const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
-    auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv, bool befriended) {
+    auto incorporate = [&](const Declaration* sub_class, const CopyabilityState& sub, bool base, unsigned member_cv, bool befriended) {
         result.known &= sub.known;
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
@@ -1625,6 +1650,15 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                         if (fallback || (by_value_ties && candidate.by_value)) consider(candidate, true);
                 }
                 if (by_value_ties && by_value_viable && viable > 1) ambiguous = true;
+                // `template <class U> M(U&&)` beside `M(const M&)`: the template moves (#2905).
+                if (move && sub_class && !(source_cv & 2u) && !(assign && member_cv)) {
+                    if (const auto chosen = moving_template_of(*sub_class, sub, assign, source_cv, st)) {
+                        if (chosen->unusable_from(scope) || union_type
+                            || (!assign && (!dtor.eligible || !accessible(dtor)))) current.eligible = false;
+                        current.trivial = false;
+                        continue;
+                    }
+                }
                 if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
                     || (union_type && !selected->trivial)) current.eligible = false;
                 if (selected) current.trivial &= selected->trivial;
@@ -1633,7 +1667,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             }
         }
     };
-    struct Subobject { CopyabilityState state; bool base; unsigned cv; bool befriended; };
+    struct Subobject { const Declaration* cls; CopyabilityState state; bool base; unsigned cv; };
     const auto friend_of = [&](const Declaration* sub) {
         const Node* const its = class_body_of(sub);
         return its && befriends(*its, *cls, st, sub->introduced_scope);
@@ -1649,7 +1683,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     if (null_base_awaits_specialization(*cls, concrete)) result.pending = true;
     for (const Declaration* base : concrete) {
         if (base && base->template_decl_node) result.pending = true;
-        subobjects.push_back({copyability_state(base, st, depth + 1), true, 0, friend_of(base)});
+        subobjects.push_back({base, copyability_state(base, st, depth + 1), true, 0});
     }
     std::vector<DataMember> members;
     collect_data_members(*body, members);
@@ -1736,8 +1770,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         if (names_template_specialization(*type) && (!sub || sub->template_decl_node))
             result.pending = true;
         if (sub)
-            subobjects.push_back({copyability_state(sub, st, depth + 1), false,
-                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u), friend_of(sub)});
+            subobjects.push_back({sub, copyability_state(sub, st, depth + 1), false,
+                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
         else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)
             result.known = false;
     }
@@ -1754,7 +1788,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             if (!accepts_const) own.parameter_cv = 0;
         }
     }
-    for (const auto& sub : subobjects) incorporate(sub.state, sub.base, sub.cv, sub.befriended);
+    for (const auto& sub : subobjects) incorporate(sub.cls, sub.state, sub.base, sub.cv, friend_of(sub.cls));
     // #3006 — not the destructor: [class.dtor]/8 asks only whether it is
     // virtual itself (stamped where it is declared, and carried in from a
     // base's), never about other virtual functions or virtual bases.
@@ -7814,6 +7848,13 @@ target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st) {
     collect_decl_facts(*body, default_member_access(*body), layout_class_head(d),
                        f, 0, closure);
     return f;
+}
+
+std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assign, bool is_const, SymbolTable& st) {
+    if (!cls) return std::nullopt;
+    const CopyabilityState state = copyability_state(cls, st, 0);
+    if (!state.known) return std::nullopt;
+    return moving_template_of(*cls, state, assign, is_const ? 1u : 0u, st);
 }
 
 ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* cls, SymbolTable& st) {

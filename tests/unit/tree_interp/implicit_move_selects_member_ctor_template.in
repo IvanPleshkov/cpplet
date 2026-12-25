@@ -1,0 +1,106 @@
+// #2963 — [class.copy.ctor]/14: an implicit or defaulted move constructor
+// initialises each base and member from an xvalue of its type with the
+// constructor overload resolution selects. A subobject without a move
+// constructor whose constructor template deduces `M(M&&)` binds that xvalue
+// better than `M(const M&)` ([over.ics.rank]/3.2.3), so the template runs.
+int mt = 0, mc = 0, bt = 0, bc = 0, ct = 0, cc = 0, nt = 0, nc = 0;
+struct M { M() {} M(const M&) { ++mc; } template <class U> M(U&&) { ++mt; } };
+struct X { M m; X() {} template <class U> X(U&&) {} };   // X's own template loses to its implicit move
+struct W { M m; int k = 3; W() {} W(W&&) = default; };
+struct B { B() {} B(const B&) { ++bc; } template <class U> B(U&&) { ++bt; } };
+struct DB : B { int k = 5; DB() {} };
+struct Y { X x; };                                        // through a nested implicit move
+struct HA { M a[2]; HA() {} };                            // each element of an array member
+template <class T> struct Hold { T t; };
+// a template that does not deduce a better match: `C(const C&)` ties, the non-template wins
+struct C { C() {} C(const C&) { ++cc; } template <class U> C(const U&) { ++ct; } };
+struct HC { C c; HC() {} HC(HC&&) = default; };
+// a constrained-out template is not a candidate
+struct N { N() {} N(const N&) { ++nc; } template <class U> requires (sizeof(U) > 100) N(U&&) { ++nt; } };
+struct HN { N n; HN() {} HN(HN&&) = default; };
+// a move constructor beside the template: the non-template wins the tie
+int pm = 0, pt = 0;
+struct P { P() {} P(const P&) {} P(P&&) { ++pm; } template <class U> P(U&&) { ++pt; } };
+struct HP { P p; };
+// [class.copy.ctor]/10: a template the move would select but cannot reach
+// deletes the holder's move, which then copies — a private template, a
+// private variadic one with a friend factory, a protected one reached from a
+// MEMBER; a protected one reached through a BASE is accessible and runs.
+int ac = 0, at = 0;
+struct MP { int v; MP(int x) : v(x) {} MP(const MP& o) : v(o.v) { ++ac; }
+            private: template <class U> MP(U&&) : v(-1) { ++at; } };
+struct XP { MP m{4}; };
+class WV { int v; template <class... A> WV(A&&...) : v(-1) { ++at; } friend struct Fac;
+           public: WV(int x) : v(x) {} WV(const WV& o) : v(o.v) { ++ac; } int get() const { return v; } };
+struct HW { WV w{7}; };
+struct BP { int v; BP(int x) : v(x) {} BP(const BP& o) : v(o.v) { ++ac; }
+            protected: template <class U> BP(U&& o) : v(o.v + 1000) { ++at; } };
+struct DP : BP { DP() : BP(5) {} };
+struct HB { BP b{6}; };
+// ... and then the WHOLE holder copies ([class.copy.ctor]/10: its move is
+// deleted): a sibling whose template is public is copied too — beside a
+// private template, implicit or `= default`ed, and beside a private template
+// in a partial or an explicit specialisation of a class template whose
+// primary's template is public.
+int et = 0, ec = 0;
+struct M8 { int v; M8(int x) : v(x) {} M8(const M8& o) : v(o.v) { ++ec; }
+            template <class U> M8(U&& o) : v(o.v + 1000) { ++et; } };
+class MP8 { int v; template <class U> MP8(U&&) : v(-1) { ++et; }
+            public: MP8(int x) : v(x) {} MP8(const MP8& o) : v(o.v) { ++ec; } int get() const { return v; } };
+struct H8 { M8 a{1}; MP8 b{2}; };
+struct H9 { M8 a{1}; MP8 b{2}; H9() = default; H9(H9&&) = default; H9(const H9&) = default; };
+template <class T> struct S7 { T v; S7(T x) : v(x) {} S7(const S7& o) : v(o.v) { ++ec; }
+                               template <class U> S7(U&& o) : v(o.v + 1000) { ++et; } };
+template <class T> struct S7<T*> { int v; S7(int x) : v(x) {} S7(const S7& o) : v(o.v) { ++ec; }
+                                   private: template <class U> S7(U&&) : v(-1) { ++et; } };
+template <> struct S7<char> { int v; S7(int x) : v(x) {} S7(const S7& o) : v(o.v) { ++ec; }
+                              private: template <class U> S7(U&&) : v(-2) { ++et; } };
+struct H7 { S7<int> a{1}; };
+struct H7p { S7<int> a{1}; S7<int*> b{2}; };
+struct H7e { S7<int> a{1}; S7<char> c{3}; };
+// never moved: the template's body (ill-formed for U = Q) is never instantiated
+struct Q { Q() {} Q(const Q&) {} template <class U> Q(U&& u) { u.no_such_member(); } };
+struct HQ { Q q; };
+int main() {
+    X a; X b(static_cast<X&&>(a));
+    if (mt != 1 || mc != 0) return 50;
+    W w; W w2(static_cast<W&&>(w));
+    if (mt != 2 || mc != 0 || w2.k != 3) return 51;
+    DB d; DB d2(static_cast<DB&&>(d));
+    if (bt != 1 || bc != 0 || d2.k != 5) return 52;
+    Y y; Y y2(static_cast<Y&&>(y));
+    if (mt != 3 || mc != 0) return 53;
+    Hold<M> h; Hold<M> h2(static_cast<Hold<M>&&>(h));
+    if (mt != 4 || mc != 0) return 54;
+    const X& ca = a; X c(ca);                            // a copy still copies
+    if (mt != 4 || mc != 1) return 55;
+    HC hc; HC hc2(static_cast<HC&&>(hc));
+    if (cc != 1 || ct != 0) return 56;
+    HN hn; HN hn2(static_cast<HN&&>(hn));
+    if (nc != 1 || nt != 0) return 57;
+    HP hp; HP hp2(static_cast<HP&&>(hp));
+    if (pm != 1 || pt != 0) return 58;
+    HA ha; HA ha2(static_cast<HA&&>(ha));
+    if (mt != 6 || mc != 1) return 59;
+    XP xp; ac = at = 0; XP xp2(static_cast<XP&&>(xp));
+    if (xp2.m.v != 4 || ac != 1 || at != 0) return 60;
+    HW hw; ac = at = 0; HW hw2(static_cast<HW&&>(hw));
+    if (hw2.w.get() != 7 || ac != 1 || at != 0) return 61;
+    HB hb; ac = at = 0; HB hb2(static_cast<HB&&>(hb));
+    if (hb2.b.v != 6 || ac != 1 || at != 0) return 62;
+    DP dp; ac = at = 0; DP dp2(static_cast<DP&&>(dp));
+    if (dp2.v != 1005 || ac != 0 || at != 1) return 63;
+    H8 h8; et = ec = 0; H8 h8b(static_cast<H8&&>(h8));
+    if (h8b.a.v != 1 || h8b.b.get() != 2 || et != 0 || ec != 2) return 64;
+    H9 h9; et = ec = 0; H9 h9b(static_cast<H9&&>(h9));
+    if (h9b.a.v != 1 || h9b.b.get() != 2 || et != 0 || ec != 2) return 65;
+    H7 h7; et = ec = 0; H7 h7b(static_cast<H7&&>(h7));
+    if (h7b.a.v != 1001 || et != 1 || ec != 0) return 66;
+    H7p h7p; et = ec = 0; H7p h7pb(static_cast<H7p&&>(h7p));
+    if (h7pb.a.v != 1 || h7pb.b.v != 2 || et != 0 || ec != 2) return 67;
+    H7e h7e; et = ec = 0; H7e h7eb(static_cast<H7e&&>(h7e));
+    if (h7eb.a.v != 1 || h7eb.c.v != 3 || et != 0 || ec != 2) return 68;
+    HQ hq; HQ hq2(hq);
+    (void)hq2;
+    return 42;
+}

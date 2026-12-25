@@ -839,6 +839,31 @@ bool conversion_refused(const Declaration& d, SymbolTable& st);
 bool function_type_refuses(const Node& type, std::vector<const Node*> args, const std::vector<NodePtr>& arg_types,
                            SymbolTable& st, const Scope* scope, const Scope* home);
 
+// The constructor template of the class `cls` (`assign`: the template of its `operator=`)
+// that takes an xvalue of `cls`, const for `is_const`, best of its templates. By an rvalue
+// reference, `template <class U> M(U&&)`, it is better than `M(const M&)`
+// ([over.ics.rank]/3.2.3), so the implicit move of a class with an `M` in it calls it
+// ([class.copy.ctor]/14, [class.copy.assign]/12) unless `M` has a move of its own.
+// Null: none, or not known. The arguments point into `storage`.
+struct MovingTemplate {
+    const Declaration* function = nullptr;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> storage;
+    bool ambiguous = false;             // `function` is one of several, none of them better
+    bool by_rvalue_reference = false;   // its parameter is one, to an object of the cv
+    unsigned parameter_cv = 0;          // (1: const)
+    // Ambiguous, deleted or not accessible in the class of the scope `from`: the move is deleted.
+    bool unusable_from(const Scope* from) const;
+};
+std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls, bool assign,
+                                                         bool is_const, SymbolTable& st);
+namespace semantics {
+// The same, or null where a function that is no template is chosen.
+std::optional<MovingTemplate> moving_template(const Declaration* cls, bool assign, bool is_const,
+                                              SymbolTable& st);
+}
+
 // `c(args)`, `c` an object of a class none of whose `operator()` takes `args`: the conversion
 // function to a pointer or a reference to function that the call goes through, `c.f()(args)`
 // ([over.call.object]/2; a surrogate takes `c` by a user-defined conversion, so it is not

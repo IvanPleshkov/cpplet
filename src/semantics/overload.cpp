@@ -33079,6 +33079,96 @@ std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg,
     return out;
 }
 
+// See overload.h.
+bool MovingTemplate::unusable_from(const Scope* from) const {
+    if (ambiguous) return true;
+    const Declaration* const cls = function->owning_scope ? function->owning_scope->owning_decl : nullptr;
+    return decl_is_deleted(function) || (cls && member_provably_inaccessible(*cls, *cls, *function, from));
+}
+
+std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls, bool assign,
+                                                         bool is_const, SymbolTable& st) {
+    const Scope* const body = class_scope_of(cls);
+    if (!body || cls.is_template || cls.template_decl_node || !cls.ast_node) return std::nullopt;
+    std::vector<const Declaration*> all;
+    if (assign) {
+        const auto found = body->by_name.find("operator=");
+        if (found != body->by_name.end()) all = member_call_candidates(found->second, /*is_dtor_call=*/false);
+    } else {
+        all = class_constructor_candidates(cls, &st);
+    }
+    // The type of the first parameter as it is written.
+    const auto first_parameter = [](const Declaration* d) -> const Node* {
+        for (const auto& list : d->ast_node->children) {
+            if (!list || list->kind != NodeKind::ParamList || list->children.empty()) continue;
+            const Node& p = *list->children[0];
+            return p.kind == NodeKind::ParamDecl && !p.children.empty() ? p.children[0].get() : nullptr;
+        }
+        return nullptr;
+    };
+    const auto by_rvalue_reference = [](const Node* type) {
+        return type && type->kind == NodeKind::ReferenceType && type->punct_id == PunctuatorId::LogicalAnd;
+    };
+    std::vector<const Declaration*> templates;
+    for (const Declaration* d : all) {
+        if (!d->is_template || !d->ast_node) continue;
+        // An inherited constructor takes no object of the class ([over.match.funcs.general]/9).
+        if (d->owning_scope != body && !assign) continue;
+        // `M(U)` gives no `M(M)` ([class.copy.ctor]/5).
+        if (const Node* const p = assign ? nullptr : first_parameter(d);
+            p && p->kind != NodeKind::ReferenceType && strip_cv_ref(*p).kind == NodeKind::NameRef) continue;
+        const Node& fn = *d->ast_node;
+        if (assign && fn.punct_id == PunctuatorId::LogicalAnd) continue;   // the subobject is an lvalue
+        // A second difference: in the binding of the object, or in the class it is of.
+        if (assign && (d->owning_scope != body || fn.keyword_id == KeywordId::Const
+                       || fn.is_volatile_method)) return std::nullopt;
+        templates.push_back(d);
+    }
+    if (templates.empty()) return std::nullopt;
+    const NodePtr type = add_cv_wrappers(named_class(cls, *cls.ast_node), is_const ? kCvConst : 0u);
+    const NodePtr arg = declval_expression(*type);
+    PickProbe probe;
+    PickResult pick = pick_best(templates, {arg.get()}, st, body, /*explicit_template_args=*/nullptr,
+                                st.instance_registry(), &probe);
+    if (probe.ambiguous) {
+        // Two templates `M(U&&)` tie: the move is deleted ([class.copy.ctor]/10).
+        std::vector<const Declaration*> of_rvalue;
+        for (const Declaration* d : templates)
+            if (by_rvalue_reference(first_parameter(d))) of_rvalue.push_back(d);
+        PickProbe among_these;
+        if (!of_rvalue.empty())
+            pick_best(of_rvalue, {arg.get()}, st, body, nullptr, st.instance_registry(), &among_these);
+        if (!among_these.ambiguous) return std::nullopt;
+        MovingTemplate tied;
+        tied.function = of_rvalue.front();
+        tied.ambiguous = tied.by_rvalue_reference = true;
+        tied.parameter_cv = is_const ? 1u : 0u;
+        return tied;
+    }
+    if (probe.undecided || !pick.template_decl) return std::nullopt;
+    NodePtr signature;
+    const Node* const param = chosen_param_type(pick, 0, st, signature);
+    if (!param || class_instance_for_type(strip_cv_ref(*param), st, body, st.instance_registry()) != &cls)
+        return std::nullopt;
+    MovingTemplate out;
+    out.function = pick.template_decl;
+    if (param->kind == NodeKind::ReferenceType && !param->children.empty()) {
+        out.by_rvalue_reference = by_rvalue_reference(param);
+        out.parameter_cv = top_cv_quals(*param->children[0]) & kCvConst ? 1u : 0u;
+    }
+    const auto kept = [&](const Node* n) -> const Node* {
+        if (!n) return nullptr;
+        out.storage.push_back(deep_copy(*n));
+        return out.storage.back().get();
+    };
+    for (const auto& [name, node] : pick.template_mapping) out.mapping.emplace(name, kept(node));
+    for (const auto& [name, nodes] : pick.template_pack_mapping) {
+        auto& elements = out.packs[name];
+        for (const Node* n : nodes) elements.push_back(kept(n));
+    }
+    return out;
+}
+
 const Declaration* best_constructor_if_plain(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry) {

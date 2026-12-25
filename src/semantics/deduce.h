@@ -109,6 +109,11 @@ bool type_is_pending_ctad_name(const Node& t);
 // name, qualified or not (`ns::v`, `C::v`); null for any other operand.
 const Declaration* decltype_named_variable(const Node& decltype_expr);
 
+// The class `cls` as a type: its name, for an instance of a class template with the
+// arguments ([temp.local]/1). #2257: a name spelling the registry key hides them from the
+// deduction of `C<T>`, from the associated types of ADL and from `types_equal`.
+NodePtr named_class(const Declaration& cls, const Node& at);
+
 // The lexical `this` pointer, including the enclosing member's cv.
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);

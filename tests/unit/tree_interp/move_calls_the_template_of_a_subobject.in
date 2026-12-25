@@ -1,0 +1,95 @@
+// the move of a class calls the constructor or `operator=` template of a member or base where
+// that is better than `M(const M&)`, and is deleted when the template is
+int copies = 0, templates = 0, moves = 0;
+struct M {
+    int v = 1;
+    M() {}
+    M(const M& o) : v(o.v) { ++copies; }
+    template <class U> M(U&& o) : v(o.v + 10) { ++templates; }
+    M& operator=(const M& o) { v = o.v; ++copies; return *this; }
+    template <class U> M& operator=(U&& o) { v = o.v + 100; ++templates; return *this; }
+};
+struct Member { M m; };
+struct Const { const M m; };
+struct Array { M m[3]; };
+struct Base : M {};
+struct Virtual : virtual M {};
+struct Nested { Member a; Base b; };
+struct Defaulted { M m; Defaulted() = default; Defaulted(const Defaulted&) = default; Defaulted(Defaulted&&) = default;
+                   Defaulted& operator=(const Defaulted&) = default; Defaulted& operator=(Defaulted&&) = default; };
+template <class T> struct Holder { T t; };
+template <class H> int made(int want) {
+    H a;
+    copies = templates = 0;
+    H b(static_cast<H&&>(a));
+    (void)b;
+    return copies == 0 && templates == want;
+}
+template <class H> int assigned(int want) {
+    H a, b;
+    copies = templates = 0;
+    b = static_cast<H&&>(a);
+    return copies == 0 && templates == want;
+}
+template <class H> int copied(int want) {
+    H a;
+    copies = templates = 0;
+    H b(a);
+    H c(static_cast<const H&&>(a));
+    (void)b; (void)c;
+    return copies == want && templates == 0;
+}
+// a copy that is deleted is no obstacle
+struct NoCopy {
+    int v = 1;
+    NoCopy() {}
+    NoCopy(const NoCopy&) = delete;
+    template <class U> NoCopy(U&& o) : v(o.v + 1) {}
+    NoCopy& operator=(const NoCopy&) = delete;
+    template <class U> NoCopy& operator=(U&& o) { v = o.v + 2; return *this; }
+};
+struct HoldsNoCopy { NoCopy n; };
+// a deleted or private template deletes the move: the object is copied
+struct DeletedTemplate { DeletedTemplate() {} DeletedTemplate(const DeletedTemplate&) { ++copies; } template <class U> DeletedTemplate(U&&) = delete; };
+class PrivateTemplate {
+    template <class U> PrivateTemplate(U&&) { ++templates; }
+public:
+    PrivateTemplate() {}
+    PrivateTemplate(const PrivateTemplate&) { ++copies; }
+};
+struct Moving { Moving() {} Moving(const Moving&) { ++copies; } Moving(Moving&&) { ++moves; } };
+struct HoldsDeleted { DeletedTemplate d; Moving m; };
+struct HoldsPrivate { PrivateTemplate d; Moving m; };
+// what a template does not beat
+struct Own { Own() {} Own(const Own&) { ++copies; } Own(Own&&) { ++moves; } template <class U> Own(U&&) { ++templates; } };
+struct Narrow { Narrow() {} Narrow(const Narrow&) { ++copies; } template <class U> Narrow(const U&) { ++templates; } };
+struct HoldsOwn { Own o; };
+struct HoldsNarrow { Narrow o; };
+Member back(Member m) { return m; }
+static_assert(__is_constructible(HoldsNoCopy, HoldsNoCopy&&) && !__is_constructible(HoldsNoCopy, const HoldsNoCopy&));
+static_assert(__is_assignable(HoldsNoCopy&, HoldsNoCopy&&) && !__is_assignable(HoldsNoCopy&, const HoldsNoCopy&));
+int main() {
+    if (!made<Member>(1)) return 50;
+    if (!made<Const>(1)) return 51;
+    if (!made<Array>(3)) return 52;
+    if (!made<Base>(1)) return 53;
+    if (!made<Virtual>(1)) return 54;
+    if (!made<Nested>(2)) return 55;
+    if (!made<Defaulted>(1)) return 56;
+    if (!made<Holder<M>>(1)) return 57;
+    if (!assigned<Member>(1)) return 58;
+    if (!assigned<Array>(3)) return 59;
+    if (!assigned<Base>(1)) return 60;
+    if (!assigned<Nested>(2)) return 61;
+    if (!assigned<Defaulted>(1)) return 62;
+    if (!assigned<Holder<M>>(1)) return 63;
+    if (!copied<Member>(2) || !copied<Array>(6) || !copied<Base>(2) || !copied<Holder<M>>(2)) return 64;
+    { HoldsNoCopy a, b(static_cast<HoldsNoCopy&&>(a)); if (b.n.v != 2) return 65; a = static_cast<HoldsNoCopy&&>(b); if (a.n.v != 4) return 66; }
+    { copies = templates = moves = 0; HoldsDeleted a, b(static_cast<HoldsDeleted&&>(a)); (void)b; if (copies != 2 || moves) return 67; }
+    { copies = templates = moves = 0; HoldsPrivate a, b(static_cast<HoldsPrivate&&>(a)); (void)b; if (copies != 2 || moves || templates) return 68; }
+    { copies = templates = moves = 0; HoldsOwn a, b(static_cast<HoldsOwn&&>(a)); (void)b; if (moves != 1 || copies || templates) return 69; }
+    { copies = templates = moves = 0; HoldsNarrow a, b(static_cast<HoldsNarrow&&>(a)); (void)b; if (copies != 1 || templates) return 70; }
+    { copies = templates = 0; Member a; Member b = back(static_cast<Member&&>(a)); (void)b; if (copies || templates != 2 || b.m.v != 21) return 71; }
+    { Member a; copies = templates = 0; auto f = [a] { return a.m.v; }; auto g = static_cast<decltype(f)&&>(f); if (copies != 1 || templates != 1 || g() != 11) return 72; }
+    return 42;
+}

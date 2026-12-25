@@ -1,0 +1,65 @@
+// which template of a subobject takes part in the choice, and where the move that calls it is used
+int copies = 0, templates = 0;
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <bool B, class T = void> struct enable {};
+template <class T> struct enable<true, T> { using type = T; };
+struct Bad { Bad() {} Bad(const Bad&) { ++copies; } template <class U> Bad(U&& u) { u.no_such(); } };
+struct HoldsBad { Bad b; };
+static_assert(__is_constructible(HoldsBad, HoldsBad&&));
+template <class T> struct Box { T t{}; Box() {} Box(const Box& o) : t(o.t) { ++copies; } template <class U> Box(U&& o) : t(o.t) { ++templates; } };
+struct HoldsBox { Box<int> b; Box<long> c; };
+struct Yes { Yes() {} Yes(const Yes&) { ++copies; } template <class U> requires same<U, Yes> Yes(U&&) { ++templates; } };
+struct No { No() {} No(const No&) { ++copies; } template <class U> requires (!same<U, No>) No(U&&) { ++templates; } };
+struct Sfinae { Sfinae() {} Sfinae(const Sfinae&) { ++copies; } template <class U, class = typename enable<!same<U, Sfinae>>::type> Sfinae(U&&) { ++templates; } };
+struct SfinaeYes { SfinaeYes() {} SfinaeYes(const SfinaeYes&) { ++copies; } template <class U, class = typename enable<same<U, SfinaeYes>>::type> SfinaeYes(U&&) { ++templates; } };
+struct Quiet { Quiet() {} Quiet(const Quiet&) {} template <class U> Quiet(U&&) noexcept {} };
+struct Loud { Loud() {} Loud(const Loud&) noexcept {} template <class U> Loud(U&&) {} };
+struct Packed { Packed() {} Packed(const Packed&) { ++copies; } template <class... U> Packed(U&&...) { ++templates; } };
+struct Dtor { Dtor() {} ~Dtor() {} template <class U> Dtor(U&&) { ++templates; } };
+struct Two { Two() {} Two(const Two&) { ++copies; } template <class U> Two(U&&) { ++templates; } template <class U> Two(U&&, int = 0) { ++templates; } };
+template <class M> struct H { M m; };
+template <class M> int run() { H<M> a; copies = templates = 0; H<M> b(static_cast<H<M>&&>(a)); (void)b; return copies * 10 + templates; }
+union Un { int i; Quiet q; Un() : i(0) {} };
+struct Agg { Yes a; int k; };
+Agg make() { Agg g{{}, 3}; return static_cast<Agg&&>(g); }
+int take(Agg g) { return g.k; }
+template <class T> T dv() noexcept;
+// the copy constructor is implicit: the class that holds it is copied as bytes and moved by the template
+struct Implicit { int v = 1; Implicit() {} template <class U> Implicit(U&& o) : v(o.v + 1) {} Implicit& operator=(const Implicit& o) { v = o.v; return *this; } };
+int value(H<Implicit> h) { return h.m.v; }
+// `M&&` is better than `const M&&`, `const M&&` as good as it
+struct ConstMove { int v = 0; ConstMove() {} ConstMove(const ConstMove&&) : v(1) {} template <class U> ConstMove(U&&) : v(2) {} };
+struct ConstTemplate { int v = 0; ConstTemplate() {} ConstTemplate(const ConstTemplate&&) : v(1) {} template <class U> ConstTemplate(const U&&) : v(2) {} };
+// no other constructor takes an rvalue
+struct ByLvalue { int v = 0; ByLvalue() {} ByLvalue(ByLvalue&) : v(1) {} template <class U> ByLvalue(const U&) : v(2) {} template <class U> ByLvalue(U) : v(3) {} };
+// the constraint does not order templates with other parameters: neither moves
+struct Unordered { Unordered() {} Unordered(const Unordered&) { ++copies; } template <class U> requires (sizeof(U) < 100) Unordered(U&&) { ++templates; } template <class U> Unordered(U&&, int = 0) { ++templates; } };
+struct Ordered { Ordered() {} Ordered(const Ordered&) { ++copies; } template <class U> requires (sizeof(U) < 100) Ordered(U&&) { ++templates; } template <class U> Ordered(U&&) { templates += 5; } };
+int main() {
+    if (run<Box<int>>() != 1) return 50;
+    { HoldsBox a; copies = templates = 0; HoldsBox b(static_cast<HoldsBox&&>(a)); if (copies || templates != 2) return 51; (void)b; }
+    if (run<Yes>() != 1) return 52;
+    if (run<No>() != 10) return 53;
+    if (run<Sfinae>() != 10) return 54;
+    if (run<SfinaeYes>() != 1) return 55;
+    if (!noexcept(H<Quiet>(dv<H<Quiet>&&>()))) return 56;
+    if (noexcept(H<Loud>(dv<H<Loud>&&>()))) return 57;
+    if (run<Packed>() != 1) return 58;
+    { copies = templates = 0; Agg g = make(); if (copies || templates != 1 || g.k != 3) return 60; copies = templates = 0; if (take(static_cast<Agg&&>(g)) != 3 || copies || templates != 1) return 61; }
+    { copies = templates = 0; Agg* p = new Agg{{}, 4}; Agg* q = new Agg(static_cast<Agg&&>(*p)); if (q->k != 4 || copies || templates != 1) return 62; delete p; delete q; }
+    { copies = templates = 0; Agg a[2] = {{{}, 1}, {{}, 2}}; Agg b = static_cast<Agg&&>(a[1]); if (b.k != 2 || copies || templates != 1) return 63; }
+    if (__is_constructible(H<Two>, H<Two>&&) != __is_constructible(H<Two>, const H<Two>&)) return 64;
+    if (__is_trivially_copyable(H<Quiet>)) return 65;
+    { Dtor d; H<Dtor> a; templates = 0; H<Dtor> b(static_cast<H<Dtor>&&>(a)); (void)b; if (templates != 1) return 66; }
+    { try { Agg g{{}, 5}; copies = templates = 0; throw static_cast<Agg&&>(g); } catch (Agg& e) { if (e.k != 5 || copies || templates != 1) return 67; } }
+    { H<Implicit> x; H<Implicit> y = static_cast<H<Implicit>&&>(x); if (y.m.v != 2) return 68; H<Implicit> z(static_cast<H<Implicit>&&>(y)); if (z.m.v != 3) return 69;
+      const H<Implicit>& c = z; H<Implicit> w(c); H<Implicit> u = c; if (w.m.v != 3 || u.m.v != 3) return 70; if (value(static_cast<H<Implicit>&&>(z)) != 4 || value(c) != 3) return 71;
+      auto f = [h = static_cast<H<Implicit>&&>(z)] { return h.m.v; }; if (f() != 4) return 72; H<Implicit> e[2] = {static_cast<H<Implicit>&&>(z), z}; if (e[0].m.v != 4 || e[1].m.v != 3) return 73;
+      H<H<Implicit>> n; H<H<Implicit>> o = static_cast<H<H<Implicit>>&&>(n); const H<H<Implicit>>& p = o; H<H<Implicit>> q(p); if (o.m.m.v != 2 || q.m.m.v != 2) return 74; }
+    { H<ConstMove> x; H<ConstMove> y(static_cast<H<ConstMove>&&>(x)); if (y.m.v != 2) return 75; H<ConstTemplate> z; H<ConstTemplate> w(static_cast<H<ConstTemplate>&&>(z)); if (w.m.v != 1) return 76; }
+    { H<ByLvalue> x; H<ByLvalue> y(static_cast<H<ByLvalue>&&>(x)); if (y.m.v != 2) return 77; H<ByLvalue> z(x); if (z.m.v != 1) return 78; }
+    if (run<Unordered>() != 10) return 79;
+    if (run<Ordered>() != 1) return 80;
+    return 42;
+}
