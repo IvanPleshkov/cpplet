@@ -1,0 +1,91 @@
+// Function templates that partial ordering does not order ([temp.func.order]) make the call
+// ambiguous ([over.match.best]): `requires(T t, U u) { f(t, u); }` is not satisfied by them.
+template <class T, class U> concept Called = requires(T t, U u) { t.call(u); };
+template <class T> struct tag {};
+
+struct ByReference {
+    template <class T> int call(T) { return 1; }
+    template <class T> int call(T&) { return 2; }
+};
+
+namespace n1 {
+template <class T, class U> int f(T, U) { return 1; }
+template <class T, class U> int f(T, U&) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+template <class T> concept OfRvalue = requires(T t) { f(t, 1); };
+}
+namespace n2 {   // The one is better for the first argument, the other for the second.
+template <class T, class U> int f(T, U*) { return 1; }
+template <class T, class U> int f(T*, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n3 {   // A third one is more specialized than both.
+template <class T, class U> int f(T, U*) { return 1; }
+template <class T, class U> int f(T*, U) { return 2; }
+template <class T, class U> int f(T*, U*) { return 3; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n4 {   // Two declarations of one template.
+template <class T, class U> int f(T, U);
+template <class A, class B> int f(A, B) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n5 {
+template <class T, class U> int f(T, tag<U>) { return 1; }
+template <class T, class U> int f(tag<T>, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n6 {   // A function that is no template is better than both.
+template <class T, class U> int f(T, U) { return 1; }
+template <class T, class U> int f(T&, U) { return 2; }
+int f(int, int) { return 3; }
+template <class T> concept K = requires(T t) { f(t, 1); };
+}
+namespace n7 {   // The parameters of the templates in another order.
+template <class T, class U> int f(T, U) { return 1; }
+template <class U, class T> int f(T, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n8 {   // One type is more specialized than two.
+template <class T> int f(T, T) { return 1; }
+template <class T, class U> int f(T, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n9 {   // One more template parameter, which has a default argument.
+template <class T, class U> int f(T, U) { return 1; }
+template <class T, class U, class V = int> int f(T, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n10 {   // Neither constraint subsumes the other.
+template <class T> concept Small = sizeof(T) <= 4;
+template <class T> concept Whole = T(1) / 2 == 0;
+template <class T, class U> requires Small<T> int f(T, U) { return 1; }
+template <class T, class U> requires Whole<T> int f(T, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+namespace n11 {   // The second subsumes the first.
+template <class T> concept Small = sizeof(T) <= 4;
+template <class T> concept Whole = Small<T> && T(1) / 2 == 0;
+template <class T, class U> requires Small<T> int f(T, U) { return 1; }
+template <class T, class U> requires Whole<T> int f(T, U) { return 2; }
+template <class T, class U> concept K = requires(T t, U u) { f(t, u); };
+}
+template <class T> int chosen(T t) requires n9::K<T, T> { return 1; }
+template <class T> int chosen(T t) { return 2; }
+
+int main() {
+    if (n1::K<int, int> || !n1::OfRvalue<int>) return 50;
+    if (n2::K<int*, int*> || !n2::K<int, int*> || !n2::K<int*, int> || n2::K<int, int>) return 51;
+    if (!n3::K<int*, int*> || !n3::K<int, int*>) return 52;
+    if (!n4::K<int, int>) return 53;
+    if (n5::K<tag<int>, tag<int>> || !n5::K<int, tag<long>> || n5::K<int, int>) return 54;
+    if (!n6::K<int> || n6::K<long>) return 55;
+    if (n7::K<int, int>) return 56;
+    if (!n8::K<int, int> || !n8::K<int, long>) return 57;
+    if (chosen(1) != 2) return 58;
+    if (Called<ByReference, int>) return 59;
+    if (n9::K<int, int> || n9::K<char, long>) return 60;
+    if (n10::K<int, int> || !n10::K<float, int> || !n10::K<long long, int> || n10::K<double, int>) return 61;
+    if (!n11::K<int, int> || !n11::K<float, int> || n11::K<long long, int>) return 62;
+    return 42;
+}

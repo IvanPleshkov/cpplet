@@ -7746,6 +7746,8 @@ struct PickProbe {
     bool ambiguous = false;
     bool reference_ambiguity = false; // proven in identity-reference comparison
     bool namespace_ambiguity = false; // tied candidates denote distinct namespace entities
+    // The templates that take the arguments alike, are equally specialized and equally constrained.
+    std::vector<const Declaration*> tied_templates;
     std::vector<NodePtr> arg_types;
 };
 
@@ -11912,6 +11914,15 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // templates without constraints, or that these do not order:
             // a constraint pair the subsumption reader cannot order is
             // not a proof.
+            // A fold expression is an atom here, and may be ordered as what it expands to.
+            const auto constraints_are_read = [&](std::size_t i) {
+                std::function<bool(const Node&)> folds = [&](const Node& n) {
+                    return n.kind == NodeKind::FoldExpr || n.kind == NodeKind::PackExpansion
+                        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && folds(*c); });
+                };
+                const AssociatedConstraints c = survivors[i].decl->associated_constraints();
+                return !(c.head && folds(*c.head)) && !(c.trailing && folds(*c.trailing));
+            };
             bool proved_tie = probe != nullptr;
             for (std::size_t a : templates) {
                 if (!proved_tie) break;
@@ -11925,7 +11936,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                     const Node* td_b = survivors[b].decl->template_decl_node;
                     const bool constrained = da->associated_constraints()
                         || survivors[b].decl->associated_constraints();
-                    if (!td_b || (constrained && may_order(a, b)) || !partial_order_equivalent(
+                    if (!td_b || (constrained && may_order(a, b) && !(constraints_are_read(a) && constraints_are_read(b)))
+                        || !partial_order_equivalent(
                                      *da->template_decl_node, *td_b, st.target_info(),
                                      static_cast<std::size_t>(n_args))) {
                         proved_tie = false;
@@ -11933,7 +11945,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                     }
                 }
             }
-            if (proved_tie) probe->ambiguous = true;
+            if (proved_tie) {
+                probe->ambiguous = true;
+                for (std::size_t t : templates) probe->tied_templates.push_back(survivors[t].decl);
+            }
         }
     }
     return none;
@@ -30351,6 +30366,14 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                              st.target_info())) {
         return false;
     }
+    // Two templates that nothing orders ([over.match.best.general]/2).
+    if (!throwing && !probe.undecided && !explicit_template_args_of(callee) && probe.tied_templates.size() >= 2
+        && std::all_of(arg_types.begin(), arg_types.end(), [](const NodePtr& t) {
+               const Node& core = strip_cv_ref(*t);
+               return core.kind != NodeKind::ArrayType && core.kind != NodeKind::FunctionType; })
+        && std::count_if(probe.tied_templates.begin(), probe.tied_templates.end(), [&](const Declaration* d) {
+               return takes_the_arguments(*d) && !deduction_fails(d)
+                   && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope); }) >= 2) return true;
     // Two functions of one scope with one parameter list may be no two candidates here: a
     // friend of a class that is no associated one, a template redeclared.
     const auto declared_twice = [&] {
