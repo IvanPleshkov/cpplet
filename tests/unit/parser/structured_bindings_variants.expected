@@ -9716,6 +9716,44 @@
             (NameRef T)))
         (ClassDecl struct
           (NameRef compare_three_way_result)
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (RequiresClause
+          (RequiresExpr
+            (ParenGroup
+              (ParamList
+                (ParamDecl
+                  (ReferenceType
+                    (QualifiedType const
+                      (TemplateId
+                        (NameRef remove_reference_t)
+                        (TemplateArgList
+                          (NameRef T)))))
+                  (NameRef t))
+                (ParamDecl
+                  (ReferenceType
+                    (QualifiedType const
+                      (TemplateId
+                        (NameRef remove_reference_t)
+                        (TemplateArgList
+                          (NameRef U)))))
+                  (NameRef u))))
+            (Block
+              (ExprStmt
+                (BinaryOp <=>
+                  (NameRef t)
+                  (NameRef u))))))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef compare_three_way_result)
+            (TemplateArgList
+              (NameRef T)
+              (NameRef U)))
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
@@ -9725,13 +9763,23 @@
                     (TemplateId
                       (NameRef declval)
                       (TemplateArgList
-                        (NameRef T)))
+                        (ReferenceType
+                          (QualifiedType const
+                            (TemplateId
+                              (NameRef remove_reference_t)
+                              (TemplateArgList
+                                (NameRef T)))))))
                     (ArgList))
                   (CallExpr
                     (TemplateId
                       (NameRef declval)
                       (TemplateArgList
-                        (NameRef U)))
+                        (ReferenceType
+                          (QualifiedType const
+                            (TemplateId
+                              (NameRef remove_reference_t)
+                              (TemplateArgList
+                                (NameRef U)))))))
                     (ArgList))))))))
       (TemplateDecl
         (TemplateParamList
