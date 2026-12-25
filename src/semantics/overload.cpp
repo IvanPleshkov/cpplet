@@ -37536,8 +37536,21 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
               && e.children[1]->children.size() == 1 ? e.children[1]->children[0].get() : nullptr;
     // A cast to `void` converts nothing ([expr.static.cast]/4).
     const Node* const to = converted ? peel_type_alias_chain(e.children[0].get(), st, scope, st.instance_registry()) : nullptr;
-    if (to && !(to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Void)
-        && initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false) == false) return true;
+    if (to && !(to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Void)) {
+        // The object made is destroyed as well, the one a reference is bound to included.
+        bool waits = false;
+        if (converted->kind != NodeKind::InitList && converted->kind != NodeKind::PackExpansion) {
+            Node list;
+            list.kind = NodeKind::ArgList;
+            list.children.push_back(deep_copy(*converted));
+            if (to->kind != NodeKind::ReferenceType
+                && construction_nothrow(*e.children[0], list, st, scope, &waits) == false) return true;
+            if (to->kind == NodeKind::ReferenceType
+                && passing_throws(*e.children[0], scope, *converted, st, scope)) return true;
+        }
+        if (initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false, &waits) == false) return true;
+        if (waits) note_class_request_waited_for();
+    }
     if (operands_proven_throwing(e, st, scope)) return true;
     if (semantics::new_or_delete_may_throw(e, st, scope)
         || assignment_provably_deleted(e, st, scope, nullptr, /*throwing=*/true)

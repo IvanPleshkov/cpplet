@@ -5808,6 +5808,14 @@ bool calls_by_type(const Node& n, const NoexceptIndex& index) {
     case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::SubscriptExpr:
     case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr:
     case NodeKind::ArgList: case NodeKind::InitList:
+        // `(const X&)1` makes an object.
+        if (n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast) {
+            const Node* to = n.children.empty() ? nullptr : n.children[0].get();
+            while (to && (to->kind == NodeKind::ReferenceType || to->kind == NodeKind::QualifiedType))
+                to = to->children.empty() ? nullptr : to->children[0].get();
+            if (to && (to->kind == NodeKind::NameRef || to->kind == NodeKind::QualifiedName
+                       || to->kind == NodeKind::TemplateId)) return true;
+        }
         if (std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
                 return c && (c->kind == NodeKind::NameRef || c->kind == NodeKind::QualifiedName
                              || c->kind == NodeKind::CallExpr || c->kind == NodeKind::MemberAccess

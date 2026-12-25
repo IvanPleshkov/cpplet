@@ -1,0 +1,28 @@
+// A cast to a class is potentially throwing where the constructor, or the destructor of the object it
+// makes, is ([except.spec]/6, [expr.static.cast]/4); so is one to a reference that is bound to such an
+// object. `noexcept((Z)1)` was true for `~Z() noexcept(false)`, `noexcept(static_cast<const X&>(1))` for
+// a throwing `X(int)`.
+template <class T> T&& made() noexcept;
+struct X { X() = default; X(const X&) noexcept(false); X(int); int i; };
+struct Z { Z(const Z&) noexcept; Z(int) noexcept; ~Z() noexcept(false); };
+struct Q { Q(const Q&) noexcept; Q(int) noexcept; Q(double); };
+template <class T> struct Holds { T t; };
+struct Wraps { Wraps() = default; Wraps(const Wraps&) noexcept(false); Holds<int> m; };
+struct Destroys { Destroys() = default; Destroys(const Destroys&) = default; ~Destroys() noexcept(false) {} Holds<char> m; };
+struct Converts { operator X() const; operator Q() const noexcept; };
+struct Quiet { operator X() const noexcept; };
+template <class T, class U> constexpr bool casts = noexcept(static_cast<T>(made<U>()));
+
+int main() {
+    if (noexcept(static_cast<X>(made<const X&>())) || noexcept((X)1) || !noexcept(static_cast<Q>(1))) return 50;
+    if (noexcept(static_cast<Z>(1)) || noexcept((Z)1) || noexcept(static_cast<Z>(made<Z>()))) return 51;
+    if (noexcept(static_cast<const X&>(1)) || noexcept((const X&)1) || !noexcept(static_cast<const Q&>(1))) return 52;
+    if (noexcept(static_cast<const Z&>(1)) || noexcept((Z&&)1)) return 53;
+    if (!noexcept(static_cast<const X&>(made<X>())) || !noexcept(static_cast<Z&>(made<Z&>()))) return 54;
+    if (noexcept(static_cast<Wraps>(made<const Wraps&>())) || noexcept(static_cast<Destroys>(made<Destroys&>()))) return 55;
+    if (noexcept(static_cast<X>(made<Converts>())) || !noexcept(static_cast<const Q&>(made<Converts>()))) return 56;
+    if (!noexcept(static_cast<const X&>(made<Quiet>())) || noexcept(static_cast<const Q&>(2.5))) return 57;
+    if (casts<Z, int> || casts<const X&, int> || !casts<const Q&, int> || !casts<const Z&, Z> || casts<Z, Z>) return 58;
+    if (!noexcept((void)made<Z>()) || !noexcept(static_cast<int>(2.5))) return 59;
+    return 42;
+}
