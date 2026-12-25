@@ -70,7 +70,8 @@ struct Instance {
     // spliced into this tree): the same rule, per member.
     std::vector<const Node*> explicit_member_specializations;
     // A specialization of a variable template that the body names is not chosen yet: its constraint
-    // waits for a class it asked for. `refold_waiting_instances` asks again.
+    // waits for a class it asked for, or the type of an argument, `decltype(v)`, is not known.
+    // `refold_waiting_instances` asks again.
     bool awaits_variable_pick = false;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same

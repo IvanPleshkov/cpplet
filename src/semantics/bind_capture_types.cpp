@@ -2787,6 +2787,105 @@ bool names_member_of_const_object(const Node& init, const Scope* enclosing,
 
 namespace {
 
+// Types the member `field` of the closure class `classbody` that the init-capture
+// `cap` of `le` declares, and the variable of that name in the lambda's scope.
+void type_init_capture(const Node& le, Node& cap, Node& field, Node& classbody,
+                       Node& root, Scope* enclosing, SymbolTable& st) {
+    // Infer the field's type from the LAMBDA's CaptureList init
+    // expression, using the LAMBDA'S enclosing scope (where the
+    // outer locals referenced in the init are visible). The
+    // closure-class side can't do this on its own — the class is
+    // hoisted out to its enclosing namespace (Root when there is
+    // none) and its scope chain doesn't include the defining
+    // function's locals. Splice the inferred type into
+    // the field if it's still auto-shaped or a stale dependent
+    // pin from an earlier `resolve_auto` pass.
+    bool member_of_const_object = false;
+    if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
+        // `remove_reference_t<F&>&&` of `std::move(f)`, as `resolve_var_decl`.
+        reduce_inferred_alias_ids(inferred, st);
+        // Reference init-captures preserve the referent's cv/array
+        // type; value init-captures deduce exactly like bare auto.
+        if (inferred->kind == NodeKind::ReferenceType
+            && !inferred->children.empty()) {
+            hoist_child(inferred, 0);
+        } else if (!spells_auto(*inferred)
+                   && names_member_of_const_object(*cap.children[1],
+                                                   enclosing, root)) {
+            // #3088 r2 — a member read through a const `this`
+            // (a reference member is not: the branch above).
+            inferred = const_qualified(std::move(inferred));
+            member_of_const_object = true;
+        }
+        Node& field_type = *field.children[0];
+        const bool is_auto =
+            field_type.kind == NodeKind::BuiltinType
+            && field_type.keyword_id == KeywordId::Auto;
+        const bool is_ref_auto =
+            field_type.kind == NodeKind::ReferenceType
+            && !field_type.children.empty()
+            && field_type.children[0]->kind == NodeKind::BuiltinType
+            && field_type.children[0]->keyword_id == KeywordId::Auto;
+        const bool is_dep_name =
+            field_type.kind == NodeKind::NameRef
+            && field_type.is_dependent;
+        if (is_auto || is_dep_name) {
+            field.children[0] = decay_auto_inference(std::move(inferred));
+        } else if (is_ref_auto) {
+            field.children[0]->children[0] = std::move(inferred);
+        } else if (member_of_const_object
+                   && field_type.kind == NodeKind::ReferenceType
+                   && !field_type.children.empty()
+                   && field_type.children[0]
+                   && !spells_auto(*field_type.children[0])) {
+            // #3088 r2 — `resolve_auto` deduced the hoisted field
+            // (`auto& b = m;` in the closure class) before this sync,
+            // from the member's declared type alone: the const of
+            // the enclosing member function's `this` is only known
+            // here. An init-capture's type is always deduced, so the
+            // referent gains it (`int&` -> `const int&`).
+            field_type.children[0] =
+                const_qualified(std::move(field_type.children[0]));
+        }
+    }
+    // #3088 — the init-capture also DECLARES a variable in the
+    // lambda's scope ([expr.prim.lambda.capture]/6): scope_builder's
+    // `register_lambda_expr` binds it to this Capture node, which has
+    // no type slot, so a NESTED lambda's init-capture naming it
+    // (`[a = e] { [b = a] … }`) inferred nothing and its field stayed
+    // `auto`. Mirror the field's deduced type onto that declaration,
+    // the way a structured binding's is (`synthesized_type`, read
+    // first by `type_slot_of` and `outer_type_for_name`). sync_walk
+    // visits an enclosing LambdaExpr before the ones in its body.
+    //
+    // #3088 r2 — the variable is a member of the closure object, read
+    // in the body through the implicit object of `operator()`, which
+    // is `const` unless the lambda is `mutable` ([expr.prim.lambda.
+    // closure]/6): a by-copy init-capture is a `const` lvalue there, so
+    // `[&b = a]` nested in it deduces `const int&` (`[b = a]` still
+    // `int`: auto drops it). A by-reference one names its referent.
+    if (Scope* inner = st.scope_for(&le);
+        inner && !cap.children.empty() && cap.children[0]
+        && cap.children[0]->kind == NodeKind::NameRef) {
+        const Node& ft = *field.children[0];
+        const Node* op = find_operator_def(classbody);
+        const bool const_object = op
+            && op->keyword_id == KeywordId::Const
+            && ft.kind != NodeKind::ReferenceType;
+        const bool typed = !spells_auto(ft) && !ft.is_dependent;
+        auto it = inner->by_name.find(cap.children[0]->text);
+        if (typed && it != inner->by_name.end()) {
+            for (Declaration* d : it->second) {
+                if (d && d->ast_node == &cap && !d->synthesized_type) {
+                    d->synthesized_type = const_object
+                        ? const_qualified(deep_copy(ft))
+                        : deep_copy(ft);
+                }
+            }
+        }
+    }
+}
+
 void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
                        SymbolTable& st) {
     if (le.text.empty()) return;
@@ -2822,97 +2921,7 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (!cap.children[1] || !field.children[2]) continue;
         sync_resolved_decls(*cap.children[1], *field.children[2]);
 
-        // Infer the field's type from the LAMBDA's CaptureList init
-        // expression, using the LAMBDA'S enclosing scope (where the
-        // outer locals referenced in the init are visible). The
-        // closure-class side can't do this on its own — the class is
-        // hoisted out to its enclosing namespace (Root when there is
-        // none) and its scope chain doesn't include the defining
-        // function's locals. Splice the inferred type into
-        // the field if it's still auto-shaped or a stale dependent
-        // pin from an earlier `resolve_auto` pass.
-        bool member_of_const_object = false;
-        if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
-            // Reference init-captures preserve the referent's cv/array
-            // type; value init-captures deduce exactly like bare auto.
-            if (inferred->kind == NodeKind::ReferenceType
-                && !inferred->children.empty()) {
-                hoist_child(inferred, 0);
-            } else if (!spells_auto(*inferred)
-                       && names_member_of_const_object(*cap.children[1],
-                                                       enclosing, root)) {
-                // #3088 r2 — a member read through a const `this`
-                // (a reference member is not: the branch above).
-                inferred = const_qualified(std::move(inferred));
-                member_of_const_object = true;
-            }
-            Node& field_type = *field.children[0];
-            const bool is_auto =
-                field_type.kind == NodeKind::BuiltinType
-                && field_type.keyword_id == KeywordId::Auto;
-            const bool is_ref_auto =
-                field_type.kind == NodeKind::ReferenceType
-                && !field_type.children.empty()
-                && field_type.children[0]->kind == NodeKind::BuiltinType
-                && field_type.children[0]->keyword_id == KeywordId::Auto;
-            const bool is_dep_name =
-                field_type.kind == NodeKind::NameRef
-                && field_type.is_dependent;
-            if (is_auto || is_dep_name) {
-                field.children[0] = decay_auto_inference(std::move(inferred));
-            } else if (is_ref_auto) {
-                field.children[0]->children[0] = std::move(inferred);
-            } else if (member_of_const_object
-                       && field_type.kind == NodeKind::ReferenceType
-                       && !field_type.children.empty()
-                       && field_type.children[0]
-                       && !spells_auto(*field_type.children[0])) {
-                // #3088 r2 — `resolve_auto` deduced the hoisted field
-                // (`auto& b = m;` in the closure class) before this sync,
-                // from the member's declared type alone: the const of
-                // the enclosing member function's `this` is only known
-                // here. An init-capture's type is always deduced, so the
-                // referent gains it (`int&` -> `const int&`).
-                field_type.children[0] =
-                    const_qualified(std::move(field_type.children[0]));
-            }
-        }
-        // #3088 — the init-capture also DECLARES a variable in the
-        // lambda's scope ([expr.prim.lambda.capture]/6): scope_builder's
-        // `register_lambda_expr` binds it to this Capture node, which has
-        // no type slot, so a NESTED lambda's init-capture naming it
-        // (`[a = e] { [b = a] … }`) inferred nothing and its field stayed
-        // `auto`. Mirror the field's deduced type onto that declaration,
-        // the way a structured binding's is (`synthesized_type`, read
-        // first by `type_slot_of` and `outer_type_for_name`). sync_walk
-        // visits an enclosing LambdaExpr before the ones in its body.
-        //
-        // #3088 r2 — the variable is a member of the closure object, read
-        // in the body through the implicit object of `operator()`, which
-        // is `const` unless the lambda is `mutable` ([expr.prim.lambda.
-        // closure]/6): a by-copy init-capture is a `const` lvalue there, so
-        // `[&b = a]` nested in it deduces `const int&` (`[b = a]` still
-        // `int`: auto drops it). A by-reference one names its referent.
-        if (Scope* inner = st.scope_for(&le);
-            inner && !cap.children.empty() && cap.children[0]
-            && cap.children[0]->kind == NodeKind::NameRef) {
-            const Node& ft = *field.children[0];
-            const Node* op = find_operator_def(classbody);
-            const bool const_object = op
-                && op->keyword_id == KeywordId::Const
-                && ft.kind != NodeKind::ReferenceType;
-            const bool typed = !spells_auto(ft) && !ft.is_dependent;
-            auto it = inner->by_name.find(cap.children[0]->text);
-            if (typed && it != inner->by_name.end()) {
-                for (Declaration* d : it->second) {
-                    if (d && d->ast_node == &cap && !d->synthesized_type) {
-                        d->synthesized_type = const_object
-                            ? const_qualified(deep_copy(ft))
-                            : deep_copy(ft);
-                    }
-                }
-            }
-        }
+        type_init_capture(le, cap, field, classbody, root, enclosing, st);
     }
 }
 
@@ -2989,7 +2998,7 @@ bool splice_placeholder_parallel(NodePtr& field_slot, const Node& outer) {
 // See declaration in bind_capture_types.h. Returns the number of
 // fields it newly bound.
 int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
-                                SymbolTable& st) {
+                                SymbolTable& st, bool in_instance) {
     if (le.text.empty()) return 0;
     if (le.children.empty()
         || le.children[0]->kind != NodeKind::CaptureList) return 0;
@@ -3011,12 +3020,25 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
                && classbody.children[field_idx]->kind != NodeKind::VarDecl) {
             ++field_idx;
         }
+        // A pack in an instance has a field per element, typed when it was built.
+        if (in_instance && cap.punct_id == PunctuatorId::Ellipsis) {
+            field_idx += cap.children.size() - (cap.text.empty() ? 0 : 1);
+            continue;
+        }
         if (field_idx >= classbody.children.size()) break;
         Node& field = *classbody.children[field_idx];
         ++field_idx;
         // Init-captures are `sync_closure_init_resolutions`'s job —
         // it infers from the initializer, which this pass has none of.
-        if (cap.children.size() >= 2) continue;
+        // That pass does not walk the instances: a closure built for one has
+        // `auto` until the call in the initializer is resolved.
+        if (cap.children.size() >= 2) {
+            if (!in_instance || !cap.children[1] || field.children.empty()
+                || !field.children[0] || !spells_auto(*field.children[0])) continue;
+            type_init_capture(le, cap, field, classbody, root, enclosing, st);
+            if (!spells_auto(*field.children[0])) ++bound_count;
+            continue;
+        }
         if (cap.children.empty() || !cap.children[0]) continue;
         const Node& cap_name = *cap.children[0];
         if (cap_name.kind != NodeKind::NameRef) continue;
@@ -3083,15 +3105,15 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
 }
 
 int resolve_captures_walk(Node& n, Node& root, Scope* current,
-                          SymbolTable& st) {
+                          SymbolTable& st, bool in_instance) {
     int bound = 0;
     if (n.kind == NodeKind::LambdaExpr) {
-        bound += resolve_captures_for_lambda(n, root, current, st);
+        bound += resolve_captures_for_lambda(n, root, current, st, in_instance);
     }
     Scope* child = current;
     if (Scope* s = st.scope_for(&n)) child = s;
     for (auto& c : n.children) {
-        if (c) bound += resolve_captures_walk(*c, root, child, st);
+        if (c) bound += resolve_captures_walk(*c, root, child, st, in_instance);
     }
     return bound;
 }
@@ -3100,13 +3122,13 @@ int resolve_captures_walk(Node& n, Node& root, Scope* current,
 
 int resolve_capture_auto_types(SymbolTable& st, Node& root) {
     const ClosureClassIndex index(root);
-    int bound = resolve_captures_walk(root, root, &st.root(), st);
+    int bound = resolve_captures_walk(root, root, &st.root(), st, false);
     const InstanceRegistry* registry = st.instance_registry();
     if (!registry || !st.has_untyped_instance_capture()) return bound;
     for (std::size_t i = 0; i < registry->entries().size(); ++i) {
         const auto& inst = registry->entries()[i];
         if (inst && !inst->pruned && inst->tree)
-            bound += resolve_captures_walk(*inst->tree, *inst->tree, &st.root(), st);
+            bound += resolve_captures_walk(*inst->tree, *inst->tree, &st.root(), st, true);
     }
     return bound;
 }

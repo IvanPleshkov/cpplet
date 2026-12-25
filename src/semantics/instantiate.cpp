@@ -10551,6 +10551,19 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     NodePtr referent = std::move(t->children[0]);
                     t = std::move(referent);
                 }
+                if ((!t || type_contains_auto_anchor(*t))
+                    && !tree_has_dependent_name_ref(*cap->children[1])) {
+                    // `[v = f(a)]` before overload resolution: the member is
+                    // typed with `v`, as the one of a block's `auto x = f(a);`.
+                    t = std::make_unique<Node>();
+                    t->kind = NodeKind::BuiltinType;
+                    t->keyword_id = KeywordId::Auto;
+                    t->start_loc = cap->start_loc;
+                    t->end_loc = cap->end_loc;
+                    st.note_untyped_instance_capture();
+                    out_type = std::move(t);
+                    return LambdaEntity::Typed;
+                }
                 if (!t || type_contains_auto_anchor(*t)
                     || tree_has_dependent_name_ref(*t)) {
                     return LambdaEntity::Untyped;
@@ -10850,15 +10863,13 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // instance (`*this` is `C<int>`), the deduction
             // `sync_for_lambda` gives the primary closure's field. The
             // primary's own field is no answer here: it was deduced in
-            // the template, and for a name it is still `auto`. An
-            // initializer not typeable yet (a call overload resolution
-            // has not pinned) takes the by-name route below, as every
-            // init-capture did before — `[f = std::move(f)]` still
-            // finds the parameter `f`; so does one beside a pack
-            // init-capture, whose field naming below owns every slot.
+            // the template, and for a name it is still `auto`. One beside
+            // a pack init-capture takes the by-name route below, whose
+            // field naming owns every slot.
             NodePtr t;
             if (!e.from_pack_init) {
                 t = infer_type(*e.init, st, class_scope->lambda_enclosing);
+                if (t) reduce_inferred_alias_ids(t, st);
             }
             if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
                 NodePtr referent = std::move(t->children[0]);
@@ -10882,6 +10893,17 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 t = std::move(q);
             }
             if (t && type_contains_auto_anchor(*t)) t.reset();
+            // A call that overload resolution has not reached: the member is
+            // `auto` or `auto&` until `resolve_capture_auto_types` types it.
+            const bool later = !t && !e.from_pack_init && !tree_has_dependent_name_ref(*e.init);
+            if (later) {
+                t = std::make_unique<Node>();
+                t->kind = NodeKind::BuiltinType;
+                t->keyword_id = KeywordId::Auto;
+                t->start_loc = le.start_loc;
+                t->end_loc = le.end_loc;
+                st.note_untyped_instance_capture();
+            }
             if (t && e.by_ref) {
                 auto rt = std::make_unique<Node>();
                 rt->kind = NodeKind::ReferenceType;
@@ -10890,7 +10912,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 rt->end_loc = le.end_loc;
                 rt->children.push_back(std::move(t));
                 t = std::move(rt);
-            } else if (t) {
+            } else if (t && !later) {
                 t = decay_auto_inference(std::move(t));
             }
             if (t) {
@@ -13179,6 +13201,7 @@ Instance* materialize_one(const Node& template_decl,
     // `typename Trait<int>::type`, which must reduce to `int` before
     // the next `instantiate_all` round keys a nested instance off it.
     const long no_verdict = semantics::variable_picks_without_a_verdict();
+    const long no_type = semantics::arguments_without_a_type();
     if (sub_result.tree) {
         reduce_typename_member_aliases_in_template_args(*sub_result.tree, st);
         // …and the sibling-alias arguments this body still spells in
@@ -13204,7 +13227,8 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
-    inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict;
+    inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict
+        || semantics::arguments_without_a_type() != no_type;
     // Stash the synth TemplateArgList so a downstream member-
     // template instantiation under this class instance can read
     // the outer args without re-deducing them — see the
@@ -13607,6 +13631,7 @@ Instance* materialize_one(const Node& template_decl,
     };
     const bool redo_arg_reductions = has_dependent_decltype(*inst->tree);
     const long still_no_verdict = semantics::variable_picks_without_a_verdict();
+    const long still_no_type = semantics::arguments_without_a_type();
     const std::size_t member_reads = st.member_variable_template_reads;
     mark_dependent_names(st, *inst->tree);
     const ClassInstancesForLayout sizes(registry, diagnostics);
@@ -13639,7 +13664,8 @@ Instance* materialize_one(const Node& template_decl,
         semantics::materialize_var_template_objects_in(
             *inst->tree, st, registry.root_ast(), g_member_variable_specs);
     }
-    inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict;
+    inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict
+        || semantics::arguments_without_a_type() != still_no_type;
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
     // to their values BEFORE its body is scanned for requests. The
@@ -14757,12 +14783,14 @@ bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagn
         Instance* const inst = registry.entries()[i].get();
         if (!inst || inst->pruned || !inst->tree || !inst->awaits_variable_pick) continue;
         const long no_verdict = semantics::variable_picks_without_a_verdict();
+        const long no_type = semantics::arguments_without_a_type();
         fold_nttp_args_in_instance_body(*inst->tree, st, registry.root_ast());
         semantics::materialize_var_template_objects_in(*inst->tree, st, registry.root_ast());
         semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
         complete_array_bounds_in_instance(st, *inst->tree);
-        inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict;
-        waiting |= inst->awaits_variable_pick;
+        const bool no_pick = semantics::variable_picks_without_a_verdict() != no_verdict;
+        inst->awaits_variable_pick = no_pick || semantics::arguments_without_a_type() != no_type;
+        waiting |= no_pick;
     }
     return waiting;
 }

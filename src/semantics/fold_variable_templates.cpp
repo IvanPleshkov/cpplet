@@ -2327,6 +2327,9 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st);
 
 // How often a constraint of a specialization had no verdict yet.
 long g_picks_without_a_verdict = 0;
+// How often a `decltype` in an argument had no type yet: `W<decltype(v)>` of a
+// capture `[v = f(x)]` before the call is resolved.
+long g_arguments_without_a_type = 0;
 
 // `enclosing` (optional): the class a member template is named through, in
 // which its patterns are read (#3262). A pick that waits for the arguments
@@ -5774,6 +5777,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         // In an instance it still has the stamp of the pattern until its names are bound anew.
         if (n.is_dependent || decltype_is_type_dependent(n, st)) return true;
         NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
+        if (!answer) ++g_arguments_without_a_type;
         if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer)) return true;
         // `decltype(a) w;` of a parameter `auto a`: so is `decltype(w)`.
@@ -8406,6 +8410,7 @@ MemberConstant member_constant_of_instance(const Node& expr,
 }
 
 long variable_picks_without_a_verdict() { return g_picks_without_a_verdict; }
+long arguments_without_a_type() { return g_arguments_without_a_type; }
 
 bool fold_variable_templates(Node& root, SymbolTable* st) {
     const long without_a_verdict = g_picks_without_a_verdict;

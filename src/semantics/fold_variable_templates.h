@@ -49,6 +49,8 @@ void append_structural_key(const Node& n, std::string& out);
 bool fold_variable_templates(Node& root, SymbolTable* st = nullptr);
 // How often a specialization was not chosen for that reason so far.
 long variable_picks_without_a_verdict();
+// How often the type of a `decltype` in an argument was not known yet.
+long arguments_without_a_type();
 
 // Same rewrite, but with the target declarations taken from
 // `decl_sources` instead of from `subtree` itself.
