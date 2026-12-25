@@ -29151,7 +29151,13 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
         // implicit member always had.
         return !probe(false, nullptr);
     };
-    for (const Declaration* base : cls->bases) {
+    // `Declaration::bases` holds the template of a base that is a specialisation.
+    const auto bases = concrete_member_bases(cls, st, st.instance_registry());
+    if (!verdict_bases_known(*cls, &bases) && !semantics::in_final_fold()) {
+        if (undecided) *undecided = true;
+        return false;
+    }
+    for (const Declaration* base : bases) {
         if (!base) continue;
         auto name = std::make_unique<Node>();
         name->kind = NodeKind::NameRef;
@@ -37014,7 +37020,7 @@ static NodePtr lvalue_reference_to(NodePtr type) {
 
 // Does the initialization of a `to` from `values` call no function that may throw? Null when it is
 // not known, or ill-formed: a constant may be converted where its type is not. `to_scope` is
-// where `to` is written.
+// where `to` is written. `waits`: an instance of a class template will tell.
 static std::optional<bool> initialization_nothrow(const Node& to, const Scope* to_scope,
                                                   const std::vector<const Node*>& values, SymbolTable& st,
                                                   const Scope* scope, bool copy_init, bool* waits) {

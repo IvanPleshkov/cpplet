@@ -1,0 +1,31 @@
+// `S(x)` with a copy constructor defaulted in the class throws what the copies of the members and
+// bases do ([except.spec]/11), those of a class template too: the operand was judged before the
+// instance existed, and `noexcept(Defaulted(x))` was false.
+template <class T> T&& made() noexcept;
+struct Copies { Copies() = default; Copies(const Copies&) {} };
+struct Quiet { Quiet() = default; Quiet(const Quiet&) noexcept {} Quiet(Quiet&&) {} };
+template <class T, int N> struct Holds { T t; };
+struct Implicit { Holds<int, 0> m; };
+struct Defaulted { Defaulted() = default; Defaulted(const Defaulted&) = default; Holds<int, 1> m; };
+struct Union { Union() = default; Union(const Union&) = default; Holds<int, 2> m; union { int a = 1; long b; }; };
+struct Moves { Moves() = default; Moves(Moves&&) = default; Moves(const Moves&) = default; Holds<Quiet, 3> m; };
+struct Throws { Throws() = default; Throws(const Throws&) = default; Holds<Copies, 4> m; };
+struct OfBase : Holds<int, 5> { OfBase() = default; OfBase(const OfBase&) = default; };
+struct OfThrowing : Holds<Copies, 6> { OfThrowing() = default; OfThrowing(const OfThrowing&) = default; };
+struct ImplicitOfThrowing : Holds<Copies, 7> {};
+struct Elements { Elements() = default; Elements(const Elements&) = default; const Holds<int, 8> m[2]{}; };
+template <class T> constexpr bool copies = noexcept(T(made<const T&>()));
+
+int main() {
+    if (!noexcept(Implicit(made<const Implicit&>()))) return 50;
+    if (!noexcept(Defaulted(made<Defaulted&>())) || !noexcept(Defaulted(made<Defaulted>()))) return 51;
+    if (!noexcept(Union(made<Union&>())) || !noexcept(Union{made<const Union&>()})) return 52;
+    if (!noexcept(Moves(made<const Moves&>())) || noexcept(Moves(made<Moves>()))) return 53;
+    if (noexcept(Throws(made<Throws&>())) || noexcept(Throws(made<Throws>()))) return 54;
+    if (!noexcept(OfBase(made<OfBase&>())) || !copies<OfBase>) return 55;
+    if (noexcept(OfThrowing(made<OfThrowing&>())) || copies<OfThrowing>) return 56;
+    if (noexcept(ImplicitOfThrowing(made<ImplicitOfThrowing&>())) || copies<ImplicitOfThrowing>) return 57;
+    if (!noexcept(Elements(made<Elements&>()))) return 58;
+    if constexpr (noexcept(Defaulted(made<Defaulted&>())) && !noexcept(Throws(made<Throws&>()))) return 42;
+    return 59;
+}
