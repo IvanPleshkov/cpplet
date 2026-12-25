@@ -1,0 +1,43 @@
+// No default constructor: a closure type whose lambda captures ([expr.prim.lambda.closure]/15), and a
+// class with a member that its constructor could not destroy, a member of a union or one with an
+// initializer among them ([class.default.ctor]/2).
+struct NoDestroy { ~NoDestroy() = delete; int k; };
+class Private { ~Private() = default; int k; };
+class Befriends { ~Befriends() = default; int k; template <class> friend union Plain; };
+struct Destroys { ~Destroys() {} int k; };
+struct Constructs { Constructs() {} int k; };
+template <class T> union Plain { T t; int i; ~Plain() {} };
+template <class T> union Initialized { T t; int i = 1; ~Initialized() {} };
+template <class T> union Itself { T t = {}; int i; ~Itself() {} };
+template <class T> union Provided { Provided() {} T t; int i; ~Provided() {} };
+template <class T> union Elements { int i; T t[2]; ~Elements() {} };
+template <class T> struct Anonymous { union { T t; int i; }; ~Anonymous() {} };
+template <class T> struct AnonymousInitialized { union { T t; int i = 1; }; ~AnonymousInitialized() {} };
+template <class T> struct Member { Plain<T> u; };
+template <class T> struct Holds { T t; };
+template <class T> constexpr bool made = requires { new T(); };
+
+int main() {
+    if (__is_constructible(Plain<NoDestroy>) || __is_constructible(Plain<Private>)) return 50;
+    if (!__is_constructible(Plain<Befriends>) || !__is_constructible(Plain<Destroys>)) return 51;
+    if (__is_constructible(Plain<Constructs>) || !__is_constructible(Plain<int>)) return 52;
+    if (__is_constructible(Initialized<NoDestroy>) || __is_constructible(Initialized<Private>)) return 53;
+    if (!__is_constructible(Initialized<Destroys>) || !__is_constructible(Initialized<Constructs>)) return 54;
+    if (__is_constructible(Itself<NoDestroy>) || !__is_constructible(Itself<Destroys>)) return 55;
+    if (!__is_constructible(Provided<Destroys>) || __is_constructible(Elements<NoDestroy>)) return 56;
+    if (__is_constructible(Anonymous<NoDestroy>) || !__is_constructible(Anonymous<Destroys>)) return 57;
+    if (__is_constructible(AnonymousInitialized<NoDestroy>)) return 58;
+    if (!__is_constructible(AnonymousInitialized<Destroys>)) return 59;
+    if (__is_constructible(Member<NoDestroy>) || !__is_constructible(Member<Destroys>)) return 60;
+    if (made<Plain<NoDestroy>> || !made<Plain<Destroys>>) return 61;
+    int x = 1;
+    auto empty = [] { return 1; };
+    auto copies = [x] { return x; };
+    auto refers = [&x] { return x; };
+    auto changes = [x]() mutable { return ++x; };
+    if (!__is_trivial(decltype(empty)) || !__is_trivially_copyable(decltype(copies))) return 62;
+    if (__is_trivial(decltype(copies)) || __is_trivial(decltype(refers)) || __is_trivial(decltype(changes))) return 63;
+    if (__is_trivial(Holds<decltype(copies)>) || !__is_trivial(Holds<decltype(empty)>)) return 64;
+    if (__is_constructible(decltype(copies)) || !__is_constructible(decltype(empty))) return 65;
+    return empty() + copies() + refers() + changes() == 5 ? 42 : 66;
+}

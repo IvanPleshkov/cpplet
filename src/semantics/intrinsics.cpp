@@ -1676,6 +1676,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign})
             for (auto& state : result.operations[index(op)])
                 if (!state.declared) state.eligible = false;
+        // Nor has it a default constructor.
+        result.default_ctor_trivial = false;
     }
     // A member type spelled `decltype(e)` — `std::nullptr_t` is one,
     // through its alias — is the type the one authority answers for it
@@ -2144,6 +2146,11 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
             const std::size_t at = field.kind == NodeKind::BitFieldDecl ? 3 : 2;
             return field.children.size() > at && field.children[at];
         };
+        // A member of a union counts, and so does one with an initializer (/2.10).
+        for (const DataMember& m : members)
+            if (m.decl && !m.decl->children.empty() && m.decl->children[0]
+                && type_nothrow_destructible(*m.decl->children[0], st, scope, depth + 1, true, false, cls) == false)
+                return true;
         // At most one variant member has an initializer, and then no other is initialized.
         if (is_union && std::any_of(members.begin(), members.end(),
                                     [&](const DataMember& m) { return m.decl && has_initializer(*m.decl); }))
@@ -2188,8 +2195,6 @@ bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sco
     const Declaration* const cls = class_instance_for_type(*t, st, scope, st.instance_registry());
     if (waits && names_template_specialization(*t) && (!cls || cls->template_decl_node)) *waits = true;
     if (!cls || cls->is_dependent || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) return false;
-    if (user && !variant
-        && type_nothrow_destructible(*t, st, scope, depth + 1, true, false, user) == false) return true;
     return class_lacks_default_init(cls, st, depth, constant, user, /*is_base=*/false, waits)
         || (variant && default_ctor_trivial(*t, st, scope) == false);
 }
