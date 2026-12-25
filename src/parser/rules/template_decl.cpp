@@ -3,6 +3,8 @@
 #include <string>
 #include "parser/rule_helpers.h"
 
+#include <algorithm>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -602,6 +604,19 @@ namespace template_decl_logic {
 
 struct Match { NodePtr node; std::size_t consumed; };
 
+// Does `clause`, the requires-clause of the constructor `ctor`, name one of its parameters?
+bool names_a_parameter_of(const Node& ctor, const Node& clause) {
+    if (ctor.children.size() < 2 || !ctor.children[1]) return false;
+    const auto& params = ctor.children[1]->children;
+    const std::function<bool(const Node&)> names_one = [&](const Node& n) {
+        return (n.kind == NodeKind::NameRef && std::any_of(params.begin(), params.end(), [&](const NodePtr& d) {
+                   return d && d->kind == NodeKind::ParamDecl && d->children.size() > 1 && d->children[1]
+                       && d->children[1]->kind == NodeKind::NameRef && !n.text.empty() && d->children[1]->text == n.text; }))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_one(*c); });
+    };
+    return names_one(clause);
+}
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* pl = peek(p, i);
     if (!pl || pl->kind != NodeKind::TemplateParamList) return std::nullopt;
@@ -653,7 +668,9 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     // #2010 — a constructor template's leading and trailing constraints
     // share the TemplateDecl clause slot. A member of a class template
-    // instead keeps its trailing clause on the constructor (#2361).
+    // instead keeps its trailing clause on the constructor (#2361), and
+    // so does a clause that names a parameter of the constructor, which is
+    // looked up in the scope of its parameters ([basic.scope.param]).
     Node* ctor = p.children[dec_idx].get();
     if (ctor->kind == NodeKind::DeclModifierList && !ctor->children.empty()) {
         ctor = ctor->children.back().get();
@@ -678,7 +695,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         && !class_template_constructor
         && req_slot >= 2 && ctor->children[req_slot]
         && ctor->children[req_slot]->kind == NodeKind::RequiresClause
-        && !ctor->children[req_slot]->children.empty()) {
+        && !ctor->children[req_slot]->children.empty()
+        && !names_a_parameter_of(*ctor, *ctor->children[req_slot])) {
         NodePtr trail = std::move(ctor->children[req_slot]);
         ctor->children.erase(ctor->children.begin() + req_slot);
         if (!rc) {

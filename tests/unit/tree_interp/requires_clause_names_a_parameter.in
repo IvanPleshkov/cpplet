@@ -1,0 +1,82 @@
+// The trailing requires-clause of a constructor template, and of a function that is only declared, may name the
+// parameters ([basic.scope.param]/1); it was satisfied for every argument.
+int one(int) { return 0; }
+template <class T> concept Four = sizeof(T) == 4;
+
+struct Made {
+    int k;
+    template <class A> Made(A a) requires requires { one(a); } : k(7) {}
+    Made(...) : k(8) {}
+};
+struct Sized {
+    int k;
+    template <Four A> requires (sizeof(A) < 9) Sized(A a, int b = 0) requires (sizeof(a) + sizeof(b) == 8) { k = 7; }
+    Sized(...) : k(8) {}
+};
+struct Only { template <class A> Only(A a) requires requires { one(a); }; };
+struct Barred {
+    int k;
+    template <class A> Barred(A a) requires (sizeof(a) == 4) = delete;
+    Barred(...) : k(8) {}
+};
+struct Abbreviated {
+    int k;
+    explicit constexpr Abbreviated(auto a) requires requires { one(a); } : k(7) {}
+    Abbreviated(...) : k(8) {}
+};
+struct Constrained {
+    int k;
+    Constrained(Four auto a) requires requires { one(a); } : k(7) {}
+    Constrained(...) : k(8) {}
+};
+template <class T> struct Of {
+    int k;
+    Of(T a) requires (sizeof(a) == 4) = delete;
+    template <class A> Of(T t, A a) requires requires { one(t); one(a); } : k(7) {}
+    Of(...) : k(8) {}
+};
+struct Base {
+    int k;
+    template <class A> Base(A a) requires requires { one(a); } : k(7) {}
+    Base(const void*) : k(8) {}
+};
+struct Derived : Base { using Base::Base; };
+
+template <class A> char declared(A a) requires requires { one(a); };
+int declared(...);
+char declared_with(auto a) requires (sizeof(a) == 4);
+int declared_with(...);
+struct Members {
+    template <class A> char f(A a) const requires requires { one(a); };
+    int f(...) const;
+    template <class A> int g(A a) requires (sizeof(a) == 4) = delete;
+    int g(...) { return 8; }
+    template <class A> int later(A a) requires requires { one(a); };
+    int later(...) { return 8; }
+};
+template <class A> int Members::later(A a) requires requires { one(a); } { return 7; }
+template <class T> struct MembersOf {
+    int g(T a) requires (sizeof(a) == 4) = delete;
+    int g(...) { return 8; }
+};
+template <class T, class... A> concept Makes = requires(A... a) { T(a...); };
+
+int main() {
+    if (Made("").k != 8 || Made(1).k != 7) return 50;
+    Made copy = "", listed{1};
+    if (copy.k != 8 || listed.k != 7) return 51;
+    if (Sized(2.5).k != 8 || Sized(1).k != 7 || Sized('c').k != 8) return 52;
+    if (Makes<Only, const char*> || !Makes<Only, int> || __is_constructible(Only, void*)) return 53;
+    if (Barred('c').k != 8 || Makes<Barred, int> || !Makes<Barred, char>) return 54;
+    if (Abbreviated("").k != 8 || Abbreviated(1).k != 7) return 55;
+    if (Constrained("").k != 8 || Constrained(1).k != 7) return 56;
+    if (Of<char>('c').k != 8 || Makes<Of<int>, int>) return 57;
+    if (Of<int>(1, 1).k != 7 || Of<int>(1, "").k != 8) return 58;
+    if (Derived("").k != 8 || Derived(1).k != 7) return 59;
+    if (sizeof(declared("")) != sizeof(int) || sizeof(declared(1)) != 1) return 60;
+    if (sizeof(declared_with("")) != (sizeof(void*) == 4 ? 1 : sizeof(int)) || sizeof(declared_with(1)) != 1) return 61;
+    if (sizeof(Members().f("")) != sizeof(int) || sizeof(Members().f(1)) != 1) return 62;
+    if (Members().g('c') != 8 || Members().later("") != 8 || Members().later(1) != 7) return 63;
+    if (MembersOf<char>().g('c') != 8) return 64;
+    return 42;
+}

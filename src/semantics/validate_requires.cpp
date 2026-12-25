@@ -13,6 +13,7 @@ bool introduces_template_context(const Node& node) {
             && !node.children[0]->children.empty();
     }
     if (node.kind != NodeKind::FuncDecl && node.kind != NodeKind::FuncDef
+        && node.kind != NodeKind::CtorDecl && node.kind != NodeKind::CtorDef
         && node.kind != NodeKind::LambdaExpr) return false;
     for (const auto& child : node.children) {
         if (!child) continue;
