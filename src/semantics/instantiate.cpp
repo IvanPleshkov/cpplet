@@ -5823,7 +5823,8 @@ void scan_for_requests(const Node& n,
         surrounding_template_names
         && n.kind == NodeKind::TemplateId
         && n.children.size() >= 2
-        && surrounding_template_names->count(template_name_of(n));
+        && (surrounding_template_names->count(template_name_of(n))
+            || (n.children[1] && semantics::holds_an_operand(*n.children[1])));
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
         && !is_surrounded) {
         const std::string_view nm = template_name_of(n);
@@ -6847,6 +6848,8 @@ bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
         case NodeKind::SizeofType:
         case NodeKind::CastExpr:
         case NodeKind::NamedCast:
+        case NodeKind::RequiresExpr:
+        case NodeKind::NoexceptExpr:
             break;
         default:
             return false;
@@ -7012,10 +7015,12 @@ void expand_integer_seq(NodePtr& slot, SymbolTable& st, const Node* tu_root) {
 }
 
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
-                                     const Node* tu_root) {
+                                     const Node* tu_root, const Scope* scope = nullptr) {
+    if (const Scope* const own = st.scope_for(&n)) scope = own;
+    const semantics::ArgumentsWrittenIn here(scope);
     for (auto& c : n.children) {
         if (!c) continue;
-        fold_nttp_args_in_instance_body(*c, st, tu_root);
+        fold_nttp_args_in_instance_body(*c, st, tu_root, scope);
         expand_integer_seq(c, st, tu_root);
     }
     // #3167 — an array BOUND is a value too ([dcl.array]/1): `X<int[K<T>
@@ -7210,6 +7215,7 @@ void fold_nttp_args_reading_sizes(const Node& template_decl, const Node& tid,
         || tid.children.size() < 2 || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) return;
     Node& args = const_cast<Node&>(*tid.children[1]);
+    const semantics::ArgumentsWrittenIn somewhere(nullptr);
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
         if (!a || template_arg_is_default_filled(*a)
@@ -14419,8 +14425,6 @@ Instance* materialize_one(const Node& template_decl,
         semantics::materialize_var_template_objects_in(
             *inst->tree, st, registry.root_ast(), g_member_variable_specs);
     }
-    inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict
-        || semantics::arguments_without_a_type() != still_no_type;
 
     semantics::apply_ctad_in_instance(st, *inst->tree);
 
@@ -14440,7 +14444,12 @@ Instance* materialize_one(const Node& template_decl,
     if (registry.root_ast()) {
         fold_per_instance_member_args(*inst->tree, st, registry.root_ast());
     }
-    semantics::fold_template_arg_constants(*inst->tree, st);
+    {
+        const semantics::ArgumentsWrittenIn body(nullptr);
+        semantics::fold_template_arg_constants(*inst->tree, st);
+    }
+    inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict
+        || semantics::arguments_without_a_type() != still_no_type;
     semantics::decide_explicit_conditions(*inst->tree, st);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
@@ -15532,7 +15541,13 @@ thread_local Diagnostics* g_layout_diagnostics = nullptr;
 thread_local int g_layout_instances_deep = 0;
 }  // namespace
 
-bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics) {
+static long operands_in(const Node& n) {
+    long count = n.kind == NodeKind::NoexceptExpr || n.kind == NodeKind::RequiresExpr;
+    for (const auto& c : n.children) if (c) count += operands_in(*c);
+    return count;
+}
+
+bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, bool* decided) {
     if (!registry.root_ast()) return false;
     const ClassInstancesForLayout sizes(registry, diagnostics);
     bool waiting = false;
@@ -15541,7 +15556,12 @@ bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagn
         if (!inst || inst->pruned || !inst->tree || !inst->awaits_variable_pick) continue;
         const long no_verdict = semantics::variable_picks_without_a_verdict();
         const long no_type = semantics::arguments_without_a_type();
+        const long operands = operands_in(*inst->tree);
         fold_nttp_args_in_instance_body(*inst->tree, st, registry.root_ast());
+        if (operands_in(*inst->tree) != operands) {
+            inst->scan_done = false;   // `Bo<noexcept(e)>` is `Bo<true>` now, which is to be made
+            if (decided) *decided = true;
+        }
         semantics::materialize_var_template_objects_in(*inst->tree, st, registry.root_ast());
         semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
         complete_array_bounds_in_instance(st, *inst->tree);

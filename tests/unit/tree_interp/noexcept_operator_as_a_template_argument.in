@@ -1,0 +1,84 @@
+// `X<noexcept(T())>` in a template: the value of a `noexcept` operator that depends on a template
+// parameter is that of each specialization ([temp.dep.constexpr]/2), as an argument too.
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+template <bool B> struct Bo { static constexpr int v = B ? 7 : 3; };
+template <class T, class U> struct Is { static constexpr int v = 3; };
+template <class T> struct Is<T, T> { static constexpr int v = 7; };
+
+struct A { A() noexcept(false) {} int m() noexcept { return 0; } int t() { return 0; } };
+struct N { int m() { return 0; } int t() noexcept { return 0; } };
+template <class T> struct Box { T t; Box() noexcept(noexcept(T())) {} int g() noexcept(sizeof(T) == 4) { return 1; } };
+
+template <class T> int in_a_function() { return Bo<noexcept(T())>::v; }
+template <class T> int of_an_object(T t) { return Bo<noexcept(t.m())>::v * 10 + Bo<noexcept(t.t())>::v; }
+template <class T> int through_an_alias(T t) { return std::bool_constant<noexcept(t.m())>::value * 2 + std::bool_constant<noexcept(t.t())>::value; }
+template <class T> struct Base : std::bool_constant<noexcept(std::declval<T>().m())> {};
+template <class T, bool B = noexcept(T())> struct Default { static constexpr int v = B ? 7 : 3; };
+template <class T, bool = noexcept(T())> struct Chosen { static constexpr int v = 3; };
+template <class T> struct Chosen<T, true> { static constexpr int v = 7; };
+template <class T, bool = noexcept(T())> constexpr int variable = 3;
+template <class T> constexpr int variable<T, true> = 7;
+template <class T, bool B = noexcept(T())> int default_of_a_function() { return B ? 7 : 3; }
+template <class T> using Al = Bo<noexcept(T())>;
+template <class T> int alias_of_a_class() { return Al<T>::v; }
+template <class T, std::enable_if_t<noexcept(T()), int> = 0> int enabled(int) { return 7; }
+template <class T> int enabled(long) { return 3; }
+template <class T> std::conditional_t<noexcept(T()), char, int> chosen_type() { return 0; }
+template <class T> int with_operators() { return Bo<!noexcept(T())>::v * 10 + Bo<noexcept(T()) && sizeof(T) == 1>::v; }
+template <class T> int in_a_conditional() { return std::integral_constant<int, noexcept(T()) ? 7 : 3>::value; }
+template <class F, class... T> int of_a_call(F f, T... t) { return Bo<noexcept(f(t...))>::v; }
+template <class T> int of_a_vector() { return Bo<noexcept(std::vector<T>())>::v * 10 + Bo<noexcept(std::vector<T>(3))>::v; }
+template <class T> struct Members { static constexpr int v = Bo<noexcept(T().g())>::v; int k = Bo<noexcept(T())>::v; };
+template <class T, class U> struct E { static constexpr int v = 3; };
+template <class T> struct E<T, Bo<noexcept(T())>> { static constexpr int v = 7; };
+
+// The operand names what the instance declares.
+template <class T> struct Whole { T t; T* begin() { return &t; } T* end() { return &t + 1; } };
+template <class T> int of_auto() { auto x = T(); auto y = x; return Bo<noexcept(x.m())>::v * 10 + Bo<noexcept(y.t())>::v; }
+template <class T> int of_a_range() { Whole<T> w; int r = 0; for (auto& e : w) r = Bo<noexcept(e.m())>::v * 10 + Bo<noexcept(e.t())>::v; return r; }
+template <class T> int of_a_capture() {
+    T x;
+    auto by_ref = [&] { return Bo<noexcept(x.m())>::v; };
+    auto by_copy = [x]() mutable { return Bo<noexcept(x.t())>::v; };
+    return by_ref() * 10 + by_copy();
+}
+template <class T> int of_a_binding() { struct L { T a; int b; } l{}; auto& [a, b] = l; return Bo<noexcept(a.m())>::v * 10 + Bo<noexcept(a.t())>::v; }
+template <class T> struct Member {
+    T mem;
+    static T fixed;
+    int f() { return Bo<noexcept(mem.m())>::v * 10 + Bo<noexcept(this->mem.t())>::v; }
+    static int g() { return Bo<noexcept(fixed.m())>::v * 10 + Bo<noexcept(Member::fixed.t())>::v; }
+};
+template <class T> T Member<T>::fixed;
+
+int main() {
+    if (in_a_function<A>() != 3 || in_a_function<N>() != 7) return 50;
+    if (of_an_object(A()) != 73 || of_an_object(N()) != 37) return 51;
+    if (through_an_alias(A()) != 2 || through_an_alias(N()) != 1) return 52;
+    if (!Base<A>::value || Base<N>::value) return 53;
+    if (Default<A>::v != 3 || Default<N>::v != 7) return 54;
+    if (Chosen<A>::v != 3 || Chosen<N>::v != 7) return 55;
+    if (variable<A> != 3 || variable<N> != 7) return 56;
+    if (default_of_a_function<A>() != 3 || default_of_a_function<N>() != 7) return 57;
+    if (alias_of_a_class<A>() != 3 || alias_of_a_class<N>() != 7 || Al<A>::v != 3) return 58;
+    if (enabled<A>(0) != 3 || enabled<N>(0) != 7) return 59;
+    if (sizeof(chosen_type<A>()) != sizeof(int) || sizeof(chosen_type<N>()) != 1) return 60;
+    if (with_operators<A>() != 73 || with_operators<N>() != 37) return 61;
+    if (in_a_conditional<A>() != 3 || in_a_conditional<N>() != 7) return 62;
+    if (of_a_call([](int) noexcept { return 1; }, 1) != 7 || of_a_call([](int, char) { return 1; }, 1, 'a') != 3) return 63;
+    if (in_a_function<Box<A>>() != 3 || in_a_function<Box<N>>() != 7) return 64;
+    if (of_a_vector<int>() != 73) return 65;
+    if (Members<Box<int>>::v != 7 || Members<Box<char>>::v != 3 || Members<Box<A>>().k != 3) return 66;
+    if (E<A, Bo<false>>::v != 7 || E<A, Bo<true>>::v != 3 || E<N, Bo<true>>::v != 7) return 67;
+    if (Is<Bo<noexcept(A())>, Bo<false>>::v != 7) return 68;
+    if (of_auto<A>() != 73 || of_auto<N>() != 37) return 69;
+    if (of_a_range<A>() != 73 || of_a_range<N>() != 37) return 70;
+    if (of_a_capture<A>() != 73 || of_a_capture<N>() != 37) return 71;
+    if (of_a_binding<A>() != 73 || of_a_binding<N>() != 37) return 72;
+    if (Member<A>().f() != 73 || Member<N>().f() != 37) return 73;
+    if (Member<A>::g() != 73 || Member<N>::g() != 37) return 74;
+    return 42;
+}

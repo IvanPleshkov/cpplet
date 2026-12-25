@@ -1,0 +1,50 @@
+// `X<requires(T t) { t.a; }>` and `X<C<T>>`: a requires-expression and a concept-id are values
+// ([expr.prim.req.general]/1), as an argument of a template and of a partial specialization too.
+struct A { int a; };
+struct N { int b; };
+template <class T> struct Bx { T t; };
+
+template <bool B> struct Bo { static constexpr int v = B ? 7 : 3; };
+template <class T> concept Ha = requires(T t) { t.a; };
+template <class T> constexpr bool has = requires(T t) { t.a; };
+template <class T> using Al = Bo<requires(T t) { t.a; }>;
+
+template <class T> int in_a_function() { return Bo<requires(T t) { t.a; }>::v; }
+template <class T> int through_an_alias() { return Al<T>::v; }
+template <class T> int of_a_variable() { return Bo<has<T>>::v; }
+template <class T> int negated() { return Bo<!requires(T t) { t.a; }>::v; }
+template <class T> int needs_a_class() { return Bo<requires { requires sizeof(Bx<T>) == 4; }>::v; }
+template <class T> int with_an_object(T t) { return Bo<requires { t.a; }>::v; }
+template <class T> int of_auto(T t) { auto u = t; auto v = u; return Bo<requires { v.a; }>::v; }
+template <class T, bool B = requires(T t) { t.a; }> struct Default { static constexpr int v = B ? 7 : 3; };
+template <class T, bool = requires(T t) { t.a; }> struct Chosen { static constexpr int v = 3; };
+template <class T> struct Chosen<T, true> { static constexpr int v = 7; };
+
+template <class T, class U> struct D { static constexpr int v = 3; };
+template <class T> struct D<T, Bo<requires(T t) { t.a; }>> { static constexpr int v = 7; };
+template <class T, class U> struct Dv { static constexpr int v = 3; };
+template <class T> struct Dv<T, Bo<has<T>>> { static constexpr int v = 7; };
+template <class T, bool B> struct Db { static constexpr int v = 3; };
+template <class T> struct Db<T, requires { T().a; }> { static constexpr int v = 7; };
+template <class T, bool B> struct Dc { static constexpr int v = 3; };
+template <class T> struct Dc<T, Ha<T>> { static constexpr int v = 7; };
+template <class T, bool B> struct Dh { static constexpr int v = 3; };
+template <class T> struct Dh<T, has<T>> { static constexpr int v = 7; };
+
+int main() {
+    if (in_a_function<A>() != 7 || in_a_function<N>() != 3) return 50;
+    if (through_an_alias<A>() != 7 || through_an_alias<N>() != 3 || Al<A>::v != 7) return 51;
+    if (of_a_variable<A>() != 7 || of_a_variable<N>() != 3) return 52;
+    if (negated<A>() != 3 || negated<N>() != 7) return 53;
+    if (needs_a_class<int>() != 7 || needs_a_class<char>() != 3) return 54;
+    if (with_an_object(A()) != 7 || with_an_object(N()) != 3) return 55;
+    if (Default<A>::v != 7 || Default<N>::v != 3) return 56;
+    if (Chosen<A>::v != 7 || Chosen<N>::v != 3) return 57;
+    if (D<A, Bo<true>>::v != 7 || D<A, Bo<false>>::v != 3 || D<N, Bo<true>>::v != 3 || D<N, Bo<false>>::v != 7) return 58;
+    if (Dv<A, Bo<true>>::v != 7 || Dv<A, Bo<false>>::v != 3 || Dv<N, Bo<true>>::v != 3 || Dv<N, Bo<false>>::v != 7) return 59;
+    if (Db<A, true>::v != 7 || Db<A, false>::v != 3 || Db<N, true>::v != 3 || Db<N, false>::v != 7) return 60;
+    if (Dc<A, true>::v != 7 || Dc<A, false>::v != 3 || Dc<N, true>::v != 3 || Dc<N, false>::v != 7) return 61;
+    if (Dh<A, true>::v != 7 || Dh<A, false>::v != 3 || Dh<N, true>::v != 3 || Dh<N, false>::v != 7) return 62;
+    if (of_auto(A()) != 7 || of_auto(N()) != 3) return 63;
+    return 42;
+}

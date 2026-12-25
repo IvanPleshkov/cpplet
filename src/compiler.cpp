@@ -1872,8 +1872,9 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("mark_dependent_names#chain" + suffix).c_str(), [&] {
                 mark_dependent_names_with_instances(st, *root, registry);
             });
+            bool arguments_decided = false;   // the next round makes the classes they are for
             timed(("refold_waiting_instances#chain" + suffix).c_str(), [&] {
-                refold_waiting_instances(st, registry, diagnostics_);
+                refold_waiting_instances(st, registry, diagnostics_, &arguments_decided);
             });
             timed(("fold_intrinsics#chain" + suffix).c_str(), [&] {
                 semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_);
@@ -1936,7 +1937,7 @@ int Compiler::run_pipeline(Stage stop) {
             });
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress
-                && !auto_progress && !cap_progress && !class_deduced
+                && !auto_progress && !cap_progress && !class_deduced && !arguments_decided
                 && !has_object_call_requests(st)) {
                 // Converged. An operator expression left untyped for a
                 // user `operator@` the resolver never pinned is the

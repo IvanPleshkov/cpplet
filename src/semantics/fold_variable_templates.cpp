@@ -8948,6 +8948,11 @@ MemberConstant member_constant_of_instance(const Node& expr,
 
 long variable_picks_without_a_verdict() { return g_picks_without_a_verdict; }
 long arguments_without_a_type() { return g_arguments_without_a_type; }
+void note_argument_without_a_type() { ++g_arguments_without_a_type; }
+bool holds_an_operand(const Node& n) {
+    return n.kind == NodeKind::NoexceptExpr || n.kind == NodeKind::RequiresExpr
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_an_operand(*c); });
+}
 
 bool fold_variable_templates(Node& root, SymbolTable* st) {
     const long without_a_verdict = g_picks_without_a_verdict;

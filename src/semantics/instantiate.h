@@ -719,7 +719,8 @@ long class_requests_waited_for();
 void note_class_request_waited_for();   // for a kept answer that waits
 // Folds the bodies that wait (`Instance::awaits_variable_pick`) again, after a round has made the
 // classes their constraints asked for. True while one of them still waits.
-bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics);
+bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
+                              bool* decided = nullptr);
 // Cheap pre-check (unsubstituted): does the constraint hold a
 // `decltype`, directly or through an alias template's pattern?
 bool constraint_reaches_decltype(const Node& constraint);

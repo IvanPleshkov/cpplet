@@ -209,6 +209,8 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
     req.tu = name_ref.tu_index;
+    // `[&] { return noexcept(x.m()); }`: the lambda has no capture of `x`.
+    req.unevaluated_operand = t_unevaluated_operand != nullptr;
     apply_global_qualifier(st, name_ref, req);
     // #2612 — [basic.scope.pdecl]/1: the TYPE of `x` in `int r = x;
     // long x = 2;` is the outer `x`'s, not the later local's. The same

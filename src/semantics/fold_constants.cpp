@@ -5250,8 +5250,14 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         if (disagree && by_name) {
             if (!st) return Throws::Undecided;
             selected = pick_unevaluated_callee(*st, call, const_cast<Scope*>(scope)).decl;
-            if (!selected && (waits || (g_a_later_fold_answers && callee.kind == NodeKind::MemberAccess && callee.children[0]
-                                        && request_class_of_object(*callee.children[0], *st, scope)))) return Throws::Later;
+            const Node* const object = callee.kind == NodeKind::MemberAccess ? callee.children[0].get() : nullptr;
+            const auto has_no_type = [&](const Node& e) {   // `t.m()` for a member `T t` of the template
+                const NodePtr type = infer_unevaluated_type(e, *st, scope);
+                return !type || tree_has_dependent_name_ref(*type);
+            };
+            if (!selected && (waits || (g_a_later_fold_answers && object
+                                        && (request_class_of_object(*object, *st, scope) || has_no_type(*object)))))
+                return Throws::Later;
         }
     }
     if (selected && selected->ast_node
@@ -5707,17 +5713,6 @@ bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
                 changed = true;
                 continue;
             }
-        }
-        if (dep && (slot->kind == NodeKind::TemplateParamList
-                    || slot->kind == NodeKind::TemplateArgList)) {
-            // A template ARGUMENT (a default, `bc<noexcept(T())>`): its
-            // value is read as a key while instances are being filed,
-            // before any instance tree is folded, so it keeps the
-            // pattern's answer (left open, #2943).
-            if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, nullptr)) {
-                changed = true;
-            }
-            continue;
         }
         if (slot->kind == NodeKind::LambdaExpr && is_generic_lambda(*slot)) {
             // #3166 — a generic lambda's call operator is a template
@@ -6685,7 +6680,30 @@ NodePtr make_empty_block(const Node& src) {
 // type-dependent, and so is any variable whose declared type is. Folding
 // such an argument in the pattern decided the concept for `T` itself and
 // put that one answer into every instance.
+void collect_requires_parameters(const Node& re, std::unordered_set<std::string_view>& own) {
+    const Node* params = re.children.empty() ? nullptr : re.children[0].get();
+    if (params && params->kind == NodeKind::ParenGroup) params = params->children.empty() ? nullptr : params->children[0].get();
+    if (!params || params->kind != NodeKind::ParamList) return;
+    for (const auto& p : params->children)
+        if (p && p->children.size() > 1 && p->children[1]) own.insert(p->children[1]->text);
+}
+
 bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
+    if (n.kind == NodeKind::RequiresExpr) {
+        // `requires(T t) { t.a; }` with `T` put in: `t` is what the
+        // expression declares, whatever its name was bound to in the pattern.
+        std::unordered_set<std::string_view> own;
+        collect_requires_parameters(n, own);
+        const std::function<bool(const Node&)> names_own = [&](const Node& e) {
+            return (e.kind == NodeKind::NameRef && own.count(e.text))
+                || std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && names_own(*c); });
+        };
+        const std::function<bool(const Node&)> dependent = [&](const Node& e) {
+            if (&e != &n && !names_own(e)) return concept_arg_is_dependent(e, st);
+            return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) { return c && dependent(*c); });
+        };
+        return dependent(n);
+    }
     if (n.kind == NodeKind::DecltypeExpr && decltype_is_type_dependent(n, &st)) {
         return true;
     }
@@ -6709,6 +6727,19 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
 // the lowering is about to read.
 thread_local bool g_if_constexpr_in_instance = false;
 thread_local bool g_if_constexpr_final = false;
+
+// The innermost scope of the variables and members `n` names: `u` of `noexcept(u.f())`.
+const Scope* scope_of_locals_in(const Node& n, const Scope* scope) {
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->kind == DeclKind::Variable
+        && n.resolved_decl->owning_scope) {
+        const Scope* const own = n.resolved_decl->owning_scope;
+        for (const Scope* s = own; s; s = s->parent)
+            if (s == scope) return own;
+    }
+    for (const auto& c : n.children)
+        if (c) scope = scope_of_locals_in(*c, scope);
+    return scope;
+}
 
 // #876 — `if constexpr (C<T>)`, where the condition is a CONCEPT-ID
 // rather than an integral constant expression. `try_fold_constant`
@@ -6809,6 +6840,13 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             taken = result.satisfied;
             return true;
         }
+        case NodeKind::NoexceptExpr: {
+            if (!g_if_constexpr_in_instance || !g_if_constexpr_final || tree_has_dependent_name_ref(n)) return false;
+            const std::optional<bool> value =
+                evaluate_instance_exception_condition(n, st, scope_of_locals_in(n, scope), /*settle=*/true, /*waits=*/true);
+            if (value) taken = *value;
+            return value.has_value();
+        }
         case NodeKind::TemplateId:
             if (tree_has_dependent_name_ref(n)
                 || concept_arg_is_dependent(n, st)) return false;
@@ -6849,6 +6887,9 @@ bool is_concept_id_expression(const Node& n) {
             }
             return d && d->kind == DeclKind::Concept;
         }
+        case NodeKind::RequiresExpr:
+        case NodeKind::NoexceptExpr:
+            return true;
         default:
             return false;
     }
@@ -6996,11 +7037,16 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
 // only these are walked for a concept-id SUB-expression, never a type
 // argument (a type-constraint `C<int> auto` names a concept too).
 bool is_operator_expression(const Node& n) {
-    return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+    return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp || n.kind == NodeKind::TernaryExpr
            || n.kind == NodeKind::ParenExpr || n.kind == NodeKind::CastExpr;
 }
 
-bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
+// `Bo<noexcept(m())>` in a class template may mean another `m` in each instance, though no name in it
+// is dependent: `in_template` leaves such an argument to them.
+bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st, bool in_template = false) {
+    in_template = in_template || n.kind == NodeKind::TemplateDecl;
+    std::optional<ArgumentsWrittenIn> here;
+    if (const Scope* const own = st.scope_for(&n)) here.emplace(own);
     if (n.kind == NodeKind::ArrayType && n.children.size() >= 2
         && n.children[1]) {
         fold_concept_ids_in_bound(n.children[1], st);
@@ -7008,7 +7054,7 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
     }
     bool list_changed = false;
     for (auto& c : n.children) {
-        if (c && fold_concept_id_template_args_rec(*c, st)) list_changed = true;
+        if (c && fold_concept_id_template_args_rec(*c, st, in_template)) list_changed = true;
     }
     // An integral parameter reads `true` / `false` as `1` / `0` (#2058).
     if (n.kind == NodeKind::TemplateId && list_changed) {
@@ -7017,7 +7063,7 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
     if (n.kind != NodeKind::TemplateArgList) return false;
     bool changed = false;
     for (auto& a : n.children) {
-        if (!a) continue;
+        if (!a || (in_template && holds_an_operand(*a))) continue;
         if (NodePtr v = fold_concept_id_argument(*a, st)) {
             a = std::move(v);
             changed = true;
@@ -7025,6 +7071,8 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
                    && fold_concept_ids_in_bound(a, st)) {
             // `Big<char> + 4` reads `false + 4`; the literal folder
             // (`fold_template_arg_constants`) gives it its value.
+            if (a->kind == NodeKind::TernaryExpr)
+                if (NodePtr v = try_fold_constant(*a, st, &st.root())) a = std::move(v);
             changed = true;
         }
     }
@@ -7040,13 +7088,72 @@ void fold_concept_id_args(Node& root, SymbolTable& st) {
     fold_concept_id_template_args(root, st);
 }
 
+// `noexcept(std::vector<int>())`, `requires { sizeof(Bx<int>); }`: the classes a value depends on
+// are made here ([temp.inst]/2), where one can be. False when no class is named.
+static bool make_classes_named_in(const Node& n, SymbolTable& st) {
+    bool made = n.kind == NodeKind::TemplateId && class_instance_for_layout(n, st);
+    for (const auto& c : n.children)
+        if (c && make_classes_named_in(*c, st)) made = true;
+    return made;
+}
+
+// `noexcept(u.f())`, `requires { u.f(); }` in the body of an instance: a name there is not bound
+// yet, or has no type yet (`auto u = g(t);`). Which `f` is meant shows with the type of `u`.
+// Nor has `this`, or the name of a member function, while `scope`, the place in the body, is null.
+static bool operand_without_a_type(const Node& n, SymbolTable& st, const Scope* scope,
+                                   std::unordered_set<std::string_view> own = {}) {
+    if (n.kind == NodeKind::ThisExpr) return !scope;
+    if (n.kind == NodeKind::RequiresExpr) collect_requires_parameters(n, own);
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* const c = n.children[i].get();
+        if (!c || (c->kind == NodeKind::ParamList && n.kind != NodeKind::FunctionType)) continue;
+        const bool names_a_function_or_member = (n.kind == NodeKind::CallExpr && i == 0)
+            || ((n.kind == NodeKind::MemberAccess || n.kind == NodeKind::QualifiedName) && i > 0);
+        if (c->kind == NodeKind::NameRef && !own.count(c->text)) {
+            const Declaration* const d = c->resolved_decl;
+            if (!d && !names_a_function_or_member) return true;
+            if (!scope && n.kind == NodeKind::CallExpr
+                && (!d || (d->kind == DeclKind::Function && d->owning_scope && d->owning_scope->kind == ScopeKind::Class))) return true;
+            if (d && d->kind == DeclKind::Variable && d->owning_scope && d->owning_scope->kind != ScopeKind::Namespace
+                && d->owning_scope->kind != ScopeKind::Global) {
+                const NodePtr type = infer_unevaluated_type(*c, st, d->owning_scope);
+                if (!type || type_contains_auto_anchor(*type)) return true;
+            }
+        }
+        if (operand_without_a_type(*c, st, scope, own)) return true;
+    }
+    return false;
+}
+
+static thread_local std::optional<const Scope*> g_arguments_written_in;
+
+ArgumentsWrittenIn::ArgumentsWrittenIn(const Scope* scope) : saved_(std::exchange(g_arguments_written_in, scope)) {}
+ArgumentsWrittenIn::~ArgumentsWrittenIn() { g_arguments_written_in = saved_; }
+
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
-    if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)
-        || concept_arg_is_dependent(arg, st)) {
+    if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)) return nullptr;
+    const Scope* const at = g_arguments_written_in.value_or(&st.root());
+    // A member is still the one of the pattern, or its type is not known.
+    const bool dependent = concept_arg_is_dependent(arg, st);
+    if (dependent || (holds_an_operand(arg) && operand_without_a_type(arg, st, at))) {
+        if (!dependent || holds_an_operand(arg)) note_argument_without_a_type();   // the instance asks again
         return nullptr;
     }
     bool value = false;
-    if (!constraint_condition_verdict(arg, st, &st.root(), value)) return nullptr;
+    const struct AsInstance {   // no later pass asks for the argument again
+        bool in_instance = std::exchange(g_if_constexpr_in_instance, true);
+        bool final = std::exchange(g_if_constexpr_final, true);
+        ~AsInstance() {
+            g_if_constexpr_in_instance = in_instance;
+            g_if_constexpr_final = final;
+        }
+    } decided_now;
+    const Scope& from = at ? *at : st.root();
+    if (!constraint_condition_verdict(arg, st, &from, value)
+        && !(make_classes_named_in(arg, st) && constraint_condition_verdict(arg, st, &from, value))) {
+        if (holds_an_operand(arg)) note_argument_without_a_type();
+        return nullptr;
+    }
     return make_bool_lit(value, arg);
 }
 

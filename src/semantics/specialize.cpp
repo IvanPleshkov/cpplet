@@ -1153,8 +1153,12 @@ bool is_value_expression(const Node& n) {
     switch (n.kind) {
         case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::TernaryExpr:
         case NodeKind::SizeofExpr: case NodeKind::SizeofType: case NodeKind::CallExpr:
-        case NodeKind::CastExpr: case NodeKind::ParenExpr:
+        case NodeKind::CastExpr: case NodeKind::ParenExpr: case NodeKind::RequiresExpr: case NodeKind::NoexceptExpr:
             return true;
+        case NodeKind::TemplateId: {   // `C<T>`, `vt<T>`
+            const Declaration* d = n.children.empty() || !n.children[0] ? nullptr : pinned_decl(*n.children[0]);
+            return d && (d->kind == DeclKind::Concept || d->kind == DeclKind::Variable);
+        }
         default:
             return false;
     }

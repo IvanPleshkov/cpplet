@@ -51,6 +51,10 @@ bool fold_variable_templates(Node& root, SymbolTable* st = nullptr);
 long variable_picks_without_a_verdict();
 // How often the type of a `decltype` in an argument was not known yet.
 long arguments_without_a_type();
+void note_argument_without_a_type();
+// Does the value of `n` depend on what an unevaluated operand names (`noexcept(e)`, `requires { e; }`)?
+// In a template that is for each instance to say, whatever the names in it are.
+bool holds_an_operand(const Node& n);
 
 // Same rewrite, but with the target declarations taken from
 // `decl_sources` instead of from `subtree` itself.

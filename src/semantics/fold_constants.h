@@ -402,6 +402,19 @@ void fold_template_arg_constants_of_known_type(Node& root, SymbolTable& st);
 // constexpr` folding and the IR lowering use (`evaluate_concept_id_to_bool`).
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st);
 
+// The scope that `fold_concept_id_argument` reads the names of an argument of
+// an instance's body from (`this` of `noexcept(this->f())`), null while the
+// body has no scopes. Outside of a body it is the global one.
+class ArgumentsWrittenIn {
+public:
+    explicit ArgumentsWrittenIn(const Scope* scope);
+    ~ArgumentsWrittenIn();
+    ArgumentsWrittenIn(const ArgumentsWrittenIn&) = delete;
+    ArgumentsWrittenIn& operator=(const ArgumentsWrittenIn&) = delete;
+private:
+    std::optional<const Scope*> saved_;
+};
+
 // d15 — the concept-id half of `fold_template_arg_constants` alone, as
 // its own pass BEFORE the variable-template fold, the member-alias
 // reduction and the intrinsic fold: those compare types and read
