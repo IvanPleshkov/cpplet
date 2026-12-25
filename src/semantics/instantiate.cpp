@@ -1233,6 +1233,12 @@ const Node* owner_template_id(const Node& head) {
 }
 }  // namespace
 
+// The class that the specialization or the template `d` declares.
+static const Node* class_of_specialization(const Declaration& d) {
+    const Node* const n = d.ast_node;
+    return n && n->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*n) : n;
+}
+
 const Declaration* member_alias_template_of_class_template(const Node& tid, const SymbolTable& st) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0]
         || !tid.children[1]) return nullptr;
@@ -1242,8 +1248,14 @@ const Declaration* member_alias_template_of_class_template(const Node& tid, cons
     const Node* const member = head.children.empty() ? nullptr : head.children.back().get();
     if (!owner || !member || member->kind != NodeKind::NameRef) return nullptr;
     const Declaration* primary = class_template_primary(*owner->children[0]);
-    const Declaration* const alias = primary && primary->template_decl_node
-        ? alias_template_in(primary->ast_node, member->text, st) : nullptr;
+    if (!primary || !primary->template_decl_node) return nullptr;
+    const Declaration* alias = alias_template_in(primary->ast_node, member->text, st);
+    // Or only a specialization has the name, `template <class O> struct Q<O*> {
+    // template <class X> using A = O; };`: which one the arguments take is asked later.
+    const Scope* const members = st.scope_for(primary->ast_node);
+    if (!members || !members->find_direct(member->text))
+        for (const Declaration* spec : st.specializations_of(primary))
+            if (!alias && spec) alias = alias_template_in(class_of_specialization(*spec), member->text, st);
     const Declaration* const pin = head.resolved_decl ? head.resolved_decl : member->resolved_decl;
     return !pin || pin == alias ? alias : nullptr;
 }
@@ -1300,11 +1312,10 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st) {
         for (const auto& a : owner.children[1]->children) requested.push_back(a.get());
         pick = select_specialization(st, primary, requested);
         if (pick.undecided || pick.ambiguous || pick.constraint_undecided) return nullptr;
+        const Declaration& chosen = pick.spec ? *pick.spec : primary;
+        alias = alias_template_in(class_of_specialization(chosen), path.children.back()->text, st);
+        if (!alias) return nullptr;
         if (pick.spec) {
-            const Node* cls = pick.spec->ast_node;
-            if (cls && cls->kind == NodeKind::TemplateDecl) cls = template_wrapped_decl(*cls);
-            alias = alias_template_in(cls, path.children.back()->text, st);
-            if (!alias) return nullptr;
             mapping = pick.spec_mapping;
             packs = pick.spec_pack_mapping;
         }
@@ -14955,6 +14966,25 @@ void augment_class_template_bindings(const Declaration* outer_class_inst,
             && outer_tdecl->children[0]->kind == NodeKind::TemplateParamList
             && outer_args
             && outer_args->kind == NodeKind::TemplateArgList) {
+            // The members of an instance of a partial specialization are written
+            // in its parameters: `O` of `Q<O*>` is `char` for `Q<char*>`.
+            if (!outer_class_inst->template_decl_node && !st.specializations_of(outer_primary).empty()) {
+                std::vector<const Node*> requested;
+                for (const auto& a : outer_args->children) requested.push_back(a.get());
+                EnclosingInstance around;
+                if (const Scope* s = class_scope_around(outer_class_inst->owning_scope))
+                    around.instance = s->owning_decl;
+                SpecMatch m = select_specialization(st, *outer_primary, requested, around);
+                if (m.spec && !(m.spec_mapping.empty() && m.spec_pack_mapping.empty())) {
+                    for (const auto& [name, arg] : m.spec_mapping)
+                        if (!effective_pack_mapping.count(name)) effective_mapping.emplace(name, arg);
+                    for (const auto& [name, args] : m.spec_pack_mapping)
+                        if (!effective_mapping.count(name)) effective_pack_mapping.emplace(name, args);
+                    std::move(m.mapping_storage.begin(), m.mapping_storage.end(),
+                              std::back_inserter(outer_binding_storage));
+                    return;
+                }
+            }
             // #2127 — the outer instance's arguments are bound by
             // `build_mapping`, the builder that filed the outer instance
             // itself (and, through its substituted class body, the

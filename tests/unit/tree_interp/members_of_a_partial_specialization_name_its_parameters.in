@@ -1,0 +1,35 @@
+// A member template of a partial specialization is written in the parameters of the
+// specialization ([temp.spec.partial.member]): `O` is `char` in `Q<O*>` for `Q<char*>`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class O> struct Q {
+    template <class X, class Y = O> struct S { static constexpr int v = 1; using t = Y; };
+    template <class T> struct S<T> { static constexpr int v = 2; using t = O; };
+};
+template <class O> struct Q<O*> {
+    template <class X, class Y = O> struct S { static constexpr int v = 3; using t = Y; };
+    template <class T> struct S<T> { static constexpr int v = 4; using t = O; };
+    template <class X, class Y = O> using A = Y;
+    template <class X, class Y = O> static int f(X) { return sizeof(Y); }
+    template <class X, int N = sizeof(O)> static constexpr int n = N;
+};
+template <class O> struct Only;
+template <class P> struct Only<P*> {
+    template <class X> using A = P;
+    template <class X, class Y = P, class Z = Y*> struct S { using t = Y; using u = Z; };
+};
+template <class T> struct Pack { template <class X, class Y = T> struct S { using t = Y; }; };
+template <class R, class... T> struct Pack<R(T...)> { template <class X, class Y = R> struct S { using t = Y; using u = void(T...); }; };
+
+int main() {
+    if (Q<int*>::S<char>::v != 4 || Q<int*>::S<char, int*>::v != 3 || Q<int*>::S<char, int>::v != 4) return 50;
+    if (Q<int>::S<char>::v != 2 || Q<int>::S<char, int*>::v != 1) return 51;
+    if (!Same<Q<char*>::S<int, long>::t, long>::v || !Same<Q<char*>::S<int>::t, char>::v) return 52;
+    if (!Same<Q<char*>::A<int>, char>::v || Q<char*>::f(1) != 1 || Q<char*>::n<int> != 1) return 53;
+    if (!Same<Only<char*>::A<int>, char>::v || !Same<Only<char*>::S<int>::t, char>::v) return 54;
+    if (!Same<Only<char*>::S<int>::u, char*>::v || !Same<Only<char*>::S<int, long>::u, long*>::v) return 55;
+    if (!Same<Pack<int(char, long)>::S<bool>::t, int>::v || !Same<Pack<int(char, long)>::S<bool>::u, void(char, long)>::v) return 56;
+    if (!Same<Pack<int>::S<bool>::t, int>::v) return 57;
+    return 42;
+}
