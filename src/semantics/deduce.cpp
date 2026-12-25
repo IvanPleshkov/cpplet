@@ -8259,6 +8259,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 };
                 NodePtr base_owner = infer_type(*expr.children[0], st, scope, registry);
                 if (!base_owner) return nullptr;
+                // `std::move(arr)[0]`: the array is `remove_reference_t<C (&)[2]>&&`.
+                if (operand_type_spells_alias_template(*base_owner))
+                    reduce_inferred_operand_type(base_owner, st);
                 // Peel ReferenceType / QualifiedType wrappers before
                 // asking for the element type — a reference bound to
                 // an array (`auto& r = arr; r[0]`, which is exactly

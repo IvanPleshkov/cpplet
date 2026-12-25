@@ -1,0 +1,80 @@
+// A const rvalue binds both `const S&` and `const S&&`, and the rvalue
+// reference is better ([over.ics.rank]/3.2.3): the scores of the two
+// constructors were the same and the first declared ran.
+template <class T> struct RemoveRef { using type = T; };
+template <class T> struct RemoveRef<T&> { using type = T; };
+template <class T> struct RemoveRef<T&&> { using type = T; };
+template <class T> using remove_ref_t = typename RemoveRef<T>::type;
+template <class T> constexpr remove_ref_t<T>&& mv(T&& t) { return static_cast<remove_ref_t<T>&&>(t); }
+
+struct S { int k = 0; S() {} S(const S&) : k(1) {} S(const S&&) : k(2) {} };
+struct D : S {};
+struct X { int k; X(const S&) : k(1) {} X(const S&&) : k(2) {} };
+struct Y { int k; Y(int, const S&) : k(1) {} Y(int, const S&&) : k(2) {} };
+struct Three { int k = 0; Three() {} Three(const Three&) : k(1) {} Three(Three&&) : k(3) {} Three(const Three&&) : k(2) {} };
+struct Holder { S s; S a[2]; const S c; };
+struct Member { X x; Member(const S& s) : x(mv(s)) {} Member(const S& s, int) : x(s) {} };
+struct Agg { S s; };
+
+const S cs;
+const D cd;
+S ns;
+const S ca[2];
+const D cda[2];
+S na[2];
+int ia[2];
+const Holder ch;
+Holder h;
+const Three c3;
+Three n3;
+const S fs() { return S(); }
+const S&& fx() { return mv(cs); }
+X take(X x) { return x; }
+X ret() { return mv(cs); }
+int f(const S&) { return 1; }
+int f(const S&&) { return 2; }
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+
+int main() {
+    X direct(mv(cs));
+    if (direct.k != 2) return 50;
+    X copy = mv(cs);
+    if (copy.k != 2) return 51;
+    X brace{mv(cs)};
+    if (brace.k != 2) return 52;
+    Y two(1, mv(cs));
+    if (two.k != 2) return 53;
+    S self(mv(cs));
+    if (self.k != 2) return 54;
+    S self_copy = mv(cs);
+    if (self_copy.k != 2) return 55;
+    if (take(mv(cs)).k != 2) return 56;
+    X* p = new X(mv(cs));
+    if (p->k != 2) return 57;
+    delete p;
+    if (Member(cs).x.k != 2) return 58;
+    if (Member(cs, 0).x.k != 1) return 59;
+    if (ret().k != 2) return 60;
+    Agg agg{mv(cs)};
+    if (agg.s.k != 2) return 61;
+
+    X derived(mv(cd));
+    if (derived.k != 2) return 62;
+    X lvalue(cs), object(ns);
+    if (lvalue.k != 1 || object.k != 1) return 63;
+    X member(mv(ch).s), member_element(mv(ch).a[1]), const_member(mv(h).c), of_lvalue(h.c);
+    if (member.k != 2 || member_element.k != 2 || const_member.k != 2 || of_lvalue.k != 1) return 64;
+    X function(fs()), reference(fx());
+    if (function.k != 2 || reference.k != 2) return 65;
+
+    // An element of an array that is an xvalue ([expr.sub]/2).
+    X element(mv(ca)[1]), derived_element(mv(cda)[1]), plain_element(mv(na)[1]), named(ca[1]);
+    if (element.k != 2 || derived_element.k != 2 || plain_element.k != 2 || named.k != 1) return 66;
+    if (f(mv(ca)[1]) != 2 || f(mv(na)[0]) != 2 || f(na[0]) != 1) return 67;
+    if (g(mv(ia)[1]) != 2 || g(ia[1]) != 1) return 68;
+
+    Three a(mv(c3)), b(mv(n3)), c(c3);
+    if (a.k != 2 || b.k != 3 || c.k != 1) return 69;
+    return 42;
+}

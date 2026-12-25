@@ -3163,6 +3163,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
             if (veto && veto->refuses(*m, i)) { reject = true; break; }
+            // An rvalue of a const class type is told from an lvalue here alone: no `S&&`
+            // binds it, but `const S&&` does, better than `const S&` ([over.ics.rank]/3.2.3).
+            if ((s == 80 || s == 82) && veto && param_is_rvalue_ref(*m->params[i + 1])
+                && veto->answer(*m, i, i + 1) == BindingAnswer::Binds) s = s == 80 ? 105 : 86;
             if (veto && m->params[i + 1]
                 && integer_at_pointer(arg_types[i], m->params[i + 1]->type)
                 && veto->never_null(i)) {
