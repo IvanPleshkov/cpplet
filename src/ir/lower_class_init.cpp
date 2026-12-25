@@ -6834,7 +6834,18 @@ Function* Lowerer::prefer_ranked_ctor_template(
             && ctor_templates_callable_with(cls, arg_types.size()).empty())) {
         return crowned;
     }
-    for (TypePtr t : arg_types) {
+    std::vector<const Node*> args;
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::PackExpansion) return crowned;
+        args.push_back(c.get());
+    }
+    if (args.size() != arg_types.size()) return crowned;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        // A braced list has no type; the semantic picker ranks it by the
+        // parameter it initializes ([over.ics.list]).
+        if (args[i]->kind == NodeKind::InitList) continue;
+        TypePtr t = arg_types[i];
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (!t || (t->kind == TypeKind::Struct
                    && (!t->class_def || t->class_def == cls
@@ -6842,22 +6853,25 @@ Function* Lowerer::prefer_ranked_ctor_template(
             return crowned;
         }
     }
-    std::vector<const Node*> args;
-    for (const auto& c : args_holder.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::InitList || c->kind == NodeKind::PackExpansion) return crowned;
-        args.push_back(c.get());
-    }
     const Scope* class_scope = st_.scope_for(cls->ast_back);
     const ::Declaration* decl = class_scope ? class_scope->owning_decl : nullptr;
-    if (!decl || args.size() != arg_types.size()
+    if (!decl
         || !best_constructor_if_template(*decl, args, st_, current_scope_, &reg_)) {
         return crowned;
     }
     // The ranking has decided its constraints, a requires-expression included.
     Function* tf = try_instantiate_ctor_template(cls, args_holder, loc_src,
                                                  CtorTemplateConstraints::Decide);
-    return tf && (allow_explicit || !tf->is_explicit) ? tf : crowned;
+    if (!tf || (!allow_explicit && tf->is_explicit)) return crowned;
+    // `M({})` may also make an `M` for the implicit move constructor, which the
+    // semantic picker does not see: a user-defined conversion, as the one to
+    // another class is ([over.ics.list]/7), and no template.
+    if (args.size() == 1 && args[0]->kind == NodeKind::InitList && tf->params.size() > 1 && tf->params[1]) {
+        TypePtr t = tf->params[1]->type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (t && t->kind == TypeKind::Struct && !callable_select::is_initializer_list_type(t)) return crowned;
+    }
+    return tf;
 }
 
 // #1944 — contract in lower_internal.h.

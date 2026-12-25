@@ -1,0 +1,58 @@
+// [over.match.best]/2 — a constructor template is ranked against the other
+// constructors by all its conversions when one of the arguments is a braced
+// list, too: it is worse only where the conversions tie.
+struct C0 {};
+struct C1 { int x = 0; };
+struct C2 { C2(C0*) {} };
+struct M {
+    int n;
+    template <class T> M(C1&&, const T&) : n(1) {}
+    M(C1, C2&&) : n(2) {}
+    M(...) : n(4) {}
+};
+struct L {                                      // int to long is a conversion
+    int n;
+    template <class T> L(C1&&, const T&) : n(1) {}
+    L(C1, long) : n(2) {}
+};
+struct S {                                      // a tie: the constructor that is no template
+    int n;
+    template <class T> S(C1, T) : n(1) {}
+    S(C1, int) : n(2) {}
+};
+struct P { int a, b; };
+struct F {                                      // the braced list decides
+    int n;
+    template <class T> F(int, T) : n(1) {}
+    F(P, long) : n(2) {}
+};
+int take(M m) { return m.n; }
+M give(int v) { return {{}, v}; }
+struct H { M m; L l; H(int v) : m({}, v), l{{}, v} {} };
+struct D : M { D(int v) : M{{}, v} {} };
+struct G { M m; };
+int main() {
+    int vu = 5;
+    if (M{{}, vu}.n != 1) return 50;
+    M a({}, vu);
+    if (a.n != 1) return 51;
+    M b = {{}, vu};
+    if (b.n != 1) return 52;
+    if (take({{}, vu}) != 1) return 53;
+    if (give(vu).n != 1) return 54;
+    H h(vu);
+    if (h.m.n != 1 || h.l.n != 1) return 55;
+    if (D(vu).n != 1) return 56;
+    G g{{{}, vu}};
+    if (g.m.n != 1) return 57;
+    M e[1] = {{{}, vu}};
+    if (e[0].n != 1) return 58;
+    M* p = new M{{}, vu};
+    if (p->n != 1) return 59;
+    delete p;
+    if (M{{}, nullptr}.n != 1) return 60;       // to `C2` only by its constructor
+    if (L({}, vu).n != 1 || L({}, 7L).n != 2) return 61;
+    if (S({}, vu).n != 2 || S({}, 'c').n != 1) return 62;
+    if (F({1, 2}, vu).n != 2 || F({1}, 7L).n != 1) return 63;
+    return 42;
+}
