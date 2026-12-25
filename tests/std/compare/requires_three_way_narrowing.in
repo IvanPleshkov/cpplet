@@ -1,0 +1,38 @@
+// [expr.spaceship]/4: `<=>` of a signed and an unsigned operand converts the signed one to the
+// unsigned common type, a narrowing conversion unless its value is known and fits.
+#include <compare>
+#include <cstddef>
+template <class T, class U> concept H = requires(const T& a, const U& b) { a <=> b; };
+template <class T> concept One = requires(T a) { a <=> 1; };
+template <class T> concept MinusOne = requires(T a) { a <=> -1; };
+const int one = 1, minus_one = -1;
+template <class T> concept NamedOne = requires(T a) { a <=> one; };
+template <class T> concept NamedMinusOne = requires(T a) { a <=> minus_one; };
+template <class T> auto f(T a, int b) -> decltype(a <=> b, 1) { return 1; }
+template <class T> int f(T, long) { return 2; }
+struct C { operator int() const { return 1; } };
+
+int main() {
+    if (H<int, unsigned>) return 50;
+    if (H<unsigned long, long>) return 51;
+    if (H<int&, unsigned>) return 52;
+    if (H<std::size_t, std::ptrdiff_t>) return 53;
+    if (H<signed char, unsigned>) return 54;
+    if (!H<int, long long>) return 55;
+    if (!H<unsigned, long long>) return 56;
+    if (!H<short, unsigned short>) return 57;   // both promoted to int
+    if (!H<char, unsigned char>) return 58;
+    if (!H<int, double>) return 59;
+    if (H<bool, int>) return 60;
+    if (!One<unsigned>) return 61;
+    if (MinusOne<unsigned>) return 62;
+    if (!MinusOne<int>) return 63;
+    if (!NamedOne<unsigned>) return 64;
+    if (NamedMinusOne<unsigned>) return 65;
+    if (f(1u, 1) != 2) return 66;
+    if (f(1, 1) != 1) return 67;
+    if (!H<C, int>) return 68;
+    if (std::three_way_comparable_with<int, unsigned>) return 69;
+    if (!std::three_way_comparable_with<int, long>) return 70;
+    return 42;
+}

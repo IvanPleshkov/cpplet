@@ -1497,11 +1497,31 @@ private:
             || op == P::LeftShiftAssign || op == P::RightShiftAssign;
     }
 
+    // `i <=> u` ([expr.spaceship]/4): the conversion of a signed operand to the common type
+    // is a narrowing one where that is unsigned, unless its value is known and not negative.
+    bool three_way_narrows(const Node& e) {
+        std::optional<target::IntKind> kind[2];
+        for (int i = 0; i < 2; ++i) {
+            const TypeView t = value_type(*e.children[i]);
+            if (t.kind != Kind::Arithmetic || t.floating || !(kind[i] = semantics::int_kind_of(*t.core))) return false;
+        }
+        const target::TargetInfo& ti = st_.target_info();
+        if (ti.is_signed(semantics::usual_arithmetic_int_kind(*kind[0], *kind[1], ti))) return false;
+        for (int i = 0; i < 2; ++i) {
+            if (!ti.is_signed(*kind[i])) continue;
+            const auto value = semantics::nttp_value(*e.children[i], ti);
+            if (!value || *value < 0) return true;
+        }
+        return false;
+    }
+
     bool built_in_binary_refused(const Node& e, const TypeView& l, const TypeView& r) {
         if (compound_assignment(e.punct_id)) {
             if (l.kind != Kind::Class && operand(*e.children[0]).view.ref == TypeView::RValue) return true;
         } else if (e.punct_id == PunctuatorId::Spaceship && !std_comparison_category_type(st_, false, e)) {
             return true;   // `<compare>` is not included ([expr.spaceship]/8)
+        } else if (e.punct_id == PunctuatorId::Spaceship && three_way_narrows(e)) {
+            return true;
         }
         std::vector<TypeView> left, right;
         const bool left_read = offers(l, false, left), right_read = offers(r, false, right);
