@@ -1,0 +1,231 @@
+// The complexity clauses bound the comparisons, which a program can count:
+// [sort]/5, [stable.sort]/5, [partial.sort]/4, [alg.nth.element]/5,
+// [lower.bound]/4, [upper.bound]/4, [equal.range]/7, [binary.search]/4,
+// [alg.partitions]/21, [inplace.merge]/5.
+#include <algorithm>
+#include <forward_list>
+#include <functional>
+#include <list>
+#include <memory>
+#include <string>
+#include <vector>
+
+long count = 0;
+struct Counting {
+    template <class A, class B> bool operator()(const A& a, const B& b) const { ++count; return a < b; }
+};
+struct Item {
+    int key;
+    int at;
+};
+struct ByKey {
+    bool operator()(const Item& a, const Item& b) const { ++count; return a.key < b.key; }
+};
+
+// Shapes that divide a quicksort badly, and others.
+int element(int shape, int i, int n) {
+    switch (shape) {
+        case 0: return i;                                   // sorted
+        case 1: return n - i;                               // reversed
+        case 2: return 7;                                   // all equal
+        case 3: return i % 3;                               // few values
+        case 4: return i < n / 2 ? i : n - i;               // up and down
+        case 5: return (i * 7919 + 13) % 1009;              // mixed
+        case 6: return i % 2 ? i : n - i;                   // interleaved
+        default: return (i * 31 + i / 7) % 64 - 32;         // mixed, with repeats
+    }
+}
+std::vector<int> make(int shape, int n) {
+    std::vector<int> v;
+    for (int i = 0; i < n; ++i) v.push_back(element(shape, i, n));
+    return v;
+}
+bool same_elements(const std::vector<int>& a, int shape, int n) {
+    if (int(a.size()) != n) return false;
+    long sum = 0, squares = 0;
+    for (int i = 0; i < n; ++i) {
+        const long x = a[i], y = element(shape, i, n);
+        sum += x - y;
+        squares += x * x - y * y;
+    }
+    return sum == 0 && squares == 0;
+}
+bool sorted(const std::vector<int>& v) {
+    for (std::size_t i = 1; i < v.size(); ++i)
+        if (v[i] < v[i - 1]) return false;
+    return true;
+}
+int log2_of(long n) {
+    int r = 0;
+    while (n > 1) { n = (n + 1) / 2; ++r; }
+    return r;
+}
+
+int sorts(int n) {
+    const long bound = 5L * n * (log2_of(n) + 1) + 40;
+    for (int shape = 0; shape < 8; ++shape) {
+        std::vector<int> v = make(shape, n);
+        count = 0;
+        std::sort(v.begin(), v.end(), Counting());
+        if (!sorted(v) || !same_elements(v, shape, n)) return 50;
+        if (count > bound) return 51;
+
+        v = make(shape, n);
+        std::sort(v.begin(), v.end());
+        if (!sorted(v) || !same_elements(v, shape, n)) return 52;
+
+        std::vector<Item> items;
+        for (int i = 0; i < n; ++i) items.push_back({element(shape, i, n), i});
+        count = 0;
+        std::stable_sort(items.begin(), items.end(), ByKey());
+        if (count > bound) return 53;
+        for (int i = 1; i < n; ++i) {
+            if (items[i].key < items[i - 1].key) return 54;
+            if (items[i].key == items[i - 1].key && items[i].at < items[i - 1].at) return 55;
+        }
+
+        for (int k : {0, 1, n / 3, n - 1}) {
+            if (k < 0 || k >= n) continue;
+            std::vector<int> want = make(shape, n);
+            std::sort(want.begin(), want.end());
+            v = make(shape, n);
+            count = 0;
+            std::nth_element(v.begin(), v.begin() + k, v.end(), Counting());
+            if (v[k] != want[k] || !same_elements(v, shape, n)) return 56;
+            for (int i = 0; i < k; ++i)
+                if (v[k] < v[i]) return 57;
+            for (int i = k; i < n; ++i)
+                if (v[i] < v[k]) return 58;
+            if (count > 12L * n + 200) return 59;
+
+            v = make(shape, n);
+            count = 0;
+            std::partial_sort(v.begin(), v.begin() + k, v.end(), Counting());
+            for (int i = 0; i < k; ++i)
+                if (v[i] != want[i]) return 60;
+            if (!same_elements(v, shape, n)) return 61;
+            if (count > 3L * n * (log2_of(k + 1) + 1) + 40) return 62;
+
+            std::vector<int> smallest(k);
+            const std::vector<int> from = make(shape, n);
+            if (std::partial_sort_copy(from.begin(), from.end(), smallest.begin(), smallest.end(), Counting()) != smallest.end())
+                return 63;
+            for (int i = 0; i < k; ++i)
+                if (smallest[i] != want[i]) return 64;
+        }
+    }
+    return 0;
+}
+
+int searches() {
+    std::vector<int> v;
+    for (int i = 0; i < 1000; ++i) v.push_back(i / 2 * 2);   // 0 0 2 2 4 4 …
+    for (int x : {-1, 0, 1, 2, 501, 998, 999, 2000}) {
+        int low = 0, high = 0;
+        for (int y : v) { low += y < x; high += y <= x; }
+        count = 0;
+        if (std::lower_bound(v.begin(), v.end(), x, Counting()) - v.begin() != low) return 70;
+        if (count > 11) return 71;
+        count = 0;
+        if (std::upper_bound(v.begin(), v.end(), x, Counting()) - v.begin() != high) return 72;
+        if (count > 11) return 73;
+        count = 0;
+        const auto both = std::equal_range(v.begin(), v.end(), x, Counting());
+        if (both.first - v.begin() != low || both.second - v.begin() != high) return 74;
+        if (count > 22) return 75;
+        count = 0;
+        if (std::binary_search(v.begin(), v.end(), x, Counting()) != (low != high)) return 76;
+        if (count > 12) return 77;
+        if (std::lower_bound(v.begin(), v.end(), x) - v.begin() != low) return 78;
+        if (std::upper_bound(v.begin(), v.end(), x) - v.begin() != high) return 79;
+        count = 0;
+        if (std::partition_point(v.begin(), v.end(), [x](int y) { ++count; return y < x; }) - v.begin() != low) return 80;
+        if (count > 11) return 81;
+    }
+    // Forward iterators only.
+    std::forward_list<int> f{1, 3, 3, 5, 9};
+    if (*std::lower_bound(f.begin(), f.end(), 4) != 5) return 82;
+    if (*std::upper_bound(f.begin(), f.end(), 3) != 5) return 83;
+    if (std::binary_search(f.begin(), f.end(), 4)) return 84;
+    if (*std::rotate(f.begin(), std::next(f.begin(), 2), f.end()) != 1) return 85;
+    int digits = 0;
+    for (int x : f) digits = digits * 10 + x;
+    if (digits != 35913) return 86;
+    return 0;
+}
+
+int merges() {
+    for (int n1 : {0, 1, 5, 40}) {
+        for (int n2 : {0, 1, 7, 64}) {
+            std::list<Item> l;
+            for (int i = 0; i < n1; ++i) l.push_back({i / 2, i});
+            for (int i = 0; i < n2; ++i) l.push_back({i / 3, 100 + i});
+            std::inplace_merge(l.begin(), std::next(l.begin(), n1), l.end(), ByKey());
+            if (int(l.size()) != n1 + n2) return 90;
+            const Item* before = nullptr;
+            for (const Item& x : l) {
+                if (before && x.key < before->key) return 91;
+                if (before && x.key == before->key && x.at < before->at) return 92;
+                before = &x;
+            }
+        }
+    }
+    std::vector<int> v;
+    for (int i = 0; i < 600; ++i) v.push_back(i % 300 * 2 + i / 300);
+    count = 0;
+    std::inplace_merge(v.begin(), v.begin() + 300, v.end(), Counting());
+    for (int i = 0; i < 600; ++i)
+        if (v[i] != i) return 93;
+    if (count > 600 * 10) return 94;
+    return 0;
+}
+
+int elements_that_only_move() {
+    std::vector<std::unique_ptr<int>> p;
+    for (int i = 0; i < 60; ++i) p.push_back(std::make_unique<int>(i * 37 % 60));
+    const auto less = [](const std::unique_ptr<int>& a, const std::unique_ptr<int>& b) { return *a < *b; };
+    std::sort(p.begin(), p.end(), less);
+    for (int i = 0; i < 60; ++i)
+        if (*p[i] != i) return 100;
+    std::rotate(p.begin(), p.begin() + 13, p.end());
+    std::stable_sort(p.begin(), p.end(), less);
+    for (int i = 0; i < 60; ++i)
+        if (*p[i] != i) return 101;
+    std::rotate(p.begin(), p.begin() + 41, p.end());
+    std::nth_element(p.begin(), p.begin() + 30, p.end(), less);
+    if (*p[30] != 30) return 102;
+    std::partial_sort(p.begin(), p.begin() + 5, p.end(), less);
+    for (int i = 0; i < 5; ++i)
+        if (*p[i] != i) return 103;
+
+    std::vector<std::string> s;
+    for (int i = 0; i < 40; ++i) s.push_back(std::string(1 + i * 7 % 5, char('a' + i * 11 % 26)));
+    std::sort(s.begin(), s.end(), std::greater<>());
+    for (int i = 1; i < 40; ++i)
+        if (s[i - 1] < s[i]) return 104;
+
+    std::vector<bool> bits;
+    for (int i = 0; i < 50; ++i) bits.push_back(i % 3 == 0);
+    std::sort(bits.begin(), bits.end());
+    for (int i = 0; i < 50; ++i)
+        if (bits[i] != (i >= 33)) return 105;
+    return 0;
+}
+
+constexpr bool at_compile_time() {
+    int a[20] = {5, 3, 9, 1, 7, 2, 8, 0, 6, 4, 15, 13, 19, 11, 17, 12, 18, 10, 16, 14};
+    std::sort(a, a + 20);
+    for (int i = 0; i < 20; ++i)
+        if (a[i] != i) return false;
+    return *std::lower_bound(a, a + 20, 7) == 7 && std::binary_search(a, a + 20, 19);
+}
+static_assert(at_compile_time());
+
+int main() {
+    for (int n : {0, 1, 2, 3, 16, 17, 18, 100, 400})
+        if (int bad = sorts(n)) return bad;
+    if (int bad = searches()) return bad;
+    if (int bad = merges()) return bad;
+    if (int bad = elements_that_only_move()) return bad;
+    return 42;
+}

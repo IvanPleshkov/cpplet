@@ -307,28 +307,31 @@ inline constexpr __prev_fn prev{};
 }
 
 // https://en.cppreference.com/w/cpp/iterator/advance
-// Standard tag-dispatches on iterator_category: random-access goes
-// `it += n` in O(1), input/forward steps one at a time. cpplet uses
-// `++it` (or `--it` for negative) — O(n) for all categories, but
-// the semantic result matches. Pointers / contiguous iters where
-// `+=` is fine are already covered by the no-template forwarders
-// callers use.
+// O(1) for a random access iterator ([iterator.operations]/1); only a
+// bidirectional one goes back.
+template<class It, class Tag>
+inline constexpr bool __has_category = is_base_of_v<Tag, typename iterator_traits<It>::iterator_category>;
 template<class InputIt, class Distance>
 constexpr void advance(InputIt& it, Distance n) {
-    if (n > 0) {
-        while (n > 0) { ++it; --n; }
+    if constexpr (__has_category<InputIt, random_access_iterator_tag>) {
+        it += static_cast<typename iterator_traits<InputIt>::difference_type>(n);
     } else {
-        while (n < 0) { --it; ++n; }
+        while (n > 0) { ++it; --n; }
+        if constexpr (__has_category<InputIt, bidirectional_iterator_tag>) {
+            while (n < 0) { --it; ++n; }
+        }
     }
 }
 // https://en.cppreference.com/w/cpp/iterator/distance
-// O(n) walk for input/forward iterators; random-access could be
-// `last - first`, but the walk is correct for both shapes.
 template<class InputIt>
 constexpr typename iterator_traits<InputIt>::difference_type distance(InputIt first, InputIt last) {
-    typename iterator_traits<InputIt>::difference_type n = 0;
-    while (first != last) { ++first; ++n; }
-    return n;
+    if constexpr (__has_category<InputIt, random_access_iterator_tag>) {
+        return last - first;
+    } else {
+        typename iterator_traits<InputIt>::difference_type n = 0;
+        while (first != last) { ++first; ++n; }
+        return n;
+    }
 }
 // https://en.cppreference.com/w/cpp/iterator/next
 template<class InputIt>

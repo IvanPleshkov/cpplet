@@ -651,18 +651,34 @@ constexpr OutputIt reverse_copy(BidirIt first, BidirIt last, OutputIt d_first) {
     }
     return d_first;
 }
+// The elements change places; `*a` may be a proxy (`vector<bool>`).
+template<class It1, class It2>
+constexpr void __swap_elements(It1 a, It2 b) {
+    typename iterator_traits<It1>::value_type tmp = std::move(*a);
+    *a = std::move(*b);
+    *b = std::move(tmp);
+}
 // https://en.cppreference.com/w/cpp/algorithm/rotate
-// Three-reverses idiom: reverse [first, middle), reverse [middle, last),
-// reverse the whole range. Returns new position of original `first`
-// (random-access form only; cpplet tests use `int*`).
+// Returns the new position of the original `*first`. At most one swap for
+// each element ([alg.rotate]/5).
 template<class ForwardIt>
 constexpr ForwardIt rotate(ForwardIt first, ForwardIt middle, ForwardIt last) {
     if (first == middle) return last;
     if (middle == last) return first;
-    reverse(first, middle);
-    reverse(middle, last);
-    reverse(first, last);
-    return first + (last - middle);
+    ForwardIt result = last;
+    bool found = false;
+    while (middle != last) {
+        ForwardIt left_over = first;
+        for (ForwardIt read = middle; read != last; ++read) {
+            if (first == left_over) left_over = read;
+            __swap_elements(first, read);
+            ++first;
+        }
+        if (!found) { result = first; found = true; }
+        if (first == left_over) break;
+        middle = left_over;
+    }
+    return result;
 }
 template<class ForwardIt, class OutputIt>
 constexpr OutputIt rotate_copy(ForwardIt first, ForwardIt middle, ForwardIt last, OutputIt d_first) {
@@ -797,163 +813,318 @@ constexpr ForwardIt stable_partition(ForwardIt first, ForwardIt last, UnaryPredi
     }
     return first;
 }
-// partition_point: assume range is partitioned by p; find first element where p is false.
+// partition_point: the first element of a partitioned range for which `p` is
+// false, in O(log N) applications of `p`.
 template<class ForwardIt, class UnaryPredicate>
 constexpr ForwardIt partition_point(ForwardIt first, ForwardIt last, UnaryPredicate p) {
-    while (first != last && p(*first)) ++first;
+    auto n = std::distance(first, last);
+    while (n > 0) {
+        const auto half = n / 2;
+        ForwardIt middle = first;
+        std::advance(middle, half);
+        if (p(*middle)) {
+            first = middle;
+            ++first;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
     return first;
 }
 
-// https://en.cppreference.com/w/cpp/algorithm/sort
-// Selection sort — O(n^2) but correct. No codegen optimization rule.
-template<class RandomIt>
-constexpr void sort(RandomIt first, RandomIt last) {
-    for (RandomIt i = first; i != last; ++i) {
-        RandomIt min_it = i;
-        RandomIt j = i;
-        ++j;
-        while (j != last) {
-            if (*j < *min_it) min_it = j;
-            ++j;
-        }
-        if (min_it != i) {
-            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
-        }
+// The comparison of the forms that take no comparator.
+struct __less_fn {
+    template<class T, class U> constexpr bool operator()(T&& a, U&& b) const {
+        return static_cast<T&&>(a) < static_cast<U&&>(b);
     }
+};
+
+// Binary max-heap on a random-access range. `first` is the root;
+// node at index `i` has children at `2i+1` and `2i+2`.
+
+// Sift element at `hole` down within size-`n` heap rooted at `first`.
+template<class RandomIt, class D, class Compare>
+constexpr void __heap_sift_down(RandomIt first, D hole, D n, Compare comp) {
+    while (true) {
+        D left = 2 * hole + 1;
+        if (left >= n) break;
+        D right = left + 1;
+        D bigger = left;
+        if (right < n && comp(*(first + left), *(first + right))) bigger = right;
+        if (!comp(*(first + hole), *(first + bigger))) break;
+        auto tmp = std::move(*(first + hole)); *(first + hole) = std::move(*(first + bigger)); *(first + bigger) = std::move(tmp);
+        hole = bigger;
+    }
+}
+
+template<class RandomIt, class D, class Compare>
+constexpr void __heap_sift_up(RandomIt first, D hole, Compare comp) {
+    while (hole > 0) {
+        D parent = (hole - 1) / 2;
+        if (!comp(*(first + parent), *(first + hole))) break;
+        auto tmp = std::move(*(first + parent)); *(first + parent) = std::move(*(first + hole)); *(first + hole) = std::move(tmp);
+        hole = parent;
+    }
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/push_heap
+template<class RandomIt, class Compare>
+constexpr void push_heap(RandomIt first, RandomIt last, Compare comp) {
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    D n = last - first;
+    if (n <= 1) return;
+    D nm1 = n - 1;
+    __heap_sift_up(first, nm1, comp);
+}
+template<class RandomIt>
+constexpr void push_heap(RandomIt first, RandomIt last) {
+    push_heap(first, last, __less_fn());
+}
+// https://en.cppreference.com/w/cpp/algorithm/pop_heap
+template<class RandomIt, class Compare>
+constexpr void pop_heap(RandomIt first, RandomIt last, Compare comp) {
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    D n = last - first;
+    if (n <= 1) return;
+    auto tmp = std::move(*first); *first = std::move(*(last - 1)); *(last - 1) = std::move(tmp);
+    D zero = 0;
+    D nm1 = n - 1;
+    __heap_sift_down(first, zero, nm1, comp);
+}
+template<class RandomIt>
+constexpr void pop_heap(RandomIt first, RandomIt last) {
+    pop_heap(first, last, __less_fn());
+}
+// https://en.cppreference.com/w/cpp/algorithm/make_heap
+template<class RandomIt, class Compare>
+constexpr void make_heap(RandomIt first, RandomIt last, Compare comp) {
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    D n = last - first;
+    if (n <= 1) return;
+    for (D i = (n - 2) / 2; i >= 0; --i) {
+        __heap_sift_down(first, i, n, comp);
+    }
+}
+template<class RandomIt>
+constexpr void make_heap(RandomIt first, RandomIt last) {
+    make_heap(first, last, __less_fn());
+}
+// https://en.cppreference.com/w/cpp/algorithm/sort_heap
+// Repeatedly pop the max into the trailing slot.
+template<class RandomIt, class Compare>
+constexpr void sort_heap(RandomIt first, RandomIt last, Compare comp) {
+    while (last - first > 1) {
+        pop_heap(first, last, comp);
+        --last;
+    }
+}
+template<class RandomIt>
+constexpr void sort_heap(RandomIt first, RandomIt last) {
+    sort_heap(first, last, __less_fn());
+}
+// https://en.cppreference.com/w/cpp/algorithm/sort
+// Stable; for short ranges.
+template<class RandomIt, class Compare>
+constexpr void __insertion_sort(RandomIt first, RandomIt last, Compare& comp) {
+    if (first == last) return;
+    for (RandomIt i = first + 1; i != last; ++i) {
+        RandomIt hole = i;
+        RandomIt before = i - 1;
+        if (!comp(*i, *before)) continue;
+        typename iterator_traits<RandomIt>::value_type value = std::move(*i);
+        do {
+            *hole = std::move(*before);
+            hole = before;
+            if (hole == first) break;
+            --before;
+        } while (comp(value, *before));
+        *hole = std::move(value);
+    }
+}
+// Divides [first, last), at least four elements, in two parts that are not
+// empty: nothing in the second is less than anything in the first. The median
+// of three elements is the pivot, so each scan meets an element that stops it.
+template<class RandomIt, class Compare>
+constexpr RandomIt __divide(RandomIt first, RandomIt last, Compare& comp) {
+    RandomIt a = first + 1;
+    RandomIt b = first + (last - first) / 2;
+    RandomIt c = last - 1;
+    RandomIt median = comp(*a, *b) ? (comp(*b, *c) ? b : comp(*a, *c) ? c : a)
+                                   : (comp(*a, *c) ? a : comp(*b, *c) ? c : b);
+    __swap_elements(first, median);
+    RandomIt low = first + 1;
+    RandomIt high = last;
+    while (true) {
+        while (comp(*low, *first)) ++low;
+        --high;
+        while (comp(*first, *high)) --high;
+        if (!(low < high)) return low;
+        __swap_elements(low, high);
+        ++low;
+    }
+}
+template<class RandomIt>
+constexpr int __division_limit(RandomIt first, RandomIt last) {
+    int limit = 0;
+    for (auto n = last - first; n > 1; n /= 2) limit += 2;
+    return limit;
+}
+// Quicksort; what is divided badly too often is sorted as a heap, which keeps
+// the whole in O(N log N) comparisons ([sort]/5).
+template<class RandomIt, class Compare>
+constexpr void __sort_divided(RandomIt first, RandomIt last, int limit, Compare& comp) {
+    while (last - first > 16) {
+        if (limit == 0) {
+            std::make_heap(first, last, comp);
+            std::sort_heap(first, last, comp);
+            return;
+        }
+        --limit;
+        RandomIt middle = __divide(first, last, comp);
+        __sort_divided(middle, last, limit, comp);
+        last = middle;
+    }
+    __insertion_sort(first, last, comp);
 }
 template<class RandomIt, class Compare>
 constexpr void sort(RandomIt first, RandomIt last, Compare comp) {
-    for (RandomIt i = first; i != last; ++i) {
-        RandomIt min_it = i;
-        RandomIt j = i;
-        ++j;
-        while (j != last) {
-            if (comp(*j, *min_it)) min_it = j;
-            ++j;
+    __sort_divided(first, last, __division_limit(first, last), comp);
+}
+template<class RandomIt>
+constexpr void sort(RandomIt first, RandomIt last) {
+    std::sort(first, last, __less_fn());
+}
+// The first position in the sorted range where `value` can be put, and the last.
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt __lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare& comp) {
+    auto n = std::distance(first, last);
+    while (n > 0) {
+        const auto half = n / 2;
+        ForwardIt middle = first;
+        std::advance(middle, half);
+        if (comp(*middle, value)) {
+            first = middle;
+            ++first;
+            n -= half + 1;
+        } else {
+            n = half;
         }
-        if (min_it != i) {
-            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
+    }
+    return first;
+}
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt __upper_bound(ForwardIt first, ForwardIt last, const T& value, Compare& comp) {
+    auto n = std::distance(first, last);
+    while (n > 0) {
+        const auto half = n / 2;
+        ForwardIt middle = first;
+        std::advance(middle, half);
+        if (comp(value, *middle)) {
+            n = half;
+        } else {
+            first = middle;
+            ++first;
+            n -= half + 1;
         }
+    }
+    return first;
+}
+// Merges the adjacent sorted ranges of `n1` and `n2` elements where they are:
+// the longer one is halved, the other divided at the same value, and the inner
+// two parts change places. O(N log N) comparisons, no other storage.
+template<class BidirIt, class D, class Compare>
+constexpr void __merge_adjacent(BidirIt first, BidirIt middle, BidirIt last, D n1, D n2, Compare& comp) {
+    while (n1 != 0 && n2 != 0) {
+        if (n1 + n2 == 2) {
+            if (comp(*middle, *first)) __swap_elements(first, middle);
+            return;
+        }
+        BidirIt cut1 = first;
+        BidirIt cut2 = middle;
+        D k1 = n1 / 2;
+        D k2 = n2 / 2;
+        if (n1 > n2) {
+            std::advance(cut1, k1);
+            cut2 = __lower_bound(middle, last, *cut1, comp);
+            k2 = std::distance(middle, cut2);
+        } else {
+            std::advance(cut2, k2);
+            cut1 = __upper_bound(first, middle, *cut2, comp);
+            k1 = std::distance(first, cut1);
+        }
+        BidirIt joint = std::rotate(cut1, middle, cut2);
+        __merge_adjacent(first, cut1, joint, k1, k2, comp);
+        first = joint;
+        middle = cut2;
+        n1 -= k1;
+        n2 -= k2;
     }
 }
 // https://en.cppreference.com/w/cpp/algorithm/stable_sort
-// Insertion sort is naturally stable.
-template<class RandomIt>
-constexpr void stable_sort(RandomIt first, RandomIt last) {
-    if (first == last) return;
-    RandomIt i = first;
-    ++i;
-    while (i != last) {
-        RandomIt j = i;
-        while (j != first) {
-            RandomIt prev = j;
-            --prev;
-            if (!(*j < *prev)) break;
-            auto tmp = std::move(*j); *j = std::move(*prev); *prev = std::move(tmp);
-            j = prev;
-        }
-        ++i;
-    }
-}
+// Merges sorted runs; O(N log N) comparisons ([stable.sort]/5).
 template<class RandomIt, class Compare>
 constexpr void stable_sort(RandomIt first, RandomIt last, Compare comp) {
-    if (first == last) return;
-    RandomIt i = first;
-    ++i;
-    while (i != last) {
-        RandomIt j = i;
-        while (j != first) {
-            RandomIt prev = j;
-            --prev;
-            if (!comp(*j, *prev)) break;
-            auto tmp = std::move(*j); *j = std::move(*prev); *prev = std::move(tmp);
-            j = prev;
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    const D n = last - first;
+    D run = 8;
+    for (D at = 0; at < n; at += run)
+        __insertion_sort(first + at, n - at > run ? first + (at + run) : last, comp);
+    for (; run < n; run *= 2) {
+        for (D at = 0; n - at > run; at += 2 * run) {
+            const D rest = n - at - run;
+            const D second = rest < run ? rest : run;
+            RandomIt middle = first + (at + run);
+            if (comp(*middle, *(middle - 1)))
+                __merge_adjacent(first + at, middle, middle + second, run, second, comp);
+            if (rest <= run) break;
         }
-        ++i;
     }
 }
-// `partial_sort(first, middle, last)`: place the first (middle - first)
-// elements in sorted order; rest is unspecified but stays in [middle, last).
-// cpplet inlines a selection sort over the whole range (the
-// post-condition is met by full-sort).
 template<class RandomIt>
-constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last) {
-    (void)middle;
-    for (RandomIt i = first; i != last; ++i) {
-        RandomIt min_it = i;
-        RandomIt j = i;
-        ++j;
-        while (j != last) {
-            if (*j < *min_it) min_it = j;
-            ++j;
-        }
-        if (min_it != i) {
-            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
-        }
-    }
+constexpr void stable_sort(RandomIt first, RandomIt last) {
+    std::stable_sort(first, last, __less_fn());
 }
+// `partial_sort(first, middle, last)`: the first (middle - first) elements are
+// the smallest, in order. A heap holds them: about N log M comparisons.
 template<class RandomIt, class Compare>
 constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last, Compare comp) {
-    (void)middle;
-    for (RandomIt i = first; i != last; ++i) {
-        RandomIt min_it = i;
-        RandomIt j = i;
-        ++j;
-        while (j != last) {
-            if (comp(*j, *min_it)) min_it = j;
-            ++j;
-        }
-        if (min_it != i) {
-            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
-        }
+    if (first == middle) return;
+    std::make_heap(first, middle, comp);
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    const D size = middle - first;
+    for (RandomIt i = middle; i != last; ++i) {
+        if (!comp(*i, *first)) continue;
+        __swap_elements(first, i);
+        __heap_sift_down(first, D(0), size, comp);
     }
+    std::sort_heap(first, middle, comp);
 }
-template<class InputIt, class RandomIt>
-constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_first, RandomIt d_last) {
-    // Per [alg.partial.sort.copy]: copy up to (d_last - d_first)
-    // smallest elements from [first, last) in sorted order.
-    RandomIt d = d_first;
-    while (first != last && d != d_last) { *d = *first; ++first; ++d; }
-    sort(d_first, d);
-    while (first != last) {
-        if (*first < *(d - 1)) {
-            *(d - 1) = *first;
-            // bubble-sort the new element backwards.
-            RandomIt k = d - 1;
-            while (k != d_first) {
-                RandomIt prev = k;
-                --prev;
-                if (*k < *prev) {
-                    auto t = std::move(*prev); *prev = std::move(*k); *k = std::move(t);
-                    k = prev;
-                } else break;
-            }
-        }
-        ++first;
-    }
-    return d;
+template<class RandomIt>
+constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last) {
+    std::partial_sort(first, middle, last, __less_fn());
 }
+// The smallest elements of [first, last), as many as the destination holds, in
+// order ([partial.sort.copy]).
 template<class InputIt, class RandomIt, class Compare>
 constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_first, RandomIt d_last, Compare comp) {
     RandomIt d = d_first;
     while (first != last && d != d_last) { *d = *first; ++first; ++d; }
-    sort(d_first, d, comp);
-    while (first != last) {
-        if (comp(*first, *(d - 1))) {
-            *(d - 1) = *first;
-            RandomIt k = d - 1;
-            while (k != d_first) {
-                RandomIt prev = k;
-                --prev;
-                if (comp(*k, *prev)) {
-                    auto t = std::move(*prev); *prev = std::move(*k); *k = std::move(t);
-                    k = prev;
-                } else break;
-            }
-        }
-        ++first;
+    if (d == d_first) return d;
+    std::make_heap(d_first, d, comp);
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    const D size = d - d_first;
+    for (; first != last; ++first) {
+        if (!comp(*first, *d_first)) continue;
+        *d_first = *first;
+        __heap_sift_down(d_first, D(0), size, comp);
     }
+    std::sort_heap(d_first, d, comp);
     return d;
+}
+template<class InputIt, class RandomIt>
+constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_first, RandomIt d_last) {
+    return std::partial_sort_copy(first, last, d_first, d_last, __less_fn());
 }
 template<class ForwardIt> constexpr bool is_sorted(ForwardIt first, ForwardIt last) {
     if (first == last) return true;
@@ -1001,42 +1172,49 @@ constexpr ForwardIt is_sorted_until(ForwardIt first, ForwardIt last, Compare com
     }
     return last;
 }
-// `nth_element` partially orders the range so element n is at its
-// final sorted position. cpplet's impl just sorts the whole range
-// — correct (full-sort meets the post-condition), pessimistic.
-template<class RandomIt>
-constexpr void nth_element(RandomIt first, RandomIt nth, RandomIt last) {
-    (void)nth;
-    sort(first, last);
-}
+// `*nth` is the element that a sort puts there, and nothing behind it is less
+// than anything before it. Linear on average: only the part with `nth` is
+// divided further ([alg.nth.element]/5).
 template<class RandomIt, class Compare>
 constexpr void nth_element(RandomIt first, RandomIt nth, RandomIt last, Compare comp) {
-    (void)nth;
-    sort(first, last, comp);
+    if (nth == last) return;
+    int limit = __division_limit(first, last);
+    while (last - first > 16) {
+        if (limit == 0) {
+            std::partial_sort(first, nth + 1, last, comp);
+            return;
+        }
+        --limit;
+        RandomIt middle = __divide(first, last, comp);
+        if (nth < middle) last = middle;
+        else first = middle;
+    }
+    __insertion_sort(first, last, comp);
+}
+template<class RandomIt>
+constexpr void nth_element(RandomIt first, RandomIt nth, RandomIt last) {
+    std::nth_element(first, nth, last, __less_fn());
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/lower_bound
-// Linear scan — sufficient for correctness; no codegen optimization rule.
-template<class ForwardIt, class T>
-constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value) {
-    while (first != last && *first < value) ++first;
-    return first;
-}
 template<class ForwardIt, class T, class Compare>
 constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
-    while (first != last && comp(*first, value)) ++first;
-    return first;
+    return __lower_bound(first, last, value, comp);
+}
+template<class ForwardIt, class T>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value) {
+    __less_fn comp;
+    return __lower_bound(first, last, value, comp);
 }
 // https://en.cppreference.com/w/cpp/algorithm/upper_bound
-template<class ForwardIt, class T>
-constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value) {
-    while (first != last && !(value < *first)) ++first;
-    return first;
-}
 template<class ForwardIt, class T, class Compare>
 constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
-    while (first != last && !comp(value, *first)) ++first;
-    return first;
+    return __upper_bound(first, last, value, comp);
+}
+template<class ForwardIt, class T>
+constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value) {
+    __less_fn comp;
+    return __upper_bound(first, last, value, comp);
 }
 // https://en.cppreference.com/w/cpp/algorithm/equal_range
 template<class ForwardIt, class T>
@@ -1094,44 +1272,14 @@ constexpr OutputIt merge(InputIt1 first1, InputIt1 last1, InputIt2 first2, Input
     return d_first;
 }
 // https://en.cppreference.com/w/cpp/algorithm/inplace_merge
-// In-place merge of two adjacent sorted runs [first, middle) and [middle, last).
-// cpplet impl uses a simple insertion-pass (O(N^2)) — correctness over speed.
-template<class BidirIt>
-constexpr void inplace_merge(BidirIt first, BidirIt middle, BidirIt last) {
-    while (first != middle && middle != last) {
-        if (*middle < *first) {
-            // Rotate *middle into place: shift [first, middle] right by 1.
-            auto val = *middle;
-            BidirIt cur = middle;
-            while (cur != first) {
-                BidirIt prev = cur;
-                --prev;
-                *cur = *prev;
-                cur = prev;
-            }
-            *first = val;
-            ++middle;
-        }
-        ++first;
-    }
-}
+// Merge of two adjacent sorted runs [first, middle) and [middle, last).
 template<class BidirIt, class Compare>
 constexpr void inplace_merge(BidirIt first, BidirIt middle, BidirIt last, Compare comp) {
-    while (first != middle && middle != last) {
-        if (comp(*middle, *first)) {
-            auto val = *middle;
-            BidirIt cur = middle;
-            while (cur != first) {
-                BidirIt prev = cur;
-                --prev;
-                *cur = *prev;
-                cur = prev;
-            }
-            *first = val;
-            ++middle;
-        }
-        ++first;
-    }
+    __merge_adjacent(first, middle, last, std::distance(first, middle), std::distance(middle, last), comp);
+}
+template<class BidirIt>
+constexpr void inplace_merge(BidirIt first, BidirIt middle, BidirIt last) {
+    std::inplace_merge(first, middle, last, __less_fn());
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/includes
@@ -1239,95 +1387,6 @@ constexpr OutputIt set_symmetric_difference(InputIt1 first1, InputIt1 last1, Inp
     return d_first;
 }
 
-// Binary max-heap on a random-access range. `first` is the root;
-// node at index `i` has children at `2i+1` and `2i+2`.
-
-// Local default comparator — avoids `less<iterator_traits<...>::value_type>`
-// which trips tree-interp's nested-traits lookup in some shapes.
-struct __heap_less_fn {
-    template<class T, class U> constexpr bool operator()(const T& a, const U& b) const { return a < b; }
-};
-
-// Sift element at `hole` down within size-`n` heap rooted at `first`.
-template<class RandomIt, class D, class Compare>
-constexpr void __heap_sift_down(RandomIt first, D hole, D n, Compare comp) {
-    while (true) {
-        D left = 2 * hole + 1;
-        if (left >= n) break;
-        D right = left + 1;
-        D bigger = left;
-        if (right < n && comp(*(first + left), *(first + right))) bigger = right;
-        if (!comp(*(first + hole), *(first + bigger))) break;
-        auto tmp = std::move(*(first + hole)); *(first + hole) = std::move(*(first + bigger)); *(first + bigger) = std::move(tmp);
-        hole = bigger;
-    }
-}
-
-template<class RandomIt, class D, class Compare>
-constexpr void __heap_sift_up(RandomIt first, D hole, Compare comp) {
-    while (hole > 0) {
-        D parent = (hole - 1) / 2;
-        if (!comp(*(first + parent), *(first + hole))) break;
-        auto tmp = std::move(*(first + parent)); *(first + parent) = std::move(*(first + hole)); *(first + hole) = std::move(tmp);
-        hole = parent;
-    }
-}
-
-// https://en.cppreference.com/w/cpp/algorithm/push_heap
-template<class RandomIt, class Compare>
-constexpr void push_heap(RandomIt first, RandomIt last, Compare comp) {
-    using D = typename iterator_traits<RandomIt>::difference_type;
-    D n = last - first;
-    if (n <= 1) return;
-    D nm1 = n - 1;
-    __heap_sift_up(first, nm1, comp);
-}
-template<class RandomIt>
-constexpr void push_heap(RandomIt first, RandomIt last) {
-    push_heap(first, last, __heap_less_fn());
-}
-// https://en.cppreference.com/w/cpp/algorithm/pop_heap
-template<class RandomIt, class Compare>
-constexpr void pop_heap(RandomIt first, RandomIt last, Compare comp) {
-    using D = typename iterator_traits<RandomIt>::difference_type;
-    D n = last - first;
-    if (n <= 1) return;
-    auto tmp = std::move(*first); *first = std::move(*(last - 1)); *(last - 1) = std::move(tmp);
-    D zero = 0;
-    D nm1 = n - 1;
-    __heap_sift_down(first, zero, nm1, comp);
-}
-template<class RandomIt>
-constexpr void pop_heap(RandomIt first, RandomIt last) {
-    pop_heap(first, last, __heap_less_fn());
-}
-// https://en.cppreference.com/w/cpp/algorithm/make_heap
-template<class RandomIt, class Compare>
-constexpr void make_heap(RandomIt first, RandomIt last, Compare comp) {
-    using D = typename iterator_traits<RandomIt>::difference_type;
-    D n = last - first;
-    if (n <= 1) return;
-    for (D i = (n - 2) / 2; i >= 0; --i) {
-        __heap_sift_down(first, i, n, comp);
-    }
-}
-template<class RandomIt>
-constexpr void make_heap(RandomIt first, RandomIt last) {
-    make_heap(first, last, __heap_less_fn());
-}
-// https://en.cppreference.com/w/cpp/algorithm/sort_heap
-// Repeatedly pop the max into the trailing slot.
-template<class RandomIt, class Compare>
-constexpr void sort_heap(RandomIt first, RandomIt last, Compare comp) {
-    while (last - first > 1) {
-        pop_heap(first, last, comp);
-        --last;
-    }
-}
-template<class RandomIt>
-constexpr void sort_heap(RandomIt first, RandomIt last) {
-    sort_heap(first, last, __heap_less_fn());
-}
 // https://en.cppreference.com/w/cpp/algorithm/is_heap
 template<class RandomIt, class Compare>
 constexpr bool is_heap(RandomIt first, RandomIt last, Compare comp) {
@@ -1341,7 +1400,7 @@ constexpr bool is_heap(RandomIt first, RandomIt last, Compare comp) {
 }
 template<class RandomIt>
 constexpr bool is_heap(RandomIt first, RandomIt last) {
-    return is_heap(first, last, __heap_less_fn());
+    return is_heap(first, last, __less_fn());
 }
 template<class RandomIt, class Compare>
 constexpr RandomIt is_heap_until(RandomIt first, RandomIt last, Compare comp) {
@@ -1355,7 +1414,7 @@ constexpr RandomIt is_heap_until(RandomIt first, RandomIt last, Compare comp) {
 }
 template<class RandomIt>
 constexpr RandomIt is_heap_until(RandomIt first, RandomIt last) {
-    return is_heap_until(first, last, __heap_less_fn());
+    return is_heap_until(first, last, __less_fn());
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/min
