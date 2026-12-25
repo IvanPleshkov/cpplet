@@ -16344,6 +16344,9 @@ bool ref_is_rvalue(const Node* ref) {
 // `f(T&&)` mutually non-absorbing: no unique most-specialised
 // template, so the picker left the call unresolved and the IR's
 // name-based fallback ran whichever instance happened to exist (#895).
+//
+// `positions` receives the answer for each parameter before the packs, also
+// after the first that does not match, and for two packs that stand opposite.
 bool patterns_match(const std::vector<const Node*>& a_param_types,
                     const std::vector<const Node*>& b_param_types,
                     const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti,
@@ -16351,7 +16354,8 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                     bool b_trailing_pack = false,
                     bool func_partial_order = false,
                     bool one_sided_ref_strip = false,
-                    bool pack_elements_ranked = false) {
+                    bool pack_elements_ranked = false,
+                    std::vector<bool>* positions = nullptr) {
     // A trailing pack absorbs any number of surplus positions, so the
     // two lists may legitimately differ in length (`f(T)` vs
     // `f(T, R...)`). Only the fixed prefixes have to line up; the
@@ -16367,17 +16371,12 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
             && b_param_types.back()->kind == NodeKind::PackExpansion);
     const std::size_t a_fixed = a_param_types.size() - (a_pack ? 1 : 0);
     const std::size_t b_fixed = b_param_types.size() - (b_pack ? 1 : 0);
-    if (b_pack) {
-        // B's fixed prefix still needs a fixed A position each — a
-        // pack expands to synthesized unique types, which no single
-        // non-pack pattern can stand in for.
-        if (b_fixed > a_fixed) return false;
-    } else {
-        // No pack on B: A's pack has nothing to bind to, and the
-        // fixed arities must match exactly.
-        if (a_pack) return false;
-        if (a_fixed != b_fixed) return false;
-    }
+    // With a pack, B's fixed prefix still needs a fixed A position each — a
+    // pack expands to synthesized unique types, which no single
+    // non-pack pattern can stand in for. Without one A's pack has nothing
+    // to bind to, and the fixed arities must match exactly.
+    const bool lengths_match = b_pack ? b_fixed <= a_fixed : !a_pack && a_fixed == b_fixed;
+    if (!lengths_match && !positions) return false;
     SubstitutionMap throwaway_mapping;
     std::vector<NodePtr> throwaway_storage;
     // A NESTED trailing pack (`D<A, P<Bs...>>` against `D<A, P<A, A>>`)
@@ -16391,7 +16390,7 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
     // `throwaway_mapping`, so a pack named twice must bind the same
     // list both times (CB-223's consistency check).
     SubstitutionPackMap throwaway_packs;
-    for (std::size_t i = 0; i < b_fixed; ++i) {
+    const auto position_matches = [&](std::size_t i) {
         // Pass `strict_partial_spec=true`: partial ordering per
         // [temp.func.order]/4 treats template params from A as
         // unique synthesized concrete types, and deduces B's
@@ -16487,17 +16486,24 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                 ap = uncv(ap);
             }
         }
-        if (!deduce_pattern(*bp, *ap,
-                             b_type_params, throwaway_mapping,
-                             throwaway_storage, ti,
-                             /*arg_is_lvalue=*/false,
-                             /*strict_partial_spec=*/true,
-                             /*under_reference=*/false,
-                             &throwaway_packs)) {
-            return false;
-        }
+        return deduce_pattern(*bp, *ap,
+                              b_type_params, throwaway_mapping,
+                              throwaway_storage, ti,
+                              /*arg_is_lvalue=*/false,
+                              /*strict_partial_spec=*/true,
+                              /*under_reference=*/false,
+                              &throwaway_packs);
+    };
+    bool prefix_matches = true;
+    for (std::size_t i = 0; i < a_fixed && i < b_fixed; ++i) {
+        const bool matches = position_matches(i);
+        if (positions) positions->push_back(matches);
+        else if (!matches) return false;
+        prefix_matches = prefix_matches && matches;
     }
-    if (!b_pack) return true;
+    if (!b_pack && lengths_match && prefix_matches) return true;
+    const bool opposite_packs = positions && a_pack && b_pack && a_fixed == b_fixed;
+    if (!opposite_packs && (!lengths_match || !prefix_matches)) return false;
     // B's trailing pack pattern must match every A position it
     // swallows: A's surplus fixed params, plus A's own pack pattern
     // when it has one. Each swallowed position gets a FRESH mapping —
@@ -16552,9 +16558,11 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
         const Node* const a_ref = top_level_reference(a_elem_p);
         if (pack_elements_ranked && p_ref && a_ref && !ref_is_rvalue(p_ref) && ref_is_rvalue(a_ref))
             return false;
-        if (!elem_matches(a_elem_p)) return false;
+        const bool matches = elem_matches(a_elem_p);
+        if (opposite_packs && pack_elements_ranked) positions->push_back(matches);
+        if (!matches) return false;
     }
-    return true;
+    return prefix_matches;
 }
 
 }  // namespace
@@ -16645,27 +16653,45 @@ void collect_nttp_placeholders(const Node& n, const Node& params,
 
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
+// The reference of a parameter, or of each element of a pack.
+const Node* parameter_reference(const Node* n) {
+    const bool pack = n && n->kind == NodeKind::PackExpansion && !n->children.empty();
+    return top_level_reference(pack ? n->children[0].get() : n);
+}
+
+// The cv-qualifiers of what `ref` refers to.
+unsigned referent_quals(const Node* ref) {
+    unsigned q = 0;
+    for (const Node* n = ref->children.empty() ? nullptr : ref->children[0].get();
+         n && n->kind == NodeKind::QualifiedType && !n->children.empty(); n = n->children[0].get())
+        q |= n->keyword_id == KeywordId::Const ? 1u : 2u;
+    return q;
+}
+
+// [temp.deduct.partial]/9, a parameter whose deduction succeeds both ways (`both_ways`): the
+// less cv-qualified reference is not at least as specialized. Is one of `a` such a parameter?
+bool loses_a_parameter(const std::vector<const Node*>& a, const std::vector<const Node*>& b,
+                       const std::vector<bool>& both_ways) {
+    for (std::size_t i = 0; i < both_ways.size(); ++i) {
+        const Node* const ar = both_ways[i] ? parameter_reference(a[i]) : nullptr;
+        const Node* const br = parameter_reference(b[i]);
+        if (!ar || !br || ref_is_rvalue(ar) != ref_is_rvalue(br)) continue;
+        const unsigned aq = referent_quals(ar), bq = referent_quals(br);
+        if (aq != bq && (aq & ~bq) == 0) return true;
+    }
+    return false;
+}
+
 // [temp.deduct.partial]/9 for two lists that absorb each other: where both have a reference,
 // the referent of `a` has more cv-qualifiers at some position and fewer at none. A trailing
 // pack is one position.
 bool more_cv_qualified_references(const std::vector<const Node*>& a, const std::vector<const Node*>& b) {
-    const auto quals = [](const Node* ref) {
-        unsigned q = 0;
-        for (const Node* n = ref->children.empty() ? nullptr : ref->children[0].get();
-             n && n->kind == NodeKind::QualifiedType && !n->children.empty(); n = n->children[0].get())
-            q |= n->keyword_id == KeywordId::Const ? 1u : 2u;
-        return q;
-    };
     bool more = false;
     for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
-        const auto reference = [](const Node* n) {
-            const bool pack = n && n->kind == NodeKind::PackExpansion && !n->children.empty();
-            return top_level_reference(pack ? n->children[0].get() : n);
-        };
-        const Node* const ar = reference(a[i]);
-        const Node* const br = reference(b[i]);
+        const Node* const ar = parameter_reference(a[i]);
+        const Node* const br = parameter_reference(b[i]);
         if (!ar || !br) continue;
-        const unsigned aq = quals(ar), bq = quals(br);
+        const unsigned aq = referent_quals(ar), bq = referent_quals(br);
         if ((bq & ~aq) != 0) return false;
         more = more || aq != bq;
     }
@@ -16777,19 +16803,24 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // `g(U&&)`. Under the full rule the two absorb each other: the pair
     // is EQUIVALENT (and so are `f(T)` / `f(T&)`, `f(T)` / `f(const
     // T&)`), and only the rank vectors or a /11 pack can still decide.
+    std::vector<bool> positions_of_a, positions_of_b;
     const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp, ti,
                                             a_var, b_var,
                                             /*func_partial_order=*/true,
                                             /*one_sided_ref_strip=*/true,
-                                            pack_elements_ranked);
+                                            pack_elements_ranked, &positions_of_a);
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp, ti,
                                             b_var, a_var,
                                             /*func_partial_order=*/true,
                                             /*one_sided_ref_strip=*/true,
-                                            pack_elements_ranked);
+                                            pack_elements_ranked, &positions_of_b);
     if (b_absorbs_a && a_absorbs_b) return both_absorb_verdict();
-    if (b_absorbs_a) return PartialOrder::AMore;
-    if (a_absorbs_b) return PartialOrder::BMore;
+    // `f(T&, T&)` beside `f(const T&, const U&)`: neither. The first loses its first
+    // parameter by /9 although the second takes no `T, T`.
+    std::vector<bool> both_ways(std::min(positions_of_a.size(), positions_of_b.size()));
+    for (std::size_t i = 0; i < both_ways.size(); ++i) both_ways[i] = positions_of_a[i] && positions_of_b[i];
+    if (b_absorbs_a && !loses_a_parameter(a_params, b_params, both_ways)) return PartialOrder::AMore;
+    if (a_absorbs_b && !loses_a_parameter(b_params, a_params, both_ways)) return PartialOrder::BMore;
     return PartialOrder::Unordered;
 }
 

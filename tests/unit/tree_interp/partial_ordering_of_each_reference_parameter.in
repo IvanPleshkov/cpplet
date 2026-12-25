@@ -1,0 +1,73 @@
+// [temp.deduct.partial]/9, /10: the cv-qualifiers of a reference decide for its own
+// parameter, and a template must be at least as specialized in every parameter.
+struct Q {};
+template <class T> struct X {};
+
+// The first takes one type twice, the second has `const T&` first: neither is better.
+template <class T> int f(T&, T&) { return 1; }
+template <class T, class U> int f(const T&, const U&) { return 2; }
+
+template <class T> int g(T&, T&) { return 1; }
+template <class T, class U> int g(const T&, const U&) = delete;
+
+namespace n {
+struct R {};
+template <class T, class U> int h(const T&, const U&) { return 2; }
+}  // namespace n
+template <class T> int h(T&, T&) { return 1; }
+
+template <class T> int i(T&, T&) { return 1; }
+template <class T, class U> int i(T&&, U&&) { return 2; }
+template <class T, class U> int i(const T&, const U&) { return 3; }
+
+template <class T, class U> int j(T&, U&) { return 1; }
+template <class T, class U> int j(T&&, const U&) { return 2; }
+
+template <class T, class U> int k(const X<T>&, U&) { return 1; }
+template <class T, class U> int k(const T&, const U&) { return 2; }
+
+struct M {
+    template <class T> int f(T&, T&) { return 1; }
+    template <class T, class U> int f(const T&, const U&) { return 2; }
+};
+
+template <class T> concept F = requires(T a) { f(a, a); };
+template <class T> concept G = requires(T a) { g(a, a); };
+template <class T> concept H = requires(T a) { h(a, a); };
+template <class T> concept I = requires(T a) { i(a, a); };
+template <class T> concept J = requires(T a) { j(a, a); };
+template <class T> concept K = requires(T a, const X<int> x) { k(x, a); };
+template <class T> concept MF = requires(T a, M m) { m.f(a, a); };
+
+// Ordered.
+template <class T> int o1(const T&, const T&) { return 1; }
+template <class T, class U> int o1(const T&, const U&) { return 2; }
+template <class T> int o2(const T&, const T&) { return 1; }
+template <class T, class U> int o2(T&, U&) { return 2; }
+template <class T, class U> int o3(T&, const U&) { return 1; }
+template <class T, class U> int o3(T&&, U&) { return 2; }
+template <class T> int o4(T* const&, T&) { return 1; }
+template <class T, class U> int o4(const T&, U&) { return 2; }
+template <class T, class U> int o5(const X<T>&, U&) { return 1; }
+template <class T, class U> int o5(T&, U&) { return 2; }
+
+int main() {
+    Q q;
+    const Q c;
+    if (F<const Q> || !F<Q> || f(q, q) != 1) return 50;
+    if (G<const Q> || !G<Q>) return 51;
+    if (H<const n::R> || !H<n::R>) return 52;
+    if (I<const Q> || i(q, q) != 1) return 53;
+    if (J<const Q> || j(q, q) != 1) return 54;
+    if (K<const int> || !K<int>) return 55;
+    if (MF<const Q> || !MF<Q>) return 57;
+    if (o1(c, c) != 1) return 58;
+    if (o2(c, c) != 1) return 59;
+    if (o3(c, c) != 1) return 60;
+    int v = 3;
+    int* const p = &v;
+    if (o4(p, v) != 1) return 61;
+    const X<int> x;
+    if (o5(x, v) != 1) return 62;
+    return 42;
+}
