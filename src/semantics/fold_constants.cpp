@@ -1237,6 +1237,15 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
             || d->ast_node->children.empty()) return {};
         const Node* init = constant_var_initializer(expr);
         const Node* type = d->ast_node->children[0].get();
+        if (!init && type && d->ast_node->kind == NodeKind::VarDecl && d->ast_node->children.size() == 2) {
+            static const Node nothing = [] {   // `constexpr S s;`
+                Node n;
+                n.kind = NodeKind::InitList;
+                return n;
+            }();
+            if (constant_aggregate_initializer(*type, nothing, depth + 1, ctx)) return {type, &nothing};
+            return constructed_object(*type, {}, depth + 1, ctx);
+        }
         if (!init || !type) return {};
         if (constant_aggregate_initializer(*type, *init, depth + 1, ctx)) return {type, init};
         EvalCtx fresh(*ctx.ti);
@@ -4584,6 +4593,24 @@ bool holds_type_trait(const Node& n) {
                        [](const NodePtr& c) { return c && holds_type_trait(*c); });
 }
 
+// Whether the noexcept operators are folded once more after the present fold.
+bool g_a_later_fold_answers = false;
+
+}  // namespace
+
+// Contract in fold_constants.h.
+bool request_classes_of_objects(const Node& n, SymbolTable& st) {
+    bool waits = false;
+    for (const auto& c : n.children) if (c && request_classes_of_objects(*c, st)) waits = true;
+    if (n.kind != NodeKind::CallExpr || n.children.size() != 2 || !n.children[0]) return waits;
+    const Node& made = *n.children[0];
+    const Declaration* const of = made.kind == NodeKind::TemplateId && !made.children.empty() && made.children[0]
+        ? made.children[0]->resolved_decl : nullptr;
+    return (of && of->kind == DeclKind::Type && request_class_instance(made, st)) || waits;
+}
+
+namespace {
+
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const Scope* call_scope, SymbolTable& st,
                                     const NoexceptIndex& index, bool settle, bool* later = nullptr) {
@@ -4624,12 +4651,11 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     const std::optional<bool> value = evaluate_exception_condition(*condition, st, in);
     // `noexcept(__is_nothrow_constructible(D))` with a base of `D` that has no
     // instance yet: the trait waits for it, and so does who asks.
-    if (!value && settle && later && holds_type_trait(*condition)) *later = true;
+    if (!value && settle && later
+        && (holds_type_trait(*condition) || (g_a_later_fold_answers && request_classes_of_objects(*condition, st)))) *later = true;
     return value;
 }
 
-// Whether the noexcept operators are folded once more after the present fold.
-bool g_a_later_fold_answers = false;
 struct ALaterFoldAnswers {
     const bool saved = g_a_later_fold_answers;
     explicit ALaterFoldAnswers(bool answers) { g_a_later_fold_answers = answers; }
@@ -5877,6 +5903,142 @@ static bool names_parameter_of_dependent_type(const Node& n) {
     });
 }
 
+// The condition with the calls of objects written out, as `S{}.operator()()` for `S{}()`, and with the
+// instance `S<int>` for the class of an object `S<int>{}`: what `eval` reads.
+static NodePtr with_member_calls(const Node& condition, SymbolTable& st, const Scope* scope) {
+    const auto class_of = [&](const Node& type) {
+        const Declaration* const cls = class_instance_for_type(type, st, scope, st.instance_registry());
+        return cls && cls->kind == DeclKind::Type && !cls->is_template && !cls->template_decl_node && cls->ast_node
+            && cls->ast_node->kind == NodeKind::ClassDecl ? cls : nullptr;
+    };
+    NodePtr out = deep_copy(condition);
+    const std::function<void(Node&)> visit = [&](Node& n) {
+        for (const auto& c : n.children) if (c) visit(*c);
+        if (n.kind != NodeKind::CallExpr || n.children.size() != 2 || !n.children[0] || !n.children[1]) return;
+        Node& callee = *n.children[0];
+        if (callee.kind == NodeKind::TemplateId && !callee.children.empty() && callee.children[0]
+            && callee.children[0]->resolved_decl && callee.children[0]->resolved_decl->kind == DeclKind::Type) {
+            const Declaration* const cls = class_of(callee);
+            if (!cls) return;
+            callee.kind = NodeKind::NameRef;
+            callee.children.clear();
+            callee.text = cls->name;
+            callee.resolved_decl = const_cast<Declaration*>(cls);
+            return;
+        }
+        if (callee.kind == NodeKind::MemberAccess && callee.children.size() == 2 && callee.children[0] && callee.children[1]) {
+            const Node& of = *ast_helpers::peel_parens(callee.children[0].get());
+            const Declaration* const cls = of.kind == NodeKind::CallExpr && !of.children.empty() && of.children[0]
+                ? of.children[0]->resolved_decl : nullptr;
+            // The pattern's member: `eval` finds the one of the instance.
+            if (cls && cls->kind == DeclKind::Type && cls->is_specialization)
+                callee.children[1]->resolved_decl = n.resolved_decl = nullptr;
+            return;
+        }
+        const Node& object = *ast_helpers::peel_parens(&callee);
+        const Declaration* const d = object.resolved_decl;
+        if (n.children[1]->kind != NodeKind::ArgList
+            || !(object.kind == NodeKind::CallExpr
+                 || (object.kind == NodeKind::NameRef && d && d->kind == DeclKind::Variable && d->is_constexpr))) return;
+        const NodePtr type = infer_unevaluated_type(object, st, scope);
+        const Node* const core = type ? ast_helpers::peel_cv(type.get()) : nullptr;
+        const Declaration* const cls = core && core->kind == NodeKind::NameRef ? class_of(*core) : nullptr;
+        const auto* const operators = cls && cls->introduced_scope ? cls->introduced_scope->find_direct("operator()") : nullptr;
+        if (!operators || operators->size() != 1 || operators->front()->is_template) return;
+        auto name = std::make_unique<Node>(), member = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = operators->front()->name;
+        name->resolved_decl = n.resolved_decl = operators->front();
+        member->kind = NodeKind::MemberAccess;
+        member->punct_id = PunctuatorId::Dot;
+        member->children.push_back(deep_copy(object));
+        member->children.push_back(std::move(name));
+        n.children[0] = std::move(member);
+    };
+    visit(*out);
+    return out;
+}
+
+// A condition that is an object of a class is contextually converted to `bool` ([except.spec]/2,
+// [conv.general]/4): the call of the conversion function in `noexcept(S{})`, `noexcept(bool(S{}))`.
+// Null when the condition is none, or when the function is not known.
+static NodePtr with_called_conversion(const Node& condition, SymbolTable& st, const Scope* scope) {
+    const Node& whole = *ast_helpers::peel_parens(&condition);
+    const bool negation = whole.kind == NodeKind::UnaryOp && whole.punct_id == PunctuatorId::LogicalNot;
+    if (negation || (whole.kind == NodeKind::BinaryOp && (whole.punct_id == PunctuatorId::LogicalAnd
+                                                          || whole.punct_id == PunctuatorId::LogicalOr))) {
+        // The built-in operator converts its operands so ([expr.unary.op]/9, [expr.log.and], [expr.log.or]).
+        std::vector<const Node*> operands;
+        for (const auto& c : whole.children) operands.push_back(c.get());
+        const OperatorCandidates declared = operator_candidates(st, operands, scope, negation ? "operator!"
+            : whole.punct_id == PunctuatorId::LogicalAnd ? "operator&&" : "operator||", st.instance_registry());
+        if (!declared.complete || declared.any_viable) return nullptr;
+        NodePtr out = deep_copy(whole);
+        bool converted = false;
+        for (NodePtr& c : out->children) {
+            NodePtr read = with_called_conversion(*c, st, scope);
+            if (!read) continue;
+            c = std::move(read);
+            converted = true;
+        }
+        return converted ? std::move(out) : nullptr;
+    }
+    const auto is_bool = [](const Node* t) {
+        return t && t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Bool; };
+    const Node* object = ast_helpers::peel_parens(&condition);
+    while (object->children.size() == 2 && is_bool(object->children[0].get()) && object->children[1]) {
+        const Node& operand = *object->children[1];
+        const bool cast = object->kind == NodeKind::CastExpr
+            || (object->kind == NodeKind::NamedCast && object->keyword_id == KeywordId::StaticCast);
+        const bool call = object->kind == NodeKind::CallExpr && operand.children.size() == 1 && operand.children[0]
+            && (operand.kind == NodeKind::ArgList || operand.kind == NodeKind::InitList);
+        if (!cast && !call) break;
+        object = ast_helpers::peel_parens(cast ? &operand : operand.children[0].get());
+    }
+    const NodePtr type = infer_unevaluated_type(*object, st, scope);
+    const Node* core = type.get();
+    bool is_const = false, lvalue = false;
+    for (; core && !core->children.empty()
+           && (core->kind == NodeKind::ReferenceType || core->kind == NodeKind::QualifiedType);
+         core = core->children[0].get()) {
+        if (core->kind == NodeKind::ReferenceType) lvalue = core->punct_id == PunctuatorId::Amp;
+        else is_const |= core->keyword_id == KeywordId::Const;
+    }
+    if (!core || (core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+                  && core->kind != NodeKind::TemplateId)) return nullptr;
+    const Declaration* const cls = class_instance_for_type(*core, st, scope, st.instance_registry());
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    lvalue = lvalue || object->kind == NodeKind::NameRef || object->kind == NodeKind::QualifiedName;
+    Node wanted;
+    wanted.kind = NodeKind::BuiltinType;
+    wanted.keyword_id = KeywordId::Bool;
+    const Declaration* selected = nullptr;
+    bool undecided = false;
+    if (!user_conversion_exists(*core, cls, wanted, nullptr, st, scope, lvalue, is_const, /*to_lvalue_ref=*/false,
+                                /*allow_explicit=*/true, &selected, false, nullptr, nullptr, nullptr, &undecided)
+        || undecided || !selected || selected->kind != DeclKind::Function || selected->is_template
+        || !selected->ast_node || selected->ast_node->kind != NodeKind::FuncDef
+        || selected->ast_node->children.empty() || !is_bool(selected->ast_node->children[0].get())) return nullptr;
+    const auto make = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = condition.start_loc;
+        n->end_loc = condition.end_loc;
+        n->tu_index = condition.tu_index;
+        return n;
+    };
+    NodePtr member = make(NodeKind::MemberAccess), name = make(NodeKind::NameRef), call = make(NodeKind::CallExpr);
+    member->punct_id = PunctuatorId::Dot;
+    name->text = selected->name;
+    name->resolved_decl = call->resolved_decl = const_cast<Declaration*>(selected);
+    member->children.push_back(deep_copy(*object));
+    member->children.push_back(std::move(name));
+    call->children.push_back(std::move(member));
+    call->children.push_back(make(NodeKind::ArgList));
+    return call;
+}
+
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope) {
@@ -5886,6 +6048,11 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
     }
     if (NodePtr folded = try_fold_constant(condition, st.target_info())) {
         if (const auto v = literal_truth(*folded)) return v;
+    }
+    if (NodePtr read = with_member_calls(condition, st, scope)) {
+        if (NodePtr converted = with_called_conversion(*read, st, scope)) read = std::move(converted);
+        const NodePtr folded = try_fold_constant(*read, st, scope);
+        if (const auto v = folded ? literal_truth(*folded) : std::nullopt) return v;
     }
     const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
     if (r.undecided) return condition_with_all_templates(condition, st, scope);

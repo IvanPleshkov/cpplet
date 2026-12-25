@@ -1,0 +1,51 @@
+// The condition of a noexcept-specifier may be an object of a class, which is contextually
+// converted to `bool` ([except.spec]/2): `void f() noexcept(S{})` could throw.
+struct Yes { constexpr operator bool() const { return true; } };
+struct No { constexpr operator bool() const { return false; } };
+struct Made { constexpr Made() {} constexpr Made(int) {} constexpr explicit operator bool() const { return true; } };
+struct Three { int v; constexpr operator bool() const { return v == 3; } };
+template <class T> struct Four { constexpr operator bool() const { return sizeof(T) == 4; } };
+constexpr Yes yes;
+constexpr No no;
+
+void a() noexcept(Yes{}) {}
+void b() noexcept(No{}) {}
+void c() noexcept(Yes()) {}
+void d() noexcept(static_cast<bool>(Yes{})) {}
+void e() noexcept(bool(No{})) {}
+void f() noexcept((bool)Yes{}) {}
+void g() noexcept(Made{}) {}
+void h() noexcept(Made(4)) {}
+void i() noexcept(Three{3}) {}
+void j() noexcept(Three{4}) {}
+void k() noexcept(yes) {}
+void l() noexcept(no) {}
+void m() noexcept(!No{}) {}
+void n() noexcept(Four<int>{}) {}
+void o() noexcept(Four<char>{}) {}
+void p() noexcept(Yes{}.operator bool()) {}
+void q() noexcept(Yes{} && No{}) {}
+template <class T> void t() noexcept(T{}) {}
+template <class T> void u() noexcept(Four<T>{}) {}
+struct M {
+    void m() noexcept(Yes{}) {}
+    void n() noexcept(No{}) {}
+};
+
+int main() {
+    if (!noexcept(a()) || noexcept(b())) return 50;
+    if (!noexcept(c())) return 51;
+    if (!noexcept(d()) || noexcept(e()) || !noexcept(f())) return 52;
+    if (!noexcept(g()) || !noexcept(h())) return 53;
+    if (!noexcept(i()) || noexcept(j())) return 54;
+    if (!noexcept(k()) || noexcept(l())) return 55;
+    if (!noexcept(m()) || noexcept(q())) return 56;
+    if (!noexcept(n()) || noexcept(o())) return 57;
+    if (!noexcept(p())) return 58;
+    if (!noexcept(t<Yes>()) || noexcept(t<No>()) || !noexcept(t<Made>())) return 59;
+    if (!noexcept(u<int>()) || noexcept(u<char>())) return 60;
+    if (!noexcept(M().m()) || noexcept(M().n())) return 61;
+    void (*r)() noexcept = a;
+    r();
+    return 42;
+}

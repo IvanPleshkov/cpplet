@@ -35478,6 +35478,7 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
         ? semantics::evaluate_instance_exception_condition(condition, st, scope)
         : semantics::evaluate_exception_condition(condition, st, scope);
     if (!value) value = proven_noexcept_condition(condition, st, scope);
+    if (!value && !semantics::in_final_fold()) semantics::request_classes_of_objects(condition, st);
     if (!value && undecided) *undecided = true;
     return value.value_or(false);
 }

@@ -510,6 +510,10 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope);
 
+// Files requests for the classes of the objects `C<int>{}` and `C<int>(1)` in `n`: true while one has
+// no instance, which has the member function that gives an exception specification its value.
+bool request_classes_of_objects(const Node& n, SymbolTable& st);
+
 // #2943 — the same for the condition of a SPECIALISATION (the primary's
 // with the arguments substituted, or one in an instance tree): a
 // `noexcept(e)` it holds — the pattern left `noexcept(noexcept(T()))`
